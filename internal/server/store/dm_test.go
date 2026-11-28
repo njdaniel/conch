@@ -376,6 +376,10 @@ func TestDMTablesRefuseWhatTheRulesForbid(t *testing.T) {
 		{"another person's removal", `INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at)
 			SELECT id, conversation_id, ?, 1 FROM direct_messages WHERE conversation_id = ? AND sequence = ?`, []any{b, conv.ID, msg.ID}},
 		{"a state outside the vocabulary", `UPDATE dm_viewer_state SET state = 'gone' WHERE conversation_id = ?`, []any{conv.ID}},
+		// Use a fresh revision in both statements to isolate the sequence constraints.
+		{"a duplicate sequence", `INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision, sequence)
+			VALUES (?, ?, 'x', 1, 'duplicate', ?, ?)`, []any{conv.ID, a, msg.Revision + 1, msg.ID}},
+		{"changing a sequence", `UPDATE direct_messages SET sequence = ?, revision = revision + 1 WHERE conversation_id = ? AND sequence = ?`, []any{msg.ID + 1, conv.ID, msg.ID}},
 	} {
 		if err := exec(c.sql, c.args...); err == nil {
 			t.Errorf("%s: the statement succeeded", c.name)
@@ -749,6 +753,41 @@ func TestDMFilesAttachRules(t *testing.T) {
 		if _, err := f.s.DMFileVisibleTo(ctx, who.ID, mine1.ID); !errors.Is(err, ErrDMNotFound) {
 			t.Errorf("%s reads a removed message's file: %v", who.Name, err)
 		}
+	}
+}
+
+func TestDMFileAndFirstEditUseMessageRowID(t *testing.T) {
+	ctx := t.Context()
+	f := newDMFixture(t)
+	first := f.open(t, f.alice, f.bob)
+	f.send(t, first, f.alice, "to Bob")
+	second := f.open(t, f.alice, f.carol)
+	file, err := f.s.AddDMFile(ctx, NewDMFile{
+		ConversationID: second.ID, UploaderID: f.alice.ID,
+		Filename: "draft.png", MediaType: "image/png", Size: 3, SHA256: fmt.Sprintf("%064d", 7),
+	}, f.tick())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "first draft for Carol"
+	msg := f.send(t, second, f.alice, original, file.ID)
+	if !reflect.DeepEqual(msg.FileIDs, []int64{file.ID}) {
+		t.Errorf("sent message files = %v, want [%d]", msg.FileIDs, file.ID)
+	}
+	var rowID int64
+	if err := f.s.db.QueryRowContext(ctx, `SELECT id FROM direct_messages WHERE conversation_id = ? AND sequence = ?`, second.ID, msg.ID).Scan(&rowID); err != nil {
+		t.Fatal(err)
+	}
+	if rowID == msg.ID {
+		t.Fatalf("fixture message row ID and sequence are both %d", rowID)
+	}
+	edit, err := f.s.EditDMMessage(ctx, f.alice.ID, second.ID, msg.ID, "second draft for Carol", f.tick)
+	if err != nil || !edit.Changed || edit.Revision != 2 {
+		t.Fatalf("first edit = %+v, %v; want revision 2", edit, err)
+	}
+	var body string
+	if err := f.s.db.QueryRowContext(ctx, `SELECT body FROM direct_message_revisions WHERE message_id = ? AND revision = 1`, rowID).Scan(&body); err != nil || body != original {
+		t.Errorf("original revision for message row %d = %q, %v; want %q", rowID, body, err, original)
 	}
 }
 
