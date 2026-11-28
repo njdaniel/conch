@@ -28,6 +28,9 @@ import {
   createInviteResponseV2,
   disableJoinersRequestV1,
   disableJoinersResponseV1,
+  dmPreferencesV1,
+  dmReadStateV1,
+  dmSnapshotV1,
   invitePreviewV2,
   createProblemReportRequestV1,
   createProblemReportResponseV1,
@@ -77,6 +80,7 @@ import {
   joinSettingsResponseV1,
   listActivityResponseV1,
   listChannelMembersResponseV1,
+  listDMChangesResponseV1,
   listChannelsResponse,
   listGuestsResponseV1,
   listInterventionsResponseV1,
@@ -404,6 +408,9 @@ export const operations = {
   endPushRegistration: op('DELETE', '/v1/push/registrations/{id}', 'bearer'),
   getNotificationPreferences: op('GET', '/v1/notifications/preferences', 'bearer', { response: reply(notificationPreferencesV1) }),
   putNotificationPreferences: op('PUT', '/v1/notifications/preferences', 'bearer', { request: check(putNotificationPreferencesRequestV1), response: reply(notificationPreferencesV1) }),
+  // Direct-message contact preferences belong to the signed-in person.
+  getDmPreferences: op('GET', '/v1/dms/preferences', 'bearer', { response: reply(dmPreferencesV1) }),
+  putDmPreferences: op('PUT', '/v1/dms/preferences', 'bearer', { request: check(dmPreferencesV1), response: reply(dmPreferencesV1) }),
   // Personal blocks (issue #1832): the caller's own list, no other's.
   listBlocks: op('GET', '/v1/blocks', 'bearer', { response: reply(listBlocksResponseV1) }),
   putBlock: op('PUT', '/v1/blocks/{principal}', 'bearer', { response: reply(blockV1) }),
@@ -416,6 +423,10 @@ export const operations = {
   fileBytes: op('GET', '/v2/files/{id}', 'bearer'),
   listReadState: op('GET', '/v1/read-state', 'bearer', { response: reply(listReadStateResponseV1) }),
   markRead: op('PUT', '/v1/channels/{channel}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(readStateV1) }),
+
+  dmSnapshot: op('GET', '/v1/dms/snapshot', 'bearer', { response: reply(dmSnapshotV1) }),
+  listDmChanges: op('GET', '/v1/dms/{conversation}/changes', 'bearer', { response: reply(listDMChangesResponseV1) }),
+  markDmRead: op('PUT', '/v1/dms/{conversation}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(dmReadStateV1) }),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
   // for it and opens the socket itself, so the renderer never holds one.

@@ -10,9 +10,11 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// Local direct messages (issues #2019 and #2021, ADR-017). Bea uses her own
-// credential and can open and list her conversations. Ola uses one issued by
-// the operator and gets 403 own_sign_in_required on every DM route.
+// Local direct messages (ADR-017, issues #2019, #2021, #2022 and #2235). Bea
+// uses her own credential to open, list and recover her conversations and set
+// her contact preference. Ola uses one issued by the operator and gets 403
+// own_sign_in_required on the member routes.
+// Both are refused the operator's server-wide switch.
 //
 // Bea names Ann and Abe's conversation and gets the same 404 dm_not_found
 // as for a conversation that never existed. When she uses their message ID
@@ -38,8 +40,26 @@ func dmMatrixRows() []row {
 			probe: func(w *world, _ subject) probe { return post("/v1/dms", schema.OpenDMRequestV1{PeerID: bobOf(w)}) }},
 		{route: "GET /v1/dms", what: "lists her own inbox", own: true, withoutPassword: personNotOwn, inspect: checkDMInbox,
 			probe: func(*world, subject) probe { return get("/v1/dms") }},
+		{route: "GET /v1/dms/preferences", what: "reads her own contact preference", own: true, withoutPassword: personNotOwn, inspect: checkDMPreferences,
+			probe: func(*world, subject) probe { return get("/v1/dms/preferences") }},
+		{route: "PUT /v1/dms/preferences", what: "sets her own contact preference", own: true, withoutPassword: personNotOwn, inspect: checkDMPreferences,
+			probe: func(*world, subject) probe { return put("/v1/dms/preferences", schema.DefaultDMPreferences()) }},
+		{route: "GET /v1/dms/settings", what: "reads the operator's server-wide DM switch", want: operatorOnly,
+			probe: func(*world, subject) probe { return get("/v1/dms/settings") }},
+		{route: "PUT /v1/dms/settings", what: "turns off DMs server-wide as a member", want: operatorOnly,
+			probe: func(*world, subject) probe {
+				return put("/v1/dms/settings", schema.DMServerSettingsV1{DMsEnabled: false})
+			}},
+		{route: "GET /v1/dms/snapshot", what: "recovers her own inbox and unread counts", own: true, withoutPassword: personNotOwn, inspect: checkDMSnapshot,
+			probe: func(*world, subject) probe { return get("/v1/dms/snapshot") }},
 		{route: "GET /v1/dms/{conversation}", what: "reads A's conversation by id", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
 			probe: func(_ *world, s subject) probe { return get("/v1/dms/" + id(s.id)) }},
+		{route: "GET /v1/dms/{conversation}/changes", what: "reads message changes in A's conversation", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+			probe: func(_ *world, s subject) probe { return get("/v1/dms/" + id(s.id) + "/changes") }},
+		{route: "PUT /v1/dms/{conversation}/read-state", what: "marks A's conversation as read", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+			probe: func(w *world, s subject) probe {
+				return put("/v1/dms/"+id(s.id)+"/read-state", schema.MarkReadRequestV1{LastReadID: w.a.dmMessageID})
+			}},
 		{route: "PUT /v1/dms/{conversation}/state", what: "hides A's conversation by id", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
 			probe: func(_ *world, s subject) probe {
 				return put("/v1/dms/"+id(s.id)+"/state", schema.SetDMStateRequestV1{State: schema.DMStateHidden})
@@ -60,6 +80,19 @@ func dmMatrixRows() []row {
 			probe: func(w *world, s subject) probe { return get(dmMessagesPath(w.b.dmID) + "?" + cursor.query + id(s.id)) }})
 	}
 	return rows
+}
+
+func checkDMPreferences(_ *world, _ api, body []byte) error {
+	var prefs schema.DMPreferencesV1
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&prefs); err != nil {
+		return fmt.Errorf("invalid DM preference response: %w", err)
+	}
+	if want := schema.DefaultDMPreferences(); prefs != want {
+		return fmt.Errorf("DM preference = %+v, want %+v", prefs, want)
+	}
+	return nil
 }
 
 var dmMessageRoutes = []struct {
@@ -180,7 +213,24 @@ func checkDMInbox(w *world, _ api, body []byte) error {
 	if err := page.Validate(); err != nil {
 		return err
 	}
-	for _, c := range page.Conversations {
+	return checkDMConversations(w, page.Conversations)
+}
+
+func checkDMSnapshot(w *world, _ api, body []byte) error {
+	var snapshot schema.DMSnapshotV1
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&snapshot); err != nil {
+		return fmt.Errorf("the snapshot is not a DM snapshot: %w", err)
+	}
+	if err := snapshot.Validate(); err != nil {
+		return err
+	}
+	return checkDMConversations(w, snapshot.Conversations)
+}
+
+func checkDMConversations(w *world, rows []schema.DMConversationV1) error {
+	for _, c := range rows {
 		if c.ID == w.a.dmID || !slices.Contains(c.ParticipantIDs, w.prober.id) {
 			return fmt.Errorf("the inbox holds conversation %d of %v", c.ID, c.ParticipantIDs)
 		}
