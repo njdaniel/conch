@@ -124,7 +124,7 @@ const (
 )
 
 // routePermissions is the permission each classPerm route needs (design
-// §7.2): 21 manage_members, 4 act_as_members and 5 manage_channels of the
+// §7.2): manage_members, act_as_members and manage_channels for the
 // operator routes, change_server_settings for the joining settings and the
 // permissions PUT, read_audit_log for the audit export.
 var routePermissions = map[string]schema.Permission{
@@ -148,6 +148,7 @@ var routePermissions = map[string]schema.Permission{
 	"POST /v1/principals/{id}/disable-invitees":                       schema.PermManageMembers,
 	"PUT /v1/principals/{id}/invite-permission":                       schema.PermManageMembers,
 	"PUT /v1/principals/{id}/voice-permission":                        schema.PermManageMembers,
+	"PUT /v1/principals/{id}/dm-permission":                           schema.PermManageMembers,
 	"PUT /v1/invites/settings":                                        schema.PermManageMembers,
 	"DELETE /v1/sign-in-links/{id}":                                   schema.PermManageMembers,
 	"POST /v1/principals/{id}/credentials":                            schema.PermActAsMembers,
@@ -522,6 +523,7 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/principals/{id}/disable-invitees": {classPerm, "/v1/principals/9999/disable-invitees", `{"dry_run":true}`, 404},
 	"PUT /v1/principals/{id}/invite-permission": {classPerm, "/v1/principals/9999/invite-permission", `{"may_invite":false}`, 404},
 	"PUT /v1/principals/{id}/voice-permission":  {classPerm, "/v1/principals/9999/voice-permission", `{"voice_allowed":false}`, 404},
+	"PUT /v1/principals/{id}/dm-permission":     {classPerm, "/v1/principals/9999/dm-permission", `{"dm_allowed":false}`, 404},
 	"GET /v1/invites/settings":                  {classOp, "/v1/invites/settings", "", 200},
 	"PUT /v1/invites/settings":                  {classPerm, "/v1/invites/settings", `{"paused":false}`, 200},
 	// Sign-in links (issue #493). The create names a principal that does not
@@ -945,8 +947,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				if isDeviceLinkRoute(rt.pattern) {
 					want = http.StatusForbidden // accounts_require_auth: no account to add a device to
 				}
-				if rt.pattern == "GET /v1/events/person/ws" || strings.Contains(rt.pattern, " /v1/dms") {
-					want = http.StatusBadRequest // dm_require_auth: no person to hold a stream or a conversation (issues #2040, #2019)
+				if rt.pattern == "GET /v1/events/person/ws" || strings.Contains(rt.pattern, " /v1/dms") ||
+					rt.pattern == "PUT /v1/principals/{id}/dm-permission" {
+					want = http.StatusBadRequest // dm_require_auth: these routes require an authenticated person.
 				}
 				rec := f.do(t, routeMethod(rt.pattern), exp.path, "", exp.body)
 				if rec.Code != want {

@@ -243,6 +243,9 @@ func guestRows() []row {
 		refused("PUT /v1/principals/{id}/voice-permission", "switches her own voice on", operatorOnly, func(w *world) probe {
 			return put("/v1/principals/"+id(w.prober.id)+"/voice-permission", schema.VoicePermissionRequestV1{VoiceAllowed: true})
 		}),
+		refused("PUT /v1/principals/{id}/dm-permission", "switches her own DMs on", operatorOnly, func(w *world) probe {
+			return put("/v1/principals/"+id(w.prober.id)+"/dm-permission", schema.DMPermissionRequestV1{DMAllowed: true})
+		}),
 		refused("PUT /v1/join/settings", "opens the bare address wider", operatorOnly, func(*world) probe {
 			return put("/v1/join/settings", schema.PutJoinSettingsRequestV1{MaxGuests: ptr(int64(schema.MaxMaxGuests))})
 		}),

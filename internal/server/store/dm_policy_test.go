@@ -526,6 +526,20 @@ func TestDMSettings(t *testing.T) {
 	if _, err := f.s.SetDMAllowed(ctx, "system", 0, 99999, false, f.tick()); !errors.Is(err, ErrPrincipalNotFound) {
 		t.Errorf("nobody switched: %v", err)
 	}
+	t.Run("hidden target", func(t *testing.T) {
+		f.hide(t, f.dave)
+		audits := f.auditCount(t)
+		changed, err := f.s.SetDMAllowed(ctx, "system", 0, f.dave.ID, false, f.tick())
+		if changed || !errors.Is(err, ErrPrincipalNotFound) {
+			t.Fatalf("SetDMAllowed for hidden target = %t, %v; want false, ErrPrincipalNotFound", changed, err)
+		}
+		if on, err := f.s.DMsEnabledFor(ctx, f.dave.ID); err != nil || !on {
+			t.Errorf("hidden target DMs enabled = %t, %v; want true, nil", on, err)
+		}
+		if f.auditCount(t) != audits {
+			t.Error("the refused write was audited")
+		}
+	})
 
 	audits = f.auditCount(t)
 	for i, wantChanged := range []bool{true, false} {

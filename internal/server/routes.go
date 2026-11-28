@@ -400,6 +400,7 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/principals/{id}/invite-permission", accessPermission, hf(s.handleInvitePermission)).needs(schema.PermManageMembers),
 		// A person's voice switch (issue #984): immediate effect on live media.
 		rt("PUT /v1/principals/{id}/voice-permission", accessPermission, hf(s.handleVoicePermission)).needs(schema.PermManageMembers),
+		rt("PUT /v1/principals/{id}/dm-permission", accessPermission, hf(s.handlePutDMPermission)).needs(schema.PermManageMembers),
 		rt("GET /v1/invites/settings", accessOperator, hf(s.handleGetInviteSettings)),
 		rt("PUT /v1/invites/settings", accessPermission, hf(s.handlePutInviteSettings)).needs(schema.PermManageMembers),
 		// Sign-in links (issue #493): an operator makes a one-time link that
@@ -509,6 +510,7 @@ var recentAuthRoutes = map[string]reauthRule{
 	"POST /v1/principals/{id}/disable-invitees":                    reauthAlways,
 	"PUT /v1/principals/{id}/invite-permission":                    reauthAlways,
 	"PUT /v1/principals/{id}/voice-permission":                     reauthAlways,
+	"PUT /v1/principals/{id}/dm-permission":                        reauthAlways,
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
 	"POST /v1/principals/{id}/sign-in-links":                       reauthAlways,

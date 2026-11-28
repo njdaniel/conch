@@ -394,9 +394,13 @@ func TestPrivateCallAuthorityLossCommitsTerminalState(t *testing.T) {
 			_, err := f.srv.store.SetVoiceAllowed(ctx, "system", 0, peerID, false)
 			return err
 		}},
-		{"DMs off for a participant", func(f *authFixture, peerID int64) error {
-			_, err := f.srv.store.SetDMAllowed(ctx, "system", 0, peerID, false, f.srv.now())
-			return err
+		{"DMs off for a participant via HTTP", func(f *authFixture, peerID int64) error {
+			path := fmt.Sprintf("/v1/principals/%d/dm-permission", peerID)
+			rec := f.do(t, http.MethodPut, path, f.rootTok, `{"dm_allowed":false}`)
+			if rec.Code != http.StatusOK {
+				return fmt.Errorf("switch = %d %s, want 200", rec.Code, rec.Body)
+			}
+			return nil
 		}},
 		{"DMs off for the server", func(f *authFixture, _ int64) error {
 			_, err := f.srv.store.SetDMServerSettings(ctx, "system", 0, schema.DMServerSettingsV1{}, f.srv.now())
@@ -445,5 +449,26 @@ func TestPrivateCallAuthorityLossCommitsTerminalState(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestDMPermissionCommitsWhenPrivateCallRevocationFails(t *testing.T) {
+	f, bob, _, _ := privateCallHTTPFixture(t)
+	call := decodePrivateCallResponse(t, f.do(t, http.MethodPost, privateCallTestPair,
+		f.aliceTok, `{"action_id":"ring"}`), http.StatusCreated).Call
+	db := privateCallFixtureDB(t, f)
+	if _, err := db.ExecContext(t.Context(), `CREATE TRIGGER reject_call_update BEFORE UPDATE ON private_calls
+		BEGIN SELECT RAISE(ABORT, 'test revocation failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	path := fmt.Sprintf("/v1/principals/%d/dm-permission", bob.ID)
+	if rec := f.do(t, http.MethodPut, path, f.rootTok, `{"dm_allowed":false}`); rec.Code != http.StatusOK {
+		t.Fatalf("switch with failed call update = %d %s, want 200", rec.Code, rec.Body)
+	}
+	assertStoredCallState(t, f, call.ID, schema.PrivateCallStateRinging, call.Revision)
+	enabled, err := f.srv.store.DMsEnabledFor(t.Context(), bob.ID)
+	if err != nil || enabled {
+		t.Fatalf("DMs enabled after failed call update = %t, %v, want false", enabled, err)
 	}
 }
