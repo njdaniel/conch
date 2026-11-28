@@ -2,6 +2,8 @@ import {
   disablePrincipalResponseV1,
   dmConversationV1,
   dmFileV1,
+  dmPermissionRequestV1,
+  dmPermissionResponseV1,
   dmPreferencesV1,
   dmReadStateV1,
   dmSnapshotV1,
@@ -353,6 +355,7 @@ export const operations = {
   // desktop renderer's hands, as every credential is.
   setRole: op('PUT', '/v1/principals/{id}/role', 'bearer', { request: check(roleChangeRequestV1), response: reply(roleChangeResponseV1) }),
   setVoicePermission: op('PUT', '/v1/principals/{id}/voice-permission', 'bearer', { request: check(voicePermissionRequestV1), response: reply(voicePermissionResponseV1) }),
+  setDmPermission: op('PUT', '/v1/principals/{id}/dm-permission', 'bearer', { request: check(dmPermissionRequestV1), response: reply(dmPermissionResponseV1) }),
   setInvitePermission: op('PUT', '/v1/principals/{id}/invite-permission', 'bearer', { request: check(invitePermissionRequestV1) }),
   hidePrincipal: op('POST', '/v1/principals/{id}/hide', 'bearer', { response: reply(hidePrincipalResponseV1) }),
   // 200 with what the person issued to others (issue #1464), or 204 from an older server.

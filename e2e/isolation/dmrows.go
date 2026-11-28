@@ -50,6 +50,10 @@ func dmMatrixRows() []row {
 			probe: func(*world, subject) probe {
 				return put("/v1/dms/settings", schema.DMServerSettingsV1{DMsEnabled: false})
 			}},
+		{route: "PUT /v1/principals/{id}/dm-permission", what: "switches an A tester's DMs off", pick: aMember, want: operatorOnly,
+			probe: func(_ *world, s subject) probe {
+				return put("/v1/principals/"+id(s.id)+"/dm-permission", schema.DMPermissionRequestV1{DMAllowed: false})
+			}},
 		{route: "GET /v1/dms/snapshot", what: "recovers her own inbox and unread counts", own: true, withoutPassword: personNotOwn, inspect: checkDMSnapshot,
 			probe: func(*world, subject) probe { return get("/v1/dms/snapshot") }},
 		{route: "GET /v1/dms/{conversation}", what: "reads A's conversation by id", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,

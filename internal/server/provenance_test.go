@@ -131,7 +131,7 @@ func answerCode(t *testing.T, rec *httptest.ResponseRecorder) string {
 // what the route then answers is the route's own. An agent is refused first,
 // with 403 forbidden audited agents_use_mcp, never own_sign_in_required
 // (issue #2098). A guest's own credential passes provenance. For the
-// server-wide settings the access class runs first, and the route tests
+// operator switches the access class runs first, and the route tests
 // exercise provenance with an operator that has the required access.
 func TestSelfMadeCredentialRoutesRefuseOthers(t *testing.T) {
 	f := newProvenanceFixture(t)
@@ -228,6 +228,7 @@ func TestSelfMadeCredentialRoutesIncludeRequired(t *testing.T) {
 		"PUT /v1/dms/preferences",
 		"GET /v1/dms/settings",
 		"PUT /v1/dms/settings",
+		"PUT /v1/principals/{id}/dm-permission",
 		// The private call routes (#2030).
 		"POST /v1/dms/{conversation}/calls",
 		"GET /v1/dms/{conversation}/calls",
