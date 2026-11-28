@@ -162,8 +162,15 @@ func TestDMMessageSendAndHistory(t *testing.T) {
 
 	const firstBody = `{"body":"first message","client_nonce":"first"}`
 	first := post(base, firstBody, http.StatusCreated)
-	foreign := post(fmt.Sprintf("/v1/dms/%d/messages", other.ID), firstBody, http.StatusCreated)
+	otherBase := fmt.Sprintf("/v1/dms/%d/messages", other.ID)
+	otherFirst := post(otherBase, firstBody, http.StatusCreated)
+	post(otherBase, `{"body":"other second","client_nonce":"second"}`, http.StatusCreated)
+	foreign := post(otherBase, `{"body":"other third","client_nonce":"third"}`, http.StatusCreated)
 	last := post(base, `{"body":"second message","client_nonce":"second"}`, http.StatusCreated)
+	if first.Message.ID != 1 || otherFirst.Message.ID != 1 || last.Message.ID != 2 || foreign.Message.ID != 3 {
+		t.Fatalf("message IDs with interleaved sends: A = [%d %d], B = [%d … %d], want A = [1 2], B = [1 … 3]",
+			first.Message.ID, last.Message.ID, otherFirst.Message.ID, foreign.Message.ID)
+	}
 	if first.Replayed || first.Message.Body != "first message" || first.Message.AuthorID != a.p.ID ||
 		first.Message.ConversationID != conv.ID || first.Message.ClientNonce != "first" {
 		t.Fatalf("unexpected first send: %+v", first)
@@ -228,7 +235,7 @@ func TestDMMessageSendAndHistory(t *testing.T) {
 		fmt.Sprintf("?after=%d", foreign.Message.ID),
 		fmt.Sprintf("?order=desc&before=%d", foreign.Message.ID),
 	} {
-		// The author can read both conversations but cannot mix their cursors.
+		// B has issued 3, but A has no message at that anchor.
 		f.wantError(t, f.do(t, http.MethodGet, base+query, a.tok, ""), http.StatusBadRequest, "invalid_request")
 	}
 	legacy := f.do(t, http.MethodGet, "/v1/channels/general/messages", a.tok, "")

@@ -23,7 +23,7 @@ func testMarkers() *markers {
 func TestMarkerScan(t *testing.T) {
 	m := testMarkers()
 	m.id("message", "A's channel message", 8)
-	m.id("dm_message", "A's direct message", 9)
+	m.id(dmMessageKind(41), "A's direct message", 9)
 	for _, tc := range []struct {
 		name  string
 		body  string
@@ -36,10 +36,13 @@ func TestMarkerScan(t *testing.T) {
 		{"a refusal that names the channel nobody asked for", `{"code":"forbidden","message":"not a member of alpha-3fa2c1-9be1c2d4"}`,
 			asked{}, []string{"A's channel name"}},
 		{"A's message in a list", `{"messages":[{"id":9,"body":"hello alpha-3fa2c1-07aa51e0"}]}`, asked{}, []string{"A's message"}},
-		{"A's direct message in a list", `{"messages":[{"schema":"conch.dm_message.v1","id":9}]}`, asked{}, []string{"dm_message id 9"}},
-		{"a direct message sharing a channel message's id", `{"message":{"schema":"conch.dm_message.v1","id":8}}`, asked{}, nil},
-		{"a DM inbox's last message", `{"conversations":[{"schema":"conch.dm_conversation.v1","last_message_id":9}]}`, asked{}, []string{"dm_message id 9"}},
-		{"a DM inbox's read mark", `{"conversations":[{"schema":"conch.dm_conversation.v1","last_read_id":9}]}`, asked{}, []string{"dm_message id 9"}},
+		{"A's direct message in a list", `{"messages":[{"schema":"conch.dm_message.v1","conversation_id":41,"id":9}]}`, asked{}, []string{"A's direct message"}},
+		{"B's direct message sharing A's local id", `{"message":{"schema":"conch.dm_message.v1","conversation_id":42,"id":9}}`, asked{}, nil},
+		{"a direct message sharing a channel message's id", `{"message":{"schema":"conch.dm_message.v1","conversation_id":41,"id":8}}`, asked{}, nil},
+		{"A's last message in an inbox", `{"conversations":[{"schema":"conch.dm_conversation.v1","id":41,"last_message_id":9}]}`, asked{}, []string{"A's direct message"}},
+		{"B's last message and read mark in an inbox", `{"conversations":[{"schema":"conch.dm_conversation.v1","id":42,"last_message_id":9,"last_read_id":9}]}`, asked{}, nil},
+		{"A's inbox read mark", `{"conversations":[{"schema":"conch.dm_conversation.v1","id":41,"last_read_id":9}]}`, asked{}, []string{"A's direct message"}},
+		{"B's read state sharing A's local id", `{"schema":"conch.dm_read_state.v1","conversation_id":42,"last_read_id":9}`, asked{}, nil},
 		{"a search snippet cut short", `{"snippet":"…3fa2c1-07a…"}`, asked{}, []string{"A's message"}},
 		{"a highlight that splits the word", `{"snippet":"<b>alpha-3f</b>a2c1-07aa51e0"}`, asked{}, []string{"A's message"}},
 		{"five characters are not a piece", `{"snippet":"07aa5"}`, asked{}, nil},

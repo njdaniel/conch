@@ -17,9 +17,9 @@ import (
 // Both are refused the operator's server-wide switch.
 //
 // Bea names Ann and Abe's conversation and gets the same 404 dm_not_found
-// as for a conversation that never existed. When she uses their message ID
-// in her own conversation with Bob, the refusal also matches the answer
-// for a message that never existed.
+// as for a conversation that never existed. Their local message ID is also
+// absent from her empty conversation with Bob. Once she sends her first
+// message, it has ID 1 even though A has already sent a message.
 
 // bobOf is the B member the prober opens a conversation with: the first of
 // B's people who is not the prober. The route check's stand-in world has one
@@ -50,6 +50,10 @@ func dmMatrixRows() []row {
 			probe: func(*world, subject) probe {
 				return put("/v1/dms/settings", schema.DMServerSettingsV1{DMsEnabled: false})
 			}},
+		{route: "PUT /v1/principals/{id}/dm-permission", what: "switches an A tester's DMs off", pick: aMember, want: operatorOnly,
+			probe: func(_ *world, s subject) probe {
+				return put("/v1/principals/"+id(s.id)+"/dm-permission", schema.DMPermissionRequestV1{DMAllowed: false})
+			}},
 		{route: "GET /v1/dms/snapshot", what: "recovers her own inbox and unread counts", own: true, withoutPassword: personNotOwn, inspect: checkDMSnapshot,
 			probe: func(*world, subject) probe { return get("/v1/dms/snapshot") }},
 		{route: "GET /v1/dms/{conversation}", what: "reads A's conversation by id", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
@@ -70,16 +74,37 @@ func dmMatrixRows() []row {
 		rows = append(rows, row{route: r.route, what: r.what, pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
 			probe: func(w *world, s subject) probe { return r.probe(dmMessagesPath(s.id), w.a.dmMessageID) }})
 		if r.item {
-			rows = append(rows, row{route: r.route, what: "targets A's message in B's conversation", pick: aDMMessage, want: messageNotFound, withoutPassword: personNotOwn,
+			rows = append(rows, row{route: r.route, what: "targets an unissued message ID in B's empty conversation", pick: aDMMessage, want: messageNotFound, withoutPassword: personNotOwn,
 				probe: func(w *world, s subject) probe { return r.probe(dmMessagesPath(w.b.dmID), s.id) }})
 		}
 	}
 	for _, cursor := range []struct{ name, query string }{{"after", "after="}, {"before", "order=desc&before="}} {
-		rows = append(rows, row{route: "GET /v1/dms/{conversation}/messages", what: "pages B's conversation using A's message as " + cursor.name,
+		rows = append(rows, row{route: "GET /v1/dms/{conversation}/messages", what: "pages B's empty conversation using A's local message ID as " + cursor.name,
 			pick: aDMMessage, want: answer{http.StatusBadRequest, "invalid_request"}, withoutPassword: personNotOwn,
 			probe: func(w *world, s subject) probe { return get(dmMessagesPath(w.b.dmID) + "?" + cursor.query + id(s.id)) }})
 	}
+	rows = append(rows, row{route: "POST /v1/dms/{conversation}/messages", what: "sends the first message in B's conversation",
+		own: true, withoutPassword: personNotOwn, inspect: checkDMFirstSend,
+		probe: func(w *world, _ subject) probe {
+			return post(dmMessagesPath(w.b.dmID), schema.PostDMMessageRequestV1{Body: "B's first direct message", ClientNonce: "isolation-first"})
+		}})
 	return rows
+}
+
+func checkDMFirstSend(w *world, _ api, body []byte) error {
+	var sent schema.PostDMMessageResponseV1
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&sent); err != nil {
+		return err
+	}
+	if err := sent.Validate(); err != nil {
+		return err
+	}
+	if sent.Replayed || sent.Message.ConversationID != w.b.dmID || sent.Message.ID != 1 || sent.Message.AuthorID != w.prober.id {
+		return fmt.Errorf("first send in B's conversation returned %+v, want a new message at local ID 1", sent)
+	}
+	return nil
 }
 
 func checkDMPreferences(_ *world, _ api, body []byte) error {
@@ -120,7 +145,7 @@ func dmMessagesPath(conversation int64) string {
 }
 
 func aDMMessage(w *world) subject {
-	return subject{kind: "dm_message", id: w.a.dmMessageID}
+	return subject{kind: dmMessageKind(w.a.dmID), id: w.a.dmMessageID}
 }
 
 func (w *world) seedDMMessage(ann *member) error {
@@ -133,7 +158,7 @@ func (w *world) seedDMMessage(ann *member) error {
 		return fmt.Errorf("ann's direct message: %w", err)
 	}
 	w.a.dmMessageID = sent.Message.ID
-	w.marks.id("dm_message", "A's direct message", w.a.dmMessageID)
+	w.marks.id(dmMessageKind(w.a.dmID), "A's direct message", w.a.dmMessageID)
 	w.marks.str("A's direct message", body)
 	return nil
 }

@@ -64,11 +64,12 @@ var selfMadeCredentialRoutes = map[string]dmGuestPolicy{
 	"POST /v1/dms/{conversation}/messages":             dmGuestForbidden,
 	"PATCH /v1/dms/{conversation}/messages/{message}":  dmGuestForbidden,
 	"DELETE /v1/dms/{conversation}/messages/{message}": dmGuestForbidden,
-	// The caller's own contact preference and the operator's server switch (#2235).
-	"GET /v1/dms/preferences": dmGuestForbidden,
-	"PUT /v1/dms/preferences": dmGuestForbidden,
-	"GET /v1/dms/settings":    dmGuestForbidden,
-	"PUT /v1/dms/settings":    dmGuestForbidden,
+	// The caller's own contact preference and the operator's DM switches.
+	"GET /v1/dms/preferences":               dmGuestForbidden,
+	"PUT /v1/dms/preferences":               dmGuestForbidden,
+	"GET /v1/dms/settings":                  dmGuestForbidden,
+	"PUT /v1/dms/settings":                  dmGuestForbidden,
+	"PUT /v1/principals/{id}/dm-permission": dmGuestForbidden,
 	// DM recovery and the reader's own mark (#2022).
 	"GET /v1/dms/snapshot":                  dmGuestForbidden,
 	"GET /v1/dms/{conversation}/changes":    dmGuestForbidden,

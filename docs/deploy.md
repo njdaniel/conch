@@ -525,6 +525,14 @@ and [member-link changes](../CHANGELOG.md#010-alpha11---2026-11-02) before upgra
 an older server. The migration changes channel defaults, member history, voice
 and link-making. Other existing channels stay private.
 
+**DM message IDs (migration 58, #2236).** Upgrading renumbers existing direct
+messages from 1 within each conversation, in their original order, and
+translates read marks. Discard saved DM message IDs and history cursors, and
+reload any open DM client after the upgrade. Use fresh history to identify
+messages before editing or removing them. Rollback uses the pre-upgrade
+backup described below, which restores the previous IDs. Reload DM clients
+after rollback as well.
+
 Releases are tagged, built by `.github/workflows/release.yml`, and name themselves: `conchd version` and `/healthz` report the tag. `conch-upgrade.sh <tag> <instance>...`, as root (name **every** instance on the droplet: they share one binary, so one left out would start on the new release at its next restart, with no pre-upgrade backup; `conch-server upgrade <tag>` on your workstation names them all):
 
 1. downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`, and refuses unless they match (the same limit as step 3: corruption, not tampering);
