@@ -58,6 +58,11 @@ describe('the operation table', () => {
     expect(entry).toMatchObject({ method, path: '/v1/dms/preferences', auth: 'bearer' });
   });
 
+  it('binds the per-person DM switch to its authenticated operation', () => {
+    const entry = Object.entries(operations).find(([name]) => name === 'setDmPermission')?.[1];
+    expect(entry).toMatchObject({ method: 'PUT', path: '/v1/principals/{id}/dm-permission', auth: 'bearer' });
+  });
+
   it('has one entry per request: no method and path twice', () => {
     const seen = entries.map(([, entry]) => pattern(entry.method, entry.path));
     expect(new Set(seen).size).toBe(seen.length);
