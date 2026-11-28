@@ -367,13 +367,14 @@ func TestDMTablesRefuseWhatTheRulesForbid(t *testing.T) {
 	}{
 		{"moving a pair", `UPDATE dm_conversations SET hi = ? WHERE id = ?`, []any{f.carol.ID, conv.ID}},
 		{"deleting a pair", `DELETE FROM dm_conversations WHERE id = ?`, []any{conv.ID}},
-		{"a third member writing", `INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision) VALUES (?, ?, 'x', 1, 'z', 99)`, []any{conv.ID, f.carol.ID}},
+		{"a third member writing", `INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision, sequence) VALUES (?, ?, 'x', 1, 'z', 99, 2)`, []any{conv.ID, f.carol.ID}},
 		{"a third member's view", `INSERT INTO dm_viewer_state (principal_id, conversation_id, state, updated_at) VALUES (?, ?, 'open', 1)`, []any{f.carol.ID, conv.ID}},
 		{"a third member's upload", `INSERT INTO dm_files (conversation_id, uploader_id, filename, media_type, size, sha256, created_at) VALUES (?, ?, 'f', 't', 1, ?, 1)`, []any{conv.ID, f.carol.ID, fmt.Sprintf("%064d", 1)}},
-		{"moving a message", `UPDATE direct_messages SET conversation_id = 99 WHERE id = ?`, []any{msg.ID}},
-		{"changing an author", `UPDATE direct_messages SET author_id = ? WHERE id = ?`, []any{b, msg.ID}},
-		{"deleting a message", `DELETE FROM direct_messages WHERE id = ?`, []any{msg.ID}},
-		{"another person's removal", `INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at) VALUES (?, ?, ?, 1)`, []any{msg.ID, conv.ID, b}},
+		{"moving a message", `UPDATE direct_messages SET conversation_id = 99 WHERE conversation_id = ? AND sequence = ?`, []any{conv.ID, msg.ID}},
+		{"changing an author", `UPDATE direct_messages SET author_id = ? WHERE conversation_id = ? AND sequence = ?`, []any{b, conv.ID, msg.ID}},
+		{"deleting a message", `DELETE FROM direct_messages WHERE conversation_id = ? AND sequence = ?`, []any{conv.ID, msg.ID}},
+		{"another person's removal", `INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at)
+			SELECT id, conversation_id, ?, 1 FROM direct_messages WHERE conversation_id = ? AND sequence = ?`, []any{b, conv.ID, msg.ID}},
 		{"a state outside the vocabulary", `UPDATE dm_viewer_state SET state = 'gone' WHERE conversation_id = ?`, []any{conv.ID}},
 	} {
 		if err := exec(c.sql, c.args...); err == nil {
@@ -401,11 +402,8 @@ func TestDMIDSpacesAreSeparate(t *testing.T) {
 	}
 	m1 := f.send(t, ab, f.alice, "to bob")
 	m2 := f.send(t, ac, f.alice, "to carol")
-	if m1.ID == m2.ID {
-		t.Fatalf("two messages share id %d", m1.ID)
-	}
-	if m1.ID != 1 {
-		t.Errorf("first DM message id = %d, want 1 despite existing channel messages", m1.ID)
+	if m1.ID != 1 || m2.ID != 1 {
+		t.Errorf("first DM message IDs = %d and %d, want 1 in each conversation", m1.ID, m2.ID)
 	}
 	for _, c := range []DMConversation{ab, ac} {
 		if c.ID <= 0 || c.ID > dmMaxConversationID {
@@ -537,7 +535,7 @@ func TestInsertAndListDMMessages(t *testing.T) {
 		}
 		want = append(want, f.send(t, conv, who, fmt.Sprintf("m%d", i)).ID)
 	}
-	foreign := f.send(t, other, f.alice, "elsewhere")
+	f.send(t, other, f.alice, "elsewhere")
 	ids := func(ms []DMMessage) []int64 {
 		out := []int64{}
 		for _, m := range ms {
@@ -574,12 +572,12 @@ func TestInsertAndListDMMessages(t *testing.T) {
 		t.Errorf("bob lists alice and carol's conversation: %v", err)
 	}
 	for _, page := range []MessagePage{
-		{After: foreign.ID},
-		{Before: foreign.ID, NewestFirst: true},
-		{After: foreign.ID + 1},
+		{After: want[1]},
+		{Before: want[1], NewestFirst: true},
+		{After: want[len(want)-1] + 1},
 	} {
-		if _, err := f.s.ListDMMessagesPage(ctx, f.alice.ID, conv.ID, page, 5); err == nil {
-			t.Errorf("page accepted cursor outside the requested conversation: %+v", page)
+		if _, err := f.s.ListDMMessagesPage(ctx, f.alice.ID, other.ID, page, 5); !errors.Is(err, ErrDMHistoryCursor) {
+			t.Errorf("page with unissued cursor %+v: %v, want %v", page, err, ErrDMHistoryCursor)
 		}
 	}
 	// The nonce shows on its author's copy only.
@@ -800,7 +798,8 @@ func TestEditDMMessage(t *testing.T) {
 		t.Errorf("peer reads %+v, %v", got, err)
 	}
 	var revs []string
-	rows, err := f.s.db.Query("SELECT body FROM direct_message_revisions WHERE message_id = ? ORDER BY revision", msg.ID)
+	rows, err := f.s.db.Query(`SELECT r.body FROM direct_message_revisions r JOIN direct_messages m ON r.message_id = m.id
+		WHERE m.conversation_id = ? AND m.sequence = ? ORDER BY r.revision`, conv.ID, msg.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -891,7 +890,7 @@ func TestRemoveDMMessage(t *testing.T) {
 	if _, err := f.s.db.Exec("DELETE FROM direct_message_removals"); err == nil {
 		t.Error("a removal could be deleted")
 	}
-	if _, err := f.s.db.Exec("UPDATE direct_messages SET body = 'x' WHERE id = ?", msg.ID); err == nil {
+	if _, err := f.s.db.Exec("UPDATE direct_messages SET body = 'x' WHERE conversation_id = ? AND sequence = ?", conv.ID, msg.ID); err == nil {
 		t.Error("a removed message's row could be rewritten")
 	}
 }
@@ -930,9 +929,8 @@ func TestMarkDMReadClampsLikeAChannel(t *testing.T) {
 	if same := mark(m2.ID); !same.UpdatedAt.Equal(first.UpdatedAt) {
 		t.Errorf("the same mark moved updated_at: %v -> %v", first.UpdatedAt, same.UpdatedAt)
 	}
-	// A mark above the newest message, or at another conversation's message,
-	// is the newest message here, so it can not probe for ids.
-	for _, id := range []int64{foreign.ID + 1000, foreign.ID} {
+	// A mark above the newest message is clamped to the newest message here.
+	for _, id := range []int64{foreign.ID + 1000, own.ID + 1} {
 		if m := mark(id); m.LastReadID != own.ID || m.Unread != 0 {
 			t.Errorf("mark %d = %+v, want clamped to %d with nothing unread", id, m, own.ID)
 		}
