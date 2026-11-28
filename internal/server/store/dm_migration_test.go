@@ -2,10 +2,12 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -13,7 +15,7 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// dmObjectNames lists the tables migration 53 makes.
+// dmObjectNames lists the tables of the DM store.
 func dmObjectNames(t *testing.T, s *Store) []string {
 	t.Helper()
 	rows, err := s.db.Query(`SELECT name FROM sqlite_master
@@ -39,11 +41,8 @@ var wantDMTables = []string{
 	"dm_contact_preferences", "dm_conversations", "dm_files", "dm_read_marks", "dm_viewer_state",
 }
 
-// dmDropStatements undo migrations 55, 54 and 53, children before parents. The tests
-// that rewind a database to an older version to run a migration on it (the
-// topic, community, issued-by and author-removal ones) run them first, as each
-// later migration's author has added theirs: the rewind must leave no object
-// of a migration the old version has not made.
+// dmDropStatements removes the DM and call objects, children before parents,
+// for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
 	"DROP TABLE call_room_holders", // migration 56 (issue #2032)
 	"DROP TABLE call_rooms",
@@ -134,6 +133,134 @@ func dmSnapshot(t *testing.T, s *Store, viewers ...Principal) map[int64][]DMMess
 	return out
 }
 
+func TestDMMigrationRenumbersMessageIDs(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "conch.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
+	// Recreate the schema a database has just before migration 58.
+	dropDMObjects(t, s, 52)
+	for i := 52; i < 57; i++ {
+		if err := s.applyMigration(ctx, i); err != nil {
+			t.Fatalf("installing migration %d in the fixture: %v", i+1, err)
+		}
+	}
+	var people [4]int64
+	for i, name := range []string{"alice", "bob", "carol", "dave"} {
+		p, err := s.CreatePrincipal(ctx, PrincipalHuman, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		people[i] = p.ID
+	}
+	alice, bob, carol, dave := people[0], people[1], people[2], people[3]
+	exec := func(stmt string, args ...any) {
+		t.Helper()
+		if _, err := s.db.ExecContext(ctx, stmt, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Date(2026, 11, 20, 9, 0, 0, 0, time.UTC)
+	at := now.UnixMilli()
+	exec(`INSERT INTO dm_conversations (id, lo, hi, created_at) VALUES (41, ?, ?, ?), (42, ?, ?, ?), (43, ?, ?, ?)`,
+		alice, bob, at, carol, dave, at, alice, dave, at)
+	exec(`INSERT INTO dm_viewer_state (principal_id, conversation_id, state, updated_at) VALUES (?, 43, 'open', ?)`, alice, at)
+	exec(`INSERT INTO direct_messages (id, conversation_id, author_id, body, created_at, edited_at, client_nonce, revision) VALUES
+		(10, 41, ?, 'first', ?, NULL, 'first', 1),
+		(20, 42, ?, 'removed words', ?, NULL, 'removed', 3),
+		(30, 41, ?, 'edited words', ?, ?, 'edited', 4),
+		(40, 42, ?, 'fourth', ?, NULL, 'fourth', 2),
+		(50, 41, ?, 'last', ?, NULL, 'last', 3)`, alice, at, carol, at, alice, at, at+1, dave, at, alice, at)
+	exec(`INSERT INTO direct_message_revisions (message_id, revision, body, created_at)
+		VALUES (30, 1, 'original words', ?), (30, 2, 'edited words', ?)`, at, at+1)
+	exec(`INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at) VALUES (20, 42, ?, ?)`, carol, at+2)
+	exec(`INSERT INTO dm_files (id, conversation_id, uploader_id, filename, media_type, size, sha256, created_at)
+		VALUES (1, 41, ?, 'a.png', 'image/png', 1, ?, ?), (2, 42, ?, 'b.png', 'image/png', 1, ?, ?)`,
+		alice, fmt.Sprintf("%064d", 1), at, dave, fmt.Sprintf("%064d", 2), at)
+	exec(`UPDATE dm_files SET message_id = 30 WHERE id = 1`)
+	exec(`UPDATE dm_files SET message_id = 40 WHERE id = 2`)
+	exec(`INSERT INTO dm_read_marks (principal_id, conversation_id, last_read_id, updated_at)
+		VALUES (?, 41, 30, ?), (?, 42, 20, ?)`, bob, at+2, carol, at+3)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	upgraded, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = upgraded
+	for _, tc := range []struct {
+		conversation, viewer int64
+		want                 []int64
+	}{
+		{41, bob, []int64{1, 2, 3}},
+		{42, carol, []int64{1, 2}},
+	} {
+		rows, err := s.ListDMMessagesPage(ctx, tc.viewer, tc.conversation, MessagePage{}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ids []int64
+		for _, m := range rows {
+			ids = append(ids, m.ID)
+		}
+		if !slices.Equal(ids, tc.want) {
+			t.Fatalf("conversation %d after upgrade has IDs %v, want %v", tc.conversation, ids, tc.want)
+		}
+		mark, err := s.DMReadMarkFor(ctx, tc.viewer, tc.conversation)
+		if err != nil || mark.LastReadID != tc.want[len(tc.want)-2] || mark.Unread != 1 || !mark.UpdatedAt.After(now) {
+			t.Errorf("conversation %d remapped read mark = %+v, %v", tc.conversation, mark, err)
+		}
+	}
+	changes, err := s.ListDMChanges(ctx, bob, 41, 2, 10)
+	if err != nil || len(changes) != 2 || changes[0].ID != 3 || changes[0].Revision != 3 ||
+		changes[1].ID != 2 || changes[1].Revision != 4 || !slices.Equal(changes[1].FileIDs, []int64{1}) ||
+		changes[1].Body != "edited words" || !changes[1].EditedAt.Equal(now.Add(time.Millisecond)) {
+		t.Errorf("conversation 41 changes = %+v, %v", changes, err)
+	}
+	changes, err = s.ListDMChanges(ctx, carol, 42, 0, 10)
+	if err != nil || len(changes) != 2 || changes[0].ID != 2 || !slices.Equal(changes[0].FileIDs, []int64{2}) ||
+		changes[1].ID != 1 || !changes[1].Removed || changes[1].Body != schema.MessageRemovedByAuthorBody {
+		t.Errorf("conversation 42 changes = %+v, %v", changes, err)
+	}
+	hits, err := s.SearchDMMessages(ctx, bob, 41, []string{"edited"}, 3, 5)
+	if err != nil || len(hits) != 1 || hits[0].ID != 2 {
+		t.Errorf("search with a local cursor = %+v, %v", hits, err)
+	}
+	hits, err = s.SearchDMMessages(ctx, carol, 42, []string{"removed"}, 0, 5)
+	if err != nil || len(hits) != 0 {
+		t.Errorf("removed words after upgrade = %+v, %v", hits, err)
+	}
+	msg, replayed, err := s.InsertDMMessage(ctx, DMPost{ConversationID: 41, AuthorID: alice, Body: "original words",
+		ClientNonce: "edited", FileIDs: []int64{1}}, now.Add(time.Second))
+	if err != nil || !replayed || msg.ID != 2 || msg.Body != "edited words" {
+		t.Errorf("replaying an edited send after upgrade = %+v, %v, %v", msg, replayed, err)
+	}
+	edit, err := s.EditDMMessage(ctx, alice, 41, 2, "edited again", func() time.Time { return now.Add(time.Second) })
+	if err != nil || !edit.Changed || edit.Message.Revision != 5 || !slices.Equal(edit.Message.FileIDs, []int64{1}) {
+		t.Errorf("edit at local ID 2 in conversation 41 = %+v, %v", edit, err)
+	}
+	removal, err := s.RemoveDMMessage(ctx, dave, 42, 2, now.Add(time.Second))
+	if err != nil || !removal.Changed || removal.Message.ID != 2 || !removal.Message.Removed || len(removal.Message.FileIDs) != 0 {
+		t.Errorf("remove at local ID 2 in conversation 42 = %+v, %v", removal, err)
+	}
+	msg, err = s.DMMessageFor(ctx, bob, 41, 2)
+	if err != nil || msg.Body != "edited again" || !slices.Equal(msg.FileIDs, []int64{1}) {
+		t.Errorf("conversation 41 after removing from conversation 42 = %+v, %v", msg, err)
+	}
+	for _, tc := range []struct{ conversation, author, want int64 }{{41, alice, 4}, {42, carol, 3}, {43, alice, 1}} {
+		msg, replayed, err := s.InsertDMMessage(ctx, DMPost{ConversationID: tc.conversation, AuthorID: tc.author,
+			Body: "next", ClientNonce: "next"}, now.Add(time.Second))
+		if err != nil || replayed || msg.ID != tc.want {
+			t.Errorf("next send in conversation %d = %+v, %v, %v, want ID %d", tc.conversation, msg, replayed, err, tc.want)
+		}
+	}
+}
+
 // The migration is purely additive: a database from before it keeps its
 // channels, its messages and its whispers exactly, gains the DM tables empty,
 // and then holds DMs; reopening changes nothing, and a restored copy of the
@@ -190,7 +317,7 @@ func TestDMMigrationUpgradeReopenAndRestore(t *testing.T) {
 	}
 
 	// Make it a database from before migration 53, the DM store: found by
-	// position, since later migrations (54, the contact policy; 55, the private calls) follow it.
+	// position, so the same rewind works as later migrations are added.
 	preDM := -1
 	for i, m := range migrations {
 		if len(m) > 0 && &m[0] == &dmMigration[0] {

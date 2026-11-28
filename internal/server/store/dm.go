@@ -376,18 +376,23 @@ func (s *Store) insertDMMessage(ctx context.Context, post DMPost, credential *in
 				return err
 			}
 		}
+		newest, err := dmNewestMessageIDTx(ctx, tx, post.ConversationID)
+		if err != nil {
+			return err
+		}
+		id := newest + 1
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision) VALUES (?, ?, ?, ?, ?, ?)`,
-			post.ConversationID, post.AuthorID, post.Body, now.UnixMilli(), post.ClientNonce, rev)
+			`INSERT INTO direct_messages (conversation_id, sequence, author_id, body, created_at, client_nonce, revision) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			post.ConversationID, id, post.AuthorID, post.Body, now.UnixMilli(), post.ClientNonce, rev)
 		if err != nil {
 			return fmt.Errorf("store: write message in conversation %d: %w", post.ConversationID, err)
 		}
-		id, err := res.LastInsertId()
+		rowID, err := res.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("store: write message in conversation %d: %w", post.ConversationID, err)
 		}
 		for i, fid := range post.FileIDs {
-			if _, err := tx.ExecContext(ctx, `UPDATE dm_files SET position = ?, message_id = ? WHERE id = ?`, i, id, fid); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE dm_files SET position = ?, message_id = ? WHERE id = ?`, i, rowID, fid); err != nil {
 				return fmt.Errorf("store: attach file %d to message %d: %w", fid, id, err)
 			}
 		}
@@ -458,54 +463,54 @@ func (s *Store) editDMMessage(ctx context.Context, editor, convID, messageID int
 		if err != nil {
 			return err
 		}
-		author, removed, cur, created, edited, revisions, err := dmEditStateTx(ctx, tx, convID, messageID)
+		state, err := dmEditStateTx(ctx, tx, convID, messageID)
 		if err != nil {
 			return err
 		}
-		if author != editor {
+		if state.author != editor {
 			return ErrDMNotAuthor
 		}
 		if strings.TrimSpace(body) == "" {
 			return ErrDMEmptyBody
 		}
-		if removed {
+		if state.removed {
 			return ErrMessageNotEditable
 		}
 		if err := dmContactTx(ctx, tx, editor, row.peer(editor), dmActSend); err != nil {
 			return err
 		}
-		if body == cur {
+		if body == state.body {
 			msg, err := dmMessageTx(ctx, tx, convID, editor, messageID)
 			out = DMMessageEdit{Message: msg}
 			return err
 		}
 		now = now.Truncate(time.Millisecond)
-		if now.UnixMilli()-created.UnixMilli() > schema.MessageEditWindowSeconds*1000 {
+		if now.UnixMilli()-state.created.UnixMilli() > schema.MessageEditWindowSeconds*1000 {
 			return ErrMessageEditWindowClosed
 		}
-		if revisions > 0 && revisions-1 >= schema.MaxMessageEdits {
+		if state.revisions > schema.MaxMessageEdits {
 			return ErrMessageEditLimitReached
 		}
-		if revisions == 0 {
+		if state.revisions == 0 {
 			if _, err := tx.ExecContext(ctx,
 				"INSERT INTO direct_message_revisions (message_id, revision, body, created_at) VALUES (?, 1, ?, ?)",
-				messageID, cur, created.UnixMilli()); err != nil {
+				state.rowID, state.body, state.created.UnixMilli()); err != nil {
 				return fmt.Errorf("store: keep the text of message %d as posted: %w", messageID, err)
 			}
-			revisions = 1
+			state.revisions = 1
 		}
-		floor := created
-		if !edited.IsZero() {
-			floor = edited
+		floor := state.created
+		if !state.edited.IsZero() {
+			floor = state.edited
 		}
 		at := now
 		if !at.After(floor) {
 			at = floor.Add(time.Millisecond)
 		}
-		revision := revisions + 1
+		revision := state.revisions + 1
 		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO direct_message_revisions (message_id, revision, body, created_at) VALUES (?, ?, ?, ?)",
-			messageID, revision, body, at.UnixMilli()); err != nil {
+			state.rowID, revision, body, at.UnixMilli()); err != nil {
 			return fmt.Errorf("store: keep revision %d of message %d: %w", revision, messageID, err)
 		}
 		rev, err := dmNextRevisionTx(ctx, tx, convID)
@@ -514,7 +519,7 @@ func (s *Store) editDMMessage(ctx context.Context, editor, convID, messageID int
 		}
 		res, err := tx.ExecContext(ctx,
 			"UPDATE direct_messages SET body = ?, edited_at = ?, revision = ? WHERE id = ? AND conversation_id = ? AND author_id = ?",
-			body, at.UnixMilli(), rev, messageID, convID, editor)
+			body, at.UnixMilli(), rev, state.rowID, convID, editor)
 		if err != nil {
 			return fmt.Errorf("store: edit message %d: %w", messageID, err)
 		}
@@ -568,7 +573,7 @@ func (s *Store) removeDMMessage(ctx context.Context, remover, convID, messageID 
 		if _, err := dmViewTx(ctx, tx, remover, convID); err != nil {
 			return err
 		}
-		author, removed, err := dmMessageAuthorTx(ctx, tx, convID, messageID)
+		rowID, author, removed, err := dmMessageAuthorTx(ctx, tx, convID, messageID)
 		if err != nil {
 			return err
 		}
@@ -582,12 +587,12 @@ func (s *Store) removeDMMessage(ctx context.Context, remover, convID, messageID 
 			}
 			// The revision moves first: a tombstone freezes the row.
 			if _, err := tx.ExecContext(ctx,
-				"UPDATE direct_messages SET revision = ? WHERE id = ?", rev, messageID); err != nil {
+				"UPDATE direct_messages SET revision = ? WHERE conversation_id = ? AND id = ?", rev, convID, rowID); err != nil {
 				return fmt.Errorf("store: remove message %d: %w", messageID, err)
 			}
 			if _, err := tx.ExecContext(ctx,
 				"INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at) VALUES (?, ?, ?, ?)",
-				messageID, convID, remover, now.Truncate(time.Millisecond).UnixMilli()); err != nil {
+				rowID, convID, remover, now.Truncate(time.Millisecond).UnixMilli()); err != nil {
 				return fmt.Errorf("store: remove message %d: %w", messageID, err)
 			}
 		}

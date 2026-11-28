@@ -11,7 +11,7 @@ import (
 )
 
 // dmMessageFromStore uses the store's viewer-specific projection, including the
-// tombstone for a removal and the nonce only for the author.
+// conversation-local message ID, tombstones and author-only nonces.
 func dmMessageFromStore(m store.DMMessage) schema.DMMessageV1 {
 	doc := schema.DMMessageV1{
 		Schema:         schema.DMMessageSchemaV1,

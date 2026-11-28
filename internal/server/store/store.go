@@ -1188,6 +1188,8 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// 56 and 57: private-call media rooms and the retired-room sweep (#2032).
 	privateCallMediaMigration,
 	privateCallMediaWatchMigration,
+	// 58: per-conversation direct message IDs (#2236).
+	dmSequenceMigration,
 }
 
 // migrationSteps holds Go code that runs inside a migration's transaction

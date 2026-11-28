@@ -235,14 +235,15 @@ func TestDMSyncSnapshotAndCursors(t *testing.T) {
 		t.Fatalf("changes at current revision = %+v", empty)
 	}
 	f.wantError(t, f.do(t, http.MethodGet, path+"/changes?after=4", a.tok, ""), http.StatusBadRequest, "invalid_request")
-	f.wantError(t, f.do(t, http.MethodPut, path+"/read-state", a.tok, fmt.Sprintf(`{"last_read_id":%d}`, foreign.ID)), http.StatusBadRequest, "invalid_request")
-	var mark, lower, clamped schema.DMReadStateV1
+	var mark, lower, clamped, otherMark schema.DMReadStateV1
 	mustDMReply(t, f, a, http.MethodPut, path+"/read-state", fmt.Sprintf(`{"last_read_id":%d}`, first.ID), http.StatusOK, &mark)
 	mustDMReply(t, f, a, http.MethodPut, path+"/read-state", `{"last_read_id":0}`, http.StatusOK, &lower)
+	mustDMReply(t, f, a, http.MethodPut, otherPath+"/read-state", fmt.Sprintf(`{"last_read_id":%d}`, last.ID), http.StatusOK, &otherMark)
 	mustDMReply(t, f, a, http.MethodPut, path+"/read-state", fmt.Sprintf(`{"last_read_id":%d}`, last.ID+1000), http.StatusOK, &clamped)
 	if mark.LastReadID != first.ID || mark.Unread != 1 || lower.LastReadID != first.ID || lower.Unread != mark.Unread ||
-		clamped.LastReadID != last.ID || clamped.Unread != 0 {
-		t.Fatalf("first = %+v, lower = %+v, clamped = %+v", mark, lower, clamped)
+		clamped.LastReadID != last.ID || clamped.Unread != 0 || otherMark.ConversationID != ac.ID ||
+		otherMark.LastReadID != foreign.ID || otherMark.LastReadID != first.ID || otherMark.Unread != 0 {
+		t.Fatalf("first = %+v, lower = %+v, clamped = %+v, other = %+v", mark, lower, clamped, otherMark)
 	}
 }
 
