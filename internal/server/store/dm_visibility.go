@@ -272,30 +272,28 @@ func (s *Store) DMConversationFor(ctx context.Context, viewer, convID int64) (DM
 	return out, err
 }
 
-// dmLivePairTx starts with the retained-history check, then applies the live
-// pair's block rule. A missing or invisible conversation has no live access.
-func dmLivePairTx(ctx context.Context, tx execer, viewer, convID int64) (dmRow, bool, error) {
-	row, err := dmViewTx(ctx, tx, viewer, convID)
-	if errors.Is(err, ErrDMNotFound) {
-		return dmRow{}, false, nil
-	}
-	if err != nil {
-		return dmRow{}, false, err
-	}
-	blocked, err := dmBlockedEitherWayTx(ctx, tx, row.lo, row.hi)
-	return row, !blocked && err == nil, err
-}
-
-// DMFrameAllowed is the socket's current DM access check. A reader's DM
-// switch and the server switch govern live delivery. History stays readable.
-func (s *Store) DMFrameAllowed(ctx context.Context, viewer, convID int64) (allowed bool, err error) {
+// DMFrameAllowed checks the recipient's conversation visibility and DM
+// switches. For a message change from the peer, peerRevision must still be
+// readable through /changes. Pass zero for a reader-private signal or an
+// author's own echo. Contact policy applies when a send or edit commits.
+func (s *Store) DMFrameAllowed(ctx context.Context, viewer, convID, peerRevision int64) (allowed bool, err error) {
 	err = s.dmReadTx(ctx, func(tx execer) error {
-		_, live, err := dmLivePairTx(ctx, tx, viewer, convID)
-		if err != nil || !live {
+		if _, err := dmViewTx(ctx, tx, viewer, convID); errors.Is(err, ErrDMNotFound) {
+			return nil
+		} else if err != nil {
 			return err
 		}
 		allowed, err = dmEnabledForTx(ctx, tx, viewer)
-		return err
+		if err != nil || !allowed || peerRevision == 0 {
+			return err
+		}
+		// /changes reads the latest revision of each message, including
+		// tombstones. A superseded body must not reach the peer live.
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM direct_messages WHERE conversation_id = ? AND revision = ?)`,
+			convID, peerRevision).Scan(&allowed); err != nil {
+			return fmt.Errorf("store: check live revision %d of conversation %d: %w", peerRevision, convID, err)
+		}
+		return nil
 	})
 	return allowed, err
 }
@@ -306,8 +304,11 @@ func (s *Store) DMFrameAllowed(ctx context.Context, viewer, convID int64) (allow
 func (s *Store) DMMessageFrameRecipients(ctx context.Context, author, convID int64) ([]int64, error) {
 	var recipients []int64
 	err := s.dmReadTx(ctx, func(tx execer) error {
-		pair, live, err := dmLivePairTx(ctx, tx, author, convID)
-		if err != nil || !live {
+		pair, err := dmViewTx(ctx, tx, author, convID)
+		if errors.Is(err, ErrDMNotFound) {
+			return nil
+		}
+		if err != nil {
 			return err
 		}
 		for _, reader := range []int64{author, pair.peer(author)} {

@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"testing"
@@ -14,22 +13,8 @@ import (
 func (c *personClient) callSnapshot() schema.PrivateCallSnapshotV1 {
 	c.t.Helper()
 	var frame schema.PrivateCallSnapshotV1
-	c.callFrame(schema.PrivateCallSnapshotSchemaV1, &frame)
+	c.expectFrame(schema.PrivateCallSnapshotSchemaV1, &frame)
 	return frame
-}
-
-func (c *personClient) callFrame(kind string, frame personDoc) {
-	c.t.Helper()
-	raw := c.raw()
-	if personSchemaOf(c.t, raw) != kind {
-		c.t.Fatalf("next frame = %s, want %s", raw, kind)
-	}
-	if err := json.Unmarshal(raw, frame); err != nil {
-		c.t.Fatal(err)
-	}
-	if err := frame.Validate(); err != nil {
-		c.t.Fatalf("invalid call frame %s: %v", raw, err)
-	}
 }
 
 func (c *personClient) expectCall(kind, id string, revision int64, state schema.PrivateCallState, selected bool) {
@@ -38,11 +23,11 @@ func (c *personClient) expectCall(kind, id string, revision int64, state schema.
 	switch kind {
 	case schema.PrivateCallRingingSchemaV1:
 		var frame schema.PrivateCallRingingV1
-		c.callFrame(kind, &frame)
+		c.expectFrame(kind, &frame)
 		call = frame.Call
 	case schema.PrivateCallStateSchemaV1:
 		var frame schema.PrivateCallStateV1
-		c.callFrame(kind, &frame)
+		c.expectFrame(kind, &frame)
 		call = frame.Call
 	default:
 		c.t.Fatalf("unexpected call frame kind %q", kind)
@@ -55,7 +40,7 @@ func (c *personClient) expectCall(kind, id string, revision int64, state schema.
 func (c *personClient) expectStopRinging(id string, state schema.PrivateCallState) {
 	c.t.Helper()
 	var frame schema.PrivateCallStopRingingV1
-	c.callFrame(schema.PrivateCallStopRingingSchemaV1, &frame)
+	c.expectFrame(schema.PrivateCallStopRingingSchemaV1, &frame)
 	if frame.CallID != id || frame.Revision != 2 || frame.State != state {
 		c.t.Fatalf("stop ringing frame = %+v, want %s revision 2 %s", frame, id, state)
 	}
@@ -239,7 +224,7 @@ func TestPrivateCallStreamBlockDiscardsQueuedRing(t *testing.T) {
 			close(gate)
 		}
 	})
-	f.srv.dmFrameAccess = func(ctx context.Context, principal, conversation int64) (bool, error) {
+	f.srv.dmFrameAccess = func(ctx context.Context, principal, conversation, _ int64) (bool, error) {
 		if principal == bob.ID && conversation == 9001 {
 			close(held)
 			select {

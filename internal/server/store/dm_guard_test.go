@@ -87,7 +87,7 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 		}
 		if !strings.Contains(body, "dmViewTx(") && !strings.Contains(body, "dmVisibleCond") &&
 			!strings.Contains(body, "dmConversationTx(") && !strings.Contains(body, "dmFileTx(") &&
-			!strings.Contains(body, "dmListConversationsTx(") && !strings.Contains(body, "dmLivePairTx(") {
+			!strings.Contains(body, "dmListConversationsTx(") {
 			t.Errorf("%s reads without the visibility function", reader)
 		}
 	}

@@ -49,13 +49,12 @@ import (
 // replayed here: the client reads it from GET /v1/dms/{c}/changes?after=.
 //
 // Delivery needs current access, decided when a frame is about to be written,
-// not when it was queued (direct-messages.md §3.2): the credential is live,
-// the person is enabled, and dmFrameAccess (installed by the DM store, which
-// holds the block relation of #1832) says the person may be sent frames of
-// that conversation now. During a block neither participant gets a frame of
-// the pair, the author's own other devices included. A frame the person may
-// not have is dropped, not queued for later; a failed check closes the socket
-// (fail closed), and the client reconnects and re-reads.
+// not when it was queued (direct-messages.md §3.2). The credential must be
+// live, the person enabled, and dmFrameAccess must allow the frame. A block
+// leaves private signals and author echoes eligible and allows peer message
+// changes whose revision is still readable through /changes. A frame whose
+// access check denies it is dropped. A failed check closes the socket and
+// the client reconnects and re-reads.
 //
 // Who may open it: a verified human member's own credential, one the person
 // made for themselves (selfMadeCredentialRoutes, provenance.go). The guard
@@ -98,11 +97,12 @@ type personFrameKind struct {
 	accept func(doc personDoc) (dmKey, bool)
 }
 
-// dmKey identifies the conversation, revision and owner of reader-private data
-// carried by a frame. Zero means the corresponding field does not apply.
+// dmKey identifies the conversation, the message author and revision, or the
+// owner of reader-private data. Zero means the field does not apply.
 type dmKey struct {
 	conversationID int64
 	revision       int64
+	authorID       int64
 	readerID       int64
 }
 
@@ -118,7 +118,7 @@ func kindOf[T personDoc](name string, key func(T) dmKey) personFrameKind {
 }
 
 func messageKey(m schema.DMMessageV1) dmKey {
-	return dmKey{conversationID: m.ConversationID, revision: m.Revision}
+	return dmKey{conversationID: m.ConversationID, revision: m.Revision, authorID: m.AuthorID}
 }
 
 // readerDMChange binds a change signal to the reader whose projection changed.
@@ -357,12 +357,10 @@ type personDMSnapshot struct {
 	emptyViewers map[int64]int64
 }
 
-// dmFrameAccess reports whether principalID may be sent frames of DM
-// conversation conversationID right now: no personal block either way between
-// the pair (#1832), DMs enabled for the person, and the person a participant.
-// A missing hook denies live DM frames. The check at write time drops a
-// queued frame if a block has landed.
-type dmFrameAccess func(ctx context.Context, principalID, conversationID int64) (bool, error)
+// dmFrameAccess checks the recipient's live access to the conversation and
+// whether any peer revision is still readable. A missing hook denies live
+// DM frames.
+type dmFrameAccess func(ctx context.Context, principalID, conversationID, peerRevision int64) (bool, error)
 
 // emptyDMSnapshot is the fallback when either DM stream hook is missing.
 func (s *Server) emptyDMSnapshot(_ context.Context, _ int64) (schema.DMSnapshotV1, error) {
@@ -607,7 +605,11 @@ func (p *personStream) flush(ctx context.Context) bool {
 			if check == nil {
 				continue
 			}
-			allowed, err := check(ctx, p.principalID, f.key.conversationID)
+			var peerRevision int64
+			if f.key.authorID != p.principalID {
+				peerRevision = f.key.revision
+			}
+			allowed, err := check(ctx, p.principalID, f.key.conversationID, peerRevision)
 			if err != nil {
 				if ctx.Err() == nil {
 					slog.ErrorContext(ctx, "person stream: access check failed", "principal", p.principalID, "error", err)

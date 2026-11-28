@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -25,6 +26,111 @@ func mustDMReply(t *testing.T, f *dmFixture, who dmMember, method, path, body st
 			t.Fatalf("%s %s: %v", method, path, err)
 		}
 	}
+}
+
+func TestPersonStreamDMContactProbe(t *testing.T) {
+	var unrestricted []string
+	for _, state := range []string{"unrestricted", "preference nobody", "DMs off", "blocked"} {
+		t.Run(state, func(t *testing.T) {
+			f := newDMFixture(t)
+			a, b, c := f.join(t), f.join(t), f.join(t)
+			conv := f.mustOpen(t, a, b.p.ID)
+			marker := f.mustOpen(t, a, c.p.ID)
+			path := fmt.Sprintf("/v1/dms/%d", conv.ID)
+			var own, peer schema.PostDMMessageResponseV1
+			mustDMReply(t, f, a, http.MethodPost, path+"/messages", `{"body":"from A","client_nonce":"from-a"}`, http.StatusCreated, &own)
+			mustDMReply(t, f, b, http.MethodPost, path+"/messages", `{"body":"from B","client_nonce":"from-b"}`, http.StatusCreated, &peer)
+
+			client := dialPerson(t, wsTestServer(t, f.srv), a.tok)
+			client.open()
+			call := decodePrivateCallResponse(t, f.do(t, http.MethodPost, path+"/calls",
+				a.tok, `{"action_id":"ring"}`), http.StatusCreated).Call
+			client.expectCall(schema.PrivateCallStateSchemaV1, call.ID, 1, schema.PrivateCallStateRinging, true)
+
+			switch state {
+			case "preference nobody":
+				mustDMReply(t, f, b, http.MethodPut, "/v1/dms/preferences", `{"accept":"nobody"}`, http.StatusOK, nil)
+			case "DMs off":
+				changed, err := f.srv.store.SetDMAllowed(t.Context(), "system", f.root.ID, b.p.ID, false, f.srv.now())
+				if err != nil || !changed {
+					t.Fatalf("switch off B's DMs: changed=%t, err=%v", changed, err)
+				}
+			case "blocked":
+				mustDMReply(t, f, b, http.MethodPut, fmt.Sprintf("/v1/blocks/%d", a.p.ID), "", http.StatusOK, nil)
+			}
+			// A block or a switch cancels the ring itself. In the other
+			// states A cancels it, producing the same terminal projection.
+			if state == "unrestricted" || state == "preference nobody" {
+				rec := f.do(t, http.MethodPost, "/v1/calls/"+call.ID+"/cancel", a.tok, `{"action_id":"cancel","revision":1}`)
+				decodePrivateCallResponse(t, rec, http.StatusOK)
+			}
+			mustDMReply(t, f, a, http.MethodPut, path+"/read-state",
+				fmt.Sprintf(`{"last_read_id":%d}`, peer.Message.ID), http.StatusOK, nil)
+			mustDMReply(t, f, a, http.MethodDelete, fmt.Sprintf("%s/messages/%d", path, own.Message.ID), "", http.StatusNoContent, nil)
+			mustDMReply(t, f, b, http.MethodDelete, fmt.Sprintf("%s/messages/%d", path, peer.Message.ID), "", http.StatusNoContent, nil)
+			// The marker follows every action, so the probe can detect
+			// missing or extra frames without waiting for silence.
+			if err := f.srv.person.publish(a.p.ID, changedDoc(a.p.ID, marker.ID)); err != nil {
+				t.Fatal(err)
+			}
+			var frames, kinds []string
+			for {
+				raw := client.raw()
+				kind := personSchemaOf(t, raw)
+				if kind == schema.DMChangedSchemaV1 {
+					var change schema.DMChangedV1
+					if err := json.Unmarshal(raw, &change); err != nil {
+						t.Fatal(err)
+					}
+					if change.ConversationID == marker.ID {
+						break
+					}
+					if change.ConversationID != conv.ID || change.Kind != schema.DMChangeRead {
+						t.Fatalf("unexpected DM signal: %s", raw)
+					}
+				}
+				kinds = append(kinds, kind)
+				frames = append(frames, scrubContactProbeFrame(t, raw))
+			}
+			if state == "unrestricted" {
+				want := []string{schema.PrivateCallStateSchemaV1, schema.DMChangedSchemaV1,
+					schema.DMMessageRemovedSchemaV1, schema.DMMessageRemovedSchemaV1}
+				if !slices.Equal(kinds, want) {
+					t.Fatalf("unrestricted frames = %v, want %v", kinds, want)
+				}
+				unrestricted = frames
+			} else if !slices.Equal(frames, unrestricted) {
+				t.Errorf("frames = %v\nwant  = %v", frames, unrestricted)
+			}
+		})
+	}
+}
+
+func scrubContactProbeFrame(t *testing.T, raw []byte) string {
+	t.Helper()
+	var frame map[string]any
+	if err := json.Unmarshal(raw, &frame); err != nil {
+		t.Fatal(err)
+	}
+	scrub := func(fields map[string]any) {
+		for _, key := range []string{"id", "conversation_id", "author_id", "caller_id", "callee_id",
+			"created_at", "ended_at", "ring_deadline", "join_deadline"} {
+			if _, ok := fields[key]; ok {
+				fields[key] = nil
+			}
+		}
+	}
+	scrub(frame)
+	for _, key := range []string{"message", "call"} {
+		if nested, ok := frame[key].(map[string]any); ok {
+			scrub(nested)
+		}
+	}
+	clean, err := json.Marshal(frame)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(clean)
 }
 
 func TestDMSyncLiveAndRecovery(t *testing.T) {
@@ -279,24 +385,42 @@ func TestDMReadLimitPrecedesWriteLock(t *testing.T) {
 }
 
 func TestDMQueuedDeliveryRechecksAccess(t *testing.T) {
-	for _, reason := range []string{"block", "disable", "switched off"} {
-		t.Run(reason, func(t *testing.T) {
-			testDMQueuedDelivery(t, reason)
+	for _, tc := range []struct {
+		name       string
+		edit       bool
+		superseded bool
+	}{
+		{name: "block after send"},
+		{name: "block after edit", edit: true},
+		{name: "block after edit with superseded revision", edit: true, superseded: true},
+		{name: "disable"},
+		{name: "switched off"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testDMQueuedDelivery(t, tc.name, tc.edit, tc.superseded)
 		})
 	}
 }
 
-func testDMQueuedDelivery(t *testing.T, reason string) {
+func testDMQueuedDelivery(t *testing.T, reason string, edit, superseded bool) {
 	t.Helper()
 	f := newDMFixture(t)
 	a, b, c := f.join(t), f.join(t), f.join(t)
 	ab := f.mustOpen(t, a, b.p.ID)
 	cb := f.mustOpen(t, c, b.p.ID)
+	path := fmt.Sprintf("/v1/dms/%d/messages", ab.ID)
+	const body = `{"body":"queued","client_nonce":"queued"}`
+	var first schema.PostDMMessageResponseV1
+	wantRevision := int64(1)
+	if edit {
+		mustDMReply(t, f, a, http.MethodPost, path, body, http.StatusCreated, &first)
+		wantRevision++
+	}
 	entered, unblockCheck := make(chan struct{}), make(chan struct{})
 	checked := make(chan struct{})
 	access := f.srv.dmFrameAccess
-	f.srv.dmFrameAccess = func(ctx context.Context, reader, conv int64) (bool, error) {
-		if reader == b.p.ID && conv == ab.ID {
+	f.srv.dmFrameAccess = func(ctx context.Context, reader, conv, peerRevision int64) (bool, error) {
+		if reader == b.p.ID && conv == ab.ID && peerRevision == wantRevision {
 			defer close(checked)
 			close(entered)
 			select {
@@ -305,13 +429,16 @@ func testDMQueuedDelivery(t *testing.T, reason string) {
 				return false, ctx.Err()
 			}
 		}
-		return access(ctx, reader, conv)
+		return access(ctx, reader, conv, peerRevision)
 	}
 	client := dialPerson(t, wsTestServer(t, f.srv), b.tok)
 	client.open()
-	var queued schema.PostDMMessageResponseV1
-	mustDMReply(t, f, a, http.MethodPost, fmt.Sprintf("/v1/dms/%d/messages", ab.ID),
-		`{"body":"queued","client_nonce":"queued"}`, http.StatusCreated, &queued)
+	if edit {
+		mustDMReply(t, f, a, http.MethodPatch, fmt.Sprintf("%s/%d", path, first.Message.ID),
+			`{"body":"edited while contact was allowed"}`, http.StatusOK, nil)
+	} else {
+		mustDMReply(t, f, a, http.MethodPost, path, body, http.StatusCreated, &first)
+	}
 	select {
 	case <-entered:
 	case <-time.After(eventsReadTimeout):
@@ -347,12 +474,27 @@ func testDMQueuedDelivery(t *testing.T, reason string) {
 		// message can mark the next frame expected on the same socket.
 		setAllowed(true)
 	} else {
-		_, _, err := f.srv.store.PutBlock(t.Context(), a.p.ID, b.p.ID, false, f.srv.now())
-		close(unblockCheck)
-		if err != nil {
-			t.Fatal(err)
+		mustDMReply(t, f, a, http.MethodPut, fmt.Sprintf("/v1/blocks/%d", b.p.ID), "", http.StatusOK, nil)
+		if superseded {
+			mustDMReply(t, f, a, http.MethodDelete, fmt.Sprintf("%s/%d", path, first.Message.ID), "", http.StatusNoContent, nil)
 		}
-		mustDMReply(t, f, a, http.MethodDelete, fmt.Sprintf("/v1/dms/%d/messages/%d", ab.ID, queued.Message.ID), "", http.StatusNoContent, nil)
+		close(unblockCheck)
+		switch {
+		case superseded:
+			var removed schema.DMMessageRemovedV1
+			client.expectFrame(schema.DMMessageRemovedSchemaV1, &removed)
+			if removed.Message.ID != first.Message.ID || removed.Message.Revision != wantRevision+1 {
+				t.Fatalf("queued removal = %+v", removed.Message)
+			}
+		case edit:
+			var edited schema.DMMessageEditedV1
+			client.expectFrame(schema.DMMessageEditedSchemaV1, &edited)
+			if edited.Message.ID != first.Message.ID || edited.Message.Revision != wantRevision {
+				t.Fatalf("queued edit = %+v", edited.Message)
+			}
+		default:
+			client.expectMessage(first.Message.ID, wantRevision)
+		}
 	}
 	var msg schema.PostDMMessageResponseV1
 	mustDMReply(t, f, c, http.MethodPost, fmt.Sprintf("/v1/dms/%d/messages", cb.ID),
