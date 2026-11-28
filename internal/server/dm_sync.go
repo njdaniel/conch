@@ -139,7 +139,7 @@ func (s *Server) handleMarkDMRead(w http.ResponseWriter, r *http.Request) {
 func (s *Server) publishDMRead(ctx context.Context, reader, convID int64) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), wsRecheckTimeout)
 	defer cancel()
-	allowed, err := s.store.DMFrameAllowed(ctx, reader, convID)
+	allowed, err := s.store.DMFrameAllowed(ctx, reader, convID, 0)
 	if err != nil {
 		slog.ErrorContext(ctx, "dms: check read signal access", "error", err)
 		return
