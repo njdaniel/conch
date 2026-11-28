@@ -57,21 +57,22 @@ import (
 // promise (by Revision).
 //
 // Delivery is decided per participant at fan-out time, against current
-// state, never when the conversation was opened (design §3.2). A frame (a
-// message, an edit, a removal, a change signal; the author's own and the
-// peer's alike) goes to a participant's socket only while that participant
-// can see the conversation and has current access: the credential is live
-// and is the person's own (not an act-as credential), the person is enabled,
-// and no personal block (#1832)
-// holds in either direction between the pair. While a block holds, no DM
-// frame of the pair is delivered to either participant: removing one's own
-// message after the peer blocked you sends the peer nothing, and sends your
-// other devices nothing either, so the stream shows neither of them that a
-// block exists. Reads are not refused by a block, so a client catches up
-// from the snapshot and the changes route, which hold the same content; a
-// socket whose person loses access closes. A frame never names a principal
-// the receiver may not see, and the same rule governs the pending feed
-// (notification_v2.go).
+// state (design §§2.3 and 3.2). The recipient of a DM update must be enabled,
+// have their own live credential, and be able to see the conversation. The
+// server-wide and recipient's DM switches must be on. These are the only
+// checks for the recipient's reader-private DMChangedV1 signals, including
+// read marks, and echoes of their own message changes.
+//
+// Deliver a removal frame to the other participant across a personal block
+// (#1832) in either direction when they can read the tombstone through the
+// changes route. The same rule covers a message or edit committed before
+// the block took effect if the recipient can still read that revision
+// through the changes route at fan-out. New sends and edits require contact
+// eligibility at write time.
+//
+// A socket whose person loses access closes. A frame never names a principal
+// the receiver may not see. See notification_v2.go for the pending feed's
+// delivery rules.
 //
 // Not in v1 (ADR-017 Decision 5): reactions, threads, mentions, audiences and
 // typed payloads. A DM carries no payload field at all, so an approval or
@@ -785,8 +786,8 @@ func (r EditDMMessageResponseV1) Validate() error {
 
 // DMMessageEditedV1 is the stream frame for an edit: the edited message, for
 // each participant's socket that has current access (see the delivery rule in
-// this file's header; none while a block holds). A client updates the copy it holds and does not
-// notify, count unread or treat it as a new message.
+// this file's header). A client updates the copy it holds and does not notify,
+// count unread or treat it as a new message.
 type DMMessageEditedV1 struct {
 	// Schema is the frame discriminator; always DMMessageEditedSchemaV1.
 	Schema  string      `json:"schema"`
@@ -810,11 +811,10 @@ func (f DMMessageEditedV1) Validate() error {
 
 // DMMessageRemovedV1 is the stream frame for an author's removal: the
 // tombstone, for each participant's socket that has current access (see the
-// delivery rule in this file's header; none while a block holds, so the author
-// can still remove their own message after a block and the peer is sent
-// nothing). A client replaces the copy it
-// holds (a notification preview, an open view) and notifies no one. Copies a
-// person already received cannot be recalled.
+// delivery rule in this file's header). A visible tombstone is delivered to
+// the other participant across a block. A client replaces the copy it holds
+// (a notification preview, an open view) and notifies no one. Copies a person
+// already received cannot be recalled.
 type DMMessageRemovedV1 struct {
 	// Schema is the frame discriminator; always DMMessageRemovedSchemaV1.
 	Schema  string      `json:"schema"`
@@ -1240,8 +1240,9 @@ func (c DMChangedV1) Validate() error {
 //   - every change (message, edit, removal) at or below that conversation's
 //     Revision is already reflected in the snapshot's copy of it
 //     (LastMessageID, Unread), and
-//   - every change above its Revision is sent as a frame on this connection
-//     after the snapshot, carrying the message with its own Revision.
+//   - every change above its Revision that is eligible for live delivery is
+//     sent as a frame on this connection after the snapshot, carrying the
+//     message with its own Revision. See the delivery rule in this file's header.
 //
 // A client holds a Revision per conversation. It replaces its list with the
 // snapshot; for each conversation whose snapshot Revision is above the one it
