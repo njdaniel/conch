@@ -57,9 +57,13 @@ DM files: #2017 and #2023 choose between one more branch in `FileVisibleTo` (`in
 
 `dm.message`, `dm.message_edited`, `dm.message_removed`, `dm.read` (the caller's own marks, for other devices), `call.state` (attempt id, state, reason, revision), and a `snapshot` frame on open carrying unread counts and the current call attempt. Recipients are computed at fan-out time against current state (§3), as `dropPrincipal` does for channels. A frame never names a principal the receiver may not see.
 
-With DMs enabled server-wide, a person with current socket access receives their private read-mark signal and echoes of their own message changes when they can see the conversation and their own DM switch is on. A block in either direction suppresses only frames to the other participant. A person's own signals follow the same rule when the peer blocks them, sets their contact preference to `nobody`, or has DMs switched off.
+Live DM updates require current socket access, a visible conversation, and both the server-wide and the recipient's DM switches on. The recipient gets private signals for their own view of the conversation, including read marks, and echoes of their own message changes.
 
-If B blocks A, B's removals during the block do not reach A live. A cannot trigger those removals and can still fetch their tombstones from `GET /v1/dms/{id}/changes`. Delivering visible tombstones across a block would close that remaining difference in live delivery.
+Deliver a removal frame to the other participant across a block when they can read the tombstone in `GET /v1/dms/{id}/changes`. The same rule covers message and edit frames if a block lands after the write commits and the recipient can still read that revision through `/changes`. Contact eligibility governs new sends and edits at write time (§3.2).
+
+For these signals and frames, the recipient's delivery checks are the same when the peer blocks them, they block the peer, the peer sets their contact preference to `nobody`, or the peer has DMs switched off.
+
+The reconnect snapshot includes visible conversations across a block. An eligible socket that saw a call or uses its selected credential receives the terminal call update across a block under [the call transition rules](#41-transition-table).
 
 ### 2.4 Refusal codes
 
@@ -100,12 +104,12 @@ Rows are the state of the target or the pair; columns are the caller's act. "Rea
 | Target is an agent | 400 `invalid_request` (agents are listed as agents, so this says nothing new) | n/a | n/a | n/a | n/a | n/a | n/a |
 | Target disabled (a person, or an agent) | 404 `principal_not_found`, as `PUT /v1/blocks/{id}` answers (one shared fragment, `listedPrincipalSQL`; a disabled agent is not found either, not "agent") | resumes (read only) | 403 `contact_unavailable` | allowed | allowed; former-member label if identity is no longer visible | `unavailable` | none to the disabled side |
 | Target is an active guest | 403 `contact_unavailable` if the caller shares a channel with the guest or invited them. Otherwise 404 `principal_not_found`. | n/a | n/a | n/a | n/a | `unavailable` | n/a |
-| Block in either direction (#1832) | 403 `contact_unavailable` | resumes (read only) | 403 `contact_unavailable` | allowed | allowed | `unavailable`; a ringing or active call ends (§4) | Own read signals and author echoes follow [the frame rule](#23-frames-on-the-per-person-socket-sketch). Frames to the other participant are dropped at fan-out. |
+| Block in either direction (#1832) | 403 `contact_unavailable` | resumes (read only) | 403 `contact_unavailable` | allowed | allowed | `unavailable`; a ringing or active call ends (§4) | Private signals and author echoes arrive live. Peer tombstones, messages, and edits arrive live when readable through `/changes`. See [the frame rule](#23-frames-on-the-per-person-socket-sketch) for access checks. |
 | Target's preference `nobody` | 403 `contact_unavailable` | resumes (read only) | 403 `contact_unavailable` | allowed | allowed | `unavailable` | normal |
 | Target's preference `shared_channel` and no channel in common | 403 `contact_unavailable` | resumes (read only) | 403 `contact_unavailable` | allowed | allowed | `unavailable` | normal |
 | Target's DMs switched off by an operator | 403 `contact_unavailable` | resumes (read only) | 403 `contact_unavailable` | allowed | allowed | `unavailable` | normal |
-| Caller's DMs switched off by an operator | 403 `dms_off` | allowed (read only) | 403 `dms_off` | allowed | allowed | 403 `dms_off` | reads only |
-| Server-wide switch off | 403 `dms_off` | allowed (read only) | 403 `dms_off` | allowed | allowed | 403 `dms_off` | reads only |
+| Caller's DMs switched off by an operator | 403 `dms_off` | allowed (read only) | 403 `dms_off` | allowed | allowed | 403 `dms_off` | History reads stay available. Live DM updates are suppressed. |
+| Server-wide switch off | 403 `dms_off` | allowed (read only) | 403 `dms_off` | allowed | allowed | 403 `dms_off` | History reads stay available. Live DM updates are suppressed. |
 | `hide_members` on; the target is visible to the caller but the caller is not visible to the target | 403 `contact_unavailable` | resumes (read only) | 403 `contact_unavailable` | allowed | allowed; authors keep their names (ADR-017 Decision 11) | `unavailable` | normal |
 | Target busy in another private call, or with no signed-in device | allowed | allowed | allowed | allowed | allowed | `unavailable` | normal |
 | Caller's credential is act-as (§7) | 403 `own_sign_in_required` on every column, reads included | | | | | | none |
@@ -120,7 +124,7 @@ Rows are the state of the target or the pair; columns are the caller's act. "Rea
 
 ### 3.3 Contact preference
 
-`everyone` (default), `shared_channel` (both are members of at least one channel, public or private, at the moment of the write), `nobody`. It is the recipient's preference and applies to every write and invite, not only to the first. It is the person's own setting; operators do not see it.
+`everyone` (default), `shared_channel` (both are members of at least one channel, public or private, at the moment of contact), `nobody`. The server checks the recipient's preference on every contact write (opening a new conversation, sending, editing, or inviting to a call). It is the person's own setting and is private from operators.
 
 ## 4. Calls
 
@@ -187,7 +191,7 @@ When a block, a disable, a revoked credential or a switch ends a call, the media
 | LiveKit unreachable | the first successful sweep after it returns; retries back off to at most 30 s | `voiceBackoffMax` (`:80`), `voiceSweepInterval` (`:65`) |
 | A token already issued | a join token can start a connection for about 75 s (15 s lifetime plus LiveKit's 60 s leeway). With LiveKit's auto-create on, a stale token can recreate a deleted room; that room is retired in the store and deleted by the next sweep (≤30 s), and nobody else is in it | `internal/server/voice.go:25-29`, `:411-422` |
 
-Sockets close and ringing stops at once on disable, through `principalDisabled` (`internal/server/disable.go:133-139`), which the per-person socket must join. A block drops frames to the other participant at the next fan-out (§2.3).
+Sockets close and ringing stops at once on disable, through `principalDisabled` (`internal/server/disable.go:133-139`), which the per-person socket must join.
 
 ## 7. The act-as rule
 

@@ -60,14 +60,15 @@ import (
 // state (design §§2.3 and 3.2). The recipient of a DM update must be enabled,
 // have their own live credential, and be able to see the conversation. The
 // server-wide and recipient's DM switches must be on. These are the only
-// checks for the person's private read signal (DMChangedV1 with kind read)
-// and echoes of their own message changes. A personal block (#1832) in
-// either direction suppresses only frames to the other participant.
+// checks for the recipient's reader-private DMChangedV1 signals, including
+// read marks, and echoes of their own message changes.
 //
-// If B blocks A, B's removals during the block do not reach A live. A can
-// catch up from the snapshot and the changes route, which still exposes the
-// tombstones. Delivering visible tombstones across a block would close that
-// remaining difference in live delivery.
+// Deliver a removal frame to the other participant across a personal block
+// (#1832) in either direction when they can read the tombstone through the
+// changes route. The same rule covers a message or edit committed before
+// the block took effect if the recipient can still read that revision
+// through the changes route at fan-out. New sends and edits require contact
+// eligibility at write time.
 //
 // A socket whose person loses access closes. A frame never names a principal
 // the receiver may not see. See notification_v2.go for the pending feed's
@@ -810,10 +811,10 @@ func (f DMMessageEditedV1) Validate() error {
 
 // DMMessageRemovedV1 is the stream frame for an author's removal: the
 // tombstone, for each participant's socket that has current access (see the
-// delivery rule in this file's header). During a block, the tombstone echoes
-// only to the author. A client replaces the copy it holds (a notification
-// preview, an open view) and notifies no one. Copies a person already received
-// cannot be recalled.
+// delivery rule in this file's header). A visible tombstone is delivered to
+// the other participant across a block. A client replaces the copy it holds
+// (a notification preview, an open view) and notifies no one. Copies a person
+// already received cannot be recalled.
 type DMMessageRemovedV1 struct {
 	// Schema is the frame discriminator; always DMMessageRemovedSchemaV1.
 	Schema  string      `json:"schema"`
