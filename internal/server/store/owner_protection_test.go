@@ -35,6 +35,7 @@ func newOwnerWriteFixture(t *testing.T) (*Store, Principal, Principal) {
 }
 
 func TestOwnerProtectedWritesRecheckTargetInTransaction(t *testing.T) {
+	var dmOperatorID int64
 	tests := []struct {
 		name    string
 		prepare func(*testing.T, *Store, Principal, Principal)
@@ -138,6 +139,29 @@ func TestOwnerProtectedWritesRecheckTargetInTransaction(t *testing.T) {
 			call: func(s *Store, _ Principal, target Principal) error {
 				_, err := s.SetMayInvite(context.Background(), "system", target.ID, false, true)
 				return err
+			},
+		},
+		{
+			name: "DM permission",
+			prepare: func(t *testing.T, s *Store, root Principal, _ Principal) {
+				ctx := context.Background()
+				operator, err := s.CreatePrincipal(ctx, PrincipalHuman, "dm-operator")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.SetRole(ctx, principalActor(root.ID), root.ID, operator.ID, RoleOperator, nil); err != nil {
+					t.Fatal(err)
+				}
+				dmOperatorID = operator.ID
+			},
+			call: func(s *Store, _ Principal, target Principal) error {
+				_, err := s.SetDMAllowed(context.Background(), principalActor(dmOperatorID), dmOperatorID, target.ID, false, time.Now())
+				return err
+			},
+			verify: func(t *testing.T, s *Store, _ Principal, target Principal) {
+				if on, err := s.DMsEnabledFor(context.Background(), target.ID); err != nil || !on {
+					t.Errorf("owner DMs enabled = %t, %v; want true, nil", on, err)
+				}
 			},
 		},
 		{
