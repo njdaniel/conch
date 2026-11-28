@@ -384,6 +384,7 @@ func New(cfg Config, st *store.Store) *Server {
 	s.voice = newVoicePoller(s)
 	s.events = newEventsHub()
 	s.person = newPersonHub()
+	st.OnPrivateCallUpdate(s.person.publishPrivateCall)
 	s.dmSnapshotSource = s.dmSnapshot
 	s.dmFrameAccess = st.DMFrameAllowed
 	s.metrics = newServerMetrics(s)
