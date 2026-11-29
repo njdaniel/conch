@@ -10,6 +10,7 @@
 // block from preference from switch, and nothing may be added.
 import { dmRequest, dmTransport, type DmCall } from '../api';
 import { platform } from '../platform';
+import { withRequestDeadline } from '../requestDeadline';
 import {
   dmConversationV1,
   dmFileV1,
@@ -179,29 +180,6 @@ const { call, queryOf } = dmRequest;
 export const isDmOperationServed = dmRequest.isOperationServed;
 
 const pageLimit = '50';
-const requestTimeoutMs = 10_000;
-
-async function withDeadline<T>(run: (signal: AbortSignal) => Promise<DmResult<T>>, caller?: AbortSignal): Promise<DmResult<T>> {
-  if (caller?.aborted) return { ok: false, failure: 'network' };
-  const controller = new AbortController();
-  let abort = () => {};
-  // Bound the whole operation, including body readers and transports that
-  // cannot cancel their underlying work.
-  const cancelled = new Promise<DmResult<T>>((resolve) => {
-    abort = () => {
-      resolve({ ok: false, failure: 'network' });
-      controller.abort();
-    };
-  });
-  caller?.addEventListener('abort', abort, { once: true });
-  const timer = window.setTimeout(abort, requestTimeoutMs);
-  try {
-    return await Promise.race([run(controller.signal), cancelled]);
-  } finally {
-    window.clearTimeout(timer);
-    caller?.removeEventListener('abort', abort);
-  }
-}
 
 function createDmApi(access?: { readonly denied: () => boolean; readonly deny: () => void }): DmApi {
   async function withAccess<T>(run: () => Promise<DmResult<T>>): Promise<DmResult<T>> {
@@ -212,7 +190,7 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
   }
 
   const request = <T>(run: (signal: AbortSignal) => Promise<DmResult<T>>, caller?: AbortSignal) =>
-    withAccess(() => withDeadline(run, caller));
+    withAccess(() => withRequestDeadline(run, { ok: false, failure: 'network' }, caller));
   const read = <T>(call: DmCall, check: Validator<T>) => request((signal) => readResult(call, check, signal));
   const write = <T>(call: DmCall, body: unknown, check: Validator<unknown> | null, value: (parsed: unknown) => T) =>
     request(async (signal) => settled(await dmTransport.write(call, body, signal), check, value));

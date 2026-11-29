@@ -75,7 +75,7 @@ function describeOutcome(call: PrivateCallV1): string {
 export function DMCallControls({ conversationId }: { readonly conversationId: number }) {
   const context = useContext(Calls);
   const calls = context?.calls;
-  useEffect(() => { void calls?.loadHistory(conversationId); }, [calls, conversationId]);
+  useEffect(() => calls?.watchHistory(conversationId), [calls, conversationId]);
   if (context === null || !context.view.available) return null;
   const { view } = context;
   const current = !view.reconnecting && view.current?.conversation_id === conversationId ? view.current : null;
@@ -110,18 +110,19 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
   );
 }
 
-export function PrivateCallBanner({ conversationId, nameOf }: {
+export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
   readonly conversationId?: number;
   readonly nameOf?: (principal: number) => string | undefined;
+  readonly restoreFocus?: (opener: HTMLElement | null) => void;
 }) {
   const context = useContext(Calls);
   const [dismissed, setDismissed] = useState<PrivateCallV1 | null>(null);
   if (context === null || !context.view.available) return null;
 
-  const { current, notice, owned, reconnecting } = context.view;
+  const { current, notice, reconnecting } = context.view;
   const isIncoming = incoming(current);
   const show = !reconnecting && current !== null && (isIncoming ||
-    ((owned || (current.state === 'ringing' && current.selected_here)) && current.conversation_id !== conversationId));
+    (current.selected_here && current.conversation_id !== conversationId));
   const showNotice = current === null && notice !== null && notice !== dismissed && notice.conversation_id !== conversationId &&
     (notice.state !== 'missed' || notice.role === 'caller');
   const peer = isIncoming && current !== null ? nameOf?.(current.caller_id) : undefined;
@@ -132,17 +133,44 @@ export function PrivateCallBanner({ conversationId, nameOf }: {
       {/* Keep the live region mounted before a ring and across DM navigation. */}
       <p className="vh" role="status">{show && invitation !== undefined ? invitation : showNotice ? describeOutcome(notice) : ''}</p>
       {show ? (
-        <section className="banner" aria-label="Private call">
-          <AttemptControls key={current.id} context={context} call={current} invitation={invitation} />
-        </section>
+        <CallBanner key={`${current.id}/${current.state === 'ringing' ? 'ringing' : 'connected'}`} restoreFocus={restoreFocus}>
+          <AttemptControls context={context} call={current} invitation={invitation} />
+        </CallBanner>
       ) : null}
       {showNotice ? (
-        <section className="banner" aria-label="Private call">
+        <CallBanner restoreFocus={restoreFocus}>
           <p>{describeOutcome(notice)}</p>
           <button type="button" onClick={() => { setDismissed(notice); }}>Dismiss</button>
-        </section>
+        </CallBanner>
       ) : null}
     </>
+  );
+}
+
+function CallBanner({ children, restoreFocus }: {
+  readonly children: ReactNode;
+  readonly restoreFocus?: (opener: HTMLElement | null) => void;
+}) {
+  const section = useRef<HTMLElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  useLayoutEffect(() => {
+    const banner = section.current;
+    return () => {
+      if (banner === null || !(document.activeElement instanceof HTMLButtonElement) || !banner.contains(document.activeElement)) return;
+      const previous = opener.current;
+      // Wait for the removal and let any new view take focus first.
+      queueMicrotask(() => {
+        if (!banner.isConnected && document.activeElement === document.body) restoreFocus?.(previous);
+      });
+    };
+  }, [restoreFocus]);
+  return (
+    <section ref={section} className="banner" aria-label="Private call" onFocus={(event) => {
+      if (!event.currentTarget.contains(event.target) || event.currentTarget.contains(event.relatedTarget)) return;
+      opener.current = event.relatedTarget instanceof HTMLElement ? event.relatedTarget : null;
+    }}>
+      {children}
+    </section>
   );
 }
 
@@ -189,7 +217,7 @@ function AttemptControls({ context, call, invitation }: {
           )
         ) : (
           <>
-            {view.owned && mediaAvailable && view.media !== 'joined' ? (
+            {call.selected_here && mediaAvailable && view.media !== 'joined' ? (
               <button ref={answer} type="button" disabled={view.pending || view.media === 'joining'} onClick={() => { ask('join'); }}>
                 {view.media === 'joining' ? 'Joining…' : 'Join call'}
               </button>
@@ -207,7 +235,7 @@ function AttemptControls({ context, call, invitation }: {
           onLeave={() => { proceed(confirming, channelVoice.leave); }}
         />
       )}
-      {view.owned && call.state === 'accepted' && !mediaAvailable ? <p>Call audio is unavailable.</p> : null}
+      {call.selected_here && call.state === 'accepted' && !mediaAvailable ? <p>Call audio is unavailable.</p> : null}
       {view.problem === null ? null : <p role="alert">{view.problem}</p>}
     </>
   );

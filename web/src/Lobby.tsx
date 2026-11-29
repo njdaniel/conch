@@ -416,6 +416,14 @@ export function Lobby({
   // (LeaveDrawer): focus goes there, not to Members.
   const toCentre = useRef(false);
   const centre = useRef<HTMLElement>(null);
+  const restoreCallBannerFocus = useCallback((opener: HTMLElement | null) => {
+    const composer = centre.current?.querySelector<HTMLTextAreaElement>('.dm-composer textarea');
+    for (const target of [composer, opener, settingsButton.current]) {
+      if (target?.isConnected !== true || target.matches(':disabled') || target.closest('[hidden], [inert]') !== null) continue;
+      target.focus();
+      if (document.activeElement === target) return;
+    }
+  }, []);
   const dmOpener = useRef<{ readonly button: HTMLElement; readonly view: PhoneView } | null>(null);
   const [dmFocus, setDmFocus] = useState<'enter' | 'return' | null>(null);
   const openDirect = useCallback((opener: HTMLElement) => {
@@ -683,7 +691,8 @@ export function Lobby({
         </header>
         {band}
         {showCalls ? (
-          <PrivateCallBanner conversationId={phone && view !== 'chat' ? undefined : directOpen ?? undefined} nameOf={(id) => voiceNames?.get(id)} />
+          <PrivateCallBanner conversationId={phone && view !== 'chat' ? undefined : directOpen ?? undefined}
+            nameOf={(id) => voiceNames?.get(id)} restoreFocus={restoreCallBannerFocus} />
         ) : null}
         </div>
         {/* The areas hold the members panel, which stays live while it is drawn over

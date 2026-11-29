@@ -1,4 +1,5 @@
 import { newClientNonce } from '../api';
+import { withRequestDeadline } from '../requestDeadline';
 import { privateCallSessionV1, type PrivateCallV1 } from '../schema/generated';
 import type { CallAlert } from './alerts';
 import type { CallAction, CallEvent, CallReply, CallScope, PrivateCallAPI, PrivateCallMedia } from './api';
@@ -19,7 +20,6 @@ interface View {
   readonly current: PrivateCallV1 | null;
   readonly finished: readonly PrivateCallV1[];
   readonly notice: PrivateCallV1 | null;
-  readonly owned: boolean;
   readonly available: boolean;
   readonly reconnecting: boolean;
   readonly pending: boolean;
@@ -28,7 +28,7 @@ interface View {
   readonly problem: string | null;
 }
 
-const idle: View = { current: null, finished: [], notice: null, owned: false, available: false, reconnecting: false, pending: false, unavailableFor: null, media: 'idle', problem: null };
+const idle: View = { current: null, finished: [], notice: null, available: false, reconnecting: false, pending: false, unavailableFor: null, media: 'idle', problem: null };
 // Matches PrivateCallActionWindowSeconds in pkg/schema/private_call.go.
 const inviteRetryWindowMs = 60 * 60 * 1000;
 
@@ -39,10 +39,11 @@ export class PrivateCalls {
   private readonly stopped = new Map<string, number>();
   private readonly retired = new Set<string>();
   private readonly invites = new Map<number, { id: string; startedAt: number }>();
+  private readonly openConversations = new Set<number>();
   private binding: AbortController | undefined;
+  private command: AbortController | undefined;
   private capture: AbortController | undefined;
   private closeAlert: (() => void) | undefined;
-  private owner: string | undefined;
   private snapshotAt = -Infinity;
 
   constructor(
@@ -77,16 +78,21 @@ export class PrivateCalls {
   private clear(): void {
     this.binding?.abort();
     this.binding = undefined;
+    this.cancelCommand();
     this.stopCapture();
     this.closeAlert?.();
     this.closeAlert = undefined;
-    this.owner = undefined;
     this.snapshotAt = -Infinity;
     this.calls.clear();
     this.stopped.clear();
     this.retired.clear();
     this.invites.clear();
     this.update(idle);
+  }
+
+  private cancelCommand(): void {
+    this.command?.abort();
+    this.command = undefined;
   }
 
   private stopCapture(): void {
@@ -103,9 +109,8 @@ export class PrivateCalls {
     if (previous?.id !== call?.id || call?.selected_here !== true) this.stopCapture();
     this.update({
       current: call,
-      owned: call !== null && this.owner === call.id && call.selected_here,
       media: this.capture === undefined ? 'idle' : this.view.media,
-      problem: previous?.id === call?.id ? this.view.problem : null,
+      problem: previous?.id === call?.id && previous?.revision === call?.revision ? this.view.problem : null,
     });
   }
 
@@ -158,7 +163,9 @@ export class PrivateCalls {
     if ('disconnected' in event) {
       this.closeAlert?.();
       this.closeAlert = undefined;
-      this.update({ reconnecting: true });
+      this.cancelCommand();
+      if (this.view.media === 'joining') this.stopCapture();
+      this.update({ reconnecting: true, pending: false, media: this.capture === undefined ? 'idle' : this.view.media });
       return;
     }
     const { frame } = event;
@@ -178,12 +185,14 @@ export class PrivateCalls {
         if (frame.call !== undefined && (!this.belongs(frame.call) || !live(frame.call))) return;
         const takenAt = Date.parse(frame.taken_at);
         if (takenAt < this.snapshotAt) return;
+        // Refresh an open DM even if this tab never saw the ring. Include
+        // both the recovery read and the socket snapshot, which can arrive later.
+        const reconcile = new Set(this.view.reconnecting || this.snapshotAt !== -Infinity ? this.openConversations : []);
         this.snapshotAt = takenAt;
         if (this.view.reconnecting) this.update({ reconnecting: false });
         const current = this.view.current;
         // A reconnect snapshot can account for a terminal transition this
         // tab missed, even if a stop-ringing hint already cleared the UI.
-        const reconcile = new Set<number>();
         for (const call of this.calls.values()) {
           if (!live(call) || call.id === frame.call?.id || this.retired.has(call.id) || Date.parse(call.created_at) > takenAt) continue;
           this.retired.add(call.id);
@@ -199,12 +208,20 @@ export class PrivateCalls {
     }
   }
 
+  watchHistory(conversation: number): () => void {
+    this.openConversations.add(conversation);
+    void this.loadHistory(conversation);
+    return () => { this.openConversations.delete(conversation); };
+  }
+
   async loadHistory(conversation: number): Promise<void> {
     const signal = this.binding?.signal;
     if (signal === undefined) return;
     try {
-      const page = await this.api.history(this.scope, conversation, signal);
-      if (signal.aborted) return;
+      const page = await withRequestDeadline(
+        (requestSignal) => this.api.history(this.scope, conversation, requestSignal), undefined, signal,
+      );
+      if (signal.aborted || page === undefined) return;
       if (page === null) {
         this.clear();
         return;
@@ -228,7 +245,7 @@ export class PrivateCalls {
     }
     this.invites.set(conversation, invite);
     await this.request(conversation, undefined, (signal) =>
-      this.api.invite(this.scope, conversation, { action_id: invite.id }, signal), 'caller');
+      this.api.invite(this.scope, conversation, { action_id: invite.id }, signal));
   }
 
   async act(call: PrivateCallV1, action: CallAction, leaveVoice?: () => Promise<void>): Promise<void> {
@@ -247,20 +264,21 @@ export class PrivateCalls {
       if (leaveVoice !== undefined) await leaveVoice();
       if (signal.aborted || !this.isCurrent(call)) return undefined;
       return this.api.action(this.scope, call.id, action, { action_id: newClientNonce(), revision: call.revision }, signal);
-    }, action === 'accept' ? 'callee' : undefined);
+    });
   }
 
   private async request(
     conversation: number,
     attempt: string | undefined,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
-    select?: PrivateCallV1['role'],
   ): Promise<void> {
-    const signal = this.binding?.signal;
-    if (signal === undefined || this.view.pending) return;
+    if (this.binding === undefined || this.command !== undefined) return;
+    const command = new AbortController();
+    this.command = command;
+    const { signal } = command;
     this.update({ pending: true, problem: null, unavailableFor: null });
     try {
-      const reply = await send(signal);
+      const reply = await withRequestDeadline(send, { kind: 'failed' }, signal);
       if (signal.aborted || reply === undefined) return;
       if (reply.kind === 'access-lost') {
         this.clear();
@@ -283,17 +301,13 @@ export class PrivateCalls {
         return;
       }
       this.record(call, 'reply');
-      // A state frame can arrive before this window's HTTP success.
-      const current = this.view.current;
-      if (reply.kind === 'ok' && reply.value.replayed !== true && call.role === select &&
-        call.selected_here && live(call) && current?.id === call.id && current.selected_here) {
-        this.owner = call.id;
-        this.update({ owned: true });
-      }
     } catch {
       if (!signal.aborted) this.update({ problem: 'Could not complete the call action. Try again.' });
     } finally {
-      if (!signal.aborted) this.update({ pending: false });
+      if (this.command === command) {
+        this.command = undefined;
+        this.update({ pending: false });
+      }
     }
   }
 
@@ -303,22 +317,25 @@ export class PrivateCalls {
 
   async join(call: PrivateCallV1, channelVoiceBusy: () => boolean, leaveVoice?: () => Promise<void>): Promise<void> {
     const { media, api } = this;
+    const session = api.session?.bind(api);
     const binding = this.binding;
-    if (media === undefined || api.session === undefined || binding === undefined ||
-      !this.isCurrent(call) || !joinable(call) || !this.view.owned || this.capture !== undefined || this.view.pending) return;
+    if (media === undefined || session === undefined || binding === undefined ||
+      !this.isCurrent(call) || !joinable(call) || !call.selected_here || this.capture !== undefined || this.view.pending) return;
 
     const capture = new AbortController();
     this.capture = capture;
     this.update({ media: 'joining', problem: null });
     const stillBound = () => !binding.signal.aborted && !capture.signal.aborted &&
-      this.isCurrent(call) && this.view.owned && !this.view.pending && !channelVoiceBusy();
+      this.isCurrent(call) && this.view.current?.selected_here === true && !this.view.pending && !channelVoiceBusy();
 
     try {
       if (leaveVoice !== undefined) await leaveVoice();
       if (!stillBound()) return;
-      const grant = await api.session(this.scope, call.id, capture.signal);
+      const grant = await withRequestDeadline(
+        (signal) => session(this.scope, call.id, signal), undefined, capture.signal,
+      );
       if (!stillBound()) return;
-      if (privateCallSessionV1(grant).length !== 0 || grant.call_id !== call.id ||
+      if (grant === undefined || privateCallSessionV1(grant).length !== 0 || grant.call_id !== call.id ||
         grant.revision !== call.revision || grant.identity !== `p${String(this.scope.account)}` ||
         Date.parse(grant.expires_at) <= Date.now()) throw new Error('Call session binding changed');
       await media.connect(this.scope, grant, capture.signal);

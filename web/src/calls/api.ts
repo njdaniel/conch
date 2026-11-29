@@ -1,4 +1,5 @@
 import { dmRequest, dmTransport, openPersonSocket, type DmCall } from '../api';
+import { withRequestDeadline } from '../requestDeadline';
 import { errorV0, type ErrorV0 } from '../schema/error';
 import {
   listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallSnapshotV1,
@@ -111,8 +112,10 @@ export const privateCallAPI: PrivateCallAPI = {
         // stream replaces this recovery read with its own reconnect snapshot.
         const read = new AbortController();
         recovery = read;
-        void dmTransport.read(call('currentPrivateCall'), privateCallSnapshotV1, read.signal).then((result) => {
-          if (read.signal.aborted) return;
+        void withRequestDeadline(
+          (signal) => dmTransport.read(call('currentPrivateCall'), privateCallSnapshotV1, signal), undefined, read.signal,
+        ).then((result) => {
+          if (read.signal.aborted || result === undefined) return;
           if (result.ok) receive({ scope, frame: result.value });
           else if (result.failure === 'unauthorized' || result.code === 'own_sign_in_required') receive({ scope, accessLost: true });
         });
