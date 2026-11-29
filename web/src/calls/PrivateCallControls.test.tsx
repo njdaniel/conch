@@ -15,6 +15,8 @@ import snapshotJSON from '../../../pkg/schema/testdata/private-call-snapshot-v1.
 import stoppedJSON from '../../../pkg/schema/testdata/private-call-stop-ringing-v1.json';
 import unavailableJSON from '../../../pkg/schema/testdata/private-call-response-v1-unavailable.json';
 import { Lobby } from '../Lobby';
+import { DmProvider } from '../dm/DmContext';
+import { conversation, fake, snapshot as dmSnapshot } from '../dm/testkit';
 import {
   listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallRingingV1,
   privateCallSessionV1, privateCallSnapshotV1, privateCallStateV1, privateCallStopRingingV1, privateCallV1,
@@ -22,6 +24,7 @@ import {
 import type { Validator } from '../schema/validate';
 import { initialChannels } from '../state/channels';
 import { VoiceClient } from '../voice/connection';
+import * as channelVoice from '../voice/useVoice';
 import { channelVoiceBusy, leaveVoice, useVoice } from '../voice/useVoice';
 import { type CallEvent, type CallReply, type CallScope, type PrivateCallAPI, type PrivateCallMedia } from './api';
 import { DMCallControls, PrivateCallBanner, PrivateCallProvider } from './PrivateCallControls';
@@ -90,7 +93,7 @@ const ignoreUnauthorized = () => undefined;
 function ChannelVoiceButtons() {
   const voice = useVoice({ signedIn: true, channel: 'general', voiceAllowed: true, reachable: false, onUnauthorized: ignoreUnauthorized });
   return <>
-    <button type="button" onClick={voice.join}>Join voice</button>
+    <button type="button" onClick={() => { voice.join(); }}>Join voice</button>
     <button type="button" onClick={() => { voice.watchOnly(); }}>Watch only</button>
   </>;
 }
@@ -107,17 +110,19 @@ afterEach(() => {
 describe('private call controls', () => {
   it('mounts Call for the DM route and an incoming prompt across Lobby navigation', async () => {
     const { api, emit } = fakeAPI();
+    const dm = fake({ snapshot: () => Promise.resolve({ ok: true, value: { ...dmSnapshot(), conversations: [conversation()] } }) });
     vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('No server'))));
-    const lobby = (open?: number) => <Lobby origin={callee.origin} me={callee.account} name="Ada" channels={initialChannels}
-      unread={new Map()} connection="connected" conversation={<p>{open === undefined ? 'Channel text' : 'DM text'}</p>}
+    render(<DmProvider scope={callee.origin} me={callee.account} api={dm.api}>
+      <Lobby origin={callee.origin} me={callee.account} name="Ada" channels={initialChannels}
+      unread={new Map()} connection="connected" conversation={<p>Channel text</p>}
       panel={null} voice={null} invites={null} signOutProblem={null} onOpen={() => undefined}
       onRetry={() => undefined} onSignOut={() => undefined} onSignOutEverywhere={() => undefined}
-      privateCalls={{ api, conversationId: open }} />;
-    const view = render(lobby());
+      privateCalls={{ api }} />
+    </DmProvider>);
     expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
     emit({ scope: callee, frame: ringing });
     expect(button('Answer')).toBeDefined();
-    view.rerender(lobby(conversationId));
+    fireEvent.click(await screen.findByRole('button', { name: /^Grace/ }));
     expect(screen.getAllByRole('button', { name: 'Answer' })).toHaveLength(1);
     expect(api.subscribe).toHaveBeenCalledTimes(1);
     emit({ scope: callee, frame: stopped });
@@ -246,7 +251,7 @@ describe('private call controls', () => {
     render(controls(api, callee, undefined, { isBusy: () => true, leave }));
     emit({ scope: callee, frame: ringing });
     click('Answer');
-    const question = screen.getByRole('group', { name: 'Leave channel voice to answer this call?' });
+    const question = screen.getByRole('dialog', { name: 'Leave channel voice to answer this call?' });
     expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Keep channel voice' }));
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     expect(document.activeElement).toBe(button('Answer'));
@@ -259,6 +264,39 @@ describe('private call controls', () => {
     await act(async () => { left.resolve(undefined); await left.promise; });
     expect(await screen.findByText('Call audio is unavailable.')).toBeDefined();
     expect(api.session).not.toHaveBeenCalled();
+  });
+
+  it('makes the lobby inert during the leave confirmation and restores focus on Escape or stop ringing', async () => {
+    const { api, emit } = fakeAPI();
+    vi.spyOn(channelVoice, 'channelVoiceBusy').mockReturnValue(true);
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('No server'))));
+    const { container } = render(<Lobby origin={callee.origin} me={callee.account} name="Ada" channels={initialChannels}
+      unread={new Map()} connection="connected" conversation={<p>Channel text</p>}
+      panel={null} voice={null} invites={null} signOutProblem={null} onOpen={() => undefined}
+      onRetry={() => undefined} onSignOut={() => undefined} onSignOutEverywhere={() => undefined}
+      privateCalls={{ api }} />);
+    emit({ scope: callee, frame: ringing });
+    const answer = button('Answer');
+    answer.focus();
+    click('Answer');
+    expect(container.querySelector('.lobby[inert]')).not.toBeNull();
+    const keep = button('Keep channel voice');
+    expect(document.activeElement).toBe(keep);
+    fireEvent.keyDown(keep, { key: 'Tab', shiftKey: true });
+    const leave = button('Leave and answer');
+    expect(document.activeElement).toBe(leave);
+    fireEvent.keyDown(leave, { key: 'Tab' });
+    expect(document.activeElement).toBe(keep);
+    fireEvent.keyDown(keep, { key: 'Escape' });
+    expect(container.querySelector('.lobby[inert]')).toBeNull();
+    expect(document.activeElement).toBe(button('Answer'));
+    click('Answer');
+    emit({ scope: callee, frame: stopped });
+    expect(container.querySelector('.lobby[inert]')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: /Leave channel voice/ })).toBeNull();
+    expect(document.activeElement).toBe(button('Settings'));
+    expect(api.action).not.toHaveBeenCalled();
+    await act(async () => {});
   });
 
   it('blocks channel voice and watch-only joins while private audio connects and after it joins', async () => {
@@ -335,11 +373,12 @@ describe('private call controls', () => {
     expect(screen.getByRole('status').textContent).toBe('Call ended');
   });
 
-  it('ignores an unseen late ring after an idle snapshot and announces a new missed call outside the DM', async () => {
+  it('ignores an unseen late ring after an idle snapshot and keeps a missed call in the DM history', async () => {
     const { api, emit } = fakeAPI();
     render(
       <PrivateCallProvider scope={callee} options={{ api }} channelVoice={noVoice}>
         <PrivateCallBanner />
+        <DMCallControls conversationId={conversationId} />
       </PrivateCallProvider>,
     );
     emit({ scope: callee, frame: { ...idle, taken_at: '2026-11-19T10:00:01.000Z' } });
@@ -348,11 +387,11 @@ describe('private call controls', () => {
 
     const fresh = { ...missed, id: 'new-attempt', created_at: '2026-11-19T10:01:00.000Z', ended_at: '2026-11-19T10:01:40.000Z' };
     emit({ scope: callee, frame: { ...active, call: fresh } });
-    expect(screen.getByRole('status').textContent).toBe('Missed call');
+    expect(await screen.findByRole('list', { name: 'Missed calls' })).toBeDefined();
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
-    click('Dismiss');
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
     emit({ scope: callee, frame: { ...active, call: fresh } });
-    expect(screen.getByRole('status').textContent).toBe('');
+    expect(within(screen.getByRole('list', { name: 'Missed calls' })).getAllByRole('listitem')).toHaveLength(1);
     await act(async () => {});
   });
 

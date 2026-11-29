@@ -1,4 +1,4 @@
-import { readNotificationPreferences } from '../api';
+import { newClientNonce, readNotificationPreferences } from '../api';
 import { platform } from '../platform';
 import { sounds } from '../sounds';
 import type { CallScope } from './api';
@@ -24,7 +24,7 @@ export const alertIncomingCall: CallAlert = (scope) => {
       !notifications.supported() || notifications.permission() !== 'granted') return;
 
   try {
-    const notification = notifications.show('Incoming private call', 'Open Conch to answer.', crypto.randomUUID(), '');
+    const notification = notifications.show('Incoming private call', 'Open Conch to answer.', newClientNonce(), '');
     const close = () => {
       notification.onclick = null;
       notification.close();

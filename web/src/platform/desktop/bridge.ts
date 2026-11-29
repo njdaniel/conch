@@ -28,6 +28,7 @@ import type {
   VoiceControlReason,
   VoiceControlShareAudio,
   VoiceControlShareAudioProblem,
+  VoiceControlShareAudioStreamV3,
   VoiceControlTalkMode,
   VoiceDevice,
   VoiceDevicesPipeWire,
@@ -74,13 +75,30 @@ export interface ProfileView {
 
 // Whether credentials are kept across restarts. session-only: they are not,
 // and reason says why; unavailable: the store did not answer (Retry).
+// no-keyring: the desktop names a keyring, but none gave a key (there is none,
+// it is locked, or it refused), issue #2077.
 export type StorageStatus =
   | { readonly kind: 'protected' }
-  | { readonly kind: 'session-only'; readonly reason: 'unavailable' | 'insecure-backend' | 'unknown-backend' | 'unsafe-root' }
+  | { readonly kind: 'session-only'; readonly reason: 'unavailable' | 'insecure-backend' | 'no-keyring' | 'unknown-backend' | 'unsafe-root' }
   | { readonly kind: 'unavailable' };
 
 // Something the last sign-in, switch or sign-out has to tell the person.
-export type ProfileNotice = 'operator-window-only' | 'sign-in-again' | 'could-not-verify' | 'account-mismatch' | 'revocation-unconfirmed' | 'revocation-unsent' | 'teardown-slow';
+// not-kept: the keyring did not take this sign-in, so it lasts until the app
+// closes. sign-in-ended: the server no longer accepts the saved sign-in
+// (signed out elsewhere, revoked or expired), issue #2077. legacy-not-ended:
+// Conch could not confirm that a saved sign-in for the active profile was
+// ended at the server (issues #2217 and #2227); the line names that server.
+export type ProfileNotice =
+  | 'operator-window-only'
+  | 'sign-in-again'
+  | 'sign-in-ended'
+  | 'not-kept'
+  | 'could-not-verify'
+  | 'account-mismatch'
+  | 'revocation-unconfirmed'
+  | 'revocation-unsent'
+  | 'teardown-slow'
+  | 'legacy-not-ended';
 
 // Whether the active server's release is one this app was tested with
 // (issue #946). none: no server is active. supported: it is on the list.
@@ -108,6 +126,13 @@ export interface ProfilesView {
   readonly profiles: readonly ProfileView[];
   readonly active: string | null;
   readonly storage: StorageStatus;
+  // The person's "Keep me signed in on this computer" choice for the window in
+  // force (issue #2077): true unless they turned it off. It is kept only where
+  // storage is protected, and never for an operator.
+  readonly keep: boolean;
+  // Where the help for staying signed in is, for this platform; null where
+  // there is none yet. Main names it; the page only links it.
+  readonly keepHelp: string | null;
   // profiles.json could not be read: only profilesRecover works.
   readonly recovery: boolean;
   readonly notice: ProfileNotice | null;
@@ -199,13 +224,14 @@ export type SignOutOutcome = 'ended' | 'unconfirmed' | 'unsent';
 // The parameters each kind takes, and no others (main refuses anything else):
 // messages a channel and the cursor after; events a channel and the
 // renderer's session; voice a channel; occupancy none.
-export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy';
+export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy' | 'person';
 
 export interface FeedRequest {
   readonly kind: FeedKind;
   readonly channel?: string;
   readonly session?: number;
   readonly after?: number;
+  readonly schema?: 'conch.voice_presence.v3';
 }
 
 // onClose's code is the server's close code, or 1008 when the sign-in the
@@ -219,25 +245,28 @@ export interface FeedHandlers {
 
 export type Unsubscribe = () => void;
 
+export type ChannelName = string;
+
 // A file to upload: the bytes (base64, the bridge carries data, not binary
 // objects) with the name and media type the page declares. All of it is
 // untrusted data: main caps the size, shapes the type and the name, and sends
-// the operation itself. The channel is a path value of the table.
-export type ChannelName = string;
-
-export interface UploadRequest {
-  readonly channel: ChannelName;
+// the operation itself for the named channel or DM conversation.
+export type UploadTarget = { readonly channel: ChannelName } | { readonly conversation: number };
+export type UploadRequest = UploadTarget & {
   readonly filename: string;
   readonly mediaType: string;
   readonly data: string;
-}
+};
+
+// Channel files use a file ID; DM files also require their conversation ID.
+export type FileTarget = number | { readonly conversation: number; readonly file: number };
 
 // A file's bytes (base64) for a preview, or the server's refusal or no answer.
 export type DownloadReply = BridgeReply | { readonly kind: 'bytes'; readonly data: string };
 
 // What saving a file came to. cancelled is the person closing the dialog;
-// failed is anything else (no answer, too large, not writable).
-export type SaveOutcome = 'saved' | 'cancelled' | 'failed' | 'unauthorized';
+// forbidden is a DM credential refusal. failed covers other download or write errors.
+export type SaveOutcome = 'saved' | 'cancelled' | 'failed' | 'unauthorized' | 'forbidden';
 
 // A desktop notification (issue #1590): exactly the fields main may show or
 // retain. The channel is owned by main's activation record; clicks carry only
@@ -313,15 +342,15 @@ export interface ConchDesktopBridge {
   createPrincipalCredential(request: { readonly id: number; readonly body: CreateCredentialRequestV1 }): Promise<BridgeReply>;
   createHook(request: CreateHookRequest): Promise<BridgeReply>;
 
-  // Attachments (issue #947). Upload sends the operation uploadFile; the
-  // answer is the server's, validated. Download gives a file's bytes for a
+  // Attachments (issue #947). Upload uses the channel or DM file operation
+  // and validates the answer. Download gives a file's bytes for a
   // blob preview; nothing is written or opened. Save asks main to show the
   // native save dialog (only right after the person's own click or key) and
   // write the file to the path the person chooses there: the page names a
-  // file by id and never a path, and gets no bytes back.
+  // file by its IDs and gets no bytes back.
   uploadFile(request: UploadRequest): Promise<BridgeReply>;
-  downloadFile(id: number): Promise<DownloadReply>;
-  saveFile(id: number): Promise<SaveOutcome>;
+  downloadFile(request: FileTarget): Promise<DownloadReply>;
+  saveFile(request: FileTarget): Promise<SaveOutcome>;
   // Desktop notifications (issue #1590). Support is a narrow synchronous IPC
   // because the platform's permission API is synchronous; clicks carry no text.
   notify(request: NotifyRequest): Promise<boolean>;
@@ -339,6 +368,9 @@ export interface ConchDesktopBridge {
   profileSwitch(id: string | null): Promise<boolean>;
   // Re-checks whether credentials can be kept, and keeps those held in memory.
   storageRetry(): Promise<ProfilesView>;
+  // The "Keep me signed in on this computer" choice for the window in force
+  // (issue #2077). Off keeps a member's sign-in in main's memory only.
+  profileKeep(keep: boolean): Promise<ProfilesView>;
   // Starts an empty list when profiles.json could not be read.
   profilesRecover(): Promise<ProfilesView>;
 }
@@ -381,8 +413,7 @@ export interface NativeVoiceHelper {
   readonly pttProblem?: VoiceControlPTTProblem;
   // The helper's confirmed state of the screen share's sound (a v3 helper
   // only; issue #1854): never what the page asked for. "With sound" is shown
-  // only for state 'on'. No application, process or device is ever in it: a
-  // count of streams and a closed reason, nothing more.
+  // only for state 'on'.
   readonly shareAudio?: NativeShareAudio;
 }
 
@@ -393,6 +424,8 @@ export interface NativeShareAudio {
   // Why 'unavailable', or 'no_sources' beside 'on' (nothing is playing).
   readonly problem?: VoiceControlShareAudioProblem;
   readonly sources: number;
+  // Display labels and decisions for the current Linux share with sound.
+  readonly streams?: readonly VoiceControlShareAudioStreamV3[];
 }
 
 // The per-profile choice (issue #1854, #1552): the scope everything but the
@@ -682,6 +715,7 @@ export type IntegrationWhy =
   | 'portal-unasked'
   | 'secret-store-missing'
   | 'insecure-backend'
+  | 'no-keyring'
   | 'unknown-backend'
   | 'unsafe-root'
   | 'secret-store-silent'

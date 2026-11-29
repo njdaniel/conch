@@ -80,7 +80,7 @@ func (s *Store) InvitePrivateCall(ctx context.Context, conversationID int64, act
 		return PrivateCallResult{}, err
 	}
 	var out PrivateCallResult
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		cmd := privateCallCommand{actor: actor, actionID: req.ActionID, event: schema.PrivateCallEventInvite,
 			target: strconv.FormatInt(conversationID, 10), now: clock().Truncate(time.Millisecond)}
 		if err := dmWriteGateTx(ctx, tx, actor.PrincipalID); err != nil {
@@ -110,12 +110,20 @@ func (s *Store) InvitePrivateCall(ctx context.Context, conversationID int64, act
 
 // Count prior outcomes for this caller and conversation under the same write
 // lock as creation. Retries of a recorded action bypass this check.
+//
+// Spent on every attempt that ended unanswered: unavailable, declined,
+// missed, and cancelled whatever cancelled it (#2112). A cancel by the caller
+// counts, and so does a ring cancelled by a revocation: the caller can cause
+// one at will (block and unblock the callee, or sign out the ringing
+// credential), and the stored row does not say who caused it, so exempting
+// revocations would reopen the ring-cancel loop. Hangups and failures after
+// an accept need the callee's answer and do not count.
 func (cmd privateCallCommand) inviteRetryAfter(ctx context.Context, tx execer, conversationID int64) (time.Duration, error) {
 	const window = 10 * time.Minute
 	var ended int64
 	err := tx.QueryRowContext(ctx, `SELECT ended_at FROM private_calls
 		WHERE conversation_id = ? AND caller = ? AND ended_at > ?
-		AND state IN ('unavailable', 'declined', 'missed')
+		AND state IN ('unavailable', 'declined', 'missed', 'cancelled')
 		ORDER BY ended_at DESC LIMIT 1 OFFSET 2`,
 		conversationID, cmd.actor.PrincipalID, cmd.now.Add(-window).UnixMilli()).Scan(&ended)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -206,7 +214,7 @@ func (s *Store) ActOnPrivateCall(ctx context.Context, id, event string, actor Pr
 		return PrivateCallResult{}, err
 	}
 	var out PrivateCallResult
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		cmd := privateCallCommand{actor: actor, actionID: req.ActionID, event: event, target: id,
 			revision: req.Revision, now: clock().Truncate(time.Millisecond)}
 		c, err := privateCallByID(ctx, tx, id)

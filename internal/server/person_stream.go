@@ -24,7 +24,7 @@ import (
 //
 // GET /v1/events/person/ws is scoped to one signed-in person, not to a
 // channel. A member with no channel open still gets their direct-message
-// frames on it and, when the call frames land (#2029), incoming-call rings.
+// frames and incoming-call rings on it.
 //
 // Why a route of its own, not /v1/events/ws without ?channel=: the channel
 // socket's hub, its subscription and every frame it builds are keyed by a
@@ -33,12 +33,11 @@ import (
 // whose one job is to carry channel documents, and "this socket never carries
 // a channel frame" would depend on a branch inside it. Here it is structural:
 // this file has no channel in any signature, and the only way a frame reaches
-// a socket is publish(principal, doc) with a doc of a registered kind
-// (personFrameKinds). The channel socket's behaviour and code are unchanged.
+// a socket is through a registered DM frame or a committed call revision.
 //
 // What a socket sends, in order: conch.person_stream_hello.v1 (its own
-// instance id), conch.dm_snapshot.v1, then the registered frames addressed to
-// its principal as they are published, and the heartbeat every socket gets
+// instance id), conch.dm_snapshot.v1, a private call snapshot, then the
+// frames addressed to its principal and the heartbeat every socket gets
 // (conch.heartbeat.v1, keepalive.go), which a client's silence watchdog lives
 // on and which names no one. Frames are addressed by principal id:
 // a frame published for principal 7 reaches only 7's sockets. A frame that
@@ -50,13 +49,12 @@ import (
 // replayed here: the client reads it from GET /v1/dms/{c}/changes?after=.
 //
 // Delivery needs current access, decided when a frame is about to be written,
-// not when it was queued (direct-messages.md §3.2): the credential is live,
-// the person is enabled, and dmFrameAccess (installed by the DM store, which
-// holds the block relation of #1832) says the person may be sent frames of
-// that conversation now. During a block neither participant gets a frame of
-// the pair, the author's own other devices included. A frame the person may
-// not have is dropped, not queued for later; a failed check closes the socket
-// (fail closed), and the client reconnects and re-reads.
+// not when it was queued (direct-messages.md §3.2). The credential must be
+// live, the person enabled, and dmFrameAccess must allow the frame. A block
+// leaves private signals and author echoes eligible and allows peer message
+// changes whose revision is still readable through /changes. A frame whose
+// access check denies it is dropped. A failed check closes the socket and
+// the client reconnects and re-reads.
 //
 // Who may open it: a verified human member's own credential, one the person
 // made for themselves (selfMadeCredentialRoutes, provenance.go). The guard
@@ -72,9 +70,9 @@ import (
 // principal lapsed without a drop reaching it (fail closed).
 //
 // This file holds no DM visibility rule and no SQL beyond the credential and
-// principal re-checks. The DM issues compute recipients against current state
-// and call publish; the snapshot comes from a source they install
-// (Server.dmSnapshotSource).
+// principal re-checks. DM handlers compute recipients against current state
+// and publish committed changes. The snapshot comes from the same source as
+// REST recovery (dm_sync.go).
 
 const (
 	// personQueueMax bounds the frames waiting for one socket. A socket that
@@ -89,8 +87,7 @@ type personDoc interface{ Validate() error }
 // personFrameKind is one entry of the stream's frame-kind registry. A frame
 // kind is a schema this stream may carry; publish refuses a document no entry
 // accepts, so a channel document (or any other) cannot be sent on it by
-// mistake. The call frames of #2029 are one more entry here, and need no
-// change to the hub or the socket.
+// mistake. Call frames are built separately for the receiving credential.
 type personFrameKind struct {
 	// schema is the schema name the frame carries, for logs.
 	schema string
@@ -100,11 +97,12 @@ type personFrameKind struct {
 	accept func(doc personDoc) (dmKey, bool)
 }
 
-// dmKey identifies the conversation, revision and owner of reader-private data
-// carried by a frame. Zero means the corresponding field does not apply.
+// dmKey identifies the conversation, the message author and revision, or the
+// owner of reader-private data. Zero means the field does not apply.
 type dmKey struct {
 	conversationID int64
 	revision       int64
+	authorID       int64
 	readerID       int64
 }
 
@@ -120,7 +118,7 @@ func kindOf[T personDoc](name string, key func(T) dmKey) personFrameKind {
 }
 
 func messageKey(m schema.DMMessageV1) dmKey {
-	return dmKey{conversationID: m.ConversationID, revision: m.Revision}
+	return dmKey{conversationID: m.ConversationID, revision: m.Revision, authorID: m.AuthorID}
 }
 
 // readerDMChange binds a change signal to the reader whose projection changed.
@@ -153,13 +151,16 @@ var personFrameKinds = []personFrameKind{
 	kindOf(schema.DMChangedSchemaV1, func(f readerDMChange) dmKey {
 		return dmKey{conversationID: f.ConversationID, readerID: f.readerID}
 	}),
-	// TODO(#2029): the call frames (call.state) are registered here.
 }
 
-// personFrame is one encoded, validated frame in a socket's queue.
+// personFrame is an encoded DM frame or a reference to a persisted call
+// revision. A call document is built only when its socket can write it.
 type personFrame struct {
 	raw []byte
 	key dmKey // the DM conversation and revision it carries
+
+	callID       string
+	callRevision int64
 }
 
 var errPersonFrameKind = errors.New("server: a document that is not a person-stream frame")
@@ -264,6 +265,11 @@ func (h *personHub) publish(principalID int64, doc personDoc) error {
 	if f.key.readerID != 0 && f.key.readerID != principalID {
 		return errors.New("server: DM change addressed to a different reader")
 	}
+	h.enqueue(principalID, f)
+	return nil
+}
+
+func (h *personHub) enqueue(principalID int64, f personFrame) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for sub := range h.subs {
@@ -280,7 +286,6 @@ func (h *personHub) publish(principalID int64, doc personDoc) error {
 		default:
 		}
 	}
-	return nil
 }
 
 // take returns what is waiting and empties it, or live=false once dropped.
@@ -341,29 +346,23 @@ func (h *personHub) isClosed() bool {
 	return h.closed
 }
 
-// dmSnapshotSource builds the reader's DM snapshot (unread counts, and later
-// the active call attempts). The DM conversation issues install the real one;
-// the stream does not know how DM state is stored. It is called after the
-// socket is subscribed, so a frame published while it runs is held, not lost.
+// dmSnapshotSource builds the reader's DM snapshot with unread counts. A socket
+// calls it after subscribing so that a frame published during the read is queued.
 type dmSnapshotSource func(ctx context.Context, principalID int64) (personDMSnapshot, error)
 
 type personDMSnapshot struct {
 	doc schema.DMSnapshotV1
-	// privateOpeners maps a conversation that has never been shared to the
-	// reader who opened it, from that reader's own persisted state.
-	privateOpeners map[int64]int64
+	// emptyViewers records the reader whose persisted state makes a
+	// conversation without messages visible to them.
+	emptyViewers map[int64]int64
 }
 
-// dmFrameAccess reports whether principalID may be sent frames of DM
-// conversation conversationID right now: no personal block either way between
-// the pair (#1832), DMs enabled for the person, and the person a participant.
-// The DM store installs it. A missing hook denies every DM frame. The hook is
-// asked at write time, so a block that lands while a frame is queued stops it.
-type dmFrameAccess func(ctx context.Context, principalID, conversationID int64) (bool, error)
+// dmFrameAccess checks the recipient's live access to the conversation and
+// whether any peer revision is still readable. A missing hook denies live
+// DM frames.
+type dmFrameAccess func(ctx context.Context, principalID, conversationID, peerRevision int64) (bool, error)
 
-// emptyDMSnapshot is the source until the DM store is installed: no
-// conversations, and DMs not available (dms_enabled false), which is the
-// truth while no DM backend exists on this server.
+// emptyDMSnapshot is the fallback when either DM stream hook is missing.
 func (s *Server) emptyDMSnapshot(_ context.Context, _ int64) (schema.DMSnapshotV1, error) {
 	return schema.DMSnapshotV1{
 		Schema:        schema.DMSnapshotSchemaV1,
@@ -372,13 +371,10 @@ func (s *Server) emptyDMSnapshot(_ context.Context, _ int64) (schema.DMSnapshotV
 	}, nil
 }
 
-// personSnapshot is the snapshot a socket opens with. It serves what
-// dmSnapshotSource returns only when dmFrameAccess is installed too: the
-// snapshot lists conversations, and the access hook is what decides, at write
-// time, whether a person may be sent those of a pair (a block), so a source
-// installed without it would show conversations the stream would not deliver.
-// With either hook missing the snapshot is the empty one (ADR-017's release
-// gate: DMs are off until the DM store installs both).
+// personSnapshot validates that the recovery snapshot belongs to its reader.
+// The snapshot includes retained conversations, including blocked pairs.
+// The separate access hook governs live changes. With either hook missing
+// the socket opens with the empty fallback.
 func (s *Server) personSnapshot(ctx context.Context, principalID int64) (schema.DMSnapshotV1, error) {
 	if s.dmSnapshotSource == nil || s.dmFrameAccess == nil {
 		return s.emptyDMSnapshot(ctx, principalID)
@@ -397,19 +393,16 @@ func (s *Server) personSnapshot(ctx context.Context, principalID int64) (schema.
 		if c.PeerID == principalID || !slices.Contains(c.ParticipantIDs, principalID) {
 			return schema.DMSnapshotV1{}, errors.New("person stream: snapshot row belongs to a different reader")
 		}
-		if c.CreatedAt == nil && result.privateOpeners[c.ID] != principalID {
-			return schema.DMSnapshotV1{}, errors.New("person stream: snapshot row has no matching private open")
+		if c.CreatedAt == nil && result.emptyViewers[c.ID] != principalID {
+			return schema.DMSnapshotV1{}, errors.New("person stream: empty conversation has no matching viewer state")
 		}
 	}
 	return snap, nil
 }
 
-// personStreamCaller is the check before the upgrade: a verified person with
-// a credential. The guard has already refused agents and checked credential
-// provenance (selfMadeCredentialRoutes). This check refuses guests and also
-// refuses and audits any agent that reaches it without the guard. With
-// authentication off there is no verified person.
-func (s *Server) personStreamCaller(w http.ResponseWriter, r *http.Request) (store.Principal, int64, bool) {
+// personStreamCaller reads the identity admitted by requireDMCredential and
+// checks the upgrade request. With authentication off there is no caller.
+func personStreamCaller(w http.ResponseWriter, r *http.Request) (store.Principal, int64, bool) {
 	caller, ok := callerFrom(r.Context())
 	if !ok {
 		writeError(w, http.StatusBadRequest, schema.ErrorCodeDMRequireAuth, "the person stream requires authentication")
@@ -420,30 +413,17 @@ func (s *Server) personStreamCaller(w http.ResponseWriter, r *http.Request) (sto
 		writeUnauthenticated(w)
 		return store.Principal{}, 0, false
 	}
-	switch {
-	case caller.Kind != store.PrincipalHuman:
-		s.auditAgentDenial(r.Context(), caller.ID, r.Pattern, "", 0, denyAgentOnHumanRoute)
-		writeError(w, http.StatusForbidden, errForbidden.Code, "the person stream is for people")
-		return store.Principal{}, 0, false
-	case caller.IsGuest():
-		s.denyForbidden(w, r, caller, schema.ErrorCodeGuestNotAllowed, "a guest cannot do this")
-		return store.Principal{}, 0, false
-	case caller.DisabledAt != nil || caller.HiddenAt != nil:
+	if caller.DisabledAt != nil || caller.HiddenAt != nil {
 		writeUnauthenticated(w)
 		return store.Principal{}, 0, false
 	}
-	// An ordinary HTTP request cannot upgrade and needs no provenance read.
+	// An ordinary HTTP request cannot upgrade.
 	if len(r.Header.Values("Upgrade")) == 0 {
 		w.Header().Set("Connection", "Upgrade")
 		w.Header().Set("Upgrade", "websocket")
 		http.Error(w, "a WebSocket upgrade is required", http.StatusUpgradeRequired)
 		return store.Principal{}, 0, false
 	}
-	// Provenance (a credential the person made for themselves, not an
-	// operator's act-as credential or sign-in link) is checked by guard before
-	// this handler runs: the route is in selfMadeCredentialRoutes (#2042,
-	// #2047), which answers 403 own_sign_in_required for a ticket as for a
-	// bearer.
 	return caller, credID, true
 }
 
@@ -480,7 +460,7 @@ func (s *Server) personStillAllowed(ctx context.Context, principalID, credID int
 // nothing is upgraded for a refusal.
 func (s *Server) handlePersonEventsWS(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	caller, credID, ok := s.personStreamCaller(w, r)
+	caller, credID, ok := personStreamCaller(w, r)
 	if !ok {
 		return
 	}
@@ -544,6 +524,9 @@ type personStream struct {
 	// already in the snapshot. A conversation the snapshot does not list has
 	// no entry, and its frames are all sent.
 	snapRevisions map[int64]int64
+	// call is the last call projection sent to this socket, including the
+	// live attempt from its snapshot. Only one attempt per person can be live.
+	call *schema.PrivateCallV1
 }
 
 func snapshotRevisions(snap schema.DMSnapshotV1) map[int64]int64 {
@@ -559,7 +542,7 @@ func snapshotRevisions(snap schema.DMSnapshotV1) map[int64]int64 {
 func (p *personStream) run(ctx context.Context, snap schema.DMSnapshotV1, recheck <-chan time.Time) {
 	ctx = p.s.keepAlive(ctx, p.conn, true)
 	hello := schema.PersonStreamHelloV1{Schema: schema.PersonStreamHelloSchemaV1, InstanceID: p.sub.instanceID}
-	if !p.sendDoc(ctx, hello) || !p.sendDoc(ctx, snap) {
+	if !p.sendDoc(ctx, hello) || !p.sendDoc(ctx, snap) || !p.sendPrivateCallSnapshot(ctx) {
 		return
 	}
 	for {
@@ -608,6 +591,12 @@ func (p *personStream) flush(ctx context.Context) bool {
 		return false
 	}
 	for _, f := range frames {
+		if f.callID != "" {
+			if !p.sendPrivateCallUpdate(ctx, f.callID, f.callRevision) {
+				return false
+			}
+			continue
+		}
 		if f.key.revision != 0 && f.key.revision <= p.snapRevisions[f.key.conversationID] {
 			continue // the snapshot already reflects it
 		}
@@ -616,7 +605,11 @@ func (p *personStream) flush(ctx context.Context) bool {
 			if check == nil {
 				continue
 			}
-			allowed, err := check(ctx, p.principalID, f.key.conversationID)
+			var peerRevision int64
+			if f.key.authorID != p.principalID {
+				peerRevision = f.key.revision
+			}
+			allowed, err := check(ctx, p.principalID, f.key.conversationID, peerRevision)
 			if err != nil {
 				if ctx.Err() == nil {
 					slog.ErrorContext(ctx, "person stream: access check failed", "principal", p.principalID, "error", err)

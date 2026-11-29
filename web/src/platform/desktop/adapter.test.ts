@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DESKTOP_UNAVAILABLE, DESKTOP_UPLOAD_MAX_BYTES } from '../../appLimit';
 import { errorV0, loginResponseV1, passwordUpdatedResponseV1, whoAmIResponseV1 } from '../../schema/generated';
 import { call, previewCall } from '../operations';
 import type { BridgeReply, BridgeRequest, ConchDesktopBridge, ReplaceCredentialRequest, SignInOutcome } from './bridge';
@@ -39,6 +40,7 @@ function fakeBridge(overrides: Partial<ConchDesktopBridge>): ConchDesktopBridge 
     profileRemove: unexpected('profileRemove'),
     profileSwitch: unexpected('profileSwitch'),
     storageRetry: unexpected('storageRetry'),
+    profileKeep: unexpected('profileKeep'),
     profilesRecover: unexpected('profilesRecover'),
     uploadFile: unexpected('uploadFile'),
     downloadFile: unexpected('downloadFile'),
@@ -151,6 +153,20 @@ describe('the desktop transport: a call of the table is a call of the bridge', (
     expect(uploadFile).not.toHaveBeenCalled();
   });
 
+  it('reports the desktop upload limit before reading a large file or calling main', async () => {
+    const uploadFile = vi.fn((): Promise<BridgeReply> => Promise.resolve({ kind: 'none' }));
+    install(fakeBridge({ uploadFile }));
+    const bytes = new Blob();
+    Object.defineProperty(bytes, 'size', { value: DESKTOP_UPLOAD_MAX_BYTES + 1 });
+    const read = vi.spyOn(bytes, 'arrayBuffer');
+    const signal = new AbortController().signal;
+    const response = await http.upload(call('uploadFile', { channel: 'general' }, 'filename=large.bin'), STAND_IN, 'application/octet-stream', bytes, signal);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({ code: DESKTOP_UNAVAILABLE, message: 'The desktop app accepts files up to 20 MiB.' });
+    expect(read).not.toHaveBeenCalled();
+    expect(uploadFile).not.toHaveBeenCalled();
+  });
+
   it('downloads a file’s bytes as a response, and a refusal as its status', async () => {
     install(fakeBridge({ downloadFile: () => Promise.resolve({ kind: 'bytes', data: 'AQID' }) }));
     const res = await http.download(call('fileBytes', { id: 1 }), STAND_IN);
@@ -158,6 +174,19 @@ describe('the desktop transport: a call of the table is a call of the bridge', (
     install(fakeBridge({ downloadFile: () => Promise.resolve({ kind: 'reply', status: 404, body: { code: 'file_not_found', message: 'no' } }) }));
     expect((await http.download(call('fileBytes', { id: 1 }), STAND_IN)).status).toBe(404);
     await expect(http.download(call('whoami'), STAND_IN)).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it('uploads and downloads DM attachments through the bridge with their conversation IDs', async () => {
+    const uploadFile = vi.fn((): Promise<BridgeReply> => Promise.resolve({ kind: 'reply', status: 201, body: { id: 41 } }));
+    const downloadFile = vi.fn(() => Promise.resolve({ kind: 'bytes' as const, data: 'AQID' }));
+    install(fakeBridge({ uploadFile, downloadFile }));
+    const input = new Uint8Array([1, 2, 3]);
+    const res = await http.upload(call('uploadDmFile', { conversation: 12 }, 'filename=a%20b.png'), STAND_IN, 'image/png', new Blob([input]), new AbortController().signal);
+    expect(res.status).toBe(201);
+    expect(uploadFile).toHaveBeenCalledExactlyOnceWith({ conversation: 12, filename: 'a b.png', mediaType: 'image/png', data: 'AQID' });
+    const download = await http.download(call('dmFileBytes', { conversation: 12, file: 41 }), STAND_IN);
+    expect(new Uint8Array(await download.arrayBuffer())).toEqual(input);
+    expect(downloadFile).toHaveBeenCalledExactlyOnceWith({ conversation: 12, file: 41 });
   });
 
   it('ends a wait when the caller’s signal aborts', async () => {

@@ -4,16 +4,14 @@ package store
 // the design note that comes with it, §2.1). Purely additive: no existing table, row,
 // trigger or index is touched, so channels, two-member private channels and
 // whispers read as before and a pre-DM database gains only empty tables.
-// (Another branch, #2047, also adds a migration here: whichever merges
-// second takes the next number; the entries are independent.)
 //
 // dm_conversations is the ordered pair, stored once: lo < hi, UNIQUE, both
 // human principals (the insert trigger, since a CHECK cannot read another
 // table). Nothing in a row ever changes, and a row is never deleted, so a
 // conversation can not gain a member or lose its id. Its id is explicitly
 // assigned at random so it carries no information about who opened first.
-// Conversations, direct messages and DM files each have their own id space,
-// apart from channels, messages and files.
+// Conversations and DM files have their own id spaces, apart from channels
+// and their files. Migration 58 assigns message IDs within each conversation.
 //
 // dm_viewer_state is one participant's own view: the archive/hide state
 // (absent = open) and, by being there, that the participant has opened the

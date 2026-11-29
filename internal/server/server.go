@@ -176,6 +176,8 @@ type Server struct {
 	// lk is the LiveKit client; nil when voice is not configured. It is built
 	// without contacting LiveKit (design note §2).
 	lk *livekit.Client
+	// callMedia is an optional test replacement for the private call media client.
+	callMedia privateCallMediaService
 	// voice is voice presence and enforcement (issue #127). It exists on
 	// every server so presence can answer "not configured"; its goroutine
 	// runs only when lk is set, started by Serve.
@@ -229,11 +231,9 @@ type Server struct {
 	// kept apart from events: it carries no channel.
 	person *personHub
 	// dmSnapshotSource builds the DM snapshot a person socket opens with.
-	// Nil means emptyDMSnapshot; the DM issues install the real one.
 	dmSnapshotSource dmSnapshotSource
 	// dmFrameAccess decides, per DM frame at write time, whether a person
-	// socket may be sent it (person_stream.go). Nil denies every frame: the socket drops them, so
-	// DMs reach no one until the DM store installs both hooks.
+	// socket may be sent it (person_stream.go). Nil denies live DM frames.
 	dmFrameAccess dmFrameAccess
 	// eventsBeforeEpochWrite, when set by a test, runs before every frame an
 	// events socket writes that is held to a read-state epoch (a read state
@@ -290,6 +290,13 @@ type Server struct {
 	// channel (channel_write_limit.go), in memory only; its clock is now.
 	// Tests replace it with setChannelWriteLimit before serving.
 	channelWriteLimits *channelWriteLimiter
+	// dmNewLimits bounds how many new conversations one person introduces
+	// (dm_limits.go), in memory only; tests replace it with setDMNewLimit.
+	dmNewLimits    *dmWriteLimiter
+	dmSendLimits   *dmWriteLimiter
+	dmEditLimits   *dmWriteLimiter
+	dmRemoveLimits *dmWriteLimiter
+	dmReadLimits   *dmWriteLimiter
 	// notificationLimits bounds the notification routes
 	// (notification_limits.go), in memory only; its clock is now. Tests
 	// replace it with setNotificationLimits before serving.
@@ -363,7 +370,12 @@ func New(cfg Config, st *store.Store) *Server {
 		}
 	}
 	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots),
-		passwords: newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
+		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
+		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
+		dmEditLimits:   newDMWriteLimiter(defaultMessageEditLimit()),
+		dmRemoveLimits: newDMWriteLimiter(inviteLimit{"dm_removals_per_principal", 10, time.Minute}),
+		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
+		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		setupLimits: newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
 	// The server's name is a permanent name nobody may take (issue #760):
 	// the store refuses it on every write of a name from here on.
@@ -372,6 +384,9 @@ func New(cfg Config, st *store.Store) *Server {
 	s.voice = newVoicePoller(s)
 	s.events = newEventsHub()
 	s.person = newPersonHub()
+	st.OnPrivateCallUpdate(s.person.publishPrivateCall)
+	s.dmSnapshotSource = s.dmSnapshot
+	s.dmFrameAccess = st.DMFrameAllowed
 	s.metrics = newServerMetrics(s)
 	s.pushSender = s.newPushSender()
 	// Runs that end with their session change without SetRunState, so the

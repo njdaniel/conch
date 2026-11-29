@@ -124,7 +124,7 @@ const (
 )
 
 // routePermissions is the permission each classPerm route needs (design
-// §7.2): 21 manage_members, 4 act_as_members and 5 manage_channels of the
+// §7.2): manage_members, act_as_members and manage_channels for the
 // operator routes, change_server_settings for the joining settings and the
 // permissions PUT, read_audit_log for the audit export.
 var routePermissions = map[string]schema.Permission{
@@ -148,6 +148,7 @@ var routePermissions = map[string]schema.Permission{
 	"POST /v1/principals/{id}/disable-invitees":                       schema.PermManageMembers,
 	"PUT /v1/principals/{id}/invite-permission":                       schema.PermManageMembers,
 	"PUT /v1/principals/{id}/voice-permission":                        schema.PermManageMembers,
+	"PUT /v1/principals/{id}/dm-permission":                           schema.PermManageMembers,
 	"PUT /v1/invites/settings":                                        schema.PermManageMembers,
 	"DELETE /v1/sign-in-links/{id}":                                   schema.PermManageMembers,
 	"POST /v1/principals/{id}/credentials":                            schema.PermActAsMembers,
@@ -161,6 +162,7 @@ var routePermissions = map[string]schema.Permission{
 	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}":    schema.PermManageChannels,
 	"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": schema.PermManageChannels,
 	"PUT /v1/join/settings":                                           schema.PermChangeServerSettings,
+	"PUT /v1/dms/settings":                                            schema.PermChangeServerSettings,
 	"PUT /v1/permissions":                                             schema.PermChangeServerSettings,
 	"GET /v1/audit":                                                   schema.PermReadAuditLog,
 }
@@ -215,6 +217,7 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/calls/{call}/decline":     {classAuth, "/v1/calls/abcdefghijklmnopqrstuv/decline", `{"action_id":"decline","revision":1}`, 404},
 	"POST /v1/calls/{call}/cancel":      {classAuth, "/v1/calls/abcdefghijklmnopqrstuv/cancel", `{"action_id":"cancel","revision":1}`, 404},
 	"POST /v1/calls/{call}/hangup":      {classAuth, "/v1/calls/abcdefghijklmnopqrstuv/hangup", `{"action_id":"hangup","revision":1}`, 404},
+	"POST /v1/calls/{call}/session":     {classAuth, "/v1/calls/abcdefghijklmnopqrstuv/session", "", 404},
 	// Preview as member (issue #1515). Without the header it answers 400
 	// "preview target required"; the status is the same with AuthOff.
 	"GET /v1/preview":   {classAuth, "/v1/preview", "", 400},
@@ -320,6 +323,24 @@ var routeExpectations = map[string]routeExpectation{
 	// agent gets 403 forbidden, a guest 403 guest_not_allowed and
 	// AuthOff 400 before it (special-cased).
 	"GET /v1/events/person/ws": {classAuth, "/v1/events/person/ws", "", 426},
+	// Local direct messages (issue #2019): the operator's bootstrap credential
+	// is its own, so it reaches the handlers: it opens a conversation with
+	// alice (principal 2) and finds no conversation 1 to read or change.
+	"POST /v1/dms":                                     {classAuth, "/v1/dms", `{"peer_id":2}`, 200},
+	"GET /v1/dms":                                      {classAuth, "/v1/dms", "", 200},
+	"GET /v1/dms/preferences":                          {classAuth, "/v1/dms/preferences", "", 200},
+	"PUT /v1/dms/preferences":                          {classAuth, "/v1/dms/preferences", `{"accept":"everyone"}`, 200},
+	"GET /v1/dms/settings":                             {classOp, "/v1/dms/settings", "", 200},
+	"PUT /v1/dms/settings":                             {classPerm, "/v1/dms/settings", `{"dms_enabled":true}`, 200},
+	"GET /v1/dms/snapshot":                             {classAuth, "/v1/dms/snapshot", "", 200},
+	"GET /v1/dms/{conversation}":                       {classAuth, "/v1/dms/1", "", 404},
+	"GET /v1/dms/{conversation}/changes":               {classAuth, "/v1/dms/1/changes", "", 404},
+	"PUT /v1/dms/{conversation}/read-state":            {classAuth, "/v1/dms/1/read-state", `{"last_read_id":1}`, 404},
+	"PUT /v1/dms/{conversation}/state":                 {classAuth, "/v1/dms/1/state", `{"state":"open"}`, 404},
+	"GET /v1/dms/{conversation}/messages":              {classAuth, "/v1/dms/1/messages", "", 404},
+	"POST /v1/dms/{conversation}/messages":             {classAuth, "/v1/dms/1/messages", `{"body":"hello","client_nonce":"test"}`, 404},
+	"PATCH /v1/dms/{conversation}/messages/{message}":  {classAuth, "/v1/dms/1/messages/1", `{"body":"changed"}`, 404},
+	"DELETE /v1/dms/{conversation}/messages/{message}": {classAuth, "/v1/dms/1/messages/1", "", 404},
 	// Sessions (issue #265). Chosen to change and audit nothing: an empty
 	// create is a 400 (a client is required), the session routes use an id
 	// that does not exist, and the list reads a channel every fixture caller
@@ -502,6 +523,7 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/principals/{id}/disable-invitees": {classPerm, "/v1/principals/9999/disable-invitees", `{"dry_run":true}`, 404},
 	"PUT /v1/principals/{id}/invite-permission": {classPerm, "/v1/principals/9999/invite-permission", `{"may_invite":false}`, 404},
 	"PUT /v1/principals/{id}/voice-permission":  {classPerm, "/v1/principals/9999/voice-permission", `{"voice_allowed":false}`, 404},
+	"PUT /v1/principals/{id}/dm-permission":     {classPerm, "/v1/principals/9999/dm-permission", `{"dm_allowed":false}`, 404},
 	"GET /v1/invites/settings":                  {classOp, "/v1/invites/settings", "", 200},
 	"PUT /v1/invites/settings":                  {classPerm, "/v1/invites/settings", `{"paused":false}`, 200},
 	// Sign-in links (issue #493). The create names a principal that does not
@@ -799,7 +821,8 @@ func TestRoleMatrix(t *testing.T) {
 			// reaches the upgrade check (426). A self-made credential opening it is covered by
 			// TestPersonStreamWhoMayOpen and TestSelfMadeCredentialRoutesRefuseOthers.
 			var personStreamRefused bool
-			if rt.pattern == "GET /v1/events/person/ws" {
+			if rt.pattern == "GET /v1/events/person/ws" || strings.Contains(rt.pattern, " /v1/dms") {
+				// Every DM route is in selfMadeCredentialRoutes.
 				agentWant, personStreamRefused = http.StatusForbidden, true
 			}
 			// Signing out (issue #439) succeeds for any member and revokes
@@ -924,8 +947,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				if isDeviceLinkRoute(rt.pattern) {
 					want = http.StatusForbidden // accounts_require_auth: no account to add a device to
 				}
-				if rt.pattern == "GET /v1/events/person/ws" {
-					want = http.StatusBadRequest // dm_require_auth: no person to hold a stream (issue #2040)
+				if rt.pattern == "GET /v1/events/person/ws" || strings.Contains(rt.pattern, " /v1/dms") ||
+					rt.pattern == "PUT /v1/principals/{id}/dm-permission" {
+					want = http.StatusBadRequest // dm_require_auth: these routes require an authenticated person.
 				}
 				rec := f.do(t, routeMethod(rt.pattern), exp.path, "", exp.body)
 				if rec.Code != want {
@@ -1302,9 +1326,11 @@ func TestWhoAmI(t *testing.T) {
 		// every permission for an owner, the member column with alice's
 		// may_invite brake applied for alice, none for an agent; and always
 		// the document's revision.
+		// The owner's bootstrap credential is the only self-made human
+		// credential in this fixture, so it alone advertises DM access.
 		{"operator", f.rootTok, schema.WhoAmIResponseV1{ID: f.root.ID, Kind: schema.PrincipalHuman, Name: "root", Role: schema.RoleOperator, ServerVersion: "v1.2.3-test", MayInvite: true, VoiceAllowed: boolPtr(true), IdentityClass: schema.IdentityOperator,
 			Auth: &schema.AuthStateV1{Scope: schema.CredentialScopeFull}, Owner: true, // the bootstrap operator is the owner (issue #790)
-			Permissions: schema.Permissions, PermissionsRevision: 1}},
+			Permissions: schema.Permissions, PermissionsRevision: 1, Capabilities: &schema.WhoAmICapabilitiesV1{DM: true}}},
 		{"member human", f.aliceTok, schema.WhoAmIResponseV1{ID: f.alice.ID, Kind: schema.PrincipalHuman, Name: "alice", Role: schema.RoleMember, ServerVersion: "v1.2.3-test", VoiceAllowed: boolPtr(true), IdentityClass: schema.IdentityMember,
 			Auth:        &schema.AuthStateV1{Scope: schema.CredentialScopeFull},
 			Permissions: []schema.Permission{schema.PermCreatePublicChannels, schema.PermCreatePrivateChannels, schema.PermSeeMemberDirectory, schema.PermUseVoice, schema.PermShareScreen, schema.PermUseCamera}, PermissionsRevision: 1}},

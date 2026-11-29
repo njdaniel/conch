@@ -92,6 +92,52 @@ func (f *dmFixture) auditCount(t *testing.T) int {
 	return n
 }
 
+func TestDMWritesRequireLiveOwnCredential(t *testing.T) {
+	ctx := context.Background()
+	f := newPrivateCallFixture(t, openTestStore(t))
+	caller, credential := f.a.PrincipalID, f.a.CredentialID
+
+	if c, err := f.s.OpenDMFromCredential(ctx, caller, credential, f.b.PrincipalID, f.clock, nil); err != nil || c.ID != 1 {
+		t.Fatalf("open with a live credential = %+v, %v", c, err)
+	}
+	if c, err := f.s.SetDMStateFromCredential(ctx, caller, credential, 1, schema.DMStateArchived, f.clock); err != nil || c.State != schema.DMStateArchived {
+		t.Fatalf("archive with a live credential = %+v, %v", c, err)
+	}
+	msg, _, err := f.s.InsertDMMessage(ctx, DMPost{
+		ConversationID: 1,
+		AuthorID:       f.b.PrincipalID,
+		Body:           "unread",
+		ClientNonce:    "unread",
+	}, f.clock())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := f.s.RevokeCredential(ctx, "system", credential); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{0, credential, f.b.CredentialID} {
+		if _, err := f.s.OpenDMFromCredential(ctx, caller, id, f.c.PrincipalID, f.clock, func(time.Time) error {
+			t.Error("refused open spent a new-conversation token")
+			return nil
+		}); !errors.Is(err, ErrDMNoStanding) {
+			t.Errorf("open with credential %d: %v, want %v", id, err, ErrDMNoStanding)
+		}
+		if _, err := f.s.SetDMStateFromCredential(ctx, caller, id, 1, schema.DMStateHidden, f.clock); !errors.Is(err, ErrDMNoStanding) {
+			t.Errorf("hide with credential %d: %v, want %v", id, err, ErrDMNoStanding)
+		}
+		if _, changed, err := f.s.MarkDMReadFromCredential(ctx, caller, id, 1, msg.ID, f.clock); changed || !errors.Is(err, ErrCredentialInvalid) {
+			t.Errorf("mark read with credential %d: changed=%t, err=%v, want unchanged and %v", id, changed, err, ErrCredentialInvalid)
+		}
+	}
+	if n := f.count("SELECT COUNT(*) FROM dm_conversations"); n != 2 {
+		t.Errorf("conversation count after refused writes = %d, want 2", n)
+	}
+	if c, err := f.s.DMConversationFor(ctx, caller, 1); err != nil || c.State != schema.DMStateArchived || c.LastReadID != 0 || c.Unread != 1 {
+		t.Errorf("conversation after refused writes = %+v, %v", c, err)
+	}
+}
+
 func TestOpenDMRules(t *testing.T) {
 	ctx := context.Background()
 	f := newDMFixture(t)
@@ -211,7 +257,7 @@ func TestOpenDMUnreachablePeerSilentOpen(t *testing.T) {
 		err := f.s.withImmediateTx(ctx, func(tx execer) error {
 			c := &dmPairLookupExecer{execer: tx}
 			var err error
-			got, err = openDMTx(ctx, c, f.bob.ID, peer.ID, f.tick())
+			got, err = openDMTx(ctx, c, f.bob.ID, peer.ID, f.tick(), nil)
 			if c.pairLookups != 1 {
 				t.Errorf("open with %s ran %d pair lookups, want only the visible-pair lookup", peer.Name, c.pairLookups)
 			}
@@ -256,7 +302,7 @@ func TestOpenDMRollbackThenRetry(t *testing.T) {
 	boom := errors.New("boom")
 	// The open succeeds inside a transaction that then fails: nothing stays.
 	err := f.s.withImmediateTx(ctx, func(tx execer) error {
-		c, err := openDMTx(ctx, tx, f.alice.ID, f.bob.ID, f.tick())
+		c, err := openDMTx(ctx, tx, f.alice.ID, f.bob.ID, f.tick(), nil)
 		if err != nil || c.ID == 0 {
 			t.Fatalf("openDMTx = %+v, %v", c, err)
 		}
@@ -321,14 +367,19 @@ func TestDMTablesRefuseWhatTheRulesForbid(t *testing.T) {
 	}{
 		{"moving a pair", `UPDATE dm_conversations SET hi = ? WHERE id = ?`, []any{f.carol.ID, conv.ID}},
 		{"deleting a pair", `DELETE FROM dm_conversations WHERE id = ?`, []any{conv.ID}},
-		{"a third member writing", `INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision) VALUES (?, ?, 'x', 1, 'z', 99)`, []any{conv.ID, f.carol.ID}},
+		{"a third member writing", `INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision, sequence) VALUES (?, ?, 'x', 1, 'z', 99, 2)`, []any{conv.ID, f.carol.ID}},
 		{"a third member's view", `INSERT INTO dm_viewer_state (principal_id, conversation_id, state, updated_at) VALUES (?, ?, 'open', 1)`, []any{f.carol.ID, conv.ID}},
 		{"a third member's upload", `INSERT INTO dm_files (conversation_id, uploader_id, filename, media_type, size, sha256, created_at) VALUES (?, ?, 'f', 't', 1, ?, 1)`, []any{conv.ID, f.carol.ID, fmt.Sprintf("%064d", 1)}},
-		{"moving a message", `UPDATE direct_messages SET conversation_id = 99 WHERE id = ?`, []any{msg.ID}},
-		{"changing an author", `UPDATE direct_messages SET author_id = ? WHERE id = ?`, []any{b, msg.ID}},
-		{"deleting a message", `DELETE FROM direct_messages WHERE id = ?`, []any{msg.ID}},
-		{"another person's removal", `INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at) VALUES (?, ?, ?, 1)`, []any{msg.ID, conv.ID, b}},
+		{"moving a message", `UPDATE direct_messages SET conversation_id = 99 WHERE conversation_id = ? AND sequence = ?`, []any{conv.ID, msg.ID}},
+		{"changing an author", `UPDATE direct_messages SET author_id = ? WHERE conversation_id = ? AND sequence = ?`, []any{b, conv.ID, msg.ID}},
+		{"deleting a message", `DELETE FROM direct_messages WHERE conversation_id = ? AND sequence = ?`, []any{conv.ID, msg.ID}},
+		{"another person's removal", `INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at)
+			SELECT id, conversation_id, ?, 1 FROM direct_messages WHERE conversation_id = ? AND sequence = ?`, []any{b, conv.ID, msg.ID}},
 		{"a state outside the vocabulary", `UPDATE dm_viewer_state SET state = 'gone' WHERE conversation_id = ?`, []any{conv.ID}},
+		// Use a fresh revision in both statements to isolate the sequence constraints.
+		{"a duplicate sequence", `INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision, sequence)
+			VALUES (?, ?, 'x', 1, 'duplicate', ?, ?)`, []any{conv.ID, a, msg.Revision + 1, msg.ID}},
+		{"changing a sequence", `UPDATE direct_messages SET sequence = ?, revision = revision + 1 WHERE conversation_id = ? AND sequence = ?`, []any{msg.ID + 1, conv.ID, msg.ID}},
 	} {
 		if err := exec(c.sql, c.args...); err == nil {
 			t.Errorf("%s: the statement succeeded", c.name)
@@ -355,11 +406,8 @@ func TestDMIDSpacesAreSeparate(t *testing.T) {
 	}
 	m1 := f.send(t, ab, f.alice, "to bob")
 	m2 := f.send(t, ac, f.alice, "to carol")
-	if m1.ID == m2.ID {
-		t.Fatalf("two messages share id %d", m1.ID)
-	}
-	if m1.ID != 1 {
-		t.Errorf("first DM message id = %d, want 1 despite existing channel messages", m1.ID)
+	if m1.ID != 1 || m2.ID != 1 {
+		t.Errorf("first DM message IDs = %d and %d, want 1 in each conversation", m1.ID, m2.ID)
 	}
 	for _, c := range []DMConversation{ab, ac} {
 		if c.ID <= 0 || c.ID > dmMaxConversationID {
@@ -526,6 +574,15 @@ func TestInsertAndListDMMessages(t *testing.T) {
 	// The conversation of another pair is not bob's.
 	if _, err := f.s.ListDMMessagesPage(ctx, f.bob.ID, other.ID, MessagePage{}, 5); !errors.Is(err, ErrDMNotFound) {
 		t.Errorf("bob lists alice and carol's conversation: %v", err)
+	}
+	for _, page := range []MessagePage{
+		{After: want[1]},
+		{Before: want[1], NewestFirst: true},
+		{After: want[len(want)-1] + 1},
+	} {
+		if _, err := f.s.ListDMMessagesPage(ctx, f.alice.ID, other.ID, page, 5); !errors.Is(err, ErrDMHistoryCursor) {
+			t.Errorf("page with unissued cursor %+v: %v, want %v", page, err, ErrDMHistoryCursor)
+		}
 	}
 	// The nonce shows on its author's copy only.
 	mine, _ := f.s.ListDMMessagesPage(ctx, f.alice.ID, conv.ID, MessagePage{}, 1)
@@ -699,6 +756,41 @@ func TestDMFilesAttachRules(t *testing.T) {
 	}
 }
 
+func TestDMFileAndFirstEditUseMessageRowID(t *testing.T) {
+	ctx := t.Context()
+	f := newDMFixture(t)
+	first := f.open(t, f.alice, f.bob)
+	f.send(t, first, f.alice, "to Bob")
+	second := f.open(t, f.alice, f.carol)
+	file, err := f.s.AddDMFile(ctx, NewDMFile{
+		ConversationID: second.ID, UploaderID: f.alice.ID,
+		Filename: "draft.png", MediaType: "image/png", Size: 3, SHA256: fmt.Sprintf("%064d", 7),
+	}, f.tick())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = "first draft for Carol"
+	msg := f.send(t, second, f.alice, original, file.ID)
+	if !reflect.DeepEqual(msg.FileIDs, []int64{file.ID}) {
+		t.Errorf("sent message files = %v, want [%d]", msg.FileIDs, file.ID)
+	}
+	var rowID int64
+	if err := f.s.db.QueryRowContext(ctx, `SELECT id FROM direct_messages WHERE conversation_id = ? AND sequence = ?`, second.ID, msg.ID).Scan(&rowID); err != nil {
+		t.Fatal(err)
+	}
+	if rowID == msg.ID {
+		t.Fatalf("fixture message row ID and sequence are both %d", rowID)
+	}
+	edit, err := f.s.EditDMMessage(ctx, f.alice.ID, second.ID, msg.ID, "second draft for Carol", f.tick)
+	if err != nil || !edit.Changed || edit.Revision != 2 {
+		t.Fatalf("first edit = %+v, %v; want revision 2", edit, err)
+	}
+	var body string
+	if err := f.s.db.QueryRowContext(ctx, `SELECT body FROM direct_message_revisions WHERE message_id = ? AND revision = 1`, rowID).Scan(&body); err != nil || body != original {
+		t.Errorf("original revision for message row %d = %q, %v; want %q", rowID, body, err, original)
+	}
+}
+
 func TestEditDMMessage(t *testing.T) {
 	ctx := context.Background()
 	f := newDMFixture(t)
@@ -745,7 +837,8 @@ func TestEditDMMessage(t *testing.T) {
 		t.Errorf("peer reads %+v, %v", got, err)
 	}
 	var revs []string
-	rows, err := f.s.db.Query("SELECT body FROM direct_message_revisions WHERE message_id = ? ORDER BY revision", msg.ID)
+	rows, err := f.s.db.Query(`SELECT r.body FROM direct_message_revisions r JOIN direct_messages m ON r.message_id = m.id
+		WHERE m.conversation_id = ? AND m.sequence = ? ORDER BY r.revision`, conv.ID, msg.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -836,7 +929,7 @@ func TestRemoveDMMessage(t *testing.T) {
 	if _, err := f.s.db.Exec("DELETE FROM direct_message_removals"); err == nil {
 		t.Error("a removal could be deleted")
 	}
-	if _, err := f.s.db.Exec("UPDATE direct_messages SET body = 'x' WHERE id = ?", msg.ID); err == nil {
+	if _, err := f.s.db.Exec("UPDATE direct_messages SET body = 'x' WHERE conversation_id = ? AND sequence = ?", conv.ID, msg.ID); err == nil {
 		t.Error("a removed message's row could be rewritten")
 	}
 }
@@ -875,9 +968,8 @@ func TestMarkDMReadClampsLikeAChannel(t *testing.T) {
 	if same := mark(m2.ID); !same.UpdatedAt.Equal(first.UpdatedAt) {
 		t.Errorf("the same mark moved updated_at: %v -> %v", first.UpdatedAt, same.UpdatedAt)
 	}
-	// A mark above the newest message, or at another conversation's message,
-	// is the newest message here, so it can not probe for ids.
-	for _, id := range []int64{foreign.ID + 1000, foreign.ID} {
+	// A mark above the newest message is clamped to the newest message here.
+	for _, id := range []int64{foreign.ID + 1000, own.ID + 1} {
 		if m := mark(id); m.LastReadID != own.ID || m.Unread != 0 {
 			t.Errorf("mark %d = %+v, want clamped to %d with nothing unread", id, m, own.ID)
 		}

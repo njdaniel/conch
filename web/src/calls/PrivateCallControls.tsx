@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import type { PrivateCallV1 } from '../schema/generated';
+import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
 import type { CallScope, PrivateCallAPI, PrivateCallMedia } from './api';
 import { incoming, PrivateCalls } from './controller';
@@ -20,6 +22,7 @@ interface CallContext {
   readonly view: ReturnType<PrivateCalls['snapshot']>;
   readonly mediaAvailable: boolean;
   readonly channelVoice: ChannelVoice;
+  readonly onConfirmation?: (opener: HTMLButtonElement | null) => void;
 }
 
 const Calls = createContext<CallContext | null>(null);
@@ -28,20 +31,24 @@ export function usePrivateCalls() {
   return useContext(Calls)?.calls;
 }
 
-export function PrivateCallProvider({ scope, options, channelVoice, children }: {
+const subscribeIdle = () => () => undefined;
+const idle = () => null;
+
+export function PrivateCallProvider({ scope, options, channelVoice, onConfirmation, children }: {
   readonly scope: CallScope;
-  readonly options: PrivateCallOptions;
+  readonly options?: PrivateCallOptions;
   readonly channelVoice: ChannelVoice;
+  readonly onConfirmation?: (opener: HTMLButtonElement | null) => void;
   readonly children: ReactNode;
 }) {
   const { origin, account } = scope;
-  const { api, media, alert = alertIncomingCall } = options;
-  const calls = useMemo(() => new PrivateCalls({ origin, account }, api, media, alert), [origin, account, api, media, alert]);
-  const view = useSyncExternalStore(calls.subscribe, calls.snapshot);
-  useLayoutEffect(() => calls.start(), [calls]);
+  const { api, media, alert = alertIncomingCall } = options ?? {};
+  const calls = useMemo(() => api === undefined ? null : new PrivateCalls({ origin, account }, api, media, alert), [origin, account, api, media, alert]);
+  const view = useSyncExternalStore(calls?.subscribe ?? subscribeIdle, calls?.snapshot ?? idle);
+  useLayoutEffect(() => calls?.start(), [calls]);
 
   return (
-    <Calls.Provider value={{ calls, view, mediaAvailable: media !== undefined && api.session !== undefined, channelVoice }}>
+    <Calls.Provider value={calls === null || view === null ? null : { calls, view, mediaAvailable: media !== undefined && api?.session !== undefined, channelVoice, onConfirmation }}>
       {children}
     </Calls.Provider>
   );
@@ -71,7 +78,7 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
   useEffect(() => { void calls?.loadHistory(conversationId); }, [calls, conversationId]);
   if (context === null || !context.view.available) return null;
   const { view } = context;
-  const current = view.current?.conversation_id === conversationId ? view.current : null;
+  const current = !view.reconnecting && view.current?.conversation_id === conversationId ? view.current : null;
   const finished = view.finished.filter((call) => call.conversation_id === conversationId)
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   const notice = view.notice?.conversation_id === conversationId ? view.notice : null;
@@ -80,11 +87,12 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
     ? notice : lastFinished;
   const missed = finished.filter((call) => call.role === 'callee' && call.state === 'missed');
   return (
-    <section aria-label="Private call controls">
+    <section className="dm-call-controls" aria-label="Private call controls">
       {current === null ? (
         <>
-          <button type="button" disabled={view.pending || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
-          <p role="status">{latest === undefined || (latest.state === 'missed' && latest.role === 'callee') ? '' : describeOutcome(latest)}</p>
+          <button type="button" disabled={view.pending || view.reconnecting || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
+          <p role="status">{view.unavailableFor === conversationId ? outcome.unavailable
+            : latest === undefined || (latest.state === 'missed' && latest.role === 'callee') ? '' : describeOutcome(latest)}</p>
           {view.current === null && view.problem !== null ? <p role="alert">{view.problem}</p> : null}
         </>
       ) : incoming(current) ? null : (
@@ -94,7 +102,7 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
         <ul aria-label="Missed calls">
           {missed.map((call) => {
             const at = call.ended_at ?? call.created_at;
-            return <li key={call.id}>Missed call <time dateTime={at}>{new Date(at).toLocaleString()}</time></li>;
+            return <li key={call.id}>Missed call <time dateTime={at}>{dateTimeOf(at)}</time></li>;
           })}
         </ul>
       )}
@@ -110,17 +118,19 @@ export function PrivateCallBanner({ conversationId, nameOf }: {
   const [dismissed, setDismissed] = useState<PrivateCallV1 | null>(null);
   if (context === null || !context.view.available) return null;
 
-  const { current, notice, owned } = context.view;
+  const { current, notice, owned, reconnecting } = context.view;
   const isIncoming = incoming(current);
-  const show = current !== null && (isIncoming || (owned && current.conversation_id !== conversationId));
-  const showNotice = current === null && notice !== null && notice !== dismissed && notice.conversation_id !== conversationId;
+  const show = !reconnecting && current !== null && (isIncoming ||
+    ((owned || (current.state === 'ringing' && current.selected_here)) && current.conversation_id !== conversationId));
+  const showNotice = current === null && notice !== null && notice !== dismissed && notice.conversation_id !== conversationId &&
+    (notice.state !== 'missed' || notice.role === 'caller');
   const peer = isIncoming && current !== null ? nameOf?.(current.caller_id) : undefined;
   const invitation = isIncoming ? (peer === undefined ? 'Incoming private call' : `Incoming call from ${peer}`) : undefined;
 
   return (
     <>
       {/* Keep the live region mounted before a ring and across DM navigation. */}
-      <p className="vh" role="status">{invitation ?? (showNotice ? describeOutcome(notice) : '')}</p>
+      <p className="vh" role="status">{show && invitation !== undefined ? invitation : showNotice ? describeOutcome(notice) : ''}</p>
       {show ? (
         <section className="banner" aria-label="Private call">
           <AttemptControls key={current.id} context={context} call={current} invitation={invitation} />
@@ -141,18 +151,15 @@ function AttemptControls({ context, call, invitation }: {
   readonly call: PrivateCallV1;
   readonly invitation?: string;
 }) {
-  const { calls, view, channelVoice, mediaAvailable } = context;
+  const { calls, view, channelVoice, mediaAvailable, onConfirmation } = context;
   const [confirm, setConfirm] = useState<{ action: 'accept' | 'join'; revision: number } | null>(null);
   const answer = useRef<HTMLButtonElement>(null);
-  const keepVoice = useRef<HTMLButtonElement>(null);
   const confirming = confirm?.revision === call.revision ? confirm.action : null;
   const restoreFocus = useRef(false);
   useLayoutEffect(() => {
-    if (confirming !== null) keepVoice.current?.focus();
-    else if (restoreFocus.current) answer.current?.focus();
+    if (confirming === null && restoreFocus.current && onConfirmation === undefined) answer.current?.focus();
     restoreFocus.current = false;
-  }, [confirming]);
-  const question = useId();
+  }, [confirming, onConfirmation]);
   const proceed = (action: 'accept' | 'join', leave?: () => Promise<void>) => {
     setConfirm(null);
     if (action === 'accept') void calls.act(call, 'accept', leave);
@@ -170,45 +177,83 @@ function AttemptControls({ context, call, invitation }: {
   return (
     <>
       {invitation === undefined ? <p role="status">{outcome[call.state]}</p> : <p aria-hidden="true">{invitation}</p>}
-      {confirming !== null ? (
-        <div role="group" aria-labelledby={question} onKeyDown={(event) => {
-          if (event.key !== 'Escape') return;
-          event.preventDefault();
-          keep();
-        }}>
-          <p id={question}>Leave channel voice to {confirming === 'accept' ? 'answer' : 'join'} this call?</p>
-          <div className="actions">
-            <button ref={keepVoice} type="button" onClick={keep}>Keep channel voice</button>
-            <button type="button" onClick={() => { proceed(confirming, channelVoice.leave); }}>
-              {confirming === 'accept' ? 'Leave and answer' : 'Leave and join'}
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="actions">
-          {call.state === 'ringing' ? (
-            call.role === 'callee' ? (
-              <>
-                <button ref={answer} type="button" disabled={view.pending} onClick={() => { ask('accept'); }}>Answer</button>
-                <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'decline'); }}>Decline</button>
-              </>
-            ) : (
-              <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'cancel'); }}>Cancel</button>
-            )
-          ) : (
+      <div className="actions private-call-actions" hidden={confirming !== null}>
+        {call.state === 'ringing' ? (
+          call.role === 'callee' ? (
             <>
-              {view.owned && mediaAvailable && view.media !== 'joined' ? (
-                <button ref={answer} type="button" disabled={view.pending || view.media === 'joining'} onClick={() => { ask('join'); }}>
-                  {view.media === 'joining' ? 'Joining…' : 'Join call'}
-                </button>
-              ) : null}
-              <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'hangup'); }}>Hang up</button>
+              <button ref={answer} type="button" disabled={view.pending} onClick={() => { ask('accept'); }}>Answer</button>
+              <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'decline'); }}>Decline</button>
             </>
-          )}
-        </div>
+          ) : (
+            <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'cancel'); }}>Cancel</button>
+          )
+        ) : (
+          <>
+            {view.owned && mediaAvailable && view.media !== 'joined' ? (
+              <button ref={answer} type="button" disabled={view.pending || view.media === 'joining'} onClick={() => { ask('join'); }}>
+                {view.media === 'joining' ? 'Joining…' : 'Join call'}
+              </button>
+            ) : null}
+            <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'hangup'); }}>Hang up</button>
+          </>
+        )}
+      </div>
+      {confirming === null ? null : (
+        <LeaveVoiceConfirmation
+          action={confirming}
+          report={onConfirmation}
+          opener={answer}
+          onKeep={keep}
+          onLeave={() => { proceed(confirming, channelVoice.leave); }}
+        />
       )}
       {view.owned && call.state === 'accepted' && !mediaAvailable ? <p>Call audio is unavailable.</p> : null}
       {view.problem === null ? null : <p role="alert">{view.problem}</p>}
     </>
+  );
+}
+
+function LeaveVoiceConfirmation({ action, report, opener, onKeep, onLeave }: {
+  readonly action: 'accept' | 'join';
+  readonly report: CallContext['onConfirmation'];
+  readonly opener: { readonly current: HTMLButtonElement | null };
+  readonly onKeep: () => void;
+  readonly onLeave: () => void;
+}) {
+  const question = useId();
+  const keep = useRef<HTMLButtonElement>(null);
+  const leave = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    report?.(opener.current);
+    keep.current?.focus();
+    return () => { report?.(null); };
+  }, [report, opener]);
+
+  return createPortal(
+    <div className="reauth-layer">
+      <div className="backdrop" />
+      <section className="reauth" role="dialog" aria-modal="true" aria-labelledby={question} onKeyDown={(event) => {
+        if (event.key === 'Tab') {
+          const from = event.shiftKey ? keep : leave;
+          const to = event.shiftKey ? leave : keep;
+          if (document.activeElement === from.current) {
+            event.preventDefault();
+            to.current?.focus();
+          }
+          return;
+        }
+        if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onKeep();
+      }}>
+        <h2 id={question}>Leave channel voice to {action === 'accept' ? 'answer' : 'join'} this call?</h2>
+        <div className="actions">
+          <button ref={keep} type="button" onClick={onKeep}>Keep channel voice</button>
+          <button ref={leave} type="button" onClick={onLeave}>{action === 'accept' ? 'Leave and answer' : 'Leave and join'}</button>
+        </div>
+      </section>
+    </div>,
+    document.body,
   );
 }

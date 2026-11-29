@@ -187,18 +187,23 @@ import {
   voiceCompanionResponseV1,
   voiceOccupancyV1,
   voicePresenceV2,
+  voicePresenceV2Schema,
+  voicePresenceV3,
+  voicePresenceV3Schema,
   voiceSessionResponseV1,
   voiceShareV1,
   voiceShareV2,
+  voiceShareV3,
   type VoiceCameraV1,
   type VoiceCompanionRequestV1,
   type VoiceCompanionResponseV1,
   type VoiceOccupancyV1,
   type VoicePresenceV2,
   type VoiceSessionResponseV1,
-  type VoiceShareRequestV1,
+  type VoiceShareRequestV2,
   type VoiceShareV1,
   type VoiceShareV2,
+  type VoiceShareV3,
   type VoiceTransmitReportV1,
   type VoiceTransmitState,
 } from './schema/voice';
@@ -214,7 +219,7 @@ import {
   type UpdateProblemReportRequestV1,
 } from './schema/report';
 import { fromServer, type Validator } from './schema/validate';
-import { call, fileQuery, operations, previewCall, queryOf, type Call, type OperationId } from './platform/operations';
+import { call, fileQuery, isOperationServed, operations, previewCall, queryOf, type Call, type OperationId } from './platform/operations';
 import { previewResponseV1, type PreviewResponseV1 } from './schema/preview';
 import { platform } from './platform';
 import type { FeedConnection, Held, Place, PushSubscriptionTarget } from './platform/types';
@@ -519,14 +524,15 @@ async function refused(res: Response): Promise<{ readonly ok: false; readonly fa
 
 // withStatus preserves a refusal's HTTP status for a reader that treats one
 // status as final, without changing the shape of other calls' answers (#1562).
-async function get<T>(request: Call, token: string, check: Validator<T>, withStatus = false): Promise<ApiResult<T>> {
+async function get<T>(request: Call, token: string, check: Validator<T>, withStatus = false, signal?: AbortSignal): Promise<ApiResult<T>> {
   let res: Response;
   try {
-    res = await platform.http.get(request, token);
+    res = await platform.http.get(request, token, signal);
   } catch {
-    noteNoAnswer();
+    if (!signal?.aborted) noteNoAnswer();
     return { ok: false, failure: 'network' };
   }
+  if (signal?.aborted) return { ok: false, failure: 'network' };
   if (!res.ok) await noteRefusal(res);
   if (res.status === 401) return { ok: false, failure: 'unauthorized' };
   if (!res.ok) {
@@ -553,11 +559,13 @@ async function get<T>(request: Call, token: string, check: Validator<T>, withSta
 // A 401 for a credential this page has since replaced is not a sign-out: the
 // call is asked again with the new one (settleRefusal, issue #1000).
 // signIn and restore are the calls that do not use it: they check a candidate.
-async function authed<T>(request: Call, check: Validator<T>, withStatus = false): Promise<ApiResult<T>> {
+async function authed<T>(request: Call, check: Validator<T>, withStatus = false, signal?: AbortSignal): Promise<ApiResult<T>> {
   let held = current();
   if (held === null) return { ok: false, failure: 'unauthorized' };
   for (let sent = 0; sent < resends; sent++) {
-    const result = await get(request, held.token, check, withStatus);
+    if (signal?.aborted) break;
+    const result = await get(request, held.token, check, withStatus, signal);
+    if (signal?.aborted) break;
     if (result.ok || result.failure !== 'unauthorized') return result;
     const next = await settleRefusal(held, true);
     if (next === null) return result;
@@ -598,6 +606,7 @@ async function authedSend(request: Call, body?: unknown, keepalive = false, sign
   let held = current();
   if (held === null) return { kind: 'unauthorized' };
   for (let sent = 0; sent < resends; sent++) {
+    if (signal?.aborted) break;
     const reply = await sendProving(held, request, body, keepalive, signal);
     if (reply.kind !== 'replaced') return reply;
     // A write that replaces the credential carries a proof made for the
@@ -616,7 +625,9 @@ async function sendProving(held: Held, request: Call, body?: unknown, keepalive 
   const reply = await sendWith(held, request, body, keepalive, signal);
   if (reply.kind !== 'reply' || reply.res.status !== 403 || askReauth === null) return reply;
   if ((await refusalCode(reply.res.clone())) !== reauthRequired) return reply;
+  if (signal?.aborted) return { kind: 'none' };
   if (!(await proveAgain())) return reply;
+  if (signal?.aborted) return { kind: 'none' };
   const again = current();
   if (again === null) return { kind: 'unauthorized' };
   return sendWith(again, request, body, keepalive, signal);
@@ -679,6 +690,7 @@ async function sendWith(held: Held, request: Call, body?: unknown, keepalive = f
     return { kind: 'none' };
   }
   if (!res.ok) await noteRefusal(res);
+  if (signal?.aborted) return { kind: 'none' };
   // A 401 auth_failed is a password or a code that is not right, presented
   // to a route that takes one (a re-authentication, a password change, an
   // authenticator's confirmation; issue #714): the credential still works,
@@ -2427,27 +2439,10 @@ export type UploadResult =
 // server's early 413, which answers before reading), so a byte counter would
 // be a lie. A 401 signs out, as everywhere.
 export async function uploadFile(channel: string, name: string, mediaType: string, bytes: Blob, signal: AbortSignal): Promise<UploadResult> {
-  let held = current();
-  if (held === null) return { ok: false, outcome: 'unauthorized' };
-  let res: Response;
-  for (let sent = 0; ; sent++) {
-    try {
-      res = await platform.http.upload(call('uploadFile', { channel }, fileQuery(name)), held.token, mediaType, bytes, signal);
-    } catch {
-      if (signal.aborted) return { ok: false, outcome: 'cancelled' };
-      noteNoAnswer();
-      return { ok: false, outcome: 'network' };
-    }
-    if (!res.ok) await noteRefusal(res);
-    if (res.status !== 401) break;
-    // A 401 is answered before the bytes are stored: sent again with a
-    // credential since replaced, it is still one file (issue #1000).
-    await discard(res);
-    const next = await settleRefusal(held, true);
-    if (next === null) return { ok: false, outcome: 'unauthorized' };
-    if (next === 'stale' || sent + 1 >= resends) return { ok: false, outcome: 'network' };
-    held = next;
-  }
+  const reply = await authedFile((token) => platform.http.upload(call('uploadFile', { channel }, fileQuery(name)), token, mediaType, bytes, signal), signal);
+  if (reply.kind === 'unauthorized') return { ok: false, outcome: 'unauthorized' };
+  if (reply.kind === 'none') return { ok: false, outcome: signal.aborted ? 'cancelled' : 'network' };
+  const { res } = reply;
   if (!res.ok) return { ok: false, outcome: 'refused', ...(await requestRefusal(res, 'The server refused the upload')) };
   try {
     const parsed: unknown = await res.json();
@@ -2477,24 +2472,10 @@ export async function getFileMeta(id: number): Promise<FileResult<FileV1>> {
 // always application/octet-stream with nosniff: the caller that renders them
 // must validate the content itself, and never trust the stored media type.
 export async function fetchFileBytes(id: number): Promise<FileResult<Blob>> {
-  let held = current();
-  if (held === null) return { ok: false, failure: 'unauthorized' };
-  let res: Response;
-  for (let sent = 0; ; sent++) {
-    try {
-      res = await platform.http.download(call('fileBytes', { id }), held.token);
-    } catch {
-      noteNoAnswer();
-      return { ok: false, failure: 'network' };
-    }
-    if (!res.ok) await noteRefusal(res);
-    if (res.status !== 401) break;
-    await discard(res);
-    const next = await settleRefusal(held, true);
-    if (next === null) return { ok: false, failure: 'unauthorized' };
-    if (next === 'stale' || sent + 1 >= resends) return { ok: false, failure: 'network' };
-    held = next;
-  }
+  const reply = await authedFile((token) => platform.http.download(call('fileBytes', { id }), token));
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  const { res } = reply;
   if (res.status === 404) {
     await discard(res);
     return { ok: false, failure: 'unavailable' };
@@ -2866,7 +2847,8 @@ export function keptShareQuality(): ShareQuality | null {
     const raw: unknown = JSON.parse(platform.credentials.readPreference(shareQualityKey) ?? 'null');
     if (typeof raw !== 'object' || raw === null) return null;
     const kept = raw as { resolution?: unknown; frameRate?: unknown };
-    const resolution = kept.resolution === 'auto' || kept.resolution === '720p' || kept.resolution === '1080p' || kept.resolution === 'source' ? kept.resolution : null;
+    const resolution = kept.resolution === 'auto' || kept.resolution === '480p' || kept.resolution === '720p'
+      || kept.resolution === '1080p' || kept.resolution === '1440p' || kept.resolution === 'source' ? kept.resolution : null;
     const frameRate = kept.frameRate === 15 || kept.frameRate === 30 || kept.frameRate === 60 ? kept.frameRate : null;
     // Auto is always 30 fps, whatever rate was stored with it.
     return resolution === null || frameRate === null ? null : { resolution, frameRate: resolution === 'auto' ? 30 : frameRate };
@@ -2960,27 +2942,39 @@ const diagnosticOf: Record<SocketName, DiagnosticSocket> = { messages: 'messages
 const retries: Record<SocketName, number> = { messages: 0, events: 0, voice: 0, occupancy: 0, person: 0 };
 const lost: Record<SocketName, boolean> = { messages: false, events: false, voice: false, occupancy: false, person: false };
 
-// connect asks for a ticket with the credential and opens the socket that
-// `query` names, with the ticket added. The ticket is single use, so a
+type SocketQuery = Readonly<Record<string, string>>;
+
+// connect waits for any credential replacement, resolves the query (probing
+// first if needed), asks for a ticket with the credential and opens the socket
+// that the query names, with the ticket added. The ticket is single use, so a
 // reconnect calls this again. A platform that opens its sockets with the
 // credential it holds (the desktop shell's main) is asked for none. The
 // diagnostic ring is told of each open, each close with its code and each try
 // after a loss, by kind, never by address: the address holds the channel and
 // the ticket.
-async function connect(name: SocketName, id: OperationId, query: Readonly<Record<string, string>>, events: SocketEvents): Promise<ApiResult<FeedSocket>> {
+async function connect(name: SocketName, id: OperationId, query: SocketQuery | (() => Promise<ApiResult<SocketQuery>>), events: SocketEvents): Promise<ApiResult<FeedSocket>> {
   const kind = diagnosticOf[name];
   if (lost[name]) record({ kind: 'reconnect', socket: kind, attempt: ++retries[name] });
-  // Lost until it opens: a ticket refused or a socket that never opens is
-  // followed by another try.
+  // Lost until it opens: a failed probe, a ticket refused or a socket that
+  // never opens is followed by another try.
   lost[name] = true;
   await holdSockets();
+  let address: SocketQuery;
+  if (typeof query === 'function') {
+    const resolved = await query();
+    if (!resolved.ok) return resolved;
+    // A credential replacement may have started while the probe was out.
+    await holdSockets();
+    address = resolved.value;
+  } else {
+    address = query;
+  }
   // The credential this socket is opened with, which a replacement may end.
   const opened = current();
-  let address = query;
   if (platform.sockets.ticket) {
     const ticket = await requestTicket();
     if (!ticket.ok) return ticket;
-    address = { ...query, ticket: ticket.value.ticket };
+    address = { ...address, ticket: ticket.value.ticket };
   }
   let socket: FeedConnection;
   try {
@@ -3028,7 +3022,7 @@ export const openSocket: OpenSocket = (channel, after, events) =>
   connect('messages', 'messagesSocket', { channel, after: String(after), heartbeat: '1' }, events);
 
 // openPersonSocket opens the per-person stream (issue #2040): the signed-in
-// person's own DM frames, with no channel. It is not the channel events
+// person's own DM and private call frames, with no channel. It is not the channel events
 // socket and shares nothing with it; the frames are read by
 // state/personStream.ts. The address carries no channel and no session: the
 // server opens it only for a person's own credential, and tells the socket its
@@ -3259,9 +3253,11 @@ export async function removeVoiceViewer(channel: string): Promise<ApiResult<null
 
 // getVoicePresence reads who is in a channel's voice, once. The page keeps
 // presence on its socket, joined or not, and reads this only to learn why
-// the server closed that socket (1008).
+// the server closed that socket (1008). Both older and newer servers serve
+// v2 for this read, and a live share keeps its negotiated quality. The HTTP
+// status lets the caller distinguish a transient failure from a refusal.
 export function getVoicePresence(channel: string): Promise<ApiResult<VoicePresenceV2>> {
-  return authed(call('voicePresence', { channel }, queryOf({ schema: 'conch.voice_presence.v2' })), voicePresenceV2);
+  return authed(call('voicePresence', { channel }, queryOf({ schema: voicePresenceV2Schema })), voicePresenceV2, true);
 }
 
 // How a transmit report was answered. no_session is "go back to conchd" (409
@@ -3286,11 +3282,28 @@ export async function reportVoiceTransmit(channel: string, state: VoiceTransmitS
   return 'no_session';
 }
 
-// openVoiceSocket opens the v2 presence stream of a channel's voice with a
-// ticket: the roster, who is transmitting, camera claims and every live share
-// (voice-multi-share.md §2, #1509).
+// Probe on HTTP first so an older server never receives a WebSocket upgrade
+// with a version it cannot serve. Only a validated v3 reply enables v3.
+//
+// v2 is chosen only on the one answer that says "this server is older": an
+// alpha.21 server refuses a schema value it does not know with 400
+// invalid_request (writeVoicePresenceSchemaInvalid), before it checks
+// anything else. A network error, a 5xx, a 429 or a malformed v3 body says
+// nothing about the server's version, and picking v2 on one would pin a
+// healthy v3 server's socket to v2 (no 480p or 1440p) until some other
+// reconnect. Those are handed back as the probe's own failure instead: the
+// Feed that calls this goes through its 1 s .. 30 s backoff and calls again,
+// which probes again, so a transient failure costs one wait and never a
+// downgrade, and it cannot hammer. A 401 comes back as 'unauthorized', which
+// authed has already signed out for and the Feed reports as such.
 export function openVoiceSocket(channel: string, events: SocketEvents): Promise<ApiResult<FeedSocket>> {
-  return connect('voice', 'voiceSocket', { channel, schema: 'conch.voice_presence.v2' }, events);
+  return connect('voice', 'voiceSocket', async () => {
+    const probe = await authed(call('voicePresence', { channel }, queryOf({ schema: voicePresenceV3Schema })), voicePresenceV3, true);
+    if (probe.ok) return { ok: true, value: { channel, schema: voicePresenceV3Schema } };
+    const legacy = probe.failure === 'invalid' && probe.status === 400 && probe.code === 'invalid_request';
+    if (!legacy) return probe;
+    return { ok: true, value: { channel, schema: voicePresenceV2Schema } };
+  }, events);
 }
 
 // Voice occupancy (issue #596): how many are in each channel's voice, for
@@ -3356,7 +3369,7 @@ export async function fileReport(id: number, issue: string): Promise<InviteResul
 // rate_limited a holder's quality change past its bound (#1546), with the
 // seconds its Retry-After asks for.
 export type ShareClaimResult =
-  | { readonly ok: true; readonly value: VoiceShareV1 | VoiceShareV2 }
+  | { readonly ok: true; readonly value: VoiceShareV1 | VoiceShareV2 | VoiceShareV3 }
   | { readonly ok: false; readonly failure: ApiFailure; readonly status?: number; readonly code?: string; readonly retryAfter?: number };
 
 // claimVoiceShare claims the caller's own share, or claims it again after a
@@ -3366,8 +3379,10 @@ export type ShareClaimResult =
 // concrete resolution: Auto (issue #1659) is a local choice, and the type says
 // so.
 export async function claimVoiceShare(channel: string, quality?: SettledQuality): Promise<ShareClaimResult> {
-  const request: VoiceShareRequestV1 | undefined = quality === undefined ? undefined : { quality: { resolution: quality.resolution, frame_rate: quality.frameRate } };
-  const reply = await authedPost(call('claimShare', { channel }), request);
+  const v3 = quality?.resolution === '480p' || quality?.resolution === '1440p';
+  const request: VoiceShareRequestV2 | undefined = quality === undefined ? undefined : { quality: { resolution: quality.resolution, frame_rate: quality.frameRate } };
+  const query = v3 ? queryOf({ schema: voicePresenceV3Schema }) : undefined;
+  const reply = await authedPost(call('claimShare', { channel }, query), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;
@@ -3384,7 +3399,8 @@ export async function claimVoiceShare(channel: string, quality?: SettledQuality)
   }
   try {
     const parsed: unknown = await res.json();
-    if (quality !== undefined && fromServer(voiceShareV2)(parsed).length === 0) return { ok: true, value: parsed as VoiceShareV2 };
+    if (v3 && fromServer(voiceShareV3)(parsed).length === 0) return { ok: true, value: parsed as VoiceShareV3 };
+    if (!v3 && quality !== undefined && fromServer(voiceShareV2)(parsed).length === 0) return { ok: true, value: parsed as VoiceShareV2 };
     if (quality === undefined && fromServer(voiceShareV1)(parsed).length === 0) return { ok: true, value: parsed as VoiceShareV1 };
   } catch {
     // Fall through.
@@ -3487,4 +3503,49 @@ function publishRemoval(data: unknown) {
     const message = fromServer(messageRemovedV1)(doc).length === 0 ? (doc as MessageRemovedV1).message : fromServer(messageV2)(doc).length === 0 ? doc as MessageV2 : null;
     if (message?.removed === true) for (const receive of removalWatchers) receive(message);
   } catch { /* Unknown frames are ignored. */ }
+}
+
+// A file request can retry after a 401 because the refusal precedes any write.
+async function authedFile(send: (token: string) => Promise<Response>, signal?: AbortSignal): Promise<PostReply> {
+  let held = current();
+  if (held === null) return { kind: 'unauthorized' };
+  for (let sent = 0; sent < resends; sent++) {
+    if (signal?.aborted) return { kind: 'none' };
+    let res: Response;
+    try {
+      res = await send(held.token);
+    } catch {
+      if (!signal?.aborted) noteNoAnswer();
+      return { kind: 'none' };
+    }
+    if (!res.ok) await noteRefusal(res);
+    if (signal?.aborted) return { kind: 'none' };
+    if (res.status !== 401) return { kind: 'reply', res };
+    await discard(res);
+    const next = await settleRefusal(held, true);
+    if (next === null) return { kind: 'unauthorized' };
+    if (next === 'stale') return { kind: 'none' };
+    held = next;
+  }
+  return { kind: 'none' };
+}
+
+// DMs and private calls use the same credential and refusal handling as channels.
+export const dmTransport = {
+  read: <T>(request: Call, check: Validator<T>, signal: AbortSignal) => authed(request, check, true, signal),
+  write: (request: Call, body: unknown, signal: AbortSignal) => authedSend(request, body, false, signal),
+  upload: (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal) =>
+    authedFile((token) => platform.http.upload(request, token, mediaType, bytes, signal), signal),
+  download: (request: Call, signal: AbortSignal) => authedFile((token) => platform.http.download(request, token, signal), signal),
+} as const;
+
+// The request builders and route availability for DMs and private calls.
+// The operation table is read by this module and the platform alone (hygiene.test.ts).
+export const dmRequest = { call, queryOf, isOperationServed } as const;
+export type DmCall = Call;
+
+// getRandomValues also works on a plain-HTTP LAN origin.
+export function newClientNonce(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }

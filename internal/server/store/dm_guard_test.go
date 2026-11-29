@@ -34,8 +34,8 @@ var dmRowRead = regexp.MustCompile("(?i)" +
 // (dmVisibleCond, dmViewTx) is the only way a conversation, a message, a
 // revision, a removal, an index hit, a file or a read mark is handed to anyone.
 // dm.go writes, and asks dm_visibility.go for what it must know and for the
-// row it changed. The migration files hold schema triggers that read the
-// tables they guard.
+// row it changed. The migration files read rows during upgrade and define
+// triggers that read the tables they guard.
 func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 	files, err := filepath.Glob("*.go")
 	if err != nil {
@@ -44,7 +44,7 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 	checked := 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") || name == "dm_visibility.go" ||
-			name == "dm_migration.go" || name == "private_call_migration.go" {
+			name == "dm_migration.go" || name == "dm_sequence_migration.go" || name == "private_call_migration.go" {
 			continue
 		}
 		data, err := os.ReadFile(name) // #nosec G304 -- a source file of this package, from the glob above
@@ -74,6 +74,7 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 	for _, reader := range []string{
 		"DMConversationFor", "ListDMConversations", "DMMessageFor", "ListDMMessagesPage",
 		"ListDMChanges", "SearchDMMessages", "DMReadMarkFor", "DMFileVisibleTo",
+		"DMSnapshotFor", "DMFrameAllowed", "DMMessageFrameRecipients",
 	} {
 		i := strings.Index(src, "func (s *Store) "+reader+"(")
 		if i < 0 {
@@ -85,7 +86,8 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 			body = src[i : i+1+end]
 		}
 		if !strings.Contains(body, "dmViewTx(") && !strings.Contains(body, "dmVisibleCond") &&
-			!strings.Contains(body, "dmConversationTx(") && !strings.Contains(body, "dmFileTx(") {
+			!strings.Contains(body, "dmConversationTx(") && !strings.Contains(body, "dmFileTx(") &&
+			!strings.Contains(body, "dmListConversationsTx(") {
 			t.Errorf("%s reads without the visibility function", reader)
 		}
 	}

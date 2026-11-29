@@ -1185,6 +1185,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// 55 (privateCallMigration): private 1:1 calls (issue #2030, ADR-017).
 	// The statements are in private_call.go.
 	privateCallMigration,
+	// 56 and 57: private-call media rooms and the retired-room sweep (#2032).
+	privateCallMediaMigration,
+	privateCallMediaWatchMigration,
+	// 58: per-conversation direct message IDs (#2236).
+	dmSequenceMigration,
 }
 
 // migrationSteps holds Go code that runs inside a migration's transaction
@@ -1230,6 +1235,8 @@ type Store struct {
 	// authChanged, when set, is told which principals' authentication
 	// generation a committed restore moved on (issue #716).
 	authChanged func([]int64)
+	// privateCallUpdate receives committed call revisions for live delivery.
+	privateCallUpdate func(PrivateCallUpdate)
 	// voiceRoomPrefix starts the name of each new voice room; empty means
 	// the default. See SetVoiceRoomPrefix.
 	voiceRoomPrefix string

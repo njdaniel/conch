@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { conversation, fixture, snapshot } from './dm/testkit';
+import { privateCallActionRequestV1, type PrivateCallResponseV1, type PrivateCallRingingV1, type PrivateCallSnapshotV1, type PrivateCallV1 } from './schema/generated';
+import { windowOf } from './fakewindow';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 import { attachmentNames, forgetFileNames, rememberFileName } from './spoilerFiles';
 
@@ -18,22 +21,24 @@ const channels = {
   ],
 };
 
-type Handler = (auth: string | null) => Response | Promise<Response>;
+type Handler = (auth: string | null, init?: RequestInit) => Response | Promise<Response>;
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const requestPath = (input: RequestInfo | URL) => typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
 
 // server stands in for conchd: whoami and channels, each answering by token.
 function serve(routes: Record<string, Handler>) {
   const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
-    const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+    const path = requestPath(input);
     const headers = new Headers(init?.headers);
     const handler = routes[path];
-    return Promise.resolve(handler ? handler(headers.get('Authorization')) : json({}, 404));
+    return Promise.resolve(handler ? handler(headers.get('Authorization'), init) : json({}, 404));
   });
   vi.stubGlobal('fetch', fetchMock);
   return fetchMock;
 }
 
 const ticketValue = 'conch_wst_TICKETTICKETTICKETTICKETTICKETTICKETTICKET';
+const socketTicket = () => json({ ticket: ticketValue, expires_at: created_at }, 201);
 
 // A WebSocket that connects nowhere: the test opens it and sends its frames.
 class FakeSocket {
@@ -102,6 +107,179 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('DM credential capability', () => {
+  const refocus = () => act(() => {
+    window.dispatchEvent(new Event('focus'));
+    return Promise.resolve();
+  });
+
+  it.each([{}, { capabilities: { dm: false } }])('skips DM routes with whoami options %j', async (options) => {
+    const sockets = socketsOf();
+    const requests = serve({ ...asMember, '/v1/whoami': () => json({ ...member, ...options }), '/v1/ws-tickets': socketTicket });
+    render(<App origin={origin} />);
+    signIn();
+    await screen.findByRole('button', { name: 'Settings' });
+    await refocus();
+    expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toEqual([]);
+    expect(screen.queryByRole('navigation', { name: 'Direct messages' })).toBeNull();
+    expect(sockets.some((socket) => socket.url.includes('/v1/events/person/ws'))).toBe(false);
+  });
+
+  it('uses the person stream and real call commands from the signed-in DM view', async () => {
+    const sockets = socketsOf();
+    const ring = fixture<PrivateCallRingingV1>('private-call-ringing-v1');
+    const accepted = fixture<PrivateCallResponseV1>('private-call-response-v1-accepted');
+    const nextRing = { ...ring, call: { ...ring.call, id: 'second-attempt' } };
+    const idle = { ...fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle'), taken_at: ring.call.created_at };
+    const current = vi.fn(() => json({ ...idle, call: nextRing.call }));
+    const checkCommand = (init: RequestInit | undefined, revision: number) => {
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      expect(init?.method).toBe('POST');
+      expect(privateCallActionRequestV1(body)).toEqual([]);
+      expect(body).toMatchObject({ revision });
+    };
+    const answer: Handler = (_auth, init) => {
+      checkCommand(init, ring.call.revision);
+      return json(accepted);
+    };
+    const hangup: Handler = (_auth, init) => {
+      checkCommand(init, accepted.call.revision);
+      return json({ call: { ...fixture<PrivateCallV1>('private-call-v1-ended'), role: 'callee' } });
+    };
+    const acceptRequest = vi.fn(answer);
+    const hangupRequest = vi.fn(hangup);
+    const requests = serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, id: ring.call.callee_id, capabilities: { dm: true } }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
+      '/v1/dms/12/calls': () => json({ calls: [] }),
+      '/v1/calls/current': current,
+      [`/v1/calls/${ring.call.id}/accept`]: acceptRequest,
+      [`/v1/calls/${ring.call.id}/hangup`]: hangupRequest,
+    });
+    render(<App origin={origin} />);
+    signIn();
+    const row = await screen.findByRole('button', { name: /^Grace/ });
+    const person = await waitFor(() => {
+      const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
+      expect(socket).toBeDefined();
+      return socket;
+    });
+    const frame = (doc: unknown) => { act(() => { person?.onmessage?.({ data: JSON.stringify(doc) }); }); };
+    frame(idle);
+    fireEvent.click(row);
+    expect(await screen.findByRole('button', { name: 'Call' })).toBeDefined();
+    frame(ring);
+    fireEvent.click(await screen.findByRole('button', { name: 'Answer' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Hang up' }));
+    expect(await screen.findByText('Call ended')).toBeDefined();
+    expect(acceptRequest).toHaveBeenCalledTimes(1);
+    expect(hangupRequest).toHaveBeenCalledTimes(1);
+    expect(requests.mock.calls.some(([input]) => requestPath(input).endsWith('/session'))).toBe(false);
+    frame(nextRing);
+    expect(screen.getByRole('button', { name: 'Answer' })).toBeDefined();
+    act(() => { person?.onclose?.({ code: 1006 }); });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
+    expect(current).toHaveBeenCalledOnce();
+    const reconnected = await waitFor(() => {
+      const socket = sockets.find((candidate) => candidate !== person && candidate.url.includes('/v1/events/person/ws'));
+      expect(socket).toBeDefined();
+      return socket;
+    }, { timeout: 2500 });
+    act(() => {
+      reconnected?.onmessage?.({ data: JSON.stringify({ ...idle, call: nextRing.call }) });
+      reconnected?.onclose?.({ code: 1008 });
+    });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+  });
+
+  it('shows one unavailable result for the server call outcome and DM switch refusal', async () => {
+    const sockets = socketsOf();
+    vi.stubGlobal('crypto', { getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto) });
+    const unavailable = fixture<PrivateCallResponseV1>('private-call-response-v1-unavailable');
+    const invite = vi.fn<() => Response>()
+      .mockReturnValueOnce(json(unavailable))
+      .mockReturnValueOnce(json({ code: 'dms_off', message: 'Direct messages are disabled' }, 403));
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, id: unavailable.call.caller_id, capabilities: { dm: true } }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
+      '/v1/dms/12/calls': (_auth, init) => init?.method === 'POST' ? invite() : json({ calls: [] }),
+    });
+    render(<App origin={origin} />);
+    signIn();
+    const row = await screen.findByRole('button', { name: /^Grace/ });
+    const person = await waitFor(() => {
+      const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
+      expect(socket).toBeDefined();
+      return socket;
+    });
+    const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+    act(() => { person?.onmessage?.({ data: JSON.stringify(idle) }); });
+    fireEvent.click(row);
+    const call = await screen.findByRole<HTMLButtonElement>('button', { name: 'Call' });
+    fireEvent.click(call);
+    expect(await screen.findByText('Call unavailable')).toBeDefined();
+    fireEvent.click(call);
+    await waitFor(() => {
+      expect(invite).toHaveBeenCalledTimes(2);
+      expect(call.disabled).toBe(false);
+    });
+    expect(screen.getByText('Call unavailable')).toBeDefined();
+    expect(screen.queryByText(/disabled|complete the call action/i)).toBeNull();
+  });
+
+  it('stops DM requests when a DM action returns a credential refusal', async () => {
+    const readSnapshot = vi.fn(() => json({ ...snapshot(), conversations: [conversation()] }));
+    const hide = vi.fn(() => json({ code: 'own_sign_in_required', message: 'Use your own sign-in' }, 403));
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, capabilities: { dm: true } }),
+      '/v1/dms/snapshot': readSnapshot,
+      '/v1/dms/12/state': hide,
+    });
+    render(<App origin={origin} />);
+    signIn();
+    fireEvent.click(await screen.findByRole('button', { name: 'Hide the conversation with Grace' }));
+    await act(async () => {});
+    expect(hide).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('navigation', { name: 'Direct messages' })).toBeNull();
+    await refocus();
+    expect(readSnapshot).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: 'Settings' })).toBeDefined();
+  });
+
+  it('handles an unexpected inbox 403 without application console errors or further requests', async () => {
+    const readSnapshot = vi.fn(() => json({ code: 'forbidden', message: 'Forbidden' }, 403));
+    const requests = serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, capabilities: { dm: true } }),
+      '/v1/dms/snapshot': readSnapshot,
+    });
+    const errors = vi.spyOn(console, 'error');
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      render(<App origin={origin} />);
+      signIn();
+      await screen.findByRole('button', { name: 'Settings' });
+      await act(async () => {});
+      expect(readSnapshot).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole('navigation', { name: 'Direct messages' })).toBeNull();
+      await refocus();
+      await act(() => vi.advanceTimersByTimeAsync(45_000));
+      expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toHaveLength(1);
+      expect(errors).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+      errors.mockRestore();
+    }
+  });
+});
+
 describe('sign-in', () => {
   it('says Conch and names the server it was served from', () => {
     serve(asMember);
@@ -166,9 +344,12 @@ describe('sign-in', () => {
     serve(asMember);
     render(<App origin={origin} />);
     expect(screen.getByLabelText('Name').getAttribute('autocomplete')).toBe('username');
+    expect(screen.getByLabelText('Name').getAttribute('name')).toBe('username');
     const password = screen.getByLabelText('Password');
     expect(password.getAttribute('type')).toBe('password');
     expect(password.getAttribute('autocomplete')).toBe('current-password');
+    expect(password.getAttribute('name')).toBe('password');
+    expect(password.closest('form')?.method).toBe('post');
     const field = screen.getByLabelText('Credential');
     expect(field.getAttribute('type')).toBe('password');
     expect(field.getAttribute('autocomplete')).toBe('off');
@@ -176,6 +357,42 @@ describe('sign-in', () => {
     // The one text field is the name: nothing else asks for a username.
     expect(screen.queryAllByRole('textbox')).toHaveLength(1);
     expect(screen.getByRole('button', { name: 'Sign in' }).closest('section')?.getAttribute('aria-labelledby')).toBe('password-heading');
+  });
+
+  it.each([false, true])('clears the submitted password after a refusal or bounded wait (stalled: %s)', async (stalled) => {
+    let answer: (response: Response) => void = () => {
+      throw new Error('sign-in request did not start');
+    };
+    const login = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const fetchMock = serve({ ...asMember, '/v1/login': () => login });
+    render(<App origin={origin} />);
+    const name = screen.getByLabelText<HTMLInputElement>('Name');
+    const password = screen.getByLabelText<HTMLInputElement>('Password');
+    fireEvent.change(name, { target: { value: member.name } });
+    fireEvent.change(password, { target: { value: 'password-canary' } });
+    const form = password.form;
+    if (form === null) throw new Error('password input has no form');
+    try {
+      if (stalled) vi.useFakeTimers();
+      fireEvent.submit(form);
+      fireEvent.submit(form);
+      expect(new FormData(form).get('password')).toBe('password-canary');
+      expect(fetchMock.mock.calls.filter(([path]) => path === '/v1/login')).toHaveLength(1);
+      if (stalled) {
+        vi.advanceTimersByTime(15_000);
+        expect(password.value).toBe('');
+        expect(within(form).getByRole('button', { name: 'Checking…' })).toBeTruthy();
+      }
+    } finally {
+      if (stalled) vi.useRealTimers();
+    }
+    answer(json({ code: 'auth_failed', message: 'refused' }, 401));
+    expect(await screen.findByText('The name or password is not right.')).toBeTruthy();
+    expect(password.value).toBe('');
+    expect(name.value).toBe(member.name);
+    expect(document.activeElement).toBe(password);
   });
 
   it('signs a member in to the lobby, stores the token to last (issue #439) and keeps it out of the DOM', async () => {
@@ -472,7 +689,13 @@ describe('lobby', () => {
   it('says voice is not set up when the server has no LiveKit, and offers no join', async () => {
     const presence = { schema: 'conch.voice_presence.v2', channel_id: 1, configured: false, available: false, rooms: [] };
     const sockets = socketsOf();
-    serve({ ...asMember, '/v1/ws-tickets': () => json({ ticket: ticketValue, expires_at: created_at }, 201) });
+    serve({
+      ...asMember,
+      '/v1/ws-tickets': () => json({ ticket: ticketValue, expires_at: created_at }, 201),
+      // A server older than presence v3 refuses the probe, so the page opens v2.
+      '/v1/channels/general/voice?schema=conch.voice_presence.v3': () =>
+        json({ code: 'invalid_request', message: 'schema must name a presence document this server serves, given once' }, 400),
+    });
     render(<App origin={origin} />);
     signIn();
     const voice = await screen.findByRole('region', { name: 'Voice' });
@@ -867,6 +1090,86 @@ describe('lobby', () => {
     const account = screen.getByRole('region', { name: 'Account' });
     expect(within(account).getByRole('heading', { name: 'Who can administer' })).toBeDefined();
     expect(within(account).getByText(line)).toBeDefined();
+  });
+});
+
+describe('inviting from a channel', () => {
+  const rows = [
+    { id: 1, name: 'general', created_at, visibility: 'public', default: true },
+    { id: 2, name: 'ops', created_at, visibility: 'public' },
+    { id: 3, name: 'dev', created_at, visibility: 'private', manages: true },
+    { id: 4, name: 'design', created_at, visibility: 'private' },
+  ];
+  const memberInvite = {
+    id: 7,
+    kind: 'member',
+    created_by: member.id,
+    created_by_name: member.name,
+    created_at,
+    uses: 0,
+    joiners: 0,
+    credential_lifetime_seconds: 7776000,
+  };
+  const scope = "This is a server member invite. New members start in the server's default channels.";
+
+  async function openFrom(name: string) {
+    const fetchMock = serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, may_invite: true }),
+      '/v1/channels': () => json({ channels: rows }),
+      '/v2/invites': (_auth, init) => init?.method === 'POST'
+        ? json({ invite: memberInvite, code: `conch_inv_${'N'.repeat(43)}` }, 201)
+        : json({ invites: [] }),
+    });
+    render(<App origin={origin} />);
+    signIn();
+    fireEvent.click(await screen.findByRole('button', { name: `Actions for ${name}` }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Invite people' }));
+    return { panel: within(screen.getByRole('region', { name: 'Invites' })), fetchMock };
+  }
+
+  it.each([
+    ['general', '#general is currently a default channel.'],
+    ['ops', 'After they join the server, they can find #ops under Browse channels and join it there.'],
+    ['dev', 'After they join the server, open #dev and use Add by name in the Members panel.'],
+    ['design', 'After they join the server, ask a channel manager or operator to add them to #design.'],
+  ])('explains access from #%s and creates a server member link', async (name, step) => {
+    const { panel, fetchMock } = await openFrom(name);
+    expect(panel.getByText(scope)).toBeDefined();
+    expect(panel.getByText(step)).toBeDefined();
+
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    await panel.findByRole('button', { name: 'Copy link' });
+    expect(panel.getByText(step)).toBeDefined();
+    const posts = fetchMock.mock.calls.filter(([path, init]) => path === '/v2/invites' && init?.method === 'POST');
+    expect(posts.map(([, init]) => init?.body)).toEqual([JSON.stringify({ kind: 'member' })]);
+  });
+
+  // The invite panel is painted over the page, as the Members drawer is below
+  // the wide breakpoint: it is hidden while the drawer is up, not closed, so
+  // the link just made, which is shown only once, is there when the drawer goes.
+  it('keeps the link it just made while the Members drawer is over the page', async () => {
+    windowOf(false);
+    const { panel } = await openFrom('dev');
+    fireEvent.click(panel.getByRole('button', { name: 'Make link' }));
+    const link = await panel.findByLabelText<HTMLInputElement>('Invite link');
+    const url = link.value;
+    expect(url).toContain('conch_inv_');
+    fireEvent.click(screen.getByRole('button', { name: 'Members' }));
+    const members = screen.getByRole('region', { name: 'Members list' });
+    expect(document.getElementById('invites-body')?.hasAttribute('hidden')).toBe(true);
+    fireEvent.keyDown(members, { key: 'Escape' });
+    expect(document.getElementById('invites-body')?.hasAttribute('hidden')).toBe(false);
+    expect(panel.getByLabelText<HTMLInputElement>('Invite link').value).toBe(url);
+  });
+
+  it('opens the generic panel after closing a channel invite', async () => {
+    const { panel } = await openFrom('dev');
+    expect(panel.getByText(scope)).toBeDefined();
+    fireEvent.keyDown(panel.getByRole('button', { name: 'Make link' }), { key: 'Escape' });
+    fireEvent.click(panel.getByRole('button', { name: 'Invite someone' }));
+    expect(panel.queryByText(scope)).toBeNull();
+    expect(panel.getByRole('button', { name: 'Make link' })).toBeDefined();
   });
 });
 

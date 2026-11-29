@@ -144,6 +144,9 @@ type DMConversation struct {
 	// with no name: the peer is no longer an active identity and the viewer
 	// may no longer know it (dmPeerFormerTx). An enabled peer is never former.
 	PeerFormer bool
+	// PeerName is the peer's current display name; empty when PeerFormer.
+	// Filled by the reads below, never by an open's side effects.
+	PeerName string
 	// CreatedAt is when the conversation first became visible to the peer:
 	// the time of its first message. It is zero until there is one; an open
 	// never sets it, so it tells nothing about who opened first.
@@ -154,6 +157,8 @@ type DMConversation struct {
 	Revision int64
 	// State is the viewer's own archive/hide state; open when never set.
 	State schema.DMState
+	// HasViewerState reports whether the viewer has a persisted state row.
+	HasViewerState bool
 	// LastMessageID is the newest message's id, 0 when there is none, and
 	// LastMessageAt when it was posted (zero when there is none). A removed
 	// message still counts: its tombstone keeps its place.
@@ -165,12 +170,12 @@ type DMConversation struct {
 
 // dmSelectConversation reads one conversation's per-viewer columns; ?1 is the
 // viewer and ?2 the conversation.
-const dmSelectConversation = `SELECT c.id, c.lo, c.hi, COALESCE(fm.created_at, 0), COALESCE(vs.state, 'open'),
-	COALESCE(lm.id, 0), COALESCE(lm.created_at, 0), COALESCE(rm.last_read_id, 0),
+const dmSelectConversation = `SELECT c.id, c.lo, c.hi, COALESCE(fm.created_at, 0), COALESCE(vs.state, 'open'), vs.principal_id IS NOT NULL,
+	COALESCE(lm.sequence, 0), COALESCE(lm.created_at, 0), COALESCE(rm.last_read_id, 0),
 	COALESCE((SELECT MAX(revision) FROM direct_messages WHERE conversation_id = c.id), 0)
 	FROM dm_conversations c
-	LEFT JOIN direct_messages fm ON fm.id = (SELECT MIN(id) FROM direct_messages WHERE conversation_id = c.id)
-	LEFT JOIN direct_messages lm ON lm.id = (SELECT MAX(id) FROM direct_messages WHERE conversation_id = c.id)
+	LEFT JOIN direct_messages fm ON fm.id = (SELECT id FROM direct_messages WHERE conversation_id = c.id ORDER BY sequence LIMIT 1)
+	LEFT JOIN direct_messages lm ON lm.id = (SELECT id FROM direct_messages WHERE conversation_id = c.id ORDER BY sequence DESC LIMIT 1)
 	LEFT JOIN dm_viewer_state vs ON vs.conversation_id = c.id AND vs.principal_id = ?1
 	LEFT JOIN dm_read_marks rm ON rm.conversation_id = c.id AND rm.principal_id = ?1`
 
@@ -178,7 +183,7 @@ func scanDMConversation(row interface{ Scan(...any) error }, viewer int64) (DMCo
 	var c DMConversation
 	var created, lastAt int64
 	var state string
-	if err := row.Scan(&c.ID, &c.Lo, &c.Hi, &created, &state, &c.LastMessageID, &lastAt, &c.LastReadID, &c.Revision); err != nil {
+	if err := row.Scan(&c.ID, &c.Lo, &c.Hi, &created, &state, &c.HasViewerState, &c.LastMessageID, &lastAt, &c.LastReadID, &c.Revision); err != nil {
 		return DMConversation{}, err
 	}
 	if c.Revision > 0 {
@@ -201,7 +206,7 @@ func scanDMConversation(row interface{ Scan(...any) error }, viewer int64) (DMCo
 func dmUnreadTx(ctx context.Context, q execer, convID, viewer, afterID int64) (int, error) {
 	var n int
 	err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM (SELECT 1 FROM direct_messages m
-		WHERE m.conversation_id = ? AND m.id > ? AND m.author_id <> ?
+		WHERE m.conversation_id = ? AND m.sequence > ? AND m.author_id <> ?
 		  AND NOT EXISTS (SELECT 1 FROM direct_message_removals r WHERE r.message_id = m.id)
 		LIMIT ?)`, convID, afterID, viewer, schema.MaxUnreadCount).Scan(&n)
 	if err != nil {
@@ -223,10 +228,37 @@ func dmConversationTx(ctx context.Context, q execer, viewer, convID int64) (DMCo
 	if c.Unread, err = dmUnreadTx(ctx, q, convID, viewer, c.LastReadID); err != nil {
 		return DMConversation{}, err
 	}
-	if c.PeerFormer, err = dmPeerFormerTx(ctx, q, viewer, c.PeerID); err != nil {
+	if err = dmFillPeerTx(ctx, q, viewer, &c); err != nil {
 		return DMConversation{}, err
 	}
 	return c, nil
+}
+
+// dmFillPeerTx sets c.PeerFormer and, for a peer who is not former, c.PeerName.
+// The name goes through the directory's rule (knownPrincipalsSQL) like every
+// name shown to a member, with one exception that is not a leak: once a
+// message exists, the peer keeps their name even on a hide-members server that
+// no longer shows them to the viewer (ADR-017 Decision 11, as dmPeerFormerTx).
+// An empty conversation needed the peer to be known when it was opened; if
+// they no longer are, it shows no name rather than one the viewer may not see.
+func dmFillPeerTx(ctx context.Context, q execer, viewer int64, c *DMConversation) (err error) {
+	if c.PeerFormer, err = dmPeerFormerTx(ctx, q, viewer, c.PeerID); err != nil || c.PeerFormer {
+		return err
+	}
+	seeAll, err := permittedTx(ctx, q, viewer, schema.PermSeeMemberDirectory)
+	if err != nil {
+		return err
+	}
+	cond, args, _ := knownPrincipalsSQL(viewer, seeAll)
+	switch err := q.QueryRowContext(ctx,
+		`SELECT p.name FROM principals p WHERE p.id = ? AND (? OR (`+cond+`))`, // #nosec G202 -- every fragment is a constant
+		append([]any{c.PeerID, c.Revision > 0}, args...)...).Scan(&c.PeerName); {
+	case errors.Is(err, sql.ErrNoRows):
+		c.PeerName = ""
+	case err != nil:
+		return fmt.Errorf("store: read the peer name of conversation %d: %w", c.ID, err)
+	}
+	return nil
 }
 
 // DMConversationFor returns conversation convID as viewer sees it, or
@@ -238,6 +270,64 @@ func (s *Store) DMConversationFor(ctx context.Context, viewer, convID int64) (DM
 		return err
 	})
 	return out, err
+}
+
+// DMFrameAllowed checks the recipient's conversation visibility and DM
+// switches. For a message change from the peer, peerRevision must still be
+// readable through /changes. Pass zero for a reader-private signal or an
+// author's own echo. Contact policy applies when a send or edit commits.
+func (s *Store) DMFrameAllowed(ctx context.Context, viewer, convID, peerRevision int64) (allowed bool, err error) {
+	err = s.dmReadTx(ctx, func(tx execer) error {
+		if _, err := dmViewTx(ctx, tx, viewer, convID); errors.Is(err, ErrDMNotFound) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		allowed, err = dmEnabledForTx(ctx, tx, viewer)
+		if err != nil || !allowed || peerRevision == 0 {
+			return err
+		}
+		// /changes reads the latest revision of each message, including
+		// tombstones. A superseded body must not reach the peer live.
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM direct_messages WHERE conversation_id = ? AND revision = ?)`,
+			convID, peerRevision).Scan(&allowed); err != nil {
+			return fmt.Errorf("store: check live revision %d of conversation %d: %w", peerRevision, convID, err)
+		}
+		return nil
+	})
+	return allowed, err
+}
+
+// DMMessageFrameRecipients finds the currently eligible recipients of a
+// committed message change. Each candidate goes through the same visibility
+// rule as a history reader and must have DMs enabled for live delivery.
+func (s *Store) DMMessageFrameRecipients(ctx context.Context, author, convID int64) ([]int64, error) {
+	var recipients []int64
+	err := s.dmReadTx(ctx, func(tx execer) error {
+		pair, err := dmViewTx(ctx, tx, author, convID)
+		if errors.Is(err, ErrDMNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		for _, reader := range []int64{author, pair.peer(author)} {
+			if _, err := dmViewTx(ctx, tx, reader, convID); errors.Is(err, ErrDMNotFound) {
+				continue
+			} else if err != nil {
+				return err
+			}
+			enabled, err := dmEnabledForTx(ctx, tx, reader)
+			if err != nil {
+				return err
+			}
+			if enabled {
+				recipients = append(recipients, reader)
+			}
+		}
+		return nil
+	})
+	return recipients, err
 }
 
 // DMListCursor is where the next page of ListDMConversations starts: the
@@ -273,6 +363,30 @@ func (s *Store) ListDMConversations(ctx context.Context, viewer int64, state sch
 	if cursor.ID < 0 || cursor.At < 0 || (cursor.Empty && cursor.At != 0) {
 		return nil, errors.New("store: list conversations: a bad cursor")
 	}
+	var out []DMConversation
+	err := s.dmReadTx(ctx, func(tx execer) (err error) {
+		out, err = dmListConversationsTx(ctx, tx, viewer, state, cursor, limit)
+		return err
+	})
+	return out, err
+}
+
+// DMSnapshotFor reads the viewer's open and archived conversations and the
+// caller's DM switches in one snapshot. The extra row signals another page.
+func (s *Store) DMSnapshotFor(ctx context.Context, viewer int64) (rows []DMConversation, enabled bool, err error) {
+	err = s.dmReadTx(ctx, func(tx execer) (err error) {
+		rows, err = dmListConversationsTx(ctx, tx, viewer, "", DMListCursor{}, schema.MaxDMSnapshotConversations+1)
+		if err != nil {
+			return err
+		}
+		enabled, err = dmEnabledForTx(ctx, tx, viewer)
+		return err
+	})
+	return rows, enabled, err
+}
+
+// An empty state includes both open and archived conversations.
+func dmListConversationsTx(ctx context.Context, tx execer, viewer int64, state schema.DMState, cursor DMListCursor, limit int) ([]DMConversation, error) {
 	// ?3 is the cursor's group (0 has messages, 1 none), ?4 its time, ?5 its
 	// id: the sort key is (no message, last_message_at DESC, id DESC).
 	group := 0
@@ -280,42 +394,40 @@ func (s *Store) ListDMConversations(ctx context.Context, viewer int64, state sch
 		group = 1
 	}
 	var out []DMConversation
-	err := s.dmReadTx(ctx, func(tx execer) error {
-		rows, err := tx.QueryContext(ctx, dmSelectConversation+` WHERE `+dmVisibleCond+` AND COALESCE(vs.state, 'open') = ?2
+	rows, err := tx.QueryContext(ctx, dmSelectConversation+` WHERE `+dmVisibleCond+`
+			AND COALESCE(vs.state, 'open') <> 'hidden' AND (?2 = '' OR COALESCE(vs.state, 'open') = ?2)
 			AND (?3 = 0 AND ?4 = 0 AND ?5 = 0
 			  OR (lm.id IS NULL) > ?3
 			  OR (lm.id IS NULL) = ?3 AND (?3 = 1 AND c.id < ?5
 			       OR ?3 = 0 AND (lm.created_at < ?4 OR lm.created_at = ?4 AND c.id < ?5)))
 			ORDER BY lm.id IS NULL, lm.created_at DESC, c.id DESC LIMIT ?6`,
-			viewer, string(state), group, cursor.At, cursor.ID, limit)
+		viewer, string(state), group, cursor.At, cursor.ID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list conversations of %d: %w", viewer, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		c, err := scanDMConversation(rows, viewer)
 		if err != nil {
-			return fmt.Errorf("store: list conversations of %d: %w", viewer, err)
+			return nil, fmt.Errorf("store: list conversations of %d: %w", viewer, err)
 		}
-		defer func() { _ = rows.Close() }()
-		for rows.Next() {
-			c, err := scanDMConversation(rows, viewer)
-			if err != nil {
-				return fmt.Errorf("store: list conversations of %d: %w", viewer, err)
-			}
-			out = append(out, c)
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: list conversations of %d: %w", viewer, err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	for i := range out {
+		if out[i].Unread, err = dmUnreadTx(ctx, tx, out[i].ID, viewer, out[i].LastReadID); err != nil {
+			return nil, err
 		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("store: list conversations of %d: %w", viewer, err)
+		if err = dmFillPeerTx(ctx, tx, viewer, &out[i]); err != nil {
+			return nil, err
 		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		for i := range out {
-			if out[i].Unread, err = dmUnreadTx(ctx, tx, out[i].ID, viewer, out[i].LastReadID); err != nil {
-				return err
-			}
-			if out[i].PeerFormer, err = dmPeerFormerTx(ctx, tx, viewer, out[i].PeerID); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-	return out, err
+	}
+	return out, nil
 }
 
 // CursorAfter is the cursor that continues a list after c.
@@ -330,6 +442,7 @@ func (c DMConversation) CursorAfter() DMListCursor {
 // removed one is the tombstone, with the author's removal body, no files and
 // no edit time.
 type DMMessage struct {
+	// ID is the message sequence number within ConversationID.
 	ID             int64
 	ConversationID int64
 	AuthorID       int64
@@ -350,7 +463,7 @@ type DMMessage struct {
 // dmMessageColumns selects what a DMMessage is made of from direct_messages m
 // left-joined to direct_message_removals r. The original body and edit time
 // of a removed message are not selected, so no code path can hand them out.
-const dmMessageColumns = `m.id, m.conversation_id, m.author_id,
+const dmMessageColumns = `m.id, m.sequence, m.conversation_id, m.author_id,
 	CASE WHEN r.message_id IS NULL THEN m.body ELSE '' END, m.created_at,
 	CASE WHEN r.message_id IS NULL THEN m.edited_at END,
 	r.message_id IS NOT NULL, m.client_nonce, m.revision`
@@ -362,12 +475,13 @@ const dmMessageFrom = ` FROM direct_messages m LEFT JOIN direct_message_removals
 func scanDMMessagesTx(ctx context.Context, q execer, rows *sql.Rows, viewer int64) ([]DMMessage, error) {
 	defer func() { _ = rows.Close() }()
 	var msgs []DMMessage
-	byID := map[int64]int{}
+	byRowID := map[int64]int{}
+	rowIDs := []any{}
 	for rows.Next() {
 		var m DMMessage
-		var created int64
+		var rowID, created int64
 		var edited sql.NullInt64
-		if err := rows.Scan(&m.ID, &m.ConversationID, &m.AuthorID, &m.Body, &created, &edited, &m.Removed, &m.ClientNonce, &m.Revision); err != nil {
+		if err := rows.Scan(&rowID, &m.ID, &m.ConversationID, &m.AuthorID, &m.Body, &created, &edited, &m.Removed, &m.ClientNonce, &m.Revision); err != nil {
 			return nil, err
 		}
 		m.CreatedAt = time.UnixMilli(created)
@@ -376,10 +490,13 @@ func scanDMMessagesTx(ctx context.Context, q execer, rows *sql.Rows, viewer int6
 		} else if edited.Valid {
 			m.EditedAt = time.UnixMilli(edited.Int64)
 		}
+		if !m.Removed {
+			byRowID[rowID] = len(msgs)
+			rowIDs = append(rowIDs, rowID)
+		}
 		if m.AuthorID != viewer {
 			m.ClientNonce = ""
 		}
-		byID[m.ID] = len(msgs)
 		msgs = append(msgs, m)
 	}
 	if err := rows.Err(); err != nil {
@@ -388,30 +505,21 @@ func scanDMMessagesTx(ctx context.Context, q execer, rows *sql.Rows, viewer int6
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	if len(msgs) == 0 {
+	if len(rowIDs) == 0 {
 		return msgs, nil
 	}
-	ids := make([]any, 0, len(msgs))
-	for _, m := range msgs {
-		if !m.Removed {
-			ids = append(ids, m.ID)
-		}
-	}
-	if len(ids) == 0 {
-		return msgs, nil
-	}
-	frows, err := q.QueryContext(ctx, `SELECT message_id, id FROM dm_files WHERE message_id IN (?`+strings.Repeat(",?", len(ids)-1)+`)
-		ORDER BY message_id, position, id`, ids...)
+	frows, err := q.QueryContext(ctx, `SELECT message_id, id FROM dm_files WHERE message_id IN (?`+strings.Repeat(",?", len(rowIDs)-1)+`)
+		ORDER BY message_id, position, id`, rowIDs...)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = frows.Close() }()
 	for frows.Next() {
-		var mid, fid int64
-		if err := frows.Scan(&mid, &fid); err != nil {
+		var rowID, fid int64
+		if err := frows.Scan(&rowID, &fid); err != nil {
 			return nil, err
 		}
-		i := byID[mid]
+		i := byRowID[rowID]
 		msgs[i].FileIDs = append(msgs[i].FileIDs, fid)
 	}
 	return msgs, frows.Err()
@@ -420,7 +528,7 @@ func scanDMMessagesTx(ctx context.Context, q execer, rows *sql.Rows, viewer int6
 // dmMessageTx reads message messageID of conversation convID as viewer reads
 // it, or ErrMessageNotFound; the caller has run dmViewTx.
 func dmMessageTx(ctx context.Context, q execer, convID, viewer, messageID int64) (DMMessage, error) {
-	rows, err := q.QueryContext(ctx, `SELECT `+dmMessageColumns+dmMessageFrom+` WHERE m.id = ? AND m.conversation_id = ?`, messageID, convID)
+	rows, err := q.QueryContext(ctx, `SELECT `+dmMessageColumns+dmMessageFrom+` WHERE m.conversation_id = ? AND m.sequence = ?`, convID, messageID)
 	if err != nil {
 		return DMMessage{}, fmt.Errorf("store: read message %d: %w", messageID, err)
 	}
@@ -449,10 +557,28 @@ func (s *Store) DMMessageFor(ctx context.Context, viewer, convID, messageID int6
 	return out, err
 }
 
+// ErrDMHistoryCursor covers a message ID the requested conversation has not issued.
+var ErrDMHistoryCursor = errors.New("store: direct message cursor is not in the requested conversation")
+
+// dmMessageCursorTx checks an anchor after the caller has run dmViewTx.
+func dmMessageCursorTx(ctx context.Context, q execer, convID, messageID int64) error {
+	var found bool
+	err := q.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM direct_messages WHERE conversation_id = ? AND sequence = ?)`,
+		convID, messageID).Scan(&found)
+	if err != nil {
+		return fmt.Errorf("store: check message cursor in conversation %d: %w", convID, err)
+	}
+	if !found {
+		return ErrDMHistoryCursor
+	}
+	return nil
+}
+
 // ListDMMessagesPage returns up to limit messages of conversation convID as
 // viewer reads them, in the direction of page (the channel MessagePage's
 // rules: After with ascending reads, Before with newest-first ones), or
-// ErrDMNotFound. Removed messages are in the page, as tombstones.
+// ErrDMNotFound. A nonzero cursor must be the id of a message in the same
+// conversation. Tombstones remain valid anchors.
 func (s *Store) ListDMMessagesPage(ctx context.Context, viewer, convID int64, page MessagePage, limit int) ([]DMMessage, error) {
 	if limit <= 0 {
 		return nil, fmt.Errorf("store: list direct messages: limit must be positive, got %d", limit)
@@ -476,8 +602,13 @@ func (s *Store) ListDMMessagesPage(ctx context.Context, viewer, convID int64, pa
 		if _, err := dmViewTx(ctx, tx, viewer, convID); err != nil {
 			return err
 		}
+		if anchor := max(page.After, page.Before); anchor != 0 {
+			if err := dmMessageCursorTx(ctx, tx, convID, anchor); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.QueryContext(ctx, `SELECT `+dmMessageColumns+dmMessageFrom+
-			` WHERE m.conversation_id = ? AND m.id > ? AND m.id < ? ORDER BY m.id `+order+` LIMIT ?`,
+			` WHERE m.conversation_id = ? AND m.sequence > ? AND m.sequence < ? ORDER BY m.sequence `+order+` LIMIT ?`,
 			convID, page.After, before, limit)
 		if err != nil {
 			return fmt.Errorf("store: list messages of conversation %d: %w", convID, err)
@@ -489,6 +620,9 @@ func (s *Store) ListDMMessagesPage(ctx context.Context, viewer, convID int64, pa
 	})
 	return out, err
 }
+
+// ErrDMChangesCursor means the cursor is past this conversation's revision.
+var ErrDMChangesCursor = errors.New("store: direct message cursor is past the conversation revision")
 
 // ListDMChanges returns up to limit messages of conversation convID whose
 // revision is above after, each once as it is now (its send, its latest edit
@@ -507,6 +641,19 @@ func (s *Store) ListDMChanges(ctx context.Context, viewer, convID, after int64, 
 	err := s.dmReadTx(ctx, func(tx execer) error {
 		if _, err := dmViewTx(ctx, tx, viewer, convID); err != nil {
 			return err
+		}
+		// Every revision up to the current one was issued in this conversation.
+		// An edit or removal may have replaced the row at the requested revision.
+		if after > 0 {
+			var issued bool
+			err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM direct_messages WHERE conversation_id = ? AND revision >= ?)`,
+				convID, after).Scan(&issued)
+			if err != nil {
+				return fmt.Errorf("store: check revision cursor in conversation %d: %w", convID, err)
+			}
+			if !issued {
+				return ErrDMChangesCursor
+			}
 		}
 		rows, err := tx.QueryContext(ctx, `SELECT `+dmMessageColumns+dmMessageFrom+
 			` WHERE m.conversation_id = ? AND m.revision > ? ORDER BY m.revision ASC LIMIT ?`,
@@ -563,8 +710,8 @@ func (s *Store) SearchDMMessages(ctx context.Context, viewer, convID int64, word
 			JOIN direct_messages m ON m.id = ix.rowid
 			LEFT JOIN direct_message_removals r ON r.message_id = m.id
 			WHERE m.conversation_id = ? AND r.message_id IS NULL
-			  AND (? = 0 OR m.id < ?)
-			ORDER BY m.id DESC LIMIT ?`, match, convID, before, before, limit)
+			  AND (? = 0 OR m.sequence < ?)
+			ORDER BY m.sequence DESC LIMIT ?`, match, convID, before, before, limit)
 		if err != nil {
 			return fmt.Errorf("store: search conversation %d: %w", convID, err)
 		}
@@ -578,10 +725,11 @@ func (s *Store) SearchDMMessages(ctx context.Context, viewer, convID int64, word
 
 // dmNewestMessageIDTx is the id of the newest message of convID, 0 when it
 // has none. Removed messages count: their tombstones are in every list. The
-// caller has run dmViewTx. MarkDMRead clamps a mark to it.
+// caller has run dmViewTx. Sends allocate the next ID under the write lock
+// and MarkDMRead clamps a mark to the newest ID.
 func dmNewestMessageIDTx(ctx context.Context, q execer, convID int64) (int64, error) {
 	var id int64
-	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(id), 0) FROM direct_messages WHERE conversation_id = ?`, convID).Scan(&id); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM direct_messages WHERE conversation_id = ?`, convID).Scan(&id); err != nil {
 		return 0, fmt.Errorf("store: newest message of conversation %d: %w", convID, err)
 	}
 	return id, nil
@@ -634,12 +782,12 @@ func (s *Store) DMReadMarkFor(ctx context.Context, viewer, convID int64) (DMRead
 // The caller has run dmViewTx. Revision 1 holds the original body after an
 // edit, and attachment rows keep their order even after removal.
 func dmNonceReplayTx(ctx context.Context, q execer, post DMPost, since time.Time) (int64, error) {
-	var id int64
+	var rowID, id int64
 	var body string
-	err := q.QueryRowContext(ctx, `SELECT m.id, COALESCE(r.body, m.body)
+	err := q.QueryRowContext(ctx, `SELECT m.id, m.sequence, COALESCE(r.body, m.body)
 		FROM direct_messages m LEFT JOIN direct_message_revisions r ON r.message_id = m.id AND r.revision = 1
 		WHERE m.conversation_id = ? AND m.author_id = ? AND m.client_nonce = ? AND m.created_at >= ?
-		ORDER BY m.id DESC LIMIT 1`, post.ConversationID, post.AuthorID, post.ClientNonce, since.UnixMilli()).Scan(&id, &body)
+		ORDER BY m.sequence DESC LIMIT 1`, post.ConversationID, post.AuthorID, post.ClientNonce, since.UnixMilli()).Scan(&rowID, &id, &body)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, nil
 	}
@@ -649,7 +797,7 @@ func dmNonceReplayTx(ctx context.Context, q execer, post DMPost, since time.Time
 	if body != post.Body {
 		return 0, ErrDMNonceConflict
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id FROM dm_files WHERE message_id = ? ORDER BY position, id`, id)
+	rows, err := q.QueryContext(ctx, `SELECT id FROM dm_files WHERE message_id = ? ORDER BY position, id`, rowID)
 	if err != nil {
 		return 0, fmt.Errorf("store: read original attachments of direct message %d: %w", id, err)
 	}
@@ -671,43 +819,51 @@ func dmNonceReplayTx(ctx context.Context, q execer, post DMPost, since time.Time
 	return id, nil
 }
 
-// dmEditStateTx reads what an edit of messageID needs, for its author: the
-// author, whether it was removed, its current body and time, and the number
-// of revisions kept. ErrMessageNotFound when the conversation has no such
-// message. The caller has run dmViewTx.
-func dmEditStateTx(ctx context.Context, q execer, convID, messageID int64) (author int64, removed bool, body string, created, edited time.Time, revisions int, err error) {
-	var c int64
-	var e sql.NullInt64
-	err = q.QueryRowContext(ctx, `SELECT m.author_id, r.message_id IS NOT NULL, m.body, m.created_at, m.edited_at,
-		(SELECT COALESCE(MAX(revision), 0) FROM direct_message_revisions WHERE message_id = m.id)
-		FROM direct_messages m LEFT JOIN direct_message_removals r ON r.message_id = m.id
-		WHERE m.id = ? AND m.conversation_id = ?`, messageID, convID).Scan(&author, &removed, &body, &c, &e, &revisions)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, "", time.Time{}, time.Time{}, 0, ErrMessageNotFound
-	}
-	if err != nil {
-		return 0, false, "", time.Time{}, time.Time{}, 0, fmt.Errorf("store: read message %d: %w", messageID, err)
-	}
-	created = time.UnixMilli(c)
-	if e.Valid {
-		edited = time.UnixMilli(e.Int64)
-	}
-	return author, removed, body, created, edited, revisions, nil
+type dmEditState struct {
+	rowID, author   int64
+	removed         bool
+	body            string
+	created, edited time.Time
+	revisions       int
 }
 
-// dmMessageAuthorTx is the author of messageID in convID and whether it is
-// already removed, or ErrMessageNotFound. The caller has run dmViewTx.
-func dmMessageAuthorTx(ctx context.Context, q execer, convID, messageID int64) (author int64, removed bool, err error) {
-	err = q.QueryRowContext(ctx, `SELECT m.author_id, r.message_id IS NOT NULL
+// dmEditStateTx returns ErrMessageNotFound when the conversation has no such
+// message. The caller has run dmViewTx.
+func dmEditStateTx(ctx context.Context, q execer, convID, messageID int64) (dmEditState, error) {
+	var state dmEditState
+	var c int64
+	var e sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT m.id, m.author_id, r.message_id IS NOT NULL, m.body, m.created_at, m.edited_at,
+		(SELECT COALESCE(MAX(revision), 0) FROM direct_message_revisions WHERE message_id = m.id)
 		FROM direct_messages m LEFT JOIN direct_message_removals r ON r.message_id = m.id
-		WHERE m.id = ? AND m.conversation_id = ?`, messageID, convID).Scan(&author, &removed)
+		WHERE m.conversation_id = ? AND m.sequence = ?`, convID, messageID).
+		Scan(&state.rowID, &state.author, &state.removed, &state.body, &c, &e, &state.revisions)
 	if errors.Is(err, sql.ErrNoRows) {
-		return 0, false, ErrMessageNotFound
+		return dmEditState{}, ErrMessageNotFound
 	}
 	if err != nil {
-		return 0, false, fmt.Errorf("store: read message %d: %w", messageID, err)
+		return dmEditState{}, fmt.Errorf("store: read message %d: %w", messageID, err)
 	}
-	return author, removed, nil
+	state.created = time.UnixMilli(c)
+	if e.Valid {
+		state.edited = time.UnixMilli(e.Int64)
+	}
+	return state, nil
+}
+
+// dmMessageAuthorTx returns the row ID, author and removal state of messageID
+// in convID, or ErrMessageNotFound. The caller has run dmViewTx.
+func dmMessageAuthorTx(ctx context.Context, q execer, convID, messageID int64) (rowID, author int64, removed bool, err error) {
+	err = q.QueryRowContext(ctx, `SELECT m.id, m.author_id, r.message_id IS NOT NULL
+		FROM direct_messages m LEFT JOIN direct_message_removals r ON r.message_id = m.id
+		WHERE m.conversation_id = ? AND m.sequence = ?`, convID, messageID).Scan(&rowID, &author, &removed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, false, ErrMessageNotFound
+	}
+	if err != nil {
+		return 0, 0, false, fmt.Errorf("store: read message %d: %w", messageID, err)
+	}
+	return rowID, author, removed, nil
 }
 
 // ErrDMFileNotAttachable is a send naming a file that is not the author's to

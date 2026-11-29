@@ -34,9 +34,9 @@ import (
 // too, and B's message 7 is not A's file 7. So a body is read as JSON and
 // each number is given the kind its key says it is: "channel_id" is a
 // channel, "author_id" a principal, and "id" is whatever the object holding
-// it is (an element of "channels" is a channel). A number of a kind that is
-// A's is a leak, unless it is the very object (kind and id) the request
-// named. A key that looks like an id (it ends in _id, _ids or _by) and that
+// it is (an element of "channels" is a channel). DM message IDs are scoped
+// to their conversation. An ID registered to A is a leak unless the request
+// named that object. A key that looks like an id (it ends in _id, _ids or _by) and that
 // this file cannot classify fails the scan: a new field must be given a kind
 // before the check can pass, rather than be passed over.
 //
@@ -170,7 +170,7 @@ func (m *markers) scan(body []byte, a asked, asJSON bool) []string {
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	if asJSON && dec.Decode(&doc) == nil {
-		m.walk(doc, "", "", a, &out)
+		m.walk(doc, "", "", 0, a, &out)
 	}
 	sort.Strings(out)
 	return slices.Compact(out)
@@ -221,34 +221,52 @@ func jsonEscaped(s string) string {
 // walk visits every value of a decoded JSON document. container is the key
 // that holds the current object or array ("channels"), key the key of the
 // current value.
-func (m *markers) walk(v any, container, key string, a asked, out *[]string) {
+func (m *markers) walk(v any, container, key string, conversationID int64, a asked, out *[]string) {
 	switch t := v.(type) {
 	case map[string]any:
+		docSchema, _ := t["schema"].(string)
+		switch docSchema {
+		case schema.DMMessageSchemaV1, schema.DMReadStateSchemaV1:
+			n, _ := t["conversation_id"].(json.Number)
+			conversationID, _ = n.Int64()
+			key = docSchema
+		case schema.DMConversationSchemaV1:
+			n, _ := t["id"].(json.Number)
+			conversationID, _ = n.Int64()
+			key = docSchema
+		}
 		for k, child := range t {
-			m.walk(child, key, k, a, out)
+			m.walk(child, key, k, conversationID, a, out)
 		}
 	case []any:
 		for _, child := range t {
 			// An element of a list is held by the list's key: an object in
 			// "channels" is a channel, a number in "file_ids" a file.
-			m.walk(child, key, key, a, out)
+			m.walk(child, key, key, conversationID, a, out)
 		}
 	case json.Number:
-		m.number(t.String(), container, key, a, out)
+		m.number(t.String(), container, key, conversationID, a, out)
 	case string:
 		if idLike(key) && digitsOnly.MatchString(t) {
-			m.number(t, container, key, a, out)
+			m.number(t, container, key, conversationID, a, out)
 		}
 	}
 }
 
 // number judges one number found under key.
-func (m *markers) number(text, container, key string, a asked, out *[]string) {
+func (m *markers) number(text, container, key string, conversationID int64, a asked, out *[]string) {
 	n, err := strconv.ParseInt(text, 10, 64)
 	if err != nil {
 		return
 	}
 	kind := idKind(container, key)
+	if kind == "dm_message" && n > 0 {
+		if conversationID <= 0 {
+			*out = append(*out, fmt.Sprintf("a DM message ID under %q without a conversation ID", key))
+			return
+		}
+		kind = dmMessageKind(conversationID)
+	}
 	if kind == "" {
 		if idLike(key) {
 			*out = append(*out, fmt.Sprintf("an id under %q that the scan cannot classify (give the key a kind in markers.go)", key))
@@ -282,7 +300,14 @@ var idKeys = map[string]string{
 	"session_id": "session", "run_id": "run", "intervention_id": "intervention",
 	"approval_id": "approval", "invite_id": "invite", "report_id": "report", "net_id": "net",
 	"credential_id": "credential", "sign_in_link_id": "sign_in_link",
-	"request_id": "-",
+	// DM message IDs are qualified by conversation in number.
+	"conversation_id": "conversation", "peer_id": "principal", "participant_ids": "principal",
+	"last_message_id": "dm_message",
+	"request_id":      "-",
+}
+
+func dmMessageKind(conversationID int64) string {
+	return fmt.Sprintf("dm_message in conversation %d", conversationID)
 }
 
 // holders are the keys of objects (or lists of objects) whose "id" is of a
@@ -302,11 +327,16 @@ var holders = map[string]string{
 	"net": "net", "nets": "net",
 	"credential": "credential", "credentials": "credential",
 	"sign_in_link": "sign_in_link", "sign_in_links": "sign_in_link",
+	"conversation": "conversation", "conversations": "conversation",
+	schema.DMConversationSchemaV1: "conversation", schema.DMMessageSchemaV1: "dm_message",
 }
 
 // idKind is the kind of id a number under key, inside an object held by
 // container, is; "" when the keys do not say.
 func idKind(container, key string) string {
+	if key == "last_read_id" && (container == schema.DMConversationSchemaV1 || container == schema.DMReadStateSchemaV1) {
+		return "dm_message"
+	}
 	if k, ok := idKeys[key]; ok {
 		return k
 	}

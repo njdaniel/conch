@@ -1,14 +1,12 @@
 // The per-person events stream's frames (issue #2040, ADR-017): what arrives
 // on GET /v1/events/person/ws, which is scoped to the signed-in person and
-// carries no channel. This reads one text frame into a typed frame; it owns no
-// socket, timer or state (api.ts openPersonSocket opens the socket, and the DM
-// state that applies these frames is a later issue's).
+// carries no channel. This reads one text frame into a typed frame. The
+// browser and desktop share the reader and open the socket through api.ts.
 //
 // Every frame is checked by its generated validator, leniently as every
 // server document is (a field a later server adds is ignored). A frame whose
 // schema this client does not know, one that fails its validator, and anything
-// that is not JSON, is null: the stream is followed, not trusted, and a schema
-// added later (the call frames) must not break a client that predates it.
+// that is not JSON, is null so future frames can be skipped.
 import {
   dmChangedV1,
   dmChangedV1Schema,
@@ -22,19 +20,31 @@ import {
   dmSnapshotV1Schema,
   personStreamHelloV1,
   personStreamHelloV1Schema,
+  privateCallRingingV1,
+  privateCallRingingV1Schema,
+  privateCallSnapshotV1,
+  privateCallSnapshotV1Schema,
+  privateCallStateV1,
+  privateCallStateV1Schema,
+  privateCallStopRingingV1,
+  privateCallStopRingingV1Schema,
   type DMChangedV1,
   type DMMessageEditedV1,
   type DMMessageRemovedV1,
   type DMMessageV1,
   type DMSnapshotV1,
   type PersonStreamHelloV1,
+  type PrivateCallRingingV1,
+  type PrivateCallSnapshotV1,
+  type PrivateCallStateV1,
+  type PrivateCallStopRingingV1,
 } from '../schema/generated';
 import { fromServer, type Validator } from '../schema/validate';
 
+export type PrivateCallFrame = PrivateCallRingingV1 | PrivateCallSnapshotV1 | PrivateCallStateV1 | PrivateCallStopRingingV1;
+
 export type PersonFrame =
-  // The first frame of a connection: this socket's own instance id. Ringing
-  // dismissal and the selected endpoint name a tab by it; it is new on every
-  // connection and is not a credential.
+  // The first frame of a connection carries its instance id.
   | { readonly kind: 'hello'; readonly hello: PersonStreamHelloV1 }
   // The second: the reconnect snapshot. It replaces what the client holds;
   // a frame for a conversation at or below that conversation's revision in it is a duplicate to ignore.
@@ -42,7 +52,15 @@ export type PersonFrame =
   | { readonly kind: 'dm_message'; readonly message: DMMessageV1 }
   | { readonly kind: 'dm_message_edited'; readonly edited: DMMessageEditedV1 }
   | { readonly kind: 'dm_message_removed'; readonly removed: DMMessageRemovedV1 }
-  | { readonly kind: 'dm_changed'; readonly changed: DMChangedV1 };
+  | { readonly kind: 'dm_changed'; readonly changed: DMChangedV1 }
+  | { readonly kind: 'call'; readonly frame: PrivateCallFrame };
+
+const callChecks: Readonly<Record<PrivateCallFrame['schema'], Validator<PrivateCallFrame>>> = {
+  [privateCallRingingV1Schema]: privateCallRingingV1,
+  [privateCallSnapshotV1Schema]: privateCallSnapshotV1,
+  [privateCallStateV1Schema]: privateCallStateV1,
+  [privateCallStopRingingV1Schema]: privateCallStopRingingV1,
+};
 
 // checked is body as T once the generated validator accepts it, else null.
 function checked<T>(check: Validator<T>, body: object): T | null {
@@ -84,6 +102,15 @@ export function parsePersonFrame(data: unknown): PersonFrame | null {
     case dmChangedV1Schema: {
       const changed = checked(dmChangedV1, body);
       return changed === null ? null : { kind: 'dm_changed', changed };
+    }
+    case privateCallRingingV1Schema:
+    case privateCallSnapshotV1Schema:
+    case privateCallStateV1Schema:
+    case privateCallStopRingingV1Schema: {
+      const frame = checked(callChecks[schema], body);
+      // An unavailable invite is private to the REST caller and never streamed.
+      if (frame === null || ('call' in frame && frame.call?.state === 'unavailable')) return null;
+      return { kind: 'call', frame };
     }
     default: return null;
   }

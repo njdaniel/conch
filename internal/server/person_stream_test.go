@@ -56,7 +56,7 @@ func newPersonFixture(t *testing.T) *runFixture {
 	return f
 }
 
-func allowPersonDMFixture(context.Context, int64, int64) (bool, error) {
+func allowPersonDMFixture(context.Context, int64, int64, int64) (bool, error) {
 	return true, nil
 }
 
@@ -116,6 +116,20 @@ func (c *personClient) raw() []byte {
 	return raw
 }
 
+func (c *personClient) expectFrame(kind string, frame personDoc) {
+	c.t.Helper()
+	raw := c.raw()
+	if personSchemaOf(c.t, raw) != kind {
+		c.t.Fatalf("next frame = %s, want %s", raw, kind)
+	}
+	if err := json.Unmarshal(raw, frame); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := frame.Validate(); err != nil {
+		c.t.Fatalf("invalid frame %s: %v", raw, err)
+	}
+}
+
 func personSchemaOf(t *testing.T, raw []byte) string {
 	t.Helper()
 	var head struct {
@@ -127,8 +141,15 @@ func personSchemaOf(t *testing.T, raw []byte) string {
 	return head.Schema
 }
 
-// open reads the two frames every connection starts with and returns them.
+// open reads the initial snapshots and returns the hello and DM snapshot.
 func (c *personClient) open() (schema.PersonStreamHelloV1, schema.DMSnapshotV1) {
+	c.t.Helper()
+	hello, snap := c.openDM()
+	c.callSnapshot()
+	return hello, snap
+}
+
+func (c *personClient) openDM() (schema.PersonStreamHelloV1, schema.DMSnapshotV1) {
 	c.t.Helper()
 	var hello schema.PersonStreamHelloV1
 	raw := c.raw()
@@ -346,9 +367,7 @@ func TestPersonStreamWhoMayOpen(t *testing.T) {
 }
 
 // TestPersonStreamOpens: the first frame is the hello with an instance id of
-// this socket alone, and the second is the snapshot. With no DM store
-// installed the snapshot is empty and says DMs are not available; an
-// installed source is what is sent.
+// this socket alone, and the second is the reader's snapshot.
 func TestPersonStreamOpens(t *testing.T) {
 	f := newPersonFixture(t)
 	base := wsTestServer(t, f.srv)
@@ -361,8 +380,8 @@ func TestPersonStreamOpens(t *testing.T) {
 		if helloA.InstanceID == helloB.InstanceID {
 			t.Fatalf("both sockets were given instance id %s", helloA.InstanceID)
 		}
-		if len(snapA.Conversations) != 0 || snapA.DMsEnabled {
-			t.Errorf("the default snapshot = %+v, want empty and DMs not available", snapA)
+		if len(snapA.Conversations) != 0 || !snapA.DMsEnabled {
+			t.Errorf("the default snapshot = %+v, want an empty inbox with DMs enabled", snapA)
 		}
 		// A reconnect is a new socket: a new id.
 		_ = a.conn.CloseNow()
@@ -465,7 +484,7 @@ func TestPersonStreamSnapshotPrivacy(t *testing.T) {
 			f.srv.dmSnapshotSource = func(ctx context.Context, id int64) (personDMSnapshot, error) {
 				doc, err := f.srv.emptyDMSnapshot(ctx, id)
 				doc.Conversations = []schema.DMConversationV1{row}
-				return personDMSnapshot{doc: doc, privateOpeners: openers}, err
+				return personDMSnapshot{doc: doc, emptyViewers: openers}, err
 			}
 			c, status, _ := tryDialPerson(t, wsTestServer(t, f.srv), personPath, f.aliceTok)
 			if status != tt.status {
@@ -556,6 +575,7 @@ func TestPersonStreamSnapshotOrdering(t *testing.T) {
 
 func TestPersonStreamMissingAccessGateDropsDMs(t *testing.T) {
 	f := newPersonFixture(t)
+	f.srv.dmFrameAccess = nil
 	c := dialPerson(t, wsTestServer(t, f.srv), f.aliceTok)
 	c.open()
 	// No access hook is installed: the frame, addressed to her, is dropped.
@@ -571,18 +591,16 @@ func TestPersonStreamMissingAccessGateDropsDMs(t *testing.T) {
 
 // TestPersonStreamDeliveryNeedsCurrentAccess: the rule is asked for every DM
 // frame when it is written, for the person it is written to; a frame it
-// refuses is dropped (a blocked pair gets none of the pair's frames, on any
-// socket of either person, the author's own other devices included); a
-// failing rule closes the socket rather than letting a frame through.
+// refuses is dropped. A failing rule closes the socket.
 func TestPersonStreamDeliveryNeedsCurrentAccess(t *testing.T) {
 	f := newPersonFixture(t)
 	base := wsTestServer(t, f.srv)
-	blocked := map[int64]bool{} // principal -> blocked from conversation 12
-	f.srv.dmFrameAccess = func(_ context.Context, principal, conv int64) (bool, error) {
+	denied := map[int64]bool{} // principal -> denied live access to conversation 12
+	f.srv.dmFrameAccess = func(_ context.Context, principal, conv, _ int64) (bool, error) {
 		if conv == 99 {
 			return false, errors.New("store down")
 		}
-		return conv != 12 || ((principal == f.alice.ID || principal == f.bob.ID) && !blocked[principal]), nil
+		return conv != 12 || ((principal == f.alice.ID || principal == f.bob.ID) && !denied[principal]), nil
 	}
 	alice1, alice2, bob := dialPerson(t, base, f.aliceTok), dialPerson(t, base, f.aliceTok2), dialPerson(t, base, f.bobTok)
 	for _, c := range []*personClient{alice1, alice2, bob} {
@@ -608,9 +626,8 @@ func TestPersonStreamDeliveryNeedsCurrentAccess(t *testing.T) {
 	}
 	carol.expectMessage(2, 1)
 
-	// A block holds: neither side is sent a frame of the pair, the author's
-	// removal of their own message included, on all of the author's sockets.
-	blocked[f.alice.ID], blocked[f.bob.ID] = true, true
+	// The hook denies live access to conversation 12 on all devices.
+	denied[f.alice.ID], denied[f.bob.ID] = true, true
 	for _, id := range []int64{f.alice.ID, f.bob.ID} {
 		for _, d := range []personDoc{dmRemovedDoc(12, 1, 2), changedDoc(id, 12), dmMessageDoc(13, 2, 1)} {
 			if err := f.srv.person.publish(id, d); err != nil {
@@ -618,13 +635,13 @@ func TestPersonStreamDeliveryNeedsCurrentAccess(t *testing.T) {
 			}
 		}
 	}
-	// Only the other conversation's frame arrives: the block is on one pair.
+	// Only the other conversation's frame arrives.
 	alice1.expectMessage(2, 1)
 	alice2.expectMessage(2, 1)
 	bob.expectMessage(2, 1)
 
-	// The block lifts: frames flow again.
-	blocked[f.alice.ID], blocked[f.bob.ID] = false, false
+	// Live access to conversation 12 returns.
+	denied[f.alice.ID], denied[f.bob.ID] = false, false
 	if err := f.srv.person.publish(f.alice.ID, dmMessageDoc(12, 3, 3)); err != nil {
 		t.Fatal(err)
 	}
@@ -878,7 +895,7 @@ func TestPersonStreamClosesWhenAccessIsLost(t *testing.T) {
 	t.Run("revoked during the access check for a pending frame", func(t *testing.T) {
 		f := newPersonFixture(t)
 		credID := f.credentialID(t, f.bobTok)
-		f.srv.dmFrameAccess = func(ctx context.Context, _, conv int64) (bool, error) {
+		f.srv.dmFrameAccess = func(ctx context.Context, _, conv, _ int64) (bool, error) {
 			if conv == 2 {
 				// No hub drop runs. Only the check immediately before writing
 				// can catch the revoke, after an earlier frame in the batch.

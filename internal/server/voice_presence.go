@@ -26,10 +26,11 @@ import (
 // §5, §6, §7).
 //
 // A LiveKit token cannot be revoked and an open connection outlives it, so
-// conchd watches the rooms. The voicePoller asks LiveKit who is in each room
-// in use, removes anyone who is not a current, enabled, human member of the
-// room's channel, derives who is connected and who is transmitting, writes the
-// audit events, and tells presence subscribers when the picture changes.
+// conchd watches the rooms. For channel-wide rooms in use, the voicePoller
+// asks LiveKit who is in the room, removes anyone who is not a current, enabled,
+// human member of the channel, derives who is connected and transmitting, writes
+// audit events, and tells presence subscribers when the picture changes. Its
+// private media loop handles call rooms separately.
 //
 // From issue #135 the poller no longer writes a row for every transmission it
 // sees. Clients report their presses (voice_transmit.go); each pass hands what
@@ -61,7 +62,8 @@ const (
 	voicePassGapMean = 400 * time.Millisecond
 	voicePassGapMax  = 1500 * time.Millisecond
 	// voiceSweepInterval is how often the room list is re-read to rebuild "in
-	// use" (design note §6). With no room in use it is the only call made.
+	// use" (design note §6). With no channel room in use, the channel pass
+	// makes no other requests to LiveKit.
 	voiceSweepInterval = 30 * time.Second
 	// voiceRetiredKeep is how long a retired room's row is kept after LiveKit
 	// last listed the room (or after the rotation, if it never did again):
@@ -342,9 +344,11 @@ func transmitEvents(channelID int64, rows []transmitRow) []voiceEvent {
 // voicePoller owns presence state, the poller that fills it, and the
 // subscribers who watch it. It is built for every server so that presence
 // (and the sockets that stream it) answers "not configured" without a
-// special case; its goroutine is started only when voice is configured.
+// special case. Its loops run only when voice is configured.
 type voicePoller struct {
 	s *Server
+	// A bounded set of locks for private room creation and deletion, keyed by name.
+	callRoomLocks [64]sync.Mutex
 	// now is the clock. Tests replace it; nothing else may.
 	now func() time.Time
 	// entitle and storedRooms are the poller's two reads of the store:
@@ -647,17 +651,17 @@ func (s *Server) voiceEntitlement(ctx context.Context, identity string, channelI
 // Lifecycle
 
 // start runs the poller until ctx ends or the returned stop is called. stop
-// waits for the goroutine, so nothing is left running after it returns.
+// waits for both loops, so nothing is left running after it returns.
 func (p *voicePoller) start(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		p.loop(ctx)
-	}()
+	var wg sync.WaitGroup
+	wg.Go(func() { p.loop(ctx) })
+	if p.privateCallMedia() != nil {
+		wg.Go(func() { p.loopPrivateCallMedia(ctx) })
+	}
 	return func() {
 		cancel()
-		<-done
+		wg.Wait()
 	}
 }
 
@@ -890,9 +894,13 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 	if retiredErr != nil {
 		slog.ErrorContext(ctx, "voice: sweep could not read retired rooms", "error", retiredErr)
 	}
+	callRooms, callRoomsErr := p.privateCallRoomStates(ctx, listed)
+	if callRoomsErr != nil {
+		slog.ErrorContext(ctx, "voice: sweep could not read private call rooms", "error", callRoomsErr)
+	}
 	p.mu.Lock()
 	next := now.Add(voiceSweepInterval)
-	if invErr != nil || retiredErr != nil {
+	if invErr != nil || retiredErr != nil || callRoomsErr != nil {
 		// The invariant or the cleanup could not be done: look again soon,
 		// not in thirty seconds.
 		next = now.Add(voiceSweepRetry)
@@ -920,11 +928,13 @@ func (p *voicePoller) runSweep(ctx context.Context) bool {
 	}
 	p.deleteRooms(ctx, stale)
 	// A room of this instance's that the store holds neither live nor
-	// retired is deleted too (issue #782). Only when both were read: with
-	// the retired rooms unknown every retired room would count as one, and
-	// a failed read already brings the next sweep a second closer.
-	if retiredErr == nil {
-		p.sweepOrphans(ctx, p.orphanRooms(listed, stored, retired))
+	// retired is deleted too (issue #782). Only classify orphans when all
+	// room reads succeeded, so a failed read cannot cause a false orphan.
+	if callRoomsErr == nil {
+		p.sweepRetiredPrivateCallRooms(ctx, callRooms)
+		if retiredErr == nil {
+			p.sweepOrphans(ctx, p.orphanRooms(listed, stored, retired, callRooms))
+		}
 	}
 	// A retired room LiveKit has not listed for a day has nothing left to be
 	// found for: its row goes. The day is counted from the last sweep that
@@ -1864,22 +1874,22 @@ func (p *voicePoller) snapshot(channelID, viewer int64) schema.VoicePresenceV1 {
 }
 
 // snapshotV is snapshot for the version named (schema.VoicePresenceSchemaV1
-// or V2).
+// or a newer version).
 func (p *voicePoller) snapshotV(channelID, viewer int64, version string) (voicePresenceDoc, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.snapshotLocked(channelID, viewer, version)
 }
 
-// voicePresenceDoc is a presence document of either version: what a socket
+// voicePresenceDoc is a negotiated presence document: what a socket
 // or the GET route validates and encodes.
 type voicePresenceDoc interface {
 	Validate() error
 }
 
 // voicePresenceVersion reads the presence version a request asks for
-// (schema.VoicePresenceSchemaParam, issue #1483): absent or v1 is v1, the v2
-// name is v2, and anything else, a repeated value included, is refused. It is
+// (schema.VoicePresenceSchemaParam, issue #1483): absent means v1, an explicit
+// name must be a supported version, and a repeated value is refused. It is
 // read before the channel is looked at, so a refusal says nothing about the
 // channel.
 func voicePresenceVersion(q url.Values) (string, bool) {
@@ -1889,7 +1899,7 @@ func voicePresenceVersion(q url.Values) (string, bool) {
 	}
 	if len(values) == 1 {
 		switch values[0] {
-		case schema.VoicePresenceSchemaV1, schema.VoicePresenceSchemaV2:
+		case schema.VoicePresenceSchemaV1, schema.VoicePresenceSchemaV2, schema.VoicePresenceSchemaV3:
 			return values[0], true
 		}
 	}
@@ -1901,7 +1911,7 @@ type voiceSharerRow struct {
 	principalID int64
 	startedAt   time.Time
 	audio       bool
-	quality     *schema.VoiceShareQuality
+	quality     *schema.VoiceShareQualityV3
 }
 
 // v1Sharer is the one stream a v1 reader is shown (design §2.3): the
@@ -1927,18 +1937,22 @@ func v1Sharer(rows []voiceSharerRow, viewer int64) int64 {
 }
 
 // snapshotLocked builds the presence document of version for channelID as
-// viewer reads it, and validates it: a document that fails is an error, never sent. version is schema.VoicePresenceSchemaV2 for v2 and anything else
-// is v1 (callers have read it with voicePresenceVersion). The caller holds
-// p.mu.
+// viewer reads it, and validates it. The caller holds p.mu.
 func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (voicePresenceDoc, error) {
 	v2 := version == schema.VoicePresenceSchemaV2
+	v3 := version == schema.VoicePresenceSchemaV3
 	name := schema.VoicePresenceSchemaV1
-	if v2 {
-		name = schema.VoicePresenceSchemaV2
+	if v2 || v3 {
+		name = version
 	}
 	base := schema.VoicePresenceV1{Schema: name, ChannelID: channelID, Rooms: []schema.VoicePresenceRoom{}}
 	roomV2 := schema.VoicePresenceRoomV2{Participants: []schema.VoiceParticipantV2{}}
+	roomV3 := schema.VoicePresenceRoomV3{Participants: []schema.VoiceParticipantV3{}}
 	build := func() voicePresenceDoc {
+		if v3 {
+			return schema.VoicePresenceV3{Schema: base.Schema, ChannelID: channelID, Configured: base.Configured, Available: base.Available,
+				Rooms: []schema.VoicePresenceRoomV3{}, ShareEnded: base.ShareEnded, CameraEnded: base.CameraEnded}
+		}
 		if v2 {
 			return schema.VoicePresenceV2{Schema: base.Schema, ChannelID: channelID, Configured: base.Configured, Available: base.Available,
 				Rooms: []schema.VoicePresenceRoomV2{}, ShareEnded: base.ShareEnded, CameraEnded: base.CameraEnded}
@@ -1984,8 +1998,8 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 					row = &rows[i]
 				}
 			}
-			if v2 {
-				part := schema.VoiceParticipantV2{
+			if v2 || v3 {
+				part := schema.VoiceParticipantV3{
 					PrincipalID: pid,
 					// Every V3 member may publish into the channel-wide room
 					// (voiceAudiences); a listen-only room arrives with nets.
@@ -2002,7 +2016,11 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 						part.ShareQuality = &q
 					}
 				}
-				roomV2.Participants = append(roomV2.Participants, part)
+				if v3 {
+					roomV3.Participants = append(roomV3.Participants, part)
+				} else {
+					roomV2.Participants = append(roomV2.Participants, part.Legacy())
+				}
 				continue
 			}
 			// v1 lists at most one sharer, with v1's fields and no more
@@ -2021,8 +2039,13 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 	}
 	slices.SortFunc(roomV1.Participants, func(a, b schema.VoiceParticipant) int { return cmp.Compare(a.PrincipalID, b.PrincipalID) })
 	slices.SortFunc(roomV2.Participants, func(a, b schema.VoiceParticipantV2) int { return cmp.Compare(a.PrincipalID, b.PrincipalID) })
+	slices.SortFunc(roomV3.Participants, func(a, b schema.VoiceParticipantV3) int { return cmp.Compare(a.PrincipalID, b.PrincipalID) })
 	var doc voicePresenceDoc
-	if v2 {
+	if v3 {
+		d := build().(schema.VoicePresenceV3)
+		d.Rooms = append(d.Rooms, roomV3)
+		doc = d
+	} else if v2 {
 		d := build().(schema.VoicePresenceV2)
 		d.Rooms = append(d.Rooms, roomV2)
 		doc = d
@@ -2598,8 +2621,11 @@ func (p *voicePoller) deleteRooms(ctx context.Context, rooms []store.VoiceRoom) 
 // prefix begins with this one's. A room under a prefix this instance used
 // before is not matched either: it is known by its row, if at all, and
 // deleted as a retired room.
-func (p *voicePoller) orphanRooms(listed []livekit.Room, stored, retired []store.VoiceRoom) []string {
-	known := make(map[string]struct{}, len(stored)+len(retired))
+func (p *voicePoller) orphanRooms(listed []livekit.Room, stored, retired []store.VoiceRoom, callRooms map[string]bool) []string {
+	known := make(map[string]struct{}, len(stored)+len(retired)+len(callRooms))
+	for name := range callRooms {
+		known[name] = struct{}{}
+	}
 	for _, r := range stored {
 		known[r.RoomName] = struct{}{}
 	}

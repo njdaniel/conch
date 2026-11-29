@@ -1,18 +1,23 @@
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { DMCallControls, PrivateCallBanner, PrivateCallProvider, type PrivateCallOptions } from './calls/PrivateCallControls';
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { PrivateCallBanner, PrivateCallProvider, type PrivateCallOptions } from './calls/PrivateCallControls';
 import { ChannelList } from './ChannelList';
 import { ChannelNav } from './ChannelNav';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { useArrangement } from './useArrangement';
 import type { SettingsChange } from './ChannelSettingsAsk';
-import { channelVoiceBusy, leaveVoice } from './voice/useVoice';
+import { channelVoiceBusy, leaveVoiceForCall } from './voice/useVoice';
 import type { InVoice } from './voice/useOccupancy';
+import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
 import { Avatar, Glyph } from './Icons';
+import { DmInbox } from './dm/DmInbox';
+import { DmOpened, useDm } from './dm/DmContext';
+import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner } from './ServerVersion';
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
-import { MicTestShown, phoneViews, ShowChat, useAppHeight, usePhone, VoiceLive, VoiceStrip, type PhoneView } from './phone';
+import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal } from './pageModal';
+import { MicTestShown, phoneViews, ShowChat, useAppHeight, usePhone, VoiceLive, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { DesktopOS } from './platform/os';
 import type { ChannelV0 } from './schema/channel';
 import { StageHost } from './stage';
@@ -23,6 +28,7 @@ import { connectionLabel, type ConnectionState } from './state/connection';
 // conversation; below it, a panel drawn over the page (issue #536). The same
 // width is in app.css.
 const wide = '(min-width: 1100px)';
+const channelVoice = { isBusy: () => channelVoiceBusy(), leave: leaveVoiceForCall };
 
 function isWide(): boolean {
   return typeof window.matchMedia !== 'function' || window.matchMedia(wide).matches;
@@ -110,9 +116,7 @@ export function Lobby({
   onSettingsOpen,
   overlay,
 }: {
-  // The DM route supplies its conversation id when it is mounted. The
-  // signed-in person stream supplies the transport for the whole lobby.
-  readonly privateCalls?: PrivateCallOptions & { readonly conversationId?: number };
+  readonly privateCalls?: PrivateCallOptions;
   readonly origin: string;
   readonly name: string;
   // The signed-in principal's id, for the colour of their initial.
@@ -204,6 +208,7 @@ export function Lobby({
   readonly overlay?: ReactNode;
 }) {
   const desktop = useContext(DesktopOS) !== null;
+  const joinVoice = useRef<ChannelJoinHandler | null>(null);
   const [panelOpen, setPanelOpen] = useState(isWide);
   const wideNow = useWide();
   // A column left open would cover the page once the window narrows: it
@@ -217,6 +222,12 @@ export function Lobby({
   // a time. All of them stay mounted, so a switch only changes what is shown:
   // the draft, the log's place and the call are untouched.
   const phone = usePhone();
+  // Direct messages (ADR-017): a separate inbox beside Channels, and an open
+  // conversation that takes the middle of the page. Neither touches the voice
+  // strip, which is mounted below and does not read this.
+  const dm = useDm();
+  const directOpen = dm?.inbox.state.selected ?? null;
+  const selectDirect = dm?.inbox.select;
   // The person's own favorites, groups and order (issue #1493).
   const arranged = useArrangement(origin, me, channels.channels, channels.loaded);
   const inVisualOrder = useMemo(() => visualOrder(arranged.arrangement, channels.channels), [arranged.arrangement, channels.channels]);
@@ -226,7 +237,7 @@ export function Lobby({
   const [chosen, setView] = useState<PhoneView | null>(null);
   // Chat with nothing open (the channel was lost or closed on this tab) is
   // Channels.
-  const chatOpen = channels.loaded && channels.selected !== null;
+  const chatOpen = (channels.loaded && channels.selected !== null) || directOpen !== null;
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
   const [live, setLive] = useState(false);
@@ -236,6 +247,7 @@ export function Lobby({
   // strip, or nowhere.
   const dock = useRef<HTMLDivElement>(null);
   const voiceTab = useRef<HTMLButtonElement>(null);
+  const channelsHeading = useRef<HTMLHeadingElement>(null);
   // The strip's state button opens the Voice view (issue #1028). It is not
   // drawn there, so focus goes to the Voice button, now the current view's.
   const openVoice = useCallback(() => {
@@ -296,6 +308,48 @@ export function Lobby({
     [joiningAsks],
   );
   const asking = overlay !== undefined && overlay !== null;
+  // The members panel is drawn over the page below the wide breakpoint, with a
+  // backdrop, and then it is a modal drawer like Settings: focus goes into it,
+  // the rest of the page is inert, and focus goes back to Members after. As a
+  // side column (wide) it is none of that.
+  const membersOver = panelOpen && !wideNow;
+  // The voice options sheet is open (VoiceSheet): the page behind it is inert
+  // with the same attribute as Settings and re-authentication, in one
+  // expression each. Re-authentication outranks it: the sheet is told it is
+  // blocked and closes; the dock, the nav and the overlay are never made inert
+  // for the sheet.
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const voiceSheet = sheetOpen && !asking;
+  // Modals drawn outside the lobby's own (the quick switcher, in the body) say
+  // they are open through OverlayReport; they are counted here.
+  const [overlays, setOverlays] = useState(0);
+  const [callConfirmation, setCallConfirmation] = useState(false);
+  const callOpener = useRef<HTMLButtonElement | null>(null);
+  const reportCallConfirmation = useCallback((opener: HTMLButtonElement | null) => {
+    if (opener !== null) callOpener.current = opener;
+    setCallConfirmation(opener !== null);
+  }, []);
+  const reportOverlay = useCallback((open: boolean) => {
+    setOverlays((n) => Math.max(0, n + (open ? 1 : -1)));
+  }, []);
+  // Settings, re-authentication or one of those is up over the sheet: told to
+  // it as behind, so it takes focus back when the modal over it goes.
+  const behind = settingsOpen || asking || membersOver || overlays > 0 || callConfirmation;
+  const sheetLink = useMemo(() => ({ report: setSheetOpen, blocked: asking, behind }), [asking, behind]);
+  // What the lobby does not draw but the page does (the desktop strip, the
+  // update notices) is inert for the same modals: said here, once, to them.
+  const modalNow = settingsOpen || asking || voiceSheet || membersOver || callConfirmation;
+  useEffect(() => {
+    setPageModal(modalNow);
+    return () => {
+      setPageModal(false);
+    };
+  }, [modalNow]);
+  // Whether the sheet is the modal that is left when Settings closes.
+  const sheetModal = useRef(false);
+  useEffect(() => {
+    sheetModal.current = voiceSheet;
+  }, [voiceSheet]);
   // Which sign-out is waiting for its yes, if one is.
   const [confirming, setConfirming] = useState<'here' | 'everywhere' | null>(null);
   const [stage, setStage] = useState<HTMLElement | null>(null);
@@ -304,10 +358,13 @@ export function Lobby({
   const membersBody = useRef<HTMLDivElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const settingsHeading = useRef<HTMLHeadingElement>(null);
-  // The members panel is drawn over the page below the wide breakpoint, and
-  // then behaves as one: focus goes into it, and back to Members after.
-  const membersOver = panelOpen && !wideNow;
-
+  useLayoutEffect(() => {
+    if (modalNow || overlays > 0 || callOpener.current === null) return;
+    const opener = callOpener.current;
+    callOpener.current = null;
+    if (opener.isConnected && !opener.disabled && opener.closest('[hidden], [inert]') === null) opener.focus();
+    else settingsButton.current?.focus();
+  }, [modalNow, overlays]);
   // The question takes focus on its safe answer, so Enter keeps the account.
   useEffect(() => {
     if (confirming !== null) cancel.current?.focus();
@@ -326,23 +383,157 @@ export function Lobby({
     };
   }, []);
   // Focus goes back to Settings once the panel has closed: until then the
-  // button is inert behind it, and cannot take focus.
+  // button is inert behind it, and cannot take focus. Unless the voice options
+  // sheet is open: it is modal, the button stays inert behind it, and focus
+  // goes back into the sheet. Re-authentication is above Settings and makes it
+  // inert: while it is up nothing here moves focus (the restore waits), and
+  // when it clears focus goes to what is next, the Settings panel if it is
+  // still open, else the button Settings was opened from.
   const settingsClosed = useRef(false);
   useEffect(() => {
     if (settingsOpen) onSettingsOpen?.();
   }, [settingsOpen, onSettingsOpen]);
   useEffect(() => {
+    if (asking) return;
     if (settingsOpen) {
       if (toJoining.current) toJoining.current = false;
       else settingsHeading.current?.focus();
     } else if (settingsClosed.current) {
       settingsClosed.current = false;
-      settingsButton.current?.focus();
+      // The button is inert behind the voice options sheet: focus belongs in
+      // the sheet, which takes it (VoicePanel) now that nothing is over it.
+      // And focus the person already has somewhere usable is left alone: it
+      // moves only from the body, nothing, the closed panel or an inert subtree.
+      const at = document.activeElement;
+      const stranded = at === null || at === document.body || at.closest('[inert]') !== null || at.closest('#settings-panel') !== null;
+      if (!sheetModal.current && stranded) settingsButton.current?.focus();
     }
-  }, [settingsOpen]);
+  }, [settingsOpen, asking]);
+  // Focus goes back to Members once the panel has closed: until then the
+  // button is inert behind it, and cannot take focus.
+  const membersClosed = useRef(false);
+  // The drawer was closed by an action that shows something in the centre
+  // (LeaveDrawer): focus goes there, not to Members.
+  const toCentre = useRef(false);
+  const centre = useRef<HTMLElement>(null);
+  const dmOpener = useRef<{ readonly button: HTMLElement; readonly view: PhoneView } | null>(null);
+  const [dmFocus, setDmFocus] = useState<'enter' | 'return' | null>(null);
+  const openDirect = useCallback((opener: HTMLElement) => {
+    let button = opener;
+    if (membersOver && membersBody.current?.contains(opener) === true) {
+      setPanelOpen(false);
+      button = membersButton.current ?? opener;
+    } else if (settingsOpen && opener.closest('#settings-panel') !== null) {
+      setSettingsOpen(false);
+      button = settingsButton.current ?? opener;
+    }
+    dmOpener.current = { button, view };
+    if (phone) setView('chat');
+    setDmFocus('enter');
+  }, [membersOver, settingsOpen, view, phone]);
+
+  function closeDirect() {
+    selectDirect?.(null);
+    if (phone) setView(dmOpener.current?.view ?? 'channels');
+    setDmFocus('return');
+  }
+
+  useLayoutEffect(() => {
+    if (dmFocus === null || modalNow || overlays > 0) return;
+    if (dmFocus === 'enter') {
+      if (directOpen === null) return;
+      centre.current?.querySelector<HTMLElement>('[data-dm-entry]')?.focus();
+    } else {
+      const opener = dmOpener.current?.button;
+      if (opener?.isConnected === true && opener.closest('[hidden], [inert]') === null) opener.focus();
+      else if (!phone || view === 'channels') lobbyEl.current?.querySelector<HTMLElement>('[data-dm-inbox-heading]')?.focus();
+      else if (view === 'chat') document.getElementById(headingId)?.focus();
+      else voiceTab.current?.focus();
+      dmOpener.current = null;
+    }
+    setDmFocus(null);
+  }, [dmFocus, directOpen, modalNow, overlays, phone, view]);
+  // What the focus recovery below reads, as of the last render.
+  const over = useRef({ over: false, blocked: false });
+  over.current = { over: membersOver, blocked: settingsOpen || asking || overlays > 0 };
+  // While the drawer is modal and nothing is over it, focus that ends up
+  // nowhere usable (the body, nothing, a subtree that is inert) comes back to
+  // the drawer: a row that remounted under focus, re-authentication that went
+  // away. Usable focus, and a modal of another kind, are left alone.
+  const recoverFocus = useCallback(() => {
+    if (!over.current.over || over.current.blocked) return;
+    const at = document.activeElement;
+    if (at !== null && at !== document.body && at.closest('[inert]') === null) return;
+    membersBody.current?.focus();
+  }, []);
+  // The channel the drawer was opened on, by id: a rename keeps it. A channel
+  // shown that the list does not hold (yet) is no change; none shown is null.
+  const shownChannel = channels.selected === null ? null : (channels.channels.find((c) => c.name === channels.selected)?.id ?? undefined);
+  const openedOn = useRef<number | null>(null);
+  const wasOver = useRef(false);
   useEffect(() => {
-    if (membersOver) membersBody.current?.focus();
-  }, [membersOver]);
+    const entered = membersOver && !wasOver.current;
+    wasOver.current = membersOver;
+    if (entered) {
+      openedOn.current = shownChannel ?? null;
+      membersBody.current?.focus();
+    } else if (membersOver) recoverFocus();
+    else if (membersClosed.current) {
+      membersClosed.current = false;
+      membersButton.current?.focus();
+    } else if (toCentre.current) {
+      toCentre.current = false;
+      // The heading of what the action showed, else the conversation's.
+      (centre.current?.querySelector<HTMLElement>('[data-centre-target]') ?? document.getElementById(headingId))?.focus();
+    }
+  }, [membersOver, asking, recoverFocus]);
+  // A row that remounts under focus drops it with no event to hear.
+  useEffect(() => {
+    const body = membersBody.current;
+    if (!membersOver || body === null || typeof MutationObserver === 'undefined') return;
+    // One task later, and only if focus is still nowhere: the browser's own
+    // Tab (out of a row's menu, say) moves it first, and it is not ours to take.
+    let later = 0;
+    const watch = new MutationObserver(() => {
+      window.clearTimeout(later);
+      later = window.setTimeout(recoverFocus, 0);
+    });
+    watch.observe(body, { childList: true, subtree: true });
+    return () => {
+      window.clearTimeout(later);
+      watch.disconnect();
+    };
+  }, [membersOver, recoverFocus]);
+  // Another channel (or none) is shown than the one the drawer was opened on:
+  // it closes rather than stay over a page it has made inert. Only a change
+  // after the opening counts: a shown channel that was still settling when the
+  // drawer opened (none, then the first one) is taken as the one it opened on,
+  // and showing the same channel again changes nothing. The wide side column
+  // stays open across channels.
+  useEffect(() => {
+    if (!over.current.over) return;
+    if (shownChannel === undefined) return;
+    if (openedOn.current === null) {
+      openedOn.current = shownChannel;
+      return;
+    }
+    if (shownChannel === openedOn.current) return;
+    const at = document.activeElement;
+    if (at === null || at === document.body || membersBody.current?.contains(at) === true) membersClosed.current = true;
+    setPanelOpen(false);
+  }, [shownChannel]);
+  const leaveDrawer = useCallback(() => {
+    // Runs use the channel conversation pane, including with Members beside it.
+    selectDirect?.(null);
+    dmOpener.current = null;
+    setDmFocus(null);
+    if (!over.current.over) return;
+    toCentre.current = true;
+    setPanelOpen(false);
+    // On a phone the centre is the Chat view's: the other views hide it, and
+    // what is shown there could not take focus.
+    if (phone) setView('chat');
+  }, [phone, selectDirect]);
   // Arriving (signing in, or a sign-in restored on reload) leaves focus on
   // the page's body, where the next Tab starts from the top: the first time a
   // conversation is shown, focus goes to its heading (issue #590). Only then:
@@ -358,6 +549,36 @@ export function Lobby({
     if (document.activeElement === null || document.activeElement === document.body) heading.focus();
   }, [showing]);
 
+  // Safari can click a button without focusing it. On leaving Voice, wait
+  // until the dock changes and the sheet releases the inert page before
+  // recovering focus that fell to the body or stayed in a hidden control.
+  const previousView = useRef(view);
+  const viewButton = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (voiceSheet && view !== 'voice') return;
+    const leftVoice = previousView.current === 'voice' && view !== 'voice';
+    previousView.current = view;
+    if (!leftVoice) return;
+    const button = viewButton.current;
+    viewButton.current = null;
+    if (!phone || behind) return;
+    const at = document.activeElement;
+    if (at !== null && at !== document.body) {
+      const hiddenInDock = dock.current?.contains(at) === true &&
+        (at.closest('[hidden]') !== null || at.getClientRects().length === 0 || getComputedStyle(at).visibility !== 'visible');
+      if (!hiddenInDock) return;
+    }
+    const destination = button ?? (view === 'chat' ? document.getElementById(headingId) ?? centre.current : channelsHeading.current);
+    if (destination === null) return;
+    // The centre takes no tabindex of its own (a press on it must not focus
+    // it, issue #2196): it gets one only for this focus, and loses it on blur.
+    if (destination === centre.current && !destination.hasAttribute('tabindex')) {
+      destination.tabIndex = -1;
+      destination.addEventListener('blur', () => { destination.removeAttribute('tabindex'); }, { once: true });
+    }
+    destination.focus();
+  }, [phone, view, voiceSheet, behind]);
+
   function closeSettings() {
     setSettingsOpen(false);
     setConfirming(null);
@@ -369,7 +590,35 @@ export function Lobby({
   }
   function closeMembers() {
     setPanelOpen(false);
-    membersButton.current?.focus();
+    membersClosed.current = true;
+  }
+  // Everything behind the drawn-over members panel is inert, so Tab past its
+  // last control would leave the page for the browser's own chrome: it wraps
+  // instead, first to last and last to first, as in any modal dialog. A key
+  // something inside has already used (a menu, the profile card) is left alone.
+  function onMembersKey(event: KeyboardEvent) {
+    if (event.key === 'Escape') {
+      onEscape(closeMembers)(event);
+      return;
+    }
+    if (event.key !== 'Tab' || event.defaultPrevented) return;
+    const body = membersBody.current;
+    if (body === null) return;
+    const stops = [body, ...body.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, summary, [tabindex]')].filter(
+      (el) => el.tabIndex >= 0 && !el.matches(':disabled') && el.closest('[hidden], [inert]') === null,
+    );
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    if (first === undefined || last === undefined) return;
+    // In an open row menu, the menu's own ⋯ button is the stop: Tab from it
+    // closes the menu, and the page goes on from the button, not from an item.
+    const focused = document.activeElement;
+    const menu = focused?.closest('[role="menu"]') ?? null;
+    const at = menu === null || !body.contains(menu) ? focused : (menu.parentElement?.querySelector('[aria-haspopup="menu"]') ?? focused);
+    if (event.shiftKey ? at === first : at === last) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
   }
   // Escape closes the panel focus is in, and the panel's button gets focus.
   const onEscape = (close: () => void) => (event: KeyboardEvent) => {
@@ -383,12 +632,14 @@ export function Lobby({
   const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
+    <OverlayReport.Provider value={reportOverlay}>
+    <DmOpened.Provider value={openDirect}>
     <AddPerson.Provider value={onAddPerson === undefined ? null : addPerson}>
-      <div ref={lobbyEl} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${hasBand ? ' has-band' : ''}`}>
+      <div ref={lobbyEl} inert={callConfirmation} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${hasBand ? ' has-band' : ''}`}>
         {/* While Settings is open the rest of the page is inert: the panel is
             modal, and focus cannot wander behind its backdrop. */}
-        <div className="top-group" inert={hasBand && (settingsOpen || asking)}>
-        <header className="topbar" inert={settingsOpen || asking}>
+        <div className="top-group" inert={hasBand && (settingsOpen || asking || voiceSheet || membersOver)}>
+        <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>
           <div role="status" aria-label="Status" className="status">
             <Avatar id={me} name={name} />
@@ -399,7 +650,7 @@ export function Lobby({
           </div>
           <div className="topbar-actions">
             {notificationCenter}
-            {invites}
+            <DrawerOver.Provider value={membersOver}>{invites}</DrawerOver.Provider>
             <button
               ref={membersButton}
               type="button"
@@ -431,11 +682,15 @@ export function Lobby({
           </div>
         </header>
         {band}
-        {showCalls ? <PrivateCallBanner conversationId={privateCalls.conversationId} nameOf={(id) => voiceNames?.get(id)} /> : null}
+        {showCalls ? (
+          <PrivateCallBanner conversationId={phone && view !== 'chat' ? undefined : directOpen ?? undefined} nameOf={(id) => voiceNames?.get(id)} />
+        ) : null}
         </div>
-        <div className={panelOpen ? 'areas' : 'areas side-closed'} inert={settingsOpen || asking}>
+        {/* The areas hold the members panel, which stays live while it is drawn over
+            the page: every other part of them is inert then, one by one. */}
+        <div className={panelOpen ? 'areas' : 'areas side-closed'} inert={settingsOpen || asking || voiceSheet}>
           {/* The switcher's entry is above the Channels navigation, not in it: that holds channel controls only. */}
-          <div className="channels">
+          <div className="channels" inert={membersOver || (directOpen !== null && phone && view !== 'channels')}>
             {channels.loaded ? (
             <ChannelNav
               channels={inVisualOrder}
@@ -444,6 +699,7 @@ export function Lobby({
               me={me}
               refresh={directoryTick}
               onOpen={(name) => {
+                selectDirect?.(null);
                 onOpen(name);
                 if (phone) {
                   toHeading.current = true;
@@ -461,7 +717,7 @@ export function Lobby({
             />
             ) : null}
           <nav aria-label="Channels">
-            <h2>Channels</h2>
+            <h2 ref={channelsHeading} tabIndex={-1}>Channels</h2>
             {channels.loaded ? (
               <>
                 <ChannelList
@@ -482,7 +738,11 @@ export function Lobby({
                   {...(onInviteTo === undefined ? {} : { onInvite: onInviteTo })}
                   {...(onLeft === undefined ? {} : { onLeft })}
                   {...(onUnauthorized === undefined ? {} : { onUnauthorized })}
+                  onJoinVoice={(channel) => {
+                    joinVoice.current?.(channel);
+                  }}
                   onOpen={(name) => {
+                    selectDirect?.(null);
                     onOpen(name);
                     if (phone) {
                       toHeading.current = true;
@@ -513,11 +773,12 @@ export function Lobby({
               <p className="empty">Loading channels…</p>
             )}
           </nav>
+            <DmInbox onOpen={openDirect} />
             {channels.loaded && visit === undefined && channels.channels.length > 0 ? <GroupsPanel controls={arranged} /> : null}
           </div>
-          <main className="centre">
+          <main ref={centre} className="centre" inert={membersOver}>
             <div ref={setStage} className="stage" />
-            <section ref={conversationEl} aria-label="Conversation" className="conversation">
+            <section ref={conversationEl} aria-label="Conversation" className="conversation" inert={directOpen !== null && phone && view !== 'chat'}>
               {temporary === true ? <TemporaryBanner /> : null}
               {banner}
               {channels.lost === undefined ? null : (
@@ -525,9 +786,18 @@ export function Lobby({
                   You no longer have access to #{channels.lost}
                 </p>
               )}
-              {showCalls && privateCalls.conversationId !== undefined ? <DMCallControls conversationId={privateCalls.conversationId} /> : null}
-              {conversation}
-              {phone ? null : firstRun}
+              {directOpen === null ? null : (
+                <DmRoute
+                  conversationId={directOpen}
+                  onClose={closeDirect}
+                  viewing={!modalNow && overlays === 0 && (!phone || view === 'chat')}
+                />
+              )}
+              {/* Kept mounted while a DM is open: the channel's feed and drafts carry on. */}
+              <div className="keep-mounted" hidden={directOpen !== null}>
+                {conversation}
+                {phone ? null : firstRun}
+              </div>
             </section>
           </main>
           <aside aria-label="Members panel" className="panel">
@@ -538,7 +808,10 @@ export function Lobby({
               tabIndex={panelOpen ? 0 : undefined}
               aria-label="Members list"
               role="region"
-              onKeyDown={membersOver ? onEscape(closeMembers) : undefined}
+              onKeyDown={membersOver ? onMembersKey : undefined}
+              onBlur={membersOver ? (event) => {
+                if (event.relatedTarget === null) window.setTimeout(recoverFocus, 0);
+              } : undefined}
             >
               {membersOver ? (
                 <button type="button" className="icon-button close" onClick={closeMembers}>
@@ -546,22 +819,26 @@ export function Lobby({
                   <span className="label">Close</span>
                 </button>
               ) : null}
-              {panel}
+              <LeaveDrawer.Provider value={leaveDrawer}>{panel}</LeaveDrawer.Provider>
             </div>
           </aside>
           {membersOver ? <div className="backdrop" onClick={closeMembers} /> : null}
         </div>
-        <div ref={dock} className="dock" inert={settingsOpen || asking}>
+        <div ref={dock} className="dock" inert={settingsOpen || asking || membersOver}>
           <VoiceLive.Provider value={setLive}>
             <MicTestShown.Provider value={!phone || view === 'voice'}>
               <VoiceStrip.Provider value={phone && view !== 'voice' ? openVoice : null}>
-                <StageHost.Provider value={stage}>{voice}</StageHost.Provider>
+                <StageHost.Provider value={stage}>
+                  <VoiceSheet.Provider value={sheetLink}>
+                    <ChannelJoin.Provider value={joinVoice}>{voice}</ChannelJoin.Provider>
+                  </VoiceSheet.Provider>
+                </StageHost.Provider>
               </VoiceStrip.Provider>
             </MicTestShown.Provider>
           </VoiceLive.Provider>
         </div>
         {phone ? (
-          <nav aria-label="Main navigation" className="phone-nav" inert={settingsOpen || asking}>
+          <nav aria-label="Main navigation" className="phone-nav" inert={settingsOpen || asking || membersOver}>
             {phoneViews.map(({ view: v, label }) => (
               <button
                 key={v}
@@ -569,7 +846,8 @@ export function Lobby({
                 type="button"
                 aria-current={view === v ? 'page' : undefined}
                 aria-describedby={v === 'voice' && live ? 'nav-voice-live' : undefined}
-                onClick={() => {
+                onClick={(event) => {
+                  if (view === 'voice' && v !== 'voice') viewButton.current = event.currentTarget;
                   setView(v);
                 }}
               >
@@ -696,12 +974,14 @@ export function Lobby({
         {overlay}
       </div>
     </AddPerson.Provider>
+    </DmOpened.Provider>
+    </OverlayReport.Provider>
     </SettingsOpen.Provider>
     </JoiningSettings.Provider>
   );
-  return showCalls ? (
-    <PrivateCallProvider scope={{ origin, account: me }} options={privateCalls} channelVoice={{ isBusy: channelVoiceBusy, leave: leaveVoice }}>
+  return (
+    <PrivateCallProvider scope={{ origin, account: me }} options={showCalls ? privateCalls : undefined} channelVoice={channelVoice} onConfirmation={reportCallConfirmation}>
       {lobby}
     </PrivateCallProvider>
-  ) : lobby;
+  );
 }

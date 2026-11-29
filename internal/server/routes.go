@@ -29,10 +29,9 @@ func (s *Server) routeTable() []route {
 		{pattern: "GET /v1/events/ws", access: accessAuthenticated, handler: hf(s.handleEventsWS), acceptsTicket: true},
 		// The per-person events stream (issue #2040): DM frames and, later,
 		// rings, scoped to the caller, with no channel. A credential the person
-		// made for themselves only: the route is in selfMadeCredentialRoutes,
-		// which refuses another's credential and an agent (403
-		// own_sign_in_required), and the handler refuses a guest, all before
-		// the upgrade. It takes a ticket, as the channel socket does.
+		// made for themselves only: requireDMCredential refuses guests, agents
+		// and credentials made by someone else before the upgrade. It takes
+		// a ticket, as the channel socket does.
 		{pattern: "GET /v1/events/person/ws", access: accessAuthenticated, handler: hf(s.handlePersonEventsWS), acceptsTicket: true},
 		rt("POST /v1/ws-tickets", accessAuthenticated, hf(s.handleCreateWSTicket)),
 		rt("GET /v1/whoami", accessAuthenticated, hf(s.handleWhoAmI)),
@@ -43,6 +42,9 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/calls/{call}/decline", accessAuthenticated, s.privateCallAction(schema.PrivateCallEventDecline, callActions)),
 		rt("POST /v1/calls/{call}/cancel", accessAuthenticated, s.privateCallAction(schema.PrivateCallEventCancel, callActions)),
 		rt("POST /v1/calls/{call}/hangup", accessAuthenticated, s.privateCallAction(schema.PrivateCallEventHangup, callActions)),
+		rt("POST /v1/calls/{call}/session", accessAuthenticated, hf(func(w http.ResponseWriter, r *http.Request) {
+			s.handlePrivateCallSession(w, r, callActions)
+		})),
 		// Preview as member (issue #1515): the entry read of the one request
 		// header, Conch-Preview-As. It is one of the five previewable routes.
 		rt("GET /v1/preview", accessAuthenticated, hf(s.handlePreview)).asPreviewable(),
@@ -219,6 +221,24 @@ func (s *Server) routeTable() []route {
 		rt("GET /v1/notifications/preferences", accessAuthenticated, s.membersOnly(hf(s.handleGetNotificationPreferences))),
 		rt("PUT /v1/notifications/preferences", accessAuthenticated, s.membersOnly(hf(s.handlePutNotificationPreferences))),
 		rt("GET /v1/notifications/pending", accessAuthenticated, s.membersOnly(hf(s.handleListPendingNotifications))),
+		// Local direct messages (ADR-017). Every route is in
+		// selfMadeCredentialRoutes and outside preview. The server-wide switch
+		// has the access and recent-auth rules of the joining settings.
+		rt("POST /v1/dms", accessAuthenticated, hf(s.handleOpenDM)),
+		rt("GET /v1/dms", accessAuthenticated, hf(s.handleListDMs)),
+		rt("GET /v1/dms/preferences", accessAuthenticated, hf(s.handleGetDMPreferences)),
+		rt("PUT /v1/dms/preferences", accessAuthenticated, hf(s.handlePutDMPreferences)),
+		rt("GET /v1/dms/settings", accessOperator, hf(s.handleGetDMServerSettings)),
+		rt("PUT /v1/dms/settings", accessPermission, hf(s.handlePutDMServerSettings)).needs(schema.PermChangeServerSettings),
+		rt("GET /v1/dms/snapshot", accessAuthenticated, hf(s.handleDMSnapshot)),
+		rt("GET /v1/dms/{conversation}", accessAuthenticated, hf(s.handleGetDM)),
+		rt("PUT /v1/dms/{conversation}/state", accessAuthenticated, hf(s.handleSetDMState)),
+		rt("GET /v1/dms/{conversation}/changes", accessAuthenticated, hf(s.handleListDMChanges)),
+		rt("PUT /v1/dms/{conversation}/read-state", accessAuthenticated, hf(s.handleMarkDMRead)),
+		rt("GET /v1/dms/{conversation}/messages", accessAuthenticated, hf(s.handleListDMMessages)),
+		rt("POST /v1/dms/{conversation}/messages", accessAuthenticated, hf(s.handlePostDMMessage)),
+		rt("PATCH /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleEditDMMessage)),
+		rt("DELETE /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleRemoveDMMessage)),
 		// Personal blocks (issue #1832, docs/design/blocks.md): the caller's
 		// own list, for people with a full credential; see blocks.go.
 		rt("GET /v1/blocks", accessAuthenticated, s.membersOnly(hf(s.handleListBlocks))),
@@ -380,6 +400,7 @@ func (s *Server) routeTable() []route {
 		rt("PUT /v1/principals/{id}/invite-permission", accessPermission, hf(s.handleInvitePermission)).needs(schema.PermManageMembers),
 		// A person's voice switch (issue #984): immediate effect on live media.
 		rt("PUT /v1/principals/{id}/voice-permission", accessPermission, hf(s.handleVoicePermission)).needs(schema.PermManageMembers),
+		rt("PUT /v1/principals/{id}/dm-permission", accessPermission, hf(s.handlePutDMPermission)).needs(schema.PermManageMembers),
 		rt("GET /v1/invites/settings", accessOperator, hf(s.handleGetInviteSettings)),
 		rt("PUT /v1/invites/settings", accessPermission, hf(s.handlePutInviteSettings)).needs(schema.PermManageMembers),
 		// Sign-in links (issue #493): an operator makes a one-time link that
@@ -489,7 +510,9 @@ var recentAuthRoutes = map[string]reauthRule{
 	"POST /v1/principals/{id}/disable-invitees":                    reauthAlways,
 	"PUT /v1/principals/{id}/invite-permission":                    reauthAlways,
 	"PUT /v1/principals/{id}/voice-permission":                     reauthAlways,
+	"PUT /v1/principals/{id}/dm-permission":                        reauthAlways,
 	"PUT /v1/invites/settings":                                     reauthAlways,
+	"PUT /v1/dms/settings":                                         reauthAlways,
 	"POST /v1/principals/{id}/sign-in-links":                       reauthAlways,
 	// Guest entry (issue #710): opening or closing joining to guests, and
 	// ending visits, one or in bulk.

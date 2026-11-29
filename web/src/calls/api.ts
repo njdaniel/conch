@@ -1,11 +1,13 @@
-// The signed-in per-person stream and the REST routes plug in here when they
-// land. Keeping the transport scoped also lets browser and desktop share the
-// controls and exercise them against the generated fixtures.
-import type {
-  InvitePrivateCallRequestV1, ListPrivateCallsResponseV1, PrivateCallActionRequestV1,
-  PrivateCallConflictV1, PrivateCallResponseV1, PrivateCallRingingV1, PrivateCallSessionV1,
-  PrivateCallSnapshotV1, PrivateCallStateV1, PrivateCallStopRingingV1,
+import { dmRequest, dmTransport, openPersonSocket, type DmCall } from '../api';
+import { errorV0, type ErrorV0 } from '../schema/error';
+import {
+  listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallSnapshotV1,
+  type InvitePrivateCallRequestV1, type ListPrivateCallsResponseV1, type PrivateCallActionRequestV1,
+  type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallSessionV1,
 } from '../schema/generated';
+import { fromServer } from '../schema/validate';
+import { Feed } from '../state/feed';
+import { parsePersonFrame, type PrivateCallFrame } from '../state/personStream';
 
 export interface CallScope {
   readonly origin: string;
@@ -14,15 +16,16 @@ export interface CallScope {
 
 export type CallAction = 'accept' | 'decline' | 'cancel' | 'hangup';
 
-type CallFrame = PrivateCallRingingV1 | PrivateCallStopRingingV1 | PrivateCallStateV1 | PrivateCallSnapshotV1;
 export type CallEvent = { readonly scope: CallScope } & (
-  | { readonly frame: CallFrame }
+  | { readonly frame: PrivateCallFrame }
   | { readonly accessLost: true }
+  | { readonly disconnected: true }
 );
 
 export type CallReply =
   | { readonly kind: 'ok'; readonly value: PrivateCallResponseV1 }
   | { readonly kind: 'conflict'; readonly value: PrivateCallConflictV1 }
+  | { readonly kind: 'unavailable' }
   | { readonly kind: 'access-lost' }
   | { readonly kind: 'failed' };
 
@@ -32,7 +35,7 @@ export interface PrivateCallAPI {
   subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal): void;
   invite(scope: CallScope, conversation: number, request: InvitePrivateCallRequestV1, signal: AbortSignal): Promise<CallReply>;
   action(scope: CallScope, call: string, action: CallAction, request: PrivateCallActionRequestV1, signal: AbortSignal): Promise<CallReply>;
-  history(scope: CallScope, conversation: number, signal: AbortSignal): Promise<ListPrivateCallsResponseV1>;
+  history(scope: CallScope, conversation: number, signal: AbortSignal): Promise<ListPrivateCallsResponseV1 | null>;
   session?(scope: CallScope, call: string, signal: AbortSignal): Promise<PrivateCallSessionV1>;
 }
 
@@ -43,3 +46,90 @@ export interface PrivateCallMedia {
   // tears down the connection, including during startup.
   connect(scope: CallScope, grant: PrivateCallSessionV1, signal: AbortSignal): Promise<void>;
 }
+
+const { call } = dmRequest;
+const commands = {
+  accept: 'acceptPrivateCall',
+  decline: 'declinePrivateCall',
+  cancel: 'cancelPrivateCall',
+  hangup: 'hangupPrivateCall',
+} as const;
+
+// The server returns an unavailable attempt for peer eligibility. Its own-DM
+// switch and caller-side refusals must use the same status in the call UI.
+const unavailable = new Set(['dms_off', 'dm_not_found', 'contact_unavailable', 'call_in_progress', 'voice_not_allowed']);
+
+async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateCallActionRequestV1, signal: AbortSignal): Promise<CallReply> {
+  const reply = await dmTransport.write(request, body, signal);
+  if (reply.kind === 'unauthorized') return { kind: 'access-lost' };
+  if (reply.kind === 'reply') {
+    const { res } = reply;
+    const doc: unknown = await res.json().catch(() => null);
+    if (res.ok && fromServer(privateCallResponseV1)(doc).length === 0) {
+      return { kind: 'ok', value: doc as PrivateCallResponseV1 };
+    }
+    if (res.status === 409 && fromServer(privateCallConflictV1)(doc).length === 0) {
+      const conflict = doc as PrivateCallConflictV1;
+      if (conflict.code === 'call_state_changed') return { kind: 'conflict', value: conflict };
+    }
+    if (!res.ok && fromServer(errorV0)(doc).length === 0) {
+      const { code } = doc as ErrorV0;
+      if (code === 'own_sign_in_required') return { kind: 'access-lost' };
+      if (request.op === 'invitePrivateCall' && unavailable.has(code)) return { kind: 'unavailable' };
+    }
+  }
+  return { kind: 'failed' };
+}
+
+export const privateCallAPI: PrivateCallAPI = {
+  subscribe(scope, receive, signal) {
+    let recovery: AbortController | undefined;
+    const feed = new Feed({
+      channel: '',
+      after: () => 0,
+      open: (_channel, _after, events) => openPersonSocket({
+        ...events,
+        onClose: (code, reason) => {
+          // A full server queue also uses 1008. Reopen it to get a snapshot.
+          events.onClose(reason === 'subscriber too slow' ? 1013 : code, reason);
+        },
+      }),
+      clock: {
+        setTimeout: (run, ms) => window.setTimeout(run, ms),
+        clearTimeout: (handle) => { window.clearTimeout(handle as number); },
+      },
+      onFrame: (raw) => {
+        const parsed = parsePersonFrame(raw);
+        if (parsed?.kind === 'call') receive({ scope, frame: parsed.frame });
+      },
+      onStatus: (status) => {
+        recovery?.abort();
+        if (status === 'denied' || status === 'unauthorized') receive({ scope, accessLost: true });
+        if (status !== 'waiting') return;
+        receive({ scope, disconnected: true });
+        // While the socket retries, ask the server for current state. An open
+        // stream replaces this recovery read with its own reconnect snapshot.
+        const read = new AbortController();
+        recovery = read;
+        void dmTransport.read(call('currentPrivateCall'), privateCallSnapshotV1, read.signal).then((result) => {
+          if (read.signal.aborted) return;
+          if (result.ok) receive({ scope, frame: result.value });
+          else if (result.failure === 'unauthorized' || result.code === 'own_sign_in_required') receive({ scope, accessLost: true });
+        });
+      },
+    });
+    signal.addEventListener('abort', () => {
+      recovery?.abort();
+      feed.stop();
+    }, { once: true });
+    if (!signal.aborted) feed.start();
+  },
+  invite: (_scope, conversation, request, signal) => send(call('invitePrivateCall', { conversation }), request, signal),
+  action: (_scope, id, action, request, signal) => send(call(commands[action], { call: id }), request, signal),
+  async history(_scope, conversation, signal) {
+    const result = await dmTransport.read(call('listPrivateCalls', { conversation }), listPrivateCallsResponseV1, signal);
+    if (result.ok) return result.value;
+    if (result.failure === 'unauthorized' || result.code === 'own_sign_in_required') return null;
+    throw new Error('Call history is unavailable');
+  },
+};

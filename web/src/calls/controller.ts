@@ -1,3 +1,4 @@
+import { newClientNonce } from '../api';
 import { privateCallSessionV1, type PrivateCallV1 } from '../schema/generated';
 import type { CallAlert } from './alerts';
 import type { CallAction, CallEvent, CallReply, CallScope, PrivateCallAPI, PrivateCallMedia } from './api';
@@ -20,12 +21,14 @@ interface View {
   readonly notice: PrivateCallV1 | null;
   readonly owned: boolean;
   readonly available: boolean;
+  readonly reconnecting: boolean;
   readonly pending: boolean;
+  readonly unavailableFor: number | null;
   readonly media: 'idle' | 'joining' | 'joined';
   readonly problem: string | null;
 }
 
-const idle: View = { current: null, finished: [], notice: null, owned: false, available: false, pending: false, media: 'idle', problem: null };
+const idle: View = { current: null, finished: [], notice: null, owned: false, available: false, reconnecting: false, pending: false, unavailableFor: null, media: 'idle', problem: null };
 // Matches PrivateCallActionWindowSeconds in pkg/schema/private_call.go.
 const inviteRetryWindowMs = 60 * 60 * 1000;
 
@@ -134,8 +137,7 @@ export class PrivateCalls {
       this.calls.set(call.id, call);
       if (current?.id === call.id) this.setCurrent(null);
       const lastNotice = this.view.notice;
-      const showNotice = (previous !== undefined || source === 'reply' ||
-        (source === 'stream' && call.role === 'callee' && call.state === 'missed')) &&
+      const showNotice = (previous !== undefined || source === 'reply') &&
         (lastNotice === null || Date.parse(call.created_at) >= Date.parse(lastNotice.created_at));
       // The caller can see that ringing went unanswered. Only the callee
       // gets a missed-call history entry.
@@ -151,6 +153,12 @@ export class PrivateCalls {
     if (event.scope.origin !== this.scope.origin || event.scope.account !== this.scope.account) return;
     if ('accessLost' in event) {
       this.clear();
+      return;
+    }
+    if ('disconnected' in event) {
+      this.closeAlert?.();
+      this.closeAlert = undefined;
+      this.update({ reconnecting: true });
       return;
     }
     const { frame } = event;
@@ -171,6 +179,7 @@ export class PrivateCalls {
         const takenAt = Date.parse(frame.taken_at);
         if (takenAt < this.snapshotAt) return;
         this.snapshotAt = takenAt;
+        if (this.view.reconnecting) this.update({ reconnecting: false });
         const current = this.view.current;
         // A reconnect snapshot can account for a terminal transition this
         // tab missed, even if a stop-ringing hint already cleared the UI.
@@ -196,6 +205,10 @@ export class PrivateCalls {
     try {
       const page = await this.api.history(this.scope, conversation, signal);
       if (signal.aborted) return;
+      if (page === null) {
+        this.clear();
+        return;
+      }
       for (const call of page.calls) {
         if (call.conversation_id === conversation && !live(call) && call.state !== 'unavailable') this.record(call, 'history');
       }
@@ -205,9 +218,9 @@ export class PrivateCalls {
   }
 
   async invite(conversation: number): Promise<void> {
-    if (this.binding === undefined || this.view.current !== null || this.view.pending) return;
+    if (this.binding === undefined || this.view.current !== null || this.view.pending || this.view.reconnecting) return;
     const now = Date.now();
-    const invite = this.invites.get(conversation) ?? { id: crypto.randomUUID(), startedAt: now };
+    const invite = this.invites.get(conversation) ?? { id: newClientNonce(), startedAt: now };
     if (now - invite.startedAt >= inviteRetryWindowMs) {
       this.invites.delete(conversation);
       this.update({ problem: 'The call retry window expired. Select Call to start a new attempt.' });
@@ -233,7 +246,7 @@ export class PrivateCalls {
     await this.request(call.conversation_id, call.id, async (signal) => {
       if (leaveVoice !== undefined) await leaveVoice();
       if (signal.aborted || !this.isCurrent(call)) return undefined;
-      return this.api.action(this.scope, call.id, action, { action_id: crypto.randomUUID(), revision: call.revision }, signal);
+      return this.api.action(this.scope, call.id, action, { action_id: newClientNonce(), revision: call.revision }, signal);
     }, action === 'accept' ? 'callee' : undefined);
   }
 
@@ -245,7 +258,7 @@ export class PrivateCalls {
   ): Promise<void> {
     const signal = this.binding?.signal;
     if (signal === undefined || this.view.pending) return;
-    this.update({ pending: true, problem: null });
+    this.update({ pending: true, problem: null, unavailableFor: null });
     try {
       const reply = await send(signal);
       if (signal.aborted || reply === undefined) return;
@@ -254,12 +267,21 @@ export class PrivateCalls {
         return;
       }
       if (reply.kind === 'failed') throw new Error('Call request failed');
+      if (reply.kind === 'unavailable') {
+        this.invites.delete(conversation);
+        this.update({ unavailableFor: conversation });
+        return;
+      }
 
       const call = reply.value.call;
       if (!this.belongs(call) || call.conversation_id !== conversation || (attempt !== undefined && call.id !== attempt)) {
         throw new Error('Call response did not match the request');
       }
       if (attempt === undefined) this.invites.delete(conversation);
+      if (call.state === 'unavailable') {
+        this.update({ unavailableFor: conversation });
+        return;
+      }
       this.record(call, 'reply');
       // A state frame can arrive before this window's HTTP success.
       const current = this.view.current;
@@ -276,7 +298,7 @@ export class PrivateCalls {
   }
 
   private isCurrent(call: PrivateCallV1): boolean {
-    return this.view.current?.id === call.id && this.view.current.revision === call.revision;
+    return !this.view.reconnecting && this.view.current?.id === call.id && this.view.current.revision === call.revision;
   }
 
   async join(call: PrivateCallV1, channelVoiceBusy: () => boolean, leaveVoice?: () => Promise<void>): Promise<void> {

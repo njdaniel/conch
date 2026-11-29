@@ -32,7 +32,7 @@ import { parseFeedRequest, type Feeds } from './api/feeds.ts';
 import { targetOf, isOperationId, paramOk } from './api/target.ts';
 import { previewable } from './api/target.ts';
 import { invocable, type DisplayStep, type ReplaceStep, type Service, type SignInStep } from './api/service.ts';
-import { isFileId, parseUpload, MAX_UPLOAD_BYTES, type Files } from './files.ts';
+import { parseFileTarget, parseUpload, MAX_UPLOAD_BYTES, type Files } from './files.ts';
 import { LINK_GESTURE_MS, type Gestures } from './gestures.ts';
 import type { DocumentGate } from './document.ts';
 import type { Notifications } from './notifications.ts';
@@ -108,7 +108,7 @@ export interface IpcDeps {
 
 export type ProfilesApi = Pick<
   ProfilesService,
-  'view' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'active'
+  'view' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'active'
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
@@ -239,6 +239,7 @@ interface Handlers {
   readonly diagnostics: DiagnosticsApi;
   readonly refusals: number;
   readonly refusalSamples: GeometricSampler<Refusal>;
+  readonly rendererSamples: GeometricSampler<VoiceDiagnostic>;
   readonly companion: CompanionApi;
   readonly reportVoiceDiagnostic: (diagnostic: VoiceDiagnostic) => void;
   // Absent (the switch off): a share-sound function never reaches its run.
@@ -253,6 +254,11 @@ const isFeedId = (value: unknown): value is number => typeof value === 'number' 
 const feedId = (args: readonly unknown[]): readonly unknown[] | null => (args.length === 1 && isFeedId(args[0]) ? args : null);
 
 const none = (args: readonly unknown[]): readonly unknown[] | null => (args.length === 0 ? args : null);
+
+const fileTarget = (args: readonly unknown[]): readonly unknown[] | null => {
+  const parsed = args.length === 1 ? parseFileTarget(args[0]) : null;
+  return parsed === null ? null : [parsed];
+};
 
 // signIn is the spec of a function that takes one request of the operation's
 // request type and sends that operation.
@@ -640,6 +646,18 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     run: ({ profiles }, [id]) => profiles.switchTo(id as string | null),
   },
   storageRetry: { limit: 30, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.retry() },
+  // The "Keep me signed in on this computer" choice (issue #2077): one
+  // boolean, for the window in force. Off keeps less, so it needs no act of
+  // the person; on asks for one (the click on the box), so that a script in the
+  // page cannot turn keeping back on by itself. An operator's sign-in is never
+  // kept either way.
+  profileKeep: {
+    limit: 30,
+    maxBytes: 16,
+    parse: oneBoolean,
+    run: ({ profiles }, [keep]) => profiles.setKeep(keep as boolean),
+    gesture: ([keep]) => keep === true,
+  },
   profilesRecover: { limit: 10, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.recover() },
   // The feeds (issue #943). A reconnecting feed subscribes at most once a
   // second, and an acknowledgement follows each batch of frames; past these
@@ -668,15 +686,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   },
   downloadFile: {
     limit: 300,
-    maxBytes: 32,
-    parse: (args) => (args.length === 1 && isFileId(args[0]) ? args : null),
-    run: ({ files }, [id]) => files.download(id as number),
+    maxBytes: 80,
+    parse: fileTarget,
+    run: ({ files }, [download]) => files.download(download as Parameters<IpcDeps['files']['download']>[0]),
   },
   saveFile: {
     limit: 30,
-    maxBytes: 32,
-    parse: (args) => (args.length === 1 && isFileId(args[0]) ? args : null),
-    run: ({ files }, [id]) => files.save(id as number),
+    maxBytes: 80,
+    parse: fileTarget,
+    run: ({ files }, [file]) => files.save(file as Parameters<IpcDeps['files']['save']>[0]),
     gesture: true,
   },
   // Notifications are activation-owned and carry no action or activation data.
@@ -776,7 +794,7 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   // read it unasked; the click that opens it is the person's input.
   diagnosticsPreview: {
     limit: 30, maxBytes: 0, parse: none, gesture: true,
-    run: ({ diagnostics, refusals, refusalSamples }) => diagnostics.preview(refusals, refusalSamples.counts()),
+    run: ({ diagnostics, refusals, refusalSamples, rendererSamples }) => diagnostics.preview(refusals, refusalSamples.counts(), rendererSamples.counts()),
   },
   diagnosticsSave: {
     limit: 10,
@@ -932,11 +950,12 @@ export class Ipc {
   readonly #limits = new Map<InvokedFunction, RateLimit>(INVOKED_FUNCTIONS.map((name) => [name, new RateLimit(SPECS[name].limit)]));
   readonly #supportLimit = new RateLimit(120);
   readonly #refusalSamples = new GeometricSampler<Refusal>();
+  readonly #rendererSamples = new GeometricSampler<VoiceDiagnostic>();
   #refusals = 0;
 
   constructor(deps: IpcDeps) {
     this.#deps = deps;
-    this.#reportVoiceDiagnostic = voiceDiagnosticLog(deps.log, deps.now);
+    this.#reportVoiceDiagnostic = voiceDiagnosticLog(deps.log, deps.now, this.#rendererSamples);
   }
 
   // How many invocations have been refused since start.
@@ -1003,6 +1022,7 @@ export class Ipc {
         diagnostics: this.#deps.diagnostics ?? NO_DIAGNOSTICS,
         refusals: this.#refusals,
         refusalSamples: this.#refusalSamples,
+        rendererSamples: this.#rendererSamples,
         companion: this.#deps.companion ?? NO_COMPANION,
         reportVoiceDiagnostic: this.#reportVoiceDiagnostic,
         shareSound: this.#deps.shareSound ?? null,

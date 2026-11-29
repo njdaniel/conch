@@ -1,4 +1,32 @@
-import { disablePrincipalResponseV1, listChannelBansResponseV1, revokeIssuedResponseV1 } from '../schema/generated';
+import {
+  disablePrincipalResponseV1,
+  dmConversationV1,
+  dmFileV1,
+  dmPermissionRequestV1,
+  dmPermissionResponseV1,
+  dmPreferencesV1,
+  dmReadStateV1,
+  dmSnapshotV1,
+  editDMMessageRequestV1,
+  editDMMessageResponseV1,
+  invitePrivateCallRequestV1,
+  listChannelBansResponseV1,
+  listDMChangesResponseV1,
+  listDMConversationsResponseV1,
+  listDMMessagesResponseV1,
+  listPrivateCallsResponseV1,
+  openDMRequestV1,
+  openDMResponseV1,
+  postDMMessageRequestV1,
+  postDMMessageResponseV1,
+  privateCallActionRequestV1,
+  privateCallConflictV1,
+  privateCallResponseV1,
+  privateCallSnapshotV1,
+  revokeIssuedResponseV1,
+  searchDMMessagesResponseV1,
+  setDMStateRequestV1,
+} from '../schema/generated';
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1 } from '../schema/reaction';
 // The operation table: every request the client makes of conchd, keyed by a
 // stable id. Pure data and generated validators, with no DOM and no window, so
@@ -138,10 +166,11 @@ import {
   voiceCompanionResponseV1,
   voiceOccupancyV1,
   voicePresenceV2,
+  voicePresenceV3,
   voiceSessionResponseV1,
-  voiceShareRequestV1,
+  voiceShareRequestV2,
   voiceShareV1,
-  voiceShareV2,
+  voiceShareV3,
   voiceTransmitReportV1,
   whoAmIResponseV1,
   wsTicketV1,
@@ -153,15 +182,19 @@ import { fromServer, type Validator } from '../schema/validate';
 export type Auth = 'bearer' | 'none';
 
 export interface Operation {
-  readonly method: 'GET' | 'POST' | 'PUT' | 'DELETE';
+  readonly method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   // The path template: {name} is replaced by the encoded parameter of that
   // name. A query is not part of the template; a call names it.
   readonly path: string;
   readonly auth: Auth;
+  // The wire contract is defined, but conchd has yet to register the handler.
+  readonly awaitingServer?: true;
   // The request body's validator, when the call has a JSON body with a schema
   // type; the response body's, when the answer is a document.
   readonly request?: Validator<never>;
   readonly response?: Validator<never>;
+  // A 409 may carry a typed document with the current state.
+  readonly conflict?: Validator<never>;
   // A secret route takes a password or a code with a working credential, and
   // answers a wrong one 401 auth_failed: that 401 does not end the sign-in.
   readonly secret?: true;
@@ -205,15 +238,26 @@ const check = <T>(validator: Validator<T>): Validator<never> => validator as unk
 // from the renderer.
 const reply = <T>(validator: Validator<T>): Validator<never> => check(fromServer(validator));
 
-// shareReply is the share claim's answer: VoiceShareV2 when the claim sent a
-// quality, else VoiceShareV1 (web/src/api.ts claimVoiceShare). V2 is tried
+// shareReply accepts the share claim versions that carry a quality, or
+// VoiceShareV1 when the claim sent none. The version with a quality is tried
 // first, because a validator strips the keys it does not declare from a value
 // it passes, so V1 would pass a V2 answer and drop its quality (issue #1638).
 // Without it the desktop main forwards no body, and every desktop share fails.
 const shareReply: Validator<never> = check((value: unknown, path?: string) => {
-  const asV2 = fromServer(voiceShareV2)(value, path);
-  return asV2.length === 0 ? asV2 : fromServer(voiceShareV1)(value, path);
+  const withQuality = fromServer(voiceShareV3)(value, path);
+  return withQuality.length === 0 ? withQuality : fromServer(voiceShareV1)(value, path);
 });
+
+const presenceReply: Validator<never> = check((value: unknown, path?: string) => {
+  const asV3 = fromServer(voicePresenceV3)(value, path);
+  return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
+});
+
+const privateCallAction = {
+  request: check(privateCallActionRequestV1),
+  response: reply(privateCallResponseV1),
+  conflict: reply(privateCallConflictV1),
+};
 
 export const operations = {
   health: op('GET', '/healthz', 'none', { response: reply(health) }),
@@ -325,6 +369,7 @@ export const operations = {
   // desktop renderer's hands, as every credential is.
   setRole: op('PUT', '/v1/principals/{id}/role', 'bearer', { request: check(roleChangeRequestV1), response: reply(roleChangeResponseV1) }),
   setVoicePermission: op('PUT', '/v1/principals/{id}/voice-permission', 'bearer', { request: check(voicePermissionRequestV1), response: reply(voicePermissionResponseV1) }),
+  setDmPermission: op('PUT', '/v1/principals/{id}/dm-permission', 'bearer', { request: check(dmPermissionRequestV1), response: reply(dmPermissionResponseV1) }),
   setInvitePermission: op('PUT', '/v1/principals/{id}/invite-permission', 'bearer', { request: check(invitePermissionRequestV1) }),
   hidePrincipal: op('POST', '/v1/principals/{id}/hide', 'bearer', { response: reply(hidePrincipalResponseV1) }),
   // 200 with what the person issued to others (issue #1464), or 204 from an older server.
@@ -398,6 +443,9 @@ export const operations = {
   endPushRegistration: op('DELETE', '/v1/push/registrations/{id}', 'bearer'),
   getNotificationPreferences: op('GET', '/v1/notifications/preferences', 'bearer', { response: reply(notificationPreferencesV1) }),
   putNotificationPreferences: op('PUT', '/v1/notifications/preferences', 'bearer', { request: check(putNotificationPreferencesRequestV1), response: reply(notificationPreferencesV1) }),
+  // Direct-message contact preferences belong to the signed-in person.
+  getDmPreferences: op('GET', '/v1/dms/preferences', 'bearer', { response: reply(dmPreferencesV1) }),
+  putDmPreferences: op('PUT', '/v1/dms/preferences', 'bearer', { request: check(dmPreferencesV1), response: reply(dmPreferencesV1) }),
   // Personal blocks (issue #1832): the caller's own list, no other's.
   listBlocks: op('GET', '/v1/blocks', 'bearer', { response: reply(listBlocksResponseV1) }),
   putBlock: op('PUT', '/v1/blocks/{principal}', 'bearer', { response: reply(blockV1) }),
@@ -410,6 +458,34 @@ export const operations = {
   fileBytes: op('GET', '/v2/files/{id}', 'bearer'),
   listReadState: op('GET', '/v1/read-state', 'bearer', { response: reply(listReadStateResponseV1) }),
   markRead: op('PUT', '/v1/channels/{channel}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(readStateV1) }),
+
+  // Local direct messages (issue #2016, ADR-017, pkg/schema/dm.go): one
+  // conversation per pair of people, in an id space of its own. Every route is
+  // for a person's own sign-in; the server decides each one again. A DM is
+  // never reached through a channel operation, nor a channel through these.
+  openDm: op('POST', '/v1/dms', 'bearer', { request: check(openDMRequestV1), response: reply(openDMResponseV1) }),
+  listDms: op('GET', '/v1/dms', 'bearer', { response: reply(listDMConversationsResponseV1) }),
+  dmSnapshot: op('GET', '/v1/dms/snapshot', 'bearer', { response: reply(dmSnapshotV1) }),
+  getDm: op('GET', '/v1/dms/{conversation}', 'bearer', { response: reply(dmConversationV1) }),
+  listDmMessages: op('GET', '/v1/dms/{conversation}/messages', 'bearer', { response: reply(listDMMessagesResponseV1) }),
+  listDmChanges: op('GET', '/v1/dms/{conversation}/changes', 'bearer', { response: reply(listDMChangesResponseV1) }),
+  postDmMessage: op('POST', '/v1/dms/{conversation}/messages', 'bearer', { request: check(postDMMessageRequestV1), response: reply(postDMMessageResponseV1) }),
+  editDmMessage: op('PATCH', '/v1/dms/{conversation}/messages/{message}', 'bearer', { request: check(editDMMessageRequestV1), response: reply(editDMMessageResponseV1) }),
+  removeDmMessage: op('DELETE', '/v1/dms/{conversation}/messages/{message}', 'bearer'),
+  markDmRead: op('PUT', '/v1/dms/{conversation}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(dmReadStateV1) }),
+  setDmState: op('PUT', '/v1/dms/{conversation}/state', 'bearer', { request: check(setDMStateRequestV1), response: reply(dmConversationV1) }),
+  searchDmMessages: op('GET', '/v1/dms/{conversation}/search', 'bearer', { awaitingServer: true, response: reply(searchDMMessagesResponseV1) }),
+  uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
+  dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
+  dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer', { awaitingServer: true }),
+
+  invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
+  listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
+  currentPrivateCall: op('GET', '/v1/calls/current', 'bearer', { response: reply(privateCallSnapshotV1) }),
+  acceptPrivateCall: op('POST', '/v1/calls/{call}/accept', 'bearer', privateCallAction),
+  declinePrivateCall: op('POST', '/v1/calls/{call}/decline', 'bearer', privateCallAction),
+  cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
+  hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
   // for it and opens the socket itself, so the renderer never holds one.
@@ -433,10 +509,10 @@ export const operations = {
   // Voice. The session grant holds the join token of the person's own voice:
   // the desktop renderer never holds it (D1-2), so it cannot ask for one.
   voiceSession: op('POST', '/v1/channels/{channel}/voice/session', 'bearer', { response: reply(voiceSessionResponseV1), renderer: false, credentials: ['rooms'] }),
-  voicePresence: op('GET', '/v1/channels/{channel}/voice', 'bearer', { response: reply(voicePresenceV2) }),
+  voicePresence: op('GET', '/v1/channels/{channel}/voice', 'bearer', { response: presenceReply }),
   voiceTransmit: op('POST', '/v1/channels/{channel}/voice/transmit', 'bearer', { request: check(voiceTransmitReportV1) }),
   voiceOccupancy: op('GET', '/v1/voice/occupancy', 'bearer', { response: reply(voiceOccupancyV1) }),
-  claimShare: op('POST', '/v1/channels/{channel}/voice/share', 'bearer', { request: check(voiceShareRequestV1), response: shareReply }),
+  claimShare: op('POST', '/v1/channels/{channel}/voice/share', 'bearer', { request: check(voiceShareRequestV2), response: shareReply }),
   stopShare: op('DELETE', '/v1/channels/{channel}/voice/share', 'bearer'),
   // The viewer (issue #936, voice-control-plane.md §13): the second
   // participant, p<id>.view, that lets a tab watch beside the voice of
@@ -462,6 +538,8 @@ export const operations = {
 } as const satisfies Record<string, Operation>;
 
 export type OperationId = keyof typeof operations;
+
+export const isOperationServed = (id: OperationId): boolean => operations[id].awaitingServer !== true;
 
 // The values a path template takes. Numbers are written as decimal.
 export type Params = Readonly<Record<string, string | number>>;

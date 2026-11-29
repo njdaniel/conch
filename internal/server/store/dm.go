@@ -92,19 +92,58 @@ const (
 //
 // Opening records the caller's view, reopens it if hidden, and preserves an
 // archive. The peer's visibility stays governed by dmVisibleCond.
-func (s *Store) OpenDM(ctx context.Context, caller, peer int64, now time.Time) (conv DMConversation, err error) {
-	err = s.withImmediateTx(ctx, func(tx execer) error {
+func (s *Store) OpenDM(ctx context.Context, caller, peer int64, now time.Time) (DMConversation, error) {
+	return s.openDM(ctx, caller, peer, nil, func() time.Time { return now }, nil)
+}
+
+// OpenDMFromCredential checks the request's credential under the write lock.
+func (s *Store) OpenDMFromCredential(ctx context.Context, caller, credential, peer int64, clock func() time.Time, limitNew func(time.Time) error) (DMConversation, error) {
+	return s.openDM(ctx, caller, peer, &credential, clock, limitNew)
+}
+
+func (s *Store) openDM(ctx context.Context, caller, peer int64, credential *int64, clock func() time.Time, limitNew func(time.Time) error) (DMConversation, error) {
+	return s.withDMWrite(ctx, caller, credential, clock, func(tx execer, now time.Time) (DMConversation, error) {
+		return openDMTx(ctx, tx, caller, peer, now, limitNew)
+	})
+}
+
+func (s *Store) withDMWrite(ctx context.Context, caller int64, credential *int64, clock func() time.Time, write func(execer, time.Time) (DMConversation, error)) (DMConversation, error) {
+	var out DMConversation
+	err := s.withDMCredentialWrite(ctx, caller, credential, clock, func(tx execer, now time.Time) error {
 		var err error
-		conv, err = openDMTx(ctx, tx, caller, peer, now)
+		out, err = write(tx, now)
 		return err
 	})
+	if errors.Is(err, ErrCredentialInvalid) {
+		return DMConversation{}, ErrDMNoStanding
+	}
 	if err != nil {
 		return DMConversation{}, err
 	}
-	return conv, nil
+	return out, nil
 }
 
-func openDMTx(ctx context.Context, tx execer, caller, peer int64, now time.Time) (DMConversation, error) {
+// withDMCredentialWrite rechecks the request credential under the write lock,
+// so revocation cannot race a DM write. A nil credential is for store callers
+// that do not act on behalf of an authenticated request.
+func (s *Store) withDMCredentialWrite(ctx context.Context, caller int64, credential *int64, clock func() time.Time, write func(execer, time.Time) error) error {
+	return s.withImmediateTx(ctx, func(tx execer) error {
+		now := clock()
+		if credential != nil {
+			actor := PrivateCallActor{PrincipalID: caller, CredentialID: *credential}
+			live, err := privateCallRequestLive(ctx, tx, actor, now)
+			if err != nil {
+				return err
+			}
+			if !live {
+				return ErrCredentialInvalid
+			}
+		}
+		return write(tx, now)
+	})
+}
+
+func openDMTx(ctx context.Context, tx execer, caller, peer int64, now time.Time, limitNew func(time.Time) error) (DMConversation, error) {
 	if ok, err := dmViewerStandsTx(ctx, tx, caller); err != nil {
 		return DMConversation{}, err
 	} else if !ok {
@@ -119,6 +158,11 @@ func openDMTx(ctx context.Context, tx execer, caller, peer int64, now time.Time)
 	if id == 0 {
 		if err := dmWriteGateTx(ctx, tx, caller); err != nil {
 			return DMConversation{}, err
+		}
+		if limitNew != nil {
+			if err := limitNew(now); err != nil {
+				return DMConversation{}, err
+			}
 		}
 	}
 	if caller == peer {
@@ -217,25 +261,27 @@ func setDMStateTx(ctx context.Context, tx execer, viewer, convID int64, state sc
 // ErrDMNotFound when viewer may not see the conversation. Reading is not
 // contact: it needs no eligibility.
 func (s *Store) SetDMState(ctx context.Context, viewer, convID int64, state schema.DMState, now time.Time) (DMConversation, error) {
+	return s.setDMState(ctx, viewer, convID, nil, state, func() time.Time { return now })
+}
+
+// SetDMStateFromCredential checks the request's credential under the write lock.
+func (s *Store) SetDMStateFromCredential(ctx context.Context, viewer, credential, convID int64, state schema.DMState, clock func() time.Time) (DMConversation, error) {
+	return s.setDMState(ctx, viewer, convID, &credential, state, clock)
+}
+
+func (s *Store) setDMState(ctx context.Context, viewer, convID int64, credential *int64, state schema.DMState, clock func() time.Time) (DMConversation, error) {
 	if !state.Valid() {
 		return DMConversation{}, fmt.Errorf("store: set conversation state: %q is not a state", state)
 	}
-	var out DMConversation
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	return s.withDMWrite(ctx, viewer, credential, clock, func(tx execer, now time.Time) (DMConversation, error) {
 		if _, err := dmViewTx(ctx, tx, viewer, convID); err != nil {
-			return err
+			return DMConversation{}, err
 		}
 		if err := setDMStateTx(ctx, tx, viewer, convID, state, now); err != nil {
-			return err
+			return DMConversation{}, err
 		}
-		var err error
-		out, err = dmConversationTx(ctx, tx, viewer, convID)
-		return err
+		return dmConversationTx(ctx, tx, viewer, convID)
 	})
-	if err != nil {
-		return DMConversation{}, err
-	}
-	return out, nil
 }
 
 // DMPost is a message to send. The caller has checked that Body is not too
@@ -272,11 +318,21 @@ type DMPost struct {
 //     conversation again (an archived one stays archived: it still counts as
 //     unread). The peer's view of the conversation begins with this message.
 func (s *Store) InsertDMMessage(ctx context.Context, post DMPost, now time.Time) (msg DMMessage, replayed bool, err error) {
-	now = now.Truncate(time.Millisecond)
-	err = s.withImmediateTx(ctx, func(tx execer) error {
+	return s.insertDMMessage(ctx, post, nil, func() time.Time { return now }, nil)
+}
+
+// InsertDMMessageFromCredential sends after rechecking the credential. It
+// spends the new-pair budget only for the first message, under the write lock.
+func (s *Store) InsertDMMessageFromCredential(ctx context.Context, post DMPost, credential int64, clock func() time.Time, limitNew func(time.Time) error) (DMMessage, bool, error) {
+	return s.insertDMMessage(ctx, post, &credential, clock, limitNew)
+}
+
+func (s *Store) insertDMMessage(ctx context.Context, post DMPost, credential *int64, clock func() time.Time, limitNew func(time.Time) error) (msg DMMessage, replayed bool, err error) {
+	err = s.withDMCredentialWrite(ctx, post.AuthorID, credential, clock, func(tx execer, now time.Time) error {
 		if err := dmWriteGateTx(ctx, tx, post.AuthorID); err != nil {
 			return err
 		}
+		now = now.Truncate(time.Millisecond)
 		row, err := dmViewTx(ctx, tx, post.AuthorID, post.ConversationID)
 		if err != nil {
 			return err
@@ -315,18 +371,28 @@ func (s *Store) InsertDMMessage(ctx context.Context, post DMPost, now time.Time)
 		if err != nil {
 			return err
 		}
+		if rev == 1 && limitNew != nil {
+			if err := limitNew(now); err != nil {
+				return err
+			}
+		}
+		newest, err := dmNewestMessageIDTx(ctx, tx, post.ConversationID)
+		if err != nil {
+			return err
+		}
+		id := newest + 1
 		res, err := tx.ExecContext(ctx,
-			`INSERT INTO direct_messages (conversation_id, author_id, body, created_at, client_nonce, revision) VALUES (?, ?, ?, ?, ?, ?)`,
-			post.ConversationID, post.AuthorID, post.Body, now.UnixMilli(), post.ClientNonce, rev)
+			`INSERT INTO direct_messages (conversation_id, sequence, author_id, body, created_at, client_nonce, revision) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			post.ConversationID, id, post.AuthorID, post.Body, now.UnixMilli(), post.ClientNonce, rev)
 		if err != nil {
 			return fmt.Errorf("store: write message in conversation %d: %w", post.ConversationID, err)
 		}
-		id, err := res.LastInsertId()
+		rowID, err := res.LastInsertId()
 		if err != nil {
 			return fmt.Errorf("store: write message in conversation %d: %w", post.ConversationID, err)
 		}
 		for i, fid := range post.FileIDs {
-			if _, err := tx.ExecContext(ctx, `UPDATE dm_files SET position = ?, message_id = ? WHERE id = ?`, i, id, fid); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE dm_files SET position = ?, message_id = ? WHERE id = ?`, i, rowID, fid); err != nil {
 				return fmt.Errorf("store: attach file %d to message %d: %w", fid, id, err)
 			}
 		}
@@ -379,8 +445,17 @@ type DMMessageEdit struct {
 // the clock does. No audit row is written. Its size is the caller's check; an
 // empty or whitespace-only body is ErrDMEmptyBody.
 func (s *Store) EditDMMessage(ctx context.Context, editor, convID, messageID int64, body string, clock func() time.Time) (DMMessageEdit, error) {
+	return s.editDMMessage(ctx, editor, convID, messageID, body, nil, clock)
+}
+
+// EditDMMessageFromCredential edits after rechecking the credential.
+func (s *Store) EditDMMessageFromCredential(ctx context.Context, editor, credential, convID, messageID int64, body string, clock func() time.Time) (DMMessageEdit, error) {
+	return s.editDMMessage(ctx, editor, convID, messageID, body, &credential, clock)
+}
+
+func (s *Store) editDMMessage(ctx context.Context, editor, convID, messageID int64, body string, credential *int64, clock func() time.Time) (DMMessageEdit, error) {
 	var out DMMessageEdit
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withDMCredentialWrite(ctx, editor, credential, clock, func(tx execer, now time.Time) error {
 		if err := dmWriteGateTx(ctx, tx, editor); err != nil {
 			return err
 		}
@@ -388,54 +463,54 @@ func (s *Store) EditDMMessage(ctx context.Context, editor, convID, messageID int
 		if err != nil {
 			return err
 		}
-		author, removed, cur, created, edited, revisions, err := dmEditStateTx(ctx, tx, convID, messageID)
+		state, err := dmEditStateTx(ctx, tx, convID, messageID)
 		if err != nil {
 			return err
 		}
-		if author != editor {
+		if state.author != editor {
 			return ErrDMNotAuthor
 		}
 		if strings.TrimSpace(body) == "" {
 			return ErrDMEmptyBody
 		}
-		if removed {
+		if state.removed {
 			return ErrMessageNotEditable
 		}
 		if err := dmContactTx(ctx, tx, editor, row.peer(editor), dmActSend); err != nil {
 			return err
 		}
-		if body == cur {
+		if body == state.body {
 			msg, err := dmMessageTx(ctx, tx, convID, editor, messageID)
 			out = DMMessageEdit{Message: msg}
 			return err
 		}
-		now := clock().Truncate(time.Millisecond)
-		if now.UnixMilli()-created.UnixMilli() > schema.MessageEditWindowSeconds*1000 {
+		now = now.Truncate(time.Millisecond)
+		if now.UnixMilli()-state.created.UnixMilli() > schema.MessageEditWindowSeconds*1000 {
 			return ErrMessageEditWindowClosed
 		}
-		if revisions > 0 && revisions-1 >= schema.MaxMessageEdits {
+		if state.revisions > schema.MaxMessageEdits {
 			return ErrMessageEditLimitReached
 		}
-		if revisions == 0 {
+		if state.revisions == 0 {
 			if _, err := tx.ExecContext(ctx,
 				"INSERT INTO direct_message_revisions (message_id, revision, body, created_at) VALUES (?, 1, ?, ?)",
-				messageID, cur, created.UnixMilli()); err != nil {
+				state.rowID, state.body, state.created.UnixMilli()); err != nil {
 				return fmt.Errorf("store: keep the text of message %d as posted: %w", messageID, err)
 			}
-			revisions = 1
+			state.revisions = 1
 		}
-		floor := created
-		if !edited.IsZero() {
-			floor = edited
+		floor := state.created
+		if !state.edited.IsZero() {
+			floor = state.edited
 		}
 		at := now
 		if !at.After(floor) {
 			at = floor.Add(time.Millisecond)
 		}
-		revision := revisions + 1
+		revision := state.revisions + 1
 		if _, err := tx.ExecContext(ctx,
 			"INSERT INTO direct_message_revisions (message_id, revision, body, created_at) VALUES (?, ?, ?, ?)",
-			messageID, revision, body, at.UnixMilli()); err != nil {
+			state.rowID, revision, body, at.UnixMilli()); err != nil {
 			return fmt.Errorf("store: keep revision %d of message %d: %w", revision, messageID, err)
 		}
 		rev, err := dmNextRevisionTx(ctx, tx, convID)
@@ -444,7 +519,7 @@ func (s *Store) EditDMMessage(ctx context.Context, editor, convID, messageID int
 		}
 		res, err := tx.ExecContext(ctx,
 			"UPDATE direct_messages SET body = ?, edited_at = ?, revision = ? WHERE id = ? AND conversation_id = ? AND author_id = ?",
-			body, at.UnixMilli(), rev, messageID, convID, editor)
+			body, at.UnixMilli(), rev, state.rowID, convID, editor)
 		if err != nil {
 			return fmt.Errorf("store: edit message %d: %w", messageID, err)
 		}
@@ -484,12 +559,21 @@ type DMMessageRemoval struct {
 // a message already removed writes nothing. Removing is allowed whatever the
 // peer's state or the contact rules: it reduces what is kept. No audit row.
 func (s *Store) RemoveDMMessage(ctx context.Context, remover, convID, messageID int64, now time.Time) (DMMessageRemoval, error) {
+	return s.removeDMMessage(ctx, remover, convID, messageID, nil, func() time.Time { return now })
+}
+
+// RemoveDMMessageFromCredential rechecks the credential before author removal.
+func (s *Store) RemoveDMMessageFromCredential(ctx context.Context, remover, credential, convID, messageID int64, clock func() time.Time) (DMMessageRemoval, error) {
+	return s.removeDMMessage(ctx, remover, convID, messageID, &credential, clock)
+}
+
+func (s *Store) removeDMMessage(ctx context.Context, remover, convID, messageID int64, credential *int64, clock func() time.Time) (DMMessageRemoval, error) {
 	var out DMMessageRemoval
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	err := s.withDMCredentialWrite(ctx, remover, credential, clock, func(tx execer, now time.Time) error {
 		if _, err := dmViewTx(ctx, tx, remover, convID); err != nil {
 			return err
 		}
-		author, removed, err := dmMessageAuthorTx(ctx, tx, convID, messageID)
+		rowID, author, removed, err := dmMessageAuthorTx(ctx, tx, convID, messageID)
 		if err != nil {
 			return err
 		}
@@ -503,12 +587,12 @@ func (s *Store) RemoveDMMessage(ctx context.Context, remover, convID, messageID 
 			}
 			// The revision moves first: a tombstone freezes the row.
 			if _, err := tx.ExecContext(ctx,
-				"UPDATE direct_messages SET revision = ? WHERE id = ?", rev, messageID); err != nil {
+				"UPDATE direct_messages SET revision = ? WHERE conversation_id = ? AND id = ?", rev, convID, rowID); err != nil {
 				return fmt.Errorf("store: remove message %d: %w", messageID, err)
 			}
 			if _, err := tx.ExecContext(ctx,
 				"INSERT INTO direct_message_removals (message_id, conversation_id, removed_by, removed_at) VALUES (?, ?, ?, ?)",
-				messageID, convID, remover, now.Truncate(time.Millisecond).UnixMilli()); err != nil {
+				rowID, convID, remover, now.Truncate(time.Millisecond).UnixMilli()); err != nil {
 				return fmt.Errorf("store: remove message %d: %w", messageID, err)
 			}
 		}
@@ -530,17 +614,31 @@ func (s *Store) RemoveDMMessage(ctx context.Context, remover, convID, messageID 
 //     in the statement itself, so two clients racing cannot move it back);
 //   - a lastReadID above the newest message of the conversation is taken as
 //     that message;
+//   - a nonzero lastReadID within that range must identify a message in the
+//     conversation (a tombstone still counts);
 //   - updated_at changes only when the mark does.
 //
 // ErrDMNotFound when reader may not see the conversation. Moving a mark is
 // not contact and needs no eligibility; it is the reader's own and the peer
 // is never told.
 func (s *Store) MarkDMRead(ctx context.Context, reader, convID, lastReadID int64, now time.Time) (DMReadMark, error) {
+	mark, _, err := s.markDMRead(ctx, reader, convID, lastReadID, nil, func() time.Time { return now })
+	return mark, err
+}
+
+// MarkDMReadFromCredential rechecks the request's credential under the write
+// lock and reports whether the reader's mark advanced.
+func (s *Store) MarkDMReadFromCredential(ctx context.Context, reader, credential, convID, lastReadID int64, clock func() time.Time) (DMReadMark, bool, error) {
+	return s.markDMRead(ctx, reader, convID, lastReadID, &credential, clock)
+}
+
+func (s *Store) markDMRead(ctx context.Context, reader, convID, lastReadID int64, credential *int64, clock func() time.Time) (DMReadMark, bool, error) {
 	if lastReadID < 0 {
-		return DMReadMark{}, errors.New("store: mark direct messages read: a mark is never negative")
+		return DMReadMark{}, false, errors.New("store: mark direct messages read: a mark is never negative")
 	}
 	var out DMReadMark
-	err := s.withImmediateTx(ctx, func(tx execer) error {
+	var changed bool
+	err := s.withDMCredentialWrite(ctx, reader, credential, clock, func(tx execer, now time.Time) error {
 		if _, err := dmViewTx(ctx, tx, reader, convID); err != nil {
 			return err
 		}
@@ -550,23 +648,33 @@ func (s *Store) MarkDMRead(ctx context.Context, reader, convID, lastReadID int64
 		}
 		lastReadID = min(lastReadID, newest)
 		if lastReadID > 0 {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO dm_read_marks (principal_id, conversation_id, last_read_id, updated_at)
+			if lastReadID < newest {
+				if err := dmMessageCursorTx(ctx, tx, convID, lastReadID); err != nil {
+					return err
+				}
+			}
+			res, err := tx.ExecContext(ctx, `INSERT INTO dm_read_marks (principal_id, conversation_id, last_read_id, updated_at)
 				VALUES (?, ?, ?, ?)
 				ON CONFLICT (principal_id, conversation_id) DO UPDATE SET
-				    updated_at   = CASE WHEN excluded.last_read_id > dm_read_marks.last_read_id
-				                        THEN excluded.updated_at ELSE dm_read_marks.updated_at END,
-				    last_read_id = MAX(dm_read_marks.last_read_id, excluded.last_read_id)`,
-				reader, convID, lastReadID, now.UnixMilli()); err != nil {
+				    updated_at = excluded.updated_at, last_read_id = excluded.last_read_id
+				WHERE excluded.last_read_id > dm_read_marks.last_read_id`,
+				reader, convID, lastReadID, now.UnixMilli())
+			if err != nil {
 				return fmt.Errorf("store: mark conversation %d read for principal %d: %w", convID, reader, err)
 			}
+			n, err := res.RowsAffected()
+			if err != nil {
+				return fmt.Errorf("store: mark conversation %d read for principal %d: %w", convID, reader, err)
+			}
+			changed = n != 0
 		}
 		out, err = dmReadMarkTx(ctx, tx, convID, reader)
 		return err
 	})
 	if err != nil {
-		return DMReadMark{}, err
+		return DMReadMark{}, false, err
 	}
-	return out, nil
+	return out, changed, nil
 }
 
 // NewDMFile is a file to record in a conversation. The caller has already

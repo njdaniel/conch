@@ -149,9 +149,13 @@ func (s NotificationSummaryV2) Validate() error {
 // A DM is a candidate only for a credential that a live DM frame would be
 // delivered to now (the delivery rule in dm.go's header, design §3.2): the
 // credential is a person's own sign-in, and not an act-as credential or an
-// agent's; the person is one of the conversation's pair and enabled; and no
-// personal block holds between the pair. v1's guard (a human holding a
-// credential) is not enough, because it admits an operator-issued act-as
+// agent's; and the person is one of the conversation's pair and enabled. A
+// personal block between the pair is deliberately not part of the test: as
+// for live frames (#2238), a DM that the person can still read through
+// /changes stays a candidate, so a pending summary never vanishes only under
+// a block and the feed cannot tell the person they were blocked. v1's guard
+// (a human holding a credential) is not enough, because it admits an
+// operator-issued act-as
 // credential, which ADR-017 Decision 7 bars from every DM route; a feed that
 // reused it would hand that credential a conversation id, an author and a
 // preview of a DM it may not read. For any credential that fails the test,
