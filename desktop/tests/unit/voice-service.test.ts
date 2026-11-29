@@ -1001,3 +1001,25 @@ describe('one-shot helper runs after an update (issue #1600)', () => {
     expect(await svc.saveDevice({ key: 'keys.talk' as never, value: 'x' })).toEqual({ ok: false, error: 'invalid' });
   });
 });
+
+it('asks before replacing channel voice and starts a call without a channel', async () => {
+  await join();
+  const confirm = vi.fn(() => Promise.resolve(false));
+  const call = 'k3Jx9dQ0mT7vB2nYw5LcRg';
+  const prepare = vi.fn(() => {
+    expect(fake.calls).toEqual(['stop']);
+    return Promise.resolve(true);
+  });
+  await svc.joinCall(call, { confirm, prepare });
+  expect(prepare).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(fake.calls).toEqual([]);
+  confirm.mockResolvedValue(true);
+  await svc.joinCall(call, { confirm, prepare });
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(fake.calls).toEqual(['stop']);
+  expect(fake.starts[1]).toMatchObject({ call });
+  expect(fake.starts[1]).not.toHaveProperty('channel');
+  expect(svc.state()).toMatchObject({ channel: null, call });
+  expect((await join()).problem).toBe('busy');
+});

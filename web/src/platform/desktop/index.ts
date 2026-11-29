@@ -18,6 +18,7 @@ import { bridge, voiceDiagnosticBridge } from './access';
 import { copyText } from './clipboard';
 import { credentials } from './credentials';
 import { http } from './http';
+import { DesktopPrivateCalls } from './PrivateCalls';
 import { DesktopShell } from './Shell';
 import { KeepSignIn } from './ui/KeepSignIn';
 import { sockets } from './sockets';
@@ -109,5 +110,6 @@ export const platform: Platform = {
   },
   Shell: DesktopShell,
   SignInKeep: KeepSignIn,
+  PrivateCalls: DesktopPrivateCalls,
   nativeVoice,
 };

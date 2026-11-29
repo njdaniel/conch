@@ -22,6 +22,9 @@ import type { IpcMain } from 'electron';
 import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
 import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
+import type { PrivateCalls } from './voice/private-calls.ts';
+import type { PrivateCallIntent } from '../../web/src/platform/desktop/bridge.ts';
+import { validCallId } from '../shared/private-call.ts';
 import { validChannel, validDeviceName } from './voice/protocol.ts';
 import { operations } from '../../web/src/platform/operations.ts';
 import { channelOf, INVOKED_FUNCTIONS, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type InvokedFunction } from '../shared/bridge-names.ts';
@@ -78,6 +81,7 @@ export interface IpcDeps {
   readonly profiles: ProfilesApi;
   // Native voice (issue #1374): main's one owner of the helper.
   readonly voice: VoiceApi;
+  readonly privateCalls?: Pick<PrivateCalls, 'act'>;
   // The installed files replaced under the running app (issue #1600).
   readonly installed: InstalledApi;
   // Opening an invite link (issue #1591).
@@ -231,6 +235,7 @@ interface Handlers {
   readonly files: IpcDeps['files'];
   readonly profiles: ProfilesApi;
   readonly voice: VoiceApi;
+  readonly privateCalls?: Pick<PrivateCalls, 'act'>;
   readonly installed: InstalledApi;
   readonly invites: InvitesApi;
   readonly notifications: NotificationsApi;
@@ -245,6 +250,7 @@ interface Handlers {
   // Absent (the switch off): a share-sound function never reaches its run.
   readonly shareSound: ShareSoundApi | null;
   readonly document: number;
+  readonly currentDocument: () => boolean;
   readonly arm: () => boolean;
 }
 
@@ -406,6 +412,18 @@ function parseReplace(args: readonly unknown[]): readonly unknown[] | null {
 }
 
 const oneBoolean = (args: readonly unknown[]): readonly unknown[] | null => (args.length === 1 && typeof args[0] === 'boolean' ? args : null);
+
+function parsePrivateCall(args: readonly unknown[]): readonly unknown[] | null {
+  const [request] = args;
+  if (args.length !== 1 || !isRecord(request)) return null;
+  if (request.action === 'invite') {
+    const conversation = request.conversation;
+    return hasExactKeys(request, ['action', 'conversation']) && typeof conversation === 'number' &&
+      Number.isSafeInteger(conversation) && conversation > 0 ? args : null;
+  }
+  return (request.action === 'answer' || request.action === 'decline' || request.action === 'end') &&
+    hasExactKeys(request, ['action', 'call']) && typeof request.call === 'string' && validCallId(request.call) ? args : null;
+}
 
 function parseJoin(args: readonly unknown[]): readonly unknown[] | null {
   const [request] = args;
@@ -717,6 +735,14 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   // token, a path or a press: the talk key is read by the helper itself, and
   // nothing here starts a transmission. Join, retry and open-mic mode (which
   // transmits without a press) are the person's act alone.
+  privateCall: {
+    limit: 30,
+    maxBytes: 256,
+    parse: parsePrivateCall,
+    run: ({ privateCalls, currentDocument }, [request]) =>
+      privateCalls?.act(request as PrivateCallIntent, currentDocument) ?? { ok: false, problem: 'unavailable' },
+    gesture: true,
+  },
   voiceState: { limit: 600, maxBytes: 0, parse: none, run: ({ voice }) => voice.state() },
   voiceJoin: {
     limit: 20,
@@ -1008,12 +1034,15 @@ export class Ipc {
       if (!(spec.shareGrant === true && this.#deps.share?.takeGrant(owned) === true)) return this.#refuse('gesture');
     }
     try {
+      const gate = this.#deps.gate;
+      const document = gate.generation;
       const to: Handlers = {
         service: this.#deps.service,
         feeds: this.#deps.feeds,
         files: this.#deps.files,
         profiles: this.#deps.profiles,
         voice: this.#deps.voice,
+        ...(this.#deps.privateCalls === undefined ? {} : { privateCalls: this.#deps.privateCalls }),
         installed: this.#deps.installed,
         invites: this.#deps.invites,
         notifications: this.#deps.notifications,
@@ -1026,7 +1055,8 @@ export class Ipc {
         companion: this.#deps.companion ?? NO_COMPANION,
         reportVoiceDiagnostic: this.#reportVoiceDiagnostic,
         shareSound: this.#deps.shareSound ?? null,
-        document: this.#deps.gate.generation,
+        document,
+        currentDocument: () => gate === this.#deps.gate && gate.shows(document),
         arm: () => this.#deps.share?.arm(owned) ?? false,
       };
       return { ok: true, value: await spec.run(to, parsed) };

@@ -120,13 +120,24 @@ pub enum ShareAudioOwner {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Subscription {
     companion: Option<Companion>,
+    microphone_only: bool,
 }
 
 impl Subscription {
     /// The rule for a session with this companion, or none.
     #[must_use]
     pub fn new(companion: Option<Companion>) -> Self {
-        Self { companion }
+        Self {
+            companion,
+            microphone_only: false,
+        }
+    }
+
+    pub(crate) fn private_call() -> Self {
+        Self {
+            companion: None,
+            microphone_only: true,
+        }
     }
 
     /// The rule for a session `conchd` answered with: the companion it names, if any, and
@@ -145,7 +156,7 @@ impl Subscription {
     /// Whether the helper subscribes to a track of `identity` of this kind and source.
     /// Video is never wanted: the helper plays voice and share audio, and shows nothing.
     fn wants(&self, identity: &str, kind: TrackKind, source: TrackSource) -> bool {
-        if kind != TrackKind::Audio {
+        if kind != TrackKind::Audio || (self.microphone_only && source != TrackSource::Microphone) {
             return false;
         }
         match &self.companion {

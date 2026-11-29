@@ -8,8 +8,10 @@
 // clipboard or the Notification API, and nothing but browser/credentials.ts
 // touches the credential's storage.
 import type { ComponentType, ReactNode } from 'react';
+import type { ApiResult } from '../api';
+import type { FeedSocket, SocketEvents } from '../state/feed';
 import type { AudioSink } from '../sounds';
-import type { VoiceControlTalkMode } from '../schema/generated';
+import type { DMConversationV1, VoiceControlTalkMode } from '../schema/generated';
 import type { Call, OperationId } from './operations';
 import type {
   ChannelName,
@@ -274,6 +276,11 @@ export interface Platform {
   // itself: the desktop shell. The browser has none; its sign-in follows the
   // browser's own storage, and its password manager.
   readonly SignInKeep?: ComponentType;
+  readonly PrivateCalls?: ComponentType<{
+    readonly selected: number | null;
+    readonly conversations: readonly DMConversationV1[];
+    readonly openPerson: (events: SocketEvents) => Promise<ApiResult<FeedSocket>>;
+  }>;
   readonly http: HttpTransport;
   readonly sockets: SocketTransport;
   readonly credentials: CredentialStore;

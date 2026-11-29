@@ -18,6 +18,7 @@
 //    shape (decision Q1: these in-process messages carry only existing
 //    pkg/schema types).
 import type {
+  PrivateCallV1,
   VoiceControlBlock,
   VoiceControlCapture,
   VoiceControlErrorCode,
@@ -224,7 +225,7 @@ export type SignOutOutcome = 'ended' | 'unconfirmed' | 'unsent';
 // The parameters each kind takes, and no others (main refuses anything else):
 // messages a channel and the cursor after; events a channel and the
 // renderer's session; voice a channel; occupancy none.
-export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy';
+export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy' | 'person';
 
 export interface FeedRequest {
   readonly kind: FeedKind;
@@ -398,7 +399,7 @@ export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' 
 // The helper's confirmed state, from VoiceControlStateV1 or V2: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
-  readonly version: 1 | 2 | 3;
+  readonly version: 1 | 2 | 3 | 4;
   readonly phase: VoiceControlPhase;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
@@ -452,8 +453,9 @@ export interface ShareSoundView {
 export interface NativeVoiceView {
   readonly status: NativeVoiceStatus;
   readonly generation: number;
-  // The destination: set only by voiceJoin, never by browsing.
+  // The voice destination, set by a channel join or a private call.
   readonly channel: ChannelName | null;
+  readonly call?: string;
   // A supervisor refusal, failure or loss kind, or a helper's reason: a
   // fixed vocabulary, never free text.
   readonly problem?: string;
@@ -576,7 +578,16 @@ export type VoiceTalkBindingResult =
 // The desktop log accepts only these fixed renderer diagnostics.
 export type VoiceDiagnostic = 'capture-stalled' | 'encoder-cpu' | 'sdp-retry' | 'sdp-rejected' | 'sdp-bundle-collision' | 'sdk-warning' | 'sdk-error';
 
+export type PrivateCallIntent =
+  | { readonly action: 'invite'; readonly conversation: number }
+  | { readonly action: 'answer' | 'decline' | 'end'; readonly call: string };
+
+export type PrivateCallResult =
+  | { readonly ok: true; readonly call: PrivateCallV1 }
+  | { readonly ok: false; readonly problem: 'cancelled' | 'unavailable' };
+
 export interface DesktopVoiceBridge {
+  privateCall?(request: PrivateCallIntent): Promise<PrivateCallResult>;
   voiceState(): Promise<NativeVoiceView>;
   voiceJoin(request: { readonly channel: ChannelName; readonly muted: boolean; readonly deafened: boolean }): Promise<NativeVoiceView>;
   voiceLeave(): Promise<NativeVoiceView>;

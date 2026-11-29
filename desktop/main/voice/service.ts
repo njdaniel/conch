@@ -4,10 +4,8 @@
 // the activation in force. Output: one NativeVoiceView, every change sent to
 // subscribers, drawn from the #948 supervisor's state and main's own memory
 // of the destination, and nothing the renderer says.
-// Owns: the destination channel (set only by join, UX-02), the mute and
-// deafen the person last set (for retry), and the one call into
-// Supervisor.start. It starts nothing by itself: only join and retry start a
-// helper (UX-09), and nothing retries on its own.
+// Owns the channel or call destination, the channel retry settings, and
+// the single helper. Call actions enter through PrivateCalls.
 //
 // What it keeps:
 //   - the bearer is read from the activation at join time only, handed to
@@ -148,6 +146,16 @@ export interface VoiceServiceDeps {
   };
 }
 
+type CallJoin = { readonly call: string; readonly muted: boolean; readonly deafened: boolean };
+type Destination = JoinRequest | CallJoin;
+
+interface CallSwitch {
+  readonly confirm: () => Promise<boolean>;
+  readonly prepare?: () => Promise<boolean>;
+  readonly current?: () => boolean;
+  readonly endCompanion?: () => Promise<unknown>;
+}
+
 export interface JoinRequest {
   readonly channel: string;
   readonly muted: boolean;
@@ -224,6 +232,8 @@ function helperOf(h: HelperView): NativeVoiceHelper {
 export class VoiceService {
   private readonly oneShotRefusals = new GeometricSampler<typeof UPDATE_PENDING>();
   private channel: string | null = null;
+  private call: string | null = null;
+  private switchingCall = false;
   private last: JoinRequest | null = null;
   private lastGeneration = 0;
   private joining = false;
@@ -359,7 +369,7 @@ export class VoiceService {
     this.stopMuteKey = muteKey.watch(configDir, () => {
       if (epoch !== this.epoch || this.stopMuteKey === undefined) return;
       const view = this.plain();
-      if (view.status !== 'running' || view.channel === null || view.helper === undefined || view.generation !== generation) return;
+      if (view.status !== 'running' || view.helper === undefined || view.generation !== generation) return;
       const muted = this.pendingMute?.muted ?? view.helper.muted;
       void this.applyMute(!muted, true).catch(() => { this.deps.log('voice: the mute key command failed', { ring: true }); });
     });
@@ -389,6 +399,7 @@ export class VoiceService {
   private view(s: VoiceState): NativeVoiceView {
     if ('generation' in s) this.lastGeneration = s.generation;
     const status: NativeVoiceStatus = s.status;
+    const destination = this.call === null ? { channel: this.channel } : { channel: null, call: this.call };
     switch (s.status) {
       case 'idle':
         return { status, generation: this.lastGeneration, channel: null, retryable: false };
@@ -396,17 +407,17 @@ export class VoiceService {
         return { status, generation: this.lastGeneration, channel: null, problem: s.reason, retryable: false, ...(s.cause === undefined ? {} : { cause: s.cause }) };
       case 'starting':
       case 'stopping':
-        return { status, generation: s.generation, channel: this.channel, retryable: false };
+        return { status, generation: s.generation, ...destination, retryable: false };
       case 'running':
-        return { status, generation: s.generation, channel: this.channel, retryable: false, helper: helperOf(s.helper), ...(s.detail === undefined ? {} : { detail: s.detail }) };
+        return { status, generation: s.generation, ...destination, retryable: false, helper: helperOf(s.helper), ...(s.detail === undefined ? {} : { detail: s.detail }) };
       case 'ended': {
         const reason = s.helper.reason;
-        const retryable = reason !== undefined && RETRYABLE_REASONS.has(reason);
-        return { status, generation: s.generation, channel: this.channel, ...(reason === undefined ? {} : { problem: reason }), retryable, helper: helperOf(s.helper), ...(s.detail === undefined ? {} : { detail: s.detail }) };
+        const retryable = this.call === null && reason !== undefined && RETRYABLE_REASONS.has(reason);
+        return { status, generation: s.generation, ...destination, ...(reason === undefined ? {} : { problem: reason }), retryable, helper: helperOf(s.helper), ...(s.detail === undefined ? {} : { detail: s.detail }) };
       }
       case 'failed':
       case 'lost':
-        return { status, generation: s.generation, channel: this.channel, problem: s.reason, retryable: RETRYABLE_PROBLEMS.has(s.reason) };
+        return { status, generation: s.generation, ...destination, problem: s.reason, retryable: this.call === null && RETRYABLE_PROBLEMS.has(s.reason) };
     }
   }
 
@@ -415,10 +426,39 @@ export class VoiceService {
     return this.joining || st === 'starting' || st === 'running' || st === 'stopping';
   }
 
-  // join starts voice in a channel. The destination is set here and nowhere
-  // else. A join while a helper runs is refused busy and starts nothing.
+  // join starts channel voice. A live helper keeps its destination.
   async join(req: JoinRequest): Promise<NativeVoiceView> {
     return this.begin(req);
+  }
+
+  // Hold the voice destination across the prompt and the server's acceptance.
+  // A channel join cannot begin until this switch resolves.
+  async joinCall(call: string, { confirm, prepare, current = () => true, endCompanion }: CallSwitch): Promise<boolean> {
+    if (this.switchingCall || this.call !== null && this.running()) return false;
+    this.switchingCall = true;
+    let epoch = this.epoch;
+    try {
+      const view = this.state();
+      if (this.running()) {
+        if (this.channel === null || !await confirm() || epoch !== this.epoch || !current()) return false;
+        const ending = endCompanion?.();
+        const leaving = this.leave();
+        epoch++;
+        await Promise.all([ending, leaving]);
+        if (epoch !== this.epoch || this.running() || !current()) return false;
+      }
+      if (!current() || (prepare !== undefined && !await prepare()) || epoch !== this.epoch || !current()) return false;
+      const result = await this.begin({
+        call, muted: view.helper?.muted ?? false, deafened: view.helper?.deafened ?? false,
+      }, () => epoch === this.epoch && current());
+      return result.status === 'running' || result.status === 'starting';
+    } finally {
+      this.switchingCall = false;
+    }
+  }
+
+  async leaveCall(call: string): Promise<void> {
+    if (this.call === call) await this.leave();
   }
 
   // retry is a new join of the last destination, with the mute and deafen the
@@ -443,16 +483,16 @@ export class VoiceService {
     return this.deps.updated?.() === true;
   }
 
-  private async begin(req: JoinRequest): Promise<NativeVoiceView> {
+  private async begin(req: Destination, allowed?: () => boolean): Promise<NativeVoiceView> {
     // The read is first, so the busy check and the start below stay together
     // with no wait between them.
     const replaced = await this.replaced();
-    if (this.running()) {
+    if (this.running() || (allowed === undefined ? this.switchingCall : !allowed())) {
       this.deps.log('voice: join refused: busy');
       return { ...this.state(), problem: 'busy' };
     }
     if (replaced) return this.updatePending();
-    const p = this.run(req);
+    const p = this.run(req, allowed);
     this.inflight = p;
     try {
       return await p;
@@ -461,17 +501,20 @@ export class VoiceService {
     }
   }
 
-  private async run(req: JoinRequest): Promise<NativeVoiceView> {
+  private async run(req: Destination, allowed?: () => boolean): Promise<NativeVoiceView> {
     this.joining = true;
     const epoch = this.epoch;
     try {
       const identity = await this.deps.identity();
       const credential = identity?.credential() ?? null;
+      if (allowed?.() === false) return this.state();
       if (identity === null || credential === null || epoch !== this.epoch) return this.noIdentity();
       this.active = identity;
       this.override = null;
-      this.channel = req.channel;
-      this.last = { channel: req.channel, muted: req.muted || this.deps.locked(), deafened: req.deafened };
+      const destination = 'call' in req ? { call: req.call } : { channel: req.channel };
+      this.channel = 'channel' in req ? req.channel : null;
+      this.call = 'call' in req ? req.call : null;
+      this.last = 'channel' in req ? { ...req, muted: req.muted || this.deps.locked() } : null;
       let result: VoiceState;
       // A join or retry begun, or still waiting for its identity, when the
       // screen locks starts muted; read now, after the awaits.
@@ -483,7 +526,7 @@ export class VoiceService {
           configDir: identity.configDir,
           token: credential.token,
           server: credential.origin,
-          channel: req.channel,
+          ...destination,
           principalId: identity.principalId,
           muted,
           deafened: req.deafened,
@@ -493,10 +536,11 @@ export class VoiceService {
         this.deps.log('voice: the start failed unexpectedly', { ring: true });
         result = { status: 'failed', generation: this.lastGeneration, reason: 'spawn-failed' };
       }
-      if (!identity.current() || epoch !== this.epoch) {
+      if (!identity.current() || epoch !== this.epoch || allowed?.() === false) {
         // Overtaken: stop that helper and report nothing for it.
         await this.stopBounded();
         this.channel = null;
+        this.call = null;
         this.active = null;
         return { status: 'idle', generation: this.lastGeneration, channel: null, retryable: false };
       }
@@ -504,7 +548,10 @@ export class VoiceService {
       if (result.status === 'running' && this.deps.supervisor.state.status === 'running' && !this.deps.updated?.()) {
         this.startMuteKeyWatch(identity.configDir, epoch, result.generation);
       }
-      if (result.status === 'unavailable' || result.status === 'idle') this.channel = null;
+      if (result.status === 'unavailable' || result.status === 'idle') {
+        this.channel = null;
+        this.call = null;
+      }
       return this.view(result);
     } finally {
       this.joining = false;
@@ -544,6 +591,7 @@ export class VoiceService {
     await this.stopBounded(true);
     await soundEnded;
     this.channel = null;
+    this.call = null;
     this.override = null;
     // Nothing left to retry: a later lost or ended state must not rejoin the
     // channel left (security review of #1374).

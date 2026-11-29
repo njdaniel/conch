@@ -259,3 +259,11 @@ describe('the client on the desktop', () => {
     feed.stop();
   });
 });
+
+it('opens the per-person feed without a channel or a browser ticket', () => {
+  const subscriptions = install();
+  const handle = sockets.open('personSocket', {});
+  expect(subscriptions.map((sub) => sub.feed)).toEqual([{ kind: 'person' }]);
+  handle.close();
+  expect(subscriptions[0]?.unsubscribed).toBe(1);
+});

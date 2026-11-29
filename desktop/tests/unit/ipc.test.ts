@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { IpcMainEvent } from 'electron';
 import { describe, expect, it } from 'vitest';
 
+import type { PrivateCalls } from '../../main/voice/private-calls.ts';
 import type { Feeds } from '../../main/api/feeds.ts';
 import type { Files } from '../../main/files.ts';
 import type { Service } from '../../main/api/service.ts';
@@ -77,7 +78,8 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const share = new ShareAllowance({ now: () => clock.now, generation: () => gate.generation });
   let owned: ContentsLike = contents;
   const diagnostics = makeDiagnostics?.(ring, log);
-  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, voice, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
+  const privateCalls = { act: record('privateCalls.act') } as unknown as Pick<PrivateCalls, 'act'>;
+  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
     ipc, gate, contents, main, calls, logs, ring, clock, permit, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
@@ -1050,6 +1052,7 @@ describe('the voice family (issue #1374)', () => {
       ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
       ['voiceKeyDevices', []], ['voiceSaveTalkBinding', [{ deviceId: 'abc', code: 275 }]],
       ['reportVoiceDiagnostic', ['encoder-cpu']],
+      ['privateCall', [{ action: 'answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg' }]],
     ];
     expect(calls.map(([name]) => name).sort()).toEqual([...VOICE_FUNCTIONS].sort());
     for (const [name, args] of calls) expect(await f.ipc.invoke(event, name, args), name).toEqual({ ok: false, kind: 'refused' });
@@ -1592,4 +1595,15 @@ describe('the diagnostics bundle (issue #2084)', () => {
     expect(shown.text).not.toContain('second preview');
     expect(await f.ipc.invoke(f.event(), 'diagnosticsSave', [newer.id])).toEqual(refused);
   });
+});
+
+it('gates the private-call Answer on a gesture and accepts only an attempt id', async () => {
+  const f = fixture();
+  const answer = { action: 'answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg' };
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [answer])).ok).toBe(false);
+  f.input.recent = true;
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [{ ...answer, token: 'not-an-ipc-field' }])).ok).toBe(false);
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [{ ...answer, call: 'ops' }])).ok).toBe(false);
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [answer])).ok).toBe(true);
+  expect(f.calls).toEqual([['privateCalls.act', [answer, expect.any(Function)]]]);
 });

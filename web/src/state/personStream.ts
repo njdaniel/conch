@@ -8,7 +8,7 @@
 // server document is (a field a later server adds is ignored). A frame whose
 // schema this client does not know, one that fails its validator, and anything
 // that is not JSON, is null: the stream is followed, not trusted, and a schema
-// added later (the call frames) must not break a client that predates it.
+// added later can be ignored.
 import {
   dmChangedV1,
   dmChangedV1Schema,
@@ -22,6 +22,18 @@ import {
   dmSnapshotV1Schema,
   personStreamHelloV1,
   personStreamHelloV1Schema,
+  privateCallRingingV1,
+  privateCallRingingV1Schema,
+  type PrivateCallRingingV1,
+  privateCallStateV1,
+  privateCallStateV1Schema,
+  type PrivateCallStateV1,
+  privateCallSnapshotV1,
+  privateCallSnapshotV1Schema,
+  type PrivateCallSnapshotV1,
+  privateCallStopRingingV1,
+  privateCallStopRingingV1Schema,
+  type PrivateCallStopRingingV1,
   type DMChangedV1,
   type DMMessageEditedV1,
   type DMMessageRemovedV1,
@@ -42,7 +54,11 @@ export type PersonFrame =
   | { readonly kind: 'dm_message'; readonly message: DMMessageV1 }
   | { readonly kind: 'dm_message_edited'; readonly edited: DMMessageEditedV1 }
   | { readonly kind: 'dm_message_removed'; readonly removed: DMMessageRemovedV1 }
-  | { readonly kind: 'dm_changed'; readonly changed: DMChangedV1 };
+  | { readonly kind: 'dm_changed'; readonly changed: DMChangedV1 }
+  | { readonly kind: 'call_snapshot'; readonly snapshot: PrivateCallSnapshotV1 }
+  | { readonly kind: 'call_ringing'; readonly ringing: PrivateCallRingingV1 }
+  | { readonly kind: 'call_state'; readonly state: PrivateCallStateV1 }
+  | { readonly kind: 'call_stop_ringing'; readonly stopped: PrivateCallStopRingingV1 };
 
 // checked is body as T once the generated validator accepts it, else null.
 function checked<T>(check: Validator<T>, body: object): T | null {
@@ -84,6 +100,22 @@ export function parsePersonFrame(data: unknown): PersonFrame | null {
     case dmChangedV1Schema: {
       const changed = checked(dmChangedV1, body);
       return changed === null ? null : { kind: 'dm_changed', changed };
+    }
+    case privateCallSnapshotV1Schema: {
+      const snapshot = checked(privateCallSnapshotV1, body);
+      return snapshot === null ? null : { kind: 'call_snapshot', snapshot };
+    }
+    case privateCallRingingV1Schema: {
+      const ringing = checked(privateCallRingingV1, body);
+      return ringing === null ? null : { kind: 'call_ringing', ringing };
+    }
+    case privateCallStateV1Schema: {
+      const state = checked(privateCallStateV1, body);
+      return state === null ? null : { kind: 'call_state', state };
+    }
+    case privateCallStopRingingV1Schema: {
+      const stopped = checked(privateCallStopRingingV1, body);
+      return stopped === null ? null : { kind: 'call_stop_ringing', stopped };
     }
     default: return null;
   }

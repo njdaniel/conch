@@ -5,6 +5,7 @@ import { ModerationScope } from './Moderation';
 import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import * as api from './api';
+import { platform } from './platform';
 import { uploadRefusalLine } from './fileSize';
 import { ChangeName } from './ChangeName';
 import { ChannelDirectory } from './ChannelDirectory';
@@ -208,6 +209,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // person: a guest by its attribution, never by the text of its handle.
   const visit = principal === null ? null : visitOf(principal);
   const { dm, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
+  const PrivateCalls = platform.PrivateCalls;
   const showingDm = (dm?.inbox.state.selected ?? null) !== null;
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
@@ -1793,6 +1795,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           passwordSet={auth.principal.auth?.password_set === true}
           banner={
             <>
+              {dm === null || PrivateCalls === undefined ? null : (
+                <PrivateCalls
+                  key={dm.scope}
+                  openPerson={api.openPersonSocket}
+                  selected={dm.inbox.state.selected}
+                  conversations={dm.inbox.state.conversations}
+                />
+              )}
               {preview.notice === null ? null : (
                 <div role="status" className="banner destination">
                   <p>{preview.notice}</p>

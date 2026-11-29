@@ -42,6 +42,7 @@ import {
   voiceControlShareAudioProblem,
   voiceControlTalkMode,
 } from '../../web/src/schema/generated.ts';
+import { validCallId } from '../shared/private-call.ts';
 import { isShareAudioStreams } from '../shared/share-audio-streams.ts';
 import { channelOf, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type FeedEvent, type InvokedFunction } from '../shared/bridge-names.ts';
 
@@ -116,10 +117,8 @@ function isHelper(value: unknown): boolean {
   const keys = ['version', 'phase', 'reason', 'retryInMs', 'capture', 'playback', 'transmitting', 'muted', 'deafened', 'blocked', 'talkMode', 'ptt', 'pttProblem', 'shareAudio'];
   return (
     only(h, keys) &&
-    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3) &&
-    // A v3 helper's view always has its share-sound state, and a v1 or v2
-    // one's never does.
-    (h['version'] === 3 ? isShareAudio(h['shareAudio']) : absent(h['shareAudio'])) &&
+    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4) &&
+    (h['version'] >= 3 ? isShareAudio(h['shareAudio']) : absent(h['shareAudio'])) &&
     isVocab(voiceControlPhase, h['phase']) &&
     (absent(h['reason']) || isVocab(voiceControlReason, h['reason'])) &&
     (absent(h['retryInMs']) || isCount(h['retryInMs'])) &&
@@ -141,10 +140,11 @@ function isNativeVoiceView(value: unknown): value is NativeVoiceView {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   return (
-    only(v, ['status', 'generation', 'channel', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound']) &&
+    only(v, ['status', 'generation', 'channel', 'call', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound']) &&
     STATUSES.has(v['status']) &&
     isCount(v['generation']) &&
     (v['channel'] === null || (typeof v['channel'] === 'string' && v['channel'].length <= 1024)) &&
+    (absent(v['call']) || (v['channel'] === null && typeof v['call'] === 'string' && validCallId(v['call']))) &&
     (absent(v['problem']) || (typeof v['problem'] === 'string' && v['problem'].length <= 256)) &&
     (absent(v['cause']) || v['cause'] === 'folder-writable') &&
     (absent(v['detail']) || (typeof v['detail'] === 'string' && v['detail'].length <= 201 && /^[\x20-\x7e…]*$/.test(v['detail']))) &&
@@ -428,6 +428,7 @@ export function createBridge(
     // talk key itself.
     voiceState: call('voiceState'),
     voiceJoin: call('voiceJoin'),
+    privateCall: call('privateCall'),
     voiceLeave: call('voiceLeave'),
     voiceRetry: call('voiceRetry'),
     voiceSetMute: call('voiceSetMute'),

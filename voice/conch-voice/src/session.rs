@@ -96,6 +96,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use conch_voice_api::Destination;
 use conch_voice_api::{
     Client, Error as ApiError, Secret, ServerAddress, VoiceControlErrorCode, VoiceControlPhase,
     VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
@@ -361,8 +362,8 @@ fn random() -> u32 {
 
 /// What `join` was asked to do, after the command line and the configuration.
 pub struct Settings {
-    /// The channel to join.
-    pub channel: String,
+    /// The destination to join.
+    pub destination: Destination,
     /// How the microphone is opened.
     pub open_mic: OpenMic,
     /// How the speakers are opened.
@@ -564,33 +565,50 @@ const STUCK_AFTER: Duration = Duration::from_secs(1);
 async fn establish<T: Transport>(
     client: Client,
     transport: Arc<T>,
-    channel: String,
+    destination: Destination,
     scrubber: Arc<Scrubber>,
     share_audio_owner: ShareAudioOwner,
     limits: AttemptLimits,
 ) -> Result<Established<T>, Failure> {
-    // A new session, immediately before the attempt it is for.
-    let session = client.session(&channel).await.map_err(Failure::Session)?;
-    // The room of the grant with no audience. Any other grant is ignored: nets are V5.
-    let grant = session.channel_grant().ok_or(Failure::NoChannelGrant)?;
-    // The rule is built from this session and no other: a re-join asks for a new session
-    // and so builds a new rule, and none outlives the connection it was made for.
-    let subscription = Subscription::for_session(&session, share_audio_owner);
-    let companion = session.companion_identity().is_some();
-    // From here on, whatever the SDK writes is searched for these two values. They are not
-    // forgotten when the connection ends: the SDK's tasks for a room go on, and may log,
-    // after the room was left.
-    scrubber.connection(&grant.token, &grant.room);
-    // `session` is not used past this function. The join token goes to the SDK for this
-    // one join; this program's only other copy is the scrubber's, which replaces it in
-    // text and does nothing else with it.
+    // Request a fresh, destination-scoped grant immediately before each connection.
+    let (url, token, room, identity, can_publish, subscription, companion) = match destination {
+        Destination::Channel(channel) => {
+            let session = client.session(&channel).await.map_err(Failure::Session)?;
+            let grant = session.channel_grant().ok_or(Failure::NoChannelGrant)?;
+            let subscription = Subscription::for_session(&session, share_audio_owner);
+            let companion = session.companion_identity().is_some();
+            (
+                session.livekit_url.clone(),
+                grant.token.clone(),
+                grant.room.clone(),
+                session.identity.clone(),
+                grant.can_publish,
+                subscription,
+                companion,
+            )
+        }
+        Destination::Call(call) => {
+            let session = client.call_session(&call).await.map_err(Failure::Session)?;
+            (
+                session.livekit_url,
+                session.token,
+                session.room,
+                session.identity,
+                true,
+                Subscription::private_call(),
+                false,
+            )
+        }
+    };
+    // The SDK can log after a room has closed, so the scrubber keeps both values.
+    scrubber.connection(&token, &room);
     let joining = join_room(
         transport,
-        session.livekit_url.clone(),
-        grant.token.clone(),
+        url,
+        token,
         As {
-            can_publish: grant.can_publish,
-            identity: session.identity.clone(),
+            can_publish,
+            identity,
             companion,
         },
         subscription,
@@ -822,7 +840,8 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 struct Session<T: Transport> {
-    channel: String,
+    destination: Destination,
+    echo_enabled: bool,
     timings: Timings,
     release_tail: Duration,
     open_mic: OpenMic,
@@ -999,7 +1018,7 @@ impl<T: Transport> Session<T> {
         out: Output,
     ) -> Result<Self, Error> {
         let Settings {
-            channel,
+            destination,
             open_mic,
             mut open_sink,
             input,
@@ -1040,17 +1059,23 @@ impl<T: Transport> Session<T> {
             Playback::Unavailable
         };
         let receiver = receive::spawn_with_echo(&sink_tones, speakers, reference)?;
-        let reports = Reports::spawn(
-            conchd.report_client,
-            channel.clone(),
-            timings.reports.clone(),
-        );
-        let rosters = presence::spawn(conchd.client.clone(), channel.clone(), timings.presence);
+        let (reports, rosters) = match &destination {
+            Destination::Channel(channel) => (
+                Reports::spawn(
+                    conchd.report_client,
+                    channel.clone(),
+                    timings.reports.clone(),
+                ),
+                presence::spawn(conchd.client.clone(), channel.clone(), timings.presence),
+            ),
+            Destination::Call(_) => (Reports::disabled(), mpsc::unbounded_channel().1),
+        };
         let (ptt, first) = Ptt::with_limits(max_transmit, push_to_talk_max, talk_mode);
         let mut out = out;
         out.set_talk_mode(talk_mode);
         let mut session = Session {
-            channel,
+            destination,
+            echo_enabled: echo_cancellation,
             release_tail: Duration::from_millis(u64::from(release_tail_ms)),
             timings,
             open_mic,
@@ -1190,10 +1215,12 @@ impl<T: Transport> Session<T> {
                     self.with_track(MicTrack::unmute);
                     self.transmitter.track_lock.reopen();
                     self.transmitter.send(TxCommand::Gate(GateCommand::Open));
-                    self.opening = Some(Opening {
-                        answer: None,
-                        until: Instant::now() + self.timings.report_wait,
-                    });
+                    if matches!(self.destination, Destination::Channel(_)) {
+                        self.opening = Some(Opening {
+                            answer: None,
+                            until: Instant::now() + self.timings.report_wait,
+                        });
+                    }
                 }
                 PttOutput::Gate(command) => {
                     // What shuts the gate at once, with no release tail: a reason, and a
@@ -1293,7 +1320,7 @@ impl<T: Transport> Session<T> {
                 self.phase = Phase::Establishing(Box::pin(establish(
                     self.client.clone(),
                     Arc::clone(&self.transport),
-                    self.channel.clone(),
+                    self.destination.clone(),
                     Arc::clone(&self.scrubber),
                     self.share_audio_owner,
                     AttemptLimits {
@@ -1308,6 +1335,19 @@ impl<T: Transport> Session<T> {
                 // The attempt is over; whatever comes next replaces this.
                 self.phase = Phase::Settled;
                 match failure {
+                    Failure::Session(error)
+                        if matches!(self.destination, Destination::Call(_))
+                            && !matches!(error.status(), None | Some(500..=599)) =>
+                    {
+                        let reason = if error.status() == Some(401) {
+                            VoiceControlReason::NotSignedIn
+                        } else {
+                            VoiceControlReason::VoiceNotAllowed
+                        };
+                        self.ending = Some(Ending::failed(reason));
+                        self.exit =
+                            Some(Err(Error::Managed("the private call session was refused")));
+                    }
                     Failure::Session(error) => match session_outcome(&error) {
                         Some((outcome, reason)) => {
                             // A managed owner is told an invite that withheld voice for what
@@ -1320,13 +1360,22 @@ impl<T: Transport> Session<T> {
                             self.decide(Ended {
                                 outcome,
                                 reason,
-                                detail: Some(self.session_failure_text(&error)),
+                                detail: if matches!(self.destination, Destination::Call(_)) {
+                                    None
+                                } else {
+                                    Some(self.session_failure_text(&error))
+                                },
                             });
                         }
                         None => {
                             self.ending
                                 .get_or_insert(Ending::failed(VoiceControlReason::InternalError));
-                            self.exit = Some(Err(Error::Api(error)));
+                            self.exit =
+                                Some(Err(if matches!(self.destination, Destination::Call(_)) {
+                                    Error::Managed("the private call session failed")
+                                } else {
+                                    Error::Api(error)
+                                }));
                         }
                     },
                     Failure::NoChannelGrant => {
@@ -1597,6 +1646,21 @@ impl<T: Transport> Session<T> {
                 }
             }
             Some(SdkEvent::Disconnected(reason)) => {
+                if matches!(self.destination, Destination::Call(_)) {
+                    match reason {
+                        DisconnectReason::RoomDeleted => {
+                            self.ending = Some(Ending::stopped(VoiceControlReason::Left));
+                            self.exit = Some(Ok(()));
+                            return;
+                        }
+                        DisconnectReason::ParticipantRemoved => {
+                            self.ending = Some(Ending::failed(VoiceControlReason::VoiceRemoved));
+                            self.exit = Some(Err(Error::Managed("removed from the private call")));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 let (outcome, reason) = disconnect_outcome(reason);
                 self.disconnected(Ended {
                     outcome,
@@ -2051,6 +2115,7 @@ impl<T: Transport> Session<T> {
             .with_playback_and_mode(playback, self.ptt.talk_mode())
             .with_share(self.share.view(), self.share.muted())
             .with_share_streams(self.share.streams())
+            .with_processing(self.echo_enabled)
     }
 
     /// The phase a managed owner is shown, with its reason and how long until `conchd` is
@@ -2531,7 +2596,7 @@ mod tests {
         )
         .unwrap();
         let settings = Settings {
-            channel: "ops".to_owned(),
+            destination: Destination::Channel("ops".to_owned()),
             open_mic: Box::new(|_| Ok(None)),
             open_sink,
             input: None,

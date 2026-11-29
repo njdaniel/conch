@@ -89,6 +89,8 @@ import {
   finalPhase,
   negotiate,
   startCommand,
+  startCallCommand,
+  SCHEMA_V4,
   type Command,
   type Event,
   type Version,
@@ -98,7 +100,7 @@ import { defaultSpawn, findHelper, HelperError, helperArgs, helperEnv, spawnHelp
 
 // What the helper says it is doing, as the UI may show it.
 export interface HelperView {
-  readonly version: 1 | 2 | 3;
+  readonly version: 1 | 2 | 3 | 4;
   readonly helperVersion: string;
   readonly phase: VoiceControlPhase;
   readonly reason?: VoiceControlReason;
@@ -152,7 +154,7 @@ export type VoiceState =
   | { readonly status: 'failed'; readonly generation: number; readonly reason: StartFailure }
   | { readonly status: 'lost'; readonly generation: number; readonly reason: LossReason };
 
-export interface StartRequest {
+export type StartRequest = {
   // The profile's random local id: names conch/<profile-id> in the runtime
   // directory.
   readonly profileId: string;
@@ -160,14 +162,13 @@ export interface StartRequest {
   readonly configDir: string;
   readonly token: string;
   readonly server: string;
-  readonly channel: string;
   readonly principalId: number;
   readonly muted?: boolean;
   readonly deafened?: boolean;
   // Further helper options, such as #771's missed-release default. Never a
   // secret; helperArgs refuses one holding the token or the nonce.
   readonly extraArgs?: readonly string[];
-}
+} & ({ readonly channel: string; readonly call?: never } | { readonly call: string; readonly channel?: never });
 
 export interface Timings {
   readonly helloTimeoutMs: number;
@@ -267,11 +268,11 @@ class Run {
   }
 }
 
-function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string): HelperView {
+function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string, version: Version | null): HelperView {
   const v3 = state.schema === SCHEMA_V3 ? state : null;
   const v2 = v3 ?? (state.schema === SCHEMA_V2 ? state : null);
   return {
-    version: v3 !== null ? 3 : v2 === null ? 1 : 2,
+    version: version === SCHEMA_V4 ? 4 : v3 !== null ? 3 : v2 === null ? 1 : 2,
     helperVersion,
     phase: state.phase,
     ...(state.reason === undefined ? {} : { reason: state.reason }),
@@ -473,11 +474,13 @@ export class Supervisor {
 
   private async launch(req: StartRequest): Promise<VoiceState> {
     const generation = ++this.generation;
-    const params = { server: req.server, channel: req.channel, principalId: req.principalId, muted: req.muted ?? false, deafened: req.deafened ?? false };
+    const params = { server: req.server, principalId: req.principalId, muted: req.muted ?? false, deafened: req.deafened ?? false };
     // A start the helper would have to refuse is refused here, before
     // anything is spawned.
     try {
-      encodeCommand(startCommand(SCHEMA_V2, 1, params));
+      encodeCommand(req.call === undefined
+        ? startCommand(SCHEMA_V2, 1, { ...params, channel: req.channel })
+        : startCallCommand(1, { ...params, call: req.call }));
     } catch {
       this.log('voice: the start is not one the helper could accept', { ring: true });
       return { status: 'failed', generation, reason: 'invalid-start' };
@@ -578,7 +581,7 @@ export class Supervisor {
     }
     if (typeof got === 'string') return run.ownerStopped ? (run.outcome ?? this.stateValue) : this.settle(run);
     run.hello = got;
-    const version = negotiate(got, this.deps.versions ?? OWNER_VERSIONS);
+    const version = negotiate(got, req.call === undefined ? this.deps.versions ?? OWNER_VERSIONS : [SCHEMA_V4]);
     if (version === null) {
       // Nothing is written: the helper, never started, exits on the end of
       // its standard input having opened nothing.
@@ -592,7 +595,9 @@ export class Supervisor {
     this.log(`voice: helper ${String(generation)} speaks ${version}`, { ring: true });
 
     if (run.stopping) return run.outcome ?? this.stateValue;
-    const start = startCommand(version, run.nextId++, params);
+    const start = req.call === undefined
+      ? startCommand(version, run.nextId++, { ...params, channel: req.channel })
+      : startCallCommand(run.nextId++, { ...params, call: req.call });
     run.started = true;
     const acked = await this.exchange(run, start);
     if (!acked.ok) {
@@ -792,7 +797,7 @@ export class Supervisor {
         return;
       case 'state': {
         const previous = run.view;
-        run.view = viewOf(ev.state, run.hello?.helper_version ?? '');
+        run.view = viewOf(ev.state, run.hello?.helper_version ?? '', run.version);
         // Log only checked protocol vocabulary. Raw input, device names and
         // helper stderr are unnecessary to distinguish a removal from a stall.
         const { ptt, pttProblem, talkMode } = run.view;

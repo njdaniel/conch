@@ -6,8 +6,8 @@
 // Input: the bytes of one line (no line feed) from the helper's events
 // connection, and the commands the supervisor wants written. Output: a typed
 // event or the refusal code the Go reader would give (ParseVoiceControlEvent,
-// ParseVoiceControlEventV2, ParseVoiceControlEventV3 (issue #1854; offered
-// only with the Linux share-sound switch on), ParseVoiceControlPipeAttached);
+// ParseVoiceControlEventV2, ParseVoiceControlEventV3, the v4 call session’s
+// ack, state and error, and ParseVoiceControlPipeAttached);
 // command lines.
 // Owns: the framing rules (4096 bytes, valid UTF-8, exactly one JSON object,
 // no key twice, no lone surrogate escape, exact field names, unknown fields
@@ -65,6 +65,17 @@ import {
   voiceControlStartV2Schema,
   voiceControlStartV3,
   voiceControlStartV3Schema,
+  voiceControlStartV4,
+  voiceControlStartV4Schema,
+  type VoiceControlGetStateV4,
+  type VoiceControlLeaveV4,
+  type VoiceControlSetMuteV4,
+  type VoiceControlSetDeafenV4,
+  type VoiceControlSetDevicesV4,
+  type VoiceControlSetTalkModeV4,
+  type VoiceControlSetShareAudioV4,
+  type VoiceControlSetShareAudioMuteV4,
+  type VoiceControlStartV4,
   voiceControlStateV1,
   voiceControlStateV2,
   voiceControlStateV3,
@@ -116,15 +127,17 @@ import {
   type VoiceShareAudioScope,
 } from '../../../web/src/schema/generated.ts';
 import type { Validator } from '../../../web/src/schema/validate.ts';
+import { validCallId } from '../../shared/private-call.ts';
 import { isShareAudioStreams } from '../../shared/share-audio-streams.ts';
 
 export const SCHEMA_V1 = voiceControlAckV1Schema;
 export const SCHEMA_V2 = voiceControlStartV2Schema;
 export const SCHEMA_V3 = voiceControlStartV3Schema;
+export const SCHEMA_V4 = voiceControlStartV4Schema;
 export const PIPE_SCHEMA_V1 = voiceControlPipeAttachedV1Schema;
 
 // The versions this owner implements, best first.
-export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3;
+export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3 | typeof SCHEMA_V4;
 // What the owner offers by default, and always when the Linux share-sound
 // switch is off (issue #1854): v3 is not among them, so the app negotiates
 // exactly what it did before the route existed.
@@ -854,13 +867,27 @@ function shareAudioStreams(value: Json | undefined, line: Uint8Array): VoiceCont
   return isShareAudioStreams(streams) ? streams : undefined;
 }
 
+function processingProblem(field: Json | undefined, line: Uint8Array): string | null {
+  if (field?.t !== 'obj') return 'state needs microphone processing';
+  try {
+    const reader = new FieldReader(new Reader(utf8.decode(line).slice(field.start, field.end)).object());
+    const echo = reader.bool('echo_cancellation');
+    const noise = reader.bool('noise_suppression');
+    if (reader.missing === '' && echo === noise) return null;
+  } catch {
+    // Malformed nested fields are refused as invalid state.
+  }
+  return 'invalid microphone processing';
+}
+
 // parseEventV3 is ParseVoiceControlEventV3: every event of a v3 session after
 // the hello. A v3 state adds share-audio status and optional diagnostics to
 // v2's state. A v1 or v2 line in a v3 session is
 // unknown_schema, and a hello in v3 is invalid (it is v1's, read before the
 // version is chosen).
-export function parseEventV3(line: Uint8Array): Parsed<{ event: EventV3 }> {
-  const h = eventHead(line, SCHEMA_V3);
+// The desktop uses the shared ack, state and error fields in v4.
+export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeof SCHEMA_V4 = SCHEMA_V3): Parsed<{ event: EventV3 }> {
+  const h = eventHead(line, version);
   if (!h.ok) return h;
   const { fields, seq, kind } = h.head;
   if (kind === null) return { ok: true, event: { kind: 'unknown', seq } };
@@ -887,9 +914,12 @@ export function parseEventV3(line: Uint8Array): Parsed<{ event: EventV3 }> {
       };
       const problem = r.optWord('share_audio_problem');
       if (problem !== undefined) state.share_audio_problem = problem as VoiceControlShareAudioProblem;
-      const streams = state.share_audio === 'on' ? shareAudioStreams(fields.get('share_audio_streams'), line) : undefined;
+      const streams = version === SCHEMA_V3 && state.share_audio === 'on' ? shareAudioStreams(fields.get('share_audio_streams'), line) : undefined;
       if (streams !== undefined) state.share_audio_streams = streams;
-      const why = r.missing === '' ? (stateProblem(state, state) ?? shareAudioProblem(state) ?? checked(voiceControlStateV3, state)) : null;
+      const why = r.missing === '' ? (
+        stateProblem(state, state) ?? shareAudioProblem(state) ?? checked(voiceControlStateV3, state) ??
+        (version === SCHEMA_V4 ? processingProblem(fields.get('processing'), line) : null)
+      ) : null;
       return done(r, why, { event: { kind, seq, state } });
     }
     case 'protocol_error': {
@@ -960,7 +990,16 @@ export type Command =
   | VoiceControlSetDevicesV3
   | VoiceControlSetTalkModeV3
   | VoiceControlSetShareAudioV3
-  | VoiceControlSetShareAudioMuteV3;
+  | VoiceControlSetShareAudioMuteV3
+  | VoiceControlGetStateV4
+  | VoiceControlLeaveV4
+  | VoiceControlSetMuteV4
+  | VoiceControlSetDeafenV4
+  | VoiceControlSetDevicesV4
+  | VoiceControlSetTalkModeV4
+  | VoiceControlSetShareAudioV4
+  | VoiceControlSetShareAudioMuteV4
+  | VoiceControlStartV4;
 
 // The owner's wishes, before the version and the id are known.
 export type Want =
@@ -1028,10 +1067,18 @@ export function startCommand(version: Version, id: number, p: StartParams): Voic
   return version === SCHEMA_V2 ? { schema: SCHEMA_V2, ...body } : { schema: SCHEMA_V1, ...body };
 }
 
+export function startCallCommand(id: number, p: Omit<StartParams, 'channel'> & { readonly call: string }): VoiceControlStartV4 {
+  return { schema: SCHEMA_V4, kind: 'start', id, server: p.server, call: p.call, principal_id: p.principalId, credential: 'env', muted: p.muted, deafened: p.deafened };
+}
+
 // command builds a later command in the session's version, or null when
 // that version has no such command (set_devices and set_talk_mode are v2's
-// and v3's; the two share-audio commands are v3's alone).
+// and later's; share-audio commands are v3 and v4).
 export function command(version: Version, id: number, want: Want): Command | null {
+  if (version === SCHEMA_V4) {
+    const carried = command(SCHEMA_V3, id, want);
+    return carried === null ? null : { ...carried, schema: SCHEMA_V4 };
+  }
   const v2 = version === SCHEMA_V2;
   const v3 = version === SCHEMA_V3;
   switch (want.kind) {
@@ -1090,6 +1137,14 @@ function shareAudioCommandProblem(c: VoiceControlSetShareAudioV3): string | null
 
 function commandProblem(c: Command): string | null {
   if (!validId(c.id)) return 'id out of range';
+  if (c.schema === SCHEMA_V4) {
+    if (c.kind !== 'start') return commandProblem({ ...c, schema: SCHEMA_V3 } as Command);
+    const start = c as VoiceControlStartV4;
+    if (!validServer(start.server)) return 'the server address is not one a start may carry';
+    if (start.call === undefined || !validCallId(start.call) || start.channel !== undefined) return 'invalid call destination';
+    if (!validId(start.principal_id)) return 'principal_id must be positive';
+    return checked(voiceControlStartV4, start);
+  }
   const v2 = c.schema === SCHEMA_V2;
   const v3 = c.schema === SCHEMA_V3;
   // The generated kind field is the whole vocabulary, so it does not narrow
@@ -1245,7 +1300,7 @@ export class Tracker {
   read(line: Buffer | 'too_long'): TrackResult {
     if (line === 'too_long') return { ok: false, detail: 'too_long' };
     const started = this.hello !== null;
-    const parsed = started && this.version === SCHEMA_V3 ? parseEventV3(line) : started && this.version === SCHEMA_V2 ? parseEventV2(line) : parseEventV1(line);
+    const parsed = started && (this.version === SCHEMA_V3 || this.version === SCHEMA_V4) ? parseEventV3(line, this.version) : started && this.version === SCHEMA_V2 ? parseEventV2(line) : parseEventV1(line);
     if (!parsed.ok) return { ok: false, detail: parsed.code };
     const ev = parsed.event;
     if (this.final) return { ok: false, detail: 'an event after the final state' };

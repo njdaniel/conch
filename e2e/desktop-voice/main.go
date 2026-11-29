@@ -357,7 +357,7 @@ func run(ctx context.Context, h *harness) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	a, err := d.newPrincipal("desk-a")
+	a, err := d.newCallPrincipal("desk-a")
 	if err != nil {
 		return "", err
 	}
@@ -365,7 +365,7 @@ func run(ctx context.Context, h *harness) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	c, err := d.newPrincipal("desk-c")
+	c, err := d.newCallPrincipal("desk-c")
 	if err != nil {
 		return "", err
 	}
@@ -406,7 +406,7 @@ func run(ctx context.Context, h *harness) (string, error) {
 		"CONCH_E2E_TONE_C="+strconv.Itoa(toneC),
 		"CONCH_E2E_CHANNEL="+channel,
 	)
-	h.say("== the owner side: desktop/tests/e2e (voice-live.test.ts, companion-live.test.ts) ==")
+	h.say("== the owner side: desktop/tests/e2e ==")
 	if err := h.runOwnerSide(ctx, env); err != nil {
 		return "", err
 	}
@@ -690,6 +690,28 @@ func (d *conchdProc) newPrincipal(name string) (*principal, error) {
 		return nil, fmt.Errorf("add %s to %s: %w", name, channel, err)
 	}
 	return &principal{name: name, id: created.Principal.ID, token: cred.Token}, nil
+}
+
+// newCallPrincipal uses an account's own sign-in because private call routes
+// refuse credentials issued for a person by an operator.
+func (d *conchdProc) newCallPrincipal(name string) (*principal, error) {
+	var link schema.CreateInviteResponseV2
+	if err := d.call(d.operator, http.MethodPost, "/v2/invites", schema.CreateInviteRequestV2{
+		Kind: schema.InviteKindMember, LandingChannels: []string{channel},
+	}, &link); err != nil {
+		return nil, fmt.Errorf("member link for %s: %w", name, err)
+	}
+	d.h.secret(name+"'s invite code", link.Code)
+	password := randHex(16)
+	d.h.secret(name+"'s password", password)
+	var joined schema.RedeemInviteResponseV1
+	if err := d.call("", http.MethodPost, "/v2/invites/redeem", schema.RedeemInviteRequestV2{
+		Code: link.Code, Name: name, Password: password,
+	}, &joined); err != nil {
+		return nil, fmt.Errorf("join %s: %w", name, err)
+	}
+	d.h.secret(name+"'s conch credential", joined.Token)
+	return &principal{name: name, id: joined.Principal.ID, token: joined.Token}, nil
 }
 
 // ---------------------------------------------------------- conch-voice join

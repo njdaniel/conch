@@ -572,7 +572,7 @@ const refusalKeys = Object.keys({
   generation: true, name: true, rate: true, size: true, shape: true, gesture: true, disabled: true, error: true,
 } satisfies Record<Refusal, true>);
 const feedKinds = Object.keys({
-  messages: true, events: true, voice: true, occupancy: true,
+  messages: true, events: true, voice: true, occupancy: true, person: true,
 } satisfies Record<FeedKind, true>);
 const feedEvents = Object.keys({
   opening: true, unsubscribed: true, document: true, 'signed out': true, server: true, behind: true,
