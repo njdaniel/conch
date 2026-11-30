@@ -35,8 +35,6 @@ interface View {
 }
 
 const idle: View = { current: null, finished: [], notice: null, available: false, reconnecting: false, pending: false, unavailableFor: null, media: 'idle', problem: null };
-// Matches PrivateCallActionWindowSeconds in pkg/schema/private_call.go.
-const inviteRetryWindowMs = 60 * 60 * 1000;
 
 export class PrivateCalls {
   private view = idle;
@@ -44,10 +42,9 @@ export class PrivateCalls {
   private readonly calls = new Map<string, PrivateCallV1>();
   private readonly stopped = new Map<string, number>();
   private readonly retired = new Set<string>();
-  private readonly invites = new Map<number, { id: string; startedAt: number }>();
   private readonly openConversations = new Set<number>();
   private binding: AbortController | undefined;
-  private command: { target: CallRevision | null; controller: AbortController } | undefined;
+  private command: { conversation: number; callId: string | null; controller: AbortController } | undefined;
   private capture: AbortController | undefined;
   private closeAlert: (() => void) | undefined;
   private snapshotAt = -Infinity;
@@ -92,7 +89,6 @@ export class PrivateCalls {
     this.calls.clear();
     this.stopped.clear();
     this.retired.clear();
-    this.invites.clear();
     this.update(idle);
   }
 
@@ -100,6 +96,17 @@ export class PrivateCalls {
     const command = this.command;
     this.command = undefined;
     command?.controller.abort();
+  }
+
+  private retireCommandFor(callId: string, conversation: number | undefined): boolean {
+    const command = this.command;
+    if (command === undefined || (conversation !== undefined && command.conversation !== conversation)) return false;
+    // Match invites by DM until the server assigns an attempt ID. For an
+    // action on an existing call, even a frame at the same revision retires it.
+    if (command.callId === null ? conversation === undefined : command.callId !== callId) return false;
+    this.cancelCommand();
+    this.update({ pending: false });
+    return true;
   }
 
   private stopCapture(): void {
@@ -110,9 +117,9 @@ export class PrivateCalls {
   private setCurrent(call: PrivateCallV1 | null): void {
     const previous = this.view.current;
     const revisionChanged = !sameRevision(previous, call);
-    // An invite targets the idle state until the server assigns a call ID.
     const command = this.command;
-    if (command !== undefined && !sameRevision(command.target, call)) this.cancelCommand();
+    // A revision-bound action also stops when its attempt leaves the controls.
+    if (command !== undefined && command.callId !== null && command.callId !== call?.id) this.cancelCommand();
     if (previous?.id !== call?.id || !incoming(call)) {
       this.closeAlert?.();
       this.closeAlert = undefined;
@@ -138,9 +145,11 @@ export class PrivateCalls {
   private record(call: PrivateCallV1, source: 'stream' | 'snapshot' | 'reply' | 'history'): void {
     if (!this.belongs(call)) return;
     const previous = this.calls.get(call.id);
-    if (previous !== undefined && (previous.revision >= call.revision || !live(previous) ||
-      previous.conversation_id !== call.conversation_id || previous.caller_id !== call.caller_id ||
+    if (previous !== undefined && (previous.conversation_id !== call.conversation_id || previous.caller_id !== call.caller_id ||
       previous.callee_id !== call.callee_id || previous.role !== call.role)) return;
+    // Frame matching is independent of whether the call needs a UI update.
+    const retiredCommand = (source === 'stream' || source === 'snapshot') && this.retireCommandFor(call.id, call.conversation_id);
+    if (previous !== undefined && (previous.revision >= call.revision || !live(previous))) return;
     if (call.revision < (this.stopped.get(call.id) ?? 0)) return;
 
     const current = this.view.current;
@@ -152,16 +161,14 @@ export class PrivateCalls {
         this.retired.add(current.id);
       }
       this.calls.set(call.id, call);
-      // A visible outgoing call on this credential resolves the invite retry
-      // even if the stream arrives before the HTTP response.
-      if (call.role === 'caller' && call.selected_here) this.invites.delete(call.conversation_id);
       this.setCurrent(call);
       if (source === 'stream' && incoming(call) && previous === undefined) this.closeAlert = this.alert(this.scope);
     } else {
       this.calls.set(call.id, call);
       if (current?.id === call.id) this.setCurrent(null);
       const lastNotice = this.view.notice;
-      const showNotice = (previous !== undefined || source === 'reply') &&
+      // A terminal frame can be the first confirmation of a pending invite.
+      const showNotice = (retiredCommand || previous !== undefined || source === 'reply') &&
         (lastNotice === null || Date.parse(call.created_at) >= Date.parse(lastNotice.created_at));
       // The caller can see that ringing went unanswered. Only the callee
       // gets a missed-call history entry.
@@ -194,6 +201,7 @@ export class PrivateCalls {
         this.record(frame.call, 'stream');
         break;
       case 'conch.private_call_stop_ringing.v1': {
+        this.retireCommandFor(frame.call_id, this.calls.get(frame.call_id)?.conversation_id);
         if (frame.revision <= (this.stopped.get(frame.call_id) ?? 0)) return;
         this.stopped.set(frame.call_id, frame.revision);
         const call = this.view.current;
@@ -255,16 +263,14 @@ export class PrivateCalls {
 
   async invite(conversation: number): Promise<void> {
     if (this.binding === undefined || this.view.current !== null || this.view.pending || this.view.reconnecting) return;
-    const now = Date.now();
-    const invite = this.invites.get(conversation) ?? { id: newClientNonce(), startedAt: now };
-    if (now - invite.startedAt >= inviteRetryWindowMs) {
-      this.invites.delete(conversation);
-      this.update({ problem: 'The call retry window expired. Select Call to start a new attempt.' });
-      return;
-    }
-    this.invites.set(conversation, invite);
-    await this.request(conversation, null, (signal) =>
-      this.api.invite(this.scope, conversation, { action_id: invite.id }, signal));
+    const request = { action_id: newClientNonce() };
+    await this.request(conversation, null, async (signal) => {
+      const reply = await this.api.invite(this.scope, conversation, request, signal);
+      // A lost response can be retried within this gesture's original deadline.
+      // Every new Call click starts with a fresh ID.
+      if (reply.kind === 'no-reply' && !signal.aborted) return this.api.invite(this.scope, conversation, request, signal);
+      return reply;
+    });
   }
 
   async act(call: PrivateCallV1, action: CallAction, leaveVoice?: () => Promise<void>): Promise<void> {
@@ -275,24 +281,25 @@ export class PrivateCalls {
     );
     if (!allowed) return;
 
+    const request = { action_id: newClientNonce(), revision: call.revision };
     if (action === 'hangup' && this.view.media === 'joining') {
       this.stopCapture();
       this.update({ media: 'idle' });
     }
-    await this.request(call.conversation_id, call, async (signal) => {
+    await this.request(call.conversation_id, call.id, async (signal) => {
       if (leaveVoice !== undefined) await leaveVoice();
       if (signal.aborted || !this.isCurrent(call)) return undefined;
-      return this.api.action(this.scope, call.id, action, { action_id: newClientNonce(), revision: call.revision }, signal);
+      return this.api.action(this.scope, call.id, action, request, signal);
     });
   }
 
   private async request(
     conversation: number,
-    target: CallRevision | null,
+    callId: string | null,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
   ): Promise<void> {
     if (this.binding === undefined || this.command !== undefined) return;
-    const command = { target, controller: new AbortController() };
+    const command = { conversation, callId, controller: new AbortController() };
     this.command = command;
     const { signal } = command.controller;
     this.update({ pending: true, problem: null, unavailableFor: null });
@@ -303,18 +310,16 @@ export class PrivateCalls {
         this.clear();
         return;
       }
-      if (reply.kind === 'failed') throw new Error('Call request failed');
+      if (reply.kind === 'failed' || reply.kind === 'no-reply') throw new Error('Call request failed');
       if (reply.kind === 'unavailable') {
-        this.invites.delete(conversation);
         this.update({ unavailableFor: conversation });
         return;
       }
 
       const call = reply.value.call;
-      if (!this.belongs(call) || call.conversation_id !== conversation || (target !== null && call.id !== target.id)) {
+      if (!this.belongs(call) || call.conversation_id !== conversation || (callId !== null && call.id !== callId)) {
         throw new Error('Call response did not match the request');
       }
-      if (target === null) this.invites.delete(conversation);
       if (call.state === 'unavailable') {
         this.update({ unavailableFor: conversation });
         return;

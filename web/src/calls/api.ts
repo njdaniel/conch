@@ -28,6 +28,7 @@ export type CallReply =
   | { readonly kind: 'conflict'; readonly value: PrivateCallConflictV1 }
   | { readonly kind: 'unavailable' }
   | { readonly kind: 'access-lost' }
+  | { readonly kind: 'no-reply' }
   | { readonly kind: 'failed' };
 
 export interface PrivateCallAPI {
@@ -63,21 +64,20 @@ const unavailable = new Set(['dms_off', 'dm_not_found', 'contact_unavailable', '
 async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateCallActionRequestV1, signal: AbortSignal): Promise<CallReply> {
   const reply = await dmTransport.write(request, body, signal);
   if (reply.kind === 'unauthorized') return { kind: 'access-lost' };
-  if (reply.kind === 'reply') {
-    const { res } = reply;
-    const doc: unknown = await res.json().catch(() => null);
-    if (res.ok && fromServer(privateCallResponseV1)(doc).length === 0) {
-      return { kind: 'ok', value: doc as PrivateCallResponseV1 };
-    }
-    if (res.status === 409 && fromServer(privateCallConflictV1)(doc).length === 0) {
-      const conflict = doc as PrivateCallConflictV1;
-      if (conflict.code === 'call_state_changed') return { kind: 'conflict', value: conflict };
-    }
-    if (!res.ok && fromServer(errorV0)(doc).length === 0) {
-      const { code } = doc as ErrorV0;
-      if (code === 'own_sign_in_required') return { kind: 'access-lost' };
-      if (request.op === 'invitePrivateCall' && unavailable.has(code)) return { kind: 'unavailable' };
-    }
+  if (reply.kind === 'none') return { kind: 'no-reply' };
+  const { res } = reply;
+  const doc: unknown = await res.json().catch(() => null);
+  if (res.ok && fromServer(privateCallResponseV1)(doc).length === 0) {
+    return { kind: 'ok', value: doc as PrivateCallResponseV1 };
+  }
+  if (res.status === 409 && fromServer(privateCallConflictV1)(doc).length === 0) {
+    const conflict = doc as PrivateCallConflictV1;
+    if (conflict.code === 'call_state_changed') return { kind: 'conflict', value: conflict };
+  }
+  if (!res.ok && fromServer(errorV0)(doc).length === 0) {
+    const { code } = doc as ErrorV0;
+    if (code === 'own_sign_in_required') return { kind: 'access-lost' };
+    if (request.op === 'invitePrivateCall' && unavailable.has(code)) return { kind: 'unavailable' };
   }
   return { kind: 'failed' };
 }

@@ -4,6 +4,8 @@ import activeJSON from '../../../pkg/schema/testdata/private-call-state-v1.json'
 import acceptedJSON from '../../../pkg/schema/testdata/private-call-response-v1-accepted.json';
 import cancelledJSON from '../../../pkg/schema/testdata/private-call-v1-cancelled.json';
 import conflictJSON from '../../../pkg/schema/testdata/private-call-conflict-v1.json';
+import declinedJSON from '../../../pkg/schema/testdata/private-call-v1-declined.json';
+import endedJSON from '../../../pkg/schema/testdata/private-call-v1-ended.json';
 import failedJSON from '../../../pkg/schema/testdata/private-call-v1-failed-join-timeout.json';
 import glareJSON from '../../../pkg/schema/testdata/private-call-response-v1-glare.json';
 import historyJSON from '../../../pkg/schema/testdata/list-private-calls-response-v1.json';
@@ -21,6 +23,7 @@ import { conversation, fake, snapshot as dmSnapshot } from '../dm/testkit';
 import {
   listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallRingingV1,
   privateCallSessionV1, privateCallSnapshotV1, privateCallStateV1, privateCallStopRingingV1, privateCallV1,
+  type PrivateCallState, type PrivateCallV1,
 } from '../schema/generated';
 import type { Validator } from '../schema/validate';
 import { initialChannels } from '../state/channels';
@@ -40,6 +43,8 @@ const active = fixture(activeJSON, privateCallStateV1);
 const accepted = fixture(acceptedJSON, privateCallResponseV1);
 const cancelled = fixture(cancelledJSON, privateCallV1);
 const conflict = fixture(conflictJSON, privateCallConflictV1);
+const declined = fixture(declinedJSON, privateCallV1);
+const ended = fixture(endedJSON, privateCallV1);
 const failed = fixture(failedJSON, privateCallV1);
 const glare = fixture(glareJSON, privateCallResponseV1);
 const history = fixture(historyJSON, listPrivateCallsResponseV1);
@@ -148,7 +153,7 @@ describe('private call controls', () => {
     expect(api.session).not.toHaveBeenCalled();
   });
 
-  it('retries a committed invite whose response was lost without ringing again', async () => {
+  it('retries a committed invite with no reply within the same gesture without ringing again', async () => {
     const { api } = fakeAPI();
     const inviteSent = vi.fn();
     const sent = new Set<string>();
@@ -158,34 +163,38 @@ describe('private call controls', () => {
       }
       sent.add(action_id);
       inviteSent();
-      return Promise.reject(new Error('Lost reply'));
+      return Promise.resolve({ kind: 'no-reply' });
     });
     render(controls(api, caller));
     click('Call');
-    await screen.findByRole('alert');
-    click('Call');
     expect(await screen.findByText('Call went unanswered')).toBeDefined();
     expect(inviteSent).toHaveBeenCalledTimes(1);
-    click('Call');
-    await screen.findByRole('alert');
+    expect(api.invite).toHaveBeenCalledTimes(2);
+    expect(api.invite.mock.calls[1]?.[2].action_id).toBe(api.invite.mock.calls[0]?.[2].action_id);
+    await act(() => { click('Call'); return Promise.resolve(); });
+    expect(screen.getByText('Call went unanswered')).toBeDefined();
     expect(inviteSent).toHaveBeenCalledTimes(2);
+    expect(api.invite.mock.calls[2]?.[2].action_id).not.toBe(api.invite.mock.calls[0]?.[2].action_id);
   });
 
-  it('requires a separate Call click after the server retry window expires', async () => {
+  it.each(['failed reply', 'timeout'] as const)('sends a fresh invite on the next Call click after a %s', async (outcome) => {
+    vi.useFakeTimers();
     const { api } = fakeAPI();
-    const now = Date.now();
-    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-    api.invite.mockRejectedValueOnce(new Error('Lost reply'));
+    const stalled = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(outcome === 'timeout' ? stalled.promise : Promise.resolve({ kind: 'failed' }));
     render(controls(api, caller));
     click('Call');
-    await screen.findByRole('alert');
-    clock.mockReturnValue(now + 60 * 60 * 1000);
-    click('Call');
-    expect(screen.getByRole('alert').textContent).toContain('The call retry window expired.');
+    await act(async () => { await vi.advanceTimersByTimeAsync(outcome === 'timeout' ? 10_000 : 0); });
+    expect(screen.getByRole('alert').textContent).toBe('Could not complete the call action. Try again.');
     expect(api.invite).toHaveBeenCalledTimes(1);
-    click('Call');
-    expect(await screen.findByText('Calling…')).toBeDefined();
+    expect(button('Call').disabled).toBe(false);
+    if (outcome === 'failed reply') vi.advanceTimersByTime(60 * 60 * 1000);
+    await act(() => { click('Call'); return Promise.resolve(); });
+    expect(screen.getByText('Calling…')).toBeDefined();
     expect(api.invite.mock.calls[0]?.[2].action_id).not.toBe(api.invite.mock.calls[1]?.[2].action_id);
+    await act(async () => { stalled.resolve({ kind: 'access-lost' }); await stalled.promise; });
+    expect(screen.getByText('Calling…')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('shows glare as incoming and supports decline without requesting audio', async () => {
@@ -435,6 +444,23 @@ describe('private call controls', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('retires an action when a snapshot confirms its target at the same revision', async () => {
+    const { api, emit } = fakeAPI();
+    const answer = deferred<CallReply>();
+    api.action.mockReturnValueOnce(answer.promise);
+    render(controls(api));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    expect(button('Answer').disabled).toBe(true);
+
+    emit({ scope: callee, frame: snapshot });
+    expect(button('Answer').disabled).toBe(false);
+    expect(api.action.mock.calls[0]?.[4].aborted).toBe(true);
+    await act(async () => { answer.resolve(ok(accepted)); await answer.promise; });
+    expect(button('Answer').disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
   it('allows Cancel when the stream confirms an invite before its reply', async () => {
     const { api, emit } = fakeAPI();
     const invite = deferred<CallReply>();
@@ -453,6 +479,77 @@ describe('private call controls', () => {
     click('Call');
     expect(await screen.findByText('Call unavailable')).toBeDefined();
     expect(api.invite.mock.calls[1]?.[2].action_id).not.toBe(api.invite.mock.calls[0]?.[2].action_id);
+  });
+
+  // Unavailable attempts are only returned in HTTP replies and never streamed.
+  const firstFrames = {
+    ringing: { call: outgoing.call, status: 'Calling…', action: 'Cancel' },
+    accepted: { call: accepted.call, status: 'Call accepted', action: 'Hang up' },
+    active: { call: active.call, status: 'Call in progress', action: 'Hang up' },
+    declined: { call: declined, status: 'Call declined' },
+    cancelled: { call: cancelled, status: 'Call cancelled' },
+    missed: { call: missed, status: 'Call went unanswered' },
+    ended: { call: ended, status: 'Call ended' },
+    failed: { call: failed, status: 'Call failed' },
+  } satisfies Record<Exclude<PrivateCallState, 'unavailable'>, { call: PrivateCallV1; status: string; action?: string }>;
+
+  it.each(Object.entries(firstFrames))('retires a stalled invite when its first frame is %s', async (_state, entry) => {
+    vi.useFakeTimers();
+    const { api, emit } = fakeAPI();
+    const invite = deferred<CallReply>();
+    const nextInvite = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(invite.promise).mockReturnValueOnce(nextInvite.promise);
+    render(controls(api, caller));
+    click('Call');
+    expect(button('Call').disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+
+    emit({ scope: caller, frame: { ...active, call: { ...entry.call, role: 'caller' } } });
+    const nextButton = 'action' in entry ? entry.action : 'Call';
+    expect(screen.getByText(entry.status)).toBeDefined();
+    expect(button(nextButton).disabled).toBe(false);
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(true);
+
+    if ('action' in entry) {
+      // The live attempt must finish before the DM can start another one.
+      const terminal = entry.action === 'Cancel' ? { ...cancelled, role: 'caller' as const } : ended;
+      api.action.mockResolvedValueOnce(ok({ call: terminal }));
+      await act(() => { click(entry.action); return Promise.resolve(); });
+    }
+    const status = 'action' in entry ? (entry.action === 'Cancel' ? 'Call cancelled' : 'Call ended') : entry.status;
+    click('Call');
+    expect(api.invite).toHaveBeenCalledTimes(2);
+    expect(api.invite.mock.calls[1]?.[2].action_id).not.toBe(api.invite.mock.calls[0]?.[2].action_id);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(screen.getByText(status)).toBeDefined();
+    expect(button('Call').disabled).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => { invite.resolve({ kind: 'access-lost' }); await invite.promise; });
+    expect(screen.getByText(status)).toBeDefined();
+    expect(button('Call').disabled).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+
+    await act(async () => {
+      nextInvite.resolve(ok({ call: { ...next, role: 'caller', selected_here: true } }));
+      await nextInvite.promise;
+    });
+    expect(screen.getByText('Calling…')).toBeDefined();
+    expect(button('Cancel').disabled).toBe(false);
+  });
+
+  it('keeps a stalled invite pending on a terminal frame for another DM', async () => {
+    const { api, emit } = fakeAPI();
+    const invite = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(invite.promise);
+    render(controls(api, caller));
+    click('Call');
+
+    emit({ scope: caller, frame: { ...active, call: { ...declined, id: next.id, conversation_id: conversationId + 1 } } });
+    expect(button('Call').disabled).toBe(true);
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
+    await act(async () => { invite.resolve(ok(outgoing)); await invite.promise; });
+    expect(button('Cancel').disabled).toBe(false);
   });
 
   it('restores an accepted call and Hang up outside the DM when the Answer reply is lost', async () => {
