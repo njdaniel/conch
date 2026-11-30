@@ -71,7 +71,8 @@ export interface Heard {
 }
 export interface Participants {
   rooms: number;
-  participants: { identity: string; sources: string[] }[];
+  room_names: string[];
+  participants: { identity: string; sources: string[]; room: string }[];
 }
 
 export async function ask<T>(method: string, path: string): Promise<T> {

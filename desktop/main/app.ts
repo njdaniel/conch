@@ -362,7 +362,7 @@ export async function start(): Promise<void> {
       connect: createNodeConnect(log), guard, feedSamples: samples.feeds, makeFiles, now: Date.now, log,
       personFrame: (frame) => { privateCalls.observe(frame); },
       personClosed: (code, reason) => {
-        if (code === 1008 && reason !== 'subscriber too slow') privateCalls.reset();
+        if (code === 1008 && reason !== 'subscriber too slow') void privateCalls.reset();
       },
       ...(maximized === undefined ? {} : { maximized }),
     },
@@ -599,6 +599,7 @@ export async function start(): Promise<void> {
     },
     endCompanion: () => companion.end('leave'),
   });
+  const leaveVoice = () => privateCalls.leaveVoice();
   liveOrigin = () => companion.liveOrigin();
   if (shareAudio) {
     const made = new ShareSound({
@@ -619,6 +620,8 @@ export async function start(): Promise<void> {
     };
     voice.attachShareSound(made);
   }
+  // End calls while the ending activation can still send their cleanup.
+  teardownHooks.media('private calls', () => privateCalls.reset());
   teardownHooks.media(
     'share',
     shareTeardown({
@@ -631,22 +634,19 @@ export async function start(): Promise<void> {
   );
   app.on('render-process-gone', (_event, contents) => {
     if (contents === live.owned()) {
-      privateCalls.reset();
+      void privateCalls.reset();
       void companion.end('crash');
     }
   });
   app.on('web-contents-created', (_event, contents) => {
     contents.on('did-start-navigation', (details) => {
       if (details.isMainFrame && !details.isSameDocument && contents === live.owned()) {
-        privateCalls.reset();
+        void privateCalls.reset();
         void companion.end('reload');
       }
     });
   });
-  teardownHooks.media('voice', () => {
-    privateCalls.reset();
-    return voice.teardown();
-  });
+  teardownHooks.media('voice', () => voice.teardown());
 
   // Lock and suspend fail closed (issue #1588, D5-02): mute on lock, leave on
   // suspend, end the share, hide notification text. Linux observes the lock
@@ -657,6 +657,7 @@ export async function start(): Promise<void> {
   // with reason 'lock' and suspend with 'suspend'.
   const lifecycle = new Lifecycle({
     voice,
+    leaveVoice,
     companion,
     notifications,
     log,
@@ -764,8 +765,8 @@ export async function start(): Promise<void> {
   ipc.registerNotificationSupport(ipcMain);
 
   // The tray (issue #1589, D5-03). Its Quit is app.quit(): the same
-  // before-quit teardown as the window's own (helper reaped, the companion's
-  // DELETE sent by the media hooks).
+  // before-quit teardown as the window's own (the call ended, helper reaped
+  // and the companion's DELETE sent by the media hooks).
   const settingsService = settings;
   const trayController = new TrayController({
     createTray: (icon) => new Tray(icon),
@@ -774,6 +775,7 @@ export async function start(): Promise<void> {
     // The filled app icon is legible on both light and dark Windows taskbars.
     ...(process.platform === 'win32' ? { idleIcon: join(appPath, 'build', 'icons', '48.png') } : {}),
     voice,
+    leaveVoice,
     sharing: () => companion.liveOrigin() !== null,
     endCompanion: () => companion.end('lock'),
     profile: () => {

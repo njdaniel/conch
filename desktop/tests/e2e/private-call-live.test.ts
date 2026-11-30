@@ -94,10 +94,17 @@ it('answers through the helper after leaving channel voice and hangs up both end
     expect(listing.rooms).toBeGreaterThanOrEqual(2);
     const present = listing.participants.filter((p) => p.identity === `p${String(world.a.id)}` || p.identity === `p${String(world.c.id)}`);
     expect(present).toHaveLength(2);
+    const callRoom = present[0]?.room;
+    if (callRoom === undefined) throw new Error('no private call room in LiveKit');
+    expect(present.map((p) => p.room)).toEqual([callRoom, callRoom]);
     expect(present.every((p) => p.sources.length === 1 && (p.sources[0] === 'MICROPHONE' || p.sources[0] === '2'))).toBe(true);
+    const helpers = [a.children.at(-1), c.children.at(-1)];
+    expect(helpers.every((child) => child?.pid !== undefined)).toBe(true);
 
     expect((await callee.calls.act({ action: 'end', call }, () => true)).ok).toBe(true);
-    await until(() => [a, c].every((o) => o.view.call === undefined), 10_000, 'both helpers stopped');
+    await until(() => [a, c].every((o) => o.view.call === undefined), 10_000, 'both call views cleared');
+    await until(() => helpers.every((child) => child !== undefined && (child.exitCode !== null || child.signalCode !== null)), 10_000, 'both call helper processes exited');
+    await expect.poll(async () => (await inRoom()).room_names, { timeout: 10_000 }).not.toContain(callRoom);
   } finally {
     caller.close();
     callee.close();

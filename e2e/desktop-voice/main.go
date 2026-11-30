@@ -14,7 +14,7 @@
 // observer on loopback (guarded by a bearer secret):
 //
 //	GET    /heard?speaker=p<id>&since=<unix ms>  what B's stats lines counted of that speaker
-//	GET    /participants                         LiveKit's own list of the room
+//	GET    /participants                         LiveKit's own list of rooms and participants
 //	POST   /second-session                       a standalone `conch-voice join` as A
 //	GET    /second-session                       whether it is still running
 //	DELETE /second-session                       stops it
@@ -872,6 +872,7 @@ type heardAnswer struct {
 type participant struct {
 	Identity string   `json:"identity"`
 	Sources  []string `json:"sources"`
+	Room     string   `json:"room"`
 }
 
 func num(v any) float64 { f, _ := v.(float64); return f }
@@ -918,8 +919,9 @@ func (h *harness) startObserver(adm *lkit.Admin, ears *voiceJoin, bin string, d 
 		}
 		out := struct {
 			Rooms        int           `json:"rooms"`
+			RoomNames    []string      `json:"room_names"`
 			Participants []participant `json:"participants"`
-		}{Rooms: len(rooms), Participants: []participant{}}
+		}{Rooms: len(rooms), RoomNames: append([]string{}, rooms...), Participants: []participant{}}
 		for _, room := range rooms {
 			h.room(room)
 			ps, err := adm.ListParticipants(ctx, room)
@@ -928,7 +930,7 @@ func (h *harness) startObserver(adm *lkit.Admin, ears *voiceJoin, bin string, d 
 				return
 			}
 			for _, p := range ps {
-				out.Participants = append(out.Participants, participant{Identity: p.Identity, Sources: append([]string{}, p.Sources()...)})
+				out.Participants = append(out.Participants, participant{Identity: p.Identity, Sources: append([]string{}, p.Sources()...), Room: room})
 			}
 		}
 		reply(w, out)

@@ -146,7 +146,7 @@ export interface VoiceServiceDeps {
   };
 }
 
-type CallJoin = { readonly call: string; readonly muted: boolean; readonly deafened: boolean };
+type CallJoin = { readonly call: string; muted: boolean; deafened: boolean };
 type Destination = JoinRequest | CallJoin;
 
 interface CallSwitch {
@@ -233,7 +233,7 @@ export class VoiceService {
   private readonly oneShotRefusals = new GeometricSampler<typeof UPDATE_PENDING>();
   private channel: string | null = null;
   private call: string | null = null;
-  private switchingCall = false;
+  private switchingCall: { readonly request: CallJoin; cancelled: boolean } | null = null;
   private last: JoinRequest | null = null;
   private lastGeneration = 0;
   private joining = false;
@@ -259,8 +259,10 @@ export class VoiceService {
   private bindingSave = false;
   private talkModeSave = false;
   // Presses can arrive before the helper reports the effect of the previous
-  // command. Only toggle decisions use this pending intent; the view stays confirmed.
+  // command. Toggle and call switch decisions use pending intents; the view
+  // stays confirmed.
   private pendingMute: { readonly muted: boolean } | undefined;
+  private pendingDeafen: { readonly deafened: boolean } | undefined;
   private stopMuteKey: (() => void) | undefined;
   // Set when main muted the person at a screen lock (issue #1588): the view
   // says so until they unmute or leave.
@@ -377,7 +379,10 @@ export class VoiceService {
 
   private onSupervisor(s: VoiceState): void {
     if (s.status !== 'running') this.endMuteKeyWatch();
-    if (s.status !== 'running' && s.status !== 'starting') this.pendingMute = undefined;
+    if (s.status !== 'running' && s.status !== 'starting') {
+      this.pendingMute = undefined;
+      this.pendingDeafen = undefined;
+    }
     // A join that sign-out, a switch or a 401 has overtaken reports nothing.
     if (this.active !== null && !this.active.current()) return;
     this.override = null;
@@ -434,30 +439,36 @@ export class VoiceService {
   // Hold the voice destination across the prompt and the server's acceptance.
   // A channel join cannot begin until this switch resolves.
   async joinCall(call: string, { confirm, prepare, current = () => true, endCompanion }: CallSwitch): Promise<boolean> {
-    if (this.switchingCall || this.call !== null && this.running()) return false;
-    this.switchingCall = true;
+    if (this.switchingCall !== null || this.call !== null && this.running()) return false;
+    const request: CallJoin = { call, muted: false, deafened: false };
+    const attempt = { request, cancelled: false };
+    this.switchingCall = attempt;
     let epoch = this.epoch;
+    const allowed = () => !attempt.cancelled && epoch === this.epoch && current();
     try {
-      const view = this.state();
       if (this.running()) {
-        if (this.channel === null || !await confirm() || epoch !== this.epoch || !current()) return false;
+        if (this.channel === null || !await confirm() || !allowed()) return false;
+        // The flags can change while the prompt is open. Carry confirmed
+        // flags and requested mute/deafen across the stop of the old helper.
+        const { helper } = this.state();
+        request.muted = this.deps.locked() || helper?.muted === true || this.last?.muted === true || this.pendingMute?.muted === true;
+        request.deafened = helper?.deafened === true || this.last?.deafened === true || this.pendingDeafen?.deafened === true;
         const ending = endCompanion?.();
         const leaving = this.leave();
         epoch++;
         await Promise.all([ending, leaving]);
-        if (epoch !== this.epoch || this.running() || !current()) return false;
+        if (this.running() || !allowed()) return false;
       }
-      if (!current() || (prepare !== undefined && !await prepare()) || epoch !== this.epoch || !current()) return false;
-      const result = await this.begin({
-        call, muted: view.helper?.muted ?? false, deafened: view.helper?.deafened ?? false,
-      }, () => epoch === this.epoch && current());
-      return result.status === 'running' || result.status === 'starting';
+      if (!allowed() || (prepare !== undefined && !await prepare()) || !allowed()) return false;
+      const result = await this.begin(request, allowed);
+      return allowed() && result.call === call && (result.status === 'running' || result.status === 'starting');
     } finally {
-      this.switchingCall = false;
+      this.switchingCall = null;
     }
   }
 
   async leaveCall(call: string): Promise<void> {
+    if (this.switchingCall?.request.call === call) this.switchingCall.cancelled = true;
     if (this.call === call) await this.leave();
   }
 
@@ -487,7 +498,7 @@ export class VoiceService {
     // The read is first, so the busy check and the start below stay together
     // with no wait between them.
     const replaced = await this.replaced();
-    if (this.running() || (allowed === undefined ? this.switchingCall : !allowed())) {
+    if (this.running() || (allowed === undefined ? this.switchingCall !== null : !allowed())) {
       this.deps.log('voice: join refused: busy');
       return { ...this.state(), problem: 'busy' };
     }
@@ -582,6 +593,7 @@ export class VoiceService {
     this.epoch++;
     this.endMuteKeyWatch();
     this.pendingMute = undefined;
+    this.pendingDeafen = undefined;
     this.lockMuted = false;
     // The share's sound ends first: its stop is written before the helper's
     // leave (a helper that is leaving takes no command), and the withdrawal
@@ -761,6 +773,9 @@ export class VoiceService {
       if (!byKey) this.deps.log('voice: unmute refused: the screen is locked');
       return { ok: false, error: 'locked' };
     }
+    // A mute can arrive between the two helpers. Keep it for the new start
+    // even when the old helper has already stopped taking commands.
+    if (muted && this.switchingCall !== null) this.switchingCall.request.muted = true;
     const intent = { muted };
     const epoch = this.epoch;
     this.pendingMute = intent;
@@ -774,9 +789,17 @@ export class VoiceService {
   }
 
   async setDeafen(deafened: boolean): Promise<VoiceCommandResult> {
-    const r = await this.deps.supervisor.setDeafen(deafened);
-    if (r.ok && this.last !== null) this.last = { ...this.last, deafened };
-    return r;
+    if (deafened && this.switchingCall !== null) this.switchingCall.request.deafened = true;
+    const intent = { deafened };
+    const epoch = this.epoch;
+    this.pendingDeafen = intent;
+    try {
+      const r = await this.deps.supervisor.setDeafen(deafened);
+      if (r.ok && epoch === this.epoch && this.last !== null) this.last = { ...this.last, deafened };
+      return r;
+    } finally {
+      if (this.pendingDeafen === intent) this.pendingDeafen = undefined;
+    }
   }
 
   setDevices(devices: { readonly input?: string; readonly output?: string }): Promise<VoiceCommandResult> {

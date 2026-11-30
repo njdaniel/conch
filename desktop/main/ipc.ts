@@ -81,7 +81,7 @@ export interface IpcDeps {
   readonly profiles: ProfilesApi;
   // Native voice (issue #1374): main's one owner of the helper.
   readonly voice: VoiceApi;
-  readonly privateCalls?: Pick<PrivateCalls, 'act'>;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
   // The installed files replaced under the running app (issue #1600).
   readonly installed: InstalledApi;
   // Opening an invite link (issue #1591).
@@ -235,7 +235,7 @@ interface Handlers {
   readonly files: IpcDeps['files'];
   readonly profiles: ProfilesApi;
   readonly voice: VoiceApi;
-  readonly privateCalls?: Pick<PrivateCalls, 'act'>;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
   readonly installed: InstalledApi;
   readonly invites: InvitesApi;
   readonly notifications: NotificationsApi;
@@ -752,14 +752,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     gesture: true,
   },
   // The person's Leave ends the screen companion too (issue #1579): the page
-  // is told and the DELETE sent before the helper is asked to leave.
+  // is told and the DELETE sent before the helper is asked to leave. A
+  // private call ends on the server as its helper leaves.
   voiceLeave: {
     limit: 60,
     maxBytes: 0,
     parse: none,
-    run: async ({ voice, companion }) => {
+    run: async ({ voice, companion, privateCalls }) => {
       const ended = companion.end('leave');
-      const view = await voice.leave();
+      const view = await (privateCalls?.leaveVoice() ?? voice.leave());
       await ended;
       return view;
     },

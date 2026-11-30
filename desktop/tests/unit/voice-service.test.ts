@@ -3,12 +3,15 @@
 // reaches a process: argv, environment, teardown, two instances.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { VOICE_CONTROL_STOP_KILL_AFTER_MS, type VoiceControlTalkMode } from '../../../web/src/schema/generated.ts';
+import { VOICE_CONTROL_STOP_KILL_AFTER_MS, type PrivateCallActionRequestV1, type PrivateCallConflictV1, type PrivateCallV1, type VoiceControlTalkMode } from '../../../web/src/schema/generated.ts';
+import { Client, type Exchange, type Send } from '../../main/api/client.ts';
+import { Session } from '../../main/api/session.ts';
 import { diagnosticsLogger, LogRing } from '../../main/diagnostics.ts';
 import { DocumentGate } from '../../main/document.ts';
 import { Lifecycle } from '../../main/lifecycle.ts';
 import { trayModel } from '../../main/tray.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
+import { PrivateCalls } from '../../main/voice/private-calls.ts';
 import { Supervisor, type CommandResult, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
 import { CEILING_ARGS, DESKTOP_MISSED_RELEASE_SECS, ECHO_ARGS, HELPER_ARGS, MUTE_OWNER_ARGS, SHARE_AUDIO_ARGS, VoiceService, type VoiceIdentity, type VoiceSupervisor } from '../../main/voice/service.ts';
 import type { NativeVoiceDevicesResult, NativeVoiceView, VoiceBindingKey, VoiceDeviceKey, VoiceSaveResult } from '../../../web/src/platform/desktop/bridge.ts';
@@ -1022,4 +1025,140 @@ it('asks before replacing channel voice and starts a call without a channel', as
   expect(fake.starts[1]).not.toHaveProperty('channel');
   expect(svc.state()).toMatchObject({ channel: null, call });
   expect((await join()).problem).toBe('busy');
+});
+
+it('carries mute and deafen set during the channel switch prompt into the call helper', async () => {
+  await join();
+  let confirm: (yes: boolean) => void = () => undefined;
+  const prompt = new Promise<boolean>((resolve) => { confirm = resolve; });
+  let ackMute: (ack: CommandResult) => void = () => undefined;
+  vi.spyOn(fake, 'setMute').mockReturnValue(new Promise((resolve) => { ackMute = resolve; }));
+  const joining = svc.joinCall('k3Jx9dQ0mT7vB2nYw5LcRg', { confirm: () => prompt });
+  const muting = svc.setMute(true);
+  expect(await svc.setDeafen(true)).toEqual({ ok: true });
+  expect(svc.state().helper).toMatchObject({ muted: false, deafened: false });
+  confirm(true);
+  expect(await joining).toBe(true);
+  expect(fake.starts[1]).toMatchObject({ muted: true, deafened: true });
+  ackMute({ ok: true });
+  await muting;
+});
+
+it('carries a mute requested between the channel helper stopping and the call helper starting', async () => {
+  await join();
+  let accept: (yes: boolean) => void = () => undefined;
+  const prepare = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+  const joining = svc.joinCall('k3Jx9dQ0mT7vB2nYw5LcRg', { confirm: () => Promise.resolve(true), prepare });
+  await vi.waitFor(() => { expect(prepare).toHaveBeenCalledOnce(); });
+  expect(svc.state().status).toBe('idle');
+  fake.ack = { ok: false, error: 'not-running' };
+  await svc.setMute(true);
+  accept(true);
+  expect(await joining).toBe(true);
+  expect(fake.starts[1]).toMatchObject({ muted: true });
+});
+
+describe('private call teardown', () => {
+  const accepted: PrivateCallV1 = {
+    schema: 'conch.private_call.v1', id: 'c4Kq9ZxT2mWb7LpR1vNs3A', conversation_id: 12,
+    caller_id: 3, callee_id: 5, role: 'callee', state: 'accepted', revision: 2,
+    created_at: '2026-11-19T10:00:00.000Z', join_deadline: '2026-11-19T10:00:42.000Z', selected_here: true,
+  };
+  const ringing: PrivateCallV1 = {
+    schema: accepted.schema, id: accepted.id, conversation_id: accepted.conversation_id,
+    caller_id: accepted.caller_id, callee_id: accepted.callee_id, role: 'callee', state: 'ringing', revision: 1,
+    created_at: accepted.created_at, ring_deadline: '2026-11-19T10:00:40.000Z', selected_here: false,
+  };
+  const ended: PrivateCallV1 = {
+    schema: accepted.schema, id: accepted.id, conversation_id: accepted.conversation_id,
+    caller_id: accepted.caller_id, callee_id: accepted.callee_id, role: 'callee', state: 'ended', revision: 3,
+    created_at: accepted.created_at, reason: 'hangup', ended_at: '2026-11-19T10:00:30.000Z', selected_here: false,
+  };
+  const snapshot = (calls: PrivateCalls, call: PrivateCallV1) => {
+    calls.observe({ kind: 'call_snapshot', snapshot: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, call } });
+  };
+  const coordinator = (client: Pick<Client, 'send'>): PrivateCalls => new PrivateCalls({
+    voice: svc, client: () => client, confirmSwitch: () => Promise.resolve(true), endCompanion: () => Promise.resolve(),
+  });
+  function clientWithFetch(fetch: typeof globalThis.fetch): Client {
+    const session = new Session();
+    session.setOrigin('https://conch.example.org');
+    session.adopt(FAKE_TOKEN);
+    return new Client({ fetch, session });
+  }
+
+  it('hangs up on reset with a deadline and stops media while the server is unresponsive', async () => {
+    let resetSignal: AbortSignal | undefined;
+    const fetch = vi.fn<typeof globalThis.fetch>((_, init) => {
+      const signal = init?.signal;
+      if (signal == null) throw new Error('missing request signal');
+      resetSignal = signal;
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => { reject(new Error('request timed out')); }, { once: true });
+      });
+    });
+    const calls = coordinator(clientWithFetch(fetch));
+    snapshot(calls, accepted);
+    expect(await svc.joinCall(accepted.id, { confirm: () => Promise.resolve(true) })).toBe(true);
+    const reset = calls.reset();
+    expect(svc.state().call).toBeUndefined();
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(url).toBe(`https://conch.example.org/v1/calls/${accepted.id}/hangup`);
+    expect(init?.body).toContain('"revision":2');
+    expect(resetSignal?.aborted).toBe(false);
+    await reset;
+    expect(resetSignal?.reason).toMatchObject({ name: 'TimeoutError' });
+  });
+
+  it('invalidates the answer join before the call helper has a destination', async () => {
+    let releaseIdentity: (identity: VoiceIdentity) => void = () => undefined;
+    const identity = vi.fn(() => new Promise<VoiceIdentity>((resolve) => { releaseIdentity = resolve; }));
+    svc.close();
+    svc = new VoiceService({ locked: () => false, supervisor: fake, oneShot, identity, log: (l) => logs.push(l) });
+    let releaseHangup: (answer: Exchange) => void = () => undefined;
+    const hangup = new Promise<Exchange>((resolve) => { releaseHangup = resolve; });
+    const send = vi.fn((request: Send): Promise<Exchange> => {
+      if (request.op === 'privateCallAnswer') {
+        return Promise.resolve({ kind: 'answer', ok: true, status: 200, body: { call: accepted } });
+      }
+      return hangup;
+    });
+    const calls = coordinator({ send });
+    snapshot(calls, ringing);
+    const answer = calls.act({ action: 'answer', call: ringing.id }, () => true);
+    await vi.waitFor(() => { expect(identity).toHaveBeenCalledOnce(); });
+    expect(svc.state().call).toBeUndefined();
+
+    const end = calls.act({ action: 'end', call: ringing.id }, () => true);
+    expect(send.mock.lastCall?.[0]).toMatchObject({ op: 'privateCallHangup', body: { revision: 2 } });
+    releaseIdentity(id);
+    expect(await answer).toEqual({ ok: false, problem: 'unavailable' });
+    expect(fake.starts).toEqual([]);
+    releaseHangup({ kind: 'answer', ok: true, status: 200, body: { call: ended } });
+    expect(await end).toEqual({ ok: true, call: ended });
+  });
+
+  it('uses the accepted revision from a wire conflict when Cancel races Accept', async () => {
+    const actions: { path: string; revision: number }[] = [];
+    const callerAccepted: PrivateCallV1 = { ...accepted, role: 'caller' };
+    const callerEnded: PrivateCallV1 = { ...ended, role: 'caller' };
+    const conflict: PrivateCallConflictV1 = { code: 'call_state_changed', message: 'call state changed', call: callerAccepted };
+    const fetch: typeof globalThis.fetch = (target, init) => {
+      if (typeof target !== 'string' || typeof init?.body !== 'string') throw new Error('expected a JSON call request');
+      const path = new URL(target).pathname;
+      const { revision } = JSON.parse(init.body) as PrivateCallActionRequestV1;
+      actions.push({ path, revision });
+      return Promise.resolve(path.endsWith('/cancel')
+        ? Response.json(conflict, { status: 409 })
+        : Response.json({ call: callerEnded }));
+    };
+    const calls = coordinator(clientWithFetch(fetch));
+    snapshot(calls, { ...ringing, role: 'caller', selected_here: true });
+    expect(await calls.act({ action: 'end', call: ringing.id }, () => true)).toEqual({ ok: true, call: callerEnded });
+    expect(actions).toEqual([
+      { path: `/v1/calls/${ringing.id}/cancel`, revision: 1 },
+      { path: `/v1/calls/${ringing.id}/hangup`, revision: 2 },
+    ]);
+    expect(fake.starts).toEqual([]);
+  });
 });

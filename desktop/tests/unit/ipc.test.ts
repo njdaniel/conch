@@ -78,7 +78,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const share = new ShareAllowance({ now: () => clock.now, generation: () => gate.generation });
   let owned: ContentsLike = contents;
   const diagnostics = makeDiagnostics?.(ring, log);
-  const privateCalls = { act: record('privateCalls.act') } as unknown as Pick<PrivateCalls, 'act'>;
+  const privateCalls = { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
   const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
     ipc, gate, contents, main, calls, logs, ring, clock, permit, input, share, activation,
