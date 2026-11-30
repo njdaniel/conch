@@ -42,9 +42,10 @@ export class PrivateCalls {
   private readonly calls = new Map<string, PrivateCallV1>();
   private readonly stopped = new Map<string, number>();
   private readonly retired = new Set<string>();
+  private readonly seenCallIds = new Set<string>();
   private readonly openConversations = new Set<number>();
   private binding: AbortController | undefined;
-  private command: { conversation: number; callId: string | null; controller: AbortController } | undefined;
+  private command: { conversation: number; target: CallRevision | null; controller: AbortController } | undefined;
   private capture: AbortController | undefined;
   private closeAlert: (() => void) | undefined;
   private snapshotAt = -Infinity;
@@ -89,6 +90,7 @@ export class PrivateCalls {
     this.calls.clear();
     this.stopped.clear();
     this.retired.clear();
+    this.seenCallIds.clear();
     this.update(idle);
   }
 
@@ -98,12 +100,19 @@ export class PrivateCalls {
     command?.controller.abort();
   }
 
-  private retireCommandFor(callId: string, conversation: number | undefined): boolean {
+  private retireCommandFor(frame: CallRevision, conversation?: number): boolean {
+    const seen = this.seenCallIds.has(frame.id);
+    this.seenCallIds.add(frame.id);
     const command = this.command;
-    if (command === undefined || (conversation !== undefined && command.conversation !== conversation)) return false;
-    // Match invites by DM until the server assigns an attempt ID. For an
-    // action on an existing call, even a frame at the same revision retires it.
-    if (command.callId === null ? conversation === undefined : command.callId !== callId) return false;
+    if (command === undefined) return false;
+    // An unbound invite can only match a newly seen attempt in its DM. Once
+    // bound, only a higher revision of that attempt supersedes the action.
+    if (command.target === null) {
+      if (seen || conversation !== command.conversation) return false;
+      command.target = frame;
+    } else if (frame.id !== command.target.id || frame.revision <= command.target.revision) {
+      return false;
+    }
     this.cancelCommand();
     this.update({ pending: false });
     return true;
@@ -117,9 +126,6 @@ export class PrivateCalls {
   private setCurrent(call: PrivateCallV1 | null): void {
     const previous = this.view.current;
     const revisionChanged = !sameRevision(previous, call);
-    const command = this.command;
-    // A revision-bound action also stops when its attempt leaves the controls.
-    if (command !== undefined && command.callId !== null && command.callId !== call?.id) this.cancelCommand();
     if (previous?.id !== call?.id || !incoming(call)) {
       this.closeAlert?.();
       this.closeAlert = undefined;
@@ -147,8 +153,15 @@ export class PrivateCalls {
     const previous = this.calls.get(call.id);
     if (previous !== undefined && (previous.conversation_id !== call.conversation_id || previous.caller_id !== call.caller_id ||
       previous.callee_id !== call.callee_id || previous.role !== call.role)) return;
-    // Frame matching is independent of whether the call needs a UI update.
-    const retiredCommand = (source === 'stream' || source === 'snapshot') && this.retireCommandFor(call.id, call.conversation_id);
+    // Match frames even when the revision is already reflected in the view.
+    let retiredCommand = false;
+    if (source === 'stream' || source === 'snapshot') {
+      retiredCommand = this.retireCommandFor(call, call.conversation_id);
+    } else {
+      // Remember attempts learned through replies or history, including calls
+      // that ended before their stream frames reached this controller.
+      this.seenCallIds.add(call.id);
+    }
     if (previous !== undefined && (previous.revision >= call.revision || !live(previous))) return;
     if (call.revision < (this.stopped.get(call.id) ?? 0)) return;
 
@@ -189,9 +202,9 @@ export class PrivateCalls {
     if ('disconnected' in event) {
       this.closeAlert?.();
       this.closeAlert = undefined;
-      this.cancelCommand();
+      // The request keeps its original deadline while the stream recovers.
       if (this.view.media === 'joining') this.stopCapture();
-      this.update({ reconnecting: true, pending: false, media: this.capture === undefined ? 'idle' : this.view.media });
+      this.update({ reconnecting: true, media: this.capture === undefined ? 'idle' : this.view.media });
       return;
     }
     const { frame } = event;
@@ -201,7 +214,7 @@ export class PrivateCalls {
         this.record(frame.call, 'stream');
         break;
       case 'conch.private_call_stop_ringing.v1': {
-        this.retireCommandFor(frame.call_id, this.calls.get(frame.call_id)?.conversation_id);
+        this.retireCommandFor({ id: frame.call_id, revision: frame.revision });
         if (frame.revision <= (this.stopped.get(frame.call_id) ?? 0)) return;
         this.stopped.set(frame.call_id, frame.revision);
         const call = this.view.current;
@@ -286,20 +299,21 @@ export class PrivateCalls {
       this.stopCapture();
       this.update({ media: 'idle' });
     }
-    await this.request(call.conversation_id, call.id, async (signal) => {
+    await this.request(call.conversation_id, call, async (signal) => {
       if (leaveVoice !== undefined) await leaveVoice();
-      if (signal.aborted || !this.isCurrent(call)) return undefined;
+      // The server checks the targeted revision even if the stream is reconnecting.
+      if (signal.aborted) return undefined;
       return this.api.action(this.scope, call.id, action, request, signal);
     });
   }
 
   private async request(
     conversation: number,
-    callId: string | null,
+    target: CallRevision | null,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
   ): Promise<void> {
     if (this.binding === undefined || this.command !== undefined) return;
-    const command = { conversation, callId, controller: new AbortController() };
+    const command = { conversation, target, controller: new AbortController() };
     this.command = command;
     const { signal } = command.controller;
     this.update({ pending: true, problem: null, unavailableFor: null });
@@ -317,10 +331,12 @@ export class PrivateCalls {
       }
 
       const call = reply.value.call;
-      if (!this.belongs(call) || call.conversation_id !== conversation || (callId !== null && call.id !== callId)) {
+      if (!this.belongs(call) || call.conversation_id !== conversation || (command.target !== null && call.id !== command.target.id)) {
         throw new Error('Call response did not match the request');
       }
+      command.target ??= call;
       if (call.state === 'unavailable') {
+        this.seenCallIds.add(call.id);
         this.update({ unavailableFor: conversation });
         return;
       }
