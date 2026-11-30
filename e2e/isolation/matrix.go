@@ -68,9 +68,9 @@ type probe struct {
 	contentType  string
 	socket       bool // a WebSocket upgrade (method GET)
 	ticket       bool // with a ticket rather than the bearer
-	// frame waits, once upgraded, for the socket's first frame, the
-	// document it sends on connect, and answers with it as the body.
-	frame bool
+	// frame is the one-based index of the socket frame to read as the body.
+	// Zero checks the handshake alone.
+	frame int
 	// headers replace the client's own (requestWith); "" removes one.
 	headers map[string]string
 }
@@ -990,15 +990,25 @@ func (w *world) send(a api, p probe) (result, error) {
 		}
 		if f != nil {
 			defer f.close()
-			if !p.frame {
+			if p.frame == 0 {
 				return result{status: http.StatusSwitchingProtocols}, nil
 			}
-			if err := waitFor(p.path+" to send its first frame", 10*time.Second, func() (bool, string) {
-				return len(f.received()) > 0, "no frame"
+			if err := waitFor(p.path+" to send its initial frames", 10*time.Second, func() (bool, string) {
+				frames := len(f.received())
+				return frames >= p.frame, fmt.Sprintf("%d of %d frames", frames, p.frame)
 			}); err != nil {
 				return result{}, err
 			}
-			return result{status: http.StatusSwitchingProtocols, body: f.received()[0]}, nil
+			frames := f.received()
+			if path == personPath {
+				if err := checkPersonHello(frames[0]); err != nil {
+					return result{}, err
+				}
+				if leaks := w.leaks(frames[0], asked{}); len(leaks) > 0 {
+					return result{}, fmt.Errorf("person stream hello holds %s", strings.Join(leaks, "; "))
+				}
+			}
+			return result{status: http.StatusSwitchingProtocols, body: frames[p.frame-1]}, nil
 		}
 		return result(r), nil
 	}

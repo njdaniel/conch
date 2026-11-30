@@ -373,18 +373,45 @@ func (w *world) revoke(v *voiceA, bounds voiceBounds) ([]timing, error) {
 		return nil, err
 	}
 
-	// 1. One of her credentials: ann signs in a second time and holds every
-	// socket variant with that credential too, and the operator revokes it
-	// alone. It holds no voice session, so the room is not rotated and her
+	// 1. The operator issues Ann another credential. It is refused on DM
+	// routes, but holds the channel and occupancy sockets until revoked.
+	// It holds no voice session, so the room is not rotated and her
 	// participant stays for step 2.
 	second, err := w.secondCredential(ann)
 	if err != nil {
 		return nil, err
 	}
-	if err := w.checkDMMessageCredentials(ann, second); err != nil {
-		return nil, fmt.Errorf("DM message routes: %w", err)
+	if err := w.checkDMParticipantRefused(second, personNotOwn); err != nil {
+		return nil, fmt.Errorf("DM routes using Ann's act-as credential: %w", err)
 	}
-	w.h.say("ok   DM messages: all four routes refused Ann's act-as credential and her revoked self-issued sign-in on her own conversation")
+	// A self-issued sign-in is needed for the live person stream. Revoke
+	// this sign-in separately so Ann's primary credential remains usable.
+	dmSignIn, err := w.liveDMSignIn(ann)
+	if err != nil {
+		return nil, err
+	}
+	dmFeed, dmTicket, err := holdPerson(dmSignIn)
+	if err != nil {
+		return nil, err
+	}
+	dmFeeds := []*feed{dmFeed}
+	dmTiming, err := w.measure("revoke Ann's own DM sign-in", []holder{{m: dmSignIn, sockets: dmFeeds}}, bounds, func() error {
+		return w.op.call(http.MethodDelete, "/v1/credentials/"+id(dmSignIn.credID), nil, nil)
+	})
+	if err != nil {
+		return nil, err
+	}
+	if err := closedAllRevoked(dmFeeds); err != nil {
+		return nil, err
+	}
+	if err := checkPersonTicketRevoked(dmSignIn, dmTicket); err != nil {
+		return nil, fmt.Errorf("revoked person ticket for Ann: %w", err)
+	}
+	if err := w.checkDMParticipantRefused(dmSignIn, dmInvalidCredential); err != nil {
+		return nil, fmt.Errorf("DM routes using Ann's revoked sign-in: %w", err)
+	}
+	out = append(out, dmTiming)
+	w.h.say("ok   DMs: Ann's act-as credential was refused on her own conversation; her revoked sign-in lost every member DM route, the person stream and its unspent ticket")
 	secondPush, err := w.registerPush(second.api, w.aName("pushsecond"), true)
 	if err != nil {
 		return nil, fmt.Errorf("ann's second credential registers for push: %w", err)
@@ -474,6 +501,11 @@ func (w *world) revoke(v *voiceA, bounds voiceBounds) ([]timing, error) {
 	}
 
 	// 2. The tester herself.
+	person, personTicket, err := holdPerson(ann)
+	if err != nil {
+		return nil, err
+	}
+	tester.sockets = append(tester.sockets, person)
 	t, err = w.measure("disable the tester (ann)", []holder{tester}, bounds, func() error {
 		return w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/disable", ann.id), nil, nil)
 	})
@@ -482,6 +514,15 @@ func (w *world) revoke(v *voiceA, bounds voiceBounds) ([]timing, error) {
 	}
 	if err := closedRevoked(tester.sockets); err != nil {
 		return nil, err
+	}
+	if err := closedAllRevoked([]*feed{person}); err != nil {
+		return nil, err
+	}
+	if err := checkPersonTicketRevoked(ann, personTicket); err != nil {
+		return nil, fmt.Errorf("person ticket for Ann after she was disabled: %w", err)
+	}
+	if err := w.checkDMParticipantRefused(ann, dmInvalidCredential); err != nil {
+		return nil, fmt.Errorf("DM routes after Ann was disabled: %w", err)
 	}
 	out = append(out, t)
 	if status, _, err := ann.api.do(http.MethodGet, "/v1/whoami", nil); err != nil {

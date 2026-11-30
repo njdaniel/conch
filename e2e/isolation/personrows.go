@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -20,25 +21,23 @@ import (
 // own_sign_in_required, with the bearer and with a ticket. That refusal is the
 // end-to-end proof that a credential made on someone's behalf (the act-as
 // kind) cannot open the stream; it stays an expectation of the row, not a
-// property to loosen. The first frame is the stream's hello, a document of the stream's
-// own that holds an instance id and nothing else, so no marker of A's can be
-// in it (the marker scan reads every body the matrix keeps). The DM frames
-// that follow the hello are covered by the server's person stream tests
-// until the DM store (#2017) installs its source.
+// property to loosen. The first frame is the stream's hello, which holds an
+// instance id and nothing else. The second is the DM snapshot, checked for
+// the caller's own conversations and scanned for A's markers.
 
 // personPath is the person stream.
 const personPath = "/v1/events/person/ws"
 
 // personSock is the request that opens the person stream: it takes no
-// channel, and its row reads the first frame, the hello.
+// channel, and its row checks the hello and the DM snapshot.
 func personSock(ticket bool) probe {
-	return probe{method: http.MethodGet, path: personPath, socket: true, ticket: ticket, frame: true}
+	return probe{method: http.MethodGet, path: personPath, socket: true, ticket: ticket, frame: 2}
 }
 
 // checkPersonHello is the person rows' own check: the first frame is a valid
 // hello and nothing more (no field it does not declare), so the stream
 // opens with nothing of anyone else's.
-func checkPersonHello(_ *world, _ api, body []byte) error {
+func checkPersonHello(body []byte) error {
 	var hello schema.PersonStreamHelloV1
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
@@ -54,9 +53,34 @@ var personNotOwn = answer{http.StatusForbidden, schema.ErrorCodeOwnSignInRequire
 // personMatrixRows are the rows of the person stream.
 func personMatrixRows() []row {
 	return []row{
-		{route: "GET /v1/events/person/ws", what: "opens her own person stream", own: true, inspect: checkPersonHello, withoutPassword: personNotOwn,
+		{route: "GET /v1/events/person/ws", what: "opens her own person stream", own: true, inspect: checkDMSnapshot, withoutPassword: personNotOwn,
 			probe: func(*world, subject) probe { return personSock(false) }},
-		{route: "GET /v1/events/person/ws", what: "opens her own person stream with a ticket", own: true, inspect: checkPersonHello, withoutPassword: personNotOwn,
+		{route: "GET /v1/events/person/ws", what: "opens her own person stream with a ticket", own: true, inspect: checkDMSnapshot, withoutPassword: personNotOwn,
 			probe: func(*world, subject) probe { return personSock(true) }},
 	}
+}
+
+// holdPerson keeps a live stream and one unspent ticket for the revocation checks.
+func holdPerson(m *member) (*feed, string, error) {
+	f, refused, err := dialSocket(m.api, m.name+"'s person stream", personPath, url.Values{}, true)
+	if err != nil {
+		return nil, "", err
+	}
+	if f == nil {
+		return nil, "", fmt.Errorf("%s's person stream was refused with %d", m.name, refused.status)
+	}
+	ticket, err := m.api.ticket()
+	return f, ticket, err
+}
+
+func checkPersonTicketRevoked(m *member, ticket string) error {
+	f, refused, err := dialWithTicket(m.api, m.name+"'s kept person ticket", personPath, url.Values{}, ticket)
+	if err != nil {
+		return err
+	}
+	if f != nil {
+		f.close()
+		return fmt.Errorf("%s's kept ticket opened a person stream", m.name)
+	}
+	return checkRefusal(result(refused), dmInvalidCredential, asked{})
 }

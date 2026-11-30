@@ -36,7 +36,7 @@ const occupancyPath = "/v1/voice/occupancy/ws"
 // occupancySock is the request that opens the occupancy socket: it takes no
 // channel. Its row reads the first frame, the document sent on connect.
 func occupancySock(ticket bool) probe {
-	return probe{method: http.MethodGet, path: occupancyPath, socket: true, ticket: ticket, frame: true}
+	return probe{method: http.MethodGet, path: occupancyPath, socket: true, ticket: ticket, frame: 1}
 }
 
 // openOccupancy opens, as m, the occupancy socket with the bearer and with a

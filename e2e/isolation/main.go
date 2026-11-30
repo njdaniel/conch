@@ -298,6 +298,10 @@ func run(h *harness) (summary, error) {
 	total += n
 	h.say("ok   matrix: %d rows as each of two B members (one invited, one made by the operator) and %d as B's agent, %d requests; every refusal as stated and the same as for a thing that never existed, every success B's own, and no body or header with anything of A",
 		len(matrixRows()), len(agentRows()), total)
+	if err := w.checkDMOperator(); err != nil {
+		return sum, fmt.Errorf("DM isolation for the operator: %w", err)
+	}
+	h.say("ok   DMs: manage_channels grants no access to the other pair by id, in the inbox or on the person stream")
 	sort.Strings(w.onBehalf)
 	h.say("     acting as an A member on B's own channel and approval was answered: %s", strings.Join(slices.Compact(w.onBehalf), ", "))
 	n, codes, err := w.runMCP()

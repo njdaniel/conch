@@ -1,0 +1,196 @@
+// #2035: local password sign-ins, discovery, live DMs and persisted read
+// marks. A separate conchd lets us restart on the same SQLite database
+// without disturbing the community shared by the other browser specs.
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { closeSync, mkdtempSync, openSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { Page, WebSocketRoute } from '@playwright/test';
+import { createChannelResponse, redeemInviteResponseV1, type CreateChannelRequest, type RedeemInviteRequestV2 } from '../src/schema/generated';
+import { makeMemberLink } from './api';
+import { accountPassword, channelButton, expect, signInWithPassword, statusLine, test } from './fixtures';
+import { ok, repoRoot, safePath } from './world';
+
+const dmInbox = (page: Page) => page.getByRole('navigation', { name: 'Direct messages' });
+const dmRow = (page: Page, peer: string) => dmInbox(page).getByRole('button', { name: new RegExp(`^${peer}\\b`) });
+const transcript = (page: Page, peer: string) => page.getByRole('region', { name: `Conversation with ${peer}` });
+const channel = 'dm-lobby';
+const personPath = '/v1/events/person/ws';
+
+async function messageFromMembers(page: Page, peer: string): Promise<void> {
+  const members = page.getByRole('button', { name: 'Members', exact: true });
+  if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
+  await page.getByRole('region', { name: 'Members list' }).getByRole('button', { name: `Message ${peer}`, exact: true }).click();
+}
+
+async function sendDM(page: Page, peer: string, body: string): Promise<void> {
+  const reply = page.waitForResponse((r) =>
+    r.request().method() === 'POST' && /^\/v1\/dms\/\d+\/messages$/.test(new URL(r.url()).pathname));
+  const conversation = transcript(page, peer);
+  await conversation.getByLabel(`Message to ${peer}`).fill(body);
+  await conversation.getByRole('button', { name: 'Send', exact: true }).click();
+  expect((await reply).ok(), `send "${body}"`).toBe(true);
+}
+
+async function expectUnread(page: Page, peer: string, count: number): Promise<void> {
+  const row = dmRow(page, peer);
+  const heading = dmInbox(page).getByRole('heading', { name: /^Direct messages/ });
+  await expect(row).toBeVisible();
+  if (count === 0) {
+    await expect(row).not.toContainText('unread');
+    await expect(heading).toHaveText('Direct messages');
+  } else {
+    const badge = `${String(count)} unread`;
+    await expect(row.getByText(badge, { exact: true })).toBeVisible();
+    await expect(heading.getByText(badge, { exact: true })).toBeVisible();
+  }
+}
+
+async function expectHistory(page: Page, peer: string, bodies: readonly string[]): Promise<void> {
+  const log = transcript(page, peer).getByRole('log', { name: 'Messages' });
+  await expect(log.getByRole('listitem')).toHaveCount(bodies.length);
+  for (const [index, body] of bodies.entries()) {
+    await expect(log.getByRole('listitem').nth(index).getByText(body, { exact: true })).toBeVisible();
+  }
+}
+
+test('#2035 local DMs recover unread and history after a socket drop, reload and conchd restart', async ({ meet, secrets, world }) => {
+  const dir = mkdtempSync(join(world.root, 'local-dms-'));
+  const data = join(dir, 'data');
+  const conchd = join(world.root, 'bin', 'conchd');
+  // A clean environment leaves every optional server integration off,
+  // including LiveKit, regardless of what the developer has configured.
+  const env = { PATH: safePath(), HOME: dir, XDG_CONFIG_HOME: join(dir, 'config'), TMPDIR: join(world.root, 'tmp') };
+  const boot = spawnSync(conchd, ['bootstrap-operator', '--data', data, '--name', 'dm-operator'], {
+    cwd: dir, env, encoding: 'utf8', timeout: 20_000,
+  });
+  if (boot.status !== 0) throw new Error(`local DM operator bootstrap failed: ${boot.stderr}`);
+  const token = boot.stdout.trim();
+  expect(token).toBeTruthy();
+  secrets.push(token);
+
+  let child: ChildProcess | undefined;
+  async function start(listen: string, logName: string): Promise<string> {
+    const logPath = join(dir, logName);
+    const log = openSync(logPath, 'a');
+    try {
+      child = spawn(conchd, ['serve', '--listen', listen, '--data', data, '--web-dir', join(repoRoot, 'web', 'dist')], {
+        cwd: dir, env, stdio: ['ignore', log, log],
+      });
+    } finally {
+      closeSync(log);
+    }
+    let origin = '';
+    await expect.poll(async () => {
+      const address = /conchd \S+ listening on (\S+:\d+) /.exec(readFileSync(logPath, 'utf8'))?.[1];
+      if (address === undefined) return false;
+      origin = `http://${address}`;
+      const health = await fetch(`${origin}/healthz`, { signal: AbortSignal.timeout(2_000) }).catch(() => undefined);
+      return health?.ok === true;
+    }, { message: `conchd is healthy (log: ${logPath})`, timeout: 20_000 }).toBe(true);
+    return origin;
+  }
+
+  try {
+    const origin = await start('127.0.0.1:0', 'conchd.log');
+    const local = { ...world, origin, appUrl: `${origin}/app/` };
+    const lobby: CreateChannelRequest = { name: channel };
+    await ok(local, token, 'POST', '/v0/channels', createChannelResponse, lobby);
+    const { code } = await makeMemberLink(local, token, { kind: 'member', max_uses: 2, landing_channels: [channel] });
+    secrets.push(code);
+    const [aliceName, bobName] = ['dm-alice', 'dm-bob'];
+    for (const name of [aliceName, bobName]) {
+      const request: RedeemInviteRequestV2 = { code, name, password: accountPassword };
+      const joined = await ok(local, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, request);
+      secrets.push(joined.token);
+    }
+
+    const options = { viewport: { width: 1440, height: 900 }, serviceWorkers: 'block' } as const;
+    const alice = await meet(options);
+    const bob = await meet(options);
+    // Cloud is unreachable from either client. Only this conchd can receive
+    // an HTTP request or a WebSocket upgrade from these contexts.
+    const socketOrigin = origin.replace('http:', 'ws:');
+    for (const person of [alice, bob]) {
+      await person.context.route((url) => url.origin !== origin, (route) => route.abort('internetdisconnected'));
+      await person.context.routeWebSocket((url) => url.origin !== socketOrigin, (ws) => ws.close());
+    }
+
+    let online = true;
+    let bobSocket: { page: WebSocketRoute; server: WebSocketRoute } | undefined;
+    await bob.page.routeWebSocket((url) => url.origin === socketOrigin && url.pathname === personPath, async (ws) => {
+      if (!online) {
+        await ws.close();
+        return;
+      }
+      bobSocket = { page: ws, server: ws.connectToServer() };
+    });
+
+    const signIn = async (page: Page, name: string) => {
+      await page.goto(local.appUrl);
+      await signInWithPassword(page, name);
+      await expect(statusLine(page)).toContainText(name);
+      await expect(statusLine(page)).toContainText('Connected');
+      const session = await page.evaluate(() => window.localStorage.getItem('conch.web.token'));
+      if (session === null) throw new Error(`${name} has no browser credential`);
+      secrets.push(session);
+      await expect(page.getByRole('region', { name: 'Voice' })).toContainText('Voice is not set up on this server');
+      await expect(dmInbox(page).getByLabel('Who can message me')).toHaveValue('everyone');
+    };
+    await signIn(alice.page, aliceName);
+    await signIn(bob.page, bobName);
+    await bob.page.bringToFront();
+
+    // Alice finds Bob in the members list. Bob's inbox gets a row when Alice
+    // actually sends. His Message action opens the same conversation.
+    await messageFromMembers(alice.page, bobName);
+    await expect(transcript(alice.page, bobName).getByText(`No messages yet. Say hello to ${bobName}.`)).toBeVisible();
+    await expect(dmRow(bob.page, aliceName)).toHaveCount(0);
+    const first = 'Hello from Alice';
+    const reply = 'Hello from Bob';
+    await sendDM(alice.page, bobName, first);
+    await expectUnread(bob.page, aliceName, 1);
+    await messageFromMembers(bob.page, aliceName);
+    await expectHistory(bob.page, aliceName, [first]);
+    await expectUnread(bob.page, aliceName, 0);
+    await sendDM(bob.page, aliceName, reply);
+    await expectHistory(alice.page, bobName, [first, reply]);
+    await channelButton(bob.page, channel).click();
+
+    // Drop Bob's actual person socket and refuse retries until reload.
+    // Alice can keep sending while Bob is still on the channel page.
+    const dropped = bobSocket;
+    if (dropped === undefined) throw new Error("Bob's person socket never connected");
+    online = false;
+    await Promise.all([dropped.page.close({ code: 1012 }), dropped.server.close({ code: 1012 })]);
+    const missed = ['Alice while the socket is down', 'Another message while away'];
+    for (const body of missed) await sendDM(alice.page, bobName, body);
+    online = true;
+    await bob.page.reload();
+    await expect.poll(() => bobSocket !== dropped, { message: "Bob's person socket reconnects" }).toBe(true);
+    await expectUnread(bob.page, aliceName, 2);
+    await dmRow(bob.page, aliceName).click();
+    const beforeRestart = [first, reply, ...missed];
+    await expectHistory(bob.page, aliceName, beforeRestart);
+    await expectUnread(bob.page, aliceName, 0);
+    await channelButton(bob.page, channel).click();
+
+    // Leave one unread message. After restart the first four must still
+    // count as read, and the full history must load once and in order.
+    const last = 'Alice just before the server restarts';
+    await sendDM(alice.page, bobName, last);
+    await expectUnread(bob.page, aliceName, 1);
+    const served = child;
+    if (served === undefined) throw new Error('no running conchd to restart');
+    served.kill('SIGTERM');
+    await expect.poll(() => served.exitCode !== null || served.signalCode !== null, { message: 'conchd has stopped' }).toBe(true);
+    expect(await start(new URL(origin).host, 'conchd-restart.log')).toBe(origin);
+
+    await bob.page.reload();
+    await expectUnread(bob.page, aliceName, 1);
+    await dmRow(bob.page, aliceName).click();
+    await expectHistory(bob.page, aliceName, [...beforeRestart, last]);
+    await expectUnread(bob.page, aliceName, 0);
+  } finally {
+    child?.kill('SIGKILL');
+  }
+});
