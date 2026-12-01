@@ -3,7 +3,8 @@
 import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
 import type { NativeVoiceView, PrivateCallIntent, PrivateCallResult } from '../../../web/src/platform/desktop/bridge.ts';
-import type { PrivateCallConflictV1, PrivateCallV1 } from '../../../web/src/schema/generated.ts';
+import { privateCallConflictV1, type PrivateCallConflictV1, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
+import { fromServer } from '../../../web/src/schema/validate.ts';
 import type { PersonFrame } from '../../../web/src/state/personStream.ts';
 import type { Client } from '../api/client.ts';
 import { validCallId } from '../../shared/private-call.ts';
@@ -247,10 +248,12 @@ export class PrivateCalls {
     const params = { call: call.id };
     const reply = await client.send({ op, params, body: { action_id, revision: call.revision }, signal });
     if (!current() || reply.kind !== 'answer' || reply.status !== 409) return;
+    // The client can also return a generic error document for a 409.
+    if (fromServer(privateCallConflictV1)(reply.body).length !== 0) return;
     // Accept can win the race with Cancel or Decline. Match the controller's
     // one retry with the same action ID and the revision from the conflict.
-    const conflict = reply.body as PrivateCallConflictV1 | undefined;
-    if (conflict?.code !== 'call_state_changed' || conflict.call.id !== call.id ||
+    const conflict = reply.body as PrivateCallConflictV1;
+    if (conflict.code !== 'call_state_changed' || conflict.call.id !== call.id ||
       conflict.call.conversation_id !== call.conversation_id || conflict.call.role !== call.role) return;
     const latest = conflict.call;
     const retry = latest.state === 'accepted' || latest.state === 'active' ? 'hangupPrivateCall' : latest.state === 'ringing' ? op : undefined;

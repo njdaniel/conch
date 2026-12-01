@@ -417,8 +417,9 @@ export class PrivateCalls {
     if (!allowed) return;
 
     const request = { action_id: newClientNonce(), revision: call.revision };
-    if (action !== 'accept' && (this.nativeCapture !== undefined || action === 'hangup' && this.view.media === 'joining')) {
-      // Disarm before signaling, including when the peer's Accept wins.
+    if (action !== 'accept') {
+      // Stop local media and release any permit before signaling. A stalled
+      // request or an Accept that wins the race must leave audio off.
       this.stopCapture();
       if (this.view.media !== 'idle') this.update({ media: 'idle' });
     }

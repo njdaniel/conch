@@ -1155,6 +1155,18 @@ describe('private call teardown', () => {
     expect(resetSignal?.reason).toMatchObject({ name: 'TimeoutError' });
   });
 
+  it('finishes call cleanup when the server returns a generic state conflict without a call', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(() =>
+      Promise.resolve(Response.json({ code: 'call_state_changed', message: 'call state changed' }, { status: 409 })));
+    const calls = coordinator(clientWithFetch(fetch));
+    snapshot(calls, accepted);
+    expect(await svc.joinCall(accepted.id, { confirm: () => Promise.resolve(true) })).toBe(true);
+
+    await expect(calls.reset()).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`https://conch.example.org/v1/calls/${accepted.id}/hangup`, expect.any(Object));
+    expect(svc.state().call).toBeUndefined();
+  });
+
   it('invalidates the answer join before the call helper has a destination', async () => {
     let releaseIdentity: (identity: VoiceIdentity) => void = () => undefined;
     const identity = vi.fn(() => new Promise<VoiceIdentity>((resolve) => { releaseIdentity = resolve; }));
