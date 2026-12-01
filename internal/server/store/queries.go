@@ -528,6 +528,29 @@ func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, 
 	return AuditEvent{ID: id, Actor: actor, Action: action, Subject: subject, Detail: detail, CreatedAt: at}, nil
 }
 
+// RecordAuditExport appends the audit row of an export (AuditExported) after
+// asking, in the write's own transaction, that the actor still holds
+// read_audit_log (G04): the route guard asked it before the export began, and
+// a permission removed since refuses the export before its first byte. A
+// system actor (a server run with --auth off) names no principal and is not
+// asked, as before. The refusal is a *PermissionError wrapping
+// ErrPermissionDenied.
+func (s *Store) RecordAuditExport(ctx context.Context, actor, detail string) (AuditEvent, error) {
+	at := time.Now()
+	var out AuditEvent
+	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermReadAuditLog); err != nil {
+			return err
+		}
+		if err := appendAuditEventTx(ctx, tx, actor, AuditExported, "", detail, at); err != nil {
+			return err
+		}
+		out = AuditEvent{Actor: actor, Action: AuditExported, Detail: detail, CreatedAt: at}
+		return nil
+	})
+	return out, err
+}
+
 // LastAuditEvent returns the most recent audit event with the given action,
 // or ErrNotFound when there is none.
 func (s *Store) LastAuditEvent(ctx context.Context, action string) (AuditEvent, error) {

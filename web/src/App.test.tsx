@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import { conversation, fixture, snapshot } from './dm/testkit';
@@ -96,6 +96,12 @@ function signIn(token = secret) {
   fireEvent.change(field, { target: { value: token } });
   fireEvent.click(screen.getByRole('button', { name: 'Use credential' }));
 }
+
+// Each of these tests mounts the whole app and waits on several renders in
+// turn; under full-suite load (CI, one core) Testing Library's 1 s default for
+// findBy and waitFor is shorter than that chain, though the UI is deterministic.
+// Wait on the real condition, with room.
+configure({ asyncUtilTimeout: 5000 });
 
 beforeEach(() => {
   window.sessionStorage.clear();
@@ -245,7 +251,9 @@ describe('DM credential capability', () => {
     fireEvent.click(row);
     const dm = within(await screen.findByRole('region', { name: 'Private call controls' }));
     act(() => { person.onmessage?.({ data: JSON.stringify({ ...idle, call }) }); });
-    const control = dm.getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+    // The ring is applied once the DM view has taken the snapshot; wait for it
+    // rather than read the button in the same tick as the socket message.
+    const control = await waitFor(() => dm.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }));
     control.focus();
     act(() => { person.onclose?.({ code: 1006 }); });
     expect(dm.getByText('Reconnecting…').getAttribute('role')).toBe('status');

@@ -1379,6 +1379,11 @@ func (s *Store) SetInvitesPaused(ctx context.Context, actor string, paused bool)
 	now := time.Now().Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		changed = false
+		// The route guard asked manage_members; ask again under the write
+		// lock: pausing or resuming invites changes who can be admitted (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		cur, err := invitesPausedTx(ctx, tx)
 		if err != nil {
 			return err
@@ -1418,7 +1423,17 @@ func (s *Store) SetMayInvite(ctx context.Context, actor string, principalID int6
 	now := time.Now().Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		changed = false
-		if err := ownerProtectedTx(ctx, tx, principalID, len(forbidOwner) > 0 && forbidOwner[0]); err != nil {
+		// manage_members again under the write lock, and the actor's owner
+		// mark as this transaction reads it (G04): granting the right to
+		// invite loosens admission.
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
+		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
+		if err != nil {
+			return err
+		}
+		if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
 			return err
 		}
 		var (

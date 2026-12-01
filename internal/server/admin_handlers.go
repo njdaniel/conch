@@ -88,6 +88,32 @@ func (s *Server) adminDoorCaller(ctx context.Context, p store.Principal, subject
 	return c, nil
 }
 
+// adminCredentialAuthority refuses an agent's credential that stands on an
+// issuer who no longer holds the agent's grant (issue #2286): act_as_members
+// never reaches past the operator's own permissions. It is asked after the
+// door's permission check, so a widening that commits between the two reads
+// cannot let one action run on a credential it just revoked. A request with
+// no credential fails closed.
+func (s *Server) adminCredentialAuthority(ctx context.Context, c adminCaller, subject string) *adminRefusal {
+	if !c.agent {
+		return nil
+	}
+	credID, hasCred := credentialIDFrom(ctx)
+	ok := false
+	if hasCred {
+		var err error
+		if ok, err = s.store.CredentialMayUseAgentGrant(ctx, credID, c.p.ID); err != nil {
+			slog.ErrorContext(ctx, "admin door: credential authority check failed", "principal", c.p.ID, "error", err)
+			return doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+		}
+	}
+	if !ok {
+		s.auditAgentDenial(ctx, c.p.ID, subject, schema.CapabilityAdminAct, 0, "credential_issuer_lacks_grant")
+		return doorRefuse(http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+	}
+	return nil
+}
+
 // spend charges the agent's admin.act budget, last, after every check passed.
 func (s *Server) adminSpend(ctx context.Context, c adminCaller, subject string) *adminRefusal {
 	if !c.agent {
@@ -103,11 +129,14 @@ func (s *Server) adminSpend(ctx context.Context, c adminCaller, subject string) 
 // gated reports whether entry raises an approval for c: an agent's gated
 // action, by the catalog's default or its manifest's require_approval.
 // A human at the door is an operator acting for themself: nothing is gated.
-func (c adminCaller) gated(entry adminCatalogEntry) bool {
+//
+// The catalog's default gate is per request for a brake action: applying a
+// brake runs direct, lifting one is gated (issue #2307).
+func (c adminCaller) gated(entry adminCatalogEntry, body json.RawMessage) bool {
 	if !c.agent {
 		return false
 	}
-	return entry.gate == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
+	return entry.gateFor(body) == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
 }
 
 // auditDoor writes one row of the door's trail; a failure is logged, not
@@ -175,6 +204,9 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 		s.auditDenied(ctx, p, subject, r.audit)
 		return schema.AdminActionResultV1{}, 0, r
 	}
+	if refusal := s.adminCredentialAuthority(ctx, c, subject); refusal != nil {
+		return schema.AdminActionResultV1{}, 0, refusal
+	}
 	built, refusal := s.buildAdminRequest(dctx, c, entry, req.Target, req.Params)
 	if refusal != nil {
 		if refusal.audit != "" {
@@ -189,7 +221,7 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	if refusal := s.adminSpend(ctx, c, subject); refusal != nil {
 		return schema.AdminActionResultV1{}, 0, refusal
 	}
-	if c.gated(entry) {
+	if c.gated(entry, built.req.body) {
 		return s.requestAdminAction(ctx, c, entry, built, req.Reason, via)
 	}
 	out, err := s.dispatch(ctx, entry, 0, built.req)
@@ -458,6 +490,10 @@ func (s *Server) runApprovedAction(ctx context.Context, p store.Principal, appro
 		// Only the agent that requested a gated action runs it.
 		return schema.AdminActionResultV1{}, 0, notFound
 	}
+	// Before the claim, so a refused credential does not burn the approval.
+	if refusal := s.adminCredentialAuthority(ctx, c, subject); refusal != nil {
+		return schema.AdminActionResultV1{}, 0, refusal
+	}
 	subjectApproval := fmt.Sprintf("approval:%d", approvalID)
 	action, err := s.store.ClaimAdminAction(ctx, approvalID, p.ID, s.runWindow(c), s.now())
 	var code string
@@ -555,8 +591,8 @@ func (s *Server) adminCatalogFor(ctx context.Context, p store.Principal, subject
 			holds[e.permission] = held
 		}
 		out.Actions = append(out.Actions, schema.AdminCatalogEntryV1{
-			Action: e.action, Route: e.pattern, Permission: e.permission, Gate: e.gate,
-			Held: held, Gated: e.gate == schema.AdminGateApproval || c.gated(e),
+			Action: e.action, Route: e.pattern, Permission: e.permission, Gate: e.listedGate(),
+			Held: held, Gated: e.listedGate() == schema.AdminGateApproval || c.gated(e, nil),
 		})
 	}
 	if c.agent {

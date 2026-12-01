@@ -996,6 +996,7 @@ func (f *presenceFixture) makeAgentOperator(t *testing.T) {
 		Admin:       &schema.AgentAdminV1{ApprovalChannelID: f.ops.ID},
 	}
 	ctx := context.Background()
+	onlyOperatorsDecide(t, f.srv.store, f.ops.ID)
 	if _, _, err := f.srv.store.PutAgentManifest(ctx, "system", f.ids["robo"], req); err != nil {
 		t.Fatal(err)
 	}
