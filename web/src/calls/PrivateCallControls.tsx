@@ -78,7 +78,6 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
   useEffect(() => calls?.watchHistory(conversationId), [calls, conversationId]);
   if (context === null || !context.view.available) return null;
   const { view } = context;
-  const problem = view.problems.get(conversationId);
   const current = !view.reconnecting && view.current?.conversation_id === conversationId ? view.current : null;
   const finished = view.finished.filter((call) => call.conversation_id === conversationId)
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -86,6 +85,7 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
   const lastFinished = finished[0];
   const latest = notice !== undefined && (lastFinished === undefined || Date.parse(notice.created_at) >= Date.parse(lastFinished.created_at))
     ? notice : lastFinished;
+  const problem = view.problems.get(conversationId) ?? (latest === undefined ? undefined : view.problems.get(latest.id));
   const missed = finished.filter((call) => call.role === 'callee' && call.state === 'missed');
   return (
     <section className="dm-call-controls" aria-label="Private call controls">
@@ -126,6 +126,7 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
     (current.selected_here && current.conversation_id !== conversationId));
   const showNotice = current === null && notice !== null && notice !== dismissed && notice.conversation_id !== conversationId &&
     (notice.state !== 'missed' || notice.role === 'caller');
+  const noticeProblem = notice === null ? undefined : context.view.problems.get(notice.id);
   const peer = isIncoming && current !== null ? nameOf?.(current.caller_id) : undefined;
   const invitation = isIncoming ? (peer === undefined ? 'Incoming private call' : `Incoming call from ${peer}`) : undefined;
 
@@ -141,6 +142,7 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
       {showNotice ? (
         <CallBanner restoreFocus={restoreFocus}>
           <p>{describeOutcome(notice)}</p>
+          {noticeProblem === undefined ? null : <p role="alert">{noticeProblem}</p>}
           <button type="button" onClick={() => { setDismissed(notice); }}>Dismiss</button>
         </CallBanner>
       ) : null}
