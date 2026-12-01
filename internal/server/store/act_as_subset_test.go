@@ -255,3 +255,47 @@ func TestSweepForeignIssuedAgentAccess(t *testing.T) {
 		t.Errorf("a second sweep wrote %d summary rows, want it to change nothing (1 in all)", n)
 	}
 }
+
+// TestSweepRunsOnUpgradeFromSchema58: a database at schema 58 holding an
+// operator-issued credential and hook of an agent with admin Permissions is
+// swept by migration 59 when this build opens it; an owner's and the host's
+// are left, and the sweep is audited without a secret.
+func TestSweepRunsOnUpgradeFromSchema58(t *testing.T) {
+	seed := []string{
+		`INSERT INTO principals (id, kind, name, name_key, name_skel, role, owner, voice_allowed, may_invite, created_at) VALUES
+			(1, 'human', 'owner', 'owner', 'owner', 'operator', 1, 1, 0, 1),
+			(2, 'human', 'op', 'op', 'op', 'operator', 0, 1, 1, 2),
+			(3, 'agent', 'bot', 'bot', 'bot', 'member', 0, 0, 0, 3)`,
+		`INSERT INTO channels (id, name, name_key, name_skel, created_at) VALUES (1, 'general', 'general', 'general', 1)`,
+		`INSERT INTO agent_manifests (principal_id, display_name, tier, capabilities, channels, rate_limits, permissions, admin, created_at, updated_at)
+			VALUES (3, 'bot', 'A', '[]', '[]', '[]', '["read_audit_log"]', '', 1, 1)`,
+		`INSERT INTO credentials (id, principal_id, label, token_hash, created_at, issued_by) VALUES
+			(10, 3, 'by operator', 'h10', 1, 2), (11, 3, 'by owner', 'h11', 1, 1), (12, 3, 'by host', 'h12', 1, NULL)`,
+		`INSERT INTO hooks (id, token_hash, label, channel_id, principal_id, created_at, issued_by) VALUES
+			(20, 'hh20', '', 1, 3, 1, 2), (21, 'hh21', '', 1, 3, 1, 1)`,
+	}
+	s, _ := migrateTo(t, agentAccessSweepMigration-1, seed)
+	var version int
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != agentAccessSweepMigration {
+		t.Fatalf("user_version = %d, %v; want %d", version, err, agentAccessSweepMigration)
+	}
+	for _, c := range []struct {
+		table string
+		id    int64
+		want  bool
+	}{{"credentials", 10, true}, {"credentials", 11, false}, {"credentials", 12, false}, {"hooks", 20, true}, {"hooks", 21, false}} {
+		var n int
+		if err := s.db.QueryRow("SELECT COUNT(*) FROM "+c.table+" WHERE id = ? AND revoked_at IS NOT NULL", c.id).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if (n == 1) != c.want {
+			t.Errorf("%s %d revoked = %v, want %v", c.table, c.id, n == 1, c.want)
+		}
+	}
+	if n := countAudit(t, s, AuditAgentAccessRevoked); n != 1 {
+		t.Errorf("%s rows = %d, want 1", AuditAgentAccessRevoked, n)
+	}
+	if n, h := countAudit(t, s, "credential_revoked"), countAudit(t, s, "hook_revoked"); n != 1 || h != 1 {
+		t.Errorf("credential_revoked=%d hook_revoked=%d, want 1 and 1", n, h)
+	}
+}

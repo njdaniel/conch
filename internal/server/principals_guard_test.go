@@ -166,7 +166,7 @@ var principalReads = []principalRead{
 	{"store/invites_v2.go", "Store.ListMemberLinks", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "inviteJoinersTx", 1, readOperatorOrMaker},
 	{"store/manifests.go", "Store.CountAgentsWithoutManifest", 1, readOperatorOrMaker},
-	{"store/manifests.go", "Store.PutAgentManifest", 1, readOwnOrInternal},
+	{"store/manifests.go", "Store.PutAgentManifestRevoking", 1, readOwnOrInternal},
 	// #2286: the subset rule reads a target's kind and an issuer's owner mark
 	// to decide a refusal; neither is returned to anyone.
 	{"store/act_as_subset.go", "agentGrantTx", 1, readOwnOrInternal},

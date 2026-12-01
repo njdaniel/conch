@@ -84,25 +84,34 @@ func (s *Server) adminDoorCaller(ctx context.Context, p store.Principal, subject
 		s.auditAgentDenial(ctx, p.ID, subject, schema.CapabilityAdminAct, 0, "no_admin_grant")
 		return c, doorRefuse(http.StatusForbidden, errForbidden.Code, errForbidden.Message)
 	}
-	// The grant runs only on a credential that stands on the agent's own
-	// provisioning, the host, an owner, or an issuer who still holds what the
-	// grant holds (issue #2286): act_as_members never reaches past the
-	// operator's own permissions. No credential on the request fails closed.
+	c.manifest, c.admin = m, *m.Admin
+	return c, nil
+}
+
+// adminCredentialAuthority refuses an agent's credential that stands on an
+// issuer who no longer holds the agent's grant (issue #2286): act_as_members
+// never reaches past the operator's own permissions. It is asked after the
+// door's permission check, so a widening that commits between the two reads
+// cannot let one action run on a credential it just revoked. A request with
+// no credential fails closed.
+func (s *Server) adminCredentialAuthority(ctx context.Context, c adminCaller, subject string) *adminRefusal {
+	if !c.agent {
+		return nil
+	}
 	credID, hasCred := credentialIDFrom(ctx)
 	ok := false
 	if hasCred {
-		var cerr error
-		if ok, cerr = s.store.CredentialMayUseAgentGrant(ctx, credID, p.ID); cerr != nil {
-			slog.ErrorContext(ctx, "admin door: credential authority check failed", "principal", p.ID, "error", cerr)
-			return c, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+		var err error
+		if ok, err = s.store.CredentialMayUseAgentGrant(ctx, credID, c.p.ID); err != nil {
+			slog.ErrorContext(ctx, "admin door: credential authority check failed", "principal", c.p.ID, "error", err)
+			return doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
 		}
 	}
 	if !ok {
-		s.auditAgentDenial(ctx, p.ID, subject, schema.CapabilityAdminAct, 0, "credential_issuer_lacks_grant")
-		return c, doorRefuse(http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+		s.auditAgentDenial(ctx, c.p.ID, subject, schema.CapabilityAdminAct, 0, "credential_issuer_lacks_grant")
+		return doorRefuse(http.StatusForbidden, errForbidden.Code, errForbidden.Message)
 	}
-	c.manifest, c.admin = m, *m.Admin
-	return c, nil
+	return nil
 }
 
 // spend charges the agent's admin.act budget, last, after every check passed.
@@ -191,6 +200,9 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 		r.audit = schema.ErrorCodePermissionDenied + " permission=" + string(named)
 		s.auditDenied(ctx, p, subject, r.audit)
 		return schema.AdminActionResultV1{}, 0, r
+	}
+	if refusal := s.adminCredentialAuthority(ctx, c, subject); refusal != nil {
+		return schema.AdminActionResultV1{}, 0, refusal
 	}
 	built, refusal := s.buildAdminRequest(dctx, c, entry, req.Target, req.Params)
 	if refusal != nil {
@@ -474,6 +486,10 @@ func (s *Server) runApprovedAction(ctx context.Context, p store.Principal, appro
 	if !c.agent {
 		// Only the agent that requested a gated action runs it.
 		return schema.AdminActionResultV1{}, 0, notFound
+	}
+	// Before the claim, so a refused credential does not burn the approval.
+	if refusal := s.adminCredentialAuthority(ctx, c, subject); refusal != nil {
+		return schema.AdminActionResultV1{}, 0, refusal
 	}
 	subjectApproval := fmt.Sprintf("approval:%d", approvalID)
 	action, err := s.store.ClaimAdminAction(ctx, approvalID, p.ID, s.runWindow(c), s.now())

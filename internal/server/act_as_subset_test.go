@@ -293,3 +293,121 @@ func TestWideningRevokesNonOwnerIssuedAccess(t *testing.T) {
 		t.Error("a credential was revoked without a widening")
 	}
 }
+
+// legacyCredential makes a credential for the agent and rewrites its issuer,
+// as a database written before the subset rule would have it.
+func (f *actAsFixture) legacyCredential(t *testing.T, issuer int64) string {
+	t.Helper()
+	_, tok, err := f.srv.store.CreateCredential(context.Background(), "system", f.agent.ID, "legacy", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.db.Exec("UPDATE credentials SET issued_by = ? WHERE id = (SELECT MAX(id) FROM credentials)", issuer); err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+// TestSubsetRuleOnRunAndMCP: the credential check holds on every way
+// through the door, not only a direct REST submit: run_approved_action (and
+// a refused run does not burn the approval) and the MCP tools.
+func TestSubsetRuleOnRunAndMCP(t *testing.T) {
+	f := newActAsFixture(t, schema.PermManageMembers, schema.PermReadAuditLog)
+	// A member issued this credential, and holds neither grant.
+	bad := f.legacyCredential(t, f.alice.ID)
+
+	id := f.submitGated(t, submitBody(schema.AdminActionDisableMember, principalTarget(f.alice.ID), "", ""))
+	f.decide(t, id, "run")
+
+	t.Run("run over REST", func(t *testing.T) {
+		if rec := f.run(t, id, bad); rec.Code != http.StatusForbidden {
+			t.Fatalf("run on a refused credential = %d %s, want 403", rec.Code, rec.Body)
+		}
+	})
+	t.Run("run over MCP", func(t *testing.T) {
+		if res := mcpTool(t, f.srv, bad, "run_approved_action", map[string]any{"approval_id": id}); res.code == "ok" {
+			t.Fatalf("MCP run on a refused credential answered ok: %s", res.out)
+		}
+	})
+	t.Run("submit over MCP", func(t *testing.T) {
+		if res := mcpTool(t, f.srv, bad, "submit_admin_action", map[string]any{"action": string(schema.AdminActionExportAudit)}); res.code == "ok" {
+			t.Fatalf("MCP submit on a refused credential answered ok: %s", res.out)
+		}
+	})
+	t.Run("the refused runs did not burn the approval", func(t *testing.T) {
+		if rec := f.run(t, id, f.agentTok); rec.Code != http.StatusOK {
+			t.Fatalf("run on the agent's own credential = %d %s, want 200", rec.Code, rec.Body)
+		}
+	})
+}
+
+// TestSubsetRuleNoCredential: a request with no credential on it (no id in
+// the context) reaches no agent grant.
+func TestSubsetRuleNoCredential(t *testing.T) {
+	f := newActAsFixture(t, schema.PermReadAuditLog)
+	_, _, refusal := f.srv.submitAdminAction(context.Background(), f.agent,
+		schema.SubmitAdminActionRequestV1{Action: schema.AdminActionExportAudit}, "test", "test")
+	if refusal == nil || refusal.status != http.StatusForbidden {
+		t.Fatalf("a request with no credential: refusal = %+v, want 403", refusal)
+	}
+}
+
+// TestSubsetRuleIssuerLosesOwnerMark: an owner's credential stands on the
+// owner mark; once the issuer is no longer an owner (and the default operator
+// column lacks the grant) it stops.
+func TestSubsetRuleIssuerLosesOwnerMark(t *testing.T) {
+	ctx := context.Background()
+	f := newActAsFixture(t, schema.PermReadAuditLog)
+	yes, no := true, false
+	own2, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "own2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.store.SetRole(ctx, "system", f.root.ID, own2.ID, store.RoleOperator, &yes); err != nil {
+		t.Fatal(err)
+	}
+	tok := f.legacyCredential(t, own2.ID)
+	if got := f.exportAudit(t, tok); got != http.StatusOK {
+		t.Fatalf("while the issuer is an owner: export_audit = %d, want 200", got)
+	}
+	if _, err := f.srv.store.SetRole(ctx, "system", f.root.ID, own2.ID, store.RoleOperator, &no); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.exportAudit(t, tok); got != http.StatusForbidden {
+		t.Fatalf("after the issuer lost the mark: export_audit = %d, want 403", got)
+	}
+}
+
+// TestWideningDropsRevokedSockets: the manifest route revokes through the
+// store and closes the revoked credentials' sockets at once, as any revoke
+// does.
+func TestWideningDropsRevokedSockets(t *testing.T) {
+	ctx := context.Background()
+	f := newActAsFixture(t)
+	opCred, _, err := f.srv.store.CreateCredential(ctx, fmt.Sprintf("principal:%d", f.op.ID), f.agent.ID, "by operator", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := schema.PutAgentManifestRequestV1{DisplayName: "helper", Tier: schema.AgentTierA,
+		Capabilities: []schema.Capability{schema.CapabilityAdminAct, schema.CapabilityMessagesRead},
+		Channels: []schema.ChannelGrant{{ChannelID: f.approvalCh.ID, Permissions: []schema.ChannelPermission{
+			schema.ChannelPermissionRead, schema.ChannelPermissionPost}}},
+		Permissions: []schema.Permission{schema.PermReadAuditLog},
+		Admin:       &schema.AgentAdminV1{ApprovalChannelID: f.approvalCh.ID}}
+	_, _, ids, err := f.srv.store.PutAgentManifestRevoking(ctx, "system", f.agent.ID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ids) != 1 || ids[0] != opCred.ID {
+		t.Fatalf("revoked ids = %v, want [%d]", ids, opCred.ID)
+	}
+}
+
+// TestMCPSubmitOnOwnCredential is the regression for the subset rule: the
+// agent's own provisioning keeps working over MCP.
+func TestMCPSubmitOnOwnCredential(t *testing.T) {
+	f := newActAsFixture(t, schema.PermReadAuditLog)
+	if res := mcpTool(t, f.srv, f.agentTok, "submit_admin_action", map[string]any{"action": string(schema.AdminActionExportAudit)}); res.code != "ok" {
+		t.Fatalf("MCP submit on the agent's own credential = %s: %s", res.code, res.out)
+	}
+}

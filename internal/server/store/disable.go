@@ -78,14 +78,16 @@ func revokePrincipalCredentialsTx(ctx context.Context, tx execer, actor string, 
 // operator's recovery revokes every credential but the one the request came
 // with (issue #708).
 func revokeCredentialsExceptTx(ctx context.Context, tx execer, actor string, principalID, except int64, reason, sessionCause string, now time.Time, ended *[]EndedRun) (int, error) {
-	return revokeCredentialsWhereTx(ctx, tx, actor, principalID, except, "", reason, sessionCause, now, ended)
+	ids, err := revokeCredentialsWhereTx(ctx, tx, actor, principalID, except, "", reason, sessionCause, now, ended)
+	return len(ids), err
 }
 
 // revokeCredentialsWhereTx is revokeCredentialsExceptTx narrowed by where, a
 // constant SQL condition over the credentials table (never built from input),
 // or "" for no narrowing. foreignIssuedCredentialSQL is the one such condition
-// today (issue #2286).
-func revokeCredentialsWhereTx(ctx context.Context, tx execer, actor string, principalID, except int64, where, reason, sessionCause string, now time.Time, ended *[]EndedRun) (int, error) {
+// today (issue #2286). It returns the ids it revoked, so a caller can drop
+// their open sockets.
+func revokeCredentialsWhereTx(ctx context.Context, tx execer, actor string, principalID, except int64, where, reason, sessionCause string, now time.Time, ended *[]EndedRun) ([]int64, error) {
 	if where != "" {
 		where = " AND (" + where + ")"
 	}
@@ -98,46 +100,50 @@ func revokeCredentialsWhereTx(ctx context.Context, tx execer, actor string, prin
 		 WHERE principal_id = ? AND revoked_at IS NULL AND id <> ?`+where+` ORDER BY id`,
 		principalID, except)
 	if err != nil {
-		return 0, fmt.Errorf("store: list live credentials: %w", err)
+		return nil, fmt.Errorf("store: list live credentials: %w", err)
 	}
 	var found []live
 	for rows.Next() {
 		var c live
 		if err := rows.Scan(&c.id, &c.label); err != nil {
 			_ = rows.Close()
-			return 0, fmt.Errorf("store: scan credential: %w", err)
+			return nil, fmt.Errorf("store: scan credential: %w", err)
 		}
 		found = append(found, c)
 	}
 	if err := rows.Close(); err != nil {
-		return 0, fmt.Errorf("store: list live credentials: %w", err)
+		return nil, fmt.Errorf("store: list live credentials: %w", err)
 	}
 	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("store: list live credentials: %w", err)
+		return nil, fmt.Errorf("store: list live credentials: %w", err)
 	}
 	for _, c := range found {
 		res, err := tx.ExecContext(ctx,
 			"UPDATE credentials SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL", now.UnixMilli(), c.id)
 		if err != nil {
-			return 0, fmt.Errorf("store: revoke credential %d: %w", c.id, err)
+			return nil, fmt.Errorf("store: revoke credential %d: %w", c.id, err)
 		}
 		if n, err := res.RowsAffected(); err != nil {
-			return 0, fmt.Errorf("store: revoke credential %d: %w", c.id, err)
+			return nil, fmt.Errorf("store: revoke credential %d: %w", c.id, err)
 		} else if n != 1 {
-			return 0, fmt.Errorf("store: revoke credential %d: affected %d rows", c.id, n)
+			return nil, fmt.Errorf("store: revoke credential %d: affected %d rows", c.id, n)
 		}
 		if err := appendAuditEventTx(ctx, tx, actor, "credential_revoked", principalActor(principalID),
 			credentialDetail(c.id, c.label)+" reason="+reason, now); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if err := endCredentialNotificationsTx(ctx, tx, actor, c.id, now); err != nil {
-			return 0, err
+			return nil, err
 		}
 		if err := endCredentialSessionsTx(ctx, tx, actor, c.id, sessionCause, now, ended); err != nil {
-			return 0, err
+			return nil, err
 		}
 	}
-	return len(found), nil
+	ids := make([]int64, 0, len(found))
+	for _, c := range found {
+		ids = append(ids, c.id)
+	}
+	return ids, nil
 }
 
 // principalState reads role, owner and disabled_at of principalID inside tx.

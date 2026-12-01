@@ -202,14 +202,14 @@ func decodePermissions(raw string) []schema.Permission {
 // foreignIssuedHookSQL), one credential_revoked or hook_revoked row each, as
 // setting the owner mark revokes (issue #788, ADR-010 D1). What the agent's
 // provisioning, the host or an owner made is left alone.
-func revokeForeignIssuedAccessTx(ctx context.Context, tx execer, actor string, agentID int64, reason string, now time.Time, ended *[]EndedRun) (creds, hooks int, err error) {
-	if creds, err = revokeCredentialsWhereTx(ctx, tx, actor, agentID, 0, foreignIssuedCredentialSQL, reason, SessionEndedByRevocation, now, ended); err != nil {
-		return 0, 0, err
+func revokeForeignIssuedAccessTx(ctx context.Context, tx execer, actor string, agentID int64, reason string, now time.Time, ended *[]EndedRun) (credIDs []int64, hooks int, err error) {
+	if credIDs, err = revokeCredentialsWhereTx(ctx, tx, actor, agentID, 0, foreignIssuedCredentialSQL, reason, SessionEndedByRevocation, now, ended); err != nil {
+		return nil, 0, err
 	}
 	if hooks, err = revokePrincipalHooksWhereTx(ctx, tx, actor, agentID, foreignIssuedHookSQL, reason, now); err != nil {
-		return 0, 0, err
+		return nil, 0, err
 	}
-	return creds, hooks, nil
+	return credIDs, hooks, nil
 }
 
 // agentAccessSweepMigration is the schema version whose step revokes, once,
@@ -248,10 +248,11 @@ func sweepForeignIssuedAgentAccess(ctx context.Context, tx *sql.Tx) error {
 	now := credentialNow().Truncate(time.Millisecond)
 	for _, id := range agents {
 		var ended []EndedRun
-		creds, hooks, err := revokeForeignIssuedAccessTx(ctx, tx, "system", id, "issued by an operator to an agent with admin permissions (issue #2286)", now, &ended)
+		credIDs, hooks, err := revokeForeignIssuedAccessTx(ctx, tx, "system", id, "issued by an operator to an agent with admin permissions (issue #2286)", now, &ended)
 		if err != nil {
 			return fmt.Errorf("sweep agent access: agent %d: %w", id, err)
 		}
+		creds := len(credIDs)
 		if creds+hooks == 0 {
 			continue
 		}
