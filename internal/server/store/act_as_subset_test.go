@@ -74,10 +74,14 @@ func TestIssuerMustCoverTheAgentGrant(t *testing.T) {
 			_, _, err := f.s.CreateCredential(ctx, "system", f.agent.ID, "x", nil)
 			return err
 		}, false},
+		// An agent never holds act_as_members (it is not agent-grantable), so
+		// the in-transaction check of #2306 (G04) refuses it before the subset
+		// rule is reached; the subset rule's exemption for a principal issuing
+		// to itself is exercised on its own below.
 		{"the agent issues to itself", func() error {
 			_, _, err := f.s.CreateCredential(ctx, principalActor(f.agent.ID), f.agent.ID, "x", nil)
 			return err
-		}, false},
+		}, true},
 		{"owner hooks the granted agent", func() error {
 			_, err := f.s.CreateHook(ctx, owner, "tok-owner", general.ID, f.agent.ID)
 			return err
@@ -90,12 +94,34 @@ func TestIssuerMustCoverTheAgentGrant(t *testing.T) {
 			switch {
 			case tt.wantErr && !isDenied:
 				t.Fatalf("err = %v, want a permission_denied refusal", err)
-			case tt.wantErr && denied.Permission != schema.PermReadAuditLog && denied.Permission != schema.PermManageChannels:
+			case tt.wantErr && denied.Permission != schema.PermReadAuditLog && denied.Permission != schema.PermManageChannels && denied.Permission != schema.PermActAsMembers:
 				t.Errorf("refusal names %q, want a permission of the grant", denied.Permission)
 			case !tt.wantErr && err != nil:
 				t.Fatalf("err = %v, want none", err)
 			}
 		})
+	}
+}
+
+// TestSubsetRuleExemptsAPrincipalIssuingToItself keeps part (a)'s self
+// exemption covered where it still lives: in the rule itself, which an agent
+// cannot reach through CreateCredential now that issuing asks act_as_members
+// in the transaction and no agent can hold it (G04, #2306). An agent without
+// act_as_members is refused with that permission.
+func TestSubsetRuleExemptsAPrincipalIssuingToItself(t *testing.T) {
+	ctx := context.Background()
+	f := newAIAdminFixture(t)
+	f.put(t, f.ownerA, schema.PermReadAuditLog, schema.PermManageChannels)
+	self := principalActor(f.agent.ID)
+	if err := f.s.withImmediateTx(ctx, func(tx execer) error {
+		return issuerCoversTargetTx(ctx, tx, self, f.agent.ID)
+	}); err != nil {
+		t.Fatalf("self issue under the subset rule = %v, want none", err)
+	}
+	_, _, err := f.s.CreateCredential(ctx, self, f.agent.ID, "x", nil)
+	var denied *PermissionError
+	if !errors.As(err, &denied) || denied.Permission != schema.PermActAsMembers {
+		t.Fatalf("an agent without act_as_members: err = %v, want a refusal naming act_as_members", err)
 	}
 }
 
@@ -121,7 +147,13 @@ func TestCredentialMayUseAgentGrant(t *testing.T) {
 	byOp := mk(principalActor(f.op.ID), f.agent.ID)
 	byOwner := mk(f.ownerA, f.agent.ID)
 	byHost := mk("system", f.agent.ID)
-	bySelf := mk(principalActor(f.agent.ID), f.agent.ID)
+	// A credential the agent's own provisioning made: an agent cannot issue
+	// one through CreateCredential (act_as_members, G04), so the host makes
+	// it and the row is marked as the agent's own.
+	bySelf := mk("system", f.agent.ID)
+	if _, err := f.s.db.Exec("UPDATE credentials SET issued_by = ? WHERE id = ?", f.agent.ID, bySelf); err != nil {
+		t.Fatal(err)
+	}
 	otherCred := mk("system", other.ID)
 	for _, tt := range []struct {
 		name string

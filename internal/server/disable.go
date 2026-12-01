@@ -40,7 +40,11 @@ func (s *Server) handleDisablePrincipal(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	caller, authed := callerFrom(ctx)
+	s.authorityWriteGap()
 	changed, err := s.store.DisablePrincipal(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
@@ -152,6 +156,9 @@ func (s *Server) handleEnablePrincipal(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, authed := callerFrom(ctx)
 	changed, err := s.store.EnablePrincipal(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")

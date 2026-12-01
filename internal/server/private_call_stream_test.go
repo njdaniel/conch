@@ -185,7 +185,7 @@ func TestPrivateCallStreamSelectedLogout(t *testing.T) {
 	_ = laptop.closed()
 	assertStoredCallState(t, f, call.ID, schema.PrivateCallStateActive, 3)
 
-	successor, successorToken, err := f.srv.store.CreateCredential(ctx, fmt.Sprintf("principal:%d", bob.ID), bob.ID, "other tab", nil)
+	successor, successorToken, err := f.srv.store.CreateCredential(ctx, "system", bob.ID, "other tab", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

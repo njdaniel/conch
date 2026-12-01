@@ -499,3 +499,18 @@ func (s *Server) endWithheldCameras(ctx context.Context) {
 		s.voice.endCamerasOf(ctx, pid, 0, voiceCameraStopAccessLost)
 	}
 }
+
+// refuseLostPermission answers a write the store refused because the caller
+// no longer holds the permission the route's guard let it pass on (issue
+// #2306, G04: the store asks again inside the write transaction). It writes
+// the guard's own 403 permission_denied, naming the permission, and reports
+// true; any other error reports false and writes nothing.
+func (s *Server) refuseLostPermission(w http.ResponseWriter, r *http.Request, caller store.Principal, err error) bool {
+	var denied *store.PermissionError
+	if !errors.As(err, &denied) || !errors.Is(err, store.ErrPermissionDenied) {
+		return false
+	}
+	s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, denied.Reason,
+		refusedPermission(caller, denied.Permission))
+	return true
+}

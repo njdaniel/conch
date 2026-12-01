@@ -186,6 +186,16 @@ func (s *Store) createCredential(ctx context.Context, actor string, principalID 
 
 	var out schema.CredentialV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked act_as_members before the write; ask again
+		// under the write lock, so a permission removed since is seen (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
+		// The actor's owner mark is read here too, not taken from the guard.
+		forbidOwner, err := forbidOwnerTx(ctx, tx, actor, forbidOwner)
+		if err != nil {
+			return err
+		}
 		// The principal checks and the insert share one IMMEDIATE transaction
 		// with disable and owner-promotion revocations, so a credential cannot
 		// be issued concurrently with either and survive it.
@@ -323,6 +333,15 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 	var runs []EndedRun
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs = nil
+		// The route guard asked act_as_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
+		hideOwner, err := forbidOwnerTx(ctx, tx, actor, hideOwner)
+		if err != nil {
+			return err
+		}
 		var (
 			principalID                   int64
 			label, role                   string
@@ -441,7 +460,7 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 // proof window may have made some, and revoking it must end them too.
 func (s *Store) RevokeCredential(ctx context.Context, actor string, credentialID int64, forbidOwner ...bool) error {
 	hideOwner := len(forbidOwner) > 0 && forbidOwner[0]
-	return s.revokeCredential(ctx, actor, credentialID, 0, "", SignInLinkCloseCredentialRevoked, hideOwner)
+	return s.revokeCredential(ctx, actor, credentialID, 0, "", SignInLinkCloseCredentialRevoked, hideOwner, schema.PermManageMembers)
 }
 
 // RevokeOwnCredential is RevokeCredential for a caller signing itself out
@@ -454,7 +473,7 @@ func (s *Store) RevokeCredential(ctx context.Context, actor string, credentialID
 // sign_in_link_closed with reason=signed_out; the recent-password proof
 // ends with the credential it is bound to.
 func (s *Store) RevokeOwnCredential(ctx context.Context, actor string, credentialID int64) error {
-	return s.revokeCredential(ctx, actor, credentialID, 0, "self", SignInLinkCloseSignedOut, false)
+	return s.revokeCredential(ctx, actor, credentialID, 0, "self", SignInLinkCloseSignedOut, false, "")
 }
 
 // RevokeCredentialOf is RevokeOwnCredential for a person ending one of their
@@ -470,7 +489,7 @@ func (s *Store) RevokeCredentialOf(ctx context.Context, actor string, principalI
 		// Fail closed: with no owner, revokeCredential would revoke anyone's.
 		return ErrCredentialNotFound
 	}
-	return s.revokeCredential(ctx, actor, credentialID, principalID, "self", SignInLinkCloseCredentialRevoked, false)
+	return s.revokeCredential(ctx, actor, credentialID, principalID, "self", SignInLinkCloseCredentialRevoked, false, "")
 }
 
 // revokeCredential is RevokeCredential with a reason for the audit detail,
@@ -479,12 +498,23 @@ func (s *Store) RevokeCredentialOf(ctx context.Context, actor string, principalI
 // credential belonging to an owner also returns ErrCredentialNotFound (issue
 // #790, ADR-010 §4.1). The principal's open device links close with it,
 // audited with linkReason. Only a member has any, so for anyone else this
-// closes nothing.
-func (s *Store) revokeCredential(ctx context.Context, actor string, credentialID, owner int64, reason, linkReason string, forbidOwner bool) error {
+// closes nothing. A non-empty needs is a permission the actor must hold in
+// this transaction (RevokeCredential's manage_members, G04); the self-service
+// revocations pass none, a person ending their own sign-in needs no permission.
+func (s *Store) revokeCredential(ctx context.Context, actor string, credentialID, owner int64, reason, linkReason string, forbidOwner bool, needs schema.Permission) error {
 	var runs []EndedRun
 	var guests []EndedGuest
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs, guests = nil, nil
+		if needs != "" {
+			if err := requireActorPermissionTx(ctx, tx, actor, needs); err != nil {
+				return err
+			}
+			var err error
+			if forbidOwner, err = forbidOwnerTx(ctx, tx, actor, forbidOwner); err != nil {
+				return err
+			}
+		}
 		var (
 			principalID        int64
 			label, role, scope string

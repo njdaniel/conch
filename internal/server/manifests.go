@@ -64,6 +64,10 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	manifest, created, revoked, err := s.store.PutAgentManifestRevoking(ctx, auditActor(ctx), id, req)
+	caller, _ := callerFrom(ctx)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	var noChannel *store.ChannelNotFoundError
 	var lacking *store.DeciderLacksManageMembersError
 	switch {

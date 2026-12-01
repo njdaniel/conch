@@ -103,11 +103,20 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 	)
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		out, runs = HideResult{}, nil
+		// manage_members again, under the write lock; a bulk hide hides each
+		// target here, so each is checked (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		p, err := principalByIDTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if err := ownerProtectedTx(ctx, tx, id, opts.ForbidOwner); err != nil {
+		forbidOwner, err := forbidOwnerTx(ctx, tx, actor, opts.ForbidOwner)
+		if err != nil {
+			return err
+		}
+		if err := ownerProtectedTx(ctx, tx, id, forbidOwner); err != nil {
 			return err
 		}
 		// A guest's name is its handle and is never replaced (issue #705,
@@ -127,7 +136,7 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 		if out.KnowersEveryone, out.Knowers, err = directoryKnowersTx(ctx, tx, id); err != nil {
 			return err
 		}
-		if _, err := disablePrincipalTx(ctx, tx, actor, id, now, &runs, opts.ForbidOwner); err != nil {
+		if _, err := disablePrincipalTx(ctx, tx, actor, id, now, &runs, forbidOwner); err != nil {
 			return err
 		}
 		if err := removeAllMembershipsTx(ctx, tx, actor, id, now); err != nil {

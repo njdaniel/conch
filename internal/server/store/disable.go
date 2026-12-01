@@ -183,8 +183,17 @@ func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID 
 	var guests []EndedGuest
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs, guests = nil, nil
+		// The route guard asked manage_members; ask again under the write
+		// lock, so a permission removed since is seen (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
+		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
+		if err != nil {
+			return err
+		}
 		now := credentialNow().Truncate(time.Millisecond)
-		if changed, err = disablePrincipalTx(ctx, tx, actor, principalID, now, &runs, len(forbidOwner) > 0 && forbidOwner[0]); err != nil {
+		if changed, err = disablePrincipalTx(ctx, tx, actor, principalID, now, &runs, forbid); err != nil {
 			return err
 		}
 		// Disabling a guest ends its visit for good (issue #705): enabling
@@ -304,11 +313,19 @@ func disablePrincipalTx(ctx context.Context, tx execer, actor string, principalI
 // ErrPrincipalNotFound for an unknown id.
 func (s *Store) EnablePrincipal(ctx context.Context, actor string, principalID int64, forbidOwner ...bool) (changed bool, err error) {
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// manage_members again, under the write lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		p, err := principalByIDTx(ctx, tx, principalID)
 		if err != nil {
 			return err
 		}
-		if err := ownerProtectedTx(ctx, tx, principalID, len(forbidOwner) > 0 && forbidOwner[0]); err != nil {
+		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
+		if err != nil {
+			return err
+		}
+		if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
 			return err
 		}
 		if p.DisabledAt == nil {
@@ -368,6 +385,10 @@ func (s *Store) RevokeAllCredentialsAs(ctx context.Context, actor string, actorI
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs, guests = nil, nil
 		if _, err := selfOrAdministratorTx(ctx, tx, actorID, principalID); err != nil {
+			return err
+		}
+		forbidOwner, err := forbidOwnerTx(ctx, tx, actor, forbidOwner)
+		if err != nil {
 			return err
 		}
 		role, owner, disabled, err := principalState(ctx, tx, principalID)
