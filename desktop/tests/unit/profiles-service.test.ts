@@ -345,14 +345,49 @@ describe('ending a window that held no credential revokes the saved one (#2279)'
     noToken(s.log);
   });
 
-  it('compatibility hold: the sealed entry is revoked as well, and the outcome is the revocation\u2019s', async () => {
-    const { s, id } = await savedThenNotLoaded({ health: () => Promise.resolve<HealthResult>({ kind: 'answered', version: 'v2.0.0' }), revoke: () => Promise.resolve('unconfirmed') });
+  it('compatibility hold: the saved sign-in is never sent to the server, the outcome is unsent with the notice, and the entry is deleted', async () => {
+    const { s, id } = await savedThenNotLoaded({ health: () => Promise.resolve<HealthResult>({ kind: 'answered', version: 'v2.0.0' }) });
     expect(s.service.signInPermitted()).toBe(false);
-    expect(await s.service.signOut()).toBe('unconfirmed');
-    expect(s.service.view().notice).toBe('revocation-unconfirmed');
-    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    expect(s.revoked).toEqual([]);
     expect(s.vault.secrets.has(id)).toBe(false);
     noToken(s.log);
+  });
+
+  it('compatibility hold: removing the server sends nothing either, a credential held in memory included, and still removes it', async () => {
+    const vault = fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' });
+    let compatible = true;
+    const s = await setup({ vault, health: () => Promise.resolve<HealthResult>({ kind: 'answered', version: compatible ? 'v1.0.0' : 'v2.0.0' }) });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-saved';
+    await s.service.signedIn(ADA);
+    await s.service.switchTo(null);
+    compatible = false;
+    await s.service.switchTo(id);
+    expect(s.active().token()).toBeNull();
+    expect(await s.service.remove(id)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(s.store.get(id)).toBeUndefined();
+    noToken(s.log);
+  });
+
+  it('a keyring that never answers does not keep the entry: it is deleted at sign-out, and the outcome is unsent', async () => {
+    const { s, id } = await savedThenNotLoaded({ vaultBoundMs: 30 }, { kind: 'temporarilyUnavailable' });
+    s.vault.get = () => new Promise(() => undefined);
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.vault.calls).toContain(`remove ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked).toEqual([]);
+  });
+
+  it('two sign-outs over a locked keyring: the second does not clear the first\u2019s notice', async () => {
+    const { s } = await savedThenNotLoaded({}, { kind: 'temporarilyUnavailable' });
+    const first = s.service.signOut();
+    const second = s.service.signOut();
+    expect(await first).toBe('unsent');
+    await second;
+    expect(s.service.view().notice).toBe('revocation-unsent');
   });
 
   it('keyring locked at launch: the entry cannot be read, so nothing is sent, the outcome is unsent, and the notice says so', async () => {

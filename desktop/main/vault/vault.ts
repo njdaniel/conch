@@ -150,6 +150,30 @@ export function createVault(deps: VaultDeps): Vault {
     });
     return run;
   };
+  // A read does not hold the profile's turn: a keyring that never answers
+  // must not keep a delete (a sign-out's) waiting behind it. Instead every
+  // write, delete and legacy cleanup bumps the profile's epoch, and a read
+  // that began before it writes nothing back.
+  const epochs = new Map<string, number>();
+  const bump = (id: string): void => {
+    epochs.set(id, (epochs.get(id) ?? 0) + 1);
+  };
+  // The keyring is asked within the bound: it gives `late` when it does not
+  // answer in time (or fails), and the answer is dropped.
+  async function within<T, L>(ask: Promise<T>, late: L): Promise<T | L> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<L>((resolve) => {
+      timer = setTimeout(() => {
+        resolve(late);
+      }, deps.legacyDecryptBoundMs ?? LEGACY_DECRYPT_BOUND_MS);
+      timer.unref();
+    });
+    try {
+      return await Promise.race([ask, timeout]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   const write = (id: string, data: Uint8Array): Promise<void> =>
     writeCredential(deps.root, id, data, { syncDir: deps.syncDir });
 
@@ -197,7 +221,7 @@ export function createVault(deps: VaultDeps): Vault {
     return { kind: 'stored' };
   }
 
-  async function doGet(profileId: string): Promise<GetResult> {
+  async function doGet(profileId: string, epoch: number): Promise<GetResult> {
     let read;
     try {
       read = await readCredential(deps.root, profileId, { checkAncestors: deps.platform === 'linux' });
@@ -235,7 +259,7 @@ export function createVault(deps: VaultDeps): Vault {
       event('built-in-key-removed', profileId);
       return { kind: 'legacyRemoved' };
     }
-    const c = await state();
+    const c = await within<Classification, Classification>(state(), { kind: 'temporarilyUnavailable' });
     if (c.kind !== 'protected') {
       // The file may be sealed with a key we would not trust now (a hardcoded
       // one) or the provider is asleep: do not decrypt, do not erase.
@@ -244,14 +268,18 @@ export function createVault(deps: VaultDeps): Vault {
     }
     let opened: { result: string; shouldReEncrypt: boolean };
     try {
-      opened = await deps.storage.decryptStringAsync(read.data);
+      const got = await within(deps.storage.decryptStringAsync(read.data), null);
+      if (got === null) throw new Error('no answer in time');
+      opened = got;
     } catch {
       event('decrypt-failed', profileId);
       return { kind: 'unusable' };
     }
-    if (opened.shouldReEncrypt) {
+    if (opened.shouldReEncrypt && (epochs.get(profileId) ?? 0) === epoch) {
       try {
-        const resealed = await deps.storage.encryptStringAsync(opened.result);
+        const resealed = await within(deps.storage.encryptStringAsync(opened.result), null);
+        if (resealed === null) throw new Error('no answer in time');
+        if ((epochs.get(profileId) ?? 0) !== epoch) return { kind: 'found', secret: opened.result };
         // The same rule as a put: on Linux only the keyring's key is written.
         // Otherwise the old file, sealed with the keyring, stays as it is.
         if (deps.platform === 'linux' && linuxSeal(resealed) !== 'keyring') event('no-keyring', profileId);
@@ -350,14 +378,21 @@ export function createVault(deps: VaultDeps): Vault {
     classify: state,
     async put(profileId, secret) {
       requireId(profileId);
+      bump(profileId);
       return serial(profileId, () => doPut(profileId, secret));
     },
     async get(profileId) {
       requireId(profileId);
-      return serial(profileId, () => doGet(profileId));
+      // After what was asked before it, but not holding the turn of what is
+      // asked after it.
+      // The epoch is the one when it was asked, not when its turn came.
+      const epoch = epochs.get(profileId) ?? 0;
+      const turn = tails.get(profileId) ?? Promise.resolve();
+      return turn.then(() => doGet(profileId, epoch));
     },
     async remove(profileId) {
       requireId(profileId);
+      bump(profileId);
       return serial(profileId, () => doRemove(profileId));
     },
     async findLegacy() {
@@ -378,6 +413,7 @@ export function createVault(deps: VaultDeps): Vault {
     },
     async endLegacy(profileId, decide) {
       requireId(profileId);
+      bump(profileId);
       return serial(profileId, () => doEndLegacy(profileId, decide));
     },
   };
