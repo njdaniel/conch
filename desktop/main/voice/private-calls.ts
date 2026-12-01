@@ -1,13 +1,11 @@
-// Main owns call actions and the intent to join. The person feed supplies
-// current state for this credential and the helper obtains its own grant.
+// Main owns native media and local teardown. Only its person feed authorizes
+// starting the helper, which obtains its own session grant.
 import { randomUUID } from 'node:crypto';
+import { EventEmitter, once } from 'node:events';
 import type { NativeVoiceView, PrivateCallIntent, PrivateCallResult } from '../../../web/src/platform/desktop/bridge.ts';
-import {
-  privateCallConflictV1, privateCallResponseV1, type PrivateCallV1, type PrivateCallConflictV1, type PrivateCallResponseV1,
-} from '../../../web/src/schema/generated.ts';
-import { fromServer } from '../../../web/src/schema/validate.ts';
+import type { PrivateCallConflictV1, PrivateCallV1 } from '../../../web/src/schema/generated.ts';
 import type { PersonFrame } from '../../../web/src/state/personStream.ts';
-import type { Client, Send } from '../api/client.ts';
+import type { Client } from '../api/client.ts';
 import { validCallId } from '../../shared/private-call.ts';
 import type { VoiceService } from './service.ts';
 
@@ -18,59 +16,74 @@ interface Deps {
   readonly endCompanion: () => Promise<unknown>;
 }
 
-const unavailable = { ok: false, problem: 'unavailable' } as const;
-const cancelled = { ok: false, problem: 'cancelled' } as const;
+type Arm = Extract<PrivateCallIntent, { action: 'arm-invite' | 'arm-answer' | 'arm-join' }>;
+interface Permit {
+  readonly arm: Arm;
+  readonly current: () => boolean;
+  readonly abort: AbortController;
+  readonly previous: string | undefined;
+  readonly expires: NodeJS.Timeout;
+  call?: string;
+  answer?: { readonly start: (allowed: boolean) => void; readonly joined: Promise<boolean> };
+  starting?: string;
+}
+
+const unavailable = { ok: false } as const;
+const ok = { ok: true } as const;
+// Allow for the server's 40 s ring plus time for signaling and reconnect.
+const GESTURE_WINDOW_MS = 60_000;
+const FEED_WAIT_MS = 10_000;
 // Cleanup has to finish before a profile teardown drops its credential.
 const RESET_DEADLINE_MS = 2_000;
 
-type JoinableCall = PrivateCallV1 & { readonly state: 'accepted' | 'active'; readonly selected_here: true };
-
-function canJoin(call: PrivateCallV1 | null): call is JoinableCall {
+function canJoin(call: PrivateCallV1 | null): call is PrivateCallV1 & { readonly selected_here: true } {
   return call !== null && call.selected_here && (call.state === 'accepted' || call.state === 'active');
+}
+
+function matches(permit: Permit, call: PrivateCallV1): boolean {
+  const { arm } = permit;
+  if (permit.call !== undefined) return call.id === permit.call;
+  return arm.action === 'arm-invite'
+    ? call.id !== permit.previous && call.role === 'caller' && call.conversation_id === arm.conversation
+    : call.id === arm.call;
 }
 
 export class PrivateCalls {
   private call: PrivateCallV1 | null = null;
-  private pending = false;
-  private epoch = 0;
-  private outgoing: { readonly id: string; readonly current: () => boolean } | null = null;
-  private joining: { readonly id: string } | null = null;
+  private permit: Permit | undefined;
+  private readonly feed = new EventEmitter();
+  private ending: { readonly call: string; readonly done: Promise<void> } | undefined;
 
   constructor(private readonly deps: Deps) {}
 
+  private dropPermit(): void {
+    if (this.permit !== undefined) {
+      clearTimeout(this.permit.expires);
+      this.permit.abort.abort();
+    }
+    this.permit = undefined;
+  }
+
   async reset(): Promise<void> {
     const call = this.localCall();
-    const client = this.deps.client();
-    const epoch = ++this.epoch;
-    this.pending = false;
-    this.outgoing = null;
-    this.joining = null;
+    this.dropPermit();
     this.call = null;
-    if (call === null) return;
-    if (client === null) {
-      await this.deps.voice.leaveCall(call.id);
-      return;
-    }
-    // Cleanup belongs to main and can outlive the renderer. The first
-    // request and any Hang up after a conflict share one deadline.
-    const signal = AbortSignal.timeout(RESET_DEADLINE_MS);
-    await this.end(client, call, () => epoch === this.epoch && this.deps.client() === client && !signal.aborted, { signal });
+    if (call !== null) await this.end(call);
   }
 
   private localCall(): PrivateCallV1 | null {
     const call = this.call;
     if (canJoin(call)) return call;
-    return call?.state === 'ringing' && (call.selected_here || this.joining?.id === call.id) ? call : null;
+    return call?.state === 'ringing' && (call.selected_here ||
+      (this.permit?.answer !== undefined && matches(this.permit, call))) ? call : null;
   }
 
   // App-level Leave covers channel voice, a call, and a pending switch
   // between them. Stop media and signal the server in parallel.
   async leaveVoice(): ReturnType<VoiceService['leave']> {
     const call = this.localCall();
-    const client = this.deps.client();
-    const epoch = this.epoch;
-    const ending = call === null || client === null ? undefined
-      : this.end(client, call, () => epoch === this.epoch && this.deps.client() === client, { stopMedia: false });
+    this.dropPermit();
+    const ending = call === null ? undefined : this.end(call, false);
     const [view] = await Promise.all([this.deps.voice.leave(), ending]);
     return view;
   }
@@ -80,7 +93,7 @@ export class PrivateCalls {
     const { frame } = person;
     switch (frame.schema) {
       case 'conch.private_call_snapshot.v1':
-        this.update(frame.call ?? null, true);
+        this.update(frame.call ?? null);
         break;
       case 'conch.private_call_ringing.v1':
       case 'conch.private_call_state.v1':
@@ -89,164 +102,141 @@ export class PrivateCalls {
     }
   }
 
-  private update(next: PrivateCallV1 | null, snapshot = false): void {
+  private update(next: PrivateCallV1 | null): void {
     if (next !== null && !validCallId(next.id)) return;
     const previous = this.call;
     if (next !== null && previous?.id === next.id && next.revision <= previous.revision) return;
-    if (next === null && !snapshot) return;
     this.call = next;
-    if (previous !== null && (next?.id !== previous.id || !canJoin(next))) {
+    const permit = this.permit;
+    if (permit !== undefined && previous !== null && matches(permit, previous) &&
+      (next?.id !== previous.id || (next.state !== 'ringing' && !canJoin(next)))) this.dropPermit();
+    if (this.permit === permit && permit !== undefined && next !== null && matches(permit, next)) permit.call = next.id;
+    if (previous !== null && (next?.id !== previous.id || (next.state !== 'ringing' && !canJoin(next)))) {
       void this.deps.voice.leaveCall(previous.id);
-      if (this.outgoing?.id === previous.id && (next?.id !== previous.id || next.state !== 'ringing')) {
-        this.outgoing = null;
-      }
     }
-    this.joinOutgoing();
-  }
-
-  private async send(client: Pick<Client, 'send'>, request: Send, current: () => boolean): Promise<{ readonly ok: boolean; readonly call: PrivateCallV1 } | null> {
-    if (!current()) return null;
-    const answer = await client.send(request);
-    if (!current() || answer.kind !== 'answer') return null;
-    if (answer.ok && fromServer(privateCallResponseV1)(answer.body).length === 0) {
-      return { ok: true, call: (answer.body as PrivateCallResponseV1).call };
-    }
-    if (answer.status === 409 && fromServer(privateCallConflictV1)(answer.body).length === 0) {
-      const conflict = answer.body as PrivateCallConflictV1;
-      if (conflict.code === 'call_state_changed') return { ok: false, call: conflict.call };
-    }
-    return null;
+    this.feed.emit('state');
   }
 
   async act(intent: PrivateCallIntent, documentCurrent: () => boolean): Promise<PrivateCallResult> {
     const client = this.deps.client();
-    if (client === null) return unavailable;
-    const epoch = this.epoch;
-    const current = () => epoch === this.epoch && client === this.deps.client() && documentCurrent();
-    if (!current()) return unavailable;
-    if (intent.action === 'end') {
+    if (client === null || !documentCurrent()) return unavailable;
+    if (intent.action === 'start' || intent.action === 'stop') {
+      const permit = this.permit;
+      if (permit?.arm.permit !== intent.permit || !permit.current()) return unavailable;
+      if (intent.action === 'start') return this.start(permit, intent.call);
       const call = this.localCall();
-      if (call?.id !== intent.call) return unavailable;
-      return this.end(client, call, current);
+      this.dropPermit();
+      if (call !== null && matches(permit, call)) await this.end(call);
+      return ok;
     }
-    if (intent.action === 'decline' && this.joining?.id === intent.call) {
-      const ringing = this.call;
-      if (ringing?.id === intent.call && ringing.state === 'ringing' && ringing.role === 'callee') return this.end(client, ringing, current);
-    }
-    if (this.pending) return unavailable;
-    this.pending = true;
-    try {
-      if (intent.action === 'invite') {
-        const previous = this.call;
-        const reply = await this.send(client, {
-          op: 'privateCallInvite', params: { conversation: intent.conversation }, body: { action_id: randomUUID() },
-        }, current);
-        if (reply === null) return unavailable;
-        if (reply.ok && reply.call.role === 'caller' && reply.call.selected_here) {
-          this.outgoing = { id: reply.call.id, current };
-        }
-        if (this.call === previous || this.call?.id === reply.call.id) this.update(reply.call);
-        return reply.ok ? { ok: true, call: reply.call } : unavailable;
-      }
-      const ring = this.call;
-      if (ring?.id !== intent.call || ring.state !== 'ringing' || ring.role !== 'callee') return unavailable;
-      const request: Send = {
-        op: intent.action === 'answer' ? 'privateCallAnswer' : 'privateCallDecline',
-        params: { call: ring.id },
-        body: { action_id: randomUUID(), revision: ring.revision },
-      };
-      if (intent.action === 'decline') {
-        const reply = await this.send(client, request, current);
-        if (reply !== null && this.call?.id === ring.id) this.update(reply.call);
-        return reply?.ok === true ? { ok: true, call: reply.call } : unavailable;
-      }
-      const attempt = { id: ring.id };
-      this.joining = attempt;
-      const result: { accepted: PrivateCallV1 | null; asked: boolean } = { accepted: null, asked: false };
-      const joinCurrent = () => current() && this.joining === attempt && this.call?.id === ring.id;
-      try {
-        const joined = await this.deps.voice.joinCall(ring.id, {
-          confirm: this.deps.confirmSwitch,
-          endCompanion: this.deps.endCompanion,
-          current: () => joinCurrent() && (this.call?.state === 'ringing' || result.asked && canJoin(this.call)),
-          prepare: async () => {
-            if (!joinCurrent() || this.call?.state !== 'ringing') return false;
-            result.asked = true;
-            const reply = await this.send(client, request, joinCurrent);
-            if (reply === null) return false;
-            this.update(reply.call);
-            if (!reply.ok || !canJoin(this.call)) return false;
-            result.accepted = this.call;
-            return true;
-          },
-        });
-        if (joined && result.accepted !== null) return { ok: true, call: result.accepted };
-        if (result.accepted !== null && joinCurrent()) await this.end(client, result.accepted, current);
-        return result.asked ? unavailable : cancelled;
-      } finally {
-        if (this.joining === attempt) this.joining = null;
-      }
-    } finally {
-      if (epoch === this.epoch) this.pending = false;
-      this.joinOutgoing();
-    }
-  }
 
-  private joinOutgoing(): void {
+    if (this.permit?.starting !== undefined) return unavailable;
     const call = this.call;
-    const intent = this.outgoing;
-    const client = this.deps.client();
-    if (this.pending || this.joining !== null || client === null || intent === null || call?.id !== intent.id || !canJoin(call)) return;
-    this.outgoing = null;
-    if (!intent.current()) return;
-    const attempt = { id: call.id };
-    this.joining = attempt;
-    const current = () => intent.current() && this.joining === attempt && this.call?.id === call.id && canJoin(this.call);
-    void this.deps.voice.joinCall(call.id, {
-      confirm: this.deps.confirmSwitch, current, endCompanion: this.deps.endCompanion,
-    }).then(async (joined) => {
-      if (!joined && current()) await this.end(client, this.call ?? call, intent.current);
-    }).finally(() => {
-      if (this.joining === attempt) this.joining = null;
-    }).catch(() => undefined);
+    if (intent.action === 'arm-answer' && (call?.id !== intent.call || call.state !== 'ringing' || call.role !== 'callee')) return unavailable;
+    const previousAnswer = this.permit?.answer?.joined;
+    this.dropPermit();
+    const abort = new AbortController();
+    const current = () => !abort.signal.aborted && client === this.deps.client() && documentCurrent();
+    const expires = setTimeout(() => { this.dropPermit(); }, GESTURE_WINDOW_MS).unref();
+    const permit: Permit = { arm: intent, current, abort, expires, previous: call?.id };
+    this.permit = permit;
+    if (intent.action !== 'arm-answer') return ok;
+    if (previousAnswer !== undefined) await previousAnswer;
+    if (!current()) return unavailable;
+
+    // Reserve the helper across the switch. The shared Answer confirmation
+    // supplies consent to leave channel voice, and the accept write waits
+    // for prepare. The helper still waits for the feed and Start.
+    let ready: (value: boolean) => void = () => undefined;
+    let start: (value: boolean) => void = () => undefined;
+    const prepared = new Promise<boolean>((resolve) => { ready = resolve; });
+    const starting = new Promise<boolean>((resolve) => { start = resolve; });
+    abort.signal.addEventListener('abort', () => { start(false); }, { once: true });
+    const joined = this.deps.voice.joinCall(intent.call, {
+      confirm: () => Promise.resolve(intent.leaveChannel),
+      endCompanion: this.deps.endCompanion,
+      current,
+      prepare: () => { ready(true); return starting; },
+    }).catch(() => false).finally(() => { ready(false); });
+    permit.answer = { start, joined };
+    if (await prepared) return ok;
+    if (this.permit === permit) this.dropPermit();
+    return unavailable;
   }
 
-  private async end(
-    client: Pick<Client, 'send'>,
-    call: PrivateCallV1,
-    current: () => boolean,
-    { stopMedia = true, signal }: { readonly stopMedia?: boolean; readonly signal?: AbortSignal } = {},
-  ): Promise<PrivateCallResult> {
-    if (this.outgoing?.id === call.id) this.outgoing = null;
-    if (this.joining?.id === call.id) this.joining = null;
-    const leaving = stopMedia ? this.deps.voice.leaveCall(call.id) : undefined;
-    const op = call.state !== 'ringing' ? 'privateCallHangup'
-      : call.role === 'caller' ? 'privateCallCancel' : 'privateCallDecline';
-    const send = (action: typeof op, revision: number) => this.send(client, {
-      op: action, params: { call: call.id }, body: { action_id: randomUUID(), revision },
-      ...(signal === undefined ? {} : { signal }),
-    }, current);
-    let revision = call.revision;
-    let reply = await send(op, revision);
-    // Accept can win a race with Cancel or Decline, and the call can
-    // become active while the Hang up is on its way.
-    while (reply?.ok === false && reply.call.id === call.id && reply.call.revision > revision && canJoin(reply.call)) {
-      revision = reply.call.revision;
-      reply = await send('privateCallHangup', revision);
+  private async start(permit: Permit, id: string): Promise<PrivateCallResult> {
+    if (permit.starting !== undefined || (permit.call !== undefined && permit.call !== id) ||
+      (permit.arm.action !== 'arm-invite' && permit.arm.call !== id)) return unavailable;
+    permit.starting = id;
+    const selected = () => {
+      const call = this.call;
+      return call?.id === id && canJoin(call) && matches(permit, call);
+    };
+    // An action reply can beat the frame, and a recovery read can beat a
+    // reconnect snapshot. Only a frame received by main opens the gate.
+    const signal = AbortSignal.any([permit.abort.signal, AbortSignal.timeout(FEED_WAIT_MS)]);
+    try {
+      while (permit.current() && !selected()) await once(this.feed, 'state', { signal });
+    } catch {
+      return unavailable;
     }
-    await leaving;
-    if (reply === null || !current()) return unavailable;
-    if (this.call?.id === call.id) this.update(reply.call);
-    return reply.ok ? { ok: true, call: reply.call } : unavailable;
+    const current = () => permit.current() && selected();
+    if (!current()) return unavailable;
+    clearTimeout(permit.expires);
+
+    const { answer, arm } = permit;
+    answer?.start(true);
+    const joined = await (answer?.joined ?? this.deps.voice.joinCall(id, {
+      confirm: arm.action === 'arm-invite' ? this.deps.confirmSwitch : () => Promise.resolve(arm.leaveChannel),
+      current,
+      endCompanion: this.deps.endCompanion,
+    }).catch(() => false));
+    const call = this.call;
+    if (!current()) return unavailable;
+    if (joined) return ok;
+    this.dropPermit();
+    if (call !== null) await this.end(call);
+    return unavailable;
+  }
+
+  private end(call: PrivateCallV1, stopMedia = true): Promise<void> {
+    if (this.ending?.call === call.id) return this.ending.done;
+    const leaving = stopMedia ? this.deps.voice.leaveCall(call.id) : undefined;
+    const client = this.deps.client();
+    const signal = AbortSignal.timeout(RESET_DEADLINE_MS);
+    const current = () => this.deps.client() === client && !signal.aborted;
+    const finished = Promise.all([leaving, this.hangUp(client, call, current, signal)]).then(() => undefined);
+    this.ending = { call: call.id, done: finished };
+    return finished.finally(() => {
+      if (this.ending?.done === finished) this.ending = undefined;
+    });
+  }
+
+  private async hangUp(client: ReturnType<Deps['client']>, call: PrivateCallV1, current: () => boolean, signal: AbortSignal): Promise<void> {
+    if (client === null) return;
+    let op: 'hangupPrivateCall' | 'cancelPrivateCall' | 'declinePrivateCall' = call.state !== 'ringing' ? 'hangupPrivateCall'
+      : call.role === 'caller' ? 'cancelPrivateCall' : 'declinePrivateCall';
+    let revision = call.revision;
+    while (current()) {
+      const reply = await client.send({ op, params: { call: call.id }, body: { action_id: randomUUID(), revision }, signal });
+      if (reply.kind !== 'answer' || reply.status !== 409) return;
+      // Accept can win a race with Cancel or Decline, and the call can
+      // become active while Hang up is on its way. Client validated the
+      // conflict. It can guide this cleanup, never authorize media.
+      const conflict = reply.body as PrivateCallConflictV1 | undefined;
+      if (conflict?.code !== 'call_state_changed' || conflict.call.id !== call.id ||
+        conflict.call.revision <= revision || !canJoin(conflict.call)) return;
+      revision = conflict.call.revision;
+      op = 'hangupPrivateCall';
+    }
   }
 
   helperState(view: NativeVoiceView): void {
     const call = this.call;
-    const client = this.deps.client();
-    if (client === null || view.call !== call?.id || !canJoin(call)) return;
+    if (view.call !== call?.id || !canJoin(call)) return;
     if (view.status === 'lost' || view.status === 'failed' || view.status === 'ended') {
-      const epoch = this.epoch;
-      void this.end(client, call, () => this.epoch === epoch && this.deps.client() === client, { stopMedia: false });
+      this.dropPermit();
+      void this.end(call);
     }
   }
 }

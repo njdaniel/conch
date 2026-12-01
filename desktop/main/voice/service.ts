@@ -5,7 +5,8 @@
 // subscribers, drawn from the #948 supervisor's state and main's own memory
 // of the destination, and nothing the renderer says.
 // Owns the channel or call destination, the channel retry settings, and
-// the single helper. Call actions enter through PrivateCalls.
+// the single helper. PrivateCalls authorizes its call destinations from the
+// person feed and coordinates native call teardown.
 //
 // What it keeps:
 //   - the bearer is read from the activation at join time only, handed to

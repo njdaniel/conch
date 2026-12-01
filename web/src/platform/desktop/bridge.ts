@@ -18,7 +18,6 @@
 //    shape (decision Q1: these in-process messages carry only existing
 //    pkg/schema types).
 import type {
-  PrivateCallV1,
   VoiceControlBlock,
   VoiceControlCapture,
   VoiceControlErrorCode,
@@ -578,13 +577,14 @@ export type VoiceTalkBindingResult =
 // The desktop log accepts only these fixed renderer diagnostics.
 export type VoiceDiagnostic = 'capture-stalled' | 'encoder-cpu' | 'sdp-retry' | 'sdp-rejected' | 'sdp-bundle-collision' | 'sdk-warning' | 'sdk-error';
 
-export type PrivateCallIntent =
-  | { readonly action: 'invite'; readonly conversation: number }
-  | { readonly action: 'answer' | 'decline' | 'end'; readonly call: string };
+export type PrivateCallIntent = { readonly permit: string } & (
+  | { readonly action: 'arm-invite'; readonly conversation: number }
+  | { readonly action: 'arm-answer' | 'arm-join'; readonly call: string; readonly leaveChannel: boolean }
+  | { readonly action: 'start'; readonly call: string }
+  | { readonly action: 'stop' }
+);
 
-export type PrivateCallResult =
-  | { readonly ok: true; readonly call: PrivateCallV1 }
-  | { readonly ok: false; readonly problem: 'cancelled' | 'unavailable' };
+export type PrivateCallResult = { readonly ok: boolean };
 
 export interface DesktopVoiceBridge {
   privateCall?(request: PrivateCallIntent): Promise<PrivateCallResult>;

@@ -1,18 +1,19 @@
 // Real conchd, LiveKit, supervisor and helpers under desktop-voice-check.
 // The two desktop owners use tone sources and counting sinks.
 import { expect, it } from 'vitest';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { Client } from '../../main/api/client.ts';
 import { Feeds } from '../../main/api/feeds.ts';
 import { Session } from '../../main/api/session.ts';
 import { createNodeConnect } from '../../main/api/socket.ts';
 import { GeometricSampler } from '../../main/diagnostics.ts';
 import { PrivateCalls } from '../../main/voice/private-calls.ts';
-import { openDMResponseV1, type OpenDMResponseV1, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
+import { openDMResponseV1, privateCallResponseV1, type OpenDMResponseV1, type PrivateCallResponseV1, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { until } from '../unit/voice-support.ts';
 import { inRoom, Owner, world } from './support.ts';
 
-function endpoint(owner: Owner, confirmSwitch: () => Promise<boolean>) {
+function endpoint(owner: Owner) {
   const session = new Session();
   session.setOrigin(world.origin);
   session.adopt(owner.o.who.token);
@@ -20,7 +21,7 @@ function endpoint(owner: Owner, confirmSwitch: () => Promise<boolean>) {
   const calls = new PrivateCalls({
     voice: owner.service,
     client: () => client,
-    confirmSwitch,
+    confirmSwitch: () => Promise.resolve(false),
     endCompanion: () => Promise.resolve(),
   });
   let ready = false;
@@ -58,16 +59,12 @@ function endpoint(owner: Owner, confirmSwitch: () => Promise<boolean>) {
   };
 }
 
-it('answers through the helper after leaving channel voice and hangs up both endpoints', async () => {
-  const a = new Owner({ name: 'call-a', who: world.a });
-  const c = new Owner({ name: 'call-c', who: world.c });
-  let confirmed = false;
-  let prompts = 0;
-  const caller = endpoint(a, () => Promise.resolve(false));
-  const callee = endpoint(c, () => {
-    prompts++;
-    return Promise.resolve(confirmed);
-  });
+it('switches from channel voice, carries audio both ways, and hangs up both helpers', async () => {
+  const a = new Owner({ name: 'call-a', who: world.a, countTone: world.c.tone });
+  const c = new Owner({ name: 'call-c', who: world.c, countTone: world.a.tone });
+  const caller = endpoint(a);
+  const callee = endpoint(c);
+  const current = () => true;
   try {
     await until(() => caller.ready() && callee.ready(), 10_000, 'both person feed snapshots');
     const dm = await caller.client.send({ op: 'openDm', body: { peer_id: world.c.id } });
@@ -75,20 +72,29 @@ it('answers through the helper after leaving channel voice and hangs up both end
     if (dm.kind !== 'answer') throw new Error('no conversation response');
     const conversation = (dm.body as OpenDMResponseV1).conversation.id;
     await c.join();
-    const invited = await caller.calls.act({ action: 'invite', conversation }, () => true);
-    expect(invited.ok).toBe(true);
-    if (!invited.ok) throw new Error('call invite refused');
-    const call = invited.call.id;
+    const callerPermit = randomBytes(16).toString('hex');
+    expect(await caller.calls.act({ action: 'arm-invite', conversation, permit: callerPermit }, current)).toEqual({ ok: true });
+    const invited = await caller.client.send({ op: 'invitePrivateCall', params: { conversation }, body: { action_id: randomUUID() } });
+    if (invited.kind !== 'answer' || !invited.ok || fromServer(privateCallResponseV1)(invited.body).length !== 0) throw new Error('call invite refused');
+    const call = (invited.body as PrivateCallResponseV1).call.id;
     await until(() => callee.state()?.state === 'ringing', 5_000, 'ring on the callee’s desktop');
     expect(a.children).toHaveLength(0);
     expect(c.view.channel).toBe(world.channel);
 
-    const answer = () => callee.calls.act({ action: 'answer', call }, () => true);
-    expect(await answer()).toEqual({ ok: false, problem: 'cancelled' });
+    const calleePermit = randomBytes(16).toString('hex');
+    const arm = { action: 'arm-answer', call, permit: calleePermit } as const;
+    expect(await callee.calls.act({ ...arm, leaveChannel: false }, current)).toEqual({ ok: false });
     expect(c.view.channel).toBe(world.channel);
-    confirmed = true;
-    expect((await answer()).ok).toBe(true);
-    expect(prompts).toBe(2);
+    expect(await callee.calls.act({ ...arm, leaveChannel: true }, current)).toEqual({ ok: true });
+    expect(c.view.channel).toBeNull();
+    const ring = callee.state();
+    if (ring?.state !== 'ringing') throw new Error('no call to answer');
+    const accepted = await callee.client.send({ op: 'acceptPrivateCall', params: { call }, body: { action_id: randomUUID(), revision: ring.revision } });
+    expect(accepted).toMatchObject({ kind: 'answer', ok: true });
+    expect(await Promise.all([
+      caller.calls.act({ action: 'start', call, permit: callerPermit }, current),
+      callee.calls.act({ action: 'start', call, permit: calleePermit }, current),
+    ])).toEqual([{ ok: true }, { ok: true }]);
     await until(() => [a, c].every((o) => o.view.call === call && o.view.helper?.phase === 'connected'), 15_000, 'both private helpers connected');
     expect(a.helper.version).toBe(4);
     expect(c.helper.version).toBe(4);
@@ -113,7 +119,18 @@ it('answers through the helper after leaving channel voice and hangs up both end
     const helpers = [a.children.at(-1), c.children.at(-1)];
     expect(helpers.every((child) => child?.pid !== undefined)).toBe(true);
 
-    expect((await callee.calls.act({ action: 'end', call }, () => true)).ok).toBe(true);
+    await until(() => [a, c].every((o) => o.helper.ptt === 'ready'), 5_000, 'both talk keys ready');
+    for (const [speaker, listener] of [[a, c], [c, a]] as const) {
+      const since = speaker.press();
+      try {
+        await until(() => listener.heard.some((line) => line.at >= since && line.speaker === `p${String(speaker.o.who.id)}` &&
+          line.hz === speaker.o.who.tone && line.audible > 0), 10_000, `${listener.o.name} counted ${speaker.o.name}'s tone`);
+      } finally {
+        speaker.release();
+      }
+    }
+
+    expect(await callee.calls.act({ action: 'stop', permit: calleePermit }, current)).toEqual({ ok: true });
     await until(() => [a, c].every((o) => o.view.call === undefined), 10_000, 'both call views cleared');
     await until(() => helpers.every((child) => child !== undefined && (child.exitCode !== null || child.signalCode !== null)), 10_000, 'both call helper processes exited');
     // Keep room names out of the matcher's failure output.

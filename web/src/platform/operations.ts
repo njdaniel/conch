@@ -22,6 +22,7 @@ import {
   privateCallActionRequestV1,
   privateCallConflictV1,
   privateCallResponseV1,
+  privateCallSessionV1,
   privateCallSnapshotV1,
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
@@ -253,12 +254,12 @@ const presenceReply: Validator<never> = check((value: unknown, path?: string) =>
   return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
 });
 
-// Desktop call writes go through the native bridge so main owns the media transition.
+// Both renderers use the same signaling operations. The desktop helper gets
+// its media session separately, under main's person-feed selection check.
 const privateCallAction = {
   request: check(privateCallActionRequestV1),
   response: reply(privateCallResponseV1),
   conflict: reply(privateCallConflictV1),
-  renderer: false,
 };
 
 export const operations = {
@@ -481,13 +482,16 @@ export const operations = {
   dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
   dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer', { awaitingServer: true }),
 
-  invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1), renderer: false }),
+  invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
   currentPrivateCall: op('GET', '/v1/calls/current', 'bearer', { response: reply(privateCallSnapshotV1) }),
   acceptPrivateCall: op('POST', '/v1/calls/{call}/accept', 'bearer', privateCallAction),
   declinePrivateCall: op('POST', '/v1/calls/{call}/decline', 'bearer', privateCallAction),
   cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
   hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
+  privateCallSession: op('POST', '/v1/calls/{call}/session', 'bearer', {
+    response: reply(privateCallSessionV1), renderer: false, credentials: ['token'],
+  }),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
   // for it and opens the socket itself, so the renderer never holds one.

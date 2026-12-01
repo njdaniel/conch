@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VOICE_CONTROL_STOP_KILL_AFTER_MS, type PrivateCallActionRequestV1, type PrivateCallConflictV1, type PrivateCallV1, type VoiceControlTalkMode } from '../../../web/src/schema/generated.ts';
-import { Client, type Exchange, type Send } from '../../main/api/client.ts';
+import { Client, type Exchange } from '../../main/api/client.ts';
 import { Session } from '../../main/api/session.ts';
 import { diagnosticsLogger, LogRing } from '../../main/diagnostics.ts';
 import { DocumentGate } from '../../main/document.ts';
@@ -1118,6 +1118,10 @@ describe('private call teardown', () => {
   const coordinator = (client: Pick<Client, 'send'>): PrivateCalls => new PrivateCalls({
     voice: svc, client: () => client, confirmSwitch: () => Promise.resolve(true), endCompanion: () => Promise.resolve(),
   });
+  const permit = '0'.repeat(32);
+  const current = () => true;
+  const arm = { action: 'arm-answer', permit, call: ringing.id, leaveChannel: true } as const;
+  const start = { action: 'start', permit, call: ringing.id } as const;
   function clientWithFetch(fetch: typeof globalThis.fetch): Client {
     const session = new Session();
     session.setOrigin('https://conch.example.org');
@@ -1155,25 +1159,49 @@ describe('private call teardown', () => {
     svc = new VoiceService({ locked: () => false, supervisor: fake, oneShot, identity, log: (l) => logs.push(l) });
     let releaseHangup: (answer: Exchange) => void = () => undefined;
     const hangup = new Promise<Exchange>((resolve) => { releaseHangup = resolve; });
-    const send = vi.fn((request: Send): Promise<Exchange> => {
-      if (request.op === 'privateCallAnswer') {
-        return Promise.resolve({ kind: 'answer', ok: true, status: 200, body: { call: accepted } });
-      }
-      return hangup;
-    });
+    const send = vi.fn<Pick<Client, 'send'>['send']>(() => hangup);
     const calls = coordinator({ send });
     snapshot(calls, ringing);
-    const answer = calls.act({ action: 'answer', call: ringing.id }, () => true);
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    snapshot(calls, accepted);
+    const answer = calls.act(start, current);
     await vi.waitFor(() => { expect(identity).toHaveBeenCalledOnce(); });
     expect(svc.state().call).toBeUndefined();
 
-    const end = calls.act({ action: 'end', call: ringing.id }, () => true);
-    expect(send.mock.lastCall?.[0]).toMatchObject({ op: 'privateCallHangup', body: { revision: 2 } });
+    const end = calls.act({ action: 'stop', permit }, current);
+    expect(send.mock.lastCall?.[0]).toMatchObject({ op: 'hangupPrivateCall', body: { revision: 2 } });
     releaseIdentity(id);
-    expect(await answer).toEqual({ ok: false, problem: 'unavailable' });
+    expect(await answer).toEqual({ ok: false });
     expect(fake.starts).toEqual([]);
     releaseHangup({ kind: 'answer', ok: true, status: 200, body: { call: ended } });
-    expect(await end).toEqual({ ok: true, call: ended });
+    expect(await end).toEqual({ ok: true });
+  });
+
+  it('starts only the armed call after main sees a selected-device frame and stops on terminal state', async () => {
+    const send = vi.fn<Pick<Client, 'send'>['send']>().mockResolvedValue({ kind: 'none' });
+    const calls = coordinator({ send });
+    snapshot(calls, ringing);
+    expect(await calls.act(start, current)).toEqual({ ok: false });
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    expect(await calls.act({ ...start, call: 'k3Jx9dQ0mT7vB2nYw5LcRg' }, current)).toEqual({ ok: false });
+    const joining = calls.act(start, current);
+    expect(fake.starts).toEqual([]);
+    snapshot(calls, accepted);
+    expect(await joining).toEqual({ ok: true });
+    expect(fake.starts).toHaveLength(1);
+    snapshot(calls, ended);
+    expect(svc.state().call).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a call accepted by another device', async () => {
+    const calls = coordinator({ send: () => Promise.resolve({ kind: 'none' }) });
+    snapshot(calls, ringing);
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    const joining = calls.act(start, current);
+    snapshot(calls, { ...accepted, selected_here: false });
+    expect(await joining).toEqual({ ok: false });
+    expect(fake.starts).toEqual([]);
   });
 
   it('uses the accepted revision from a wire conflict when Cancel races Accept', async () => {
@@ -1192,7 +1220,7 @@ describe('private call teardown', () => {
     };
     const calls = coordinator(clientWithFetch(fetch));
     snapshot(calls, { ...ringing, role: 'caller', selected_here: true });
-    expect(await calls.act({ action: 'end', call: ringing.id }, () => true)).toEqual({ ok: true, call: callerEnded });
+    await calls.leaveVoice();
     expect(actions).toEqual([
       { path: `/v1/calls/${ringing.id}/cancel`, revision: 1 },
       { path: `/v1/calls/${ringing.id}/hangup`, revision: 2 },

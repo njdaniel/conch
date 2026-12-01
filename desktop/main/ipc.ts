@@ -415,14 +415,17 @@ const oneBoolean = (args: readonly unknown[]): readonly unknown[] | null => (arg
 
 function parsePrivateCall(args: readonly unknown[]): readonly unknown[] | null {
   const [request] = args;
-  if (args.length !== 1 || !isRecord(request)) return null;
-  if (request.action === 'invite') {
-    const conversation = request.conversation;
-    return hasExactKeys(request, ['action', 'conversation']) && typeof conversation === 'number' &&
-      Number.isSafeInteger(conversation) && conversation > 0 ? args : null;
+  if (args.length !== 1 || !isRecord(request) || typeof request.permit !== 'string' || !/^[a-f0-9]{32}$/u.test(request.permit)) return null;
+  const { action, call, conversation, leaveChannel } = request;
+  if (action === 'arm-invite') {
+    return hasExactKeys(request, ['action', 'permit', 'conversation']) &&
+      typeof conversation === 'number' && Number.isSafeInteger(conversation) && conversation > 0 ? args : null;
   }
-  return (request.action === 'answer' || request.action === 'decline' || request.action === 'end') &&
-    hasExactKeys(request, ['action', 'call']) && typeof request.call === 'string' && validCallId(request.call) ? args : null;
+  if (action === 'stop') return hasExactKeys(request, ['action', 'permit']) ? args : null;
+  if (typeof call !== 'string' || !validCallId(call)) return null;
+  if (action === 'start') return hasExactKeys(request, ['action', 'permit', 'call']) ? args : null;
+  return (action === 'arm-answer' || action === 'arm-join') && typeof leaveChannel === 'boolean' &&
+    hasExactKeys(request, ['action', 'permit', 'call', 'leaveChannel']) ? args : null;
 }
 
 function parseJoin(args: readonly unknown[]): readonly unknown[] | null {
@@ -740,8 +743,10 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     maxBytes: 256,
     parse: parsePrivateCall,
     run: ({ privateCalls, currentDocument }, [request]) =>
-      privateCalls?.act(request as PrivateCallIntent, currentDocument) ?? { ok: false, problem: 'unavailable' },
-    gesture: true,
+      privateCalls?.act(request as PrivateCallIntent, currentDocument) ?? { ok: false },
+    // Only arming spends a fresh gesture. Start and stop must carry that
+    // document's permit and can run when the server state arrives later.
+    gesture: ([request]) => (request as PrivateCallIntent).action.startsWith('arm-'),
   },
   voiceState: { limit: 600, maxBytes: 0, parse: none, run: ({ voice }) => voice.state() },
   voiceJoin: {

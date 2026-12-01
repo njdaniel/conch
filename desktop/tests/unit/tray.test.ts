@@ -382,7 +382,7 @@ describe('menu commands', () => {
     };
     const client = {
       send: (request: Send) => {
-        expect(request).toMatchObject({ op: 'privateCallHangup', params: { call: call.id }, body: { revision: 3 } });
+        expect(request).toMatchObject({ op: 'hangupPrivateCall', params: { call: call.id }, body: { revision: 3 } });
         r.commands.push('hangup');
         return Promise.resolve({
           kind: 'answer' as const, status: 200, ok: true,

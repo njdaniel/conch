@@ -855,6 +855,7 @@ struct Session<T: Transport> {
     scrubber: Arc<Scrubber>,
     share_audio_owner: ShareAudioOwner,
     out: Output,
+    test_stats: Option<Output>,
     key_device: Option<String>,
     unreachable_note: Option<String>,
     inputs: mpsc::UnboundedReceiver<Input>,
@@ -939,7 +940,8 @@ pub async fn join<T: Transport>(
 /// Runs a managed helper's session (`managed.rs`) from the moment its identity, its
 /// configuration, its audio and its key device have been set up, until it has left: for
 /// leave, the owner going, a signal, or a stop. The owner is told every state and answered
-/// every command, and its last state is the final one. Nothing is shown on standard output.
+/// every command, and its last state is the final one. Only the synthetic tone-counting
+/// sink used by live tests emits stats on standard output.
 ///
 /// # Errors
 ///
@@ -953,11 +955,12 @@ pub async fn serve<T: Transport>(
     inputs: mpsc::UnboundedReceiver<Input>,
     handoff: Handoff,
 ) -> Result<(), Error> {
-    // Standard output carries a managed helper's native noise, which its owner discards;
-    // nothing of this program's goes there. Standard error is the owner's to read, and it
+    // Standard output carries native noise, which the owner discards, and stats from a test
+    // sink requested with count:<tones>. Standard error is the owner's to read, and it
     // keeps the tail of it: so the connection's changes are written there, with the
     // error's text (scrubbed), and nothing of who is in the room or the user's own state.
     let out = Output::queued(false, Box::new(std::io::stderr())).diagnostics_only();
+    let test_stats = !settings.sink_tones.is_empty();
     let mut session = match Session::new(settings, conchd, transport, scrubber, inputs, out) {
         Ok(session) => session,
         Err(error) => {
@@ -965,6 +968,7 @@ pub async fn serve<T: Transport>(
             return Err(error);
         }
     };
+    session.test_stats = test_stats.then(|| Output::queued(true, Box::new(std::io::stdout())));
     let Handoff {
         owner,
         muted,
@@ -1087,6 +1091,7 @@ impl<T: Transport> Session<T> {
             scrubber,
             share_audio_owner,
             out,
+            test_stats: None,
             key_device,
             unreachable_note,
             inputs,
@@ -2187,6 +2192,9 @@ impl<T: Transport> Session<T> {
         self.frames_sent_shown = total;
         if self.live.is_some() {
             self.out.show(&Event::Stats(&stats));
+            if let Some(out) = &mut self.test_stats {
+                out.show(&Event::Stats(&stats));
+            }
         }
     }
 

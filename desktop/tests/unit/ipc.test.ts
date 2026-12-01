@@ -1052,7 +1052,7 @@ describe('the voice family (issue #1374)', () => {
       ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
       ['voiceKeyDevices', []], ['voiceSaveTalkBinding', [{ deviceId: 'abc', code: 275 }]],
       ['reportVoiceDiagnostic', ['encoder-cpu']],
-      ['privateCall', [{ action: 'answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg' }]],
+      ['privateCall', [{ action: 'arm-answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg', permit: '0'.repeat(32), leaveChannel: true }]],
     ];
     expect(calls.map(([name]) => name).sort()).toEqual([...VOICE_FUNCTIONS].sort());
     for (const [name, args] of calls) expect(await f.ipc.invoke(event, name, args), name).toEqual({ ok: false, kind: 'refused' });
@@ -1597,9 +1597,9 @@ describe('the diagnostics bundle (issue #2084)', () => {
   });
 });
 
-it('gates the private-call Answer on a gesture and accepts only an attempt id', async () => {
+it('gates the private-call media permit on a gesture and accepts only an attempt id', async () => {
   const f = fixture();
-  const answer = { action: 'answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg' };
+  const answer = { action: 'arm-answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg', permit: '0'.repeat(32), leaveChannel: true };
   expect((await f.ipc.invoke(f.event(), 'privateCall', [answer])).ok).toBe(false);
   f.input.recent = true;
   expect((await f.ipc.invoke(f.event(), 'privateCall', [{ ...answer, token: 'not-an-ipc-field' }])).ok).toBe(false);

@@ -2,7 +2,7 @@ import { newClientNonce } from '../api';
 import { withRequestDeadline } from '../requestDeadline';
 import { privateCallSessionV1, type PrivateCallV1 } from '../schema/generated';
 import type { CallAlert } from './alerts';
-import type { CallAction, CallEvent, CallReply, CallScope, PrivateCallAPI, PrivateCallMedia } from './api';
+import type { CallAction, CallEvent, CallReply, CallScope, NativeCallTarget, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia } from './api';
 
 export function live(call: PrivateCallV1): boolean {
   return call.state === 'ringing' || joinable(call);
@@ -34,6 +34,13 @@ interface View {
 
 const idle: View = { current: null, finished: [], notice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: null, media: 'idle', problems: new Map() };
 
+interface NativeCapture {
+  readonly target: NativeCallTarget;
+  readonly abort: AbortController;
+  start?: (call: string) => Promise<void>;
+  call?: string;
+}
+
 export class PrivateCalls {
   private view = idle;
   private readonly listeners = new Set<() => void>();
@@ -43,13 +50,14 @@ export class PrivateCalls {
   private readonly openConversations = new Set<number>();
   private binding: AbortController | undefined;
   private capture: AbortController | undefined;
+  private nativeCapture: NativeCapture | undefined;
   private closeAlert: (() => void) | undefined;
   private snapshotAt = -Infinity;
 
   constructor(
     private readonly scope: CallScope,
     private readonly api: PrivateCallAPI,
-    private readonly media: PrivateCallMedia | undefined,
+    private readonly media: PrivateCallMedia | NativePrivateCallMedia | undefined,
     private readonly alert: CallAlert,
   ) {}
 
@@ -98,6 +106,8 @@ export class PrivateCalls {
   private stopCapture(): void {
     this.capture?.abort();
     this.capture = undefined;
+    this.nativeCapture?.abort.abort();
+    this.nativeCapture = undefined;
   }
 
   private setCurrent(call: PrivateCallV1 | null): void {
@@ -109,7 +119,14 @@ export class PrivateCalls {
     }
     // Audio startup uses a revision-bound grant. Joined audio stays connected
     // as the same selected call advances from accepted to active.
-    if (previous?.id !== call?.id || call?.selected_here !== true || (revisionChanged && this.view.media === 'joining')) {
+    if (this.nativeCapture !== undefined) {
+      const intent = this.nativeCapture;
+      // A stop-ringing hint can precede the accepted state from the same
+      // Answer. Keep its intent until the authoritative state arrives.
+      if (call === null ? this.capture === intent.abort
+        : !this.matchesNative(intent, call) || (joinable(call) && !call.selected_here)) this.stopCapture();
+      else if (call !== null) intent.call = call.id;
+    } else if (previous?.id !== call?.id || call?.selected_here !== true || (revisionChanged && this.view.media === 'joining')) {
       this.stopCapture();
     }
     const problems = new Map(this.view.problems);
@@ -119,6 +136,50 @@ export class PrivateCalls {
       current: call,
       media: this.capture === undefined ? 'idle' : this.view.media,
       problems,
+    });
+    this.startNative();
+  }
+
+  private matchesNative(intent: NativeCapture, call: PrivateCallV1): boolean {
+    const { target } = intent;
+    return intent.call === undefined
+      ? 'call' in target ? target.call === call.id : call.role === 'caller' && target.conversation === call.conversation_id
+      : intent.call === call.id;
+  }
+
+  private async armNative(media: NativePrivateCallMedia, target: NativeCallTarget, permit: string, signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    this.stopCapture();
+    const intent: NativeCapture = { target, abort: new AbortController() };
+    this.nativeCapture = intent;
+    const cancelArm = () => { if (this.nativeCapture === intent) this.stopCapture(); };
+    signal.addEventListener('abort', cancelArm, { once: true });
+    try {
+      intent.start = await media.arm(target, permit, intent.abort.signal);
+      intent.abort.signal.throwIfAborted();
+      this.startNative();
+    } catch (error) {
+      cancelArm();
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', cancelArm);
+    }
+  }
+
+  private startNative(): void {
+    const intent = this.nativeCapture;
+    const call = this.view.current;
+    if (intent?.start === undefined || this.capture !== undefined || call === null ||
+      !joinable(call) || !call.selected_here || !this.matchesNative(intent, call)) return;
+    intent.call = call.id;
+    this.capture = intent.abort;
+    this.update({ media: 'joining', problems: this.problemsWith(call.id) });
+    void intent.start(call.id).then(() => {
+      if (!intent.abort.signal.aborted) this.update({ media: 'joined' });
+    }, () => {
+      if (intent.abort.signal.aborted) return;
+      this.stopCapture();
+      this.update({ media: 'idle', problems: this.problemsWith(call.id, 'Could not join call audio. Try again.') });
     });
   }
 
@@ -148,6 +209,9 @@ export class PrivateCalls {
       if (source === 'stream' && incoming(call) && previous === undefined) this.closeAlert = this.alert(this.scope);
     } else {
       this.calls.set(call.id, call);
+      const intent = this.nativeCapture;
+      if (intent !== undefined && (intent.call !== undefined || 'call' in intent.target || source === 'reply') &&
+        this.matchesNative(intent, call)) this.stopCapture();
       if (current?.id === call.id) this.setCurrent(null);
       const lastNotice = this.view.notice;
       // The caller can receive a terminal outcome before seeing the ring.
@@ -173,7 +237,7 @@ export class PrivateCalls {
       this.closeAlert?.();
       this.closeAlert = undefined;
       // The request keeps its original deadline while the stream recovers.
-      if (this.view.media === 'joining') this.stopCapture();
+      if (this.view.media === 'joining' && this.nativeCapture === undefined) this.stopCapture();
       this.update({ reconnecting: true, media: this.capture === undefined ? 'idle' : this.view.media });
       return;
     }
@@ -247,6 +311,7 @@ export class PrivateCalls {
     if (this.view.current !== null || this.view.reconnecting) return;
     const request = { action_id: newClientNonce() };
     await this.request(conversation, null, async (signal) => {
+      if (this.media !== undefined && 'arm' in this.media) await this.armNative(this.media, { conversation }, request.action_id, signal);
       const reply = await this.api.invite(this.scope, conversation, request, signal);
       // A lost response can be retried within this gesture's original deadline.
       // Every new Call click starts with a fresh ID.
@@ -264,22 +329,25 @@ export class PrivateCalls {
     if (!allowed) return;
 
     const request = { action_id: newClientNonce(), revision: call.revision };
-    if (action === 'hangup' && this.view.media === 'joining') {
+    if (action === 'hangup' && (this.view.media === 'joining' || this.nativeCapture !== undefined)) {
       this.stopCapture();
       this.update({ media: 'idle' });
     }
     await this.request(call.conversation_id, call.id, async (signal) => {
-      if (leaveVoice !== undefined) await leaveVoice();
+      if (action === 'accept' && this.media !== undefined && 'arm' in this.media) {
+        await this.armNative(this.media, { call: call.id, answer: true, leaveChannel: leaveVoice !== undefined }, request.action_id, signal);
+      } else if (leaveVoice !== undefined) await leaveVoice();
       // The server checks the targeted revision even if the stream is reconnecting.
       if (signal.aborted) return undefined;
       return this.api.action(this.scope, call.id, action, request, signal);
-    });
+    }, action === 'accept');
   }
 
   private async request(
     conversation: number,
     target: string | null,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
+    answering = false,
   ): Promise<void> {
     const signal = this.binding?.signal;
     const key = target ?? conversation;
@@ -311,7 +379,8 @@ export class PrivateCalls {
       this.record(call, 'reply');
     } catch {
       const current = this.view.current;
-      if (!signal.aborted && (target === null ? current?.conversation_id !== conversation : current?.id === target)) {
+      const nativeAnswered = answering && target !== null && this.nativeCapture?.call === target && current !== null && joinable(current);
+      if (!signal.aborted && !nativeAnswered && (target === null ? current?.conversation_id !== conversation : current?.id === target)) {
         this.update({ problems: this.problemsWith(key, 'Could not complete the call action. Try again.') });
       }
     } finally {
@@ -331,8 +400,21 @@ export class PrivateCalls {
     const { media, api } = this;
     const session = api.session?.bind(api);
     const binding = this.binding;
-    if (media === undefined || session === undefined || binding === undefined ||
+    if (media === undefined || binding === undefined ||
       !this.isCurrent(call) || !joinable(call) || !call.selected_here || this.capture !== undefined || this.view.pending.has(call.id)) return;
+
+    if ('arm' in media) {
+      this.update({ media: 'joining', problems: this.problemsWith(call.id) });
+      try {
+        await this.armNative(media, { call: call.id, answer: false, leaveChannel: leaveVoice !== undefined }, newClientNonce(), binding.signal);
+      } catch {
+        if (!binding.signal.aborted && this.view.current?.id === call.id) {
+          this.update({ media: 'idle', problems: this.problemsWith(call.id, 'Could not join call audio. Try again.') });
+        }
+      }
+      return;
+    }
+    if (session === undefined) return;
 
     const capture = new AbortController();
     this.capture = capture;

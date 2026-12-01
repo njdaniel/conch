@@ -1,0 +1,133 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import accepted from '../../../pkg/schema/testdata/private-call-response-v1-accepted.json';
+import active from '../../../pkg/schema/testdata/private-call-state-v1.json';
+import ended from '../../../pkg/schema/testdata/private-call-v1-ended.json';
+import history from '../../../pkg/schema/testdata/list-private-calls-response-v1.json';
+import idle from '../../../pkg/schema/testdata/private-call-snapshot-v1-idle.json';
+import outgoing from '../../../pkg/schema/testdata/private-call-response-v1.json';
+import ring from '../../../pkg/schema/testdata/private-call-ringing-v1.json';
+import stopped from '../../../pkg/schema/testdata/private-call-stop-ringing-v1.json';
+import { restore } from '../api';
+import type { BridgeReply, BridgeRequest, DesktopVoiceBridge, FeedHandlers } from '../platform/desktop/bridge';
+import { signedIn } from '../platform/desktop/credentials';
+import { silenceTimeout, firstDelay } from '../state/feed';
+import { privateCallAPI } from './api';
+import { DMCallControls, PrivateCallBanner, PrivateCallProvider } from './PrivateCallControls';
+import { platform } from '../platform';
+
+vi.mock('../platform', () => import('../platform/desktop'));
+
+const scope = { origin: 'https://conch.example.test', account: ring.call.callee_id };
+const conversationId = ring.call.conversation_id;
+const channelVoice = { isBusy: () => false, leave: () => Promise.resolve() };
+const missed = history.calls.filter((call) => call.state === 'missed');
+
+async function desktop(answer: (request: BridgeRequest) => Promise<BridgeReply>) {
+  const feeds: FeedHandlers[] = [];
+  const unsubscribe = vi.fn();
+  const request = vi.fn((request: BridgeRequest) => request.operation === 'whoami'
+    ? Promise.resolve(reply({ id: scope.account, kind: 'human', name: 'Ada', role: 'member' }))
+    : answer(request));
+  const privateCall = vi.fn<NonNullable<DesktopVoiceBridge['privateCall']>>(() => Promise.resolve({ ok: true }));
+  signedIn(true);
+  vi.stubGlobal('conchDesktop', {
+    request, privateCall,
+    subscribe: (_feed: unknown, events: FeedHandlers) => {
+      feeds.push(events);
+      queueMicrotask(events.onOpen);
+      return unsubscribe;
+    },
+  });
+  expect((await restore()).ok).toBe(true);
+  return { feeds, unsubscribe, request, privateCall };
+}
+
+const reply = (body: unknown): BridgeReply => ({ kind: 'reply', status: 200, body });
+const renderCalls = (account = scope.account) => render(
+  <PrivateCallProvider scope={{ ...scope, account }} options={{ api: privateCallAPI, ...platform.privateCallMedia, alert: () => () => undefined }} channelVoice={channelVoice}>
+    <PrivateCallBanner conversationId={conversationId} />
+    <DMCallControls conversationId={conversationId} />
+  </PrivateCallProvider>,
+);
+const emit = (events: FeedHandlers | undefined, body: unknown) => {
+  if (events === undefined) throw new Error('desktop person feed did not open');
+  act(() => { events.onFrame(JSON.stringify(body)); });
+};
+const click = (name: string) => act(() => {
+  fireEvent.click(screen.getByRole('button', { name }));
+  return Promise.resolve();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+it('starts the desktop helper from the accepted frame despite a lost Answer reply and stops it on Hang up', async () => {
+  let loseReply: (value: BridgeReply) => void = () => undefined;
+  const bridge = await desktop(({ operation }) => {
+    if (operation === 'acceptPrivateCall') return new Promise((resolve) => { loseReply = resolve; });
+    return Promise.resolve(reply(operation === 'hangupPrivateCall' ? { call: { ...ended, role: 'callee' } } : { calls: [] }));
+  });
+  renderCalls();
+  await act(async () => {});
+  emit(bridge.feeds[0], ring);
+  await click('Answer');
+  expect(bridge.request).toHaveBeenCalledWith(expect.objectContaining({ operation: 'acceptPrivateCall' }));
+  expect(bridge.privateCall.mock.calls.map(([intent]) => intent.action)).toEqual(['arm-answer']);
+
+  emit(bridge.feeds[0], stopped);
+  emit(bridge.feeds[0], { ...active, call: accepted.call });
+  await act(async () => {});
+  expect(bridge.privateCall).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'start', call: accepted.call.id }));
+  await act(() => { loseReply({ kind: 'none' }); return Promise.resolve(); });
+  expect(screen.queryByText('Call unavailable')).toBeNull();
+  await click('Hang up');
+  expect(bridge.request).toHaveBeenCalledWith(expect.objectContaining({ operation: 'hangupPrivateCall' }));
+  expect(bridge.privateCall.mock.calls.map(([intent]) => intent.action)).toEqual(['arm-answer', 'start', 'stop']);
+});
+
+it('starts outgoing call audio only after the peer accepts and stops on the terminal frame', async () => {
+  let finishHistory: (value: BridgeReply) => void = () => undefined;
+  const bridge = await desktop(({ operation }) => operation === 'listPrivateCalls'
+    ? new Promise((resolve) => { finishHistory = resolve; })
+    : Promise.resolve(reply(outgoing)));
+  renderCalls(ring.call.caller_id);
+  await click('Call');
+  await act(() => { finishHistory(reply({ calls: missed.map((call) => ({ ...call, role: 'caller' })) })); return Promise.resolve(); });
+  expect(bridge.privateCall.mock.calls.map(([intent]) => intent.action)).toEqual(['arm-invite']);
+  emit(bridge.feeds[0], { ...active, call: { ...accepted.call, role: 'caller' } });
+  await act(async () => {});
+  expect(bridge.privateCall).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'start', call: accepted.call.id }));
+  emit(bridge.feeds[0], { ...active, call: ended });
+  expect(bridge.privateCall.mock.calls.map(([intent]) => intent.action)).toEqual(['arm-invite', 'start', 'stop']);
+});
+
+it('recovers a silent desktop person feed with a current-call read and shows a later ring', async () => {
+  vi.useFakeTimers();
+  const recovered = { ...idle, taken_at: '2026-11-19T09:00:00.000Z' };
+  const bridge = await desktop(({ operation }) => Promise.resolve(reply(operation === 'currentPrivateCall' ? recovered : { calls: [] })));
+  renderCalls();
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+  emit(bridge.feeds[0], recovered);
+  await act(async () => { await vi.advanceTimersByTimeAsync(silenceTimeout); });
+  expect(bridge.unsubscribe).toHaveBeenCalledOnce();
+  expect(bridge.request).toHaveBeenCalledWith({ operation: 'currentPrivateCall' });
+  await act(async () => { await vi.advanceTimersByTimeAsync(firstDelay); });
+  expect(bridge.feeds).toHaveLength(2);
+  emit(bridge.feeds[1], recovered);
+  emit(bridge.feeds[1], ring);
+  expect(screen.getByRole('button', { name: 'Answer' })).toBeDefined();
+});
+
+it('shows a missed desktop call from history after restarting on an idle snapshot', async () => {
+  const bridge = await desktop(() => Promise.resolve(reply({ calls: missed })));
+  renderCalls();
+  await act(async () => {});
+  emit(bridge.feeds[0], idle);
+  expect(screen.getByRole('list', { name: 'Missed calls' }).textContent).toContain('Missed call');
+  expect(screen.queryByText('Call ended')).toBeNull();
+  expect(bridge.privateCall).not.toHaveBeenCalled();
+});
