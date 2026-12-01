@@ -458,26 +458,34 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.serveFileBytes(w, r, f.ID, f.SHA256, f.Filename, f.Size)
+}
+
+// serveFileBytes writes the bytes of a file the caller has already been shown
+// to may read, by the one path for channel files and DM files alike: opened
+// from the stored hash alone, checked against the recorded size, and sent as
+// a download that is never rendered.
+func (s *Server) serveFileBytes(w http.ResponseWriter, r *http.Request, id int64, sum, filename string, size int64) {
 	ctx := r.Context()
-	path, err := s.blobPath(f.SHA256)
+	path, err := s.blobPath(sum)
 	if err != nil {
-		slog.ErrorContext(ctx, "files: stored hash is unusable", "file", f.ID)
+		slog.ErrorContext(ctx, "files: stored hash is unusable", "file", id)
 		writeInternalError(w)
 		return
 	}
 	blob, err := os.Open(path) // #nosec G304 -- derived from the stored hash alone
 	if err != nil {
-		slog.ErrorContext(ctx, "files: open stored file failed", "file", f.ID, "error", err)
+		slog.ErrorContext(ctx, "files: open stored file failed", "file", id, "error", err)
 		writeInternalError(w)
 		return
 	}
 	defer func() { _ = blob.Close() }()
-	if st, err := blob.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() != f.Size {
-		slog.ErrorContext(ctx, "files: stored file does not match its record", "file", f.ID)
+	if st, err := blob.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() != size {
+		slog.ErrorContext(ctx, "files: stored file does not match its record", "file", id)
 		writeInternalError(w)
 		return
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": f.Filename})
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
 	if disposition == "" {
 		disposition = "attachment"
 	}
@@ -486,9 +494,9 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", disposition)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private, no-store")
-	h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	h.Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.CopyN(w, blob, f.Size); err != nil {
-		slog.WarnContext(ctx, "files: download interrupted", "file", f.ID, "error", err)
+	if _, err := io.CopyN(w, blob, size); err != nil {
+		slog.WarnContext(ctx, "files: download interrupted", "file", id, "error", err)
 	}
 }

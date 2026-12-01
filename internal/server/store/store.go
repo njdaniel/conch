@@ -1190,6 +1190,8 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	privateCallMediaWatchMigration,
 	// 58: per-conversation direct message IDs (#2236).
 	dmSequenceMigration,
+	// 59: per-conversation direct message file IDs (#2023).
+	dmFileSequenceMigration,
 }
 
 // migrationSteps holds Go code that runs inside a migration's transaction

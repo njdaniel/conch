@@ -664,6 +664,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/dms/{conversation}/messages":                                                 {reauthNone, "a person sends a message as themselves in their own conversation, with no grant"},
 	"PATCH /v1/dms/{conversation}/messages/{message}":                                      {reauthNone, "a person edits their own direct message, with no grant"},
 	"DELETE /v1/dms/{conversation}/messages/{message}":                                     {reauthNone, "a person removes their own direct message, with no grant"},
+	"POST /v1/dms/{conversation}/files":                                                    {reauthNone, "a person uploads a file to their own conversation (issue #2023), with no grant"},
 	"POST /v1/approvals":                                                                   {reauthNone, "an approval request (approval-path, unchanged)"},
 	"POST /v1/approvals/{id}/decisions":                                                    {reauthNone, "a decision (approval-path, unchanged)"},
 }
