@@ -187,7 +187,6 @@ func dmAgentRows() []row {
 	for i := range rows {
 		r := &rows[i]
 		r.own, r.withoutPassword, r.want = false, answer{}, operatorOnly
-		r.after = checkAgentPersonStreamDenied(r.route)
 	}
 	return rows
 }
@@ -250,7 +249,7 @@ func (w *world) liveDMSignIn(ann *member) (*member, error) {
 	}
 	w.registerMember(session)
 	var history schema.ListDMMessagesResponseV1
-	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID), nil, &history); err != nil {
+	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID)+"?order=asc&limit=1", nil, &history); err != nil {
 		return nil, err
 	}
 	if len(history.Messages) != 1 || history.Messages[0].ID != w.a.dmMessageID || history.Messages[0].Body != w.aName("word-dm") {

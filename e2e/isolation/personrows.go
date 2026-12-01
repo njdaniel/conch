@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strings"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -23,7 +25,8 @@ import (
 // kind) cannot open the stream; it stays an expectation of the row, not a
 // property to loosen. The first frame is the stream's hello, which holds an
 // instance id and nothing else. The second is the DM snapshot, checked for
-// the caller's own conversations and scanned for A's markers.
+// the caller's own conversations and scanned for A's markers. A separate
+// live check keeps an outsider's stream open through a send between Ann and Abe.
 
 // personPath is the person stream.
 const personPath = "/v1/events/person/ws"
@@ -60,14 +63,94 @@ func personMatrixRows() []row {
 	}
 }
 
-// holdPerson keeps a live stream and one unspent ticket for the revocation checks.
-func holdPerson(m *member) (*feed, string, error) {
-	f, refused, err := dialSocket(m.api, m.name+"'s person stream", personPath, url.Values{}, true)
+func openPerson(m *member, ticket bool) (*feed, error) {
+	f, refused, err := dialSocket(m.api, m.name+"'s person stream", personPath, url.Values{}, ticket)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 	if f == nil {
-		return nil, "", fmt.Errorf("%s's person stream was refused with %d", m.name, refused.status)
+		return nil, fmt.Errorf("%s's person stream was refused with %d", m.name, refused.status)
+	}
+	return f, nil
+}
+
+func (w *world) checkLiveDMIsolation(outsider *member) error {
+	ann, abe := w.a.people[0], w.a.people[1]
+	outside, err := openPerson(outsider, false)
+	if err != nil {
+		return err
+	}
+	defer outside.close()
+	peer, err := openPerson(abe, false)
+	if err != nil {
+		return err
+	}
+	defer peer.close()
+	for _, f := range []*feed{outside, peer} {
+		if err := waitFor(f.what+" to send hello and snapshot", 10*time.Second, func() (bool, string) {
+			frames := f.received()
+			return len(frames) >= 2, fmt.Sprintf("%d frames", len(frames))
+		}); err != nil {
+			return err
+		}
+		frames := f.received()
+		if err := checkPersonHello(frames[0]); err != nil {
+			return fmt.Errorf("%s: %w", f.what, err)
+		}
+		var snapshot schema.DMSnapshotV1
+		if err := json.Unmarshal(frames[1], &snapshot); err != nil {
+			return fmt.Errorf("%s snapshot: %w", f.what, err)
+		}
+		if err := snapshot.Validate(); err != nil {
+			return fmt.Errorf("%s snapshot: %w", f.what, err)
+		}
+	}
+
+	body := w.aName("word-dm-live")
+	w.marks.str("A's live direct message", body)
+	var sent schema.PostDMMessageResponseV1
+	if err := ann.api.call(http.MethodPost, dmMessagesPath(w.a.dmID), schema.PostDMMessageRequestV1{Body: body, ClientNonce: "isolation-live"}, &sent); err != nil {
+		return fmt.Errorf("another DM from Ann to Abe: %w", err)
+	}
+	if err := sent.Validate(); err != nil {
+		return fmt.Errorf("live direct message from Ann: %w", err)
+	}
+	if err := waitFor(peer.what+" to receive Ann's DM", 10*time.Second, func() (bool, string) {
+		frames := peer.received()
+		for _, frame := range frames[2:] {
+			var msg schema.DMMessageV1
+			if json.Unmarshal(frame, &msg) == nil && msg.Validate() == nil &&
+				msg.ConversationID == w.a.dmID && msg.AuthorID == ann.id && msg.Revision == sent.Message.Revision && msg.Body == body {
+				return true, ""
+			}
+		}
+		return false, fmt.Sprintf("%d frames", len(frames))
+	}); err != nil {
+		return err
+	}
+	// Once the participant has the live frame, give the outsider's reader
+	// time to observe any stray delivery before checking its captured frames.
+	select {
+	case <-stopCtx.Done():
+		return errInterrupted
+	case <-time.After(time.Second):
+	}
+	if ended, _ := outside.ended(); ended {
+		return fmt.Errorf("%s closed during the other pair's DM", outside.what)
+	}
+	for i, frame := range outside.received() {
+		if leaks := w.leaks(frame, asked{}); len(leaks) > 0 {
+			return fmt.Errorf("%s frame %d holds %s", outside.what, i+1, strings.Join(leaks, "; "))
+		}
+	}
+	return nil
+}
+
+// holdPerson keeps a live stream and one unspent ticket for the revocation checks.
+func holdPerson(m *member) (*feed, string, error) {
+	f, err := openPerson(m, true)
+	if err != nil {
+		return nil, "", err
 	}
 	ticket, err := m.api.ticket()
 	return f, ticket, err

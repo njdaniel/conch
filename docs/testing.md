@@ -211,7 +211,7 @@ browser test of their own. The browser voice specs use plain members.
 | `W51c` | `51-moderation`: LiveKit: a manager confirms a voice-only removal with retry, a member cannot, and the target keeps chat access | manager removes from voice; a member is 403 |
 | `W68a` | `68-restricted-operator`: R1669 an operator with manage_channels off is offered no rename, archive, visibility change or private-channel view, and the server refuses each | the channel menu is exactly Invite people, Leave channel, Favorite; the person menu in Settings is nine items, none of them Add to a channel…; no Channels section, no Every channel list; from the page, Rename channel, Ban from channel and Remove from channel are 403 `forbidden`, Make private, Make default, Archive and `GET /v1/directory/channels?scope=all` are 403 `permission_denied` naming `manage_channels`, and a private channel it is not in is 404 `channel_not_found` for adding a member and listing members; the cells are restored and read back |
 | `W68b` | `68-restricted-operator`: R1669 an operator with manage_members off is offered no removal, disabling or role change, and the server refuses each | `act_as_members` goes with it (it needs `manage_members`); the person menu in Settings is exactly Add to a channel…, so no voice or member-link switch, sign-out, Disable sign-in…, Remove from server… or act-as item; the channel menu and the channel member panel's Remove from voice, Ban from channel and Remove from channel stay (they are `manage_channels`'s); from the page, remove from server, disable, enable, voice and member-link switches, credential list, making a person and the joining settings are 403 `permission_denied` naming `manage_members`, and Change role is 403 `forbidden`; the cells are restored and read back |
-| `W73` | `73-local-dms` (#2035): two local password sign-ins discover each other through Message and exchange DMs with Cloud unreachable and LiveKit absent | the inbox recovers two unread messages after a person socket drop and reload; after conchd restarts on the same database, the single unread message and the full history survive and opening the conversation clears the badge |
+| `W73` | `73-local-dms` (#2035): two local password sign-ins discover each other through Message and exchange DMs with Cloud unreachable and LiveKit absent | after Bob comes back online, polling recovers the two unread messages and opening the conversation shows them and clears the badge. History and the read mark survive reload. After conchd restarts on the same database, the single unread message and the full history survive |
 
 ### Go keys
 
@@ -254,7 +254,7 @@ browser test of their own. The browser voice specs use plain members.
 | `Imed` | `e2e/isolation`: `media.go` | the other group cannot get a session for the room or see its tracks |
 | `Ic` | `e2e/isolation`: `channelsrows.go` | rename, archive and membership signals reach no one outside the channel |
 | `Ig` | `e2e/isolation`: `guestrows.go` | refusal rows for a guest: invites, channel creation, voice, camera, screen share, the permissions document, credentials (seeded visits) |
-| `Idm` | `e2e/isolation`: `dmrows.go`, `personrows.go` and `revoke.go` (#2035) | third-party members and an operator with `manage_channels` see their own inbox and person snapshot, and get the missing-conversation response for the other pair; opening a DM to a hidden principal gets the same 404 as an unknown ID; agents and act-as credentials are refused; invalid credentials after revocation or disable cannot read or write DMs, keep a person socket open, or reuse its unspent ticket |
+| `Idm` | `e2e/isolation`: `dmrows.go`, `personrows.go`, `agents.go` and `revoke.go` (#2035) | third-party members and an operator with `manage_channels` see their own inbox and person snapshot, and get the missing-conversation response for the other pair. An outsider's open person stream stays clear of the pair's DM while the recipient gets it. Opening a DM to a hidden principal gets the same 404 as an unknown ID. Agents and act-as credentials are refused, and agent denial details name no counterparty. Revoked or disabled credentials lose the DM routes, the person stream and its unspent ticket |
 | `Co` | `e2e/community`: `scenario.go` steps 1 to 6 | owner's link, redemption, public channel, voice off removes within the bound, closed link, no guest |
 | `Vo` | `e2e/voice`: `kicked.go`, `banned.go`, `camera.go` | an operator removes from voice and bans; camera claims and stops; a member's claim with the cell off is 403 |
 | `Do` | `e2e/dogfood`: `main.go` | an agent over MCP is refused `post_message` with no manifest, then posts once provisioned |
@@ -275,6 +275,7 @@ the packaged desktop app remain pending.
 - #2023 adds DM files, including checking that they survive backup and restore.
 - #2024 adds DM search.
 - #2025 adds DM push notifications.
+- #2253 adds web DM delivery over the person stream.
 
 ## Tags
 
