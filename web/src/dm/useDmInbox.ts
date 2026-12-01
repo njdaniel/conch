@@ -6,6 +6,7 @@
 // The snapshot carries the inbox rows and whether DMs are enabled for the
 // viewer. Use the list route when the snapshot reaches its row limit.
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
+import { onCredentialReplacing } from '../api';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1, DMSnapshotV1, DMState } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame, DmResult } from './api';
 
@@ -306,9 +307,19 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
     const onFocus = () => {
       if (document.visibilityState === 'visible') sync();
     };
+    // A credential replaced (a password change): what was pending was asked
+    // for with the old one, so a retry waiting on its timer is dropped and
+    // everything is read again under the new.
+    const stopReplacing = onCredentialReplacing((event) => {
+      if (event.phase !== 'end' || !event.rotated) return;
+      if (requests.timer !== null) window.clearTimeout(requests.timer);
+      requests.timer = null;
+      sync();
+    });
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
     return () => {
+      stopReplacing();
       requests.active = false;
       requests.open++;
       requests.revision++;

@@ -14,7 +14,7 @@ import { deliverVoice } from '../../main/voice/events.ts';
 import { PrivateCalls } from '../../main/voice/private-calls.ts';
 import { Supervisor, type CommandResult, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
 import { CEILING_ARGS, DESKTOP_MISSED_RELEASE_SECS, ECHO_ARGS, HELPER_ARGS, MUTE_OWNER_ARGS, SHARE_AUDIO_ARGS, VoiceService, type VoiceIdentity, type VoiceSupervisor } from '../../main/voice/service.ts';
-import type { NativeVoiceDevicesResult, NativeVoiceView, VoiceBindingKey, VoiceDeviceKey, VoiceSaveResult } from '../../../web/src/platform/desktop/bridge.ts';
+import type { BridgeReply, NativeVoiceDevicesResult, NativeVoiceView, VoiceBindingKey, VoiceDeviceKey, VoiceSaveResult } from '../../../web/src/platform/desktop/bridge.ts';
 import { VOICE_EVENTS } from '../../shared/bridge-names.ts';
 import { FAKE_TOKEN, fixture, scratch, until, type Scratch } from './voice-support.ts';
 
@@ -1270,5 +1270,85 @@ describe('private call teardown', () => {
     ]);
     expect(actions[0]?.action_id).toBe(actions[1]?.action_id);
     expect(fake.starts).toEqual([]);
+  });
+
+  describe('a reset that outruns a call request (issue #2254)', () => {
+    const callerRinging: PrivateCallV1 = { ...ringing, role: 'caller', selected_here: true };
+    const callerAccepted: PrivateCallV1 = { ...accepted, role: 'caller' };
+    const pathOf = (target: Parameters<typeof globalThis.fetch>[0]): string =>
+      new URL(typeof target === 'string' ? target : target instanceof URL ? target.href : target.url).pathname;
+    const paths = (fetch: { readonly mock: { readonly calls: readonly (readonly [Parameters<typeof globalThis.fetch>[0], ...unknown[]])[] } }) =>
+      fetch.mock.calls.map(([target]) => pathOf(target));
+
+    it('hangs up when Accept wins the race, though a second reset ran while the Cancel was in flight', async () => {
+      let answer: (response: Response) => void = () => undefined;
+      const fetch = vi.fn<typeof globalThis.fetch>((target) => {
+        if (pathOf(target).endsWith('/cancel')) return new Promise<Response>((resolve) => { answer = resolve; });
+        return Promise.resolve(Response.json({ code: 'x', message: 'x' }, { status: 200 }));
+      });
+      const calls = coordinator(clientWithFetch(fetch));
+      snapshot(calls, callerRinging);
+      const first = calls.reset();
+      let secondDone = false;
+      const second = calls.reset().then(() => { secondDone = true; });
+      await Promise.resolve();
+      expect(paths(fetch)).toEqual([`/v1/calls/${ringing.id}/cancel`]);
+      expect(secondDone).toBe(false);
+      const conflict: PrivateCallConflictV1 = { code: 'call_state_changed', message: 'call state changed', call: callerAccepted };
+      answer(Response.json(conflict, { status: 409 }));
+      await Promise.all([first, second]);
+      expect(paths(fetch)).toEqual([`/v1/calls/${ringing.id}/cancel`, `/v1/calls/${ringing.id}/hangup`]);
+      expect(secondDone).toBe(true);
+    });
+
+    it('cancels the call a late invite reply opened, across two resets', async () => {
+      const paths2: string[] = [];
+      const fetch = vi.fn<typeof globalThis.fetch>((target) => {
+        paths2.push(pathOf(target));
+        return Promise.resolve(Response.json({ call: { ...callerRinging, state: 'ended', revision: 3 } }, { status: 200 }));
+      });
+      const calls = coordinator(clientWithFetch(fetch));
+      let reply: (value: BridgeReply) => void = () => undefined;
+      const pending = calls.trackInvite(new Promise<BridgeReply>((resolve) => { reply = resolve; }));
+      void pending;
+      const first = calls.reset();
+      const second = calls.reset();
+      reply({ kind: 'reply', status: 201, body: { call: callerRinging } });
+      await Promise.all([first, second]);
+      expect(paths2).toEqual([`/v1/calls/${ringing.id}/cancel`]);
+    });
+
+    it('hangs up an invite reply that is already accepted, and ignores a reply once no reset ran', async () => {
+      const fetch = vi.fn<typeof globalThis.fetch>(() => Promise.resolve(new Response(null, { status: 204 })));
+      const calls = coordinator(clientWithFetch(fetch));
+      await calls.trackInvite(Promise.resolve({ kind: 'reply', status: 201, body: { call: callerRinging } }));
+      await Promise.resolve();
+      expect(fetch).not.toHaveBeenCalled();
+
+      let reply: (value: BridgeReply) => void = () => undefined;
+      void calls.trackInvite(new Promise<BridgeReply>((resolve) => { reply = resolve; }));
+      const reset = calls.reset();
+      reply({ kind: 'reply', status: 201, body: { call: callerAccepted } });
+      await reset;
+      expect(paths(fetch)).toEqual([`/v1/calls/${ringing.id}/hangup`]);
+    });
+
+    it('stops waiting for an invite reply at the reset deadline', async () => {
+      vi.useFakeTimers();
+      try {
+        const fetch = vi.fn<typeof globalThis.fetch>();
+        const calls = coordinator(clientWithFetch(fetch));
+        let reply: (value: BridgeReply) => void = () => undefined;
+        void calls.trackInvite(new Promise<BridgeReply>((resolve) => { reply = resolve; }));
+        const reset = calls.reset();
+        await vi.advanceTimersByTimeAsync(2_001);
+        await reset;
+        reply({ kind: 'reply', status: 201, body: { call: callerRinging } });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
