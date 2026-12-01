@@ -50,6 +50,7 @@ function matches(permit: Permit, call: PrivateCallV1): boolean {
 
 export class PrivateCalls {
   private call: PrivateCallV1 | null = null;
+  private hasSnapshot = false;
   private permit: Permit | undefined;
   private readonly feed = new EventEmitter();
   private ending: { readonly call: string; readonly done: Promise<void> } | undefined;
@@ -65,6 +66,7 @@ export class PrivateCalls {
 
   async reset(): Promise<void> {
     const call = this.localCall();
+    this.disconnect();
     this.dropPermit();
     this.call = null;
     if (call !== null) await this.end(call);
@@ -92,28 +94,48 @@ export class PrivateCalls {
     const { frame } = person;
     switch (frame.schema) {
       case 'conch.private_call_snapshot.v1':
-        this.update(frame.call ?? null);
+        if (this.hasSnapshot) return;
+        this.hasSnapshot = true;
+        this.update(frame.call ?? null, true);
         break;
       case 'conch.private_call_ringing.v1':
       case 'conch.private_call_state.v1':
-        this.update(frame.call);
+        if (this.hasSnapshot) this.update(frame.call);
         break;
+      case 'conch.private_call_stop_ringing.v1': {
+        const { call, permit } = this;
+        if (this.hasSnapshot && permit !== undefined && call?.id === frame.call_id && call.state === 'ringing' &&
+          call.revision < frame.revision && frame.state !== 'accepted' && matches(permit, call)) this.dropPermit(permit);
+        break;
+      }
     }
   }
 
-  private update(next: PrivateCallV1 | null): void {
+  disconnect(): void {
+    this.hasSnapshot = false;
+  }
+
+  private update(next: PrivateCallV1 | null, snapshot = false): void {
     if (next !== null && !validCallId(next.id)) return;
     const previous = this.call;
-    if (next !== null && previous?.id === next.id && next.revision <= previous.revision) return;
-    this.call = next;
+    if (!snapshot && next !== null && previous?.id === next.id && next.revision <= previous.revision) return;
     const permit = this.permit;
+    if (next !== null && next.state !== 'ringing' && next.state !== 'accepted' && next.state !== 'active' &&
+      previous?.id !== next.id) {
+      if (permit !== undefined && (permit.call === next.id || permit.arm.action !== 'arm-invite' && permit.arm.call === next.id)) {
+        this.dropPermit(permit);
+      }
+      return;
+    }
+    this.call = next;
     if (permit !== undefined) {
       if (next !== null && matches(permit, next)) {
-        if (next.state === 'ringing' || canJoin(next)) permit.call = next.id;
+        if ((next.state === 'ringing' && !(previous?.id === next.id && canJoin(previous)) && (next.role === 'callee' || next.selected_here)) ||
+          canJoin(next)) permit.call = next.id;
         else this.dropPermit();
-      } else if (previous !== null && matches(permit, previous)) this.dropPermit();
+      } else if (permit.call !== undefined || previous !== null && matches(permit, previous)) this.dropPermit();
     }
-    if (previous !== null && (next?.id !== previous.id || (next.state !== 'ringing' && !canJoin(next)))) {
+    if (previous !== null && (next?.id !== previous.id || canJoin(previous) && !canJoin(next))) {
       void this.deps.voice.leaveCall(previous.id);
     }
     this.feed.emit('state');
@@ -141,7 +163,7 @@ export class PrivateCalls {
     this.dropPermit();
     const abort = new AbortController();
     const current = () => !abort.signal.aborted && client === this.deps.client() && documentCurrent();
-    const expires = setTimeout(() => { this.dropPermit(); }, GESTURE_WINDOW_MS).unref();
+    const expires = setTimeout(() => { this.dropPermit(permit); }, GESTURE_WINDOW_MS).unref();
     const permit: Permit = { arm: intent, current, abort, expires, previous: call?.id };
     this.permit = permit;
     if (intent.action !== 'arm-answer') return ok;
@@ -175,10 +197,9 @@ export class PrivateCalls {
     permit.starting = id;
     const selected = () => {
       const call = this.call;
-      return call?.id === id && canJoin(call) && matches(permit, call);
+      return this.hasSnapshot && call?.id === id && canJoin(call) && matches(permit, call);
     };
-    // An action reply can beat the frame, and a recovery read can beat a
-    // reconnect snapshot. Only a frame received by main opens the gate.
+    // Main waits for its own stream, including a fresh snapshot on reconnect.
     const signal = AbortSignal.any([permit.abort.signal, AbortSignal.timeout(FEED_WAIT_MS)]);
     try {
       while (permit.current() && !selected()) await once(this.feed, 'state', { signal });
@@ -200,10 +221,8 @@ export class PrivateCalls {
       current,
       endCompanion: this.deps.endCompanion,
     }).catch(() => false));
-    const stillCurrent = current();
-    if (joined && stillCurrent) return ok;
+    if (joined && current()) return ok;
     this.dropPermit(permit);
-    if (stillCurrent && this.call !== null) await this.end(this.call);
     return unavailable;
   }
 
@@ -222,21 +241,20 @@ export class PrivateCalls {
 
   private async hangUp(client: ReturnType<Deps['client']>, call: PrivateCallV1, current: () => boolean, signal: AbortSignal): Promise<void> {
     if (client === null) return;
-    let op: 'hangupPrivateCall' | 'cancelPrivateCall' | 'declinePrivateCall' = call.state !== 'ringing' ? 'hangupPrivateCall'
+    const op = call.state !== 'ringing' ? 'hangupPrivateCall'
       : call.role === 'caller' ? 'cancelPrivateCall' : 'declinePrivateCall';
-    let revision = call.revision;
-    while (current()) {
-      const reply = await client.send({ op, params: { call: call.id }, body: { action_id: randomUUID(), revision }, signal });
-      if (reply.kind !== 'answer' || reply.status !== 409) return;
-      // Accept can win a race with Cancel or Decline, and the call can
-      // become active while Hang up is on its way. Client validated the
-      // conflict. It can guide this cleanup, never authorize media.
-      const conflict = reply.body as PrivateCallConflictV1 | undefined;
-      if (conflict?.code !== 'call_state_changed' || conflict.call.id !== call.id ||
-        conflict.call.revision <= revision || !canJoin(conflict.call)) return;
-      revision = conflict.call.revision;
-      op = 'hangupPrivateCall';
-    }
+    const action_id = randomUUID();
+    const params = { call: call.id };
+    const reply = await client.send({ op, params, body: { action_id, revision: call.revision }, signal });
+    if (!current() || reply.kind !== 'answer' || reply.status !== 409) return;
+    // Accept can win the race with Cancel or Decline. Match the controller's
+    // one retry with the same action ID and the revision from the conflict.
+    const conflict = reply.body as PrivateCallConflictV1 | undefined;
+    if (conflict?.code !== 'call_state_changed' || conflict.call.id !== call.id ||
+      conflict.call.conversation_id !== call.conversation_id || conflict.call.role !== call.role) return;
+    const latest = conflict.call;
+    const retry = latest.state === 'accepted' || latest.state === 'active' ? 'hangupPrivateCall' : latest.state === 'ringing' ? op : undefined;
+    if (retry !== undefined) await client.send({ op: retry, params, body: { action_id, revision: latest.revision }, signal });
   }
 
   helperState(view: NativeVoiceView): void {

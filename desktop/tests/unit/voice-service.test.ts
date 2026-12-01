@@ -1115,6 +1115,9 @@ describe('private call teardown', () => {
   const snapshot = (calls: PrivateCalls, call: PrivateCallV1) => {
     calls.observe({ kind: 'call', frame: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, call } });
   };
+  const state = (calls: PrivateCalls, call: PrivateCallV1) => {
+    calls.observe({ kind: 'call', frame: { schema: 'conch.private_call_state.v1', call } });
+  };
   const coordinator = (client: Pick<Client, 'send'>): PrivateCalls => new PrivateCalls({
     voice: svc, client: () => client, confirmSwitch: () => Promise.resolve(true), endCompanion: () => Promise.resolve(),
   });
@@ -1161,7 +1164,7 @@ describe('private call teardown', () => {
     const calls = coordinator({ send });
     snapshot(calls, ringing);
     expect(await calls.act(arm, current)).toEqual({ ok: true });
-    snapshot(calls, accepted);
+    state(calls, accepted);
     const answer = calls.act(start, current);
     await vi.waitFor(() => { expect(identity).toHaveBeenCalledOnce(); });
     expect(svc.state().call).toBeUndefined();
@@ -1186,7 +1189,7 @@ describe('private call teardown', () => {
     const released = calls.act({ action: 'stop', permit }, current);
     expect(await join('other')).toMatchObject({ status: 'running', channel: 'other' });
     expect(await released).toEqual({ ok: true });
-    snapshot(calls, accepted);
+    state(calls, accepted);
     expect(await calls.act(start, current)).toEqual({ ok: false });
     expect(fake.starts.map(({ channel }) => channel)).toEqual(['general', 'other']);
     expect(send).not.toHaveBeenCalled();
@@ -1201,10 +1204,10 @@ describe('private call teardown', () => {
     expect(await calls.act({ ...start, call: 'k3Jx9dQ0mT7vB2nYw5LcRg' }, current)).toEqual({ ok: false });
     const joining = calls.act(start, current);
     expect(fake.starts).toEqual([]);
-    snapshot(calls, accepted);
+    state(calls, accepted);
     expect(await joining).toEqual({ ok: true });
     expect(fake.starts).toHaveLength(1);
-    snapshot(calls, ended);
+    state(calls, ended);
     expect(svc.state().call).toBeUndefined();
     expect(send).not.toHaveBeenCalled();
   });
@@ -1214,32 +1217,46 @@ describe('private call teardown', () => {
     snapshot(calls, ringing);
     expect(await calls.act(arm, current)).toEqual({ ok: true });
     const joining = calls.act(start, current);
-    snapshot(calls, { ...accepted, selected_here: false });
+    state(calls, { ...accepted, selected_here: false });
     expect(await joining).toEqual({ ok: false });
     expect(fake.starts).toEqual([]);
   });
 
-  it('uses the accepted revision from a wire conflict when Cancel races Accept', async () => {
-    const actions: { path: string; revision: number }[] = [];
+  it('waits for a replacement snapshot before starting audio after a disconnect', async () => {
+    const calls = coordinator({ send: () => Promise.resolve({ kind: 'none' }) });
+    snapshot(calls, accepted);
+    calls.disconnect();
+    const join = { action: 'arm-join', permit, call: accepted.id, leaveChannel: false } as const;
+    expect(await calls.act(join, current)).toEqual({ ok: true });
+    const joining = calls.act(start, current);
+    state(calls, { ...accepted, revision: 3 });
+    expect(fake.starts).toEqual([]);
+    snapshot(calls, accepted);
+    expect(await joining).toEqual({ ok: true });
+    expect(fake.starts).toHaveLength(1);
+  });
+
+  it('retries Cancel once with the same action ID when Accept wins the race', async () => {
+    const actions: (PrivateCallActionRequestV1 & { path: string })[] = [];
     const callerAccepted: PrivateCallV1 = { ...accepted, role: 'caller' };
-    const callerEnded: PrivateCallV1 = { ...ended, role: 'caller' };
     const conflict: PrivateCallConflictV1 = { code: 'call_state_changed', message: 'call state changed', call: callerAccepted };
     const fetch: typeof globalThis.fetch = (target, init) => {
       if (typeof target !== 'string' || typeof init?.body !== 'string') throw new Error('expected a JSON call request');
       const path = new URL(target).pathname;
-      const { revision } = JSON.parse(init.body) as PrivateCallActionRequestV1;
-      actions.push({ path, revision });
+      const action = JSON.parse(init.body) as PrivateCallActionRequestV1;
+      actions.push({ path, ...action });
       return Promise.resolve(path.endsWith('/cancel')
         ? Response.json(conflict, { status: 409 })
-        : Response.json({ call: callerEnded }));
+        : Response.json({ ...conflict, call: { ...callerAccepted, revision: 3 } }, { status: 409 }));
     };
     const calls = coordinator(clientWithFetch(fetch));
     snapshot(calls, { ...ringing, role: 'caller', selected_here: true });
     await calls.leaveVoice();
-    expect(actions).toEqual([
+    expect(actions.map(({ path, revision }) => ({ path, revision }))).toEqual([
       { path: `/v1/calls/${ringing.id}/cancel`, revision: 1 },
       { path: `/v1/calls/${ringing.id}/hangup`, revision: 2 },
     ]);
+    expect(actions[0]?.action_id).toBe(actions[1]?.action_id);
     expect(fake.starts).toEqual([]);
   });
 });

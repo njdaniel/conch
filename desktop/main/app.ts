@@ -362,6 +362,7 @@ export async function start(): Promise<void> {
       connect: createNodeConnect(log), guard, feedSamples: samples.feeds, makeFiles, now: Date.now, log,
       personFrame: (frame) => { privateCalls.observe(frame); },
       personClosed: (code, reason) => {
+        privateCalls.disconnect();
         if (code === 1008 && reason !== 'subscriber too slow') void privateCalls.reset();
       },
       ...(maximized === undefined ? {} : { maximized }),

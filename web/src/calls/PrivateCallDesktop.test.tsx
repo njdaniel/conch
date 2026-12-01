@@ -74,6 +74,7 @@ it('starts the desktop helper when the accepted frame beats the Answer reply and
   });
   renderCalls();
   await act(async () => {});
+  emit(bridge.feeds[0], idle);
   emit(bridge.feeds[0], ring);
   await click('Answer');
   expect(bridge.request).toHaveBeenCalledWith(expect.objectContaining({ operation: 'acceptPrivateCall' }));
@@ -97,8 +98,12 @@ it('starts outgoing call audio only after the peer accepts and stops on the term
     ? new Promise((resolve) => { finishHistory = resolve; })
     : Promise.resolve(reply(outgoing)));
   renderCalls(ring.call.caller_id);
+  await act(async () => {});
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Call' }).disabled).toBe(true);
+  emit(bridge.feeds[0], idle);
   await click('Call');
   await act(() => { finishHistory(reply({ calls: missed.map((call) => ({ ...call, role: 'caller' })) })); return Promise.resolve(); });
+  expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull();
   expect(bridge.privateCall.mock.calls.map(([intent]) => intent.action)).toEqual(['arm-invite']);
   emit(bridge.feeds[0], { ...active, call: { ...accepted.call, role: 'caller' } });
   await act(async () => {});
@@ -111,10 +116,14 @@ it.each(['frame', '409'] as const)('releases the outgoing permit before Cancel, 
   let finishCancel: (value: BridgeReply) => void = () => undefined;
   const bridge = await desktop(({ operation }) => {
     if (operation === 'cancelPrivateCall') return new Promise((resolve) => { finishCancel = resolve; });
+    if (operation === 'hangupPrivateCall') return Promise.resolve(reply({ call: ended }));
     return Promise.resolve(reply(operation === 'invitePrivateCall' ? outgoing : { calls: [] }));
   });
   renderCalls(ring.call.caller_id);
+  await act(async () => {});
+  emit(bridge.feeds[0], idle);
   await click('Call');
+  emit(bridge.feeds[0], { ...active, call: outgoing.call });
   await click('Cancel');
   expect(bridge.request).toHaveBeenLastCalledWith(expect.objectContaining({ operation: 'cancelPrivateCall' }));
   const arm = bridge.privateCall.mock.calls[0]?.[0];
@@ -123,8 +132,12 @@ it.each(['frame', '409'] as const)('releases the outgoing permit before Cancel, 
   expect(bridge.privateCall.mock.invocationCallOrder[1]).toBeLessThan(bridge.request.mock.invocationCallOrder.at(-1) ?? 0);
 
   const call = { ...accepted.call, role: 'caller' };
-  if (source === 'frame') emit(bridge.feeds[0], { ...active, call });
-  else await act(() => { finishCancel({ kind: 'reply', status: 409, body: { ...conflict, call } }); return Promise.resolve(); });
+  if (source === '409') {
+    await act(() => { finishCancel({ kind: 'reply', status: 409, body: { ...conflict, call } }); return Promise.resolve(); });
+    expect(bridge.request).toHaveBeenLastCalledWith(expect.objectContaining({ operation: 'hangupPrivateCall' }));
+    expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
+  }
+  emit(bridge.feeds[0], { ...active, call });
   expect(screen.getByRole('button', { name: 'Join call' })).toBeDefined();
   expect(bridge.privateCall.mock.calls.map(([intent]) => intent.action)).toEqual(['arm-invite', 'stop']);
 });
@@ -139,6 +152,7 @@ it.each(['503', '409', 'timeout'] as const)('releases a failed Answer reservatio
   });
   renderCalls(scope.account, { ...channelVoice, isBusy: () => true });
   await act(async () => {});
+  emit(bridge.feeds[0], idle);
   emit(bridge.feeds[0], ring);
   await click('Answer');
   await click('Leave and answer');
@@ -152,19 +166,18 @@ it.each(['503', '409', 'timeout'] as const)('releases a failed Answer reservatio
   expect(bridge.privateCall.mock.calls.map(([intent]) => intent.action)).toEqual(['arm-answer', 'stop']);
 });
 
-it('recovers a silent desktop person feed with a current-call read and shows a later ring', async () => {
+it('recovers a silent desktop person feed through a replacement snapshot', async () => {
   vi.useFakeTimers();
-  const recovered = { ...idle, taken_at: '2026-11-19T09:00:00.000Z' };
-  const bridge = await desktop(({ operation }) => Promise.resolve(reply(operation === 'currentPrivateCall' ? recovered : { calls: [] })));
+  const bridge = await desktop(() => Promise.resolve(reply({ calls: [] })));
   renderCalls();
   await act(async () => { await vi.advanceTimersByTimeAsync(0); });
-  emit(bridge.feeds[0], recovered);
+  emit(bridge.feeds[0], idle);
   await act(async () => { await vi.advanceTimersByTimeAsync(silenceTimeout); });
   expect(bridge.unsubscribe).toHaveBeenCalledOnce();
-  expect(bridge.request).toHaveBeenCalledWith({ operation: 'currentPrivateCall' });
+  expect(bridge.request.mock.calls.map(([request]) => request.operation)).toEqual(['whoami', 'listPrivateCalls']);
   await act(async () => { await vi.advanceTimersByTimeAsync(firstDelay); });
   expect(bridge.feeds).toHaveLength(2);
-  emit(bridge.feeds[1], recovered);
+  emit(bridge.feeds[1], idle);
   emit(bridge.feeds[1], ring);
   expect(screen.getByRole('button', { name: 'Answer' })).toBeDefined();
 });

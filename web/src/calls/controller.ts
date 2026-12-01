@@ -1,14 +1,19 @@
 import { newClientNonce } from '../api';
 import { withRequestDeadline } from '../requestDeadline';
-import { privateCallSessionV1, type PrivateCallV1 } from '../schema/generated';
+import {
+  privateCallSessionV1,
+  type PrivateCallSnapshotV1, type PrivateCallStopRingingV1, type PrivateCallV1,
+} from '../schema/generated';
 import type { CallAlert } from './alerts';
-import type { CallAction, CallEvent, CallReply, CallScope, NativeCallTarget, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia } from './api';
+import type {
+  CallAction, CallEvent, CallReply, CallScope, NativeCallTarget, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia,
+} from './api';
 
-export function live(call: PrivateCallV1): boolean {
+export function live(call: Pick<PrivateCallV1, 'state'>): boolean {
   return call.state === 'ringing' || joinable(call);
 }
 
-function joinable(call: PrivateCallV1): boolean {
+function joinable(call: Pick<PrivateCallV1, 'state'>): boolean {
   return call.state === 'accepted' || call.state === 'active';
 }
 
@@ -20,19 +25,27 @@ function sameRevision(left: PrivateCallV1 | null, right: PrivateCallV1 | null): 
   return left?.id === right?.id && left?.revision === right?.revision;
 }
 
+const callActionProblem = 'Could not complete the call action. Try again.';
+
+export type CallNotice = Pick<PrivateCallV1, 'id' | 'conversation_id' | 'created_at' | 'role'> & {
+  readonly state: PrivateCallV1['state'] | 'unknown';
+};
+
 interface View {
   readonly current: PrivateCallV1 | null;
   readonly finished: readonly PrivateCallV1[];
-  readonly notice: PrivateCallV1 | null;
+  readonly notices: ReadonlyMap<number, CallNotice>;
+  readonly bannerNotice: CallNotice | null;
   readonly available: boolean;
+  readonly stream: 'disconnected' | 'snapshot' | 'live';
   readonly reconnecting: boolean;
   readonly pending: ReadonlySet<string | number>;
-  readonly unavailableFor: number | null;
+  readonly unavailableFor: ReadonlySet<number>;
   readonly media: 'idle' | 'joining' | 'joined';
   readonly problems: ReadonlyMap<string | number, string>;
 }
 
-const idle: View = { current: null, finished: [], notice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: null, media: 'idle', problems: new Map() };
+const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, stream: 'disconnected', reconnecting: false, pending: new Set(), unavailableFor: new Set(), media: 'idle', problems: new Map() };
 
 interface NativeCapture {
   readonly target: NativeCallTarget;
@@ -46,18 +59,23 @@ interface NativeArm {
   readonly permit: string;
 }
 
+// The person stream owns the live view. Each connection starts with a
+// replacement snapshot, then advances each call by revision. HTTP actions
+// own their pending controls and outcomes. History supplies final labels.
 export class PrivateCalls {
   private view = idle;
   private readonly listeners = new Set<() => void>();
   private readonly calls = new Map<string, PrivateCallV1>();
-  private readonly stopped = new Map<string, number>();
+  private readonly stopHints = new Map<string, PrivateCallStopRingingV1>();
   private readonly retired = new Set<string>();
   private readonly openConversations = new Set<number>();
+  private readonly actionFeedback = new Set<{ conversation: number; show: boolean }>();
   private binding: AbortController | undefined;
   private capture: AbortController | undefined;
   private nativeCapture: NativeCapture | undefined;
   private closeAlert: (() => void) | undefined;
-  private snapshotAt = -Infinity;
+  private connection = 0;
+  private dismissedRing: PrivateCallV1 | undefined;
 
   constructor(
     private readonly scope: CallScope,
@@ -78,13 +96,19 @@ export class PrivateCalls {
     for (const listener of this.listeners) listener();
   }
 
+  private hasUnsettledCall = (): boolean => {
+    const { current, pending } = this.view;
+    // A stop-ringing hint can clear the prompt before its full state arrives.
+    return (current !== null && live(current)) || this.stopHints.size > 0 || pending.size > 0 || this.nativeCapture !== undefined;
+  };
+
   start(): () => void {
     const binding = new AbortController();
     this.binding = binding;
     this.update({ available: true });
     this.api.subscribe(this.scope, (event) => {
       if (!binding.signal.aborted) this.receive(event);
-    }, binding.signal);
+    }, binding.signal, this.hasUnsettledCall);
     return () => { this.clear(); };
   }
 
@@ -94,10 +118,12 @@ export class PrivateCalls {
     this.stopCapture();
     this.closeAlert?.();
     this.closeAlert = undefined;
-    this.snapshotAt = -Infinity;
+    this.connection = 0;
+    this.dismissedRing = undefined;
     this.calls.clear();
-    this.stopped.clear();
+    this.stopHints.clear();
     this.retired.clear();
+    this.actionFeedback.clear();
     this.update(idle);
   }
 
@@ -123,41 +149,10 @@ export class PrivateCalls {
     if (this.view.media !== 'idle') this.update({ media: 'idle' });
   }
 
-  private setCurrent(call: PrivateCallV1 | null): void {
-    const previous = this.view.current;
-    const revisionChanged = !sameRevision(previous, call);
-    if (previous?.id !== call?.id || !incoming(call)) {
-      this.closeAlert?.();
-      this.closeAlert = undefined;
-    }
-    // Audio startup uses a revision-bound grant. Joined audio stays connected
-    // as the same selected call advances from accepted to active.
-    if (this.nativeCapture !== undefined) {
-      const intent = this.nativeCapture;
-      // A stop-ringing hint can precede the accepted state from the same
-      // Answer. Keep its intent until the authoritative state arrives.
-      if (call === null ? this.capture === intent.abort
-        : !this.matchesNative(intent, call) || (joinable(call) && !call.selected_here)) this.stopCapture();
-      else if (call !== null) intent.call = call.id;
-    } else if (previous?.id !== call?.id || call?.selected_here !== true || (revisionChanged && this.view.media === 'joining')) {
-      this.stopCapture();
-    }
-    const problems = new Map(this.view.problems);
-    if (revisionChanged && previous !== null) problems.delete(previous.id);
-    if (call !== null) problems.delete(call.conversation_id);
-    this.update({
-      current: call,
-      media: this.capture === undefined ? 'idle' : this.view.media,
-      problems,
-    });
-    this.startNative();
-  }
-
   private matchesNative(intent: NativeCapture, call: PrivateCallV1): boolean {
     const { target } = intent;
-    return intent.call === undefined
-      ? 'call' in target ? target.call === call.id : call.role === 'caller' && target.conversation === call.conversation_id
-      : intent.call === call.id;
+    if (intent.call !== undefined) return intent.call === call.id;
+    return 'call' in target ? target.call === call.id : call.role === 'caller' && target.conversation === call.conversation_id;
   }
 
   private async armNative(media: NativePrivateCallMedia, intent: NativeCapture, permit: string): Promise<void> {
@@ -170,10 +165,9 @@ export class PrivateCalls {
 
   private startNative(): void {
     const intent = this.nativeCapture;
-    const call = this.view.current;
-    if (intent?.start === undefined || this.capture !== undefined || call === null ||
+    const { current: call, stream } = this.view;
+    if (intent?.start === undefined || this.capture !== undefined || stream !== 'live' || call === null ||
       !joinable(call) || !call.selected_here || !this.matchesNative(intent, call)) return;
-    intent.call = call.id;
     this.capture = intent.abort;
     this.update({ media: 'joining', problems: this.problemsWith(call.id) });
     void intent.start(call.id).then(() => {
@@ -185,52 +179,141 @@ export class PrivateCalls {
     });
   }
 
+  private setCurrent(call: PrivateCallV1 | null, changes: Partial<View> = {}): void {
+    const previous = this.view.current;
+    const revisionChanged = !sameRevision(previous, call);
+    if (previous?.id !== call?.id || !incoming(call)) {
+      this.closeAlert?.();
+      this.closeAlert = undefined;
+    }
+    const intent = this.nativeCapture;
+    if (intent !== undefined) {
+      // A stop-ringing hint can hide an Answer before the full state selects
+      // the answering device. Keep the reservation across that gap.
+      if (call !== null) {
+        if (!this.matchesNative(intent, call) ||
+          (!call.selected_here && (joinable(call) || call.role === 'caller')) ||
+          (!joinable(call) && this.capture === intent.abort)) this.stopCapture();
+        else intent.call = call.id;
+      }
+    } else if (previous?.id !== call?.id || call?.selected_here !== true || !joinable(call) || (revisionChanged && this.view.media === 'joining')) {
+      // Browser startup uses a revision-bound grant. Joined audio stays
+      // connected as the same selected call advances from accepted to active.
+      this.stopCapture();
+    }
+    const problems = new Map(changes.problems ?? this.view.problems);
+    if (revisionChanged && previous !== null) problems.delete(previous.id);
+    if (call !== null) problems.delete(call.conversation_id);
+    this.update({
+      ...changes,
+      current: call,
+      media: this.capture === undefined && this.nativeCapture === undefined ? 'idle' : this.view.media,
+      problems,
+    });
+    this.startNative();
+  }
+
   private belongs(call: PrivateCallV1): boolean {
     return (call.role === 'caller' ? call.caller_id : call.callee_id) === this.scope.account &&
       call.caller_id !== call.callee_id;
   }
 
-  private record(call: PrivateCallV1, source: 'stream' | 'snapshot' | 'reply' | 'history'): void {
-    if (!this.belongs(call)) return;
-    const previous = this.calls.get(call.id);
-    if (previous !== undefined && (previous.conversation_id !== call.conversation_id || previous.caller_id !== call.caller_id ||
-      previous.callee_id !== call.callee_id || previous.role !== call.role)) return;
-    if (previous !== undefined && (previous.revision >= call.revision || !live(previous))) return;
-    if (call.revision < (this.stopped.get(call.id) ?? 0)) return;
+  private noticeChanges(call: CallNotice): Partial<Pick<View, 'notices' | 'bannerNotice'>> {
+    const { notices, bannerNotice } = this.view;
+    const lastNotice = notices.get(call.conversation_id);
+    const createdAt = Date.parse(call.created_at);
+    // Keep the latest attempt outcome in each DM and the newest in the app banner.
+    if (lastNotice !== undefined && createdAt < Date.parse(lastNotice.created_at)) return {};
+    return {
+      notices: new Map(notices).set(call.conversation_id, call),
+      ...(bannerNotice === null || createdAt >= Date.parse(bannerNotice.created_at) ? { bannerNotice: call } : {}),
+    };
+  }
 
-    const current = this.view.current;
-    if (live(call)) {
-      if (this.retired.has(call.id)) return;
-      if (previous === undefined && source !== 'snapshot' && Date.parse(call.created_at) < this.snapshotAt) return;
-      if (current !== null && current.id !== call.id) {
-        if (Date.parse(call.created_at) < Date.parse(current.created_at)) return;
-        this.retired.add(current.id);
-      }
-      this.calls.set(call.id, call);
-      this.setCurrent(call);
-      if (source === 'stream' && incoming(call) && previous === undefined) this.closeAlert = this.alert(this.scope);
-    } else {
-      this.calls.set(call.id, call);
-      const intent = this.nativeCapture;
-      if (intent !== undefined && (intent.call !== undefined || 'call' in intent.target || source !== 'history') &&
-        this.matchesNative(intent, call)) this.stopCapture();
-      if (current?.id === call.id) this.setCurrent(null);
-      const lastNotice = this.view.notice;
-      // The caller can receive a terminal outcome before seeing the ring.
-      const showNotice = (previous !== undefined || (source !== 'history' && call.role === 'caller')) &&
-        (lastNotice === null || Date.parse(call.created_at) >= Date.parse(lastNotice.created_at));
-      // The caller can see that ringing went unanswered. Only the callee
-      // gets a missed-call history entry.
-      const callerMissed = call.state === 'missed' && call.role === 'caller';
-      this.update({
-        ...(showNotice ? { notice: call } : {}),
-        ...(callerMissed || call.state === 'unavailable' ? {} : { finished: [call, ...this.view.finished] }),
-      });
+  private streamChanged(
+    conversation: number, changes: Partial<Pick<View, 'unavailableFor' | 'problems'>> = {},
+  ): Pick<View, 'unavailableFor' | 'problems'> {
+    // A fresh stream state supersedes this DM's local action feedback.
+    // In-flight actions still hold their own pending locks.
+    for (const feedback of this.actionFeedback) {
+      if (feedback.conversation === conversation) feedback.show = false;
     }
+    const unavailableFor = new Set(changes.unavailableFor ?? this.view.unavailableFor);
+    unavailableFor.delete(conversation);
+    const problems = new Map(changes.problems ?? this.view.problems);
+    problems.delete(conversation);
+    // A request failure can also be keyed to a call. Keep media errors
+    // tied to their existing call and revision lifecycle.
+    for (const [key, problem] of problems) {
+      if (typeof key === 'string' && problem === callActionProblem && this.calls.get(key)?.conversation_id === conversation) {
+        problems.delete(key);
+      }
+    }
+    return { unavailableFor, problems };
+  }
+
+  private record(call: PrivateCallV1): void {
+    if (!this.belongs(call) || this.retired.has(call.id)) return;
+    const previous = this.calls.get(call.id);
+    if (previous !== undefined && (call.revision <= previous.revision || call.conversation_id !== previous.conversation_id ||
+      call.caller_id !== previous.caller_id || call.callee_id !== previous.callee_id || call.role !== previous.role)) return;
+    const hint = this.stopHints.get(call.id);
+    const isLive = live(call);
+    // A full state can follow a hint at the same revision.
+    if (hint !== undefined && (call.revision < hint.revision || isLive && hint.state !== 'accepted')) return;
+    this.stopHints.delete(call.id);
+    this.calls.set(call.id, call);
+    if (isLive || this.dismissedRing?.id === call.id) this.dismissedRing = undefined;
+
+    const changes = this.streamChanged(call.conversation_id);
+    if (isLive) {
+      this.setCurrent(call, changes);
+      if (previous === undefined && incoming(call)) this.closeAlert = this.alert(this.scope);
+      return;
+    }
+
+    this.retired.add(call.id);
+    const intent = this.nativeCapture;
+    if (intent !== undefined && (intent.call !== undefined || 'call' in intent.target) &&
+      this.matchesNative(intent, call)) this.releaseNative(intent);
+    // The caller can see an unanswered outcome even without a history entry.
+    const notice = this.view.notices.get(call.conversation_id);
+    const finished = {
+      ...changes,
+      ...(previous !== undefined || notice?.id === call.id || call.role === 'caller' ? this.noticeChanges(call) : {}),
+      ...this.finishedChanges(call),
+    };
+    if (this.view.current?.id === call.id) this.setCurrent(null, finished);
+    else this.update(finished);
+  }
+
+  private finishedChanges(call: PrivateCallV1): Partial<Pick<View, 'finished'>> {
+    if (call.state === 'unavailable' || call.state === 'missed' && call.role === 'caller' ||
+      this.view.finished.some((finished) => finished.id === call.id)) return {};
+    return { finished: [call, ...this.view.finished] };
+  }
+
+  private stopRinging(frame: PrivateCallStopRingingV1): void {
+    const id = frame.call_id;
+    const current = this.view.current;
+    if (current?.id !== id || !incoming(current) || current.revision >= frame.revision) return;
+    this.stopHints.set(id, frame);
+    this.dismissedRing = current;
+    const intent = this.nativeCapture;
+    if (intent !== undefined && frame.state !== 'accepted' && this.matchesNative(intent, current)) this.stopCapture();
+    this.setCurrent(null, this.streamChanged(current.conversation_id));
   }
 
   private receive(event: CallEvent): void {
     if (event.scope.origin !== this.scope.origin || event.scope.account !== this.scope.account) return;
+    if ('connecting' in event) {
+      if (event.connection > this.connection) {
+        this.connection = event.connection;
+        this.update({ stream: 'snapshot' });
+      }
+      return;
+    }
+    if (event.connection !== this.connection || this.view.stream === 'disconnected') return;
     if ('accessLost' in event) {
       this.clear();
       return;
@@ -238,51 +321,50 @@ export class PrivateCalls {
     if ('disconnected' in event) {
       this.closeAlert?.();
       this.closeAlert = undefined;
-      // The request keeps its original deadline while the stream recovers.
+      // Keep the last call and pending HTTP actions while the stream recovers.
+      // A media join in progress can be retried with a fresh grant.
       if (this.view.media === 'joining' && this.nativeCapture === undefined) this.stopCapture();
-      this.update({ reconnecting: true, media: this.capture === undefined ? 'idle' : this.view.media });
+      this.update({
+        stream: 'disconnected', reconnecting: true,
+        media: this.capture === undefined && this.nativeCapture === undefined ? 'idle' : this.view.media,
+      });
       return;
     }
     const { frame } = event;
-    switch (frame.schema) {
-      case 'conch.private_call_ringing.v1':
-      case 'conch.private_call_state.v1':
-        this.record(frame.call, 'stream');
-        break;
-      case 'conch.private_call_stop_ringing.v1': {
-        if (frame.revision <= (this.stopped.get(frame.call_id) ?? 0)) return;
-        this.stopped.set(frame.call_id, frame.revision);
-        const call = this.view.current;
-        if (incoming(call) && call?.id === frame.call_id && call.revision < frame.revision) this.setCurrent(null);
-        break;
+    if (frame.schema === 'conch.private_call_snapshot.v1') {
+      if (this.view.stream === 'snapshot' && (frame.call === undefined || this.belongs(frame.call) && live(frame.call))) {
+        this.applySnapshot(frame);
       }
-      case 'conch.private_call_snapshot.v1': {
-        if (frame.call !== undefined && (!this.belongs(frame.call) || !live(frame.call))) return;
-        const takenAt = Date.parse(frame.taken_at);
-        if (takenAt < this.snapshotAt) return;
-        // Refresh an open DM even if this tab never saw the ring. Include
-        // both the recovery read and the socket snapshot, which can arrive later.
-        const reconcile = new Set(this.view.reconnecting || this.snapshotAt !== -Infinity ? this.openConversations : []);
-        this.snapshotAt = takenAt;
-        if (this.view.reconnecting) this.update({ reconnecting: false });
-        const current = this.view.current;
-        // A reconnect snapshot can account for a terminal transition this
-        // tab missed, even if a stop-ringing hint already cleared the UI.
-        for (const call of this.calls.values()) {
-          if (!live(call) || call.id === frame.call?.id || this.retired.has(call.id) || Date.parse(call.created_at) > takenAt) continue;
-          this.retired.add(call.id);
-          const intent = this.nativeCapture;
-          if (intent !== undefined && this.matchesNative(intent, call)) this.releaseNative(intent);
-          if (this.view.current?.id === call.id) this.setCurrent(null);
-          reconcile.add(call.conversation_id);
-        }
-        for (const conversation of reconcile) void this.loadHistory(conversation);
-        if (frame.call !== undefined && (current === null || current.id === frame.call.id || Date.parse(current.created_at) <= takenAt)) {
-          this.record(frame.call, 'snapshot');
-        }
-        break;
-      }
+    } else if (this.view.stream === 'live') {
+      if (frame.schema === 'conch.private_call_stop_ringing.v1') this.stopRinging(frame);
+      else this.record(frame.call);
     }
+  }
+
+  private applySnapshot(frame: PrivateCallSnapshotV1): void {
+    const call = frame.call ?? null;
+    const previous = this.view.current ?? this.dismissedRing;
+    // Refresh an open DM on recovery even if this tab never saw the ring.
+    const refresh = new Set(this.view.reconnecting ? this.openConversations : []);
+    let changes: Partial<View> = {};
+    // An omitted attempt has no live controls. History can refine its label.
+    if (previous !== undefined && previous.id !== call?.id) {
+      const { id, conversation_id, created_at, role } = previous;
+      const label = this.view.finished.find((entry) => entry.id === id) ?? { id, conversation_id, created_at, role, state: 'unknown' };
+      changes = { ...this.streamChanged(conversation_id), ...this.noticeChanges(label) };
+      refresh.add(conversation_id);
+    }
+    if (call !== null && !sameRevision(this.view.current, call)) {
+      changes = { ...changes, ...this.streamChanged(call.conversation_id, changes) };
+    }
+    this.calls.clear();
+    this.stopHints.clear();
+    this.dismissedRing = undefined;
+    if (call !== null) this.calls.set(call.id, call);
+    const intent = this.nativeCapture;
+    if (call === null && intent !== undefined && (intent.call !== undefined || 'call' in intent.target)) this.stopCapture();
+    this.setCurrent(call, { ...changes, stream: 'live', reconnecting: false });
+    for (const conversation of refresh) void this.loadHistory(conversation);
   }
 
   watchHistory(conversation: number): () => void {
@@ -298,21 +380,24 @@ export class PrivateCalls {
       const page = await withRequestDeadline(
         (requestSignal) => this.api.history(this.scope, conversation, requestSignal), undefined, signal,
       );
-      if (signal.aborted || page === undefined) return;
-      if (page === null) {
-        this.clear();
-        return;
-      }
+      if (signal.aborted || page == null) return;
       for (const call of page.calls) {
-        if (call.conversation_id === conversation && !live(call) && call.state !== 'unavailable') this.record(call, 'history');
+        if (call.conversation_id !== conversation || !this.belongs(call) || live(call)) continue;
+        const finished = this.finishedChanges(call);
+        if (finished.finished === undefined) continue;
+        const notice = this.view.notices.get(conversation);
+        this.update({
+          ...finished,
+          ...(notice?.id === call.id && notice.state === 'unknown' ? this.noticeChanges(call) : {}),
+        });
       }
     } catch {
-      // History is supplementary. The current call remains actionable.
+      // The snapshot can still supply a generic outcome.
     }
   }
 
   async invite(conversation: number): Promise<void> {
-    if (this.view.current !== null || this.view.reconnecting) return;
+    if (this.view.current !== null || this.view.stream !== 'live') return;
     const request = { action_id: newClientNonce() };
     await this.request(conversation, null, async (signal) => {
       const reply = await this.api.invite(this.scope, conversation, request, signal);
@@ -320,7 +405,7 @@ export class PrivateCalls {
       // Every new Call click starts with a fresh ID.
       if (reply.kind === 'no-reply' && !signal.aborted) return this.api.invite(this.scope, conversation, request, signal);
       return reply;
-    }, { target: { conversation }, permit: request.action_id });
+    }, undefined, { target: { conversation }, permit: request.action_id });
   }
 
   async act(call: PrivateCallV1, action: CallAction, leaveVoice?: () => Promise<void>): Promise<void> {
@@ -332,85 +417,116 @@ export class PrivateCalls {
     if (!allowed) return;
 
     const request = { action_id: newClientNonce(), revision: call.revision };
-    // Withdraw local audio intent before signaling. A racing Accept can
-    // still update the view, and the person can explicitly Join if needed.
-    if (action !== 'accept') {
+    if (action !== 'accept' && (this.nativeCapture !== undefined || action === 'hangup' && this.view.media === 'joining')) {
+      // Disarm before signaling, including when the peer's Accept wins.
       this.stopCapture();
       if (this.view.media !== 'idle') this.update({ media: 'idle' });
     }
     const arm = action === 'accept' && this.media !== undefined && 'arm' in this.media ? {
       target: { call: call.id, answer: true, leaveChannel: leaveVoice !== undefined }, permit: request.action_id,
     } : undefined;
+    const retryConflict = action === 'accept' ? undefined : (latest: PrivateCallV1, signal: AbortSignal) => {
+      // Hang up is the ending action once the call has been answered.
+      const retryAction = joinable(latest) ? 'hangup' : action;
+      // A revision conflict does not consume the action ID.
+      return this.api.action(this.scope, call.id, retryAction, { ...request, revision: latest.revision }, signal);
+    };
     await this.request(call.conversation_id, call.id, async (signal) => {
       if (arm === undefined && leaveVoice !== undefined) await leaveVoice();
       // The server checks the targeted revision even if the stream is reconnecting.
       if (signal.aborted) return undefined;
       return this.api.action(this.scope, call.id, action, request, signal);
-    }, arm);
+    }, retryConflict, arm);
   }
 
   private async request(
     conversation: number,
-    target: string | null,
+    callId: string | null,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
+    retryConflict?: (call: PrivateCallV1, signal: AbortSignal) => Promise<CallReply>,
     arm?: NativeArm,
   ): Promise<void> {
     const signal = this.binding?.signal;
-    const key = target ?? conversation;
+    const key = callId ?? conversation;
     if (signal === undefined || this.view.pending.has(key)) return;
+    const unavailableFor = new Set(this.view.unavailableFor);
+    unavailableFor.delete(conversation);
+    const problems = this.problemsWith(key);
+    const notice = this.view.notices.get(conversation);
+    if (callId === null && notice !== undefined) problems.delete(notice.id);
+    const feedback = { conversation, show: true };
+    this.actionFeedback.add(feedback);
     // Call actions lock their call ID, and invites lock their DM. Server
     // state may change during the request without changing either lock.
     this.update({
       pending: new Set([...this.view.pending, key]),
-      problems: this.problemsWith(key),
-      unavailableFor: this.view.unavailableFor === conversation ? null : this.view.unavailableFor,
+      problems,
+      unavailableFor,
     });
-    let intent: NativeCapture | undefined;
+    const checkReply = (call: PrivateCallV1) => {
+      if (call.conversation_id !== conversation || (callId !== null && call.id !== callId) || !this.belongs(call)) {
+        throw new Error('Call response did not match the request');
+      }
+    };
+    const retry = { started: false };
+    const sendWithRetry = retryConflict === undefined ? send : async (requestSignal: AbortSignal) => {
+      const first = await send(requestSignal);
+      if (requestSignal.aborted || first?.kind !== 'conflict' || !live(first.value.call)) return first;
+
+      // Retry with the revision supplied by the conflict, within the original
+      // deadline and under the same pending lock.
+      checkReply(first.value.call);
+      requestSignal.throwIfAborted();
+      retry.started = true;
+      feedback.show = true;
+      return retryConflict(first.value.call, requestSignal);
+    };
+    const { media } = this;
+    const intent: NativeCapture | undefined = arm !== undefined && media !== undefined && 'arm' in media
+      ? { target: arm.target, abort: new AbortController() } : undefined;
     const release = () => { if (intent !== undefined) this.releaseNative(intent); };
     try {
       const reply = await withRequestDeadline(async (requestSignal) => {
-        const { media } = this;
-        if (arm === undefined || media === undefined || !('arm' in media)) return send(requestSignal);
-        intent = { target: arm.target, abort: new AbortController() };
-        // Keep the deadline attached through the write and response body.
+        if (intent === undefined || arm === undefined || media === undefined || !('arm' in media)) return sendWithRetry(requestSignal);
         requestSignal.addEventListener('abort', release, { once: true });
         try {
           await this.armNative(media, intent, arm.permit);
-          intent.abort.signal.throwIfAborted();
-          return await send(requestSignal);
+          return await sendWithRetry(requestSignal);
         } finally {
           requestSignal.removeEventListener('abort', release);
         }
       }, undefined, signal);
       if (signal.aborted) return;
-      // Apply a conflict's state only after releasing the gesture. A
-      // successful outgoing ring keeps its permit while it awaits an answer.
-      if (reply?.kind !== 'ok') release();
-      if (reply === undefined || reply.kind === 'failed' || reply.kind === 'no-reply') throw new Error('Call request failed');
-      if (reply.kind === 'access-lost') {
-        this.clear();
-        return;
+      if (reply === undefined || reply.kind === 'failed' || reply.kind === 'no-reply' || reply.kind === 'access-lost') {
+        throw new Error('Call request failed');
       }
-      if (reply.kind === 'unavailable') {
-        this.update({ unavailableFor: conversation });
-        return;
+      if (reply.kind !== 'unavailable') checkReply(reply.value.call);
+      if (intent !== undefined) {
+        // A successful invite can keep its gesture during ringing. Only the
+        // stream can start audio, including when acceptance beats the reply.
+        if (reply.kind === 'ok' && !this.retired.has(reply.value.call.id) &&
+          this.matchesNative(intent, reply.value.call) && reply.value.call.selected_here &&
+          (joinable(reply.value.call) || callId === null && reply.value.call.state === 'ringing')) {
+          intent.call = reply.value.call.id;
+        } else release();
       }
-
-      const call = reply.value.call;
-      if (call.conversation_id !== conversation || (target !== null && call.id !== target) || !this.belongs(call)) {
-        throw new Error('Call response did not match the request');
+      if (reply.kind === 'unavailable' || reply.kind === 'ok' && reply.value.call.state === 'unavailable') {
+        if (feedback.show) {
+          this.update({ unavailableFor: new Set(this.view.unavailableFor).add(conversation) });
+        }
+      } else if (reply.kind === 'conflict' && retry.started && this.view.current?.id === callId) {
+        this.update({ problems: this.problemsWith(key, callActionProblem) });
       }
-      if (intent !== undefined && (!this.matchesNative(intent, call) || !call.selected_here ||
-        !(joinable(call) || (target === null && call.state === 'ringing')))) release();
-      this.record(call, 'reply');
     } catch {
       release();
       const current = this.view.current;
-      if (!signal.aborted && (target === null ? current?.conversation_id !== conversation : current?.id === target)) {
-        this.update({ problems: this.problemsWith(key, 'Could not complete the call action. Try again.') });
+      if (!signal.aborted && feedback.show &&
+        (callId === null ? current?.conversation_id !== conversation : current?.id === callId)) {
+        this.update({ problems: this.problemsWith(key, callActionProblem) });
       }
     } finally {
       if (!signal.aborted) {
+        this.actionFeedback.delete(feedback);
         const pending = new Set(this.view.pending);
         pending.delete(key);
         this.update({ pending });
@@ -419,20 +535,22 @@ export class PrivateCalls {
   }
 
   private isCurrent(call: PrivateCallV1): boolean {
-    return !this.view.reconnecting && sameRevision(this.view.current, call);
+    return sameRevision(this.view.current, call);
   }
 
   async join(call: PrivateCallV1, channelVoiceBusy: () => boolean, leaveVoice?: () => Promise<void>): Promise<void> {
     const { media, api } = this;
     const session = api.session?.bind(api);
     const binding = this.binding;
+    const current = this.view.current;
     if (media === undefined || binding === undefined ||
-      !this.isCurrent(call) || !joinable(call) || !call.selected_here || this.capture !== undefined || this.view.pending.has(call.id)) return;
+      !this.isCurrent(call) || current === null || !joinable(current) || !current.selected_here ||
+      this.capture !== undefined || this.view.media === 'joining' || this.view.pending.has(call.id)) return;
 
     if ('arm' in media) {
-      this.update({ media: 'joining', problems: this.problemsWith(call.id) });
       const target = { call: call.id, answer: false, leaveChannel: leaveVoice !== undefined };
       const intent: NativeCapture = { target, abort: new AbortController() };
+      this.update({ media: 'joining', problems: this.problemsWith(call.id) });
       try {
         await this.armNative(media, intent, newClientNonce());
       } catch {
@@ -448,8 +566,11 @@ export class PrivateCalls {
     const capture = new AbortController();
     this.capture = capture;
     this.update({ media: 'joining', problems: this.problemsWith(call.id) });
-    const stillBound = () => !binding.signal.aborted && !capture.signal.aborted &&
-      this.isCurrent(call) && this.view.current?.selected_here === true && !this.view.pending.has(call.id) && !channelVoiceBusy();
+    const stillBound = () => {
+      const current = this.view.current;
+      return !binding.signal.aborted && !capture.signal.aborted && this.isCurrent(call) &&
+        current !== null && joinable(current) && current.selected_here && !this.view.pending.has(call.id) && !channelVoiceBusy();
+    };
 
     try {
       if (leaveVoice !== undefined) await leaveVoice();

@@ -218,7 +218,7 @@ export interface FeedsDeps {
   // shown; the app drops it otherwise.
   readonly deliver: (document: number, event: FeedEvent) => void;
   readonly personFrame?: (frame: PersonFrame) => void;
-  readonly personClosed?: (code: number, reason: string) => void;
+  readonly personClosed?: (code: number | undefined, reason: string) => void;
   // One line; never a URL, a channel, a frame or a credential.
   readonly log: MainLog;
   // Give each kind its own sequence for each event so one busy kind cannot
@@ -469,6 +469,7 @@ export class Feeds {
   #end(sub: Subscription, why: Ending, tell: { readonly code: number; readonly reason: string } | null): void {
     if (sub.ended) return;
     this.#remove(sub, why);
+    if (sub.kind === 'person') this.#deps.personClosed?.(tell?.code, tell?.reason ?? why);
     if (tell !== null) this.#deps.deliver(sub.document, { id: sub.id, type: 'close', ...tell });
   }
 

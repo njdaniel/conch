@@ -1,8 +1,8 @@
 // The live feed of one open channel: keeps a socket open, and when it closes
 // reconnects with a fresh ticket and resumes from the newest id held, waiting
-// 1 s, then twice as long each time up to 30 s (the TUI's backoff). It owns no
-// timer, socket or ticket itself: the host gives it the clock and `open`, so
-// the tests drive it with a fake of each.
+// 1 s, then twice as long each time up to 30 s by default (the TUI's backoff).
+// It owns no timer, socket or ticket itself: the host gives it the clock and
+// `open`, so the tests drive it with a fake of each.
 import type { ApiResult } from '../api';
 import { heartbeatV1Schema } from '../schema/generated';
 
@@ -69,6 +69,8 @@ export interface FeedOptions {
   // How long a silent attempt may last before it is dropped and retried;
   // silenceTimeout when absent. Any frame, a heartbeat included, restarts it.
   readonly silence?: number;
+  // A host can shorten the wait based on the view it holds when a retry is scheduled.
+  readonly reconnectDelayLimit?: () => number;
 }
 
 export class Feed {
@@ -196,7 +198,7 @@ export class Feed {
     this.attempt++;
     this.clearWatchdog();
     this.options.onStatus('waiting');
-    const delay = this.delay;
+    const delay = Math.min(this.delay, this.options.reconnectDelayLimit?.() ?? maxDelay);
     this.delay = Math.min(this.delay * 2, maxDelay);
     this.timer = this.options.clock.setTimeout(() => {
       this.timer = null;

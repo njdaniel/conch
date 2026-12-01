@@ -4,7 +4,7 @@ import type { PrivateCallV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
 import type { CallScope, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia } from './api';
-import { incoming, PrivateCalls } from './controller';
+import { incoming, PrivateCalls, type CallNotice } from './controller';
 
 export interface PrivateCallOptions {
   readonly api: PrivateCallAPI;
@@ -70,7 +70,8 @@ const outcome: Record<PrivateCallV1['state'], string> = {
   failed: 'Call failed',
 };
 
-function describeOutcome(call: PrivateCallV1): string {
+function describeOutcome(call: CallNotice): string {
+  if (call.state === 'unknown') return outcome.ended;
   return call.state === 'missed' && call.role === 'caller' ? 'Call went unanswered' : outcome[call.state];
 }
 
@@ -82,21 +83,21 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
   useEffect(() => calls?.watchHistory(conversationId), [calls, conversationId]);
   if (context === null || !context.view.available) return null;
   const { view } = context;
-  const problem = view.problems.get(conversationId);
-  const current = !view.reconnecting && view.current?.conversation_id === conversationId ? view.current : null;
+  const current = view.current?.conversation_id === conversationId ? view.current : null;
   const finished = view.finished.filter((call) => call.conversation_id === conversationId)
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  const notice = view.notice?.conversation_id === conversationId ? view.notice : null;
+  const notice = view.notices.get(conversationId);
   const lastFinished = finished[0];
-  const latest = notice !== null && (lastFinished === undefined || Date.parse(notice.created_at) >= Date.parse(lastFinished.created_at))
+  const latest = notice !== undefined && (lastFinished === undefined || Date.parse(notice.created_at) >= Date.parse(lastFinished.created_at))
     ? notice : lastFinished;
+  const problem = view.problems.get(conversationId) ?? (latest === undefined ? undefined : view.problems.get(latest.id));
   const missed = finished.filter((call) => call.role === 'callee' && call.state === 'missed');
   return (
     <section className="dm-call-controls" aria-label="Private call controls">
       {current === null ? (
         <>
-          <button type="button" disabled={view.pending.has(conversationId) || view.reconnecting || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
-          <p role="status">{view.unavailableFor === conversationId ? outcome.unavailable
+          <button type="button" disabled={view.pending.has(conversationId) || view.stream !== 'live' || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
+          <p role="status">{view.unavailableFor.has(conversationId) ? outcome.unavailable
             : latest === undefined || (latest.state === 'missed' && latest.role === 'callee') ? '' : describeOutcome(latest)}</p>
           {problem === undefined ? null : <p role="alert">{problem}</p>}
         </>
@@ -121,15 +122,16 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
   readonly restoreFocus?: (opener: HTMLElement | null) => void;
 }) {
   const context = useContext(Calls);
-  const [dismissed, setDismissed] = useState<PrivateCallV1 | null>(null);
+  const [dismissed, setDismissed] = useState<CallNotice | null>(null);
   if (context === null || !context.view.available) return null;
 
-  const { current, notice, reconnecting } = context.view;
+  const { current, bannerNotice: notice } = context.view;
   const isIncoming = incoming(current);
-  const show = !reconnecting && current !== null && (isIncoming ||
+  const show = current !== null && (isIncoming ||
     (current.selected_here && current.conversation_id !== conversationId));
   const showNotice = current === null && notice !== null && notice !== dismissed && notice.conversation_id !== conversationId &&
     (notice.state !== 'missed' || notice.role === 'caller');
+  const noticeProblem = notice === null ? undefined : context.view.problems.get(notice.id);
   const peer = isIncoming && current !== null ? nameOf?.(current.caller_id) : undefined;
   const invitation = isIncoming ? (peer === undefined ? 'Incoming private call' : `Incoming call from ${peer}`) : undefined;
 
@@ -145,6 +147,7 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
       {showNotice ? (
         <CallBanner restoreFocus={restoreFocus}>
           <p>{describeOutcome(notice)}</p>
+          {noticeProblem === undefined ? null : <p role="alert">{noticeProblem}</p>}
           <button type="button" onClick={() => { setDismissed(notice); }}>Dismiss</button>
         </CallBanner>
       ) : null}
@@ -212,6 +215,7 @@ function AttemptControls({ context, call, invitation }: {
   return (
     <>
       {invitation === undefined ? <p role="status">{outcome[call.state]}</p> : <p aria-hidden="true">{invitation}</p>}
+      <p className={view.reconnecting ? undefined : 'vh'} role="status">{view.reconnecting ? 'Reconnecting…' : ''}</p>
       <div className="actions private-call-actions" hidden={confirming !== null}>
         {call.state === 'ringing' ? (
           call.role === 'callee' ? (
