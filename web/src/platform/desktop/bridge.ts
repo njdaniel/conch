@@ -94,6 +94,7 @@ export type ProfileNotice =
   | 'sign-in-ended'
   | 'not-kept'
   | 'could-not-verify'
+  | 'restart-for-keyring'
   | 'account-mismatch'
   | 'revocation-unconfirmed'
   | 'revocation-unsent'
@@ -366,8 +367,11 @@ export interface ConchDesktopBridge {
   // page is replaced; the returned promise may never settle for the page that
   // asked.
   profileSwitch(id: string | null): Promise<boolean>;
-  // Re-checks whether credentials can be kept, and keeps those held in memory.
+  // Rechecks storage and retries a skipped saved sign-in.
   storageRetry(): Promise<ProfilesView>;
+  // Quits Conch cleanly (even in close-to-tray mode) so the person can unlock
+  // the keyring and open Conch again; storage is chosen once per process.
+  keyringQuit(): Promise<void>;
   // The "Keep me signed in on this computer" choice for the window in force
   // (issue #2077). Off keeps a member's sign-in in main's memory only.
   profileKeep(keep: boolean): Promise<ProfilesView>;

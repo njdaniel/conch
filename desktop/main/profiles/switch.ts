@@ -19,6 +19,11 @@ import type { Profile } from './store.ts';
 
 export const STEP_BOUND_MS = 3_000;
 
+export interface RestoreTarget {
+  readonly stillSignedOut: () => boolean;
+  readonly apply: (token: string | null) => void;
+}
+
 // One activation: a profile (or none: the chooser), its identity in main and
 // its window. app.ts makes them; the unit tests make fakes.
 export interface Activation {
@@ -26,6 +31,10 @@ export interface Activation {
   // The credential in force, held in main's memory; null when signed out. It
   // is for the vault and for nothing that leaves main.
   token(): string | null;
+  // A profile window can retry its saved sign-in in place. The fence expires
+  // when its signed-out identity changes; applying a verified credential (or
+  // showing an updated compatibility verdict with null) reloads its document.
+  beginRestore?(): RestoreTarget | null;
   // The credential and server for a voice start (Session.voiceCredential), at
   // Join time only; null when signed out. The caller keeps no copy.
   voiceCredential(): { readonly origin: string; readonly token: string; readonly generation: number } | null;

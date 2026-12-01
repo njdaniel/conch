@@ -79,6 +79,8 @@ export interface IpcDeps {
   readonly gestures: Pick<Gestures, 'take'>;
   // The saved server profiles (issue #945).
   readonly profiles: ProfilesApi;
+  // A quit offered after rechecking a skipped saved sign-in (issue #2258).
+  readonly keyringQuit?: () => void;
   // Native voice (issue #1374): main's one owner of the helper.
   readonly voice: VoiceApi;
   readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
@@ -234,6 +236,7 @@ interface Handlers {
   readonly feeds: IpcDeps['feeds'];
   readonly files: IpcDeps['files'];
   readonly profiles: ProfilesApi;
+  readonly keyringQuit: IpcDeps['keyringQuit'];
   readonly voice: VoiceApi;
   readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
   readonly installed: InstalledApi;
@@ -667,6 +670,13 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     run: ({ profiles }, [id]) => profiles.switchTo(id as string | null),
   },
   storageRetry: { limit: 30, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.retry() },
+  keyringQuit: {
+    limit: 6,
+    maxBytes: 0,
+    parse: none,
+    gesture: true,
+    run: ({ keyringQuit }) => keyringQuit?.(),
+  },
   // The "Keep me signed in on this computer" choice (issue #2077): one
   // boolean, for the window in force. Off keeps less, so it needs no act of
   // the person; on asks for one (the click on the box), so that a script in the
@@ -1052,6 +1062,7 @@ export class Ipc {
         feeds: this.#deps.feeds,
         files: this.#deps.files,
         profiles: this.#deps.profiles,
+        keyringQuit: this.#deps.keyringQuit,
         voice: this.#deps.voice,
         ...(this.#deps.privateCalls === undefined ? {} : { privateCalls: this.#deps.privateCalls }),
         installed: this.#deps.installed,

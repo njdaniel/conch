@@ -35,6 +35,7 @@ import { PrivateCalls } from './voice/private-calls.ts';
 import { VoiceService } from './voice/service.ts';
 import { createVoiceIdentity } from './voice/identity.ts';
 import { Supervisor } from './voice/supervisor.ts';
+import { quitter } from './quit-action.ts';
 import { trayHostPresent } from './tray-detect.ts';
 import { TrayController, unblankSoon } from './tray.ts';
 import { createNodeConnect } from './api/socket.ts';
@@ -387,6 +388,13 @@ export async function start(): Promise<void> {
     probe: prober(log),
     revokeStored: revoker(log),
     verifyStored: verifier(log),
+    onNoticeChange: () => {
+      try {
+        tray?.refresh();
+      } catch {
+        log('tray: sign-in status could not be refreshed');
+      }
+    },
     platform: process.platform,
     now: Date.now,
     log,
@@ -430,6 +438,13 @@ export async function start(): Promise<void> {
   // Whether a call is running, said in the notice and the dialog; set once the
   // voice service exists.
   let callActive = (): boolean => false;
+  // The keyring's Quit Conch uses the normal quit, which also bypasses close-to-tray.
+  const quitForKeyring = quitter({
+    quitting: () => quitting,
+    quit: () => {
+      app.quit();
+    },
+  });
   const installed = new Installed({
     read: () => readFile(join(process.resourcesPath, 'version'), 'utf8'),
     running: app.getVersion(),
@@ -441,6 +456,8 @@ export async function start(): Promise<void> {
       };
     },
     relaunch: () => {
+      // Never schedule a relaunch once a quit is under way.
+      if (quitting) return;
       app.relaunch();
       app.quit();
     },
@@ -722,6 +739,9 @@ export async function start(): Promise<void> {
     gestures,
     share,
     profiles,
+    keyringQuit: () => {
+      if (profiles.active?.token() === null && profiles.view().notice === 'restart-for-keyring') quitForKeyring();
+    },
     voice,
     privateCalls,
     installed,
@@ -783,6 +803,7 @@ export async function start(): Promise<void> {
       const id = profiles.active?.profileId ?? null;
       return id === null ? null : (store.get(id)?.label ?? null);
     },
+    signInStatus: () => profiles.traySignInStatus(),
     show: () => {
       const window = live.window;
       if (window === null || window.isDestroyed()) return;
