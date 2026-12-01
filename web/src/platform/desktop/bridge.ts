@@ -224,7 +224,7 @@ export type SignOutOutcome = 'ended' | 'unconfirmed' | 'unsent';
 // The parameters each kind takes, and no others (main refuses anything else):
 // messages a channel and the cursor after; events a channel and the
 // renderer's session; voice a channel; occupancy none.
-export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy';
+export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy' | 'person';
 
 export interface FeedRequest {
   readonly kind: FeedKind;

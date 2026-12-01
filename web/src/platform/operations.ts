@@ -9,14 +9,19 @@ import {
   dmSnapshotV1,
   editDMMessageRequestV1,
   editDMMessageResponseV1,
+  invitePrivateCallRequestV1,
   listChannelBansResponseV1,
   listDMChangesResponseV1,
   listDMConversationsResponseV1,
   listDMMessagesResponseV1,
+  listPrivateCallsResponseV1,
   openDMRequestV1,
   openDMResponseV1,
   postDMMessageRequestV1,
   postDMMessageResponseV1,
+  privateCallActionRequestV1,
+  privateCallConflictV1,
+  privateCallResponseV1,
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
@@ -187,6 +192,8 @@ export interface Operation {
   // type; the response body's, when the answer is a document.
   readonly request?: Validator<never>;
   readonly response?: Validator<never>;
+  // A 409 may carry a typed document with the current state.
+  readonly conflict?: Validator<never>;
   // A secret route takes a password or a code with a working credential, and
   // answers a wrong one 401 auth_failed: that 401 does not end the sign-in.
   readonly secret?: true;
@@ -244,6 +251,12 @@ const presenceReply: Validator<never> = check((value: unknown, path?: string) =>
   const asV3 = fromServer(voicePresenceV3)(value, path);
   return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
 });
+
+const privateCallAction = {
+  request: check(privateCallActionRequestV1),
+  response: reply(privateCallResponseV1),
+  conflict: reply(privateCallConflictV1),
+};
 
 export const operations = {
   health: op('GET', '/healthz', 'none', { response: reply(health) }),
@@ -464,6 +477,13 @@ export const operations = {
   uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
   dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
   dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer', { awaitingServer: true }),
+
+  invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
+  listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
+  acceptPrivateCall: op('POST', '/v1/calls/{call}/accept', 'bearer', privateCallAction),
+  declinePrivateCall: op('POST', '/v1/calls/{call}/decline', 'bearer', privateCallAction),
+  cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
+  hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
   // for it and opens the socket itself, so the renderer never holds one.

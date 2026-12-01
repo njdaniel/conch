@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 import { Client } from '../../main/api/client.ts';
 import { Session } from '../../main/api/session.ts';
@@ -15,6 +16,18 @@ const serve = async (...args: Parameters<typeof startHttp>): Promise<Fake> => {
 };
 
 describe('the request executor', () => {
+  it('preserves the server call revision in a desktop action conflict', async () => {
+    const body = readFileSync(new URL('../../../pkg/schema/testdata/private-call-conflict-v1.json', import.meta.url), 'utf8');
+    const session = new Session();
+    session.setOrigin('https://chat.example');
+    session.adopt('local-test-credential');
+    const client = new Client({ session, fetch: () => Promise.resolve(new Response(body, { status: 409 })) });
+    expect(await client.send({
+      op: 'acceptPrivateCall',
+      params: { call: 'c4Kq9ZxT2mWb7LpR1vNs3A' },
+      body: { action_id: '0f1e2d3c4b5a69788796a5b4c3d2e1f0', revision: 1 },
+    })).toMatchObject({ kind: 'answer', status: 409, body: { code: 'call_state_changed', call: { revision: 2 } } });
+  });
   it('sends the bearer for a bearer operation only, and never an Origin or a Cookie', async () => {
     const fake = await serve((_r, res) => {
       sendJson(res, 200, who);

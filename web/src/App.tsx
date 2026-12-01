@@ -5,6 +5,7 @@ import { ModerationScope } from './Moderation';
 import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import * as api from './api';
+import { privateCallAPI } from './calls/api';
 import { uploadRefusalLine } from './fileSize';
 import { ChangeName } from './ChangeName';
 import { ChannelDirectory } from './ChannelDirectory';
@@ -1789,6 +1790,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           origin={origin}
           name={shownName}
           me={auth.principal.id}
+          privateCalls={dm === null ? undefined : { api: privateCallAPI }}
           temporary={auth.principal.server_mode === 'temporary'}
           passwordSet={auth.principal.auth?.password_set === true}
           banner={

@@ -33,6 +33,18 @@ import type { FeedEvent } from '../../shared/bridge-names.ts';
 // Frames are the Go golden fixtures, as the server writes them.
 const testdata = resolve(import.meta.dirname, '../../../pkg/schema/testdata');
 const fixture = (name: string): string => JSON.stringify(JSON.parse(readFileSync(join(testdata, `${name}.json`), 'utf8')) as unknown);
+
+it('admits the channel-free person stream and validates its call frames', () => {
+  const person = parseFeedRequest({ kind: 'person' });
+  expect(person).toEqual({ kind: 'person' });
+  expect(parseFeedRequest({ kind: 'person', channel: 'general' })).toBeNull();
+  if (person === null) throw new Error('person feed was refused');
+  expect(feedUrl('https://chat.example', person)).toBe('wss://chat.example/v1/events/person/ws');
+  for (const name of ['person-stream-hello-v1', 'dm-snapshot-v1', 'private-call-snapshot-v1', 'private-call-ringing-v1', 'private-call-stop-ringing-v1', 'private-call-state-v1', 'heartbeat-v1']) {
+    expect(validFrame(person.kind, fixture(name)), name).toBe(true);
+  }
+  expect(validFrame(person.kind, fixture('invalid-private-call-state-v1-unavailable'))).toBe(false);
+});
 const MESSAGE = fixture('message-v2');
 const HEARTBEAT = fixture('heartbeat-v1');
 // The voice feed is v2 presence (voice-multi-share.md §2.2, §7.4); a v1

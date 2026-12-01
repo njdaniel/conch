@@ -8,6 +8,7 @@
 // same type. The view is keyed by scope and conversation, so another
 // conversation, account or server is a new view with nothing carried over.
 import type { ReactNode } from 'react';
+import { DMCallControls } from '../calls/PrivateCallControls';
 import { useDm } from './DmContext';
 import { DmTranscript, type DmConversationViewProps } from './DmTranscript';
 
@@ -34,6 +35,7 @@ export function DmRoute({ conversationId, view = transcriptView, onClose, viewin
         <button type="button" className="dm-back" data-dm-entry onClick={onClose}>Back</button>
       )}
       <div key={`${scope}/${String(conversationId)}`} className="dm-view">
+        <DMCallControls conversationId={conversationId} />
         {view({
           conversationId,
           api,

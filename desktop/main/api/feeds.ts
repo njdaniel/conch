@@ -48,6 +48,7 @@ import type { FeedKind, FeedRequest } from '../../../web/src/platform/desktop/br
 import { operations, type OperationId } from '../../../web/src/platform/operations.ts';
 import { heartbeatV1, messageV2, voiceOccupancyV1, voicePresenceV2, voicePresenceV2Schema, voicePresenceV3, voicePresenceV3Schema } from '../../../web/src/schema/generated.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
+import { parsePersonFrame } from '../../../web/src/state/personStream.ts';
 import type { FeedEvent } from '../../shared/bridge-names.ts';
 import type { Client } from './client.ts';
 import type { Capture, Session } from './session.ts';
@@ -57,8 +58,8 @@ export { MAX_FRAME_BYTES } from './socket.ts';
 export type { Connect, SocketHandle, SocketHandlers } from './socket.ts';
 
 // How many feeds one document may hold at once. The web client holds four at
-// most (a channel's messages, events and voice, and the occupancy), and a
-// fifth for a moment while it changes channel.
+// most in one channel (messages, events, voice and occupancy), plus the
+// signed-in person feed and a transient feed while changing channels.
 export const MAX_FEEDS = 32;
 // How many sockets main holds at once, open or closing, for every document.
 export const MAX_SOCKETS = 64;
@@ -80,6 +81,7 @@ const ROUTES: Readonly<Record<FeedKind, OperationId>> = {
   events: 'eventsSocket',
   voice: 'voiceSocket',
   occupancy: 'occupancySocket',
+  person: 'personSocket',
 };
 
 // The parameters each feed takes, and no others.
@@ -88,6 +90,7 @@ const PARAMETERS: Readonly<Record<FeedKind, readonly string[]>> = {
   events: ['channel', 'session'],
   voice: ['channel'],
   occupancy: [],
+  person: [],
 };
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/u;
@@ -156,7 +159,7 @@ const isHeartbeat = (doc: unknown): boolean => doc !== undefined && fromServer(h
 // the heartbeat on the messages feed; a document the events feed's own parser
 // accepts, or the heartbeat, on the events feed; a presence document on the
 // voice feed (the version feedUrl asks for); an occupancy document on the
-// occupancy feed.
+// occupancy feed; a per-person frame or heartbeat on the person feed.
 export function validFrame(kind: FeedKind, data: string, schema?: FeedRequest['schema']): boolean {
   switch (kind) {
     case 'messages': {
@@ -165,6 +168,8 @@ export function validFrame(kind: FeedKind, data: string, schema?: FeedRequest['s
     }
     case 'events':
       return parseEventFrame(data) !== null || isHeartbeat(parsed(data));
+    case 'person':
+      return parsePersonFrame(data) !== null || isHeartbeat(parsed(data));
     case 'voice': {
       const doc = parsed(data);
       return doc !== undefined && (schema === voicePresenceV3Schema
