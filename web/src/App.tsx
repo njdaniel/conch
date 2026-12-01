@@ -5,7 +5,8 @@ import { ModerationScope } from './Moderation';
 import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from 'react';
 import * as api from './api';
-import { privateCallAPI } from './calls/api';
+import { privateCallAPI, type PrivateCallMedia } from './calls/api';
+import { platform } from './platform';
 import { uploadRefusalLine } from './fileSize';
 import { ChangeName } from './ChangeName';
 import { ChannelDirectory } from './ChannelDirectory';
@@ -80,6 +81,7 @@ import { useOccupancy } from './voice/useOccupancy';
 import { leaveVoice, useInVoice } from './voice/useVoice';
 import { useNativeVoice } from './voice/native/useNativeVoice';
 import { useOccupantNames } from './voice/useOccupantNames';
+import { connectPrivateCall } from './voice/sdk';
 import { needsHttps } from './transport';
 import { PreviewBanner } from './PreviewBanner';
 import { leaveVoiceFirst, PreviewEntry } from './preview/entry';
@@ -91,6 +93,7 @@ import { applyAppearance, defaultAppearance, type AppearancePreferences } from '
 import { forgetFileNames, storedName } from './spoilerFiles';
 
 const noUnread: ReadonlyMap<string, number> = new Map();
+const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal, onDisconnected) => connectPrivateCall(grant, signal, onDisconnected) };
 const checkingAudience = 'Checking who this draft goes to…';
 const audienceGone = 'Who this draft was for is no longer available. Choose who it goes to before sending.';
 
@@ -1790,7 +1793,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           origin={origin}
           name={shownName}
           me={auth.principal.id}
-          privateCalls={dm === null ? undefined : { api: privateCallAPI }}
+          privateCalls={dm === null ? undefined : { api: privateCallAPI, ...(platform.privateCallMedia ?? { media: browserCallMedia }) }}
           temporary={auth.principal.server_mode === 'temporary'}
           passwordSet={auth.principal.auth?.password_set === true}
           banner={

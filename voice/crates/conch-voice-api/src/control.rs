@@ -967,6 +967,10 @@ message!(
 /// [`Error::Invalid`] for a message a reader would refuse.
 pub fn to_line(message: &impl VoiceControlMessage) -> Result<String, Error> {
     message.validate()?;
+    encode_line(message)
+}
+
+pub(crate) fn encode_line(message: &impl Serialize) -> Result<String, Error> {
     let line = serde_json::to_string(message).map_err(|_| Error::Invalid {
         what: "voice control message",
         problem: "it could not be encoded".into(),
@@ -1719,7 +1723,7 @@ impl VoiceControlProtocolErrorV1 {
 /// owner's credential store keys it, lower-case host, no user, query or fragment, no
 /// trailing slash. The address is looked at as Go's `url.Parse` reads it, step for step,
 /// since that is the reader the rule was written against. It does not echo the address.
-fn check_server(server: &str) -> Result<(), String> {
+pub(crate) fn check_server(server: &str) -> Result<(), String> {
     if server.is_empty() || server.len() > VOICE_CONTROL_MAX_SERVER_BYTES {
         return Err(format!(
             "voice control start server must be 1 to {VOICE_CONTROL_MAX_SERVER_BYTES} bytes"
@@ -1973,7 +1977,7 @@ fn unescape(text: &str, part: Part) -> Option<Vec<u8>> {
 
 /// Accepts what `validateVoiceControlChannel` accepts: any name the server could have
 /// given a channel, not blank, not too long, with no control character.
-fn check_channel(channel: &str) -> Result<(), String> {
+pub(crate) fn check_channel(channel: &str) -> Result<(), String> {
     if channel.trim().is_empty() || channel.len() > VOICE_CONTROL_MAX_CHANNEL_BYTES {
         return Err(format!(
             "voice control start channel must be 1 to {VOICE_CONTROL_MAX_CHANNEL_BYTES} bytes and not blank"

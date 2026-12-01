@@ -48,8 +48,10 @@ export interface SocketHandle {
 
 export type Connect = (url: string, headers: Readonly<Record<string, string>>, on: SocketHandlers) => SocketHandle;
 
-type WebSocketInit = Exclude<ConstructorParameters<typeof WebSocket>[1], string | string[] | undefined>;
-type Dispatcher = NonNullable<WebSocketInit['dispatcher']>;
+interface Dispatcher {
+  close(): Promise<void>;
+  destroy(): Promise<void>;
+}
 
 // What undici hands its connect hook, and what the hook answers.
 interface ConnectOptions {
@@ -126,17 +128,23 @@ export function createNodeConnect(log: MainLog, agent: () => AgentConstructor | 
       told = true;
       log('conch-desktop: Node’s dispatcher is not undici’s Agent; feeds have no frame-size cap at the header and no forced close');
     }
-    let raw: Socket | null = null;
+    const connection: { raw: Socket | null } = { raw: null };
     const dispatcher =
       Agent === null
         ? null
         : new Agent({
             webSocket: { maxPayloadSize: MAX_FRAME_BYTES },
             connect: connector((socket) => {
-              raw = socket;
+              connection.raw = socket;
             }),
           });
-    const socket = new WebSocket(url, { headers: { ...headers }, ...(dispatcher === null ? {} : { dispatcher }) });
+    // Node's WebSocket accepts transport options, including when the e2e
+    // typecheck also includes DOM declarations.
+    const NodeWebSocket = WebSocket as unknown as new (
+      url: string,
+      options: { headers: Readonly<Record<string, string>>; dispatcher?: Dispatcher },
+    ) => WebSocket;
+    const socket = new NodeWebSocket(url, { headers, ...(dispatcher === null ? {} : { dispatcher }) });
     // Binary frames arrive as an ArrayBuffer and are refused by the feeds.
     socket.binaryType = 'arraybuffer';
     socket.addEventListener('open', () => {
@@ -155,9 +163,8 @@ export function createNodeConnect(log: MainLog, agent: () => AgentConstructor | 
         socket.close();
       },
       destroy: () => {
-        const connection: Socket | null = raw;
-        if (connection === null) return false;
-        connection.destroy();
+        if (connection.raw === null) return false;
+        connection.raw.destroy();
         void dispatcher?.destroy().catch(() => undefined);
         return true;
       },

@@ -1,7 +1,7 @@
 import { dmRequest, dmTransport, openPersonSocket, type DmCall } from '../api';
 import { errorV0, type ErrorV0 } from '../schema/error';
 import {
-  listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1,
+  listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallSessionV1,
   type InvitePrivateCallRequestV1, type ListPrivateCallsResponseV1, type PrivateCallActionRequestV1,
   type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallSessionV1,
 } from '../schema/generated';
@@ -45,8 +45,20 @@ export interface PrivateCallMedia {
   // Called only after an explicit Join and a final check of the grant against
   // the current attempt. The adapter observes the signal before starting
   // capture. On abort it stops local capture and playback immediately and
-  // tears down the connection, including during startup.
-  connect(scope: CallScope, grant: PrivateCallSessionV1, signal: AbortSignal): Promise<void>;
+  // tears down the connection, including during startup. On room disconnect
+  // it stops media and tells the controller to release the local reservation.
+  connect(scope: CallScope, grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void): Promise<void>;
+}
+
+export type NativeCallTarget =
+  | { readonly conversation: number }
+  | { readonly call: string; readonly answer: boolean; readonly leaveChannel: boolean };
+
+export interface NativePrivateCallMedia {
+  // Reserve the click before the asynchronous call action. Main checks its
+  // own person feed when the controller later supplies the selected call ID.
+  // Aborting releases the reservation and stops any audio it started.
+  arm(target: NativeCallTarget, permit: string, signal: AbortSignal): Promise<(call: string) => Promise<void>>;
 }
 
 const { call } = dmRequest;
@@ -124,5 +136,12 @@ export const privateCallAPI: PrivateCallAPI = {
     if (result.ok) return result.value;
     if (result.failure === 'unauthorized' || result.code === 'own_sign_in_required') return null;
     throw new Error('Call history is unavailable');
+  },
+  async session(_scope, id, signal) {
+    const reply = await dmTransport.write(call('privateCallSession', { call: id }), undefined, signal);
+    if (reply.kind !== 'reply' || !reply.res.ok) throw new Error('Call audio is unavailable');
+    const grant: unknown = await reply.res.json();
+    if (fromServer(privateCallSessionV1)(grant).length !== 0) throw new Error('Invalid call session');
+    return grant as PrivateCallSessionV1;
   },
 };

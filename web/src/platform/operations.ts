@@ -22,6 +22,7 @@ import {
   privateCallActionRequestV1,
   privateCallConflictV1,
   privateCallResponseV1,
+  privateCallSessionV1,
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
@@ -252,6 +253,8 @@ const presenceReply: Validator<never> = check((value: unknown, path?: string) =>
   return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
 });
 
+// Both renderers use the same signaling operations. The desktop helper gets
+// its media session separately, under main's person-feed selection check.
 const privateCallAction = {
   request: check(privateCallActionRequestV1),
   response: reply(privateCallResponseV1),
@@ -484,6 +487,9 @@ export const operations = {
   declinePrivateCall: op('POST', '/v1/calls/{call}/decline', 'bearer', privateCallAction),
   cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
   hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
+  privateCallSession: op('POST', '/v1/calls/{call}/session', 'bearer', {
+    response: reply(privateCallSessionV1), renderer: false, credentials: ['token'],
+  }),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
   // for it and opens the socket itself, so the renderer never holds one.

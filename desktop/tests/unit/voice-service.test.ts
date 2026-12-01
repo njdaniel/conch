@@ -3,12 +3,15 @@
 // reaches a process: argv, environment, teardown, two instances.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { VOICE_CONTROL_STOP_KILL_AFTER_MS, type VoiceControlTalkMode } from '../../../web/src/schema/generated.ts';
+import { VOICE_CONTROL_STOP_KILL_AFTER_MS, type PrivateCallActionRequestV1, type PrivateCallConflictV1, type PrivateCallV1, type VoiceControlTalkMode } from '../../../web/src/schema/generated.ts';
+import { Client } from '../../main/api/client.ts';
+import { Session } from '../../main/api/session.ts';
 import { diagnosticsLogger, LogRing } from '../../main/diagnostics.ts';
 import { DocumentGate } from '../../main/document.ts';
 import { Lifecycle } from '../../main/lifecycle.ts';
 import { trayModel } from '../../main/tray.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
+import { PrivateCalls } from '../../main/voice/private-calls.ts';
 import { Supervisor, type CommandResult, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
 import { CEILING_ARGS, DESKTOP_MISSED_RELEASE_SECS, ECHO_ARGS, HELPER_ARGS, MUTE_OWNER_ARGS, SHARE_AUDIO_ARGS, VoiceService, type VoiceIdentity, type VoiceSupervisor } from '../../main/voice/service.ts';
 import type { NativeVoiceDevicesResult, NativeVoiceView, VoiceBindingKey, VoiceDeviceKey, VoiceSaveResult } from '../../../web/src/platform/desktop/bridge.ts';
@@ -999,5 +1002,273 @@ describe('one-shot helper runs after an update (issue #1600)', () => {
 
   it('still says invalid for a bad save, before anything else', async () => {
     expect(await svc.saveDevice({ key: 'keys.talk' as never, value: 'x' })).toEqual({ ok: false, error: 'invalid' });
+  });
+});
+
+it('asks before replacing channel voice and starts a call without a channel', async () => {
+  await join();
+  const confirm = vi.fn(() => Promise.resolve(false));
+  const call = 'k3Jx9dQ0mT7vB2nYw5LcRg';
+  const prepare = vi.fn(() => {
+    expect(fake.calls).toEqual(['stop']);
+    return Promise.resolve(true);
+  });
+  await svc.joinCall(call, { confirm, prepare });
+  expect(prepare).not.toHaveBeenCalled();
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(fake.calls).toEqual([]);
+  confirm.mockResolvedValue(true);
+  await svc.joinCall(call, { confirm, prepare });
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(fake.calls).toEqual(['stop']);
+  expect(fake.starts[1]).toMatchObject({ call, muted: false, deafened: false });
+  expect(fake.starts[1]).not.toHaveProperty('channel');
+  expect(svc.state()).toMatchObject({ channel: null, call });
+  expect((await join()).problem).toBe('busy');
+});
+
+describe.each(['muted', 'deafened'] as const)('channel to call switch for %s', (flag) => {
+  it.each([
+    { pending: undefined, reported: false, expected: false },
+    { pending: undefined, reported: true, expected: true },
+    { pending: true, reported: false, expected: true },
+    { pending: true, reported: true, expected: true },
+    { pending: false, reported: false, expected: false },
+    { pending: false, reported: true, expected: false },
+  ])('starts with $expected when the pending request is $pending and the helper reports $reported', async ({ pending, reported, expected }) => {
+    const saved = { muted: false, deafened: false, [flag]: !reported };
+    fake.next = { status: 'running', generation: 1, helper: helper(saved) };
+    await join('general', saved.muted, saved.deafened);
+    // The channel helper's latest state differs from its saved start flags.
+    fake.set({ status: 'running', generation: 1, helper: helper({ [flag]: reported }) });
+    let confirm: (yes: boolean) => void = () => undefined;
+    const prompt = new Promise<boolean>((resolve) => { confirm = resolve; });
+    const call = 'k3Jx9dQ0mT7vB2nYw5LcRg';
+    const joining = svc.joinCall(call, { confirm: () => prompt });
+    let ack: (result: CommandResult) => void = () => undefined;
+    const commandName = flag === 'muted' ? 'setMute' : 'setDeafen';
+    vi.spyOn(fake, commandName).mockReturnValue(new Promise((resolve) => { ack = resolve; }));
+    // Keep the old helper's report visible until the switch starts the call.
+    const command = pending === undefined ? undefined : svc[commandName](pending);
+    confirm(true);
+    expect(await joining).toBe(true);
+    expect(fake.starts[1]).toMatchObject({ call, muted: false, deafened: false, [flag]: expected });
+    ack({ ok: true });
+    await command;
+  });
+});
+
+it('carries mute and deafen set during the channel switch prompt into the call helper', async () => {
+  await join();
+  let confirm: (yes: boolean) => void = () => undefined;
+  const prompt = new Promise<boolean>((resolve) => { confirm = resolve; });
+  let ackMute: (ack: CommandResult) => void = () => undefined;
+  vi.spyOn(fake, 'setMute').mockReturnValue(new Promise((resolve) => { ackMute = resolve; }));
+  vi.spyOn(fake, 'setDeafen').mockImplementation((deafened) => {
+    // The helper reports a command's effect before acknowledging it.
+    fake.set({ status: 'running', generation: 1, helper: helper({ deafened }) });
+    return Promise.resolve({ ok: true });
+  });
+  const joining = svc.joinCall('k3Jx9dQ0mT7vB2nYw5LcRg', { confirm: () => prompt });
+  const muting = svc.setMute(true);
+  expect(await svc.setDeafen(true)).toEqual({ ok: true });
+  expect(svc.state().helper).toMatchObject({ muted: false, deafened: true });
+  confirm(true);
+  expect(await joining).toBe(true);
+  expect(fake.starts[1]).toMatchObject({ muted: true, deafened: true });
+  ackMute({ ok: true });
+  await muting;
+});
+
+it.each([true, false])('carries mute and deafen set to %s between the channel helper stopping and the call helper starting', async (requested) => {
+  fake.next = { status: 'running', generation: 1, helper: helper({ muted: !requested, deafened: !requested }) };
+  await join('general', !requested, !requested);
+  let accept: (yes: boolean) => void = () => undefined;
+  const prepare = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
+  const joining = svc.joinCall('k3Jx9dQ0mT7vB2nYw5LcRg', { confirm: () => Promise.resolve(true), prepare });
+  await vi.waitFor(() => { expect(prepare).toHaveBeenCalledOnce(); });
+  expect(svc.state().status).toBe('idle');
+  fake.ack = { ok: false, error: 'not-running' };
+  await svc.setMute(requested);
+  await svc.setDeafen(requested);
+  accept(true);
+  expect(await joining).toBe(true);
+  expect(fake.starts[1]).toMatchObject({ muted: requested, deafened: requested });
+});
+
+describe('private call teardown', () => {
+  const accepted: PrivateCallV1 = {
+    schema: 'conch.private_call.v1', id: 'c4Kq9ZxT2mWb7LpR1vNs3A', conversation_id: 12,
+    caller_id: 3, callee_id: 5, role: 'callee', state: 'accepted', revision: 2,
+    created_at: '2026-11-19T10:00:00.000Z', join_deadline: '2026-11-19T10:00:42.000Z', selected_here: true,
+  };
+  const ringing: PrivateCallV1 = {
+    schema: accepted.schema, id: accepted.id, conversation_id: accepted.conversation_id,
+    caller_id: accepted.caller_id, callee_id: accepted.callee_id, role: 'callee', state: 'ringing', revision: 1,
+    created_at: accepted.created_at, ring_deadline: '2026-11-19T10:00:40.000Z', selected_here: false,
+  };
+  const ended: PrivateCallV1 = {
+    schema: accepted.schema, id: accepted.id, conversation_id: accepted.conversation_id,
+    caller_id: accepted.caller_id, callee_id: accepted.callee_id, role: 'callee', state: 'ended', revision: 3,
+    created_at: accepted.created_at, reason: 'hangup', ended_at: '2026-11-19T10:00:30.000Z', selected_here: false,
+  };
+  const snapshot = (calls: PrivateCalls, call: PrivateCallV1) => {
+    calls.observe({ kind: 'call', frame: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, call } });
+  };
+  const state = (calls: PrivateCalls, call: PrivateCallV1) => {
+    calls.observe({ kind: 'call', frame: { schema: 'conch.private_call_state.v1', call } });
+  };
+  const coordinator = (client: Pick<Client, 'send'>): PrivateCalls => new PrivateCalls({
+    voice: svc, client: () => client, confirmSwitch: () => Promise.resolve(true), endCompanion: () => Promise.resolve(),
+  });
+  const permit = '0'.repeat(32);
+  const current = () => true;
+  const arm = { action: 'arm-answer', permit, call: ringing.id, leaveChannel: true } as const;
+  const start = { action: 'start', permit, call: ringing.id } as const;
+  function clientWithFetch(fetch: typeof globalThis.fetch): Client {
+    const session = new Session();
+    session.setOrigin('https://conch.example.org');
+    session.adopt(FAKE_TOKEN);
+    return new Client({ fetch, session });
+  }
+
+  it('hangs up on reset with a deadline and stops media while the server is unresponsive', async () => {
+    let resetSignal: AbortSignal | undefined;
+    const fetch = vi.fn<typeof globalThis.fetch>((_, init) => {
+      const signal = init?.signal;
+      if (signal == null) throw new Error('missing request signal');
+      resetSignal = signal;
+      return new Promise<Response>((_, reject) => {
+        signal.addEventListener('abort', () => { reject(new Error('request timed out')); }, { once: true });
+      });
+    });
+    const calls = coordinator(clientWithFetch(fetch));
+    snapshot(calls, accepted);
+    expect(await svc.joinCall(accepted.id, { confirm: () => Promise.resolve(true) })).toBe(true);
+    const reset = calls.reset();
+    expect(svc.state().call).toBeUndefined();
+    const [url, init] = fetch.mock.calls[0] ?? [];
+    expect(url).toBe(`https://conch.example.org/v1/calls/${accepted.id}/hangup`);
+    expect(init?.body).toContain('"revision":2');
+    expect(resetSignal?.aborted).toBe(false);
+    await reset;
+    expect(resetSignal?.reason).toMatchObject({ name: 'TimeoutError' });
+  });
+
+  it('finishes call cleanup when the server returns a generic state conflict without a call', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(() =>
+      Promise.resolve(Response.json({ code: 'call_state_changed', message: 'call state changed' }, { status: 409 })));
+    const calls = coordinator(clientWithFetch(fetch));
+    snapshot(calls, accepted);
+    expect(await svc.joinCall(accepted.id, { confirm: () => Promise.resolve(true) })).toBe(true);
+
+    await expect(calls.reset()).resolves.toBeUndefined();
+    expect(fetch).toHaveBeenCalledExactlyOnceWith(`https://conch.example.org/v1/calls/${accepted.id}/hangup`, expect.any(Object));
+    expect(svc.state().call).toBeUndefined();
+  });
+
+  it('invalidates the answer join before the call helper has a destination', async () => {
+    let releaseIdentity: (identity: VoiceIdentity) => void = () => undefined;
+    const identity = vi.fn(() => new Promise<VoiceIdentity>((resolve) => { releaseIdentity = resolve; }));
+    svc.close();
+    svc = new VoiceService({ locked: () => false, supervisor: fake, oneShot, identity, log: (l) => logs.push(l) });
+    const send = vi.fn<Pick<Client, 'send'>['send']>().mockResolvedValue({ kind: 'none' });
+    const calls = coordinator({ send });
+    snapshot(calls, ringing);
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    state(calls, accepted);
+    const answer = calls.act(start, current);
+    await vi.waitFor(() => { expect(identity).toHaveBeenCalledOnce(); });
+    expect(svc.state().call).toBeUndefined();
+
+    const end = calls.act({ action: 'stop', permit }, current);
+    releaseIdentity(id);
+    expect(await answer).toEqual({ ok: false });
+    expect(fake.starts).toEqual([]);
+    expect(await end).toEqual({ ok: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('releases the Answer reservation after the renderer stops its permit while the call still rings', async () => {
+    const send = vi.fn<Pick<Client, 'send'>['send']>().mockResolvedValue({ kind: 'none' });
+    const calls = coordinator({ send });
+    await join('general');
+    snapshot(calls, ringing);
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    expect((await join('other')).problem).toBe('busy');
+    expect(fake.calls).toEqual(['stop']);
+
+    const released = calls.act({ action: 'stop', permit }, current);
+    expect(await join('other')).toMatchObject({ status: 'running', channel: 'other' });
+    expect(await released).toEqual({ ok: true });
+    state(calls, accepted);
+    expect(await calls.act(start, current)).toEqual({ ok: false });
+    expect(fake.starts.map(({ channel }) => channel)).toEqual(['general', 'other']);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('starts only the armed call after main sees a selected-device frame and stops on terminal state', async () => {
+    const send = vi.fn<Pick<Client, 'send'>['send']>().mockResolvedValue({ kind: 'none' });
+    const calls = coordinator({ send });
+    snapshot(calls, ringing);
+    expect(await calls.act(start, current)).toEqual({ ok: false });
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    expect(await calls.act({ ...start, call: 'k3Jx9dQ0mT7vB2nYw5LcRg' }, current)).toEqual({ ok: false });
+    const joining = calls.act(start, current);
+    expect(fake.starts).toEqual([]);
+    state(calls, accepted);
+    expect(await joining).toEqual({ ok: true });
+    expect(fake.starts).toHaveLength(1);
+    state(calls, ended);
+    expect(svc.state().call).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses a call accepted by another device', async () => {
+    const calls = coordinator({ send: () => Promise.resolve({ kind: 'none' }) });
+    snapshot(calls, ringing);
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    const joining = calls.act(start, current);
+    state(calls, { ...accepted, selected_here: false });
+    expect(await joining).toEqual({ ok: false });
+    expect(fake.starts).toEqual([]);
+  });
+
+  it('waits for a replacement snapshot before starting audio after a disconnect', async () => {
+    const calls = coordinator({ send: () => Promise.resolve({ kind: 'none' }) });
+    snapshot(calls, accepted);
+    calls.disconnect();
+    const join = { action: 'arm-join', permit, call: accepted.id, leaveChannel: false } as const;
+    expect(await calls.act(join, current)).toEqual({ ok: true });
+    const joining = calls.act(start, current);
+    state(calls, { ...accepted, revision: 3 });
+    expect(fake.starts).toEqual([]);
+    snapshot(calls, accepted);
+    expect(await joining).toEqual({ ok: true });
+    expect(fake.starts).toHaveLength(1);
+  });
+
+  it('retries Cancel once with the same action ID when Accept wins the race', async () => {
+    const actions: (PrivateCallActionRequestV1 & { path: string })[] = [];
+    const callerAccepted: PrivateCallV1 = { ...accepted, role: 'caller' };
+    const conflict: PrivateCallConflictV1 = { code: 'call_state_changed', message: 'call state changed', call: callerAccepted };
+    const fetch: typeof globalThis.fetch = (target, init) => {
+      if (typeof target !== 'string' || typeof init?.body !== 'string') throw new Error('expected a JSON call request');
+      const path = new URL(target).pathname;
+      const action = JSON.parse(init.body) as PrivateCallActionRequestV1;
+      actions.push({ path, ...action });
+      return Promise.resolve(path.endsWith('/cancel')
+        ? Response.json(conflict, { status: 409 })
+        : Response.json({ ...conflict, call: { ...callerAccepted, revision: 3 } }, { status: 409 }));
+    };
+    const calls = coordinator(clientWithFetch(fetch));
+    snapshot(calls, { ...ringing, role: 'caller', selected_here: true });
+    await calls.leaveVoice();
+    expect(actions.map(({ path, revision }) => ({ path, revision }))).toEqual([
+      { path: `/v1/calls/${ringing.id}/cancel`, revision: 1 },
+      { path: `/v1/calls/${ringing.id}/hangup`, revision: 2 },
+    ]);
+    expect(actions[0]?.action_id).toBe(actions[1]?.action_id);
+    expect(fake.starts).toEqual([]);
   });
 });

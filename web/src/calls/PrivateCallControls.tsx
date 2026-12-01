@@ -1,14 +1,15 @@
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentType, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import type { PrivateCallV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
-import type { CallScope, PrivateCallAPI, PrivateCallMedia } from './api';
+import type { CallScope, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia } from './api';
 import { incoming, PrivateCalls, type CallNotice } from './controller';
 
 export interface PrivateCallOptions {
   readonly api: PrivateCallAPI;
-  readonly media?: PrivateCallMedia;
+  readonly media?: PrivateCallMedia | NativePrivateCallMedia;
+  readonly MediaControls?: ComponentType<{ readonly call: string }>;
   readonly alert?: CallAlert;
 }
 
@@ -21,6 +22,7 @@ interface CallContext {
   readonly calls: PrivateCalls;
   readonly view: ReturnType<PrivateCalls['snapshot']>;
   readonly mediaAvailable: boolean;
+  readonly MediaControls?: PrivateCallOptions['MediaControls'];
   readonly channelVoice: ChannelVoice;
   readonly onConfirmation?: (opener: HTMLButtonElement | null) => void;
 }
@@ -42,13 +44,15 @@ export function PrivateCallProvider({ scope, options, channelVoice, onConfirmati
   readonly children: ReactNode;
 }) {
   const { origin, account } = scope;
-  const { api, media, alert = alertIncomingCall } = options ?? {};
+  const { api, media, MediaControls, alert = alertIncomingCall } = options ?? {};
   const calls = useMemo(() => api === undefined ? null : new PrivateCalls({ origin, account }, api, media, alert), [origin, account, api, media, alert]);
   const view = useSyncExternalStore(calls?.subscribe ?? subscribeIdle, calls?.snapshot ?? idle);
   useLayoutEffect(() => calls?.start(), [calls]);
 
   return (
-    <Calls.Provider value={calls === null || view === null ? null : { calls, view, mediaAvailable: media !== undefined && api?.session !== undefined, channelVoice, onConfirmation }}>
+    <Calls.Provider value={calls === null || view === null ? null : {
+      calls, view, mediaAvailable: media !== undefined && ('arm' in media || api?.session !== undefined), MediaControls, channelVoice, onConfirmation,
+    }}>
       {children}
     </Calls.Provider>
   );
@@ -183,7 +187,7 @@ function AttemptControls({ context, call, invitation }: {
   readonly call: PrivateCallV1;
   readonly invitation?: string;
 }) {
-  const { calls, view, channelVoice, mediaAvailable, onConfirmation } = context;
+  const { calls, view, channelVoice, mediaAvailable, MediaControls, onConfirmation } = context;
   const pending = view.pending.has(call.id);
   const problem = view.problems.get(call.id);
   const [confirm, setConfirm] = useState<{ action: 'accept' | 'join'; revision: number } | null>(null);
@@ -230,6 +234,7 @@ function AttemptControls({ context, call, invitation }: {
               </button>
             ) : null}
             <button type="button" disabled={pending} onClick={() => { void calls.act(call, 'hangup'); }}>Hang up</button>
+            {view.media === 'joined' && MediaControls !== undefined ? <MediaControls call={call.id} /> : null}
           </>
         )}
       </div>

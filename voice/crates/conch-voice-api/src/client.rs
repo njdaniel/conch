@@ -159,6 +159,24 @@ impl Client {
         Ok(session)
     }
 
+    /// Asks conchd for the selected endpoint's short-lived microphone grant.
+    ///
+    /// # Errors
+    ///
+    /// A request failure, refusal or invalid grant for this attempt.
+    pub async fn call_session(&self, call: &str) -> Result<crate::PrivateCallSession, Error> {
+        let invalid = crate::types::invalid("private call session");
+        if !crate::valid_call_id(call) {
+            return Err(invalid("invalid call attempt id".into()));
+        }
+        let url = self.url(&["v1", "calls", call, "session"], &[])?;
+        let response = self.send(self.http.post(url)).await?;
+        let session: crate::PrivateCallSession =
+            self.document(response, "private call session").await?;
+        session.validate(call)?;
+        Ok(session)
+    }
+
     /// `POST /v1/channels/{channel}/voice/transmit`: reports that the caller's
     /// transmission to `audience` (`None` is the whole channel) started or stopped.
     ///
