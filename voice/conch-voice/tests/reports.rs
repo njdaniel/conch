@@ -124,7 +124,7 @@ async fn a_conchd_that_never_answers_delays_audio_by_nothing_and_never_stops_it(
     );
     assert!(
         rig.events_named("report").is_empty(),
-        "audio flowed before the report resolved or failed"
+        "the report was retried or settled while the press was open; the setup no longer keeps it unanswered"
     );
     rig.line(Up);
     rig.not_talking().await;
@@ -145,23 +145,23 @@ async fn a_conchd_that_never_answers_delays_audio_by_nothing_and_never_stops_it(
 #[tokio::test]
 async fn a_report_that_is_never_answered_is_tried_three_times_and_given_up_on() {
     // The report is tried three times in all, given up on, and shown as such; the
-    // `stopped` that was queued behind it goes out afterwards. Nothing here is a
-    // statement about timing, only about the sequence.
+    // `stopped` that was queued behind it goes out afterwards. Only the sequence is
+    // asserted. The one-second timeout also bounds the single `stopped` attempt, which
+    // the stub answers at once, so a slow machine cannot trip it.
     let conchd = Stub::start().await;
     for _ in 0..3 {
         conchd.next_transmit(Reply::Stall);
     }
     let setup = Setup {
-        report_timeout: Duration::from_millis(300),
-        timings: Timings {
-            report_wait: Duration::from_millis(100),
-            ..quick()
-        },
+        report_timeout: Duration::from_secs(1),
+        timings: Timings { ..quick() },
         ..Setup::default()
     };
     let rig = Rig::start_with(conchd, setup, |_| {}).await;
     rig.ready().await;
 
+    // The release may arrive before or after the give-up; the queued case is covered by
+    // the other tests, and the sequence below holds either way.
     rig.line(Down);
     rig.frames_beyond(4).await;
     rig.line(Up);
