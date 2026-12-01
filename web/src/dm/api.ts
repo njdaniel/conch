@@ -283,8 +283,10 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
         return { ok: true, value: null };
       }),
     }),
-    // The server has no preference endpoint yet. Keep the selector hidden until
-    // the adapter can read the current value.
+    // The inbox shows the selector only when it can read the current preference.
+    ...(isDmOperationServed('getDmPreferences') ? {
+      preferences: () => read(call('getDmPreferences'), dmPreferencesV1),
+    } : {}),
     setPreferences: (accept) => {
       const request: DMPreferencesV1 = { accept };
       return write(call('putDmPreferences'), request, dmPreferencesV1, (parsed) => parsed as DMPreferencesV1);
