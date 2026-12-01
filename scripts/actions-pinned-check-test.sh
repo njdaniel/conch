@@ -33,7 +33,7 @@ jobs:
       # - uses: actions/checkout@v4
       - run: echo "this step uses: actions/checkout@v4"
   call:
-    uses: owner/repo/.github/workflows/w.yml@$sha # v1.0.0
+    uses: actions/repo/.github/workflows/w.yml@$sha # v1.0.0
 EOF
 
 out=$("$script" "$tmp/good.yml") || fail "good.yml failed: $out"
@@ -63,6 +63,27 @@ expect_bad 5 "no trailing comment naming the release tag" "- uses: actions/check
 expect_bad 5 "container image not pinned by sha256 digest" "- uses: docker://alpine:3.20"
 expect_bad 5 "container image not pinned by sha256 digest" "- uses: docker://alpine@sha256:abc"
 
+# An owner outside ALLOWED_OWNERS fails even with a well-formed pin.
+expect_bad 5 "owner actons is not in ALLOWED_OWNERS" "- uses: actons/checkout@$sha # v4.4.0"
+expect_bad 5 "owner Actions is not in ALLOWED_OWNERS" "- uses: Actions/checkout@$sha # v4.4.0"
+
+# Every other spelling of a `uses` key fails, pinned or not: the checker
+# reads lines, so it accepts only the block form it can verify.
+odd="unsupported uses: form, write it block-style"
+expect_bad 5 "$odd" "- { uses: x/y@v4 }"
+expect_bad 5 "$odd" "- {name: a, uses: x/y@v4}"
+expect_bad 5 "$odd" "steps: [{uses: x/y@v4}]"
+expect_bad 5 "$odd" "- \"uses\": x/y@v4"
+expect_bad 5 "$odd" "- 'uses': x/y@v4"
+expect_bad 5 "$odd" "- uses : x/y@v4"
+expect_bad 5 "$odd" "- &a uses: x/y@v4"
+expect_bad 5 "$odd" "- !!map uses: x/y@v4"
+expect_bad 5 "$odd" "? uses"
+expect_bad 5 "$odd" "call: {uses: o/r/.github/workflows/w.yml@v1}"
+expect_bad 5 "$odd" "- {uses: actions/checkout@$sha} # v4.4.0"
+# A flow mapping spread over lines: the line holding the key fails too.
+expect_bad 5 "not owner/repo@<commit SHA>" "  uses: x/y@v4 }"
+
 # Several files: every bad line is reported, each with its own file:line, and
 # a good file alongside does not hide them.
 cp "$tmp/good.yml" "$tmp/a.yml"
@@ -80,6 +101,23 @@ printf 'on: push\n' >"$tmp/none.yml"
 "$script" "$tmp/none.yml" >/dev/null || fail "a file with no uses: failed"
 rc=0; "$script" "$tmp/missing.yml" >/dev/null 2>&1 || rc=$?
 [ "$rc" -eq 2 ] || fail "missing file: exit $rc, want 2"
+
+# A repository: its workflows and its local composite actions are checked,
+# so a local action cannot hold an unpinned `uses:`.
+repo="$tmp/repo"
+mkdir -p "$repo/.github/workflows" "$repo/.github/actions/setup/inner"
+cp "$tmp/good.yml" "$repo/.github/workflows/ci.yml"
+printf 'runs:\n  using: composite\n  steps:\n    - uses: actions/checkout@%s # v4.4.0\n' "$sha" \
+    >"$repo/.github/actions/setup/action.yml"
+"$script" -C "$repo" >/dev/null || fail "repo with pinned local action failed"
+printf 'runs:\n  using: composite\n  steps:\n    - uses: actions/cache@v4\n' \
+    >"$repo/.github/actions/setup/inner/action.yaml"
+rc=0; out=$("$script" -C "$repo" 2>/dev/null) || rc=$?
+[ "$rc" -eq 1 ] || fail "repo with unpinned nested local action: exit $rc, want 1"
+case $out in
+    ".github/actions/setup/inner/action.yaml:4: not owner/repo@<commit SHA>:"*) ;;
+    *) fail "repo with unpinned nested local action: output [$out]" ;;
+esac
 
 # The repository's own workflows pass.
 "$script" >/dev/null || fail "the repository's workflows are not all pinned"

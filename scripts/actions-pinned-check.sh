@@ -22,38 +22,87 @@
 # until the type is "commit".
 #
 # Usage:
-#   actions-pinned-check.sh              check .github/workflows/*.yml and *.yaml
+#   actions-pinned-check.sh              check this repository's workflows
+#                                        (.github/workflows/*.yml, *.yaml) and
+#                                        local actions (.github/actions/**/
+#                                        action.yml, action.yaml)
+#   actions-pinned-check.sh -C <dir>     the same, in the repository at <dir>
 #   actions-pinned-check.sh <file>...    check the named files
 #
-# Each offending line is printed as file:line: text, and the exit status is 1.
-# It needs grep and awk and nothing else (no network, no YAML parser), so it
-# runs in CI's check job on every pull request.
+# Each offending line is printed as file:line: reason: text, and the exit
+# status is 1. It needs bash, grep and awk and nothing else (no network, no
+# YAML parser), so it runs in CI's check job on every pull request.
+#
+# It reads lines, not YAML, so it accepts only the block form, one `uses:` key
+# per line, as every workflow here is written:
+#
+#   - uses: owner/repo@<sha> # vX.Y.Z      or     uses: owner/repo@<sha> # vX.Y.Z
+#
+# Any other spelling of a `uses` key (flow style `{uses: ...}` or `[{uses:
+# ...}]`, a quoted key, a space before the colon, an anchor or tag before the
+# key, a `? uses` complex key) fails as an unsupported form rather than going
+# unchecked.
 set -euo pipefail
 
-if [ "$#" -eq 0 ]; then
-    cd "$(dirname "$0")/.."
-    shopt -s nullglob
-    set -- .github/workflows/*.yml .github/workflows/*.yaml
+# Owners whose actions may be used at all, pinned or not. A typo-squatted
+# owner (`actons/checkout`) fails here even with a valid-looking SHA. Adding
+# an owner trusts that organisation's code in our jobs, so it needs review,
+# like a new dependency (CLAUDE.md).
+ALLOWED_OWNERS="actions golangci ruby"
+
+root=
+if [ "${1-}" = -C ]; then
+    [ "$#" -eq 2 ] || { echo "usage: actions-pinned-check.sh [-C <dir> | <file>...]" >&2; exit 2; }
+    root=$2
+    shift 2
+elif [ "$#" -eq 0 ]; then
+    root="$(dirname "$0")/.."
+fi
+if [ -n "$root" ]; then
+    cd "$root"
+    shopt -s nullglob globstar
+    set -- .github/workflows/*.yml .github/workflows/*.yaml \
+        .github/actions/**/action.yml .github/actions/**/action.yaml
     if [ "$#" -eq 0 ]; then
         echo "actions-pinned-check: no workflow files found" >&2
         exit 2
     fi
 fi
 
+# A `uses` key in the one form the checker reads: the first text on the
+# line, after an optional sequence dash.
+block='^[[:space:]]*(-[[:space:]]+)?uses:'
+# Any other spelling of a `uses` key (see the header): inside a flow mapping
+# (after `{` or `,`), quoted, with space before the colon, after an anchor or
+# a tag, or any `?` complex key (its key may be on the next line, and no
+# workflow needs one).
+k='["'\'']?uses["'\'']?[[:space:]]*:'
+odd="[{,][[:space:]]*$k"
+odd="$odd|^[[:space:]]*(-[[:space:]]*)?([&!][^[:space:]]*[[:space:]]+)*[\"']uses"
+odd="$odd|^[[:space:]]*(-[[:space:]]*)?([&!][^[:space:]]*[[:space:]]+)*uses[[:space:]]+:"
+odd="$odd|^[[:space:]]*(-[[:space:]]*)?([&!][^[:space:]]*[[:space:]]+)+$k"
+odd="$odd|^[[:space:]]*(-[[:space:]]*)?[?]([[:space:]]|$)"
+
 # grep finds the candidate lines (it also fails loudly on an unreadable file);
-# awk judges each one. A line counts when its first non-space text is `uses:`
-# or `- uses:`; a commented-out line does not. grep exits 1 when a file has
-# no `uses:` at all, which passes; 2 (a missing or unreadable file) fails.
-lines=$(grep -nH -E '^[[:space:]]*(-[[:space:]]+)?uses:' -- "$@") || {
+# awk judges each one. A commented-out line is skipped. grep exits 1 when no
+# file has a candidate, which passes; 2 (a missing or unreadable file) fails.
+lines=$(grep -nH -E -e "$block" -e "$odd" -- "$@") || {
     rc=$?
     [ "$rc" -eq 1 ] || exit 2
 }
 [ -n "$lines" ] || { echo "actions-pinned-check: no uses: found"; exit 0; }
-bad=$(printf '%s\n' "$lines" | awk '
+bad=$(printf '%s\n' "$lines" | awk -v owners="$ALLOWED_OWNERS" -v block="$block" '
+BEGIN { n = split(owners, o, " "); for (x = 1; x <= n; x++) allowed[o[x]] = 1 }
 {
     # file:line:text, where text may itself hold colons.
     i = index($0, ":"); file = substr($0, 1, i - 1); rest = substr($0, i + 1)
     j = index(rest, ":"); line = substr(rest, 1, j - 1); text = substr(rest, j + 1)
+
+    if (text ~ /^[[:space:]]*#/) next
+    if (text !~ block) {
+        printf "%s:%s: unsupported uses: form, write it block-style: %s\n", file, line, text
+        next
+    }
 
     v = text
     sub(/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*/, "", v)
@@ -71,6 +120,8 @@ bad=$(printf '%s\n' "$lines" | awk '
             why = "container image not pinned by sha256 digest"
     } else if (v !~ /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.\/-]+@[0-9a-f]+$/) {
         why = "not owner/repo@<commit SHA>"
+    } else if (!(substr(v, 1, index(v, "/") - 1) in allowed)) {
+        why = "owner " substr(v, 1, index(v, "/") - 1) " is not in ALLOWED_OWNERS"
     } else if (length(substr(v, index(v, "@") + 1)) != 40) {
         why = "ref is not a full 40-hex commit SHA"
     } else if (comment !~ /^[[:space:]]+#[[:space:]]*[^[:space:]]/) {
