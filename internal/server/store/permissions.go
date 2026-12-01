@@ -355,6 +355,70 @@ func permittedTx(ctx context.Context, tx execer, principalID int64, perm schema.
 	return principalHolds(p, d, perm), nil
 }
 
+// requirePermissionTx is the write-side form of permittedTx (issue #2306,
+// permissions-v2 G04): inside the write's own IMMEDIATE transaction, actorID
+// must hold perm now, or the write is refused with a *PermissionError
+// wrapping ErrPermissionDenied that names perm. A permission removed between
+// the route guard and the write is therefore seen. Owners hold everything
+// (principalHolds); actor 0, which has no row, is refused here as permittedTx
+// refuses it, so a call site that lets the system or a host command write
+// decides that itself (requireActorPermissionTx does, for the audit actor).
+func requirePermissionTx(ctx context.Context, tx execer, actorID int64, perm schema.Permission) error {
+	ok, err := permittedTx(ctx, tx, actorID, perm)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &PermissionError{Err: ErrPermissionDenied, Permission: perm,
+			Reason: "this needs the " + string(perm) + " permission"}
+	}
+	return nil
+}
+
+// systemActor is the one audit actor that names no principal and is not
+// asked for a permission: a host command, or a server run with --auth off.
+const systemActor = "system"
+
+// requireActorPermissionTx is requirePermissionTx for a store write that
+// names its actor only by the audit actor string. The literal "system" is not
+// asked, as before the check existed. A principal actor ("principal:<id>")
+// must hold perm now. Any other string names nobody the store can ask, and
+// is refused (fail closed), so a caller cannot slip past by a malformed
+// actor. It never weakens what a route guard decided: it adds the
+// in-transaction answer.
+func requireActorPermissionTx(ctx context.Context, tx execer, actor string, perm schema.Permission) error {
+	if actor == systemActor {
+		return nil
+	}
+	id, ok := principalOfActor(actor)
+	if !ok {
+		return &PermissionError{Err: ErrPermissionDenied, Permission: perm,
+			Reason: "this needs the " + string(perm) + " permission"}
+	}
+	return requirePermissionTx(ctx, tx, id, perm)
+}
+
+// forbidOwnerTx is the owner protection a write applies to its target
+// (ADR-010 §4.1), decided on the actor's owner mark as the transaction reads
+// it, not on the mark the route guard saw (G04): a second owner demoted
+// between the guard and the write is no longer one. requested is the
+// caller's own answer and can only tighten it. The system names no principal
+// and is protected against nothing, as before; any other actor that is not a
+// present owner is refused owner targets.
+func forbidOwnerTx(ctx context.Context, tx execer, actor string, requested bool) (bool, error) {
+	if requested {
+		return true, nil
+	}
+	if actor == systemActor {
+		return false, nil
+	}
+	owner, err := actorIsOwnerTx(ctx, tx, actor)
+	if err != nil {
+		return false, err
+	}
+	return !owner, nil
+}
+
 // standingPermittedTx is permittedTx for a question about what someone made
 // earlier, not about the request at hand: does the principal who listed a
 // channel still hold what the listing needs? An agent's grant counts

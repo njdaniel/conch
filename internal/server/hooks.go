@@ -103,7 +103,11 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
+	s.authorityWriteGap()
 	hook, err := s.store.CreateHookWithLabel(ctx, auditActor(ctx), token, req.Label, channel.ID, req.Principal, forbidOwner)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	if errors.Is(err, store.ErrOwnerProtected) {
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
 		return
@@ -175,6 +179,9 @@ func (s *Server) handleRevokeHook(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, authed := callerFrom(ctx)
 	err := s.store.RevokeHook(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrHookNotFound):
 		writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")

@@ -507,6 +507,14 @@ func (s *Store) PutJoinSettings(ctx context.Context, actor string, actorID int64
 	}
 	var out JoinState
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked change_server_settings; ask again under the
+		// write lock, so a permission removed since is seen (G04). Actor 0,
+		// the system, writes as before.
+		if actorID != 0 {
+			if err := requirePermissionTx(ctx, tx, actorID, schema.PermChangeServerSettings); err != nil {
+				return err
+			}
+		}
 		now := credentialNow().Truncate(time.Millisecond)
 		cur, err := s.joinStateTx(ctx, tx, now)
 		if err != nil {
