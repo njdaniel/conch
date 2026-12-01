@@ -79,7 +79,7 @@ const named: Record<
   profileRemove: true,
   profileSwitch: true,
   storageRetry: true,
-  keyringRestart: true,
+  keyringQuit: true,
   profileKeep: true,
   profilesRecover: true,
   uploadFile: true,
@@ -162,8 +162,8 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:settingsSet', { launchAtLogin: true });
     await bridge.profileKeep(false);
     expect(invoke).toHaveBeenLastCalledWith('conch:profileKeep', false);
-    await bridge.keyringRestart();
-    expect(invoke).toHaveBeenLastCalledWith('conch:keyringRestart');
+    await bridge.keyringQuit();
+    expect(invoke).toHaveBeenLastCalledWith('conch:keyringQuit');
     expect(INVOKED_FUNCTIONS).toHaveLength(72);
   });
 

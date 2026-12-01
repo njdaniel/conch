@@ -77,8 +77,8 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const share = new ShareAllowance({ now: () => clock.now, generation: () => gate.generation });
   let owned: ContentsLike = contents;
   const diagnostics = makeDiagnostics?.(ring, log);
-  const keyringRestart = (): void => { calls.push(['keyringRestart', []]); };
-  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringRestart, voice, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
+  const keyringQuit = (): void => { calls.push(['keyringQuit', []]); };
+  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
     ipc, gate, contents, main, calls, logs, ring, clock, permit, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
@@ -257,16 +257,16 @@ describe('every invocation is checked before anything else', () => {
 
 // The "Keep me signed in on this computer" choice (issue #2077): one boolean,
 // handed to the profiles as it is, and nothing else accepted.
-it('restarts for the keyring only after a gesture in the current document', async () => {
+it('quits for the keyring only after a gesture in the current document', async () => {
   const f = fixture();
-  expect(await f.ipc.invoke(f.event(), 'keyringRestart', [])).toEqual({ ok: false, kind: 'refused' });
+  expect(await f.ipc.invoke(f.event(), 'keyringQuit', [])).toEqual({ ok: false, kind: 'refused' });
   expect(f.calls).toEqual([]);
   f.input.recent = true;
-  expect(await f.ipc.invoke(f.event(), 'keyringRestart', ['extra'])).toEqual({ ok: false, kind: 'refused' });
-  expect((await f.ipc.invoke(f.event(), 'keyringRestart', [])).ok).toBe(true);
+  expect(await f.ipc.invoke(f.event(), 'keyringQuit', ['extra'])).toEqual({ ok: false, kind: 'refused' });
+  expect((await f.ipc.invoke(f.event(), 'keyringQuit', [])).ok).toBe(true);
   f.gate.begin();
-  expect(await f.ipc.invoke(f.event(), 'keyringRestart', [])).toEqual({ ok: false, kind: 'refused' });
-  expect(f.calls).toEqual([['keyringRestart', []]]);
+  expect(await f.ipc.invoke(f.event(), 'keyringQuit', [])).toEqual({ ok: false, kind: 'refused' });
+  expect(f.calls).toEqual([['keyringQuit', []]]);
 });
 
 describe('profileKeep', () => {

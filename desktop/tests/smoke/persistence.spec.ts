@@ -304,7 +304,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);
   });
 
-  test('a keyring locked at launch can be unlocked and a restart restores the saved sign-in', async () => {
+  test('a keyring locked at launch can be unlocked and opening Conch again restores the saved sign-in', async () => {
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'unlocked' });
     run = await start(userData, bus);
@@ -323,49 +323,33 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     expect(vaultFiles(userData)).toHaveLength(1);
 
     await page.getByRole('button', { name: 'Check again', exact: true }).click();
-    const restart = page.getByRole('button', { name: 'Restart Conch to use your keyring', exact: true });
-    await expect(restart).toBeVisible();
+    const quitButton = page.getByRole('button', { name: 'Quit Conch', exact: true });
+    await expect(quitButton).toBeVisible();
+    await expect(page.getByText('Unlock your keyring, then open Conch again.')).toBeVisible();
     const previous = run.app;
-    const previousUrl = await previous.cdpUrl();
-    await bus.unlock();
-    void restart.click().catch(() => undefined); // The clicked window closes.
-    await expect.poll(() => previous.child.exitCode, { timeout: 30_000 }).toBe(0);
-
-    // Electron relaunches with the same arguments and a fresh CDP endpoint.
-    // The new process has no stderr pipe, so read Chromium's endpoint file.
-    const portFile = join(userData, 'DevToolsActivePort');
-    let cdpUrl = '';
+    // For debugging a quit that does not finish: what is left of the profile.
     const evidence = (): string => {
       const ps = spawnSync('ps', ['-eo', 'pid,ppid,etimes,stat,args'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.includes(userData)).map((l) => l.slice(0, 200));
       const lock = spawnSync('ls', ['-la', userData], { encoding: 'utf8' }).stdout;
-      const port = existsSync(portFile) ? readFileSync(portFile, 'utf8') : '(none)';
-      return `relaunch evidence\nprocesses:\n${ps.join('\n')}\nDevToolsActivePort: ${port}\nlisting:\n${lock}\noutput:\n${previous.output().slice(-3000)}`;
+      return `quit evidence\nprocesses:\n${ps.join('\n')}\nlisting:\n${lock}\noutput:\n${previous.output().slice(-3000)}`;
     };
-    await expect.poll(() => {
-      if (!existsSync(portFile)) return false;
-      const match = /^(\d+)\r?\n(\/devtools\/browser\/[a-f0-9-]+)\s*$/u.exec(readFileSync(portFile, 'utf8'));
-      if (match?.[1] === undefined || match[2] === undefined) return false;
-      cdpUrl = `ws://127.0.0.1:${match[1]}${match[2]}`;
-      return cdpUrl !== previousUrl;
-    }, { timeout: 30_000, message: 'the relaunched app published no new DevTools endpoint' }).toBe(true).catch((error: unknown) => {
+    // Conch does not relaunch itself (app.relaunch() starts nothing under a
+    // setuid chrome-sandbox): it quits, the person unlocks the keyring and
+    // opens Conch again, as this test does.
+    void quitButton.click().catch(() => undefined); // The clicked window closes.
+    await expect.poll(() => previous.child.exitCode, { timeout: 30_000, message: 'Quit Conch did not end the app' }).toBe(0).catch((error: unknown) => {
       throw new Error(`${String(error)}\n${evidence()}`);
     });
-    const relaunched = await chromium.connectOverCDP(cdpUrl);
-    try {
-      const restored = await livePage(relaunched);
-      await expect(restored.getByRole('heading', { name: 'general' })).toBeVisible();
-      await expect(bar(restored)).toContainText(server.member.name);
-      await expect(signInForm(restored)).toHaveCount(0);
-      await expect(bar(restored)).not.toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
-    } finally {
-      // Quit the detached app before stopping its private keyring bus.
-      // Browser.close answers only as the browser goes, so the end of the
-      // connection is what is waited for, not the answer.
-      const gone = new Promise<void>((done) => relaunched.on('disconnected', () => { done(); }));
-      const cdp = await relaunched.newBrowserCDPSession();
-      void cdp.send('Browser.close').catch(() => undefined);
-      await gone;
-    }
+    await run.browser.close().catch(() => undefined);
+    run = null;
+
+    await bus.unlock();
+    run = await start(userData, bus);
+    const restored = run.page;
+    await expect(restored.getByRole('heading', { name: 'general' })).toBeVisible();
+    await expect(bar(restored)).toContainText(server.member.name);
+    await expect(signInForm(restored)).toHaveCount(0);
+    await expect(bar(restored)).not.toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
   });
 
   test('a save that fails while closed to the tray appears in the menu and on the next show', async () => {

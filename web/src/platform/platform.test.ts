@@ -75,7 +75,7 @@ describe('the desktop bridge type', () => {
       profileRemove: true,
       profileSwitch: true,
       storageRetry: true,
-      keyringRestart: true,
+      keyringQuit: true,
       profileKeep: true,
       profilesRecover: true,
       uploadFile: true,

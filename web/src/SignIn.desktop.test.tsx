@@ -174,21 +174,21 @@ describe('Keep me signed in on this computer', () => {
     expect((await status()).textContent).toContain('kept in the system keyring');
   });
 
-  it('offers to restart after Check again finds the current process has no keyring', async () => {
+  it('offers to quit after Check again finds the current process has no keyring', async () => {
     const skipped = view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'could-not-verify' });
-    const keyringRestart = vi.fn(() => Promise.resolve());
+    const keyringQuit = vi.fn(() => Promise.resolve());
     install(skipped, {
       storageRetry: () => Promise.resolve({ ...skipped, notice: 'restart-for-keyring' }),
-      keyringRestart,
+      keyringQuit,
     });
     signIn();
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
-    const restart = await screen.findByRole('button', { name: 'Restart Conch to use your keyring' });
+    const restart = await screen.findByRole('button', { name: 'Quit Conch' });
     expect(restart.getAttribute('type')).toBe('button');
-    expect(screen.getByText('Unlock your keyring before restarting so Conch can restore your saved sign-in.')).toBeTruthy();
-    expect(keyringRestart).not.toHaveBeenCalled();
+    expect(screen.getByText('Unlock your keyring, then open Conch again.')).toBeTruthy();
+    expect(keyringQuit).not.toHaveBeenCalled();
     fireEvent.click(restart);
-    expect(keyringRestart).toHaveBeenCalledOnce();
+    expect(keyringQuit).toHaveBeenCalledOnce();
   });
 
   it('links the help main names, and none where main names none', async () => {

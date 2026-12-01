@@ -76,8 +76,8 @@ export interface IpcDeps {
   readonly gestures: Pick<Gestures, 'take'>;
   // The saved server profiles (issue #945).
   readonly profiles: ProfilesApi;
-  // A restart offered after rechecking a skipped saved sign-in (issue #2258).
-  readonly keyringRestart?: () => void;
+  // A quit offered after rechecking a skipped saved sign-in (issue #2258).
+  readonly keyringQuit?: () => void;
   // Native voice (issue #1374): main's one owner of the helper.
   readonly voice: VoiceApi;
   // The installed files replaced under the running app (issue #1600).
@@ -232,7 +232,7 @@ interface Handlers {
   readonly feeds: IpcDeps['feeds'];
   readonly files: IpcDeps['files'];
   readonly profiles: ProfilesApi;
-  readonly keyringRestart: IpcDeps['keyringRestart'];
+  readonly keyringQuit: IpcDeps['keyringQuit'];
   readonly voice: VoiceApi;
   readonly installed: InstalledApi;
   readonly invites: InvitesApi;
@@ -649,12 +649,12 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     run: ({ profiles }, [id]) => profiles.switchTo(id as string | null),
   },
   storageRetry: { limit: 30, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.retry() },
-  keyringRestart: {
+  keyringQuit: {
     limit: 6,
     maxBytes: 0,
     parse: none,
     gesture: true,
-    run: ({ keyringRestart }) => keyringRestart?.(),
+    run: ({ keyringQuit }) => keyringQuit?.(),
   },
   // The "Keep me signed in on this computer" choice (issue #2077): one
   // boolean, for the window in force. Off keeps less, so it needs no act of
@@ -1023,7 +1023,7 @@ export class Ipc {
         feeds: this.#deps.feeds,
         files: this.#deps.files,
         profiles: this.#deps.profiles,
-        keyringRestart: this.#deps.keyringRestart,
+        keyringQuit: this.#deps.keyringQuit,
         voice: this.#deps.voice,
         installed: this.#deps.installed,
         invites: this.#deps.invites,

@@ -2,7 +2,7 @@
 // #2077). The box shows main's choice for the window. With no protected
 // storage it starts off, and the reason appears when the person asks to keep
 // their sign-in. Check again retries a skipped saved sign-in and can offer
-// a restart if Conch needs a new process to use the keyring.
+// Quit Conch if it needs a new process to use the keyring.
 // The operator rule stays visible. No password passes through here, and
 // nothing is stored by the page.
 import { useEffect, useState } from 'react';
@@ -87,7 +87,7 @@ export function KeepSignIn() {
             disabled={busy}
             aria-describedby="keep-signin-restart"
             onClick={() => {
-              void bridge()?.keyringRestart().catch(() => undefined);
+              void bridge()?.keyringQuit().catch(() => undefined);
             }}
           >
             {keepText.restart}

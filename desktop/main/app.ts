@@ -34,7 +34,7 @@ import { linuxShareAudioEnabled, registeredApplicationName, ShareSound } from '.
 import { VoiceService } from './voice/service.ts';
 import { createVoiceIdentity } from './voice/identity.ts';
 import { Supervisor } from './voice/supervisor.ts';
-import { restarter } from './restart.ts';
+import { quitter } from './quit-action.ts';
 import { trayHostPresent } from './tray-detect.ts';
 import { TrayController, unblankSoon } from './tray.ts';
 import { createNodeConnect } from './api/socket.ts';
@@ -432,12 +432,9 @@ export async function start(): Promise<void> {
   // Whether a call is running, said in the notice and the dialog; set once the
   // voice service exists.
   let callActive = (): boolean => false;
-  // Both restart actions use Quit's teardown, which also bypasses close-to-tray.
-  const relaunch = restarter({
+  // The keyring's Quit Conch uses the normal quit, which also bypasses close-to-tray.
+  const quitForKeyring = quitter({
     quitting: () => quitting,
-    relaunch: () => {
-      app.relaunch();
-    },
     quit: () => {
       app.quit();
     },
@@ -452,7 +449,10 @@ export async function start(): Promise<void> {
         clearInterval(timer);
       };
     },
-    relaunch,
+    relaunch: () => {
+      app.relaunch();
+      app.quit();
+    },
     ask: async (version) => {
       const options = {
         type: 'info' as const,
@@ -703,8 +703,8 @@ export async function start(): Promise<void> {
     gestures,
     share,
     profiles,
-    keyringRestart: () => {
-      if (profiles.active?.token() === null && profiles.view().notice === 'restart-for-keyring') relaunch();
+    keyringQuit: () => {
+      if (profiles.active?.token() === null && profiles.view().notice === 'restart-for-keyring') quitForKeyring();
     },
     voice,
     installed,

@@ -70,7 +70,7 @@ function install(supportsV3 = false): Subscription[] {
     profileRemove: unexpected('profileRemove'),
     profileSwitch: unexpected('profileSwitch'),
     storageRetry: unexpected('storageRetry'),
-    keyringRestart: unexpected('keyringRestart'),
+    keyringQuit: unexpected('keyringQuit'),
     profileKeep: unexpected('profileKeep'),
     profilesRecover: unexpected('profilesRecover'),
     uploadFile: unexpected('uploadFile'),

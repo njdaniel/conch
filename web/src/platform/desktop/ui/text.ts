@@ -81,8 +81,8 @@ export const keepText = {
   help: 'How staying signed in works',
   checking: 'Checking whether this computer can keep your sign-in…',
   retry: 'Check again',
-  restart: 'Restart Conch to use your keyring',
-  restartHelp: 'Unlock your keyring before restarting so Conch can restore your saved sign-in.',
+  restart: 'Quit Conch',
+  restartHelp: 'Unlock your keyring, then open Conch again.',
 };
 
 // keepLine is the status beside the choice, and says what will happen, never

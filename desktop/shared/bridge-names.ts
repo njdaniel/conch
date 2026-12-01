@@ -68,7 +68,7 @@ export const PROFILE_FUNCTIONS = [
   'profileRemove',
   'profileSwitch',
   'storageRetry',
-  'keyringRestart',
+  'keyringQuit',
   'profileKeep',
   'profilesRecover',
 ] as const satisfies readonly (keyof ConchDesktopBridge)[];
