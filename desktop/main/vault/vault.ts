@@ -150,10 +150,11 @@ export function createVault(deps: VaultDeps): Vault {
     });
     return run;
   };
-  // A read does not hold the profile's turn: a keyring that never answers
-  // must not keep a delete (a sign-out's) waiting behind it. Instead every
-  // write, delete and legacy cleanup bumps the profile's epoch, and a read
-  // that began before it writes nothing back.
+  // A read's keyring half does not hold the profile's turn: a keyring that
+  // never answers must not keep a delete (a sign-out's) waiting behind it.
+  // Instead every write, delete and legacy cleanup bumps the profile's epoch
+  // as its turn begins, and a read whose turn came before it writes nothing
+  // back.
   const epochs = new Map<string, number>();
   const bump = (id: string): void => {
     epochs.set(id, (epochs.get(id) ?? 0) + 1);
@@ -221,31 +222,39 @@ export function createVault(deps: VaultDeps): Vault {
     return { kind: 'stored' };
   }
 
-  async function doGet(profileId: string, epoch: number): Promise<GetResult> {
+  // A get is two halves. The first runs in the profile's turn: the file is
+  // read where what was asked before it has left its mark and what is asked
+  // after it has not begun, so a remove asked meanwhile cannot make it answer
+  // absent for an entry that was there. It ends with a final answer or with
+  // the ciphertext and the epoch it saw. Asking the keyring is the second half,
+  // outside the turn, so that a keyring that never answers holds nothing.
+  type Read = { readonly done: GetResult } | { readonly data: Buffer; readonly epoch: number };
+  async function doGet(profileId: string): Promise<Read> {
+    const epoch = epochs.get(profileId) ?? 0;
     let read;
     try {
       read = await readCredential(deps.root, profileId, { checkAncestors: deps.platform === 'linux' });
     } catch {
       event('read-failed', profileId);
-      return { kind: 'unusable' };
+      return { done: { kind: 'unusable' } };
     }
     if (read.kind === 'absent') {
-      return read;
+      return { done: read };
     }
     if (read.kind === 'unsafe-root') {
       // Never decrypt from an unsafe vault path.
       event('unsafe-root', profileId);
-      return { kind: 'sessionOnly', reason: 'unsafe-root' };
+      return { done: { kind: 'sessionOnly', reason: 'unsafe-root' } };
     }
-    if (read.kind === 'unsafe-directory') return read;
+    if (read.kind === 'unsafe-directory') return { done: read };
     if (read.kind === 'loose-mode' && deps.platform === 'linux') {
       // The startup listing can miss an entry. Keep the same cleanup and
       // notice when a later get finds it.
-      return { kind: 'exposed', removed: await removeLegacy(profileId) };
+      return { done: { kind: 'exposed', removed: await removeLegacy(profileId) } };
     }
     if (read.kind === 'corrupt' || read.kind === 'loose-mode') {
       event('corrupt', profileId);
-      return { kind: 'unusable' };
+      return { done: { kind: 'unusable' } };
     }
     if (deps.platform === 'linux' && linuxSeal(read.data) === 'built-in') {
       // Sealed with Chromium's built-in key (by a build before #2077, on a
@@ -254,11 +263,15 @@ export function createVault(deps: VaultDeps): Vault {
       // person signs in again.
       if (!(await removeLegacy(profileId))) {
         event('remove-failed', profileId);
-        return { kind: 'unusable' };
+        return { done: { kind: 'unusable' } };
       }
       event('built-in-key-removed', profileId);
-      return { kind: 'legacyRemoved' };
+      return { done: { kind: 'legacyRemoved' } };
     }
+    return { data: read.data, epoch };
+  }
+
+  async function finishGet(profileId: string, data: Buffer, epoch: number): Promise<GetResult> {
     const c = await within<Classification, Classification>(state(), { kind: 'temporarilyUnavailable' });
     if (c.kind !== 'protected') {
       // The file may be sealed with a key we would not trust now (a hardcoded
@@ -268,22 +281,27 @@ export function createVault(deps: VaultDeps): Vault {
     }
     let opened: { result: string; shouldReEncrypt: boolean };
     try {
-      const got = await within(deps.storage.decryptStringAsync(read.data), null);
+      const got = await within(deps.storage.decryptStringAsync(data), null);
       if (got === null) throw new Error('no answer in time');
       opened = got;
     } catch {
       event('decrypt-failed', profileId);
       return { kind: 'unusable' };
     }
-    if (opened.shouldReEncrypt && (epochs.get(profileId) ?? 0) === epoch) {
+    if (opened.shouldReEncrypt) {
       try {
         const resealed = await within(deps.storage.encryptStringAsync(opened.result), null);
         if (resealed === null) throw new Error('no answer in time');
-        if ((epochs.get(profileId) ?? 0) !== epoch) return { kind: 'found', secret: opened.result };
         // The same rule as a put: on Linux only the keyring's key is written.
         // Otherwise the old file, sealed with the keyring, stays as it is.
         if (deps.platform === 'linux' && linuxSeal(resealed) !== 'keyring') event('no-keyring', profileId);
-        else await write(profileId, resealed);
+        else {
+          // In the profile's turn, and only if nothing was asked of it since
+          // the read: a put or a remove is never overwritten or undone.
+          await serial(profileId, async () => {
+            if ((epochs.get(profileId) ?? 0) === epoch) await write(profileId, resealed);
+          });
+        }
       } catch {
         // The secret is still good; the next get tries again.
         event('reencrypt-failed', profileId);
@@ -378,22 +396,22 @@ export function createVault(deps: VaultDeps): Vault {
     classify: state,
     async put(profileId, secret) {
       requireId(profileId);
-      bump(profileId);
-      return serial(profileId, () => doPut(profileId, secret));
+      return serial(profileId, () => {
+        bump(profileId);
+        return doPut(profileId, secret);
+      });
     },
     async get(profileId) {
       requireId(profileId);
-      // After what was asked before it, but not holding the turn of what is
-      // asked after it.
-      // The epoch is the one when it was asked, not when its turn came.
-      const epoch = epochs.get(profileId) ?? 0;
-      const turn = tails.get(profileId) ?? Promise.resolve();
-      return turn.then(() => doGet(profileId, epoch));
+      const read = await serial(profileId, () => doGet(profileId));
+      return 'done' in read ? read.done : finishGet(profileId, read.data, read.epoch);
     },
     async remove(profileId) {
       requireId(profileId);
-      bump(profileId);
-      return serial(profileId, () => doRemove(profileId));
+      return serial(profileId, () => {
+        bump(profileId);
+        return doRemove(profileId);
+      });
     },
     async findLegacy() {
       if (deps.platform !== 'linux') return [];
@@ -413,8 +431,10 @@ export function createVault(deps: VaultDeps): Vault {
     },
     async endLegacy(profileId, decide) {
       requireId(profileId);
-      bump(profileId);
-      return serial(profileId, () => doEndLegacy(profileId, decide));
+      return serial(profileId, () => {
+        bump(profileId);
+        return doEndLegacy(profileId, decide);
+      });
     },
   };
 }

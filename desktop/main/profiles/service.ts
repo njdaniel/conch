@@ -750,13 +750,16 @@ export class ProfilesService {
       const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
       const ending = revoke;
       let token = known ?? this.#held.get(id) ?? null;
-      if (token === null) {
+      // A credential the window did not load is not sent to a server that is
+      // not compatible and on the allowlist (ADR-012's rule at the top), so
+      // under a hold the entry is not even decrypted. A remove that was
+      // superseded (the window had moved on) is judged the same way.
+      const barred = target !== null && onHold && known === null;
+      if (barred) token = null;
+      else if (token === null) {
         const got = await within(vault.get(id).catch((): GetResult => ({ kind: 'unusable' })), bound);
         if (got.done && got.value.kind === 'found') token = got.value.secret;
       }
-      // A credential the window did not load is not sent to a server that is
-      // not compatible and on the allowlist (ADR-012's rule at the top).
-      if (run.ended && onHold) token = null;
       if (token !== null) {
         const stored = token;
         revoke = ending.then(() => this.#deps.revokeStored(profile.origin, stored), () => this.#deps.revokeStored(profile.origin, stored));
@@ -852,6 +855,9 @@ export class ProfilesService {
   // person is told how to end it elsewhere. The read is issued before this
   // returns, so callers can start the purge right after.
   #revokeUnloaded(profile: Profile, id: string, held: string | null, permitted: boolean): Promise<'ended' | 'unconfirmed' | 'unsent'> {
+    // Under a hold nothing is decrypted, let alone sent; the person is told
+    // how to end the sign-in elsewhere.
+    if (!permitted) return Promise.resolve('unsent');
     const reading = held !== null
       ? Promise.resolve<GetResult>({ kind: 'found', secret: held })
       : within(this.#deps.vault.get(id).catch((): GetResult => ({ kind: 'unusable' })), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS).then(
@@ -860,9 +866,6 @@ export class ProfilesService {
     return reading.then(async (got) => {
       if (got.kind === 'absent') return 'ended';
       if (got.kind !== 'found') return 'unsent';
-      // Never to a server that is not compatible and allowlisted: the person
-      // is told how to end the sign-in elsewhere.
-      if (!permitted) return 'unsent';
       const r = await within(this.#deps.revokeStored(profile.origin, got.secret).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
       return r.done ? r.value : 'unconfirmed';
     });

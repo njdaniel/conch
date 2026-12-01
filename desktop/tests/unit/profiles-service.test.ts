@@ -390,6 +390,38 @@ describe('ending a window that held no credential revokes the saved one (#2279)'
     expect(s.service.view().notice).toBe('revocation-unsent');
   });
 
+  it('a get and the purge racing never lose the revocation, however they interleave', async () => {
+    for (let i = 0; i < 200; i += 1) {
+      const { s } = await savedThenNotLoaded({ verify: () => ({ kind: 'unreachable' }) });
+      // Jitter the vault's turns so that the delete is sometimes first in line.
+      const turns = i % 5;
+      for (let t = 0; t < turns; t += 1) await Promise.resolve();
+      expect(await s.service.signOut()).toBe('ended');
+      expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    }
+  });
+
+  it('a superseded removal of a held credential under a hold sends nothing', async () => {
+    const vault = fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' });
+    let compatible = true;
+    const s = await setup({ vault, health: () => Promise.resolve<HealthResult>({ kind: 'answered', version: compatible ? 'v1.0.0' : 'v2.0.0' }) });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-saved';
+    await s.service.signedIn(ADA);
+    await s.service.switchTo(null);
+    const b = await s.service.add(ORIGIN_B);
+    if (!b.ok) throw new Error('add failed');
+    compatible = false;
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBeNull();
+    const removing = s.service.remove(a);
+    // The switch to B overtakes the removal.
+    const switching = s.service.switchTo(b.id);
+    await Promise.all([removing, switching]);
+    expect(s.revoked).toEqual([]);
+    noToken(s.log);
+  });
+
   it('keyring locked at launch: the entry cannot be read, so nothing is sent, the outcome is unsent, and the notice says so', async () => {
     const { s } = await savedThenNotLoaded({}, { kind: 'temporarilyUnavailable' });
     expect(await s.service.signOut()).toBe('unsent');
