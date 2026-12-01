@@ -1858,7 +1858,7 @@ jobs:
     # runner has, on Chromium's fake microphone; with CI set it fails, not
     # skips, if Docker is missing. Playwright is pinned in
     # web/package.json and installs the Chromium that version needs. A job of
-    # its own and not part of check, which needs no browser. It runs on every
+    # its own, so check needs no browser, but check waits for it (#2343). It runs on every
     # pull request and every push to main. Scripted agents only: the claude
     # program is neither on this runner nor ever run. The suite takes 17-19
     # minutes on main with the camera specs (44-46), so the bound is 30, not
