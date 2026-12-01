@@ -161,6 +161,10 @@ type personFrame struct {
 
 	callID       string
 	callRevision int64
+
+	// resnapshot asks the socket to re-read its own call view. It carries no
+	// call: the socket's read decides what, if anything, this person sees.
+	resnapshot bool
 }
 
 var errPersonFrameKind = errors.New("server: a document that is not a person-stream frame")
@@ -591,6 +595,12 @@ func (p *personStream) flush(ctx context.Context) bool {
 		return false
 	}
 	for _, f := range frames {
+		if f.resnapshot {
+			if !p.resyncPrivateCall(ctx) {
+				return false
+			}
+			continue
+		}
 		if f.callID != "" {
 			if !p.sendPrivateCallUpdate(ctx, f.callID, f.callRevision) {
 				return false

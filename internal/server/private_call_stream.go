@@ -90,3 +90,57 @@ func (p *personStream) closePrivateCallReadError(ctx context.Context, err error)
 	}
 	return false
 }
+
+// publishCallResnapshot owes the person sockets of principalIDs (all of them
+// when everyone) a re-read of their call view, for a change in directory
+// visibility that may move whether they see a call. The frame carries no call
+// details: each socket reads through the same visibility check as its
+// snapshot, so a person who may not see a call is sent nothing of it.
+func (h *personHub) publishCallResnapshot(everyone bool, principalIDs ...int64) {
+	want := make(map[int64]struct{}, len(principalIDs))
+	for _, id := range principalIDs {
+		if id > 0 {
+			want[id] = struct{}{}
+		}
+	}
+	if !everyone && len(want) == 0 {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for sub := range h.subs {
+		if _, ok := want[sub.principalID]; sub.gone || (!everyone && !ok) {
+			continue
+		}
+		if len(sub.queue) >= personQueueMax {
+			h.dropLocked(sub)
+			continue
+		}
+		sub.queue = append(sub.queue, personFrame{resnapshot: true})
+		select {
+		case sub.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// resyncPrivateCall re-reads the person's call view after a directory
+// visibility change and sends a fresh PrivateCallSnapshotV1 only when it
+// differs from what this socket last showed (a call appeared, vanished or
+// moved on), so a change that touches no call sends nothing.
+func (p *personStream) resyncPrivateCall(ctx context.Context) bool {
+	readCtx, cancel := context.WithTimeout(ctx, wsRecheckTimeout)
+	snap, err := p.s.store.CurrentPrivateCall(readCtx, p.privateCallActor(), p.s.now)
+	cancel()
+	if err != nil {
+		return p.closePrivateCallReadError(ctx, err)
+	}
+	switch {
+	case snap.Call == nil && p.call == nil:
+		return true
+	case snap.Call != nil && p.call != nil && snap.Call.ID == p.call.ID && snap.Call.Revision == p.call.Revision && snap.Call.State == p.call.State:
+		return true
+	}
+	p.call = snap.Call
+	return p.sendDoc(ctx, snap)
+}
