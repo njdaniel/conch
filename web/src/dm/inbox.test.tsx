@@ -11,7 +11,7 @@ import type { DMPreferencesV1, DMReadStateV1, ListDMMessagesResponseV1 } from '.
 import { ProfileCard } from '../ProfileCard';
 import { initialChannels } from '../state/channels';
 import { useVoice } from '../voice/useVoice';
-import { dmApi, type DmApi } from './api';
+import { createDmSession, dmApi, type DmApi } from './api';
 import { DmContextProbe } from './probe';
 import { DmInbox } from './DmInbox';
 import { DmProvider } from './DmContext';
@@ -19,17 +19,32 @@ import { DmRoute, type DmConversationView } from './DmRoute';
 import { canMessage } from './MessageAction';
 import { conversation, fake, fixture, later, me, peerMessage, snapshot } from './testkit';
 
+vi.mock('../api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api')>();
+  return {
+    ...actual,
+    dmRequest: { ...actual.dmRequest, isOperationServed: vi.fn(actual.dmRequest.isOperationServed) },
+  };
+});
+
 beforeEach(() => {
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new TypeError('Failed to fetch'))));
 });
 afterEach(() => {
   cleanup();
+  vi.mocked(api.dmRequest.isOperationServed).mockReset();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
 const provide = (api: DmApi, ui: React.ReactNode, scope = 'https://a.example|3') => <DmProvider api={api} scope={scope} me={me}>{ui}</DmProvider>;
+
+it('exposes the production preference reader only when the GET operation is served', () => {
+  expect(createDmSession().api.preferences).toBeTypeOf('function');
+  vi.mocked(api.dmRequest.isOperationServed).mockImplementation((id) => id !== 'getDmPreferences');
+  expect(createDmSession().api.preferences).toBeUndefined();
+});
 
 describe('the inbox', () => {
   it('hides Message for a locally blocked person even when there is an existing conversation', async () => {
@@ -227,14 +242,45 @@ describe('the inbox', () => {
     }
   });
 
-  it('shows and changes the contact preference', async () => {
-    const f = fake();
-    render(provide(f.api, <DmInbox />));
-    const select = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Who can message me' });
-    await waitFor(() => { expect(select.value).toBe(fixture<DMPreferencesV1>('dm-preferences-v1').accept); });
-    fireEvent.change(select, { target: { value: 'nobody' } });
-    await waitFor(() => { expect(f.api.setPreferences).toHaveBeenCalledWith('nobody'); });
-    expect(select.value).toBe('nobody');
+  it('loads and saves the signed-in member’s contact preference through the production adapter', async () => {
+    const initial = fixture<DMPreferencesV1>('dm-preferences-v1');
+    const saved: DMPreferencesV1 = { accept: 'nobody' };
+    let preferences = initial;
+    window.sessionStorage.setItem('conch.web.token', 'conch_member_secret');
+    vi.stubGlobal('fetch', vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(input instanceof Request ? input.url : input, window.location.href);
+      switch (`${init?.method ?? 'GET'} ${path.pathname}`) {
+        case 'GET /v1/whoami':
+          return Promise.resolve(Response.json({ id: me, kind: 'human', name: 'Ada', role: 'member' }));
+        case 'GET /v1/dms/snapshot':
+          return Promise.resolve(Response.json(snapshot()));
+        case 'GET /v1/dms/preferences':
+          return Promise.resolve(Response.json(preferences));
+        case 'PUT /v1/dms/preferences':
+          expect(init?.body).toBe(JSON.stringify(saved));
+          preferences = saved;
+          return Promise.resolve(Response.json(preferences));
+        default:
+          return Promise.resolve(new Response('404 page not found', { status: 404 }));
+      }
+    }));
+    try {
+      expect((await restore()).ok).toBe(true);
+      const inbox = <DmProvider scope="https://a.example|3" me={me}><DmInbox /></DmProvider>;
+      const view = render(inbox);
+      const select = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Who can message me' });
+      await waitFor(() => { expect(select.value).toBe(initial.accept); });
+      fireEvent.change(select, { target: { value: saved.accept } });
+      await waitFor(() => { expect(select.value).toBe(saved.accept); });
+
+      view.unmount();
+      render(inbox);
+      const reopened = await screen.findByRole<HTMLSelectElement>('combobox', { name: 'Who can message me' });
+      await waitFor(() => { expect(reopened.value).toBe(saved.accept); });
+    } finally {
+      window.sessionStorage.clear();
+      await listChannels();
+    }
   });
 
   it('opens, hides and resumes when the snapshot is served and settings are absent', async () => {
@@ -266,7 +312,8 @@ describe('the inbox', () => {
     }));
     try {
       expect((await restore()).ok).toBe(true);
-      render(provide(dmApi, <><DmInbox /><ProfileCard id={row.peer_id} person={{ name: 'Grace', kind: 'human' }} viewer={me} /><DmContextProbe /></>));
+      vi.mocked(api.dmRequest.isOperationServed).mockImplementation((id) => id !== 'getDmPreferences');
+      render(provide(createDmSession().api, <><DmInbox /><ProfileCard id={row.peer_id} person={{ name: 'Grace', kind: 'human' }} viewer={me} /><DmContextProbe /></>));
       const nav = screen.getByRole('navigation', { name: 'Direct messages' });
       fireEvent.click(await within(nav).findByRole('button', { name: /^Grace/ }));
       expect(screen.getByTestId('selected').textContent).toBe('12');
@@ -282,6 +329,7 @@ describe('the inbox', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Message Grace' }));
       await within(nav).findByRole('button', { name: /^Grace/ });
       expect(calls).toContain('GET /v1/dms/snapshot');
+      expect(calls).not.toContain('GET /v1/dms/preferences');
     } finally {
       window.sessionStorage.clear();
       await listChannels();
