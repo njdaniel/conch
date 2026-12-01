@@ -272,7 +272,9 @@ room:
       if (old.exitCode === null && old.signalCode === null) {
         const gone = new Promise<void>((resolve) => { old.once('exit', () => { resolve(); }); });
         old.kill('SIGTERM');
-        const stopped = await Promise.race([gone.then(() => true), new Promise<boolean>((r) => setTimeout(() => { r(false); }, 20_000))]);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stopped = await Promise.race([gone.then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => { r(false); }, 20_000); })]);
+        clearTimeout(timer);
         if (!stopped) throw new Error('conchd did not stop within 20 s of SIGTERM');
       }
       // A log of its own, so that the listening line read is the new
