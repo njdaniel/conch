@@ -130,7 +130,19 @@ it('switches from channel voice, carries audio both ways, and hangs up both help
       }
     }
 
-    expect(await callee.calls.act({ action: 'stop', permit: calleePermit }, current)).toEqual({ ok: true });
+    await until(() => {
+      const state = callee.state();
+      return state?.id === call && state.state === 'active';
+    }, 10_000, 'active call on the callee’s desktop');
+    const active = callee.state();
+    if (active?.id !== call || active.state !== 'active') throw new Error('no active call to hang up');
+    // Hang up starts local media teardown and sends the write without waiting for the helper.
+    const [stopped, hungUp] = await Promise.all([
+      callee.calls.act({ action: 'stop', permit: calleePermit }, current),
+      callee.client.send({ op: 'hangupPrivateCall', params: { call }, body: { action_id: randomUUID(), revision: active.revision } }),
+    ]);
+    expect(stopped).toEqual({ ok: true });
+    expect(hungUp).toMatchObject({ kind: 'answer', ok: true, body: { call: { id: call, state: 'ended', reason: 'hangup' } } });
     await until(() => [a, c].every((o) => o.view.call === undefined), 10_000, 'both call views cleared');
     await until(() => helpers.every((child) => child !== undefined && (child.exitCode !== null || child.signalCode !== null)), 10_000, 'both call helper processes exited');
     // Keep room names out of the matcher's failure output.
