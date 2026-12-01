@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# backup-pull-test.sh — the test of ops/backup-pull.sh (issue #2366).
+#
+# It needs no droplet and no network. A directory stands in for the droplet's
+# /var/backups/conch, and is reached two ways: as a local path (--host /dir),
+# and through a stand-in for ssh that does what sshd does with the documented
+# forced command, `rrsync -ro <dir>`, so the restriction docs/deploy.md asks
+# for is the one exercised (that leg is skipped, with a line, without rrsync).
+#
+# It checks: a finished archive is pulled, its hash checked, and kept in a
+# mode 0700 destination; a pair with a mismatching or malformed .sha256 is
+# deleted here and fails the run; a partial backup (no .sha256 yet, or files
+# less than a minute old, or a .part) is not pulled; an archive kept already
+# is not pulled again; retention by the time in the name, never removing the
+# newest; the freshness file, and exit 3 when an instance is stale; --dry-run
+# writes nothing; --encrypt-to without age is refused, and with a stand-in
+# age keeps only the encrypted file; the host and key default from
+# server.env; and the droplet's directory is the same after every run, and
+# the forced command refuses a write.
+# "A && B || fail" is the test idiom.
+# shellcheck disable=SC2015
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+pull=$PWD/ops/backup-pull.sh
+
+fail() { echo "backup-pull-test: FAIL: $*" >&2; exit 1; }
+ok() { echo "backup-pull-test: ok: $*"; }
+
+for tool in rsync sha256sum flock; do
+    command -v "$tool" >/dev/null || fail "$tool is required (apt install rsync)"
+done
+
+work=$(mktemp -d)
+case "$work" in *[[:space:]*?[]*) fail "the test's work directory must be a plain path: $work" ;; esac
+trap 'rm -rf "${work:?}"' EXIT
+remote=$work/remote
+mkdir -p "$remote/removed"
+
+# stamp <hours ago>: the UTC name stamp of that time.
+stamp() { date -u -d "@$(($(date +%s) - $1 * 3600))" +%Y%m%dT%H%M%SZ; }
+# archive <instance> <hours ago> [nosum|badsum|fresh]: an archive on the
+# "droplet" ($into, default $remote), named and dated as conch-backup.sh
+# would, with its .sha256.
+archive() {
+    local inst=$1 h=$2 kind=${3:-} name at
+    name=conch-$inst-$(stamp "$h").tar.gz
+    at=$(($(date +%s) - h * 3600))
+    mkdir -p "$into/$inst"
+    head -c 4096 /dev/urandom >"$into/$inst/$name"
+    (cd "$into/$inst" && sha256sum "$name" >"$name.sha256")
+    case "$kind" in
+        nosum) rm "$into/$inst/$name.sha256" ;;
+        badsum) printf 'tampered' >>"$into/$inst/$name" ;;
+    esac
+    if [ "$kind" != fresh ]; then touch -d "@$at" "$into/$inst/$name"*; fi
+    echo "$name"
+}
+into=$remote
+# snapshot: everything on the "droplet", names, sizes, times and contents.
+snapshot() { (cd "$remote" && find . -printf '%p %s %T@ %m\n' | sort && find . -type f -exec sha256sum {} + | sort); }
+
+a_ok=$(archive alpha 2)
+a_old_newest=$(archive alpha 30) # older than a_ok, inside the retention
+a_beyond=$(archive alpha 500)    # past the retention: never pulled
+a_nosum=$(archive alpha 1 nosum)
+a_fresh=$(archive alpha 0 fresh)  # less than a minute old
+head -c 100 /dev/urandom >"$remote/alpha/conch-alpha-$(stamp 0).tar.gz.part"
+pre=pre-upgrade-v1-alpha-$(stamp 3).tar.gz
+head -c 100 /dev/urandom >"$remote/alpha/$pre"
+(cd "$remote/alpha" && sha256sum "$pre" >"$pre.sha256" && touch -d '-3 hours' "$pre" "$pre.sha256")
+b_bad=$(archive beta 1 badsum)
+b_good=$(archive beta 5)
+g_stale=$(archive gamma 40)
+before=$(snapshot)
+
+# --- dry run: nothing written -----------------------------------------------------
+
+dest=$work/dest
+status=0
+out=$("$pull" --host "$remote" --dest "$dest" --dry-run 2>&1) || status=$?
+[ ! -e "$dest" ] || fail "--dry-run wrote $dest"
+case "$out" in *"alpha: would pull $a_ok"*) ;; *) fail "--dry-run did not say it would pull $a_ok: $out" ;; esac
+[ "$status" -eq 3 ] || fail "--dry-run exited $status, want 3 (gamma is stale): $out"
+ok "--dry-run says what it would pull and writes nothing"
+
+# --- the first pull ---------------------------------------------------------------
+
+status=0
+out=$("$pull" --host "$remote" --dest "$dest" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "a run with a hash mismatch exited $status, want 1: $out"
+[ "$(stat -c %a "$dest")" = 700 ] || fail "the destination is mode $(stat -c %a "$dest"), want 700"
+for n in "$a_ok" "$a_old_newest" "$b_good" "$g_stale"; do
+    inst=${n#conch-} inst=${inst%%-*}
+    [ -f "$dest/$inst/$n" ] && [ -f "$dest/$inst/$n.sha256" ] || fail "$n was not kept: $out"
+    (cd "$dest/$inst" && sha256sum -c "$n.sha256" >/dev/null) || fail "$n does not verify here"
+    [ "$(stat -c %a "$dest/$inst/$n")" = 600 ] || fail "$n is not mode 0600 here"
+done
+ok "finished archives pulled, hash checked, kept 0600 in a 0700 destination"
+
+[ ! -e "$dest/beta/$b_bad" ] && [ ! -e "$dest/beta/$b_bad.sha256" ] || fail "an archive whose hash does not match was kept"
+case "$out" in *"beta: HASH MISMATCH for $b_bad"*) ;; *) fail "the mismatch was not said: $out" ;; esac
+[ ! -e "$dest/.incoming" ] || fail "the staging directory was left behind"
+ok "a hash mismatch is deleted here, said, and fails the run (exit 1)"
+
+for n in "$a_nosum" "$a_fresh" "$a_beyond" "$pre"; do
+    [ ! -e "$dest/alpha/$n" ] || fail "$n was pulled"
+done
+for f in "$dest"/alpha/*.part; do [ ! -e "$f" ] || fail "a .part was pulled"; done
+ok "partial backups (no .sha256, under a minute old, .part), pre-upgrade ones and ones past the retention are not pulled"
+
+[ "$(snapshot)" = "$before" ] || fail "the droplet's directory changed"
+ok "the droplet's directory is unchanged"
+
+# --- freshness ----------------------------------------------------------------------
+
+grep -q "^alpha	ok	$a_ok	2$" "$dest/freshness" || fail "freshness for alpha: $(cat "$dest/freshness")"
+grep -q "^beta	ok	$b_good	5$" "$dest/freshness" || fail "freshness for beta: $(cat "$dest/freshness")"
+grep -q "^gamma	stale	$g_stale	40$" "$dest/freshness" || fail "freshness for gamma: $(cat "$dest/freshness")"
+if grep -q removed "$dest/freshness"; then fail "removed/ was taken for an instance"; fi
+case "$out" in *"gamma: STALE"*) ;; *) fail "the stale instance was not said: $out" ;; esac
+ok "freshness file: newest archive and its age per instance; removed/ is not an instance"
+
+status=0
+out=$("$pull" --host "$remote" --dest "$dest" --instances alpha,gamma 2>&1) || status=$?
+[ "$status" -eq 3 ] || fail "a stale instance exited $status, want 3: $out"
+case "$out" in *kept*) fail "an archive kept already was pulled again: $out" ;; esac
+status=0
+out=$("$pull" --host "$remote" --dest "$dest" --instances alpha 2>&1) || status=$?
+[ "$status" -eq 3 ] || fail "--instances alpha, with gamma stale on the droplet, exited $status, want 3: $out"
+grep -q '^alpha	ok	' "$dest/freshness" && grep -q '^gamma	stale	' "$dest/freshness" ||
+    fail "--instances limited the freshness check: $(cat "$dest/freshness")"
+status=0
+out=$("$pull" --host "$remote" --dest "$dest" --instances delta 2>&1) || status=$?
+[ "$status" -eq 1 ] && grep -q '^delta	stale	-	-$' "$dest/freshness" || fail "an instance the droplet does not have: exit $status: $out"
+ok "staleness exits 3; nothing is pulled twice; --instances limits the pull, not the freshness check; a missing instance is stale and fails"
+
+# Only fresh instances: exit 0.
+mkdir -p "$work/remote-ok"
+into=$work/remote-ok archive omega 3 >/dev/null
+status=0
+out=$("$pull" --host "$work/remote-ok" --dest "$work/dest-ok" 2>&1) || status=$?
+[ "$status" -eq 0 ] && grep -q '^omega	ok	' "$work/dest-ok/freshness" || fail "a fresh instance exited $status, want 0: $out"
+ok "every instance fresh: exit 0"
+
+# Fails closed. A droplet listing no instance, with none kept here, is not a
+# good night: exit 1. An instance kept here that vanished from the droplet is
+# reported stale, and fails the run.
+mkdir -p "$work/remote-empty/removed"
+status=0
+out=$("$pull" --host "$work/remote-empty" --dest "$work/dest-empty" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "an empty listing exited $status, want 1: $out"
+case "$out" in *"NO INSTANCES"*) ;; *) fail "an empty listing was not said: $out" ;; esac
+mkdir -p "$work/remote-gone/removed"
+status=0
+out=$("$pull" --host "$work/remote-gone" --dest "$work/dest-ok" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "a vanished instance exited $status, want 1: $out"
+grep -q '^omega	stale	conch-omega-' "$work/dest-ok/freshness" || fail "the vanished instance is not stale: $(cat "$work/dest-ok/freshness")"
+ok "an empty listing exits 1; an instance that vanished from the droplet is stale and fails"
+
+# A name more than a day in the future is not pulled, is not counted as the
+# newest, and does not stop real archives from rotating out.
+mkdir -p "$work/remote-future"
+into=$work/remote-future archive tau 2 >/dev/null
+fut=conch-tau-20991231T000000Z.tar.gz
+(cd "$work/remote-future/tau" && head -c 64 /dev/urandom >"$fut" && sha256sum "$fut" >"$fut.sha256" && touch -d '-2 hours' "$fut" "$fut.sha256")
+status=0
+out=$("$pull" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || status=$?
+[ "$status" -eq 1 ] && [ ! -e "$work/dest-future/tau/$fut" ] || fail "a future-named archive: exit $status, or it was pulled: $out"
+grep -q '^tau	ok	conch-tau-2026\|^tau	ok	conch-tau-20[0-9][0-9]' "$work/dest-future/freshness" && ! grep -q 2099 "$work/dest-future/freshness" ||
+    fail "freshness counted the future archive: $(cat "$work/dest-future/freshness")"
+old_tau=conch-tau-$(stamp 400).tar.gz
+for f in "$fut" "$fut.sha256" "$old_tau" "$old_tau.sha256"; do printf x >"$work/dest-future/tau/$f"; done
+rm "$work/remote-future/tau/$fut" "$work/remote-future/tau/$fut.sha256"
+out=$("$pull" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || fail "after the future archive went: $out"
+[ ! -e "$work/dest-future/tau/$old_tau" ] || fail "a planted future archive kept a real one from rotating: $out"
+! grep -q 2099 "$work/dest-future/freshness" || fail "a planted future archive here counted as the newest: $(cat "$work/dest-future/freshness")"
+ok "names more than a day in the future: not pulled (exit 1), not counted as newest, retention unaffected"
+
+# --- retention ----------------------------------------------------------------------
+
+old=conch-alpha-$(stamp 400).tar.gz
+printf x >"$dest/alpha/$old"
+printf x >"$dest/alpha/$old.sha256"
+other=conch-other-$(stamp 400).tar.gz
+printf x >"$dest/alpha/$other"
+lone=conch-zeta-$(stamp 600).tar.gz
+mkdir -p "$dest/zeta"
+printf x >"$dest/zeta/$lone"
+printf x >"$dest/zeta/$lone.sha256"
+status=0
+out=$("$pull" --host "$remote" --dest "$dest" --instances alpha,zeta --keep-days 14 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "zeta, not on the droplet, did not fail the run (exit $status): $out"
+[ ! -e "$dest/alpha/$old" ] && [ ! -e "$dest/alpha/$old.sha256" ] || fail "an archive past the retention was kept: $out"
+[ -e "$dest/alpha/$other" ] || fail "retention removed a file that is not this instance's archive"
+[ -e "$dest/alpha/$a_ok" ] && [ -e "$dest/alpha/$a_old_newest" ] || fail "retention removed an archive inside it"
+[ -e "$dest/zeta/$lone" ] && [ -e "$dest/zeta/$lone.sha256" ] || fail "retention removed an instance's newest archive: $out"
+grep -q "^zeta	stale	$lone	600$" "$dest/freshness" || fail "freshness for zeta: $(cat "$dest/freshness")"
+ok "retention by the time in the name; the newest archive is always kept"
+
+# --- encryption -----------------------------------------------------------------------
+
+recipient=age1qyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqszqgpqyqs3290gq
+mkdir "$work/noage"
+for t in rsync sha256sum flock date stat mkdir chmod rm mv head sort tr cat id; do
+    ln -s "$(command -v "$t")" "$work/noage/$t"
+done
+status=0
+out=$(PATH=$work/noage "$(command -v bash)" "$pull" --host "$remote" --dest "$work/dest-enc" --encrypt-to "$recipient" 2>&1) || status=$?
+[ "$status" -eq 2 ] && [ ! -e "$work/dest-enc" ] || fail "--encrypt-to without age: exit $status: $out"
+case "$out" in *"needs age"*) ;; *) fail "--encrypt-to without age: wrong reason: $out" ;; esac
+mkdir "$work/fakebin"
+cat >"$work/fakebin/age" <<'EOF'
+#!/bin/sh
+# stand-in for age -r <recipient> -o <out> <in>
+[ "$1" = -r ] && [ "$3" = -o ] || exit 2
+{ echo "age-encrypted-for $2"; cat "$5"; } >"$4"
+EOF
+chmod +x "$work/fakebin/age"
+status=0
+out=$(PATH=$work/fakebin:$PATH "$pull" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+[ "$status" -eq 3 ] || fail "--encrypt-to with age: exit $status, want 3 (gamma is stale): $out"
+[ -f "$work/dest-enc/alpha/$a_ok.age" ] && [ -f "$work/dest-enc/alpha/$a_ok.sha256" ] && [ ! -e "$work/dest-enc/alpha/$a_ok" ] ||
+    fail "--encrypt-to kept the wrong files: $(ls "$work/dest-enc/alpha")"
+head -n 1 "$work/dest-enc/alpha/$a_ok.age" | grep -qx "age-encrypted-for $recipient" || fail "the archive was not passed through age"
+ok "--encrypt-to: refused without age; with age only the encrypted archive and its .sha256 are kept"
+
+# --- over ssh, with the forced command ----------------------------------------------------
+
+touch "$work/pull-key"
+cat >"$work/ssh" <<EOF
+#!/bin/sh
+# stand-in for ssh, and for sshd running the authorized_keys line
+# restrict,command="rrsync -ro $remote"
+echo "\$*" >>"$work/ssh.calls"
+while [ \$# -gt 0 ]; do
+    case "\$1" in droplet.test | conch-pull@droplet.test) shift; break ;; esac
+    shift
+done
+SSH_ORIGINAL_COMMAND="\$*" exec rrsync -ro "$remote"
+EOF
+chmod +x "$work/ssh"
+printf 'CONCH_SERVER_HOST=root@droplet.test\nCONCH_SERVER_DOMAIN=example.com\nCONCH_SERVER_SSH_KEY=%s\nCONCH_SERVER_DOCTL_CONTEXT=x\n' \
+    "$work/pull-key" >"$work/server.env"
+chmod 0600 "$work/server.env"
+if command -v rrsync >/dev/null && command -v python3 >/dev/null; then
+    status=0
+    out=$(SSH=$work/ssh CONCH_SERVER_CONFIG=$work/server.env "$pull" --dest "$work/dest-ssh" --instances alpha 2>&1) || status=$?
+    [ "$status" -eq 3 ] && [ -f "$work/dest-ssh/alpha/$a_ok" ] || fail "the pull through rrsync -ro: exit $status, want 3 (gamma is stale): $out"
+    grep -q '^alpha	ok	' "$work/dest-ssh/freshness" || fail "over ssh: $(cat "$work/dest-ssh/freshness")"
+    grep -q -- "-o ForwardAgent=no -o ClearAllForwardings=yes -o IdentitiesOnly=yes -i $work/pull-key -l conch-pull droplet.test rsync --server --sender" "$work/ssh.calls" ||
+        fail "the host and key did not default from server.env: $(cat "$work/ssh.calls")"
+    printf x >"$work/evil"
+    if rsync -e "$work/ssh" "$work/evil" conch-pull@droplet.test:alpha/ >/dev/null 2>&1; then fail "rrsync -ro took a write"; fi
+    [ "$(snapshot)" = "$before" ] || fail "the droplet's directory changed"
+    ok "over ssh with rrsync -ro: pulled; host and key from server.env; a write is refused"
+else
+    echo "backup-pull-test: skipped: rrsync (or python3) is not installed, so the forced-command leg did not run"
+fi
+
+# A settings file others can write is refused, as ops/conch-server refuses it.
+chmod 0666 "$work/server.env"
+status=0
+out=$(SSH=$work/ssh CONCH_SERVER_CONFIG=$work/server.env "$pull" --dest "$work/dest-loose" 2>&1) || status=$?
+[ "$status" -eq 2 ] && [ ! -e "$work/dest-loose" ] || fail "a server.env writable by others: exit $status: $out"
+ok "a server.env writable by others is refused"
+
+# The workstation units: valid, nightly at 04:30 local, Persistent=true.
+# systemd-analyze verify reads only them and the distribution's units; the
+# binary the service names is on the workstation only, the one complaint
+# allowed.
+units=ops/workstation
+grep -qx 'OnCalendar=\*-\*-\* 04:30:00' "$units/conch-backup-pull.timer" &&
+    grep -qx 'Persistent=true' "$units/conch-backup-pull.timer" || fail "the timer is not nightly at 04:30 with Persistent=true"
+if command -v systemd-analyze >/dev/null; then
+    mkdir "$work/units"
+    cp "$units"/conch-backup-pull.service "$units"/conch-backup-pull.timer "$work/units/"
+    vendor=/usr/lib/systemd/system
+    [ -d "$vendor" ] || vendor=/lib/systemd/system
+    out=$(SYSTEMD_UNIT_PATH="$work/units:$vendor" systemd-analyze verify "$work/units"/conch-backup-pull.* 2>&1 | grep -v 'is not executable' || true)
+    [ -z "$out" ] || fail "systemd-analyze verify: $out"
+    ok "the workstation units verify; the timer is nightly at 04:30, Persistent=true"
+elif [ -n "${CI:-}" ]; then
+    fail "systemd-analyze is not installed (CI is set, so this is not a skip)"
+else
+    echo "backup-pull-test: skipped: systemd-analyze is not installed"
+fi
+
+echo "backup-pull-test: PASS"
