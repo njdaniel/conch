@@ -1038,8 +1038,13 @@ jobs:
   # itself is not judged: if it fails, code is unset and every job runs in
   # full. voice-macos and desktop-macos report separately
   # (docs/design/macos-desktop.md section 13, "never a gate on Linux work").
+  # web-e2e, desktop-smoke and desktop-voice-check are gated too (#2343,
+  # release-engineering P0.4): web-e2e alone caused 14 of the 37 red main runs
+  # in the two weeks to 2026-12-01 while this check stayed green. Each skips
+  # only on a docs-only change, which the rule above already accepts.
   check:
-    needs: [changes, go, go-test-server, go-test, rust, voice-windows, web, desktop, desktop-windows]
+    needs: [changes, go, go-test-server, go-test, rust, voice-windows, web, desktop, desktop-windows,
+            web-e2e, desktop-smoke, desktop-voice-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1868,7 +1873,7 @@ jobs:
     # runner has, on Chromium's fake microphone; with CI set it fails, not
     # skips, if Docker is missing. Playwright is pinned in
     # web/package.json and installs the Chromium that version needs. A job of
-    # its own and not part of check, which needs no browser. It runs on every
+    # its own, so check needs no browser, but check waits for it (#2343). It runs on every
     # pull request and every push to main. Scripted agents only: the claude
     # program is neither on this runner nor ever run. The suite takes 17-19
     # minutes on main with the camera specs (44-46), so the bound is 30, not
