@@ -40,21 +40,23 @@ mkdir -p "$remote/removed"
 # stamp <hours ago>: the UTC name stamp of that time.
 stamp() { date -u -d "@$(($(date +%s) - $1 * 3600))" +%Y%m%dT%H%M%SZ; }
 # archive <instance> <hours ago> [nosum|badsum|fresh]: an archive on the
-# "droplet", named and dated as conch-backup.sh would, with its .sha256.
+# "droplet" ($into, default $remote), named and dated as conch-backup.sh
+# would, with its .sha256.
 archive() {
     local inst=$1 h=$2 kind=${3:-} name at
     name=conch-$inst-$(stamp "$h").tar.gz
     at=$(($(date +%s) - h * 3600))
-    mkdir -p "$remote/$inst"
-    head -c 4096 /dev/urandom >"$remote/$inst/$name"
-    (cd "$remote/$inst" && sha256sum "$name" >"$name.sha256")
+    mkdir -p "$into/$inst"
+    head -c 4096 /dev/urandom >"$into/$inst/$name"
+    (cd "$into/$inst" && sha256sum "$name" >"$name.sha256")
     case "$kind" in
-        nosum) rm "$remote/$inst/$name.sha256" ;;
-        badsum) printf 'tampered' >>"$remote/$inst/$name" ;;
+        nosum) rm "$into/$inst/$name.sha256" ;;
+        badsum) printf 'tampered' >>"$into/$inst/$name" ;;
     esac
-    if [ "$kind" != fresh ]; then touch -d "@$at" "$remote/$inst/$name"*; fi
+    if [ "$kind" != fresh ]; then touch -d "@$at" "$into/$inst/$name"*; fi
     echo "$name"
 }
+into=$remote
 # snapshot: everything on the "droplet", names, sizes, times and contents.
 snapshot() { (cd "$remote" && find . -printf '%p %s %T@ %m\n' | sort && find . -type f -exec sha256sum {} + | sort); }
 
@@ -125,12 +127,55 @@ out=$("$pull" --host "$remote" --dest "$dest" --instances alpha,gamma 2>&1) || s
 case "$out" in *kept*) fail "an archive kept already was pulled again: $out" ;; esac
 status=0
 out=$("$pull" --host "$remote" --dest "$dest" --instances alpha 2>&1) || status=$?
-[ "$status" -eq 0 ] || fail "a fresh instance exited $status, want 0: $out"
-grep -q '^alpha	ok	' "$dest/freshness" && ! grep -q '^gamma' "$dest/freshness" || fail "--instances alpha: $(cat "$dest/freshness")"
+[ "$status" -eq 3 ] || fail "--instances alpha, with gamma stale on the droplet, exited $status, want 3: $out"
+grep -q '^alpha	ok	' "$dest/freshness" && grep -q '^gamma	stale	' "$dest/freshness" ||
+    fail "--instances limited the freshness check: $(cat "$dest/freshness")"
 status=0
 out=$("$pull" --host "$remote" --dest "$dest" --instances delta 2>&1) || status=$?
 [ "$status" -eq 1 ] && grep -q '^delta	stale	-	-$' "$dest/freshness" || fail "an instance the droplet does not have: exit $status: $out"
-ok "staleness exits 3; nothing is pulled twice; --instances; a missing instance is stale and fails"
+ok "staleness exits 3; nothing is pulled twice; --instances limits the pull, not the freshness check; a missing instance is stale and fails"
+
+# Only fresh instances: exit 0.
+mkdir -p "$work/remote-ok"
+into=$work/remote-ok archive omega 3 >/dev/null
+status=0
+out=$("$pull" --host "$work/remote-ok" --dest "$work/dest-ok" 2>&1) || status=$?
+[ "$status" -eq 0 ] && grep -q '^omega	ok	' "$work/dest-ok/freshness" || fail "a fresh instance exited $status, want 0: $out"
+ok "every instance fresh: exit 0"
+
+# Fails closed. A droplet listing no instance, with none kept here, is not a
+# good night: exit 1. An instance kept here that vanished from the droplet is
+# reported stale, and fails the run.
+mkdir -p "$work/remote-empty/removed"
+status=0
+out=$("$pull" --host "$work/remote-empty" --dest "$work/dest-empty" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "an empty listing exited $status, want 1: $out"
+case "$out" in *"NO INSTANCES"*) ;; *) fail "an empty listing was not said: $out" ;; esac
+mkdir -p "$work/remote-gone/removed"
+status=0
+out=$("$pull" --host "$work/remote-gone" --dest "$work/dest-ok" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "a vanished instance exited $status, want 1: $out"
+grep -q '^omega	stale	conch-omega-' "$work/dest-ok/freshness" || fail "the vanished instance is not stale: $(cat "$work/dest-ok/freshness")"
+ok "an empty listing exits 1; an instance that vanished from the droplet is stale and fails"
+
+# A name more than a day in the future is not pulled, is not counted as the
+# newest, and does not stop real archives from rotating out.
+mkdir -p "$work/remote-future"
+into=$work/remote-future archive tau 2 >/dev/null
+fut=conch-tau-20991231T000000Z.tar.gz
+(cd "$work/remote-future/tau" && head -c 64 /dev/urandom >"$fut" && sha256sum "$fut" >"$fut.sha256" && touch -d '-2 hours' "$fut" "$fut.sha256")
+status=0
+out=$("$pull" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || status=$?
+[ "$status" -eq 1 ] && [ ! -e "$work/dest-future/tau/$fut" ] || fail "a future-named archive: exit $status, or it was pulled: $out"
+grep -q '^tau	ok	conch-tau-2026\|^tau	ok	conch-tau-20[0-9][0-9]' "$work/dest-future/freshness" && ! grep -q 2099 "$work/dest-future/freshness" ||
+    fail "freshness counted the future archive: $(cat "$work/dest-future/freshness")"
+old_tau=conch-tau-$(stamp 400).tar.gz
+for f in "$fut" "$fut.sha256" "$old_tau" "$old_tau.sha256"; do printf x >"$work/dest-future/tau/$f"; done
+rm "$work/remote-future/tau/$fut" "$work/remote-future/tau/$fut.sha256"
+out=$("$pull" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || fail "after the future archive went: $out"
+[ ! -e "$work/dest-future/tau/$old_tau" ] || fail "a planted future archive kept a real one from rotating: $out"
+! grep -q 2099 "$work/dest-future/freshness" || fail "a planted future archive here counted as the newest: $(cat "$work/dest-future/freshness")"
+ok "names more than a day in the future: not pulled (exit 1), not counted as newest, retention unaffected"
 
 # --- retention ----------------------------------------------------------------------
 
@@ -143,7 +188,9 @@ lone=conch-zeta-$(stamp 600).tar.gz
 mkdir -p "$dest/zeta"
 printf x >"$dest/zeta/$lone"
 printf x >"$dest/zeta/$lone.sha256"
-out=$("$pull" --host "$remote" --dest "$dest" --instances alpha,zeta --keep-days 14 2>&1) || true
+status=0
+out=$("$pull" --host "$remote" --dest "$dest" --instances alpha,zeta --keep-days 14 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "zeta, not on the droplet, did not fail the run (exit $status): $out"
 [ ! -e "$dest/alpha/$old" ] && [ ! -e "$dest/alpha/$old.sha256" ] || fail "an archive past the retention was kept: $out"
 [ -e "$dest/alpha/$other" ] || fail "retention removed a file that is not this instance's archive"
 [ -e "$dest/alpha/$a_ok" ] && [ -e "$dest/alpha/$a_old_newest" ] || fail "retention removed an archive inside it"
@@ -170,8 +217,9 @@ cat >"$work/fakebin/age" <<'EOF'
 { echo "age-encrypted-for $2"; cat "$5"; } >"$4"
 EOF
 chmod +x "$work/fakebin/age"
-out=$(PATH=$work/fakebin:$PATH "$pull" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) ||
-    fail "--encrypt-to with age: $out"
+status=0
+out=$(PATH=$work/fakebin:$PATH "$pull" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+[ "$status" -eq 3 ] || fail "--encrypt-to with age: exit $status, want 3 (gamma is stale): $out"
 [ -f "$work/dest-enc/alpha/$a_ok.age" ] && [ -f "$work/dest-enc/alpha/$a_ok.sha256" ] && [ ! -e "$work/dest-enc/alpha/$a_ok" ] ||
     fail "--encrypt-to kept the wrong files: $(ls "$work/dest-enc/alpha")"
 head -n 1 "$work/dest-enc/alpha/$a_ok.age" | grep -qx "age-encrypted-for $recipient" || fail "the archive was not passed through age"
@@ -198,8 +246,9 @@ chmod 0600 "$work/server.env"
 if command -v rrsync >/dev/null && command -v python3 >/dev/null; then
     status=0
     out=$(SSH=$work/ssh CONCH_SERVER_CONFIG=$work/server.env "$pull" --dest "$work/dest-ssh" --instances alpha 2>&1) || status=$?
-    [ "$status" -eq 0 ] && [ -f "$work/dest-ssh/alpha/$a_ok" ] || fail "the pull through rrsync -ro: exit $status: $out"
-    grep -q -- "-i $work/pull-key -l conch-pull droplet.test rsync --server --sender" "$work/ssh.calls" ||
+    [ "$status" -eq 3 ] && [ -f "$work/dest-ssh/alpha/$a_ok" ] || fail "the pull through rrsync -ro: exit $status, want 3 (gamma is stale): $out"
+    grep -q '^alpha	ok	' "$work/dest-ssh/freshness" || fail "over ssh: $(cat "$work/dest-ssh/freshness")"
+    grep -q -- "-o ForwardAgent=no -o ClearAllForwardings=yes -o IdentitiesOnly=yes -i $work/pull-key -l conch-pull droplet.test rsync --server --sender" "$work/ssh.calls" ||
         fail "the host and key did not default from server.env: $(cat "$work/ssh.calls")"
     printf x >"$work/evil"
     if rsync -e "$work/ssh" "$work/evil" conch-pull@droplet.test:alpha/ >/dev/null 2>&1; then fail "rrsync -ro took a write"; fi

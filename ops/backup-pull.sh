@@ -40,16 +40,25 @@
 # droplet runs at 03:15 UTC, this at about 04:30 local, so a night may fall
 # between them), or that has none, is stale.
 #
-# The instances: --instances, else every directory the droplet has under
-# /var/backups/conch except removed/ (else, if the droplet cannot be listed,
-# the ones already in DIR, so their freshness is still reported).
+# The instances: freshness is checked for the union of every directory the
+# droplet has under /var/backups/conch (except removed/), every instance
+# already in DIR and every one named with --instances, so an instance that
+# vanishes from the droplet is reported stale, not dropped. --instances limits
+# only what is pulled. No instance at all is a failure (exit 1), never an
+# empty success. An instance removed on purpose stays stale until its
+# directory in DIR is moved aside.
+#
+# Names more than a day in the future are refused: not pulled (the run fails)
+# and, if one is here, neither counted as the newest nor removed by age.
 #
 # --dry-run lists what would be pulled and removed and the freshness that
 # would follow; it writes nothing here.
 #
-# Exit: 0 all pulled and fresh; 1 a copy or a hash check failed, or the
-# droplet could not be listed; 2 a usage or settings error; 3 every copy that
-# was tried is kept, but an instance is stale. 1 wins over 3.
+# Exit: 0 all pulled and fresh; 1 a copy or a hash check failed, the droplet
+# or an instance could not be listed, an instance vanished from it, an
+# archive is named in the future, or there is no instance; 2 a usage or
+# settings error; 3 every copy that was tried is kept, but an instance's
+# newest archive is too old. 1 wins over 3.
 #
 # The droplet: --host [user@]host, else conch-pull@ and the host of
 # CONCH_SERVER_HOST in ~/.config/conch/server.env (CONCH_SERVER_CONFIG moves
@@ -169,7 +178,7 @@ rsync_from() {
     if [ "$local_src" = 1 ]; then
         rsync "$@"
     else
-        local e="$ssh_cmd -o BatchMode=yes"
+        local e="$ssh_cmd -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes"
         [ -z "$key" ] || e+=" -o IdentitiesOnly=yes -i $key"
         rsync -e "$e" "$@"
     fi
@@ -205,6 +214,9 @@ stamp_epoch() {
     s=${BASH_REMATCH[1]}
     date -u -d "${s:0:4}-${s:4:2}-${s:6:2} ${s:9:2}:${s:11:2}:${s:13:2}" +%s
 }
+# future <epoch>: more than a day ahead of this clock. Such a name is refused:
+# a planted conch-<instance>-2099... must not pass for the newest archive.
+future() { [ "$1" -gt $((now + 86400)) ]; }
 keep_secs=$((keep_days * 86400))
 
 # --- the destination -------------------------------------------------------------
@@ -225,22 +237,38 @@ if [ "$dry_run" = 0 ]; then
 fi
 
 rc=0
-if [ "${#instances[@]}" -eq 0 ]; then
-    if remote=$(listing ./); then
-        while read -r type _ name; do
-            [ "$type" = d ] && valid_instance "$name" && instances+=("$name")
-        done <<<"$remote"
-    else
-        warn "could not list the droplet's backups ($(src ./)); reporting what is kept here"
-        rc=1
-        for d in "$dest"/*/; do
-            [ -d "$d" ] || continue
-            d=${d%/} d=${d##*/}
-            valid_instance "$d" && instances+=("$d")
-        done
-    fi
+# The instances whose freshness is checked: the union of those the droplet
+# lists, those kept here already and those named with --instances, so one
+# that vanishes from the droplet is still reported (stale), and an empty
+# listing cannot pass for a good night. --instances limits what is pulled.
+declare -A on_droplet=() checked=() pulled=()
+listed=0
+if remote=$(listing ./); then
+    listed=1
+    while read -r type _ name; do
+        if [ "$type" = d ] && valid_instance "$name"; then on_droplet[$name]=1; fi
+    done <<<"$remote"
+else
+    warn "could not list the droplet's backups ($(src ./)); reporting what is kept here"
+    rc=1
 fi
-[ "${#instances[@]}" -gt 0 ] || warn "no instances to pull"
+for d in "$dest"/*/; do
+    [ -d "$d" ] || continue
+    d=${d%/} d=${d##*/}
+    if valid_instance "$d"; then checked[$d]=1; fi
+done
+for i in "${!on_droplet[@]}"; do checked[$i]=1; done
+if [ "${#instances[@]}" -gt 0 ]; then
+    for i in "${instances[@]}"; do checked[$i]=1 pulled[$i]=1; done
+else
+    for i in "${!checked[@]}"; do pulled[$i]=1; done
+fi
+if [ "${#checked[@]}" -eq 0 ]; then
+    warn "NO INSTANCES: the droplet lists none and none is kept here; nothing is backed up"
+    [ "$dry_run" = 1 ] || printf '# backup-pull freshness, checked %s: no instances\n' "$(date -u -d "@$now" +%Y-%m-%dT%H:%M:%SZ)" >"$dest/freshness"
+    exit 1
+fi
+mapfile -t instances < <(printf '%s\n' "${!checked[@]}" | sort)
 
 # kept <instance> <name>: the archive is here, verified (its .sha256 is moved
 # in last).
@@ -297,10 +325,21 @@ for inst in "${instances[@]}"; do
         f=${f##*/} f=${f%.sha256}
         kept "$inst" "$f" || continue
         at=$(stamp_epoch "$f") || continue
+        if future "$at"; then
+            warn "$inst: $f is named more than a day in the future; not counted"
+            continue
+        fi
         [ "$at" -le "$newest_at" ] || { newest=$f newest_at=$at; }
     done
 
-    if list=$(listing "$inst/"); then
+    gone=0
+    if [ -z "${pulled[$inst]:-}" ]; then
+        : # not asked for this run (--instances); its freshness is still checked
+    elif [ "$listed" = 1 ] && [ -z "${on_droplet[$inst]:-}" ]; then
+        gone=1
+        warn "$inst: the droplet no longer lists it"
+        rc=1
+    elif list=$(listing "$inst/"); then
         # Finished pairs only: both files regular and more than a minute old.
         declare -A mtime=()
         while read -r type at name; do
@@ -312,6 +351,11 @@ for inst in "${instances[@]}"; do
             sum_at=${mtime[$name.sha256]:-}
             [ -n "$sum_at" ] || continue
             if [ $((now - mtime[$name])) -lt 60 ] || [ $((now - sum_at)) -lt 60 ]; then continue; fi
+            if future "$(stamp_epoch "$name")"; then
+                warn "$inst: $name is named more than a day in the future; not pulled"
+                rc=1
+                continue
+            fi
             cands+=("$name")
         done
         unset mtime
@@ -344,6 +388,7 @@ for inst in "${instances[@]}"; do
         arch=${base%.sha256} arch=${arch%.age}
         [ "$arch" != "$newest" ] || continue
         at=$(stamp_epoch "$arch")
+        if future "$at"; then continue; fi
         [ $((now - at)) -gt "$keep_secs" ] || continue
         if [ "$dry_run" = 1 ]; then
             say "$inst: would remove $base (older than $keep_days days)"
@@ -353,7 +398,10 @@ for inst in "${instances[@]}"; do
         fi
     done
 
-    if [ -z "$newest" ]; then
+    if [ "$gone" = 1 ]; then
+        fresh+=("$inst${t}stale$t${newest:--}$t$([ -z "$newest" ] && echo - || echo $(((now - newest_at) / 3600)))")
+        warn "$inst: STALE: not on the droplet any more; move $dest/$inst aside once that is intended"
+    elif [ -z "$newest" ]; then
         fresh+=("$inst${t}stale$t-$t-")
         warn "$inst: STALE: no archive is kept here"
     else
