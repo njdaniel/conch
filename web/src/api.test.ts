@@ -194,12 +194,13 @@ describe.each(['headers', 'success body', 'refusal body'])('private call deadlin
       await vi.advanceTimersByTimeAsync(9_999);
       expect(fetch).toHaveBeenCalledOnce();
       expect(done).not.toHaveBeenCalled();
-      if (operation === 'invite') expect(calls.snapshot().pending).toBe(true);
+      if (operation === 'invite') expect(calls.snapshot().pending.has(12)).toBe(true);
       await vi.advanceTimersByTimeAsync(1);
       expect(done).toHaveBeenCalledOnce();
       expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
       if (operation === 'invite') {
-        expect(calls.snapshot()).toMatchObject({ pending: false, problem: 'Could not complete the call action. Try again.' });
+        expect(calls.snapshot().pending.has(12)).toBe(false);
+        expect(calls.snapshot().problems.get(12)).toBe('Could not complete the call action. Try again.');
       }
     } finally {
       stop();

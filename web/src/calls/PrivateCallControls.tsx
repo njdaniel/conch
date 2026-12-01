@@ -82,9 +82,9 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
   const current = !view.reconnecting && view.current?.conversation_id === conversationId ? view.current : null;
   const finished = view.finished.filter((call) => call.conversation_id === conversationId)
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  const notice = view.notice?.conversation_id === conversationId ? view.notice : null;
+  const notice = view.notices.get(conversationId);
   const lastFinished = finished[0];
-  const latest = notice !== null && (lastFinished === undefined || Date.parse(notice.created_at) >= Date.parse(lastFinished.created_at))
+  const latest = notice !== undefined && (lastFinished === undefined || Date.parse(notice.created_at) >= Date.parse(lastFinished.created_at))
     ? notice : lastFinished;
   const missed = finished.filter((call) => call.role === 'callee' && call.state === 'missed');
   return (
@@ -92,7 +92,7 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
       {current === null ? (
         <>
           <button type="button" disabled={view.pending.has(conversationId) || view.reconnecting || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
-          <p role="status">{view.unavailableFor === conversationId ? outcome.unavailable
+          <p role="status">{view.unavailableFor.has(conversationId) ? outcome.unavailable
             : latest === undefined || (latest.state === 'missed' && latest.role === 'callee') ? '' : describeOutcome(latest)}</p>
           {problem === undefined ? null : <p role="alert">{problem}</p>}
         </>
@@ -120,7 +120,7 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
   const [dismissed, setDismissed] = useState<PrivateCallV1 | null>(null);
   if (context === null || !context.view.available) return null;
 
-  const { current, notice, reconnecting } = context.view;
+  const { current, bannerNotice: notice, reconnecting } = context.view;
   const isIncoming = incoming(current);
   const show = !reconnecting && current !== null && (isIncoming ||
     (current.selected_here && current.conversation_id !== conversationId));

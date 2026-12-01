@@ -221,14 +221,16 @@ describe('DM credential capability', () => {
     const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
     act(() => { person?.onmessage?.({ data: JSON.stringify(idle) }); });
     fireEvent.click(row);
-    const call = await screen.findByRole<HTMLButtonElement>('button', { name: 'Call' });
-    fireEvent.click(call);
-    expect(await screen.findByText('Call unavailable')).toBeDefined();
-    fireEvent.click(call);
-    await waitFor(() => {
-      expect(invite).toHaveBeenCalledTimes(2);
+    const readyToCall = () => waitFor(() => {
+      const call = screen.getByRole<HTMLButtonElement>('button', { name: 'Call' });
       expect(call.disabled).toBe(false);
+      return call;
     });
+    fireEvent.click(await readyToCall());
+    expect(await screen.findByText('Call unavailable')).toBeDefined();
+    fireEvent.click(await readyToCall());
+    await readyToCall();
+    expect(invite).toHaveBeenCalledTimes(2);
     expect(screen.getByText('Call unavailable')).toBeDefined();
     expect(screen.queryByText(/disabled|complete the call action/i)).toBeNull();
   });

@@ -23,16 +23,17 @@ function sameRevision(left: PrivateCallV1 | null, right: PrivateCallV1 | null): 
 interface View {
   readonly current: PrivateCallV1 | null;
   readonly finished: readonly PrivateCallV1[];
-  readonly notice: PrivateCallV1 | null;
+  readonly notices: ReadonlyMap<number, PrivateCallV1>;
+  readonly bannerNotice: PrivateCallV1 | null;
   readonly available: boolean;
   readonly reconnecting: boolean;
   readonly pending: ReadonlySet<string | number>;
-  readonly unavailableFor: number | null;
+  readonly unavailableFor: ReadonlySet<number>;
   readonly media: 'idle' | 'joining' | 'joined';
   readonly problems: ReadonlyMap<string | number, string>;
 }
 
-const idle: View = { current: null, finished: [], notice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: null, media: 'idle', problems: new Map() };
+const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: new Set(), media: 'idle', problems: new Map() };
 
 export class PrivateCalls {
   private view = idle;
@@ -149,16 +150,21 @@ export class PrivateCalls {
     } else {
       this.calls.set(call.id, call);
       if (current?.id === call.id) this.setCurrent(null);
-      const lastNotice = this.view.notice;
+      const { notices, bannerNotice, finished } = this.view;
+      const lastNotice = notices.get(call.conversation_id);
       // The caller can receive a terminal outcome before seeing the ring.
+      // Compare outcomes within the DM because replies can arrive out of order across DMs.
       const showNotice = (previous !== undefined || (source !== 'history' && call.role === 'caller')) &&
-        (lastNotice === null || Date.parse(call.created_at) >= Date.parse(lastNotice.created_at));
+        (lastNotice === undefined || Date.parse(call.created_at) >= Date.parse(lastNotice.created_at));
+      // The app banner still shows only the newest outcome across DMs.
+      const showBannerNotice = showNotice && (bannerNotice === null || Date.parse(call.created_at) >= Date.parse(bannerNotice.created_at));
       // The caller can see that ringing went unanswered. Only the callee
       // gets a missed-call history entry.
       const callerMissed = call.state === 'missed' && call.role === 'caller';
       this.update({
-        ...(showNotice ? { notice: call } : {}),
-        ...(callerMissed || call.state === 'unavailable' ? {} : { finished: [call, ...this.view.finished] }),
+        ...(showNotice ? { notices: new Map(notices).set(call.conversation_id, call) } : {}),
+        ...(showBannerNotice ? { bannerNotice: call } : {}),
+        ...(callerMissed || call.state === 'unavailable' ? {} : { finished: [call, ...finished] }),
       });
     }
   }
@@ -284,12 +290,14 @@ export class PrivateCalls {
     const signal = this.binding?.signal;
     const key = target ?? conversation;
     if (signal === undefined || this.view.pending.has(key)) return;
+    const unavailableFor = new Set(this.view.unavailableFor);
+    unavailableFor.delete(conversation);
     // Call actions lock their call ID, and invites lock their DM. Server
     // state may change during the request without changing either lock.
     this.update({
       pending: new Set([...this.view.pending, key]),
       problems: this.problemsWith(key),
-      unavailableFor: this.view.unavailableFor === conversation ? null : this.view.unavailableFor,
+      unavailableFor,
     });
     try {
       const reply = await withRequestDeadline(send, undefined, signal);
@@ -300,7 +308,7 @@ export class PrivateCalls {
         return;
       }
       if (reply.kind === 'unavailable') {
-        this.update({ unavailableFor: conversation });
+        this.update({ unavailableFor: new Set([...this.view.unavailableFor, conversation]) });
         return;
       }
 

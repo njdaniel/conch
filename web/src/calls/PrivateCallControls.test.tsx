@@ -153,6 +153,46 @@ describe('private call controls', () => {
     expect(api.session).not.toHaveBeenCalled();
   });
 
+  describe.each(['attempt', 'refusal'] as const)('unavailable invite %s', (kind) => {
+    it.each([['A', 'B'], ['B', 'A']] as const)('keeps both DM outcomes when %s replies before %s', async (first, second) => {
+      const { api } = fakeAPI();
+      const invites = { A: deferred<CallReply>(), B: deferred<CallReply>() };
+      const conversations = { A: conversationId, B: conversationId + 1 };
+      const attempts = {
+        A: unavailable.call,
+        B: { ...unavailable.call, id: 'second-attempt', conversation_id: conversations.B, callee_id: 6,
+          created_at: '2026-11-19T10:01:00.000Z', ended_at: '2026-11-19T10:01:00.000Z' },
+      };
+      api.invite.mockReturnValueOnce(invites.A.promise).mockReturnValueOnce(invites.B.promise);
+      const page = (dm: 'A' | 'B') => (
+        <PrivateCallProvider scope={caller} options={{ api }} channelVoice={noVoice}>
+          <PrivateCallBanner conversationId={conversations[dm]} />
+          <DMCallControls conversationId={conversations[dm]} />
+        </PrivateCallProvider>
+      );
+      const { rerender } = render(page('A'));
+      click('Call');
+      rerender(page('B'));
+      expect(button('Call').disabled).toBe(false);
+      click('Call');
+      expect(api.invite.mock.calls.map(([, conversation]) => conversation)).toEqual([conversations.A, conversations.B]);
+
+      for (const dm of [first, second]) {
+        await act(async () => {
+          invites[dm].resolve(kind === 'attempt' ? ok({ call: attempts[dm] }) : { kind: 'unavailable' });
+          await invites[dm].promise;
+        });
+      }
+
+      for (const dm of ['A', 'B'] as const) {
+        rerender(page(dm));
+        const controls = within(screen.getByRole('region', { name: 'Private call controls' }));
+        expect(controls.getByRole('status').textContent).toBe('Call unavailable');
+        expect(controls.getByRole<HTMLButtonElement>('button', { name: 'Call' }).disabled).toBe(false);
+      }
+    });
+  });
+
   it('retries a committed invite with no reply within the same gesture without ringing again', async () => {
     const { api } = fakeAPI();
     const inviteSent = vi.fn();
