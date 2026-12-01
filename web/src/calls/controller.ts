@@ -41,6 +41,11 @@ interface NativeCapture {
   call?: string;
 }
 
+interface NativeArm {
+  readonly target: NativeCallTarget;
+  readonly permit: string;
+}
+
 export class PrivateCalls {
   private view = idle;
   private readonly listeners = new Set<() => void>();
@@ -104,10 +109,18 @@ export class PrivateCalls {
   }
 
   private stopCapture(): void {
-    this.capture?.abort();
+    const capture = this.capture;
+    const native = this.nativeCapture;
     this.capture = undefined;
-    this.nativeCapture?.abort.abort();
     this.nativeCapture = undefined;
+    capture?.abort();
+    native?.abort.abort();
+  }
+
+  private releaseNative(intent: NativeCapture): void {
+    if (this.nativeCapture !== intent) return;
+    this.stopCapture();
+    if (this.view.media !== 'idle') this.update({ media: 'idle' });
   }
 
   private setCurrent(call: PrivateCallV1 | null): void {
@@ -147,23 +160,12 @@ export class PrivateCalls {
       : intent.call === call.id;
   }
 
-  private async armNative(media: NativePrivateCallMedia, target: NativeCallTarget, permit: string, signal: AbortSignal): Promise<void> {
-    signal.throwIfAborted();
+  private async armNative(media: NativePrivateCallMedia, intent: NativeCapture, permit: string): Promise<void> {
     this.stopCapture();
-    const intent: NativeCapture = { target, abort: new AbortController() };
     this.nativeCapture = intent;
-    const cancelArm = () => { if (this.nativeCapture === intent) this.stopCapture(); };
-    signal.addEventListener('abort', cancelArm, { once: true });
-    try {
-      intent.start = await media.arm(target, permit, intent.abort.signal);
-      intent.abort.signal.throwIfAborted();
-      this.startNative();
-    } catch (error) {
-      cancelArm();
-      throw error;
-    } finally {
-      signal.removeEventListener('abort', cancelArm);
-    }
+    intent.start = await media.arm(intent.target, permit, intent.abort.signal);
+    intent.abort.signal.throwIfAborted();
+    this.startNative();
   }
 
   private startNative(): void {
@@ -210,7 +212,7 @@ export class PrivateCalls {
     } else {
       this.calls.set(call.id, call);
       const intent = this.nativeCapture;
-      if (intent !== undefined && (intent.call !== undefined || 'call' in intent.target || source === 'reply') &&
+      if (intent !== undefined && (intent.call !== undefined || 'call' in intent.target || source !== 'history') &&
         this.matchesNative(intent, call)) this.stopCapture();
       if (current?.id === call.id) this.setCurrent(null);
       const lastNotice = this.view.notice;
@@ -269,6 +271,8 @@ export class PrivateCalls {
         for (const call of this.calls.values()) {
           if (!live(call) || call.id === frame.call?.id || this.retired.has(call.id) || Date.parse(call.created_at) > takenAt) continue;
           this.retired.add(call.id);
+          const intent = this.nativeCapture;
+          if (intent !== undefined && this.matchesNative(intent, call)) this.releaseNative(intent);
           if (this.view.current?.id === call.id) this.setCurrent(null);
           reconcile.add(call.conversation_id);
         }
@@ -311,13 +315,12 @@ export class PrivateCalls {
     if (this.view.current !== null || this.view.reconnecting) return;
     const request = { action_id: newClientNonce() };
     await this.request(conversation, null, async (signal) => {
-      if (this.media !== undefined && 'arm' in this.media) await this.armNative(this.media, { conversation }, request.action_id, signal);
       const reply = await this.api.invite(this.scope, conversation, request, signal);
       // A lost response can be retried within this gesture's original deadline.
       // Every new Call click starts with a fresh ID.
       if (reply.kind === 'no-reply' && !signal.aborted) return this.api.invite(this.scope, conversation, request, signal);
       return reply;
-    });
+    }, { target: { conversation }, permit: request.action_id });
   }
 
   async act(call: PrivateCallV1, action: CallAction, leaveVoice?: () => Promise<void>): Promise<void> {
@@ -329,25 +332,28 @@ export class PrivateCalls {
     if (!allowed) return;
 
     const request = { action_id: newClientNonce(), revision: call.revision };
-    if (action === 'hangup' && (this.view.media === 'joining' || this.nativeCapture !== undefined)) {
+    // Withdraw local audio intent before signaling. A racing Accept can
+    // still update the view, and the person can explicitly Join if needed.
+    if (action !== 'accept') {
       this.stopCapture();
-      this.update({ media: 'idle' });
+      if (this.view.media !== 'idle') this.update({ media: 'idle' });
     }
+    const arm = action === 'accept' && this.media !== undefined && 'arm' in this.media ? {
+      target: { call: call.id, answer: true, leaveChannel: leaveVoice !== undefined }, permit: request.action_id,
+    } : undefined;
     await this.request(call.conversation_id, call.id, async (signal) => {
-      if (action === 'accept' && this.media !== undefined && 'arm' in this.media) {
-        await this.armNative(this.media, { call: call.id, answer: true, leaveChannel: leaveVoice !== undefined }, request.action_id, signal);
-      } else if (leaveVoice !== undefined) await leaveVoice();
+      if (arm === undefined && leaveVoice !== undefined) await leaveVoice();
       // The server checks the targeted revision even if the stream is reconnecting.
       if (signal.aborted) return undefined;
       return this.api.action(this.scope, call.id, action, request, signal);
-    }, action === 'accept');
+    }, arm);
   }
 
   private async request(
     conversation: number,
     target: string | null,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
-    answering = false,
+    arm?: NativeArm,
   ): Promise<void> {
     const signal = this.binding?.signal;
     const key = target ?? conversation;
@@ -359,9 +365,27 @@ export class PrivateCalls {
       problems: this.problemsWith(key),
       unavailableFor: this.view.unavailableFor === conversation ? null : this.view.unavailableFor,
     });
+    let intent: NativeCapture | undefined;
+    const release = () => { if (intent !== undefined) this.releaseNative(intent); };
     try {
-      const reply = await withRequestDeadline(send, undefined, signal);
+      const reply = await withRequestDeadline(async (requestSignal) => {
+        const { media } = this;
+        if (arm === undefined || media === undefined || !('arm' in media)) return send(requestSignal);
+        intent = { target: arm.target, abort: new AbortController() };
+        // Keep the deadline attached through the write and response body.
+        requestSignal.addEventListener('abort', release, { once: true });
+        try {
+          await this.armNative(media, intent, arm.permit);
+          intent.abort.signal.throwIfAborted();
+          return await send(requestSignal);
+        } finally {
+          requestSignal.removeEventListener('abort', release);
+        }
+      }, undefined, signal);
       if (signal.aborted) return;
+      // Apply a conflict's state only after releasing the gesture. A
+      // successful outgoing ring keeps its permit while it awaits an answer.
+      if (reply?.kind !== 'ok') release();
       if (reply === undefined || reply.kind === 'failed' || reply.kind === 'no-reply') throw new Error('Call request failed');
       if (reply.kind === 'access-lost') {
         this.clear();
@@ -376,11 +400,13 @@ export class PrivateCalls {
       if (call.conversation_id !== conversation || (target !== null && call.id !== target) || !this.belongs(call)) {
         throw new Error('Call response did not match the request');
       }
+      if (intent !== undefined && (!this.matchesNative(intent, call) || !call.selected_here ||
+        !(joinable(call) || (target === null && call.state === 'ringing')))) release();
       this.record(call, 'reply');
     } catch {
+      release();
       const current = this.view.current;
-      const nativeAnswered = answering && target !== null && this.nativeCapture?.call === target && current !== null && joinable(current);
-      if (!signal.aborted && !nativeAnswered && (target === null ? current?.conversation_id !== conversation : current?.id === target)) {
+      if (!signal.aborted && (target === null ? current?.conversation_id !== conversation : current?.id === target)) {
         this.update({ problems: this.problemsWith(key, 'Could not complete the call action. Try again.') });
       }
     } finally {
@@ -405,10 +431,13 @@ export class PrivateCalls {
 
     if ('arm' in media) {
       this.update({ media: 'joining', problems: this.problemsWith(call.id) });
+      const target = { call: call.id, answer: false, leaveChannel: leaveVoice !== undefined };
+      const intent: NativeCapture = { target, abort: new AbortController() };
       try {
-        await this.armNative(media, { call: call.id, answer: false, leaveChannel: leaveVoice !== undefined }, newClientNonce(), binding.signal);
+        await this.armNative(media, intent, newClientNonce());
       } catch {
-        if (!binding.signal.aborted && this.view.current?.id === call.id) {
+        if (this.nativeCapture === intent) {
+          this.stopCapture();
           this.update({ media: 'idle', problems: this.problemsWith(call.id, 'Could not join call audio. Try again.') });
         }
       }

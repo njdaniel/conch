@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VOICE_CONTROL_STOP_KILL_AFTER_MS, type PrivateCallActionRequestV1, type PrivateCallConflictV1, type PrivateCallV1, type VoiceControlTalkMode } from '../../../web/src/schema/generated.ts';
-import { Client, type Exchange } from '../../main/api/client.ts';
+import { Client } from '../../main/api/client.ts';
 import { Session } from '../../main/api/session.ts';
 import { diagnosticsLogger, LogRing } from '../../main/diagnostics.ts';
 import { DocumentGate } from '../../main/document.ts';
@@ -1157,9 +1157,7 @@ describe('private call teardown', () => {
     const identity = vi.fn(() => new Promise<VoiceIdentity>((resolve) => { releaseIdentity = resolve; }));
     svc.close();
     svc = new VoiceService({ locked: () => false, supervisor: fake, oneShot, identity, log: (l) => logs.push(l) });
-    let releaseHangup: (answer: Exchange) => void = () => undefined;
-    const hangup = new Promise<Exchange>((resolve) => { releaseHangup = resolve; });
-    const send = vi.fn<Pick<Client, 'send'>['send']>(() => hangup);
+    const send = vi.fn<Pick<Client, 'send'>['send']>().mockResolvedValue({ kind: 'none' });
     const calls = coordinator({ send });
     snapshot(calls, ringing);
     expect(await calls.act(arm, current)).toEqual({ ok: true });
@@ -1169,12 +1167,29 @@ describe('private call teardown', () => {
     expect(svc.state().call).toBeUndefined();
 
     const end = calls.act({ action: 'stop', permit }, current);
-    expect(send.mock.lastCall?.[0]).toMatchObject({ op: 'hangupPrivateCall', body: { revision: 2 } });
     releaseIdentity(id);
     expect(await answer).toEqual({ ok: false });
     expect(fake.starts).toEqual([]);
-    releaseHangup({ kind: 'answer', ok: true, status: 200, body: { call: ended } });
     expect(await end).toEqual({ ok: true });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('releases the Answer reservation after the renderer stops its permit while the call still rings', async () => {
+    const send = vi.fn<Pick<Client, 'send'>['send']>().mockResolvedValue({ kind: 'none' });
+    const calls = coordinator({ send });
+    await join('general');
+    snapshot(calls, ringing);
+    expect(await calls.act(arm, current)).toEqual({ ok: true });
+    expect((await join('other')).problem).toBe('busy');
+    expect(fake.calls).toEqual(['stop']);
+
+    const released = calls.act({ action: 'stop', permit }, current);
+    expect(await join('other')).toMatchObject({ status: 'running', channel: 'other' });
+    expect(await released).toEqual({ ok: true });
+    snapshot(calls, accepted);
+    expect(await calls.act(start, current)).toEqual({ ok: false });
+    expect(fake.starts.map(({ channel }) => channel)).toEqual(['general', 'other']);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('starts only the armed call after main sees a selected-device frame and stops on terminal state', async () => {

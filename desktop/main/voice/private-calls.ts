@@ -56,12 +56,11 @@ export class PrivateCalls {
 
   constructor(private readonly deps: Deps) {}
 
-  private dropPermit(): void {
-    if (this.permit !== undefined) {
-      clearTimeout(this.permit.expires);
-      this.permit.abort.abort();
-    }
+  private dropPermit(permit = this.permit): void {
+    if (permit === undefined || this.permit !== permit) return;
     this.permit = undefined;
+    clearTimeout(permit.expires);
+    permit.abort.abort();
   }
 
   async reset(): Promise<void> {
@@ -108,9 +107,12 @@ export class PrivateCalls {
     if (next !== null && previous?.id === next.id && next.revision <= previous.revision) return;
     this.call = next;
     const permit = this.permit;
-    if (permit !== undefined && previous !== null && matches(permit, previous) &&
-      (next?.id !== previous.id || (next.state !== 'ringing' && !canJoin(next)))) this.dropPermit();
-    if (this.permit === permit && permit !== undefined && next !== null && matches(permit, next)) permit.call = next.id;
+    if (permit !== undefined) {
+      if (next !== null && matches(permit, next)) {
+        if (next.state === 'ringing' || canJoin(next)) permit.call = next.id;
+        else this.dropPermit();
+      } else if (previous !== null && matches(permit, previous)) this.dropPermit();
+    }
     if (previous !== null && (next?.id !== previous.id || (next.state !== 'ringing' && !canJoin(next)))) {
       void this.deps.voice.leaveCall(previous.id);
     }
@@ -124,9 +126,11 @@ export class PrivateCalls {
       const permit = this.permit;
       if (permit?.arm.permit !== intent.permit || !permit.current()) return unavailable;
       if (intent.action === 'start') return this.start(permit, intent.call);
-      const call = this.localCall();
+      // The renderer's action owns its HTTP write. Release its reservation
+      // here even if the call is still ringing, and stop any helper it started.
       this.dropPermit();
-      if (call !== null && matches(permit, call)) await this.end(call);
+      if (permit.starting !== undefined) await this.deps.voice.leaveCall(permit.starting);
+      await permit.answer?.joined;
       return ok;
     }
 
@@ -146,7 +150,8 @@ export class PrivateCalls {
 
     // Reserve the helper across the switch. The shared Answer confirmation
     // supplies consent to leave channel voice, and the accept write waits
-    // for prepare. The helper still waits for the feed and Start.
+    // for prepare. Start authorizes the switch after the feed selects this
+    // device. Dropping the permit resolves the wait and frees the reservation.
     let ready: (value: boolean) => void = () => undefined;
     let start: (value: boolean) => void = () => undefined;
     const prepared = new Promise<boolean>((resolve) => { ready = resolve; });
@@ -160,7 +165,7 @@ export class PrivateCalls {
     }).catch(() => false).finally(() => { ready(false); });
     permit.answer = { start, joined };
     if (await prepared) return ok;
-    if (this.permit === permit) this.dropPermit();
+    this.dropPermit(permit);
     return unavailable;
   }
 
@@ -178,10 +183,14 @@ export class PrivateCalls {
     try {
       while (permit.current() && !selected()) await once(this.feed, 'state', { signal });
     } catch {
+      this.dropPermit(permit);
       return unavailable;
     }
     const current = () => permit.current() && selected();
-    if (!current()) return unavailable;
+    if (!current()) {
+      this.dropPermit(permit);
+      return unavailable;
+    }
     clearTimeout(permit.expires);
 
     const { answer, arm } = permit;
@@ -191,11 +200,10 @@ export class PrivateCalls {
       current,
       endCompanion: this.deps.endCompanion,
     }).catch(() => false));
-    const call = this.call;
-    if (!current()) return unavailable;
-    if (joined) return ok;
-    this.dropPermit();
-    if (call !== null) await this.end(call);
+    const stillCurrent = current();
+    if (joined && stillCurrent) return ok;
+    this.dropPermit(permit);
+    if (stillCurrent && this.call !== null) await this.end(this.call);
     return unavailable;
   }
 

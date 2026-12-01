@@ -56,6 +56,7 @@ export type NativeCallTarget =
 export interface NativePrivateCallMedia {
   // Reserve the click before the asynchronous call action. Main checks its
   // own person feed when the controller later supplies the selected call ID.
+  // Aborting releases the reservation and stops any audio it started.
   arm(target: NativeCallTarget, permit: string, signal: AbortSignal): Promise<(call: string) => Promise<void>>;
 }
 

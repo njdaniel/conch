@@ -442,7 +442,8 @@ export class VoiceService {
   }
 
   // Hold the voice destination across the prompt and the server's acceptance.
-  // A channel join cannot begin until this switch resolves.
+  // Releasing the gesture resolves prepare with false and frees the reservation
+  // without starting a call helper.
   async joinCall(call: string, { confirm, prepare, current = () => true, endCompanion }: CallSwitch): Promise<boolean> {
     if (this.switchingCall !== null || this.call !== null && this.running()) return false;
     const request: CallJoin = { call, muted: false, deafened: false };

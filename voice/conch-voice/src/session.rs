@@ -1173,9 +1173,9 @@ impl<T: Transport> Session<T> {
                 Some(report) = self.reports.events.recv() => self.on_report(&report),
                 Some(received) = self.receiver.stats.recv() => self.on_stats(received),
                 Some(said) = self.receiver.playing.recv() => self.on_playing(said),
-                // Asked for whether connected or not, so that each answer covers one
-                // interval; it is shown only while connected.
-                _ = stats.tick(), if self.out.is_json() => {
+                // Ask the mixer for each interval when JSON output or the managed
+                // tone-counting test sink needs stats. Show them only while connected.
+                _ = stats.tick(), if self.out.is_json() || self.test_stats.is_some() => {
                     let _ = self.receiver.commands.send(MixCommand::Stats);
                 }
             }
@@ -2886,6 +2886,38 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn the_managed_tone_counting_sink_receives_periodic_json_stats() {
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[440.0])?))));
+        let diagnostics = Written::default();
+        session.out = Output::new(false, Box::new(diagnostics.clone())).diagnostics_only();
+        let stats = Written::default();
+        session.test_stats = Some(Output::new(true, Box::new(stats.clone())));
+        session.timings.stats_every = Duration::from_millis(10);
+        let (_stdin, inputs) = mpsc::unbounded_channel();
+        session.inputs = inputs;
+        let (mut joined, _closed) = room_that_closes_after(0);
+        let (_sdk, events) = mpsc::unbounded_channel();
+        joined.events = events;
+        session.connected(joined);
+
+        let line = tokio::select! {
+            () = session.run() => panic!("the session ended before producing stats"),
+            line = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(line) = stats.0.lock().unwrap().split(|&byte| byte == b'\n').next().filter(|line| !line.is_empty()) {
+                        break line.to_vec();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => line.expect("the tone-counting sink did not receive stats"),
+        };
+        let event: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(event["event"], "stats");
+        assert!(event["mix"]["frames"].is_number());
+        assert!(!String::from_utf8_lossy(&diagnostics.0.lock().unwrap()).contains("stats"));
     }
 
     /// A managed session writes why the connection failed to the stream it was given, with
