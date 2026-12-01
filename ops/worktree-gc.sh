@@ -62,23 +62,54 @@ while [[ $# -gt 0 ]]; do
 done
 GH=${GH:-gh}
 
+# Relative --path and --save-dir are the caller's, so resolve them first.
+if [[ -n $only ]]; then
+    [[ -d $only ]] || die "no such directory: $only"
+    only=$(cd -- "$only" && pwd -P)
+fi
+if [[ -n $save_dir && $save_dir != /* ]]; then save_dir=$PWD/$save_dir; fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 common=$(cd "$(git rev-parse --git-common-dir)" && pwd)
-if [[ -n $only ]]; then
-    [[ -d $only ]] || die "no such directory: $only"
-    only=$(cd "$only" && pwd -P)
-fi
+tmpd=$(mktemp -d)
+trap 'rm -rf "$tmpd"' EXIT
 if [[ $fetch == true ]]; then
-    # No --prune: a remote branch deleted after its merge keeps its local
-    # remote-tracking ref, which is what proves the work was pushed.
-    git fetch --quiet origin || printf 'worktree-gc: warning: fetch failed; using local refs\n' >&2
+    # --no-prune, whatever fetch.prune says: a remote branch deleted after its
+    # merge keeps its local remote-tracking ref, which proves it was pushed.
+    git fetch --quiet --no-prune origin || printf 'worktree-gc: warning: fetch failed; using local refs\n' >&2
 fi
 main_ref=refs/remotes/origin/main
 git rev-parse --verify --quiet "$main_ref^{commit}" >/dev/null || die "no $main_ref; fetch origin first"
 
-# Branches named by this clone's claim receipts (ops/issue-claim.sh).
-claimed_branches=$(cat "$common"/conch-claims/*.json 2>/dev/null | jq -r '.branch // empty' 2>/dev/null || true)
+# Branches named by this clone's claim receipts (ops/issue-claim.sh), read
+# one receipt at a time. A receipt that does not parse fails closed: its
+# issue number (from the file name) keeps every issue-N/* branch, and a
+# receipt without one keeps every branch worktree.
+load_claims() {
+    local f b n
+    claimed_branches='' broken_claims=''
+    for f in "$common"/conch-claims/*.json; do
+        [[ -e $f ]] || continue
+        if b=$(jq -er '.branch | strings' -- "$f" 2>/dev/null); then
+            claimed_branches+=$b$'\n'
+        else
+            n=${f##*/issue-}
+            n=${n%.json}
+            [[ $n =~ ^[0-9]+$ ]] || n='*'
+            broken_claims+=$n$'\n'
+        fi
+    done
+}
+load_claims
+# claim_reason BRANCH: prints why a claim receipt keeps BRANCH, if one does.
+claim_reason() {
+    local n
+    if grep -qxF -- "$1" <<<"$claimed_branches"; then printf 'branch has a local claim receipt'; return; fi
+    while IFS= read -r n; do
+        [[ -n $n ]] || continue
+        if [[ $n == '*' || $1 == issue-"$n"/* ]]; then printf 'unreadable claim receipt'; return; fi
+    done <<<"$broken_claims"
+}
 # Claude Code settings that name a worktree's path (a permission rule for a
 # deploy script, say) mean something outside Git depends on it. They are read
 # from the main checkout once its record is seen.
@@ -99,9 +130,10 @@ named_in_settings() {
 }
 # Newest activity in a worktree, in epoch seconds: its checkout or last
 # commit, or any file changed outside build and dependency directories.
+# Anything it cannot read counts as activity now, which keeps the worktree.
 newest_activity() {
     local wt=$1 gitdir newest=0 t f
-    gitdir=$(git -C "$wt" rev-parse --absolute-git-dir)
+    gitdir=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || { date +%s; return; }
     for f in "$gitdir/HEAD" "$gitdir/logs/HEAD"; do
         t=$(stat -c %Y -- "$f" 2>/dev/null) || continue
         [[ $t -le $newest ]] || newest=$t
@@ -109,7 +141,7 @@ newest_activity() {
     if [[ ${2:-} == files ]]; then
         t=$(find "$wt" \( -name .git -o -name target -o -name node_modules -o -name .gocache \
             -o -name dist -o -name bin \) -prune -o -type f -printf '%T@\n' 2>/dev/null \
-            | awk '$1 > m { m = $1 } END { printf "%d", m }')
+            | awk '$1 > m { m = $1 } END { printf "%d", m }') || t=$(date +%s)
         [[ ${t:-0} -le $newest ]] || newest=$t
     fi
     printf '%s' "$newest"
@@ -156,26 +188,17 @@ pr_state() {
           else error("unexpected state") end end' <<<"$out" 2>/dev/null || printf 'UNKNOWN'
 }
 
-# evaluate WT BRANCH HEAD: sets verdict (remove|keep), reason, kind (the
-# reason without its details, for the summary), pr, dirty, ahead, busy, and
-# the untracked files in the array untracked.
-keep() { verdict=keep kind=$1 reason=$1${2:+: $2}; }
-evaluate() {
-    local wt=$1 branch=$2 head=$3 listed=${4:-$1} entry upstream remote merged_ok=false skip=false
+# read_status WT: sets dirty (modified tracked files) and untracked (untracked,
+# non-ignored files, one by one with -uall, so the scratch patterns see every
+# path). Ignored files (voice/target, node_modules) do not count and go with
+# the worktree. -z keeps names with spaces intact; a rename or copy is
+# followed by its old path. Fails when git status fails: never "clean".
+read_status() {
+    local entry skip=false
     local -a entries=()
-    verdict=keep kind='' reason='' pr=- dirty=- ahead=- busy=no untracked=()
-    if [[ -e $wt/.worktree-keep ]]; then
-        keep '.worktree-keep marker' "$(head -c 200 -- "$wt/.worktree-keep" 2>/dev/null | head -n 1)"; return
-    fi
-    if named_in_settings "$listed" "$wt"; then keep 'path named in .claude/settings'; return; fi
-    if is_busy "$wt"; then busy=yes; fi
-    if [[ -n $branch ]]; then pr=$(pr_state "$branch"); fi
-    git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || { keep 'not a readable checkout'; return; }
-    # Modified tracked files, and untracked files one by one (-uall), so the
-    # scratch patterns see every path. Ignored files (voice/target,
-    # node_modules) do not count and go with the worktree. -z keeps names
-    # with spaces intact; a rename or copy is followed by its old path.
-    mapfile -d '' -t entries < <(git -C "$wt" status --porcelain=v1 -z -uall 2>/dev/null)
+    dirty=- untracked=()
+    git -C "$1" status --porcelain=v1 -z -uall > "$tmpd/status" 2>/dev/null || return 1
+    mapfile -d '' -t entries < "$tmpd/status"
     dirty=0
     for entry in "${entries[@]}"; do
         if [[ $skip == true ]]; then skip=false; continue; fi
@@ -183,6 +206,31 @@ evaluate() {
         dirty=$((dirty + 1))
         case "${entry:0:2}" in *R*|*C*) skip=true ;; esac
     done
+}
+# A .worktree-keep at the root, of any kind (a broken link or a directory
+# too), keeps the worktree; its first line is the reason.
+has_marker() { [[ -e $1/.worktree-keep || -L $1/.worktree-keep ]]; }
+marker_text() {
+    local t
+    t=$(head -c 200 -- "$1/.worktree-keep" 2>/dev/null | head -n 1) || t='(unreadable)'
+    printf '%s' "${t:-(no reason given)}"
+}
+
+# evaluate WT BRANCH HEAD: sets verdict (remove|keep), reason, kind (the
+# reason without its details, for the summary), pr, dirty, ahead, busy, and
+# the untracked files in the array untracked.
+keep() { verdict=keep kind=$1 reason=$1${2:+: $2}; }
+evaluate() {
+    local wt=$1 branch=$2 head=$3 listed=${4:-$1} upstream remote merged_ok=false claim
+    verdict=keep kind='' reason='' pr=- dirty=- ahead=- busy=no untracked=()
+    if has_marker "$wt"; then keep '.worktree-keep marker' "$(marker_text "$wt")"; return; fi
+    if named_in_settings "$listed" "$wt"; then keep 'path named in .claude/settings'; return; fi
+    if is_busy "$wt"; then busy=yes; fi
+    if [[ -n $branch ]]; then pr=$(pr_state "$branch"); fi
+    git -C "$wt" rev-parse --git-dir >/dev/null 2>&1 || { keep 'not a readable checkout'; return; }
+    # An unborn (orphan) HEAD lists as all zeros: nothing to compare, keep.
+    git rev-parse --verify --quiet "$head^{commit}" >/dev/null || { keep 'unborn or invalid HEAD'; return; }
+    read_status "$wt" || { keep 'git status failed'; return; }
     # Ahead of the remote: commits in HEAD that neither its remote branch
     # (origin/<branch>, or a remote upstream) nor origin/main has. With no
     # remote branch (say, merged and auto-deleted, its ref pruned), that is
@@ -200,7 +248,8 @@ evaluate() {
     fi
     remote=${remotes[0]:-}
     remote=${remote#refs/remotes/}
-    ahead=$(git rev-list --count "$head" --not "${remotes[@]}" "$main_ref")
+    ahead=$(git rev-list --count "$head" --not "${remotes[@]}" "$main_ref" 2>/dev/null) \
+        || { ahead=- keep 'git rev-list failed'; return; }
     if in_main "$head"; then merged_ok=true; fi
 
     if [[ $busy == yes ]]; then keep 'a process has its cwd inside'; return; fi
@@ -212,8 +261,9 @@ evaluate() {
     # A worker that has not edited anything yet looks finished (HEAD in
     # origin/main, clean) and a Claude worker keeps no process inside, so a
     # live claim receipt or a recent checkout/commit keeps the worktree.
-    if [[ -n $branch ]] && grep -qxF -- "$branch" <<<"$claimed_branches"; then
-        keep 'branch has a local claim receipt' "$branch"; return
+    if [[ -n $branch ]]; then
+        claim=$(claim_reason "$branch")
+        if [[ -n $claim ]]; then keep "$claim" "$branch"; return; fi
     fi
     local f
     if [[ $(( $(date +%s) - $(newest_activity "$wt") )) -lt $((min_age * 60)) ]]; then
@@ -249,6 +299,32 @@ kib_human() { awk -v k="$1" 'BEGIN { split("K M G T", u); i = 1
 
 stamp=$(date -u +%Y%m%dT%H%M%SZ)
 [[ -n $save_dir ]] || save_dir="$common/conch-worktree-gc/$stamp"
+# final_check WT HEAD SAVED...: the last look, immediately before removing,
+# after the notes SAVED were copied: no process inside, no marker, git status
+# readable with no modified file, every untracked file scratch and no note
+# newer than the copy, HEAD unchanged. Sets untracked for the --force choice.
+# WORKTREE_GC_TEST_HOOK, for tests only, runs first: it stands in for
+# whatever starts in the worktree between the checks and the removal.
+final_check() {
+    local wt=$1 want=$2 f
+    shift 2
+    local -A saved=()
+    for f in "$@"; do saved[$f]=1; done
+    if [[ -n ${WORKTREE_GC_TEST_HOOK:-} ]]; then "$WORKTREE_GC_TEST_HOOK" "$wt" || true; fi
+    snapshot_cwds
+    if is_busy "$wt"; then keep 'a process has its cwd inside'; return 1; fi
+    if has_marker "$wt"; then keep '.worktree-keep marker' "$(marker_text "$wt")"; return 1; fi
+    read_status "$wt" || { keep 'git status failed'; return 1; }
+    if [[ $dirty != 0 ]]; then keep 'modified tracked files' "$dirty"; return 1; fi
+    for f in "${untracked[@]}"; do
+        if ! is_scratch "$f"; then keep 'untracked non-scratch files' "$f"; return 1; fi
+        case "$f" in
+            *.md|*.patch) [[ -n ${saved[$f]:-} ]] || { keep 'note appeared after saving' "$f"; return 1; } ;;
+        esac
+    done
+    [[ $(git -C "$wt" rev-parse --verify --quiet HEAD 2>/dev/null) == "$want" ]] \
+        || { keep 'HEAD changed'; return 1; }
+}
 # Copy untracked *.md notes and *.patch files out before the worktree goes.
 # A copy that fails keeps the worktree.
 # Each worktree gets its own directory, named by its path with / as _.
@@ -302,26 +378,32 @@ flush() {
         removed=$((removed + 1)) freed_kib=$((freed_kib + kib))
         return 0
     fi
-    # du can take minutes on a large target: look again right before removing.
+    # du can take minutes on a large target: evaluate again from the start.
+    load_claims
     snapshot_cwds
-    head=$(git -C "$real" rev-parse HEAD) || head=''
-    branch=$(git -C "$real" symbolic-ref -q --short HEAD) || branch=''
+    head=$(git -C "$real" rev-parse --verify --quiet HEAD 2>/dev/null) || head=''
+    branch=$(git -C "$real" symbolic-ref -q --short HEAD 2>/dev/null) || branch=''
     if [[ -n $head && $branch != agent-claims/* ]]; then evaluate "$real" "$branch" "$head" "$this";
-    else verdict=keep reason='HEAD changed while measuring'; fi
+    else keep 'HEAD changed while measuring'; fi
+    if [[ $verdict == remove ]]; then
+        if ! save_notes "$real"; then
+            printf '       FAILED to save notes; kept\n' >&2
+            failed=$((failed + 1)); return 0
+        fi
+        local -a copied=("${untracked[@]}")
+        final_check "$real" "$head" "${copied[@]}" || true
+    fi
     if [[ $verdict != remove ]]; then
-        printf '       changed while measuring; kept: %s\n' "$reason"
-        kept=$((kept + 1)); return 0
+        printf '       changed before removal; kept: %s\n' "$reason"
+        kept=$((kept + 1))
+        reasons[$kind]=$(( ${reasons[$kind]:-0} + 1 ))
+        return 0
     fi
-    # Plain remove first; --force only for the untracked scratch the checks
-    # above allowed, after re-checking tracked files and processes.
-    if ! save_notes "$real"; then
-        printf '       FAILED to save notes; kept\n' >&2
-        failed=$((failed + 1)); return 0
-    fi
-    if git worktree remove "$this" 2>/dev/null; then :
-    elif [[ -z $(git -C "$real" status --porcelain=v1 -uno 2>/dev/null) ]] \
-        && git worktree remove --force "$this"; then :
-    else
+    # --force only when final_check found untracked files, all of them
+    # scratch; a clean worktree goes without it.
+    local -a force=()
+    [[ ${#untracked[@]} -eq 0 ]] || force=(--force)
+    if ! git worktree remove "${force[@]}" "$this"; then
         printf '       FAILED to remove; kept\n' >&2
         failed=$((failed + 1)); return 0
     fi

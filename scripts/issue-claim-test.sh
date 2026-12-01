@@ -221,6 +221,17 @@ jq -e 'all(.labels[]; .name != "agent/in-progress")' "$MOCK/issue.json" >/dev/nu
 grep -q '^Removed 1 worktree(s)' "$MOCK/complete"
 printf 'ok: PR handoff and merged completion retain acceptance gate; --remove-worktree removes it\n'
 
+# A worktree already deleted by hand (prunable) is not an error.
+setup_case
+claim a gone > "$MOCK/claim"
+"$real_git" -C "$case_dir/a" worktree add -q -b issue-42/a "$case_dir/a gone" origin/main 2>/dev/null
+rm -rf "$case_dir/a gone"
+printf '[{"number":99,"url":"https://github.com/njdaniel/conch/pull/99","headRefName":"issue-42/a"}]' > "$MOCK/prs-merged.json"
+transition a complete 42 --agent gone --remove-worktree > "$MOCK/complete"
+grep -q 'already gone; pruned' "$MOCK/complete"
+if "$real_git" -C "$case_dir/a" worktree list --porcelain | grep -qF "a gone"; then exit 1; fi
+printf 'ok: --remove-worktree treats an already-deleted worktree as done\n'
+
 setup_case
 claim a first > "$MOCK/claim"
 cp "$case_dir/a/.git/conch-claims/issue-42.json" "$MOCK/old-receipt"

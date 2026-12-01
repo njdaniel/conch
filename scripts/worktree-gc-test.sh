@@ -9,6 +9,7 @@ tmp=$(mktemp -d)
 busy_pid=''
 cleanup() {
     [[ -z $busy_pid ]] || kill "$busy_pid" 2>/dev/null || true
+    [[ ! -f $tmp/mock/late.pid ]] || kill "$(cat "$tmp/mock/late.pid")" 2>/dev/null || true
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -38,6 +39,7 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 [[ $head != gh-fails ]] || { echo 'HTTP 502' >&2; exit 1; }
+[[ $head != gh-garbage ]] || { echo '<html>rate limited</html>'; exit 0; }
 awk -v head="$head" '$1 == head { printf "%s{\"state\":\"%s\"}", n++ ? "," : "[", $2 }
     END { print n ? "]" : "[]" }' "$MOCK/prs"
 STUB
@@ -140,6 +142,41 @@ printf '{"branch":"issue-12/claimed","issue":12}\n' > "$repo/.git/conch-claims/i
 # Kept: locked.
 new_wt locked issue-13/locked; git -C "$repo" worktree lock "$wts/locked"
 
+# Kept: gh answered with something that is not a PR list.
+new_wt ghgarbage gh-garbage
+# Kept: one open and one merged PR on the same branch.
+new_wt mixed issue-16/mixed; pr issue-16/mixed MERGED; pr issue-16/mixed OPEN
+# Kept: git status fails (a corrupt index), though the PR is merged; the
+# untracked source file in it must survive.
+new_wt corrupt issue-17/corrupt; pr issue-17/corrupt MERGED
+printf 'package x\n' > "$wts/corrupt/work.go"
+printf 'not an index' > "$(git -C "$wts/corrupt" rev-parse --absolute-git-dir)/index"
+# Kept, and the run goes on: an unborn (orphan) HEAD.
+git -C "$repo" worktree add -q --detach "$wts/orphan" origin/main 2>/dev/null
+git -C "$wts/orphan" checkout -q --orphan issue-18/orphan
+# Kept: markers that are a broken link or a directory still count.
+new_wt marklink issue-19/marklink; pr issue-19/marklink MERGED
+ln -s "$tmp/moved-away" "$wts/marklink/.worktree-keep"
+new_wt markdir issue-20/markdir; pr issue-20/markdir MERGED
+mkdir "$wts/markdir/.worktree-keep"
+# Kept: an unreadable claim receipt keeps its issue's branches.
+new_wt badclaim issue-21/badclaim
+printf '{"branch":"issue-21/bad' > "$repo/.git/conch-claims/issue-21.json"
+# Removable at the dry run, but WORKTREE_GC_TEST_HOOK (below) changes them
+# between the checks and the removal: a source file appears in a scratch-only
+# worktree, and a process starts in a clean one.
+new_wt latefile issue-22/latefile; pr issue-22/latefile MERGED
+printf 'log\n' > "$wts/latefile/run.log"
+new_wt latebusy issue-23/latebusy; pr issue-23/latebusy MERGED
+cat > "$tmp/bin/hook" <<'HOOK'
+#!/usr/bin/env bash
+case "${1##*/}" in
+    latefile) printf 'package late\n' > "$1/late.go" ;;
+    latebusy) (cd "$1" && exec sleep 300) </dev/null >/dev/null 2>&1 & printf '%s' "$!" > "$MOCK/late.pid" ;;
+esac
+HOOK
+chmod +x "$tmp/bin/hook"
+
 run() { (cd "$repo" && bash "$gc" "$@"); }
 # verdict OUTPUT PATH: the verdict on the line ending in that path.
 verdict() {
@@ -155,8 +192,9 @@ expect() {
     [[ $got == "$want" ]] || { cat "$out" >&2; fail "$name: want $want, got $got"; }
 }
 removable=(merged closed 'merged deleted' scratch detached-main dep)
+late=(latefile latebusy)
 kept=(squashed dirty unpushed open busy source ghfail detached-local claims claimed locked
-    detached-recent marked deploy)
+    detached-recent marked deploy ghgarbage mixed corrupt orphan marklink markdir badclaim)
 
 # The recent-activity guard: the branch worktrees were just checked out.
 run > "$tmp/recent.out"
@@ -165,17 +203,22 @@ grep -q 'recently checked out or committed' "$tmp/recent.out" || fail 'no recent
 printf 'ok: recently checked-out worktrees are kept\n'
 
 run --min-age 0 > "$tmp/dry.out"
-for name in "${removable[@]}"; do expect "$tmp/dry.out" remove "$name"; done
+for name in "${removable[@]}" "${late[@]}"; do expect "$tmp/dry.out" remove "$name"; done
 for name in "${kept[@]}"; do expect "$tmp/dry.out" keep "$name"; done
 [[ $(verdict "$tmp/dry.out" "$repo") == keep ]] || fail 'main checkout not kept'
 for want in 'open PR' 'PR state unknown' 'modified tracked files: 1' 'ahead of its remote branch' \
     'untracked non-scratch files: new.go' 'a process has its cwd inside' 'detached, HEAD not in origin/main' \
     'agent-claims branch' 'branch has a local claim receipt' 'locked' 'no remote branch, HEAD not in origin/main' \
     'main checkout' '.worktree-keep marker: manual desktop run, ask Nick' 'path named in .claude/settings' \
-    'detached, active recently: within 7 day(s)' 'Dry run: would remove 6 worktree(s)'; do
+    'detached, active recently: within 7 day(s)' 'git status failed' 'unborn or invalid HEAD' \
+    '.worktree-keep marker: (unreadable)' 'unreadable claim receipt: issue-21/badclaim' \
+    'Dry run: would remove 8 worktree(s)'; do
     grep -qF -- "$want" "$tmp/dry.out" || { cat "$tmp/dry.out" >&2; fail "dry run lacks: $want"; }
 done
-for name in "${removable[@]}" "${kept[@]}"; do [[ -d "$wts/$name" ]] || fail "dry run removed $name"; done
+for name in "${removable[@]}" "${late[@]}" "${kept[@]}"; do [[ -d "$wts/$name" ]] || fail "dry run removed $name"; done
+[[ $(grep -A1 "$wts/ghgarbage\$" "$tmp/dry.out" | tail -1) == *'PR state unknown'* ]] || fail 'garbage gh output not unknown'
+[[ $(grep -A1 "$wts/mixed\$" "$tmp/dry.out" | tail -1) == *'open PR'* ]] || fail 'mixed PRs not open'
+[[ $(grep -A1 "$wts/marklink\$" "$tmp/dry.out" | tail -1) == *'.worktree-keep marker'* ]] || fail 'broken-link marker ignored'
 grep -q -- '--head issue-1/merged' "$mock/calls" || fail 'gh not asked by head branch'
 if grep -q -- 'agent-claims' "$mock/calls"; then fail 'gh asked about a claims branch'; fi
 printf 'ok: dry run lists verdicts and reasons and removes nothing\n'
@@ -189,15 +232,20 @@ run --no-fetch --detached-min-age 0 --path "$wts/detached-recent" > "$tmp/path.o
 expect "$tmp/path.out" remove detached-recent
 
 save="$tmp/saved notes"
-run --min-age 0 --apply --save-dir "$save" > "$tmp/apply.out"
+WORKTREE_GC_TEST_HOOK="$tmp/bin/hook" run --min-age 0 --apply --save-dir "$save" > "$tmp/apply.out"
 for name in "${removable[@]}"; do [[ ! -e "$wts/$name" ]] || fail "apply kept $name"; done
-for name in "${kept[@]}"; do [[ -d "$wts/$name" ]] || fail "apply removed $name"; done
-[[ -f "$wts/dirty/README" && -f "$wts/source/new.go" ]]
+for name in "${kept[@]}" "${late[@]}"; do [[ -d "$wts/$name" ]] || fail "apply removed $name"; done
+[[ -f "$wts/dirty/README" && -f "$wts/source/new.go" && -f "$wts/corrupt/work.go" ]]
+[[ -f "$wts/latefile/late.go" && -f "$wts/latefile/run.log" ]] || fail 'late source file lost'
+grep -q 'changed before removal; kept: untracked non-scratch files: late.go' "$tmp/apply.out" \
+    || { cat "$tmp/apply.out" >&2; fail 'late source file not caught'; }
+grep -q 'changed before removal; kept: a process has its cwd inside' "$tmp/apply.out" \
+    || { cat "$tmp/apply.out" >&2; fail 'late process not caught'; }
 notes="$save/.claude_worktrees_scratch"
 [[ $(cat "$notes/CODEX-REVIEW.md") == review ]] || fail 'review note not saved'
 [[ -f "$notes/fix.patch" && -f "$notes/.tmp/run/notes.md" ]] || fail 'notes not saved'
 [[ ! -e "$notes/build output.log" ]] || fail 'saved a log'
-grep -q '^Removed 6 worktree(s), freed [0-9.]*[KMGT]; kept 15$' "$tmp/apply.out" \
+grep -q '^Removed 6 worktree(s), freed [0-9.]*[KMGT]; kept 24$' "$tmp/apply.out" \
     || { cat "$tmp/apply.out" >&2; fail 'no freed-space report'; }
 listed=$(git -C "$repo" worktree list --porcelain)
 for name in "${removable[@]}"; do

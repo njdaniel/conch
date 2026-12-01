@@ -242,6 +242,10 @@ if [[ $remove_worktree == true ]]; then
     done < <(git worktree list --porcelain -z)
     if [[ -z $wt ]]; then
         printf 'no worktree on %s\n' "$branch"
+    elif [[ ! -d $wt ]]; then
+        # Already deleted by hand: only Git's record of it is left.
+        git worktree prune
+        printf 'worktree %s was already gone; pruned\n' "$wt"
     else
         # Explicit and just merged: skip the recent-activity guard only.
         bash "$gc_script" --apply --min-age 0 --path "$wt" \
