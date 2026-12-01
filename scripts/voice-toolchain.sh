@@ -91,7 +91,7 @@ MINGW* | MSYS* | CYGWIN*)
     else
         rm -f "$zip"
         echo "voice-toolchain: downloading $win_url"
-        curl --fail --silent --show-error --location --output "$work/$win_archive" "$win_url"
+        curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 5 --output "$work/$win_archive" "$win_url"
         got=$(sha256sum "$work/$win_archive" | cut -d' ' -f1)
         if [ "$got" != "$CONCH_WEBRTC_WIN_SHA256" ]; then
             echo "voice-toolchain: FAIL: SHA-256 of $win_url is $got, expected $CONCH_WEBRTC_WIN_SHA256; nothing was unpacked" >&2
@@ -141,7 +141,7 @@ WEBRTC_URL="${CONCH_VOICE_WEBRTC_URL:-https://github.com/livekit/rust-sdks/relea
 fetch() {
     local url=$1 want=$2 dest=$3 got
     echo "voice-toolchain: downloading $url"
-    curl --fail --silent --show-error --location --output "$dest" "$url"
+    curl --fail --silent --show-error --location --retry 4 --retry-all-errors --retry-delay 5 --output "$dest" "$url"
     if [ "$host" = Darwin-arm64 ]; then
         got=$(shasum -a 256 "$dest" | cut -d' ' -f1)
     else
