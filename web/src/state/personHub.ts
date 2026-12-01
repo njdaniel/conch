@@ -103,10 +103,16 @@ export function createPersonHub(options: PersonHubOptions): PersonHub {
     subscribe(subscriber) {
       const other = scope !== undefined && subscriber.scope !== undefined && scope !== subscriber.scope;
       if (other) {
-        // Another account: nothing of the old connection is the new one's.
-        subscribers.clear();
+        // Another account: what belonged to the old one is told it lost its
+        // access. A subscriber with no scope stays and gets the new connection.
+        for (const old of [...subscribers]) {
+          if (old.scope === undefined) continue;
+          subscribers.delete(old);
+          old.receive({ connection, accessLost: true });
+        }
         feed.stop();
         phase = 'idle';
+        seen = false;
       }
       if (subscriber.scope !== undefined) scope = subscriber.scope;
       subscribers.add(subscriber);

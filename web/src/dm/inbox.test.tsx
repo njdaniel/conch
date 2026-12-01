@@ -15,6 +15,7 @@ import { createDmSession, dmApi, type DmApi } from './api';
 import { DmContextProbe } from './probe';
 import { DmInbox } from './DmInbox';
 import { DmProvider } from './DmContext';
+import { mergeRow, staleMix } from './useDmInbox';
 import { DmRoute, type DmConversationView } from './DmRoute';
 import { canMessage } from './MessageAction';
 import { conversation, fake, fixture, later, me, peerMessage, snapshot } from './testkit';
@@ -244,6 +245,49 @@ describe('the inbox', () => {
     await waitFor(() => { expect(vi.mocked(f.api.snapshot).mock.calls.length).toBe(reads + 1); });
     act(() => { f.frames({ type: 'snapshot', snapshot: { ...snapshot(), conversations: [] } }); });
     expect(await screen.findByText(/No direct messages yet/)).toBeDefined();
+  });
+
+  it('keeps a newer read mark from a snapshot when a frame has moved the revision on', () => {
+    const held = { ...conversation(), revision: 7, last_read_id: 4305, unread: 4 };
+    const incoming = { ...conversation(), revision: 6, last_read_id: 4310, unread: 0 };
+    const merged = mergeRow(held, incoming);
+    expect(merged).toMatchObject({ revision: 7, last_read_id: 4310 });
+    expect(staleMix(held, incoming)).toBe(true);
+    // The other way round: the held read mark is the newer, the snapshot's messages are.
+    expect(mergeRow({ ...held, last_read_id: 4320, unread: 0, revision: 6 }, { ...incoming, revision: 8, last_read_id: 4310, unread: 2 }))
+      .toMatchObject({ revision: 8, last_read_id: 4320, unread: 0 });
+  });
+
+  it('applies two frames delivered in one tick, each seeing the one before', async () => {
+    const f = fake();
+    render(provide(f.api, <DmInbox />));
+    await screen.findByRole('list', { name: 'Conversations' });
+    const reads = vi.mocked(f.api.snapshot).mock.calls.length;
+    act(() => {
+      f.frames({ type: 'message', message: { ...peerMessage(), id: 4311, revision: 7 } });
+      f.frames({ type: 'message', message: { ...peerMessage(), id: 4312, revision: 8 } });
+    });
+    expect(await screen.findByText('3 unread', { selector: 'h2 *, h2' })).toBeDefined();
+    expect(vi.mocked(f.api.snapshot).mock.calls.length).toBe(reads);
+  });
+
+  it('reads the snapshot again by itself when a read after a frame fails, with the stream still connected', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const snapshotCall = vi.fn<DmApi['snapshot']>()
+        .mockResolvedValueOnce({ ok: true, value: snapshot() })
+        .mockResolvedValueOnce({ ok: false, failure: 'network' })
+        .mockResolvedValue({ ok: true, value: snapshot() });
+      const f = fake({ snapshot: snapshotCall });
+      render(provide(f.api, <DmInbox />));
+      await screen.findByRole('list', { name: 'Conversations' });
+      act(() => { f.frames({ type: 'changed', conversation: 12 }); });
+      await waitFor(() => { expect(snapshotCall).toHaveBeenCalledTimes(2); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+      await waitFor(() => { expect(snapshotCall).toHaveBeenCalledTimes(3); });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('polls with the production adapter only while visible and subscribed', () => {

@@ -82,6 +82,9 @@ async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateC
   return { kind: 'failed' };
 }
 
+// signal.aborted as it is now, which the callbacks above may have changed.
+const abortedNow = (signal: AbortSignal): boolean => signal.aborted;
+
 export const privateCallAPI: PrivateCallAPI = {
   subscribe(scope, receive, signal, hasUnsettledCall) {
     // The tab's one person-stream connection, shared with DMs (state/personHub.ts).
@@ -99,7 +102,9 @@ export const privateCallAPI: PrivateCallAPI = {
         else if ('disconnected' in event) receive({ scope, connection, disconnected: true });
       },
     });
-    signal.addEventListener('abort', leave, { once: true });
+    // An abort during the subscribe's own callbacks has already happened.
+    if (abortedNow(signal)) leave();
+    else signal.addEventListener('abort', leave, { once: true });
   },
   invite: (_scope, conversation, request, signal) => send(call('invitePrivateCall', { conversation }), request, signal),
   action: (_scope, id, action, request, signal) => send(call(commands[action], { call: id }), request, signal),

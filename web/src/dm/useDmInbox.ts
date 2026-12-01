@@ -61,19 +61,37 @@ export function fitOf(held: DMConversationV1 | undefined, message: DMMessageV1):
   return message.revision === held.revision + 1 ? 'next' : 'gap';
 }
 
+// mergeRow joins a row held with the same conversation from a snapshot, each
+// field by its own recency. The message fields follow the higher revision; the
+// read fields follow the higher read mark (the snapshot wins a tie, as the
+// server's word); everything else (state, names) is the snapshot's, since a
+// local change of those is answered by the server's row and cancels any
+// snapshot older than it. A read mark moves without moving the revision, which
+// is why one rule for the whole row would lose one or the other.
+export function mergeRow(held: DMConversationV1 | undefined, incoming: DMConversationV1): DMConversationV1 {
+  if (held === undefined) return incoming;
+  const ahead = held.revision > incoming.revision;
+  const readNewer = held.last_read_id > incoming.last_read_id;
+  const base = ahead ? { ...incoming, revision: held.revision, last_message_id: held.last_message_id, last_message_at: held.last_message_at } : incoming;
+  if (readNewer) return { ...base, last_read_id: held.last_read_id, unread: held.unread };
+  // The snapshot's read mark with the changes that came after it by stream.
+  return ahead ? { ...base, unread: incoming.unread + (held.revision - incoming.revision) } : base;
+}
+
+// A snapshot behind the row held on messages and ahead of it on the read mark:
+// the merge is an estimate, and one more read settles it.
+export const staleMix = (held: DMConversationV1 | undefined, incoming: DMConversationV1): boolean =>
+  held !== undefined && held.revision > incoming.revision && incoming.last_read_id > held.last_read_id;
+
 export function reduceInbox(state: InboxState, action: Action): InboxState {
   if (action.type === 'reset') return start(action.scope);
   if (action.scope !== state.scope) return state;
   switch (action.type) {
     case 'rows':
-      // A row a stream frame already advanced past this snapshot stays.
       return {
         ...state,
         status: 'ready',
-        conversations: action.conversations.map((c) => {
-          const held = state.conversations.find((h) => h.id === c.id);
-          return held !== undefined && held.revision > c.revision ? held : c;
-        }).sort(byRecent),
+        conversations: action.conversations.map((c) => mergeRow(state.conversations.find((h) => h.id === c.id), c)).sort(byRecent),
       };
     case 'enabled':
       return { ...state, enabled: action.enabled, snapshotVersion: state.snapshotVersion + 1 };
@@ -124,13 +142,26 @@ export interface Inbox {
 export function useDmInbox(api: DmApi | null, scope: string): Inbox {
   const [raw, dispatch] = useReducer(reduceInbox, scope, start);
   const state = raw.scope === scope ? raw : start(scope);
+  const held = useRef(state);
   const act = useCallback((action: Without<Action, 'scope'>) => {
     dispatch({ ...action, scope });
+    // Frames can arrive several to a tick: each one sees the last one's result.
+    if (held.current.scope === scope) held.current = reduceInbox(held.current, { ...action, scope });
   }, [scope]);
-  const held = useRef(state);
   held.current = state;
 
-  const requests = useMemo(() => ({ revision: 0, open: 0, running: null as symbol | null, requested: false, active: false }), [api, scope]);
+  const requests = useMemo(() => ({ revision: 0, open: 0, running: null as symbol | null, requested: false, active: false, timer: null as number | null, rechecks: 0 }), [api, scope]);
+
+  // With the stream connected nothing polls, so a read that failed, or was
+  // superseded, is tried again by itself until it lands.
+  const retrySoon = useCallback((refreshAgain: () => Promise<void>) => {
+    if (requests.timer !== null || !requests.active) return;
+    requests.timer = window.setTimeout(() => {
+      requests.timer = null;
+      void refreshAgain();
+    }, 5_000);
+  }, [requests]);
+  const again = useRef<() => Promise<void>>(() => Promise.resolve());
 
   const fail = useCallback((failure: DmFailure) => {
     if (failure === 'unauthorized' || failure === 'own_sign_in_required' || failure === 'forbidden' || failure === 'unsupported' || failure === 'not_found') {
@@ -138,10 +169,11 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
       requests.requested = false;
       const status = failure === 'unauthorized' ? 'revoked' : failure === 'own_sign_in_required' ? failure : 'unsupported';
       act({ type: 'status', status });
-    } else if (held.current.status !== 'ready') {
-      act({ type: 'status', status: 'failed' });
+    } else {
+      if (held.current.status !== 'ready') act({ type: 'status', status: 'failed' });
+      retrySoon(() => again.current());
     }
-  }, [act, requests]);
+  }, [act, requests, retrySoon]);
 
   const applyRows = useCallback(async (snapshot: DMSnapshotV1, isCurrent: () => boolean) => {
     if (api === null || !isCurrent()) return;
@@ -171,8 +203,13 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         }
       }
     }
-    if (isCurrent()) act({ type: 'rows', conversations: [...rows.values()] });
-  }, [api, act, fail]);
+    if (!isCurrent()) return;
+    const mixed = [...rows.values()].some((c) => staleMix(held.current.conversations.find((h) => h.id === c.id), c));
+    act({ type: 'rows', conversations: [...rows.values()] });
+    // A snapshot older than the stream on one count: read again, a few times at most.
+    if (mixed && requests.rechecks++ < 3) void again.current();
+    else if (!mixed) requests.rechecks = 0;
+  }, [api, act, fail, requests]);
 
   const refresh = useCallback(async () => {
     if (api === null || !requests.active) return;
@@ -186,7 +223,11 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         const version = ++requests.revision;
         const isCurrent = () => version === requests.revision;
         const result = await api.snapshot();
-        if (!isCurrent()) continue;
+        // A local change or a frame moved on while this was out: read again.
+        if (!isCurrent()) {
+          requests.requested = true;
+          continue;
+        }
         if (result.ok) await applyRows(result.value, isCurrent);
         else fail(result.failure);
       }
@@ -194,6 +235,8 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
       if (requests.running === run) requests.running = null;
     }
   }, [api, applyRows, fail, requests]);
+
+  again.current = refresh;
 
   useEffect(() => {
     dispatch({ type: 'reset', scope });
@@ -242,6 +285,8 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
       requests.revision++;
       requests.running = null;
       requests.requested = false;
+      if (requests.timer !== null) window.clearTimeout(requests.timer);
+      requests.timer = null;
       stop();
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('focus', onFocus);

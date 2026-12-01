@@ -694,7 +694,7 @@ describe('the transcript', () => {
         ? Promise.resolve(new Response(new ReadableStream(), { status: 403 }))
         : later<Response>().promise)
       .mockResolvedValueOnce(Response.json({ messages: [reply] }))
-      .mockResolvedValueOnce(Response.json({ messages: [] }));
+      .mockImplementation(() => Promise.resolve(Response.json({ messages: [] })));
     vi.stubGlobal('fetch', vi.fn<typeof fetch>((path, init) => {
       if (path === '/v1/whoami') return Promise.resolve(Response.json({ id: me, kind: 'human', name: 'Ada', role: 'member' }));
       if (typeof path === 'string' && path.startsWith('/v1/dms/12/changes?')) return changes(path, init);
@@ -718,7 +718,8 @@ describe('the transcript', () => {
         expect(changes).toHaveBeenCalledTimes(1);
       }
       await act(async () => { await vi.advanceTimersByTimeAsync(stall === 'body' ? 10_000 : 15_000); });
-      expect(changes.mock.calls.map(([path]) => path)).toEqual([
+      // The failed read is also retried by itself (5 s), with no stream poll to do it.
+      expect(changes.mock.calls.map(([path]) => path).slice(0, 2)).toEqual([
         '/v1/dms/12/changes?after=6', '/v1/dms/12/changes?after=6',
       ]);
       expect(changes.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);

@@ -26,7 +26,18 @@ beforeEach(() => {
   sockets.length = 0;
   Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
 });
-afterEach(() => { vi.useRealTimers(); });
+// A test that fails before its own stop() must not leave a subscriber on the
+// tab's one hub for the next test.
+const stops: (() => void)[] = [];
+const live = (listener: Parameters<typeof dmApi.live>[0]) => {
+  const stop = dmApi.live(listener);
+  stops.push(stop);
+  return stop;
+};
+afterEach(() => {
+  for (const stop of stops.splice(0)) stop();
+  vi.useRealTimers();
+});
 
 const flush = () => vi.advanceTimersByTimeAsync(0);
 const send = (index: number, doc: object) => { sockets[index]?.events.onFrame(JSON.stringify(doc)); };
@@ -34,7 +45,7 @@ const send = (index: number, doc: object) => { sockets[index]?.events.onFrame(JS
 describe('dmApi.live on the person stream', () => {
   it('delivers the snapshot, then message, edit, removal and changed frames in order', async () => {
     const seen: DmFrame[] = [];
-    const stop = dmApi.live((frame) => { seen.push(frame); });
+    const stop = live((frame) => { seen.push(frame); });
     await flush();
     sockets[0]?.events.onOpen();
     const message = peerMessage();
@@ -49,7 +60,7 @@ describe('dmApi.live on the person stream', () => {
 
   it('polls only while the stream is disconnected, and a reconnect resyncs from its snapshot', async () => {
     const seen: DmFrame[] = [];
-    const stop = dmApi.live((frame) => { seen.push(frame); });
+    const stop = live((frame) => { seen.push(frame); });
     await flush();
     // Not connected yet: the fallback runs.
     await vi.advanceTimersByTimeAsync(15_000);
@@ -76,7 +87,7 @@ describe('dmApi.live on the person stream', () => {
 
   it('does not poll while hidden, and stops with the last subscription', async () => {
     const seen: DmFrame[] = [];
-    const stop = dmApi.live((frame) => { seen.push(frame); });
+    const stop = live((frame) => { seen.push(frame); });
     await flush();
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
     await vi.advanceTimersByTimeAsync(30_000);
@@ -86,7 +97,7 @@ describe('dmApi.live on the person stream', () => {
   });
 
   it('shares one socket with the call subscription', async () => {
-    const stopDm = dmApi.live(() => undefined);
+    const stopDm = live(() => undefined);
     const binding = new AbortController();
     privateCallAPI.subscribe({ origin: 'https://a.example', account: 3 }, () => undefined, binding.signal);
     await flush();
