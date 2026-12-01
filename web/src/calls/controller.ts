@@ -565,6 +565,7 @@ export class PrivateCalls {
     if (session === undefined) return;
 
     const capture = new AbortController();
+    const joinProblem = 'Could not join call audio. Try again.';
     this.capture = capture;
     this.update({ media: 'joining', problems: this.problemsWith(call.id) });
     const stillBound = () => {
@@ -583,10 +584,16 @@ export class PrivateCalls {
       if (grant === undefined || privateCallSessionV1(grant).length !== 0 || grant.call_id !== call.id ||
         grant.revision !== call.revision || grant.identity !== `p${String(this.scope.account)}` ||
         Date.parse(grant.expires_at) <= Date.now()) throw new Error('Call session binding changed');
-      await media.connect(this.scope, grant, capture.signal);
+      await media.connect(this.scope, grant, capture.signal, () => {
+        if (this.capture !== capture) return;
+        // The room only ends local media. The person stream owns call state.
+        const problems = this.view.media === 'joining' ? this.problemsWith(call.id, joinProblem) : this.view.problems;
+        this.stopCapture();
+        this.update({ media: 'idle', problems });
+      });
       if (!capture.signal.aborted) this.update({ media: 'joined' });
     } catch {
-      if (!capture.signal.aborted) this.update({ problems: this.problemsWith(call.id, 'Could not join call audio. Try again.') });
+      if (!capture.signal.aborted) this.update({ problems: this.problemsWith(call.id, joinProblem) });
     } finally {
       if (this.capture === capture && this.view.media !== 'joined') {
         this.stopCapture();

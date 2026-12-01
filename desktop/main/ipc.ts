@@ -746,6 +746,7 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
       privateCalls?.act(request as PrivateCallIntent, currentDocument) ?? { ok: false },
     // Only arming spends a fresh gesture. Start and stop must carry that
     // document's permit and can run when the server state arrives later.
+    // The rate limit covers arm and start. Stop only takes away access.
     gesture: ([request]) => (request as PrivateCallIntent).action.startsWith('arm-'),
   },
   voiceState: { limit: 600, maxBytes: 0, parse: none, run: ({ voice }) => voice.state() },
@@ -1016,14 +1017,18 @@ export class Ipc {
     if (typeof name !== 'string' || !(INVOKED_FUNCTIONS as readonly string[]).includes(name)) return this.#refuse('name');
     const fn = name as InvokedFunction;
     const spec = SPECS[fn];
-    if (this.#limits.get(fn)?.allow(this.#deps.now()) !== true) {
+    // A valid stop must reach the permit check even when the bucket is full.
+    const [request] = args;
+    const unlimitedStop = fn === 'privateCall' && isRecord(request) && request.action === 'stop'
+      ? spec.parse(args) : null;
+    if (unlimitedStop === null && this.#limits.get(fn)?.allow(this.#deps.now()) !== true) {
       // A burst of diagnostics should not flood the log with rate refusals.
       return this.#refuse('rate', fn !== 'reportVoiceDiagnostic');
     }
     if (!plain(args)) return this.#refuse('shape');
     if (JSON.stringify(args).length > spec.maxBytes + 2) return this.#refuse('size');
     const owned = this.#deps.owned();
-    const parsed = spec.parse(args);
+    const parsed = unlimitedStop ?? spec.parse(args);
     if (parsed === null) return this.#refuse('shape');
     // The share sound's family answers only where main's switch gave it a
     // handler; nothing is taken, and nothing runs, otherwise.

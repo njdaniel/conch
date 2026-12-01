@@ -24,7 +24,7 @@ import acceptedCall from '../../../pkg/schema/testdata/private-call-response-v1-
 import activeCall from '../../../pkg/schema/testdata/private-call-state-v1.json';
 import callSession from '../../../pkg/schema/testdata/private-call-session-v1.json';
 import type { VoiceSessionResult } from '../api';
-import type { CallReply, PrivateCallAPI } from '../calls/api';
+import type { CallEvent, CallReply, PrivateCallAPI } from '../calls/api';
 import { PrivateCalls } from '../calls/controller';
 import { platform } from '../platform';
 import type { PrivateCallSessionV1, PrivateCallV1 } from '../schema/generated';
@@ -737,7 +737,7 @@ vi.mock('livekit-client', () => {
 import { cameraOptions, cameraPublishOptions, captureOptions, connectPrivateCall, grantWait, newLiveKitRoom, principalOf, sdkLog, shareEncodings, wanted, type ShareLayer } from './sdk';
 import type { Room, RoomEvents } from './connection';
 import { CameraClient } from './camera';
-import { Track, type RoomOptions } from 'livekit-client';
+import { DisconnectReason, RoomEvent, Track, type RoomOptions } from 'livekit-client';
 
 // What the module did to the SDK's loggers when it loaded, before any test.
 const atLoad = { levelCalls: [...state.levelCalls], factoryReplaced: state.logger.methodFactory !== state.stubFactory, calls: [...state.calls] };
@@ -899,7 +899,7 @@ it('stops browser call capture and leaves the room before Hang up and its retry'
     history: () => Promise.resolve(null),
     session: () => Promise.resolve(grant),
   };
-  const calls = new PrivateCalls(scope, api, { connect: (_scope, session, signal) => connectPrivateCall(session, signal) }, () => undefined);
+  const calls = new PrivateCalls(scope, api, { connect: (_scope, session, signal, onDisconnected) => connectPrivateCall(session, signal, onDisconnected) }, () => undefined);
   const stop = calls.start();
   try {
     await calls.join(call, () => false);
@@ -921,6 +921,62 @@ it('stops browser call capture and leaves the room before Hang up and its retry'
     expect(calls.snapshot().media).toBe('idle');
     expect(state.calls).toEqual(['connect', 'capture', 'publish', 'disconnect']);
   } finally {
+    stop();
+  }
+});
+
+it.each(['joined', 'joining'] as const)('stops %s browser call capture and releases its permit when the room is deleted', async (phase) => {
+  const scope = { origin: 'https://conch.example.test', account: 5 };
+  const call = acceptedCall.call as PrivateCallV1;
+  const grant = { ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+  let receive: (event: CallEvent) => void = () => undefined;
+  const snapshot = (connection: number, current?: PrivateCallV1) => {
+    receive({ scope, connection, connecting: true });
+    receive({ scope, connection, frame: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, ...(current === undefined ? {} : { call: current }) } });
+  };
+  const api: PrivateCallAPI = {
+    subscribe: (_scope, accept) => { receive = accept; },
+    invite: () => Promise.resolve({ kind: 'failed' }),
+    action: () => Promise.resolve({ kind: 'failed' }),
+    history: () => Promise.resolve(null),
+    session: () => Promise.resolve(grant),
+  };
+  const calls = new PrivateCalls(scope, api, { connect: (_scope, session, signal, onDisconnected) => connectPrivateCall(session, signal, onDisconnected) }, () => undefined);
+  const stop = calls.start();
+  const pendingCapture = phase === 'joining' ? deferred<undefined>() : null;
+  state.capture = pendingCapture;
+  try {
+    snapshot(1, call);
+    const joining = calls.join(call, () => false);
+    await settle();
+    expect(calls.snapshot().media).toBe(phase);
+    expect(calls.audioBusy()).toBe(true);
+    if (phase === 'joined') {
+      expect(state.medias[0]?.readyState).toBe('live');
+      receive({ scope, connection: 1, disconnected: true });
+      expect(calls.snapshot().stream).toBe('disconnected');
+      expect(calls.snapshot().media).toBe('joined');
+    } else {
+      expect(state.calls).toEqual(['connect', 'capture']);
+    }
+
+    state.handlers.get(RoomEvent.Disconnected)?.(DisconnectReason.ROOM_DELETED);
+    expect(calls.snapshot().media).toBe('idle');
+    expect(calls.audioBusy()).toBe(false);
+    if (phase === 'joined') expect(state.medias[0]?.readyState).toBe('ended');
+    else expect(calls.snapshot().problems.get(call.id)).toBe('Could not join call audio. Try again.');
+    pendingCapture?.resolve(undefined);
+    await joining;
+    expect(state.medias[0]?.readyState).toBe('ended');
+    expect(state.calls).toEqual(phase === 'joined' ? ['connect', 'capture', 'publish'] : ['connect', 'capture']);
+
+    if (phase === 'joined') {
+      snapshot(2);
+      expect(calls.snapshot().current).toBeNull();
+      expect(state.calls).toEqual(['connect', 'capture', 'publish']);
+    }
+  } finally {
+    pendingCapture?.resolve(undefined);
     stop();
   }
 });

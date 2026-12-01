@@ -479,7 +479,7 @@ describe('private call controls', () => {
 
     fireEvent.click(within(first.container).getByRole('button', { name: 'Join call' }));
     await waitFor(() => { expect(connect).toHaveBeenCalledTimes(1); });
-    expect(connect).toHaveBeenCalledWith(callee, expect.objectContaining({ call_id: accepted.call.id, revision: 2 }), expect.any(AbortSignal));
+    expect(connect).toHaveBeenCalledWith(callee, expect.objectContaining({ call_id: accepted.call.id, revision: 2 }), expect.any(AbortSignal), expect.any(Function));
     emit({ scope: callee, frame: active });
     const signal = connect.mock.calls[0]?.[2];
     expect(signal?.aborted).toBe(false);

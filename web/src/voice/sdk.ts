@@ -182,10 +182,12 @@ export function quietSdk(): void {
 quietSdk();
 
 // A call room carries microphone audio only. Stop local tracks immediately
-// on abort, even if the SDK is still negotiating a room or a publication.
-export async function connectPrivateCall(grant: PrivateCallSessionV1, signal: AbortSignal): Promise<void> {
+// on abort or room disconnect, even if the SDK is still negotiating a room
+// or a publication. The person stream decides what happens to the call.
+export async function connectPrivateCall(grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void): Promise<void> {
   signal.throwIfAborted();
   const room = new LiveKitRoom();
+  const lifetime = new AbortController();
   const remote = new Set<RemoteTrack>();
   let microphone: LocalAudioTrack | undefined;
   redactor.hold(room, grant.room, grant.token);
@@ -194,26 +196,38 @@ export async function connectPrivateCall(grant: PrivateCallSessionV1, signal: Ab
     for (const element of track.detach()) element.remove();
   };
   room.on(RoomEvent.TrackSubscribed, (track) => {
-    if (track.kind !== Track.Kind.Audio || track.source !== Track.Source.Microphone || signal.aborted) return;
+    if (track.kind !== Track.Kind.Audio || track.source !== Track.Source.Microphone || lifetime.signal.aborted) return;
     remote.add(track);
     track.attach();
   });
   room.on(RoomEvent.TrackUnsubscribed, detach);
-  const stop = () => {
+  const close = (roomDisconnected: boolean) => {
+    const alreadyClosed = lifetime.signal.aborted;
+    lifetime.abort();
+    // Also stop a capture that resolved after the room closed.
     microphone?.stop();
+    microphone = undefined;
+    if (alreadyClosed) return;
+    signal.removeEventListener('abort', stop);
     for (const track of remote) detach(track);
-    void room.disconnect().catch(() => undefined).finally(() => { redactor.release(room); });
+    if (roomDisconnected) {
+      redactor.release(room);
+      onDisconnected();
+    } else {
+      void room.disconnect().catch(() => undefined).finally(() => { redactor.release(room); });
+    }
   };
+  const stop = () => { close(false); };
+  room.on(RoomEvent.Disconnected, () => { close(true); });
   signal.addEventListener('abort', stop, { once: true });
   try {
     await room.connect(grant.livekit_url, grant.token);
-    signal.throwIfAborted();
+    lifetime.signal.throwIfAborted();
     microphone = await captureMicrophone(null);
-    signal.throwIfAborted();
+    lifetime.signal.throwIfAborted();
     await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
-    signal.throwIfAborted();
+    lifetime.signal.throwIfAborted();
   } catch (error) {
-    signal.removeEventListener('abort', stop);
     stop();
     throw error;
   }

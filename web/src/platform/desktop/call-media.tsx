@@ -11,6 +11,8 @@ const media: NativePrivateCallMedia = {
     const ipc = privateCallBridge();
     if (ipc === undefined) throw new Error('Call audio is unavailable');
     signal.throwIfAborted();
+    // Main allows stop without a gesture or rate limit because it only
+    // releases this document's permit and stops the media it started.
     signal.addEventListener('abort', () => { void ipc({ action: 'stop', permit }).catch(() => undefined); }, { once: true });
     const armed = await ipc('call' in target
       ? { action: target.answer ? 'arm-answer' : 'arm-join', permit, call: target.call, leaveChannel: target.leaveChannel }

@@ -45,8 +45,9 @@ export interface PrivateCallMedia {
   // Called only after an explicit Join and a final check of the grant against
   // the current attempt. The adapter observes the signal before starting
   // capture. On abort it stops local capture and playback immediately and
-  // tears down the connection, including during startup.
-  connect(scope: CallScope, grant: PrivateCallSessionV1, signal: AbortSignal): Promise<void>;
+  // tears down the connection, including during startup. On room disconnect
+  // it stops media and tells the controller to release the local reservation.
+  connect(scope: CallScope, grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void): Promise<void>;
 }
 
 export type NativeCallTarget =

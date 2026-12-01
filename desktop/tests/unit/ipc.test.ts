@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { IpcMainEvent } from 'electron';
 import { describe, expect, it } from 'vitest';
 
-import type { PrivateCalls } from '../../main/voice/private-calls.ts';
+import { PrivateCalls } from '../../main/voice/private-calls.ts';
 import type { Feeds } from '../../main/api/feeds.ts';
 import type { Files } from '../../main/files.ts';
 import type { Service } from '../../main/api/service.ts';
@@ -14,7 +14,7 @@ import { COMPANION_FUNCTIONS, INVOKED_FUNCTIONS, TAG_MAX, VOICE_EVENTS, VOICE_FU
 import { ShareAllowance } from '../../main/share-allowance.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
 import type { NativeVoiceView } from '../../../web/src/platform/desktop/bridge.ts';
-import { VOICE_CONTROL_MAX_CHANNEL_BYTES } from '../../../web/src/schema/generated.ts';
+import { VOICE_CONTROL_MAX_CHANNEL_BYTES, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
 
 function frame(token = 'frame-1', over: Partial<FrameLike> = {}): FrameLike {
   return { frameToken: token, parent: null, detached: false, url: 'conch-app://ui/', ...over };
@@ -38,7 +38,7 @@ interface Fixture {
   replaceWindow(): InvokeEvent;
 }
 
-function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log: MainLog) => DiagnosticsApi): Fixture {
+function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log: MainLog) => DiagnosticsApi, callMedia?: PrivateCalls): Fixture {
   const main = frame();
   const contents = Object.assign(new EventEmitter(), { destroyed: false, mainFrame: main, isDestroyed() { return this.destroyed; } });
   const gate = new DocumentGate();
@@ -78,7 +78,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const share = new ShareAllowance({ now: () => clock.now, generation: () => gate.generation });
   let owned: ContentsLike = contents;
   const diagnostics = makeDiagnostics?.(ring, log);
-  const privateCalls = { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
+  const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
   const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
     ipc, gate, contents, main, calls, logs, ring, clock, permit, input, share, activation,
@@ -1606,4 +1606,44 @@ it('gates the private-call media permit on a gesture and accepts only an attempt
   expect((await f.ipc.invoke(f.event(), 'privateCall', [{ ...answer, call: 'ops' }])).ok).toBe(false);
   expect((await f.ipc.invoke(f.event(), 'privateCall', [answer])).ok).toBe(true);
   expect(f.calls).toEqual([['privateCalls.act', [answer, expect.any(Function)]]]);
+});
+
+it('stops the private-call helper without a gesture after the arm and start bucket is exhausted', async () => {
+  const call: PrivateCallV1 = {
+    schema: 'conch.private_call.v1', id: 'c4Kq9ZxT2mWb7LpR1vNs3A', conversation_id: 12,
+    caller_id: 3, callee_id: 5, role: 'callee', state: 'active', revision: 3,
+    created_at: '2026-11-19T10:00:00.000Z', selected_here: true,
+  };
+  let helperCall: string | undefined;
+  const client = { send: () => { throw new Error('unexpected request'); } };
+  const media = new PrivateCalls({
+    voice: {
+      joinCall: (id) => { helperCall = id; return Promise.resolve(true); },
+      leaveCall: (id) => {
+        if (helperCall === id) helperCall = undefined;
+        return Promise.resolve();
+      },
+      leave: () => { throw new Error('unexpected channel leave'); },
+    },
+    client: () => client,
+    confirmSwitch: () => Promise.resolve(true),
+    endCompanion: () => Promise.resolve(),
+  });
+  media.observe({ kind: 'call', frame: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, call } });
+  const f = fixture(undefined, undefined, media);
+  const permit = '0'.repeat(32);
+  const invoke = (request: unknown) => f.ipc.invoke(f.event(), 'privateCall', [request]);
+  f.input.recent = true;
+  expect(await invoke({ action: 'arm-join', call: call.id, permit, leaveChannel: false })).toEqual({ ok: true, value: { ok: true } });
+  f.input.recent = false;
+  const start = { action: 'start', call: call.id, permit };
+  expect(await invoke(start)).toEqual({ ok: true, value: { ok: true } });
+  for (let i = 0; i < 28; i++) expect((await invoke(start)).ok).toBe(true);
+  expect(await invoke(start)).toEqual({ ok: false, kind: 'refused' });
+  expect(f.logs.at(-1)).toContain('(rate)');
+  expect(helperCall).toBe(call.id);
+
+  expect(await invoke({ action: 'stop', permit })).toEqual({ ok: true, value: { ok: true } });
+  expect(helperCall).toBeUndefined();
+  expect(await invoke({ action: 'stop', permit })).toEqual({ ok: true, value: { ok: false } });
 });

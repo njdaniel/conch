@@ -93,7 +93,7 @@ import { applyAppearance, defaultAppearance, type AppearancePreferences } from '
 import { forgetFileNames, storedName } from './spoilerFiles';
 
 const noUnread: ReadonlyMap<string, number> = new Map();
-const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal) => connectPrivateCall(grant, signal) };
+const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal, onDisconnected) => connectPrivateCall(grant, signal, onDisconnected) };
 const checkingAudience = 'Checking who this draft goes to…';
 const audienceGone = 'Who this draft was for is no longer available. Choose who it goes to before sending.';
 
