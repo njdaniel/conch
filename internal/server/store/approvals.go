@@ -615,6 +615,8 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 		return err
 	}
 	if gated {
+		// The HTTP handler names the deciding credential on every
+		// authenticated decision (store callers in tests may not).
 		if credID, ok := ctx.Value(decidingCredentialKey{}).(int64); ok {
 			issuer, foreign, err := credentialIssuerTx(ctx, tx, credID, principalID)
 			if err != nil {

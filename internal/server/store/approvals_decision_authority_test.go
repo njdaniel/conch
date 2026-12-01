@@ -195,8 +195,12 @@ func TestDecisionTimeAuthority(t *testing.T) {
 	})
 
 	t.Run("a sign-in link's credential is its maker's act-as", func(t *testing.T) {
+		// The real path (security review of #2294): operator quinn makes a
+		// sign-in link for member alice and redeems it; alice is later
+		// promoted and seated; quinn is demoted. The redeemed credential
+		// (issued_by NULL, the maker on the link) is quinn's act-as, and
+		// quinn no longer holds manage_members, so it cannot decide.
 		f := newAIAdminFixture(t)
-		f.seatDecider(t, f.op.ID)
 		quinn, err := f.s.CreatePrincipal(ctx, PrincipalHuman, "quinn")
 		if err != nil {
 			t.Fatal(err)
@@ -204,27 +208,29 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		if _, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, quinn.ID, RoleOperator, nil); err != nil {
 			t.Fatal(err)
 		}
-		// A credential redeemed from quinn's sign-in link: issued_by NULL,
-		// the maker recorded on the link.
-		cred, _, err := f.s.CreateCredential(ctx, "system", f.op.ID, "from a sign-in link", nil)
+		now := time.Now()
+		link, err := f.s.CreateSignInLink(ctx, principalActor(quinn.ID), quinn.ID, f.alice.ID, schema.CreateSignInLinkRequestV1{}, now)
 		if err != nil {
 			t.Fatal(err)
 		}
-		now := time.Now().UnixMilli()
-		if _, err := f.s.db.ExecContext(ctx, "UPDATE credentials SET issued_by = NULL, self_made = 0 WHERE id = ?", cred.ID); err != nil {
+		redeemed, err := f.s.RedeemSignInLink(ctx, HashSignInLinkCode(link.Code), now)
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.s.db.ExecContext(ctx,
-			"INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, used_at, credential_id) VALUES ('h', ?, ?, ?, ?, ?, ?)",
-			f.op.ID, quinn.ID, now, now+60000, now, cred.ID); err != nil {
+		if _, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, f.alice.ID, RoleOperator, nil); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := f.s.db.ExecContext(ctx, "UPDATE principals SET disabled_at = ? WHERE id = ?", now, quinn.ID); err != nil {
+		f.seatDecider(t, f.alice.ID)
+		if _, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, quinn.ID, RoleMember, nil); err != nil {
 			t.Fatal(err)
 		}
+		// The approval targets someone other than alice.
+		save := f.alice
+		f.alice = f.op
 		a := f.gatedApproval(t, f.agent.ID, 1)
-		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, cred.ID), a.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
-			t.Fatalf("decision with a disabled maker's sign-in link credential: err = %v, want ErrActAsDecision", err)
+		f.alice = save
+		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, redeemed.Credential.ID), a.ID, f.alice.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
+			t.Fatalf("decision with quinn's sign-in link credential after quinn's demotion: err = %v, want ErrActAsDecision", err)
 		}
 	})
 

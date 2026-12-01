@@ -69,11 +69,35 @@ func TestDecisionTimeAuthorityFullChain(t *testing.T) {
 		t.Fatalf("grant operators change_server_settings: %v", err)
 	}
 
+	// Over HTTP: a credential operator quinn issued for opal, after quinn is
+	// demoted (and so lacks change_server_settings), is refused: no one
+	// approves through a credential they made what they could not approve.
+	quinn, err := d.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "quinn")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.ExecContext(ctx, "UPDATE principals SET role = 'operator' WHERE id = ?", quinn.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, quinnTok, err := d.srv.store.CreateCredential(ctx, "system", quinn.ID, "own", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := d.do(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", opal.ID), quinnTok, `{"label":"quinn made this"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("quinn issues a credential for opal = %d %s", rec.Code, rec.Body)
+	}
+	byQuinn := decodeBody[schema.CreateCredentialResponseV1](t, rec).Token
+	if rec := d.do(t, "PUT", fmt.Sprintf("/v1/principals/%d/role", quinn.ID), d.rootTok, `{"role":"member"}`); rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+		t.Fatalf("demote quinn = %d %s", rec.Code, rec.Body)
+	}
+	assertErrorBody(t, d.do(t, "POST", decide, byQuinn, approve), http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
+
 	// A credential the owner issued for opal (how approvers get CLI
 	// credentials) decides now that she holds the permission; quorum 1
 	// resolves. (A credential whose issuer could not approve the action is
 	// refused: the store test covers it.)
-	rec := d.do(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", opal.ID), d.rootTok, `{"label":"issued for opal"}`)
+	rec = d.do(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", opal.ID), d.rootTok, `{"label":"issued for opal"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("owner issues a credential for opal = %d %s", rec.Code, rec.Body)
 	}
