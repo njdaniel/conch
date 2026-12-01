@@ -4,7 +4,7 @@
 // is dropped by the reducer, so switching conversations, accounts or servers
 // can never show another conversation's messages (no matter what is late).
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
-import { newClientNonce } from '../api';
+import { newClientNonce, onCredentialReplacing } from '../api';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame } from './api';
 import { canRetrySend, merge, ordered, pendingSends, revisionOf, settle, type Held, type Pending, type PendingSends } from './model';
@@ -288,9 +288,18 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       setVisible(visibleNow);
       if (visibleNow) sync();
     };
+    // A credential replaced: a retry waiting on its timer was meant for the
+    // old one; drop it and read again under the new.
+    const stopReplacing = onCredentialReplacing((event) => {
+      if (event.phase !== 'end' || !event.rotated) return;
+      if (recovery.timer !== null) window.clearTimeout(recovery.timer);
+      recovery.timer = null;
+      sync();
+    });
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
     return () => {
+      stopReplacing();
       recovery.active = false;
       if (recovery.timer !== null) window.clearTimeout(recovery.timer);
       recovery.timer = null;

@@ -3531,12 +3531,27 @@ async function authedFile(send: (token: string) => Promise<Response>, signal?: A
 }
 
 // DMs and private calls use the same credential and refusal handling as channels.
+// Each request first waits out a write that replaces the credential (a password
+// change, issue #2312): a re-read, a retry or a poll made meanwhile would carry
+// the credential that write is about to revoke, a request known to fail. It
+// then reads the credential in force when it is sent, never one it held before.
 export const dmTransport = {
-  read: <T>(request: Call, check: Validator<T>, signal: AbortSignal) => authed(request, check, true, signal),
-  write: (request: Call, body: unknown, signal: AbortSignal) => authedSend(request, body, false, signal),
-  upload: (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal) =>
-    authedFile((token) => platform.http.upload(request, token, mediaType, bytes, signal), signal),
-  download: (request: Call, signal: AbortSignal) => authedFile((token) => platform.http.download(request, token, signal), signal),
+  read: async <T>(request: Call, check: Validator<T>, signal: AbortSignal) => {
+    await holdSockets();
+    return authed(request, check, true, signal);
+  },
+  write: async (request: Call, body: unknown, signal: AbortSignal) => {
+    await holdSockets();
+    return authedSend(request, body, false, signal);
+  },
+  upload: async (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal) => {
+    await holdSockets();
+    return authedFile((token) => platform.http.upload(request, token, mediaType, bytes, signal), signal);
+  },
+  download: async (request: Call, signal: AbortSignal) => {
+    await holdSockets();
+    return authedFile((token) => platform.http.download(request, token, signal), signal);
+  },
 } as const;
 
 // The request builders and route availability for DMs and private calls.

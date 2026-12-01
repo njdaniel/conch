@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   changePassword,
+  dmRequest,
+  dmTransport,
   channelAuthors,
   claimVoiceShare,
   createVoiceViewer,
@@ -60,6 +62,7 @@ import { PrivateCalls } from './calls/controller';
 import { dmApi } from './dm/api';
 import { fixture } from './dm/testkit';
 import type { PrivateCallResponseV1, PrivateCallSnapshotV1 } from './schema/generated';
+import { dmSnapshotV1 } from './schema/generated';
 import { firstDelay, silenceTimeout } from './state/feed';
 
 afterEach(async () => {
@@ -1590,6 +1593,23 @@ describe('a credential replaced while a call was out', () => {
     opened[0]?.onclose?.({ code: 1008, reason: revokedClose });
     opened[1]?.onclose?.({ code: 1008, reason: revokedClose });
     expect(closes).toEqual([1006, 1006, 1008]);
+  });
+
+  // Issue #2312: a DM read or retry made while the change is out would carry the
+  // credential the change is about to revoke. It waits for the answer and is sent
+  // with the one in force then.
+  it('holds a DM request while the change is out and sends it with the new credential', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+    change.give(json(rotated));
+    expect((await changed).ok).toBe(true);
+    await read;
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([`Bearer ${rotatedToken}`]);
   });
 
   function openVoice() {
