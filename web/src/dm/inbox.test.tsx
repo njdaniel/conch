@@ -11,11 +11,11 @@ import type { DMPreferencesV1, DMReadStateV1, ListDMMessagesResponseV1 } from '.
 import { ProfileCard } from '../ProfileCard';
 import { initialChannels } from '../state/channels';
 import { useVoice } from '../voice/useVoice';
-import { createDmSession, dmApi, type DmApi } from './api';
+import { createDmSession, dmApi, type DmApi, type DmFrame } from './api';
 import { DmContextProbe } from './probe';
 import { DmInbox } from './DmInbox';
 import { DmProvider } from './DmContext';
-import { mergeRow, staleMix } from './useDmInbox';
+import { mergeRow, mixedAxes } from './useDmInbox';
 import { DmRoute, type DmConversationView } from './DmRoute';
 import { canMessage } from './MessageAction';
 import { conversation, fake, fixture, later, me, peerMessage, snapshot } from './testkit';
@@ -247,15 +247,39 @@ describe('the inbox', () => {
     expect(await screen.findByText(/No direct messages yet/)).toBeDefined();
   });
 
-  it('keeps a newer read mark from a snapshot when a frame has moved the revision on', () => {
-    const held = { ...conversation(), revision: 7, last_read_id: 4305, unread: 4 };
-    const incoming = { ...conversation(), revision: 6, last_read_id: 4310, unread: 0 };
-    const merged = mergeRow(held, incoming);
-    expect(merged).toMatchObject({ revision: 7, last_read_id: 4310 });
-    expect(staleMix(held, incoming)).toBe(true);
-    // The other way round: the held read mark is the newer, the snapshot's messages are.
-    expect(mergeRow({ ...held, last_read_id: 4320, unread: 0, revision: 6 }, { ...incoming, revision: 8, last_read_id: 4310, unread: 2 }))
-      .toMatchObject({ revision: 8, last_read_id: 4320, unread: 0 });
+  // [revision, read mark, unread] of the row held, of the snapshot's row, of the
+  // merge, and whether the snapshot is behind on one axis and ahead on the other.
+  it.each([
+    { name: 'an own send or an edit moved the revision while the snapshot was out', held: [7, 4310, 0], incoming: [6, 4310, 0], merged: [7, 4310, 0], mixed: false },
+    { name: 'a peer message was counted locally while the snapshot was out', held: [7, 4305, 2], incoming: [6, 4305, 1], merged: [7, 4305, 2], mixed: false },
+    { name: 'a read mark answer is newer than the snapshot at the same revision', held: [6, 4310, 0], incoming: [6, 4305, 1], merged: [6, 4310, 0], mixed: false },
+    { name: 'the snapshot is newer on both', held: [6, 4305, 1], incoming: [8, 4310, 0], merged: [8, 4310, 0], mixed: false },
+    { name: 'the snapshot is the same', held: [6, 4305, 1], incoming: [6, 4305, 1], merged: [6, 4305, 1], mixed: false },
+    { name: 'the snapshot differs only in unread at the same revision', held: [6, 4305, 1], incoming: [6, 4305, 3], merged: [6, 4305, 3], mixed: false },
+    { name: 'the snapshot is behind on messages and ahead on the read mark', held: [7, 4305, 4], incoming: [6, 4310, 0], merged: [7, 4310, 0], mixed: true },
+    { name: 'the snapshot is ahead on messages and behind on the read mark', held: [6, 4310, 0], incoming: [7, 4305, 2], merged: [7, 4310, 0], mixed: true },
+  ])('merges a snapshot row by field and never estimates unread: $name', ({ held, incoming, merged, mixed }) => {
+    const row = (r: number[]) => ({ ...conversation(), revision: r[0] ?? 0, last_read_id: r[1] ?? 0, unread: r[2] ?? 0 });
+    const result = mergeRow(row(held), row(incoming));
+    expect([result.revision, result.last_read_id, result.unread]).toEqual(merged);
+    expect(mixedAxes(row(held), row(incoming))).toBe(mixed);
+  });
+
+  it.each<{ name: string; frame: DmFrame; reads: number }>([
+    { name: 'an own message', frame: { type: 'message', message: { ...peerMessage(), id: 4311, revision: 7, author_id: me } }, reads: 1 },
+    { name: 'an edit', frame: { type: 'edited', frame: { schema: 'conch.dm_message_edited.v1' as const, message: { ...peerMessage(), id: 4310, revision: 7, edited_at: '2026-11-19T09:20:00.000Z' } } }, reads: 1 },
+    { name: 'a removal', frame: { type: 'removed', frame: { schema: 'conch.dm_message_removed.v1' as const, message: { ...peerMessage(), id: 4310, revision: 7, removed: true } } }, reads: 1 },
+    { name: 'a revision gap', frame: { type: 'message', message: { ...peerMessage(), id: 4399, revision: 9 } }, reads: 1 },
+    { name: 'a duplicate', frame: { type: 'message', message: { ...peerMessage(), id: 4310, revision: 6 } }, reads: 0 },
+    { name: 'a peer message at the next revision', frame: { type: 'message', message: { ...peerMessage(), id: 4311, revision: 7 } }, reads: 0 },
+  ])('reads the snapshot again for $name, or applies it locally only for a peer message', async ({ frame, reads }) => {
+    const f = fake();
+    render(provide(f.api, <DmInbox />));
+    await screen.findByRole('list', { name: 'Conversations' });
+    const before = vi.mocked(f.api.snapshot).mock.calls.length;
+    act(() => { f.frames(frame); });
+    await act(async () => {});
+    expect(vi.mocked(f.api.snapshot).mock.calls.length - before).toBe(reads);
   });
 
   it('applies two frames delivered in one tick, each seeing the one before', async () => {

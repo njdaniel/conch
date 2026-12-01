@@ -61,27 +61,38 @@ export function fitOf(held: DMConversationV1 | undefined, message: DMMessageV1):
   return message.revision === held.revision + 1 ? 'next' : 'gap';
 }
 
-// mergeRow joins a row held with the same conversation from a snapshot, each
-// field by its own recency. The message fields follow the higher revision; the
-// read fields follow the higher read mark (the snapshot wins a tie, as the
-// server's word); everything else (state, names) is the snapshot's, since a
-// local change of those is answered by the server's row and cancels any
-// snapshot older than it. A read mark moves without moving the revision, which
-// is why one rule for the whole row would lose one or the other.
+// The two things a row says that a snapshot and the stream can disagree on.
+// The revision counts messages, edits and removals; the read mark and the
+// unread count come only from the server (a snapshot, a read-mark answer),
+// except for the one local step below: a peer's new message at exactly the
+// next revision adds one. The client never estimates them in any other case.
+//
+// mergeRow joins the row held with the same conversation in a snapshot. The
+// message fields follow the higher revision. The read fields (last_read_id and
+// unread) are the held row's when it has the higher read mark, or the same
+// mark and the higher revision (its unread then counts the step above); else
+// the snapshot's. State and names are the snapshot's.
 export function mergeRow(held: DMConversationV1 | undefined, incoming: DMConversationV1): DMConversationV1 {
   if (held === undefined) return incoming;
-  const ahead = held.revision > incoming.revision;
-  const readNewer = held.last_read_id > incoming.last_read_id;
-  const base = ahead ? { ...incoming, revision: held.revision, last_message_id: held.last_message_id, last_message_at: held.last_message_at } : incoming;
-  if (readNewer) return { ...base, last_read_id: held.last_read_id, unread: held.unread };
-  // The snapshot's read mark with the changes that came after it by stream.
-  return ahead ? { ...base, unread: incoming.unread + (held.revision - incoming.revision) } : base;
+  const keepRead = held.last_read_id > incoming.last_read_id || (held.last_read_id === incoming.last_read_id && held.revision > incoming.revision);
+  const base = held.revision > incoming.revision
+    ? { ...incoming, revision: held.revision, last_message_id: held.last_message_id, last_message_at: held.last_message_at }
+    : incoming;
+  return keepRead ? { ...base, last_read_id: held.last_read_id, unread: held.unread } : base;
 }
 
-// A snapshot behind the row held on messages and ahead of it on the read mark:
-// the merge is an estimate, and one more read settles it.
-export const staleMix = (held: DMConversationV1 | undefined, incoming: DMConversationV1): boolean =>
-  held !== undefined && held.revision > incoming.revision && incoming.last_read_id > held.last_read_id;
+// mixedAxes: a snapshot behind the row held on one axis and ahead on the
+// other. Neither is the server's latest word, so the merge above is only a
+// holding answer and the snapshot is read again.
+export const mixedAxes = (held: DMConversationV1 | undefined, incoming: DMConversationV1): boolean =>
+  held !== undefined && (
+    (held.revision > incoming.revision && incoming.last_read_id > held.last_read_id) ||
+    (incoming.revision > held.revision && held.last_read_id > incoming.last_read_id)
+  );
+
+// A new message from the peer, not an edit, a removal or the viewer's own.
+export const peerMessage = (c: DMConversationV1, m: DMMessageV1): boolean =>
+  m.author_id === c.peer_id && m.edited_at === undefined && m.removed !== true;
 
 export function reduceInbox(state: InboxState, action: Action): InboxState {
   if (action.type === 'reset') return start(action.scope);
@@ -105,19 +116,18 @@ export function reduceInbox(state: InboxState, action: Action): InboxState {
         conversations: state.conversations.map((c) => (c.id === action.state.conversation_id && action.state.last_read_id >= c.last_read_id ? { ...c, last_read_id: action.state.last_read_id, unread: action.state.unread } : c)),
       };
     case 'advance': {
+      // The one local step: a peer's new message at the next revision.
       const { message } = action;
       return {
         ...state,
         conversations: state.conversations.map((c) => {
-          if (c.id !== message.conversation_id || fitOf(c, message) !== 'next') return c;
-          if (message.edited_at !== undefined || message.removed === true) return { ...c, revision: message.revision };
-          const incoming = message.author_id === c.peer_id && message.id > c.last_read_id;
+          if (c.id !== message.conversation_id || fitOf(c, message) !== 'next' || !peerMessage(c, message)) return c;
           return {
             ...c,
             revision: message.revision,
             last_message_id: Math.max(c.last_message_id, message.id),
             last_message_at: message.created_at,
-            unread: incoming ? c.unread + 1 : c.unread,
+            unread: message.id > c.last_read_id ? c.unread + 1 : c.unread,
           };
         }).sort(byRecent),
       };
@@ -150,7 +160,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
   }, [scope]);
   held.current = state;
 
-  const requests = useMemo(() => ({ revision: 0, open: 0, running: null as symbol | null, requested: false, active: false, timer: null as number | null, rechecks: 0 }), [api, scope]);
+  const requests = useMemo(() => ({ revision: 0, open: 0, running: null as symbol | null, requested: false, active: false, timer: null as number | null }), [api, scope]);
 
   // With the stream connected nothing polls, so a read that failed, or was
   // superseded, is tried again by itself until it lands.
@@ -158,6 +168,8 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
     if (requests.timer !== null || !requests.active) return;
     requests.timer = window.setTimeout(() => {
       requests.timer = null;
+      const { status } = held.current;
+      if (status === 'revoked' || status === 'unsupported' || status === 'own_sign_in_required') return;
       void refreshAgain();
     }, 5_000);
   }, [requests]);
@@ -167,6 +179,8 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
     if (failure === 'unauthorized' || failure === 'own_sign_in_required' || failure === 'forbidden' || failure === 'unsupported' || failure === 'not_found') {
       requests.open++;
       requests.requested = false;
+      if (requests.timer !== null) window.clearTimeout(requests.timer);
+      requests.timer = null;
       const status = failure === 'unauthorized' ? 'revoked' : failure === 'own_sign_in_required' ? failure : 'unsupported';
       act({ type: 'status', status });
     } else {
@@ -176,7 +190,17 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
   }, [act, requests, retrySoon]);
 
   const applyRows = useCallback(async (snapshot: DMSnapshotV1, isCurrent: () => boolean) => {
-    if (api === null || !isCurrent()) return;
+    // Never dropped: what supersedes a read says nothing about the rows, so
+    // they are read again.
+    const superseded = () => {
+      requests.requested = true;
+      void again.current();
+    };
+    if (api === null) return;
+    if (!isCurrent()) {
+      superseded();
+      return;
+    }
     act({ type: 'enabled', enabled: snapshot.dms_enabled });
     const rows = new Map(snapshot.conversations.map((c) => [c.id, c]));
     if (snapshot.more) {
@@ -185,7 +209,10 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         let cursor: string | undefined;
         for (;;) {
           const page = await api.list(state, cursor);
-          if (!isCurrent()) return;
+          if (!isCurrent()) {
+            superseded();
+            return;
+          }
           if (!page.ok) {
             fail(page.failure);
             return;
@@ -203,13 +230,15 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         }
       }
     }
-    if (!isCurrent()) return;
-    const mixed = [...rows.values()].some((c) => staleMix(held.current.conversations.find((h) => h.id === c.id), c));
+    if (!isCurrent()) {
+      superseded();
+      return;
+    }
+    const mixed = [...rows.values()].some((c) => mixedAxes(held.current.conversations.find((h) => h.id === c.id), c));
     act({ type: 'rows', conversations: [...rows.values()] });
-    // A snapshot older than the stream on one count: read again, a few times at most.
-    if (mixed && requests.rechecks++ < 3) void again.current();
-    else if (!mixed) requests.rechecks = 0;
-  }, [api, act, fail, requests]);
+    // Behind on one axis and ahead on the other: not the server's latest word.
+    if (mixed) retrySoon(() => again.current());
+  }, [api, act, fail, requests, retrySoon]);
 
   const refresh = useCallback(async () => {
     if (api === null || !requests.active) return;
@@ -255,14 +284,14 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         }
         case 'message':
         case 'edited': {
-          // Applied as it arrives when it is the next change of a conversation
-          // held; otherwise (a new conversation, a gap, a conversation that
-          // was archived) the snapshot says what the row is.
+          // The one change applied here is a peer's new message at exactly the
+          // next revision (one more unread). An own message, an edit, a gap, a
+          // conversation not held or not open: the snapshot says what the row is.
           const message = frame.type === 'message' ? frame.message : frame.frame.message;
           const row = held.current.conversations.find((c) => c.id === message.conversation_id);
           const fit = fitOf(row, message);
           if (fit === 'duplicate') return;
-          if (fit === 'next' && row?.state === 'open') act({ type: 'advance', message });
+          if (fit === 'next' && row?.state === 'open' && peerMessage(row, message)) act({ type: 'advance', message });
           else sync();
           return;
         }
