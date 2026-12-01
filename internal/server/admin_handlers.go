@@ -84,6 +84,23 @@ func (s *Server) adminDoorCaller(ctx context.Context, p store.Principal, subject
 		s.auditAgentDenial(ctx, p.ID, subject, schema.CapabilityAdminAct, 0, "no_admin_grant")
 		return c, doorRefuse(http.StatusForbidden, errForbidden.Code, errForbidden.Message)
 	}
+	// The grant runs only on a credential that stands on the agent's own
+	// provisioning, the host, an owner, or an issuer who still holds what the
+	// grant holds (issue #2286): act_as_members never reaches past the
+	// operator's own permissions. No credential on the request fails closed.
+	credID, hasCred := credentialIDFrom(ctx)
+	ok := false
+	if hasCred {
+		var cerr error
+		if ok, cerr = s.store.CredentialMayUseAgentGrant(ctx, credID, p.ID); cerr != nil {
+			slog.ErrorContext(ctx, "admin door: credential authority check failed", "principal", p.ID, "error", cerr)
+			return c, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+		}
+	}
+	if !ok {
+		s.auditAgentDenial(ctx, p.ID, subject, schema.CapabilityAdminAct, 0, "credential_issuer_lacks_grant")
+		return c, doorRefuse(http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+	}
 	c.manifest, c.admin = m, *m.Admin
 	return c, nil
 }

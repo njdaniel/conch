@@ -205,12 +205,22 @@ func removeAllMembershipsTx(ctx context.Context, tx execer, actor string, princi
 // owner mark (issue #788), must stay dead, as its credentials do. The token is
 // never read.
 func revokePrincipalHooksTx(ctx context.Context, tx execer, actor string, principalID int64, reason string, now time.Time) (int, error) {
+	return revokePrincipalHooksWhereTx(ctx, tx, actor, principalID, "", reason, now)
+}
+
+// revokePrincipalHooksWhereTx is revokePrincipalHooksTx narrowed by where, a
+// constant SQL condition over the hooks table, or "" for none
+// (foreignIssuedHookSQL, issue #2286).
+func revokePrincipalHooksWhereTx(ctx context.Context, tx execer, actor string, principalID int64, where, reason string, now time.Time) (int, error) {
+	if where != "" {
+		where = " AND (" + where + ")"
+	}
 	type hook struct {
 		id, channelID int64
 		label         string
 	}
 	rows, err := tx.QueryContext(ctx,
-		"SELECT id, channel_id, label FROM hooks WHERE principal_id = ? AND revoked_at IS NULL ORDER BY id", principalID)
+		"SELECT id, channel_id, label FROM hooks WHERE principal_id = ? AND revoked_at IS NULL"+where+" ORDER BY id", principalID)
 	if err != nil {
 		return 0, fmt.Errorf("store: list hooks of principal %d: %w", principalID, err)
 	}

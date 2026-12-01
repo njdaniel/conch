@@ -78,13 +78,24 @@ func revokePrincipalCredentialsTx(ctx context.Context, tx execer, actor string, 
 // operator's recovery revokes every credential but the one the request came
 // with (issue #708).
 func revokeCredentialsExceptTx(ctx context.Context, tx execer, actor string, principalID, except int64, reason, sessionCause string, now time.Time, ended *[]EndedRun) (int, error) {
+	return revokeCredentialsWhereTx(ctx, tx, actor, principalID, except, "", reason, sessionCause, now, ended)
+}
+
+// revokeCredentialsWhereTx is revokeCredentialsExceptTx narrowed by where, a
+// constant SQL condition over the credentials table (never built from input),
+// or "" for no narrowing. foreignIssuedCredentialSQL is the one such condition
+// today (issue #2286).
+func revokeCredentialsWhereTx(ctx context.Context, tx execer, actor string, principalID, except int64, where, reason, sessionCause string, now time.Time, ended *[]EndedRun) (int, error) {
+	if where != "" {
+		where = " AND (" + where + ")"
+	}
 	type live struct {
 		id    int64
 		label string
 	}
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, label FROM credentials
-		 WHERE principal_id = ? AND revoked_at IS NULL AND id <> ? ORDER BY id`,
+		 WHERE principal_id = ? AND revoked_at IS NULL AND id <> ?`+where+` ORDER BY id`,
 		principalID, except)
 	if err != nil {
 		return 0, fmt.Errorf("store: list live credentials: %w", err)
