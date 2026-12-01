@@ -200,9 +200,11 @@ export class PrivateCalls {
           (!joinable(call) && this.capture === intent.abort)) this.stopCapture();
         else intent.call = call.id;
       }
-    } else if (previous?.id !== call?.id || call?.selected_here !== true || !joinable(call) || (revisionChanged && this.view.media === 'joining')) {
-      // Browser startup uses a revision-bound grant. Joined audio stays
-      // connected as the same selected call advances from accepted to active.
+    } else if (previous?.id !== call?.id || call?.selected_here !== true || !joinable(call)) {
+      // A join in progress and joined audio both stay connected as the same
+      // selected call advances (accepted to active, any non-terminal revision
+      // bump, e.g. the peer entering the room). Only a different call, a
+      // terminal state or losing the selection ends them (#2302).
       this.stopCapture();
     }
     const problems = new Map(changes.problems ?? this.view.problems);
@@ -574,8 +576,9 @@ export class PrivateCalls {
     this.update({ media: 'joining', problems: this.problemsWith(call.id) });
     const stillBound = () => {
       const current = this.view.current;
-      return !binding.signal.aborted && !capture.signal.aborted && this.isCurrent(call) &&
-        current !== null && joinable(current) && current.selected_here && !this.view.pending.has(call.id) && !channelVoiceBusy();
+      // Same call, not same revision: a non-terminal bump never aborts (#2302).
+      return !binding.signal.aborted && !capture.signal.aborted && current !== null && current.id === call.id &&
+        joinable(current) && current.selected_here && !this.view.pending.has(call.id) && !channelVoiceBusy();
     };
 
     try {
@@ -586,7 +589,7 @@ export class PrivateCalls {
       );
       if (!stillBound()) return;
       if (grant === undefined || privateCallSessionV1(grant).length !== 0 || grant.call_id !== call.id ||
-        grant.revision !== call.revision || grant.identity !== `p${String(this.scope.account)}` ||
+        grant.revision < call.revision || grant.identity !== `p${String(this.scope.account)}` ||
         Date.parse(grant.expires_at) <= Date.now()) throw new Error('Call session binding changed');
       const handle = await media.connect(this.scope, grant, capture.signal, () => {
         if (this.capture !== capture) return;
