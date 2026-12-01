@@ -112,16 +112,21 @@ func (h *personHub) publishCallResnapshot(everyone bool, principalIDs ...int64) 
 		if _, ok := want[sub.principalID]; sub.gone || (!everyone && !ok) {
 			continue
 		}
-		if len(sub.queue) >= personQueueMax {
-			h.dropLocked(sub)
-			continue
-		}
-		sub.queue = append(sub.queue, personFrame{resnapshot: true})
+		sub.resnapshot = true
 		select {
 		case sub.wake <- struct{}{}:
 		default:
 		}
 	}
+}
+
+// takeResnapshot reports whether a re-read is owed and clears it.
+func (sub *personSub) takeResnapshot() bool {
+	sub.hub.mu.Lock()
+	defer sub.hub.mu.Unlock()
+	owed := sub.resnapshot && !sub.gone
+	sub.resnapshot = false
+	return owed
 }
 
 // resyncPrivateCall re-reads the person's call view after a directory
@@ -136,7 +141,9 @@ func (p *personStream) resyncPrivateCall(ctx context.Context) bool {
 		return p.closePrivateCallReadError(ctx, err)
 	}
 	switch {
-	case snap.Call == nil && p.call == nil:
+	case snap.Call == nil && (p.call == nil || p.call.State.Terminal()):
+		// Nothing live to show or to take away: the read holds live calls
+		// only, so an ended call this socket still remembers is not news.
 		return true
 	case snap.Call != nil && p.call != nil && snap.Call.ID == p.call.ID && snap.Call.Revision == p.call.Revision && snap.Call.State == p.call.State:
 		return true

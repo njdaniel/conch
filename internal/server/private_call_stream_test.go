@@ -525,3 +525,55 @@ func TestPrivateCallStreamResnapshotsOnDirectoryVisibility(t *testing.T) {
 	}
 	assertStoredCallState(t, f, accepted.ID, schema.PrivateCallStateAccepted, accepted.Revision)
 }
+
+// TestPrivateCallStreamResnapshotCoalescesAndOrders: many owed re-reads cost
+// one snapshot, the re-read goes ahead of a call frame queued before it (a
+// hidden call is not sent), and a socket whose last call ended is told
+// nothing (issue #2282).
+func TestPrivateCallStreamResnapshotCoalescesAndOrders(t *testing.T) {
+	marker := func(f *authFixture, bob store.Principal, c *personClient) {
+		t.Helper()
+		if err := f.srv.person.publish(bob.ID, changedDoc(bob.ID, 42)); err != nil {
+			t.Fatal(err)
+		}
+		c.expectChanged(42)
+	}
+	tests := []struct {
+		name string
+		run  func(t *testing.T, f *authFixture, bob store.Principal, phone *personClient, call schema.PrivateCallV1)
+	}{
+		{"a hide ahead of a queued call frame sends one snapshot without the call", func(t *testing.T, f *authFixture, bob store.Principal, phone *personClient, call schema.PrivateCallV1) {
+			hidePrivateCallPeers(t, f)
+			f.srv.person.enqueue(bob.ID, personFrame{callID: call.ID, callRevision: call.Revision + 1})
+			for range 5 {
+				f.srv.person.publishCallResnapshot(false, bob.ID)
+			}
+			if got := phone.callSnapshot(); got.Call != nil {
+				t.Fatalf("snapshot disclosed %+v", got.Call)
+			}
+			marker(f, bob, phone) // a second snapshot or a call frame would come first
+		}},
+		{"an ended call is not news", func(t *testing.T, f *authFixture, bob store.Principal, phone *personClient, call schema.PrivateCallV1) {
+			if rec := f.do(t, "POST", "/v1/calls/"+call.ID+"/cancel", f.aliceTok, privateCallTestCommand(call, "cancel")); rec.Code != http.StatusOK {
+				t.Fatalf("cancel = %d %s", rec.Code, rec.Body)
+			}
+			var stop schema.PrivateCallStopRingingV1
+			phone.expectFrame(schema.PrivateCallStopRingingSchemaV1, &stop)
+			phone.expectCall(schema.PrivateCallStateSchemaV1, call.ID, 2, schema.PrivateCallStateCancelled, false)
+			f.srv.person.publishCallResnapshot(true)
+			marker(f, bob, phone)
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			f, bob, bobTok, _ := privateCallHTTPFixture(t)
+			base := wsTestServer(t, f.srv)
+			call := decodePrivateCallResponse(t, f.do(t, "POST", privateCallTestPair, f.aliceTok, `{"action_id":"ring"}`), http.StatusCreated).Call
+			phone, snap := dialPrivateCallStream(t, base, bobTok)
+			if snap.Call == nil {
+				t.Fatal("no initial call")
+			}
+			test.run(t, f, bob, phone, call)
+		})
+	}
+}
