@@ -450,6 +450,8 @@ export async function start(): Promise<void> {
       };
     },
     relaunch: () => {
+      // Never schedule a relaunch once a quit is under way.
+      if (quitting) return;
       app.relaunch();
       app.quit();
     },

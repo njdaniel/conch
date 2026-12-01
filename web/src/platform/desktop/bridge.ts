@@ -369,7 +369,8 @@ export interface ConchDesktopBridge {
   profileSwitch(id: string | null): Promise<boolean>;
   // Rechecks storage and retries a skipped saved sign-in.
   storageRetry(): Promise<ProfilesView>;
-  // Restarts Conch after the person chooses to try again in a new process.
+  // Quits Conch cleanly (even in close-to-tray mode) so the person can unlock
+  // the keyring and open Conch again; storage is chosen once per process.
   keyringQuit(): Promise<void>;
   // The "Keep me signed in on this computer" choice for the window in force
   // (issue #2077). Off keeps a member's sign-in in main's memory only.
