@@ -1727,6 +1727,24 @@ describe('a credential replaced while a call was out', () => {
     }
   });
 
+  // The bound runs from the start of the change (#2317): a read made after it
+  // has been out that long is not held again, and goes with the pinned credential.
+  it('sends a DM read made 31 s into a password change that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = await signedInToChange();
+      holding(silent, 'PUT', changing, memberToken);
+      void changePassword('the old one', 'a new one');
+      await vi.advanceTimersByTimeAsync(31_000);
+      const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      await read;
+      expect(auths(silent, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   function openVoice() {
     vi.stubGlobal('WebSocket', vi.fn(function () {
       return { close: vi.fn() };
