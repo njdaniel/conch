@@ -118,17 +118,6 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
     await waitFor(() => address.includes('\n'), 10_000, 'the private bus did not start');
     const busAddress = address.trim();
     const env = { ...base, DBUS_SESSION_BUS_ADDRESS: busAddress };
-    if (options.keyring === 'unlocked') {
-      // --unlock reads the login keyring's password on stdin and makes that
-      // keyring, unlocked, when there is none yet.
-      keyring = spawn('gnome-keyring-daemon', ['--foreground', '--unlock', '--components=secrets', `--control-directory=${control}`], { env, stdio: ['pipe', 'ignore', 'ignore'] });
-      keyring.stdin?.end(PASSPHRASE);
-      await waitFor(
-        () => spawnSync('busctl', ['--user', 'status', SERVICE], { env, stdio: 'ignore' }).status === 0,
-        10_000,
-        'the isolated Secret Service did not appear on the bus',
-      );
-    }
     const waitForLock = (locked: boolean): Promise<void> => waitFor(
       () => {
         const result = spawnSync('busctl', ['--user', 'get-property', SERVICE, COLLECTION, 'org.freedesktop.Secret.Collection', 'Locked'], { env, encoding: 'utf8', timeout: 3_000 });
@@ -137,6 +126,15 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
       10_000,
       locked ? 'the test keyring did not lock' : 'the test keyring did not unlock',
     );
+    const startUnlockedKeyring = async (): Promise<void> => {
+      // --unlock reads the password on stdin and opens the login keyring,
+      // creating it on the first start.
+      keyring = spawn('gnome-keyring-daemon', ['--foreground', '--unlock', '--components=secrets', `--control-directory=${control}`], { env, stdio: ['pipe', 'ignore', 'ignore'] });
+      keyring.stdin?.end(PASSPHRASE);
+      await waitForLock(false);
+    };
+    if (options.keyring === 'unlocked') await startUnlockedKeyring();
+
     // GNOME: a desktop name Chromium maps to its libsecret backend, as it does
     // COSMIC (measured with Electron 44 for #2077).
     return {
@@ -147,11 +145,10 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
         await waitForLock(true);
       },
       unlock: async () => {
-        const result = spawnSync('gnome-keyring-daemon', ['--unlock', '--components=secrets', `--control-directory=${control}`], {
-          env, input: PASSPHRASE, stdio: ['pipe', 'ignore', 'ignore'], timeout: 10_000,
-        });
-        if (result.status !== 0) throw new Error('the test keyring refused to unlock');
-        await waitForLock(false);
+        // --unlock applies at daemon startup. Reopen the existing collection
+        // from the same data directory and serve it on the same private bus.
+        await stopChild(keyring);
+        await startUnlockedKeyring();
       },
       stop,
     };

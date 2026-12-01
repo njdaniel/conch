@@ -322,8 +322,10 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
       const page = await addServer(run, proxy.origin);
       await expect(keep(page)).toBeChecked();
       await page.getByRole('button', { name: 'Desktop app', exact: true }).click();
-      await page.getByRole('radio', { name: 'Keep running in the tray' }).check();
+      const keepInTray = page.getByRole('radio', { name: 'Keep running in the tray' });
+      await keepInTray.click();
       await page.getByRole('button', { name: 'Yes, I can see it' }).click();
+      await expect(keepInTray).toBeChecked();
       await expect(page.getByRole('button', { name: 'Yes, I can see it' })).toHaveCount(0);
 
       // Keep the keyring available and fail only the impending vault write.
