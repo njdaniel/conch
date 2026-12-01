@@ -36,7 +36,7 @@ import type { CompatView, ProfileAddResult, ProfileNotice, ProfilesView, Profile
 import type { OperationId } from '../../../web/src/platform/operations.ts';
 import { parseServerAddress } from '../api/origin.ts';
 import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult, type Verdict } from '../compat.ts';
-import type { Classification, PutResult, SessionOnlyReason, Vault } from '../vault/vault.ts';
+import type { Classification, GetResult, PutResult, SessionOnlyReason, Vault } from '../vault/vault.ts';
 import type { TeardownHooks } from './hooks.ts';
 import { MAX_PROFILES, type Principal, type Profile, type ProfileStore } from './store.ts';
 import { Switcher, type Account, type Activation, type OpenSpec, type RestoreTarget, type SwitchReport } from './switch.ts';
@@ -738,14 +738,22 @@ export class ProfilesService {
         },
       });
     }
-    if (!run.ended) {
+    // A window that ended holding no credential (the keyring was locked at
+    // launch, whoami could not be reached, or a compatibility hold kept the
+    // saved sign-in sealed) leaves its entry in the vault, so that is read and
+    // revoked here as for an inactive profile (#2279).
+    if (!run.ended || (known === null && !this.#held.has(id))) {
       const bound = this.#deps.vaultBoundMs ?? VAULT_BOUND_MS;
+      const ending = revoke;
       let token = known ?? this.#held.get(id) ?? null;
       if (token === null) {
-        const got = await within(vault.get(id), bound);
+        const got = await within(vault.get(id).catch((): GetResult => ({ kind: 'unusable' })), bound);
         if (got.done && got.value.kind === 'found') token = got.value.secret;
       }
-      if (token !== null) revoke = this.#deps.revokeStored(profile.origin, token);
+      if (token !== null) {
+        const stored = token;
+        revoke = ending.then(() => this.#deps.revokeStored(profile.origin, stored), () => this.#deps.revokeStored(profile.origin, stored));
+      }
     }
     this.#held.delete(id);
     this.#unkept.delete(id);
@@ -789,6 +797,7 @@ export class ProfilesService {
     // wait its turn behind another switch, and then the activation it finds
     // current is not this one.
     const token = current.token();
+    const held = this.#held.get(id) ?? null;
     const report = await this.#switcher.switchTo(profile, {
       reason: 'sign-out',
       afterSockets: (old) => {
@@ -796,6 +805,14 @@ export class ProfilesService {
         // the storage says. Neither is waited for here.
         if (old === current) revoke = old.signOut();
         else if (token !== null && profile !== null) revoke = this.#deps.revokeStored(profile.origin, token);
+        // A window that held no credential may still have a saved sign-in
+        // sealed in the vault (#2279). Its read is issued here, before the
+        // purge below takes the profile's vault turn, so it sees the entry.
+        if (token === null && profile !== null) {
+          const ending = revoke;
+          const unloaded = this.#revokeUnloaded(profile, id, held);
+          revoke = ending.then(() => unloaded, () => unloaded);
+        }
         this.#held.delete(id);
         this.#unkept.delete(id);
         this.#unended.delete(id);
@@ -810,6 +827,27 @@ export class ProfilesService {
     if (result === 'unconfirmed') this.#setNotice('revocation-unconfirmed');
     else if (result === 'unsent') this.#setNotice('revocation-unsent');
     return result;
+  }
+
+  // revokeUnloaded ends, at the server, the sign-in of a window that held no
+  // credential when it was ended. The saved one is read through the vault
+  // (the same checks as a restore) and goes to revokeStored and nowhere else:
+  // it is never logged. 'ended' when nothing was saved; 'unsent' when the
+  // entry could not be read (keyring locked, unusable, removed unread), so the
+  // person is told how to end it elsewhere. The read is issued before this
+  // returns, so callers can start the purge right after.
+  #revokeUnloaded(profile: Profile, id: string, held: string | null): Promise<'ended' | 'unconfirmed' | 'unsent'> {
+    const reading = held !== null
+      ? Promise.resolve<GetResult>({ kind: 'found', secret: held })
+      : within(this.#deps.vault.get(id).catch((): GetResult => ({ kind: 'unusable' })), this.#deps.vaultBoundMs ?? VAULT_BOUND_MS).then(
+          (r): GetResult => (r.done ? r.value : { kind: 'unusable' }),
+        );
+    return reading.then(async (got) => {
+      if (got.kind === 'absent') return 'ended';
+      if (got.kind !== 'found') return 'unsent';
+      const r = await within(this.#deps.revokeStored(profile.origin, got.secret).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+      return r.done ? r.value : 'unconfirmed';
+    });
   }
 
   // signedIn is called after a sign-in the active window just completed. It
