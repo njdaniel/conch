@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # android-release-sign.sh — sign the unsigned release APK with Conch's Android
-# release key (#2348), outside Gradle: release.yml's android job runs this in
-# the one step that receives the signing secrets, after Gradle has built
-# app-release-unsigned.apk with none of them in its environment.
+# release key (#2348), outside Gradle: release.yml's android-sign job runs
+# this in the one step that receives the signing secrets, on its own runner,
+# with apksigner and zipalign from scripts/android-sign-tools.sh. The android
+# job built app-release-unsigned.apk, with no secrets, on another runner.
 #
 # usage: android-release-sign.sh <unsigned.apk> <signed.apk>
 #

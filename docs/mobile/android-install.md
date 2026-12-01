@@ -101,8 +101,8 @@ uninstall**. It lives on Nick's workstation, backed up offline (password
 manager plus an offline copy), and in the GitHub `release` environment.
 Until all of the below is done, every release fails, on purpose: the
 `android-release-guard` job lists each missing piece (the environment, its
-tag rule, its reviewer, the pinned fingerprint), and the `android` job's
-signing step names any missing secret. Before the next tag:
+tag rule, its reviewer, the pinned fingerprint), and the `android-sign`
+job's signing step names any missing secret. Before the next tag:
 
 1. Create the `release` environment first (**Settings → Environments → New
    environment**, name `release`): a job naming an environment that does not
@@ -142,10 +142,13 @@ signing step names any missing secret. Before the next tag:
    the certificate's SHA-256 (`keytool -list -v -keystore "$ks" | grep SHA256:`)
    and merge that.
 
-How release.yml uses them: Gradle and Metro build the APK unsigned, with no
-secret in their environment; then one step, the only one given the secrets,
-decodes the keystore into a private temporary file, signs with `zipalign`
-and `apksigner` (`scripts/android-release-sign.sh`), and shreds the keystore.
-The next step publishes the APK only if its one signer is the pinned
-certificate. That pin check is the real guard against a wrong key, the debug
-key included.
+How release.yml uses them: the `android` job builds the APK unsigned, with
+no environment and no secrets. A separate job, `android-sign`, the only one
+in the `release` environment, starts on a fresh runner from a fresh checkout
+of the tag, fetches its own hash-checked `apksigner`, `zipalign` and JDK
+(`scripts/android-sign-tools.sh`), and checks the unsigned APK's SHA-256
+against the one the build reported. Then one step, the only one given the
+secrets, decodes the keystore into a private temporary file, signs
+(`scripts/android-release-sign.sh`) and shreds the keystore. The next step
+passes the APK on only if its one signer is the pinned certificate. That pin
+check is the real guard against a wrong key, the debug key included.

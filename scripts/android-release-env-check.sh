@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # android-release-env-check.sh — is everything in place for release.yml's
-# android job to sign the APK (#2348)? release.yml's android-release-guard
-# job runs it, without secrets, before the android job may start: so that job
+# android-sign job to sign the APK (#2348)? release.yml's
+# android-release-guard job runs it, without secrets, before android-sign may
+# start: so that job
 # never runs in an unprotected environment, and GitHub never creates the
 # `release` environment unprotected on first use.
 #
@@ -17,7 +18,7 @@
 #   - it has a required reviewer;
 #   - mobile/android-release-cert.sha256 holds the real fingerprint, not the
 #     placeholder.
-# The secrets cannot be read from here; the android job's signing step names
+# The secrets cannot be read from here; android-sign's signing step names
 # any that is missing. The steps are in docs/mobile/android-install.md.
 set -euo pipefail
 
