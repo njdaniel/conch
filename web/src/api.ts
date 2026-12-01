@@ -3578,9 +3578,11 @@ export const dmTransport = {
     if (go !== 'ready') return { ok: false, failure: go === 'unauthorized' ? 'unauthorized' : 'network' };
     return authed(request, check, true, signal);
   },
-  write: async (request: Call, body: unknown, signal: AbortSignal): Promise<PostReply> => {
+  // A write that never went out says so ('unsent'), unlike 'none', which is no
+  // answer to one that did: the caller may tell the person it was not sent.
+  write: async (request: Call, body: unknown, signal: AbortSignal): Promise<PostReply | { readonly kind: 'unsent' }> => {
     const go = await readyToSend(signal);
-    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'none' };
+    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'unsent' };
     return authedSend(request, body, false, signal);
   },
   upload: async (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal): Promise<PostReply> => {

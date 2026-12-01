@@ -61,6 +61,7 @@ export type DmFailure =
   | 'own_sign_in_required' // an act-as credential
   | 'forbidden' // a route-level 403 outside the DM contact policy
   | 'rate_limited'
+  | 'not_sent' // the request never went out (the caller gave up, or the sign-in changed while it waited)
   | 'refused'; // anything else the server said no to
 
 export type DmResult<T> =
@@ -159,6 +160,7 @@ async function readResult<T>(request: DmCall, check: Validator<T>, signal: Abort
 }
 
 async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, check: Validator<unknown> | null, value: (parsed: unknown) => T): Promise<DmResult<T>> {
+  if (reply.kind === 'unsent') return { ok: false, failure: 'not_sent' };
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;

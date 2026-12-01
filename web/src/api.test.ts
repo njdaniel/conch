@@ -1664,6 +1664,43 @@ describe('a credential replaced while a call was out', () => {
     expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
   });
 
+  it('stops waiting at once when the caller gives up, and sends nothing', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const caller = new AbortController();
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, caller.signal);
+    const wrote = dmTransport.write(dmRequest.call('putDmPreferences'), { accept: 'everyone' }, caller.signal);
+    caller.abort();
+    // Answered while the change is still out.
+    expect(await asked).toEqual({ ok: false, failure: 'network' });
+    expect(await wrote).toEqual({ kind: 'unsent' });
+    change.give(json(rotated));
+    await changed;
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+    expect(auths(server, '/v1/dms/preferences')).toEqual([]);
+  });
+
+  // The credential pinned meanwhile is another sign-in's, not a rotation of the
+  // one the request started under: nothing is sent, and a message is told as not sent.
+  it('does not send as another sign-in that took the place of the credential, and a send says it was not sent', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    const message = dmApi.send(12, { body: 'hello', client_nonce: 'n1' });
+    await new Promise((r) => setTimeout(r, 20));
+    await signedInFrom(window.localStorage, otherMemberToken);
+    expect(await read).toEqual({ ok: false, failure: 'network' });
+    expect(await message).toEqual({ ok: false, failure: 'not_sent' });
+    const asked = vi.mocked(fetch).mock.calls.map(([input]) => (typeof input === 'string' ? input : ''));
+    expect(asked.some((path) => path.startsWith('/v1/dms/'))).toBe(false);
+    change.give(json(rotated));
+    await changed;
+  });
+
   it('sends a DM request with the credential it has when the change fails, and never waits past the bound when it does not answer', async () => {
     const failed = await signedInToChange();
     const change = holding(failed, 'PUT', changing, memberToken);
