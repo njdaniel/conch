@@ -22,6 +22,9 @@ import type { IpcMain } from 'electron';
 import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
 import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
+import type { PrivateCalls } from './voice/private-calls.ts';
+import type { PrivateCallIntent } from '../../web/src/platform/desktop/bridge.ts';
+import { validCallId } from '../shared/private-call.ts';
 import { validChannel, validDeviceName } from './voice/protocol.ts';
 import { operations } from '../../web/src/platform/operations.ts';
 import { channelOf, INVOKED_FUNCTIONS, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type InvokedFunction } from '../shared/bridge-names.ts';
@@ -80,6 +83,7 @@ export interface IpcDeps {
   readonly keyringQuit?: () => void;
   // Native voice (issue #1374): main's one owner of the helper.
   readonly voice: VoiceApi;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
   // The installed files replaced under the running app (issue #1600).
   readonly installed: InstalledApi;
   // Opening an invite link (issue #1591).
@@ -234,6 +238,7 @@ interface Handlers {
   readonly profiles: ProfilesApi;
   readonly keyringQuit: IpcDeps['keyringQuit'];
   readonly voice: VoiceApi;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
   readonly installed: InstalledApi;
   readonly invites: InvitesApi;
   readonly notifications: NotificationsApi;
@@ -248,6 +253,7 @@ interface Handlers {
   // Absent (the switch off): a share-sound function never reaches its run.
   readonly shareSound: ShareSoundApi | null;
   readonly document: number;
+  readonly currentDocument: () => boolean;
   readonly arm: () => boolean;
 }
 
@@ -409,6 +415,21 @@ function parseReplace(args: readonly unknown[]): readonly unknown[] | null {
 }
 
 const oneBoolean = (args: readonly unknown[]): readonly unknown[] | null => (args.length === 1 && typeof args[0] === 'boolean' ? args : null);
+
+function parsePrivateCall(args: readonly unknown[]): readonly unknown[] | null {
+  const [request] = args;
+  if (args.length !== 1 || !isRecord(request) || typeof request.permit !== 'string' || !/^[a-f0-9]{32}$/u.test(request.permit)) return null;
+  const { action, call, conversation, leaveChannel } = request;
+  if (action === 'arm-invite') {
+    return hasExactKeys(request, ['action', 'permit', 'conversation']) &&
+      typeof conversation === 'number' && Number.isSafeInteger(conversation) && conversation > 0 ? args : null;
+  }
+  if (action === 'stop') return hasExactKeys(request, ['action', 'permit']) ? args : null;
+  if (typeof call !== 'string' || !validCallId(call)) return null;
+  if (action === 'start') return hasExactKeys(request, ['action', 'permit', 'call']) ? args : null;
+  return (action === 'arm-answer' || action === 'arm-join') && typeof leaveChannel === 'boolean' &&
+    hasExactKeys(request, ['action', 'permit', 'call', 'leaveChannel']) ? args : null;
+}
 
 function parseJoin(args: readonly unknown[]): readonly unknown[] | null {
   const [request] = args;
@@ -727,6 +748,17 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   // token, a path or a press: the talk key is read by the helper itself, and
   // nothing here starts a transmission. Join, retry and open-mic mode (which
   // transmits without a press) are the person's act alone.
+  privateCall: {
+    limit: 30,
+    maxBytes: 256,
+    parse: parsePrivateCall,
+    run: ({ privateCalls, currentDocument }, [request]) =>
+      privateCalls?.act(request as PrivateCallIntent, currentDocument) ?? { ok: false },
+    // Only arming spends a fresh gesture. Start and stop must carry that
+    // document's permit and can run when the server state arrives later.
+    // The rate limit covers arm and start. Stop only takes away access.
+    gesture: ([request]) => (request as PrivateCallIntent).action.startsWith('arm-'),
+  },
   voiceState: { limit: 600, maxBytes: 0, parse: none, run: ({ voice }) => voice.state() },
   voiceJoin: {
     limit: 20,
@@ -736,14 +768,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     gesture: true,
   },
   // The person's Leave ends the screen companion too (issue #1579): the page
-  // is told and the DELETE sent before the helper is asked to leave.
+  // is told and the DELETE sent before the helper is asked to leave. A
+  // private call ends on the server as its helper leaves.
   voiceLeave: {
     limit: 60,
     maxBytes: 0,
     parse: none,
-    run: async ({ voice, companion }) => {
+    run: async ({ voice, companion, privateCalls }) => {
       const ended = companion.end('leave');
-      const view = await voice.leave();
+      const view = await (privateCalls?.leaveVoice() ?? voice.leave());
       await ended;
       return view;
     },
@@ -994,14 +1027,18 @@ export class Ipc {
     if (typeof name !== 'string' || !(INVOKED_FUNCTIONS as readonly string[]).includes(name)) return this.#refuse('name');
     const fn = name as InvokedFunction;
     const spec = SPECS[fn];
-    if (this.#limits.get(fn)?.allow(this.#deps.now()) !== true) {
+    // A valid stop must reach the permit check even when the bucket is full.
+    const [request] = args;
+    const unlimitedStop = fn === 'privateCall' && isRecord(request) && request.action === 'stop'
+      ? spec.parse(args) : null;
+    if (unlimitedStop === null && this.#limits.get(fn)?.allow(this.#deps.now()) !== true) {
       // A burst of diagnostics should not flood the log with rate refusals.
       return this.#refuse('rate', fn !== 'reportVoiceDiagnostic');
     }
     if (!plain(args)) return this.#refuse('shape');
     if (JSON.stringify(args).length > spec.maxBytes + 2) return this.#refuse('size');
     const owned = this.#deps.owned();
-    const parsed = spec.parse(args);
+    const parsed = unlimitedStop ?? spec.parse(args);
     if (parsed === null) return this.#refuse('shape');
     // The share sound's family answers only where main's switch gave it a
     // handler; nothing is taken, and nothing runs, otherwise.
@@ -1018,6 +1055,8 @@ export class Ipc {
       if (!(spec.shareGrant === true && this.#deps.share?.takeGrant(owned) === true)) return this.#refuse('gesture');
     }
     try {
+      const gate = this.#deps.gate;
+      const document = gate.generation;
       const to: Handlers = {
         service: this.#deps.service,
         feeds: this.#deps.feeds,
@@ -1025,6 +1064,7 @@ export class Ipc {
         profiles: this.#deps.profiles,
         keyringQuit: this.#deps.keyringQuit,
         voice: this.#deps.voice,
+        ...(this.#deps.privateCalls === undefined ? {} : { privateCalls: this.#deps.privateCalls }),
         installed: this.#deps.installed,
         invites: this.#deps.invites,
         notifications: this.#deps.notifications,
@@ -1037,7 +1077,8 @@ export class Ipc {
         companion: this.#deps.companion ?? NO_COMPANION,
         reportVoiceDiagnostic: this.#reportVoiceDiagnostic,
         shareSound: this.#deps.shareSound ?? null,
-        document: this.#deps.gate.generation,
+        document,
+        currentDocument: () => gate === this.#deps.gate && gate.shows(document),
         arm: () => this.#deps.share?.arm(owned) ?? false,
       };
       return { ok: true, value: await spec.run(to, parsed) };

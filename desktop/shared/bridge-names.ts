@@ -82,6 +82,7 @@ export type ProfileFunction = (typeof PROFILE_FUNCTIONS)[number];
 export const VOICE_FUNCTIONS = [
   'voiceState',
   'voiceJoin',
+  'privateCall',
   'voiceLeave',
   'voiceRetry',
   'voiceSetMute',

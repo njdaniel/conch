@@ -4,6 +4,7 @@
 // releases (blur, hidden, pagehide).
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import * as api from '../api';
+import { usePrivateCalls } from '../calls/PrivateCallControls';
 import { isArchived } from '../archived';
 import { soundAudience, sounds, voiceSounds } from '../sounds';
 import { pageHiddenOnPhone } from '../phone';
@@ -182,6 +183,7 @@ function writeCamera(choice: Camera | null): void {
 
 // Every voice client this page made, for leaveVoice.
 const clients = new Set<VoiceClient>();
+const leaving = new Map<VoiceClient, Promise<void>>();
 
 // Whether this page is in voice now, on any client (Preview as member refuses
 // to start, and ends, while it is: issue #1517).
@@ -205,13 +207,41 @@ export function useInVoice(): boolean {
   return useSyncExternalStore(subscribeVoice, anyJoined);
 }
 
+// A client can publish its idle state while the room is still disconnecting.
+export function channelVoiceBusy(): boolean {
+  return leaving.size > 0 || anyJoined() || nativeVoiceBusy();
+}
+
+function nativeVoiceBusy(): boolean {
+  const status = platform.nativeVoice?.snapshot().status;
+  return status === 'starting' || status === 'running' || status === 'stopping';
+}
+
+export async function leaveVoiceForCall(): Promise<void> {
+  const native = platform.nativeVoice;
+  if (native !== undefined && nativeVoiceBusy()) {
+    const left = await native.leave();
+    if (!left.ok) throw new Error('Could not leave native channel voice');
+  }
+  await leaveVoice();
+  if (channelVoiceBusy()) throw new Error('Channel voice is still active');
+}
+
+function leaveChannelVoice(client: VoiceClient): Promise<void> {
+  const pending = leaving.get(client);
+  if (pending !== undefined) return pending;
+  const left = client.leave().finally(() => { leaving.delete(client); });
+  leaving.set(client, left);
+  return left;
+}
+
 // leaveVoice leaves voice on every client of the page, and resolves once each
 // has: the camera stopped and its claim released, naming it, the share
 // stopped, the last report sent. Signing out calls it first, while the
 // credential still works, so nothing of this person's voice or camera is
 // carried into the next identity (ADR-015, design §6.2).
 export async function leaveVoice(): Promise<void> {
-  await Promise.all([...clients].map((c) => c.leave()));
+  await Promise.all([...new Set([...clients, ...leaving.keys()])].map(leaveChannelVoice));
 }
 
 // The voice processing chosen for each microphone (issue #659), for as long
@@ -298,6 +328,7 @@ export interface VoiceControl {
   readonly secure: boolean;
   // What this browser can share, and with what sound.
   readonly features: ShareFeatures;
+  readonly privateAudioBusy?: boolean;
   readonly client: VoiceClient;
   readonly setTalkKey: (code: string) => void;
   // Sets the release delay, and keeps it for the tab.
@@ -334,6 +365,7 @@ export function useVoice({
   reachable: boolean;
   onUnauthorized: () => void;
 }): VoiceControl {
+  const privateCalls = usePrivateCalls();
   const clientRef = useRef<VoiceClient | null>(null);
   if (clientRef.current === null) {
     clientRef.current = new VoiceClient({
@@ -452,7 +484,7 @@ export function useVoice({
 
   // Signing out ends voice.
   useEffect(() => {
-    if (!signedIn) void client.leave();
+    if (!signedIn) void leaveChannelVoice(client);
   }, [signedIn, client]);
   useEffect(
     () => () => {
@@ -693,25 +725,25 @@ export function useVoice({
     joinedAt.current = channelsNow.current.find((c) => c.name === name)?.id ?? null;
   }, [client]);
   const join = useCallback((audio?: AudioContext | null) => {
-    if (channel === null) return;
+    if (channel === null || leaving.has(client) || privateCalls?.audioBusy()) return;
     // The meter's audio context is made in the click (issue #1794). A
     // shortcut waiting for presence supplies the context it already opened.
     const meterAudio = audio === undefined ? openAudio() : audio;
     note(channel);
     client.join(channel, { audio: meterAudio });
-  }, [channel, client, note]);
+  }, [channel, client, note, privateCalls]);
   const joinShortcut = useCallback((_presence: VoicePresence, audio: AudioContext | null) => {
     join(audio);
   }, [join]);
   const viewed = channels.find((candidate) => candidate.name === channel);
   useChannelJoin(viewed, signedIn && voiceAllowed && reachable && window.isSecureContext && joined === null && !isArchived(viewed), snapshot, joinShortcut, openAudio);
   const watchOnly = useCallback((beside = false) => {
-    if (channel === null) return;
+    if (channel === null || leaving.has(client) || privateCalls?.audioBusy()) return;
     note(channel);
     client.join(channel, { watchOnly: true, beside });
-  }, [channel, client, note]);
+  }, [channel, client, note, privateCalls]);
   const leave = useCallback(() => {
-    void client.leave();
+    void leaveChannelVoice(client);
   }, [client]);
 
   return {
@@ -722,6 +754,7 @@ export function useVoice({
     capturing,
     secure: window.isSecureContext,
     features,
+    privateAudioBusy: privateCalls?.audioBusy(),
     client,
     setTalkKey,
     setReleaseDelay,

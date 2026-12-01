@@ -3022,7 +3022,7 @@ export const openSocket: OpenSocket = (channel, after, events) =>
   connect('messages', 'messagesSocket', { channel, after: String(after), heartbeat: '1' }, events);
 
 // openPersonSocket opens the per-person stream (issue #2040): the signed-in
-// person's own DM frames, with no channel. It is not the channel events
+// person's own DM and private call frames, with no channel. It is not the channel events
 // socket and shares nothing with it; the frames are read by
 // state/personStream.ts. The address carries no channel and no session: the
 // server opens it only for a person's own credential, and tells the socket its
@@ -3530,7 +3530,7 @@ async function authedFile(send: (token: string) => Promise<Response>, signal?: A
   return { kind: 'none' };
 }
 
-// The DM adapter uses the same credential and refusal handling as channels.
+// DMs and private calls use the same credential and refusal handling as channels.
 export const dmTransport = {
   read: <T>(request: Call, check: Validator<T>, signal: AbortSignal) => authed(request, check, true, signal),
   write: (request: Call, body: unknown, signal: AbortSignal) => authedSend(request, body, false, signal),
@@ -3539,7 +3539,13 @@ export const dmTransport = {
   download: (request: Call, signal: AbortSignal) => authedFile((token) => platform.http.download(request, token, signal), signal),
 } as const;
 
-// The request builders and route availability for the direct-message adapter.
+// The request builders and route availability for DMs and private calls.
 // The operation table is read by this module and the platform alone (hygiene.test.ts).
 export const dmRequest = { call, queryOf, isOperationServed } as const;
 export type DmCall = Call;
+
+// getRandomValues also works on a plain-HTTP LAN origin.
+export function newClientNonce(): string {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+}

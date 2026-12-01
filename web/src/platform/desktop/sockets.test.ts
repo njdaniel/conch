@@ -1,7 +1,7 @@
 // The desktop's live feeds, as the client uses them: subscriptions of the
 // bridge, with no ticket, and the client's own feed state machine on top.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { openEventsSocket, openOccupancySocket, openSocket, openVoiceSocket, restore } from '../../api';
+import { openEventsSocket, openOccupancySocket, openPersonSocket, openSocket, openVoiceSocket, restore } from '../../api';
 import { Feed, firstDelay, type Clock, type FeedStatus } from '../../state/feed';
 import { parsePresence, sharers } from '../../voice/presence';
 import type { ConchDesktopBridge, FeedHandlers, FeedRequest } from './bridge';
@@ -109,6 +109,15 @@ const fixture = (name: string): unknown => {
 };
 
 describe('the desktop feed request', () => {
+  it('opens the signed-in person stream without channel parameters', async () => {
+    const subscriptions = install();
+    await signIn();
+    const opened = await openPersonSocket(events());
+    expect(opened.ok).toBe(true);
+    expect(subscriptions.map(({ feed }) => feed)).toEqual([{ kind: 'person' }]);
+    if (opened.ok) opened.value.close();
+    expect(subscriptions[0]?.unsubscribed).toBe(1);
+  });
   it.each<[Parameters<typeof feedOf>[0], Record<string, string>, FeedRequest | null]>([
     ['messagesSocket', { channel: 'general', after: '41', heartbeat: '1' }, { kind: 'messages', channel: 'general', after: 41 }],
     ['eventsSocket', { channel: 'general', session: '9' }, { kind: 'events', channel: 'general', session: 9 }],
@@ -259,4 +268,12 @@ describe('the client on the desktop', () => {
     expect(statuses).toEqual(['connecting', 'open', 'waiting', 'connecting', 'denied']);
     feed.stop();
   });
+});
+
+it('opens the per-person feed without a channel or a browser ticket', () => {
+  const subscriptions = install();
+  const handle = sockets.open('personSocket', {});
+  expect(subscriptions.map((sub) => sub.feed)).toEqual([{ kind: 'person' }]);
+  handle.close();
+  expect(subscriptions[0]?.unsubscribed).toBe(1);
 });

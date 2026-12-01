@@ -172,7 +172,7 @@ function trayRig(teardown?: () => Promise<void>) {
   });
   const tray: TrayController = new TrayController({
     createTray: () => { if (state.createFails) throw new Error('unavailable'); return icon; },
-    buildMenu: (items) => items, iconDir: 'icons', voice,
+    buildMenu: (items) => items, iconDir: 'icons', voice, leaveVoice: voice.leave,
     sharing: () => false, endCompanion: () => Promise.resolve(true), profile: () => 'Home',
     show: () => { state.hidden = false; }, hidden: () => state.hidden,
     quit: () => { ending = switcher.close({ reason: 'quit' }); },

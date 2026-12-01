@@ -15,6 +15,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, closeSync, copyFileSync, openSync, writeFileSync, writeSync } from 'node:fs';
 import type { Server, Socket } from 'node:net';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 
 import { expect } from 'vitest';
 
@@ -71,7 +72,8 @@ export interface Heard {
 }
 export interface Participants {
   rooms: number;
-  participants: { identity: string; sources: string[] }[];
+  room_names: string[];
+  participants: { identity: string; sources: string[]; room: string }[];
 }
 
 export async function ask<T>(method: string, path: string): Promise<T> {
@@ -130,6 +132,8 @@ export interface OwnerOptions {
   readonly who: Who;
   // Replaces the 30 s ceiling through the same extraArgs path.
   readonly ceilingSecs?: number;
+  // Ask the synthetic sink to report this test tone on stdout.
+  readonly countTone?: number;
 }
 
 // Owner is one desktop instance: its own scratch directories (runtime,
@@ -141,6 +145,7 @@ export class Owner {
   readonly children: ReturnType<typeof defaultSpawn>[] = [];
   readonly sockets: Socket[] = [];
   readonly views: NativeVoiceView[] = [];
+  readonly heard: (HeardLine & { speaker: string })[] = [];
   readonly service: VoiceService;
   readonly sup: Supervisor;
   readonly profileId: string;
@@ -164,6 +169,17 @@ export class Owner {
       spawn: (command, args, options) => {
         const child = defaultSpawn(command, args, options);
         this.children.push(child);
+        if (o.countTone !== undefined) {
+          createInterface({ input: child.stdout }).on('line', (line) => {
+            // Native libraries can also write to the helper's stdout.
+            if (!line.startsWith('{')) return;
+            const stat = JSON.parse(line) as { event?: string; speakers?: { speaker: string; frames: number; audible_frames: number; dominant_hz: number }[] };
+            if (stat.event !== 'stats') return;
+            for (const s of stat.speakers ?? []) {
+              this.heard.push({ at: Date.now(), speaker: s.speaker, frames: s.frames, audible: s.audible_frames, hz: s.dominant_hz });
+            }
+          });
+        }
         return child;
       },
       // The events connection's server side, so a test can close it.
@@ -194,7 +210,8 @@ export class Owner {
         kept.push(arg);
       }
       const ceiling = o.ceilingSecs === undefined ? [] : [CEILING_ARGS[0] ?? '', String(o.ceilingSecs)];
-      return start({ ...req, extraArgs: [...kept, ...ceiling, '--mic', `tone:${String(o.who.tone)}`, '--sink', 'count', '--test-key-device', this.fifo] });
+      const sink = o.countTone === undefined ? 'count' : `count:${String(o.countTone)}`;
+      return start({ ...req, extraArgs: [...kept, ...ceiling, '--mic', `tone:${String(o.who.tone)}`, '--sink', sink, '--test-key-device', this.fifo] });
     };
     this.service = new VoiceService({
       locked: () => false,

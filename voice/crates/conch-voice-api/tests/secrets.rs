@@ -14,17 +14,17 @@ use std::fmt::{Debug, Display};
 use std::time::Duration;
 
 use conch_voice_api::{
-    Audience, AudienceKind, Client, Error, ErrorBody, MuteKeyEventV1, PresenceEvent, Refusal,
-    Secret, ServerAddress, StreamEnd, Timestamp, VoiceControlAckV1, VoiceControlAckV2,
-    VoiceControlAckV3, VoiceControlCommand, VoiceControlCommandKindV3, VoiceControlErrorCode,
-    VoiceControlHelloV1, VoiceControlPipeAttachedV1, VoiceControlPlayback,
+    Audience, AudienceKind, Client, CommandV4, Error, ErrorBody, MuteKeyEventV1, PresenceEvent,
+    PrivateCallSession, Refusal, Secret, ServerAddress, StreamEnd, Timestamp, VoiceControlAckV1,
+    VoiceControlAckV2, VoiceControlAckV3, VoiceControlCommand, VoiceControlCommandKindV3,
+    VoiceControlErrorCode, VoiceControlHelloV1, VoiceControlPipeAttachedV1, VoiceControlPlayback,
     VoiceControlProtocolErrorV1, VoiceControlProtocolErrorV2, VoiceControlProtocolErrorV3,
     VoiceControlRefusal, VoiceControlShareAudio, VoiceControlShareAudioProblem,
     VoiceControlTalkMode, VoiceDevice, VoiceDevicesConfig, VoiceDevicesPipeWire, VoiceDevicesV1,
     VoiceParticipant, VoiceParticipantV2, VoicePresenceRoom, VoicePresenceRoomV2, VoicePresenceV1,
     VoicePresenceV2, VoiceRoomGrant, VoiceSessionResponseV1, VoiceShareAudioScope,
     VoiceTransmitReportV1, VoiceTransmitState, WhoAmIResponseV1, parse_command, parse_command_v2,
-    parse_command_v3, parse_event, parse_event_v2, parse_event_v3,
+    parse_command_v3, parse_command_v4, parse_event, parse_event_v2, parse_event_v3,
 };
 use serde_json::json;
 use support::{FAKE_TOKEN, Reply, Request, Step, Stub, client_for, released_port_url};
@@ -206,10 +206,36 @@ async fn every_public_type_can_be_printed_without_showing_a_secret() {
         audience: Some(Audience::net(3)),
     };
 
+    let private_session: PrivateCallSession = serde_json::from_value(json!({
+        "schema": "conch.private_call_session.v1",
+        "call_id": "k3Jx9dQ0mT7vB2nYw5LcRg", "revision": 2,
+        "livekit_url": "wss://voice.example", "identity": "p7",
+        "room": FAKE_ROOM, "token": FAKE_JOIN, "expires_at": stamp(),
+    }))
+    .unwrap();
+    let command = parse_command_v4(
+        json!({
+            "schema": "conch.voice_control.v4", "kind": "start", "id": 1,
+            "server": "https://conch.example", "call": "k3Jx9dQ0mT7vB2nYw5LcRg",
+            "principal_id": 7, "credential": "env", "muted": false, "deafened": false,
+            "token": FAKE_TOKEN,
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap();
+    let CommandV4::Start(start) = &command else {
+        panic!("the v4 call start was not read");
+    };
+
     let all = [
         debug("Secret", &Secret::new(FAKE_TOKEN)),
         debug("Secret (a room)", &Secret::new(FAKE_ROOM)),
         debug("VoiceRoomGrant", &grant),
+        debug("PrivateCallSession", &private_session),
+        debug("CommandV4", &command),
+        debug("StartV4", start),
+        debug("Destination", &start.destination),
         debug("VoiceSessionResponseV1", &session),
         debug("Vec<VoiceRoomGrant>", &session.rooms),
         debug("Option<&VoiceRoomGrant>", &session.channel_grant()),

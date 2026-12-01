@@ -350,7 +350,7 @@ impl Rig {
         let mic_names = Names::default();
         let sink_names = Names::default();
         let settings = Settings {
-            channel: CHANNEL.to_owned(),
+            destination: conch_voice_api::Destination::Channel(CHANNEL.to_owned()),
             // A tone that is never silent and never stops: whatever does not reach the
             // fake's audio source was stopped by the gate, not by there being nothing to send.
             open_mic: Box::new({

@@ -15,7 +15,7 @@ import { FEED_EVENTS } from '../../shared/bridge-names.ts';
 import { whoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { Client } from '../api/client.ts';
-import { Feeds, type Connect } from '../api/feeds.ts';
+import { Feeds, type Connect, type FeedsDeps } from '../api/feeds.ts';
 import type { Files } from '../files.ts';
 import { Service } from '../api/service.ts';
 import { Session } from '../api/session.ts';
@@ -39,6 +39,8 @@ export interface ActivationEnv {
   // What the session's guards need: the same ones installGuards gave the web
   // contents, so that a new partition keeps the clipboard and link rules.
   readonly guard: GuardDeps;
+  readonly personFrame?: FeedsDeps['personFrame'];
+  readonly personClosed?: FeedsDeps['personClosed'];
   readonly feedSamples: GeometricSampler<FeedDiagnosticKey>;
   readonly makeFiles: (client: Client, session: Session) => Files;
   readonly now: () => number;
@@ -90,6 +92,8 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
       session: identity,
       client,
       connect: env.connect,
+      ...(env.personFrame === undefined ? {} : { personFrame: env.personFrame }),
+      ...(env.personClosed === undefined ? {} : { personClosed: env.personClosed }),
       deliver: (document, event) => {
         const contents = owned();
         if (contents !== null && gate.shows(document)) window?.webContents.send(FEED_EVENTS, event);
