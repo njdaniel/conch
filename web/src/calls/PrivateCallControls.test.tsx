@@ -69,8 +69,12 @@ const validGrant = () => ({ ...session, identity: 'p5', expires_at: new Date(Dat
 
 function fakeAPI() {
   const subscribers: ((event: CallEvent) => void)[] = [];
+  let deliverySequence: (() => number) | undefined;
   const api = {
-    subscribe: vi.fn<PrivateCallAPI['subscribe']>((_scope, receive) => { subscribers.push(receive); }),
+    subscribe: vi.fn<PrivateCallAPI['subscribe']>((_scope, receive, _signal, sampling) => {
+      subscribers.push(receive);
+      deliverySequence = sampling;
+    }),
     current: vi.fn<PrivateCallAPI['current']>().mockResolvedValue(idle),
     invite: vi.fn<PrivateCallAPI['invite']>().mockResolvedValue(ok(outgoing)),
     action: vi.fn<PrivateCallAPI['action']>().mockResolvedValue(ok(accepted)),
@@ -80,7 +84,7 @@ function fakeAPI() {
   const emit = (event: CallEvent) => {
     act(() => { for (const receive of subscribers) receive(event); });
   };
-  return { api, emit, subscribers };
+  return { api, emit, subscribers, sequence: () => deliverySequence?.() };
 }
 
 function deferred<T>() {
@@ -1302,155 +1306,377 @@ describe('private call controls', () => {
     await act(async () => {});
   });
 
-  it('alerts for a new ringing frame after the current read confirms it', async () => {
+  it('alerts immediately for a first-seen ringing frame after an idle snapshot', async () => {
     const { api, emit } = fakeAPI();
-    const read = deferred<typeof idle>();
     const closeAlert = vi.fn();
     const alert = vi.fn(() => closeAlert);
-    api.current.mockReturnValueOnce(read.promise);
     render(<PrivateCallProvider scope={callee} options={{ api, alert }} channelVoice={noVoice}>
       <PrivateCallBanner />
     </PrivateCallProvider>);
 
     emit({ scope: callee, frame: { ...idle, taken_at: ringing.call.created_at } });
     emit({ scope: callee, frame: ringing });
-    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
-    expect(alert).not.toHaveBeenCalled();
-    await act(async () => { read.resolve(snapshot); await read.promise; });
     expect(button('Answer').disabled).toBe(false);
     expect(alert).toHaveBeenCalledExactlyOnceWith(callee);
+    expect(api.current).not.toHaveBeenCalled();
     emit({ scope: callee, frame: stopped });
     expect(closeAlert).toHaveBeenCalledOnce();
+    await act(async () => {});
   });
 
-  it('settles the live view and controls across 512 seeded call timelines', async () => {
-    const failures: { seed: number; error: unknown }[] = [];
-    for (let seed = 1; seed <= 512; seed++) {
+  it('keeps an active call when an older snapshot, frame, hint or reply arrives', async () => {
+    const { api, emit } = fakeAPI();
+    const reply = deferred<CallReply>();
+    api.action.mockReturnValueOnce(reply.promise);
+    render(controls(api));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    emit({ scope: callee, frame: active });
+    const oldRingSample = { ...snapshot, taken_at: '2026-11-19T10:00:16.000Z' };
+    for (const frame of [oldRingSample, { ...active, call: cancelled }, { ...stopped, state: 'cancelled' as const }]) {
+      emit({ scope: callee, frame });
+      expect(button('Hang up').disabled).toBe(true);
+      expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    }
+    await act(async () => { reply.resolve(ok(accepted)); await reply.promise; });
+    expect(button('Hang up').disabled).toBe(false);
+    expect(screen.getByText('Call in progress')).toBeDefined();
+    expect(api.current).not.toHaveBeenCalled();
+  });
+
+  it('re-samples a known omitted call that advances while its confirmation is pending', async () => {
+    const { api, emit } = fakeAPI();
+    const first = deferred<typeof idle>();
+    const second = deferred<typeof idle>();
+    api.current.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(controls(api));
+    emit({ scope: callee, frame: ringing });
+    emit({ scope: callee, frame: idle });
+    emit({ scope: callee, frame: ringing });
+    emit({ scope: callee, frame: active });
+    expect(api.current).toHaveBeenCalledOnce();
+    await act(async () => { first.resolve(snapshot); await first.promise; });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(api.current).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      second.resolve({ ...snapshot, call: active.call });
+      await second.promise;
+    });
+    expect(button('Hang up').disabled).toBe(false);
+    expect(screen.getByText('Call in progress')).toBeDefined();
+  });
+
+  it('keeps an existing call that advanced after an idle current read was sent', async () => {
+    const { api, emit } = fakeAPI();
+    const read = deferred<typeof idle>();
+    api.current.mockReturnValueOnce(read.promise);
+    render(controls(api));
+    // The socket lists the second ID and omits the first, whose replay
+    // requests confirmation while the second ID is already known.
+    emit({ scope: callee, frame: ringing });
+    emit({ scope: callee, frame: { ...snapshot, call: next, taken_at: next.created_at } });
+    emit({ scope: callee, frame: ringing });
+    expect(api.current).toHaveBeenCalledOnce();
+    emit({ scope: callee, frame: { ...active, call: { ...active.call, id: next.id, created_at: next.created_at } } });
+    await act(async () => {
+      read.resolve({ ...idle, taken_at: '2026-11-19T10:01:01.000Z' });
+      await read.promise;
+    });
+    expect(button('Hang up').disabled).toBe(false);
+    expect(screen.getByText('Call in progress')).toBeDefined();
+  });
+
+  it('settles the live view and controls across 1,024 seeded call timelines', async () => {
+    const failures: { seed: number; scenario: number; errors: string[] }[] = [];
+    for (let seed = 1; seed <= 1024; seed++) {
       const random = seededRandom(seed);
-      const role = random(2) === 0 ? 'caller' : 'callee';
+      const scenario = seed % 4;
+      const role = scenario === 1 || (scenario !== 0 && random(2) === 0) ? 'caller' : 'callee';
       const scope = role === 'caller' ? caller : callee;
-      const finish = [cancelled, declined, missed, ended, undefined][random(5)];
-      const answers = finish === ended || (finish === undefined && random(2) === 0);
-      const connects = answers && (finish === ended || random(2) === 0);
-      const phases = [ringing.call, ...(answers ? [accepted.call] : []), ...(connects ? [active.call] : [])];
-      const { api, emit } = fakeAPI();
-      const response = deferred<CallReply>();
-      api.invite.mockReturnValueOnce(response.promise);
-      api.action.mockReturnValueOnce(response.promise);
+      const selected = random(2) === 0;
+      const { api, emit, sequence } = fakeAPI();
       let controller!: PrivateCalls;
       const { container, unmount } = render(
-        <PrivateCallProvider scope={scope} options={{ api, alert: () => undefined }} channelVoice={noVoice}>
+        <PrivateCallProvider scope={scope} options={{ api, media: { connect: async () => {} }, alert: () => undefined }} channelVoice={noVoice}>
           <ObserveCalls observe={(calls) => { controller = calls; }} />
           <PrivateCallBanner conversationId={conversationId} />
           <DMCallControls conversationId={conversationId} />
         </PrivateCallProvider>,
       );
+      const errors: string[] = [];
+      const check = (label: string, assertion: () => void) => {
+        try { assertion(); } catch (error) { errors.push(`${label}: ${String(error)}`); }
+      };
+      const step = async (
+        label: string, run: () => void | Promise<void>, expected: PrivateCallV1 | null | 'reconnecting', pending = false,
+      ) => {
+        await act(async () => { await run(); });
+        if (expected !== 'reconnecting') {
+          check(`${label} current`, () => { expect(controller.snapshot().current).toEqual(expected); });
+        }
+        check(`${label} controls`, () => {
+          const names = expected === null || expected === 'reconnecting' ? ['Call']
+            : expected.state === 'ringing' ? (role === 'caller' ? ['Cancel'] : ['Answer', 'Decline'])
+              : [...(expected.selected_here ? ['Join call'] : []), 'Hang up'];
+          const controls = [...container.querySelectorAll<HTMLButtonElement>('button')]
+            .filter((button) => button.textContent !== 'Dismiss');
+          expect(controls.map((button) => [button.textContent, button.disabled])).toEqual(
+            names.map((name) => [name, pending || expected === 'reconnecting']),
+          );
+        });
+      };
+
+      const callerSelected = scenario === 1 || scenario === 2 || selected;
+      const project = (call: PrivateCallV1): PrivateCallV1 => ({
+        ...call, role, selected_here: call.ended_at === undefined &&
+          (role === 'caller' ? callerSelected : call.state !== 'ringing' && selected),
+      });
+      const ring = project(ringing.call);
+      const answered = project(accepted.call);
+      const connected = project(active.call);
+      const secondRing = project({
+        ...next, created_at: '2026-11-19T10:08:00.000Z', ring_deadline: '2026-11-19T10:08:40.000Z',
+      });
+      const endedRing = project(cancelled);
+      const known = new Map<string, PrivateCallV1>();
+      let current: PrivateCallV1 | undefined;
+      let visible = true;
+      let time = Date.parse(ring.created_at) - 1;
+      const sample = (): typeof idle => ({ ...idle, taken_at: new Date(time).toISOString(), call: visible ? current : undefined });
+      type Connection = {
+        initial: { frame: typeof idle; sampledAt: number | undefined } | undefined;
+        seen: PrivateCallV1 | undefined;
+        queued: PrivateCallV1[];
+      };
+      let socket: Connection | undefined;
+      let recover: (() => CallEvent) | undefined;
+      const open = () => {
+        const frame = sample();
+        socket = { initial: { frame, sampledAt: sequence() }, seen: frame.call, queued: [] };
+        recover = undefined;
+      };
+      const disconnect = async () => {
+        // Closing drops the undelivered socket tail. HTTP requests and replies
+        // are still in flight. The retry can open before the recovery GET returns.
+        socket = undefined;
+        await step('disconnect', () => { emit({ scope, disconnected: true }); }, 'reconnecting');
+        const sampledAt = sequence();
+        recover = () => ({ scope, frame: sample(), sampledAt });
+      };
+      const commit = (call: PrivateCallV1) => {
+        time = Math.max(time + 1, Date.parse(call.ended_at ?? call.created_at));
+        known.set(call.id, call);
+        current = call.state === 'ringing' || call.state === 'accepted' || call.state === 'active' ? call : undefined;
+        socket?.queued.push(call);
+      };
+      const initial = async (expected: PrivateCallV1 | null, pending = false) => {
+        const event = socket?.initial;
+        if (socket === undefined || event === undefined) throw new Error('Missing initial socket snapshot');
+        socket.initial = undefined;
+        await step('initial socket snapshot', () => { emit({ scope, ...event }); }, expected, pending);
+      };
+      const sendQueued = async (
+        expected: PrivateCallV1 | null, { hintOnly = false, pending = false } = {},
+      ) => {
+        if (socket === undefined || socket.initial !== undefined) throw new Error('Socket must send its initial snapshot first');
+        const stream = socket;
+        for (const call of stream.queued.splice(0)) {
+          const seen = stream.seen?.id === call.id;
+          const terminal = call.ended_at !== undefined;
+          const selectedCredential = role === 'caller' ? callerSelected : selected && call.revision > 2;
+          const deliverable = () => known.get(call.id)?.revision === call.revision &&
+            (terminal ? seen || (selectedCredential && (stream.seen === undefined || stream.seen.ended_at !== undefined)) : visible);
+          // The server re-reads each queued revision, so a superseded update
+          // cannot be sent. Only a callee socket that saw the ring gets a hint.
+          if ((seen && (stream.seen?.revision ?? 0) >= call.revision) || !deliverable()) continue;
+          if (seen && role === 'callee' && stream.seen?.state === 'ringing' && call.revision === 2) {
+            const hint = { ...stopped, call_id: call.id, revision: call.revision, state: call.state };
+            await step(`stop hint ${call.state}`, () => { emit({ scope, frame: hint }); }, null);
+            if (hintOnly) return;
+            // The full state is authorized and read again after the hint.
+            if (!deliverable()) continue;
+          }
+          const frame = { ...(call.state === 'ringing' && role === 'callee' ? ringing : active), call };
+          await step(`socket ${call.state} r${String(call.revision)}`, () => { emit({ scope, frame }); },
+            terminal ? null : expected, pending);
+          stream.seen = call;
+        }
+      };
+
+      type Read = { response: ReturnType<typeof deferred<typeof idle>>; frame?: typeof idle };
+      const reads: Read[] = [];
+      let delaySample = false;
+      api.current.mockImplementation(() => {
+        const response = deferred<typeof idle>();
+        reads.push({ response, frame: delaySample ? undefined : sample() });
+        return response.promise;
+      });
+      api.history.mockImplementation(() => Promise.resolve({
+        calls: [...known.values()].filter((call) => call.ended_at !== undefined && (role === 'callee' || call.state !== 'missed')),
+      }));
+      const sampleReads = () => {
+        for (const read of reads) read.frame ??= sample();
+      };
+      const deliverReads = async (label: string, expected: PrivateCallV1 | null) => {
+        while (reads.length > 0) {
+          const [read] = reads.splice(random(reads.length), 1);
+          if (read?.frame === undefined) throw new Error('Current read must sample before delivery');
+          const { frame } = read;
+          await step(label, () => { read.response.resolve(frame); }, expected);
+        }
+      };
+      const invite = deferred<CallReply>();
+      api.invite.mockReturnValueOnce(invite.promise);
 
       try {
-        const createdAt = Date.parse(ringing.call.created_at);
-        let elapsed = -1;
-        const capture = (call?: PrivateCallV1): typeof idle => ({
-          schema: idle.schema, taken_at: new Date(createdAt + 1000 * elapsed++).toISOString(), call,
-        });
-        const viewOf = (call: PrivateCallV1): PrivateCallV1 => ({
-          ...call, role, selected_here: call.state === 'ringing' ? role === 'caller' : call.selected_here,
-        });
-        const frame = (call: PrivateCallV1) => ({ ...active, call });
-        const deliveries: (() => void | Promise<void>)[] = [];
-        const socket = (sample: typeof idle) => { deliveries.push(() => { emit({ scope, frame: sample }); }); };
-        let terminalReported = false;
-        const readHistory = (calls: PrivateCallV1[]) => {
-          const page = deferred<typeof history>();
-          api.history.mockReturnValueOnce(page.promise);
-          const read = controller.loadHistory(conversationId);
-          deliveries.push(async () => {
-            page.resolve({ calls });
-            await read;
-            if (calls.length > 0) terminalReported = true;
-          });
-        };
-        const initialRing = viewOf(ringing.call);
-        const lastPhase = viewOf(connects ? active.call : answers ? accepted.call : ringing.call);
-        let command: Promise<void> | undefined;
-        let reply: CallReply | undefined;
-
-        act(() => {
+        if (scenario === 0) {
+          // Blocker 1. An idle initial snapshot is followed by a new ID. If the
+          // client asks for confirmation, it samples this ring, never the next one.
+          open();
+          await initial(null);
+          commit(ring);
+          await sendQueued(ring);
+          if (random(2) === 0) {
+            commit(endedRing);
+            if (random(2) === 0) await sendQueued(null);
+            commit(secondRing);
+            await sendQueued(secondRing);
+            await deliverReads('A response after B rang', secondRing);
+            await step('settled without reconnect', () => {}, secondRing);
+          } else {
+            commit(answered);
+            if (random(2) === 0) await sendQueued(answered);
+            commit(connected);
+            await sendQueued(connected);
+            await deliverReads('ring response after acceptance', connected);
+            await step('settled without reconnect', () => {}, connected);
+          }
+        } else if (scenario === 1) {
+          // Blocker 2. The delayed invite reply asks about an omitted known
+          // call. Vary the GET sample against the next socket's opening sample.
+          open();
+          await initial(null);
+          let command: Promise<void> | undefined;
+          await step('send invite', () => { command = controller.invite(conversationId); commit(ring); }, null, true);
+          await disconnect();
+          open();
+          await initial(ring);
+          await disconnect();
+          visible = false;
+          open();
+          await initial(null, true);
+          visible = true;
+          delaySample = random(2) === 0;
+          await step('deliver invite reply', async () => { invite.resolve(ok({ call: ring })); await command; }, null);
+          check('known omitted ID needs confirmation', () => { expect(reads).toHaveLength(1); });
+          await disconnect();
+          if (delaySample) open();
+          const later = random(2) === 0 ? 0 : 1;
+          time += later;
+          if (!delaySample) open();
+          sampleReads();
+          if (random(4) === 0) await deliverReads('ring GET before reconnect snapshot', ring);
+          await initial(ring);
+          commit(answered);
+          if (random(2) === 0) await sendQueued(answered);
+          commit(connected);
+          await sendQueued(connected);
+          await deliverReads('old ring sample after active state', connected);
+          await step('settled at the active revision', () => {}, connected);
+        } else if (scenario === 2) {
           if (role === 'caller') {
-            command = controller.invite(conversationId);
-            reply = ok({ call: initialRing });
-          } else if (answers || finish === declined) {
-            emit({ scope, frame: ringing });
-            command = controller.act(initialRing, answers ? 'accept' : 'decline');
-            reply = ok({ call: viewOf(answers ? accepted.call : declined) });
+            // An initial socket sample can be delivered after an HTTP reply
+            // revealed a call that did not exist when that socket opened.
+            open();
+            let command: Promise<void> | undefined;
+            await step('send invite before snapshot delivery', () => { command = controller.invite(conversationId); commit(ring); }, null, true);
+            await step('invite reply before initial snapshot', async () => { invite.resolve(ok({ call: ring })); await command; }, ring);
+            await initial(ring);
+            await sendQueued(ring);
+            await step('settled with the new call', () => {}, ring);
+          } else {
+            // A current read can sample idle before a different ID first appears.
+            commit(ring);
+            open();
+            await initial(ring);
+            await disconnect();
+            visible = false;
+            open();
+            await initial(null);
+            visible = true;
+            delaySample = true;
+            commit(answered);
+            await sendQueued(null);
+            check('omitted call asks for a current read', () => { expect(reads).toHaveLength(1); });
+            commit(project(ended));
+            sampleReads();
+            commit(secondRing);
+            await sendQueued(secondRing);
+            await deliverReads('idle response after a new ring', secondRing);
+            await step('settled with the new call', () => {}, secondRing);
           }
-        });
-        deliveries.push(async () => {
-          if (reply !== undefined) response.resolve(reply);
-          await command;
-          if (role === 'callee' && finish === declined) terminalReported = true;
-        });
-
-        socket(capture());
-        for (const phase of phases.map(viewOf)) {
-          if (phase.state === 'accepted') elapsed = 12;
-          if (phase.state === 'active') elapsed = 15;
-          deliveries.push(() => { emit({ scope, frame: phase.state === 'ringing' && role === 'callee' ? ringing : frame(phase) }); });
-          socket(capture(phase));
-        }
-        if (role === 'callee' && answers) deliveries.push(() => { emit({ scope, frame: stopped }); });
-        // Access can hide a live call for one read and restore the same revision.
-        socket(capture());
-        socket(capture(lastPhase));
-        readHistory([]);
-        const terminalCall = finish === undefined ? undefined : viewOf(finish);
-        if (terminalCall?.ended_at !== undefined) {
-          elapsed = (Date.parse(terminalCall.ended_at) - createdAt) / 1000;
-          socket(capture());
-          if (role === 'callee' || finish !== missed) readHistory([terminalCall]);
-          // A disconnect can lose the terminal frame, leaving only a snapshot
-          // and any history the reader is allowed to see.
-          if (random(2) === 0) deliveries.push(() => {
-            emit({ scope, frame: frame(terminalCall) });
-            terminalReported = true;
+        } else {
+          commit(ring);
+          open();
+          await initial(ring);
+          const finish = [cancelled, declined, missed, ended][random(4)] ?? ended;
+          if (finish === ended) {
+            const response = deferred<CallReply>();
+            let command: Promise<void> | undefined;
+            if (role === 'callee' && selected) {
+              api.action.mockReturnValueOnce(response.promise);
+              await step('send answer', () => { command = controller.act(ring, 'accept'); }, ring, true);
+            }
+            commit(answered);
+            if (random(2) === 0) await sendQueued(answered, { pending: command !== undefined });
+            if (command !== undefined && random(2) === 0) {
+              await step('answer reply before active', async () => { response.resolve(ok({ call: answered })); await command; }, answered);
+              command = undefined;
+            }
+            commit(connected);
+            await sendQueued(connected, { pending: command !== undefined });
+            commit(project(finish));
+            await sendQueued(null);
+            if (command !== undefined) {
+              await step('answer reply after end', async () => { response.resolve(ok({ call: answered })); await command; }, null);
+            }
+          } else {
+            const terminal = project(finish);
+            commit(terminal);
+            const loseTail = role === 'callee' && random(2) === 0;
+            await sendQueued(null, { hintOnly: loseTail });
+            if (loseTail) {
+              await disconnect();
+              if (recover !== undefined && random(2) === 0) {
+                const response = recover();
+                await step('recovery GET after the lost full state', () => { emit(response); }, null);
+              } else {
+                open();
+                await initial(null);
+              }
+            }
+          }
+          await step('settled after the call ended', () => {}, null);
+          check('missed history projection', () => {
+            expect(container.querySelector('[aria-label="Missed calls"]') !== null).toBe(finish === missed && role === 'callee');
           });
         }
-        const truth = terminalCall === undefined && random(4) !== 0 ? lastPhase : undefined;
-        const settled = capture(truth);
-        api.current.mockResolvedValue(settled);
-
-        await act(async () => {
-          while (deliveries.length > 0) {
-            const [deliver] = deliveries.splice(random(deliveries.length), 1);
-            if (deliver === undefined) throw new Error('Missing scheduled delivery');
-            if (random(4) === 0) emit({ scope, disconnected: true });
-            await deliver();
-            if (terminalReported) expect(controller.snapshot().current).toBeNull();
-          }
-          emit({ scope, disconnected: true });
-          emit({ scope, frame: settled });
-          // A live replay after the final snapshot still needs confirmation
-          // when that snapshot omitted the call.
-          emit({ scope, frame: frame(lastPhase) });
-          expect(controller.snapshot().current).toEqual(truth ?? null);
-        });
-
-        expect(controller.snapshot().current).toEqual(truth ?? null);
-        const expectedControls = truth === undefined ? ['Call'] : truth.state !== 'ringing' ? ['Hang up']
-          : role === 'caller' ? ['Cancel'] : ['Answer', 'Decline'];
-        const controls = [...container.querySelectorAll<HTMLButtonElement>('button')];
-        expect(controls.map((control) => control.textContent)).toEqual(expectedControls);
-        expect(controls.every((control) => !control.disabled)).toBe(true);
+        check('all requested reads were delivered', () => { expect(reads).toHaveLength(0); });
       } catch (error) {
-        failures.push({ seed, error });
+        errors.push(String(error));
       } finally {
         unmount();
       }
+      if (errors.length > 0) failures.push({ seed, scenario, errors });
     }
-    const failedSeeds = failures.map(({ seed }) => seed).join(', ');
-    expect(failures.length, `Failed seeds: ${failedSeeds}\n${String(failures[0]?.error)}`).toBe(0);
-  }, 15_000);
+    const counts = Array.from({ length: 4 }, (_, scenario) => failures.filter((failure) => failure.scenario === scenario).length);
+    const examples = counts.flatMap((_, scenario) => failures.find((failure) => failure.scenario === scenario) ?? []);
+    expect(failures, `${String(failures.length)} failed seeds by scenario [${counts.join(', ')}]
+${JSON.stringify(examples, null, 2)}`)
+      .toHaveLength(0);
+  }, 30_000);
 
-  it('ignores an unseen late ring after an idle snapshot and keeps a missed call in the DM history', async () => {
+  it('confirms a previously seen ring after an idle snapshot and keeps a missed call in the DM history', async () => {
     const { api, emit } = fakeAPI();
     render(
       <PrivateCallProvider scope={callee} options={{ api }} channelVoice={noVoice}>
@@ -1458,9 +1684,14 @@ describe('private call controls', () => {
         <DMCallControls conversationId={conversationId} />
       </PrivateCallProvider>,
     );
+    emit({ scope: callee, frame: ringing });
+    expect(button('Answer').disabled).toBe(false);
     emit({ scope: callee, frame: { ...idle, taken_at: '2026-11-19T10:00:01.000Z' } });
+    // Clear the generic outcome for the earlier ring before a different missed call.
+    click('Dismiss');
     emit({ scope: callee, frame: ringing });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(api.current).toHaveBeenCalledOnce();
 
     const fresh = { ...missed, id: 'new-attempt', created_at: '2026-11-19T10:01:00.000Z', ended_at: '2026-11-19T10:01:40.000Z' };
     emit({ scope: callee, frame: { ...active, call: fresh } });

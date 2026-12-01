@@ -18,7 +18,7 @@ export interface CallScope {
 export type CallAction = 'accept' | 'decline' | 'cancel' | 'hangup';
 
 export type CallEvent = { readonly scope: CallScope } & (
-  | { readonly frame: PrivateCallFrame }
+  | { readonly frame: PrivateCallFrame; readonly sampledAt?: number }
   | { readonly accessLost: true }
   | { readonly disconnected: true }
 );
@@ -33,8 +33,9 @@ export type CallReply =
 
 export interface PrivateCallAPI {
   // Each subscription delivers validated frames in stream order, with a
-  // snapshot on reconnect. Access loss ends this signed-in binding.
-  subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal): void;
+  // snapshot on reconnect. Stamp snapshots with the controller's delivery
+  // sequence at socket open or recovery GET send. Access loss ends the binding.
+  subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal, deliverySequence?: () => number): void;
   // An idle snapshot omits call. A null response means access was lost.
   current(scope: CallScope, signal: AbortSignal): Promise<PrivateCallSnapshotV1 | null>;
   invite(scope: CallScope, conversation: number, request: InvitePrivateCallRequestV1, signal: AbortSignal): Promise<CallReply>;
@@ -92,8 +93,9 @@ async function readCurrent(_scope: CallScope, signal: AbortSignal): Promise<Priv
 }
 
 export const privateCallAPI: PrivateCallAPI = {
-  subscribe(scope, receive, signal) {
+  subscribe(scope, receive, signal, deliverySequence) {
     let recovery: AbortController | undefined;
+    let socketOpenedAt: number | undefined;
     const feed = new Feed({
       channel: '',
       after: () => 0,
@@ -110,10 +112,14 @@ export const privateCallAPI: PrivateCallAPI = {
       },
       onFrame: (raw) => {
         const parsed = parsePersonFrame(raw);
-        if (parsed?.kind === 'call') receive({ scope, frame: parsed.frame });
+        if (parsed?.kind === 'call') {
+          const { frame } = parsed;
+          receive({ scope, frame, sampledAt: frame.schema === 'conch.private_call_snapshot.v1' ? socketOpenedAt : undefined });
+        }
       },
       onStatus: (status) => {
         recovery?.abort();
+        socketOpenedAt = status === 'open' ? deliverySequence?.() : undefined;
         if (status === 'denied' || status === 'unauthorized') receive({ scope, accessLost: true });
         if (status !== 'waiting') return;
         receive({ scope, disconnected: true });
@@ -121,12 +127,13 @@ export const privateCallAPI: PrivateCallAPI = {
         // stream replaces this recovery read with its own reconnect snapshot.
         const read = new AbortController();
         recovery = read;
+        const sampledAt = deliverySequence?.();
         void withRequestDeadline(
           (signal) => readCurrent(scope, signal), undefined, read.signal,
         ).then((frame) => {
           if (read.signal.aborted || frame === undefined) return;
           if (frame === null) receive({ scope, accessLost: true });
-          else receive({ scope, frame });
+          else receive({ scope, frame, sampledAt });
         }).catch(() => {
           // The socket will retry and supply its own snapshot.
         });

@@ -135,7 +135,7 @@ describe('DM credential capability', () => {
     };
     const idle = { ...fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle'), taken_at: ring.call.created_at };
     const nextSnapshot = { ...idle, taken_at: nextRing.call.created_at, call: nextRing.call };
-    const current = vi.fn(() => json(nextSnapshot)).mockReturnValueOnce(json({ ...idle, call: ring.call }));
+    const current = vi.fn(() => json(nextSnapshot));
     const checkCommand = (init: RequestInit | undefined, revision: number) => {
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
       expect(init?.method).toBe('POST');
@@ -181,15 +181,16 @@ describe('DM credential capability', () => {
     expect(acceptRequest).toHaveBeenCalledTimes(1);
     expect(hangupRequest).toHaveBeenCalledTimes(1);
     expect(requests.mock.calls.some(([input]) => requestPath(input).endsWith('/session'))).toBe(false);
-    // Each ringing frame omitted by the last snapshot needs a current read.
-    expect(current).toHaveBeenCalledTimes(1);
+    // Both ringing frames introduce new IDs, so only the disconnect
+    // triggers a current read.
+    expect(current).not.toHaveBeenCalled();
     frame(nextRing);
     expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
-    expect(current).toHaveBeenCalledTimes(2);
+    expect(current).not.toHaveBeenCalled();
     act(() => { person?.onclose?.({ code: 1006 }); });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
     expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
-    expect(current).toHaveBeenCalledTimes(3);
+    expect(current).toHaveBeenCalledOnce();
     const reconnected = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate !== person && candidate.url.includes('/v1/events/person/ws'));
       expect(socket).toBeDefined();
