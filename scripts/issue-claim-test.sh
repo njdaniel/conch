@@ -118,7 +118,8 @@ setup_case() {
     for client in a b; do
         "$real_git" clone -q "$case_dir/origin.git" "$case_dir/$client"
         mkdir -p "$case_dir/$client/ops"
-        cp "$source_root/ops/issue-claim.sh" "$source_root/ops/conch-agent.sh" "$case_dir/$client/ops/"
+        cp "$source_root/ops/issue-claim.sh" "$source_root/ops/conch-agent.sh" \
+            "$source_root/ops/worktree-gc.sh" "$case_dir/$client/ops/"
     done
     printf '%s\n' '{"id":"fixture-issue","number":42,"title":"P0 fixture","state":"OPEN","url":"https://github.com/njdaniel/conch/issues/42","body":"## Files\n- src/fixture\n\n## Blocked by\nNothing.","labels":[],"comments":[],"closedByPullRequestsReferences":[]}' > "$MOCK/issue.json"
     printf '{"fields":[{"id":"field-discovered","name":"Status","options":[{"id":"opt-busy","name":"In Progress"},{"id":"opt-review","name":"Review"},{"id":"opt-backlog","name":"Backlog"},{"id":"opt-test","name":"Ready to test"}]}]}\n' > "$MOCK/fields.json"
@@ -208,12 +209,17 @@ transition a review 42 --agent lifecycle > "$MOCK/review"
 assert_option opt-review
 [[ -n $(ref_sha) ]]
 reject transition a complete 42 --agent lifecycle
+reject transition a review 42 --agent lifecycle --remove-worktree
+"$real_git" -C "$case_dir/a" worktree add -q -b issue-42/a "$case_dir/a work tree" origin/main 2>/dev/null
 mv "$MOCK/prs-open.json" "$MOCK/prs-merged.json"
-transition a complete 42 --agent lifecycle > "$MOCK/complete"
+jq 'map(. + {state:"MERGED"})' "$MOCK/prs-merged.json" > "$MOCK/prs-all.json"
+transition a complete 42 --agent lifecycle --remove-worktree > "$MOCK/complete"
 assert_option opt-test
 [[ -z $(ref_sha) ]]
 jq -e 'all(.labels[]; .name != "agent/in-progress")' "$MOCK/issue.json" >/dev/null
-printf 'ok: PR handoff and merged completion retain acceptance gate\n'
+[[ ! -e "$case_dir/a work tree" ]] || { cat "$MOCK/complete" >&2; exit 1; }
+grep -q '^Removed 1 worktree(s)' "$MOCK/complete"
+printf 'ok: PR handoff and merged completion retain acceptance gate; --remove-worktree removes it\n'
 
 setup_case
 claim a first > "$MOCK/claim"

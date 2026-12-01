@@ -11,7 +11,7 @@ Usage:
   bash ops/issue-claim.sh claim ISSUE --agent SESSION --branch BRANCH --files PATHS
   bash ops/issue-claim.sh resume ISSUE --agent SESSION
   bash ops/issue-claim.sh review ISSUE --agent SESSION
-  bash ops/issue-claim.sh complete ISSUE --agent SESSION
+  bash ops/issue-claim.sh complete ISSUE --agent SESSION [--remove-worktree]
   bash ops/issue-claim.sh release ISSUE --agent SESSION --reason REASON
   bash ops/issue-claim.sh status ISSUE
 
@@ -21,6 +21,8 @@ review requires an open PR on the recorded branch; complete requires a merged
 PR and sets Ready to test (never Done). release refuses linked/open PRs.
 Failed visibility updates retain the claim: repair access and use resume.
 No claim expires automatically. A dispatcher claims for restricted workers.
+complete --remove-worktree then removes the branch's worktree through
+ops/worktree-gc.sh with all its safety checks; a worktree it keeps is reported.
 CONCH_PROJECT_OWNER/CONCH_PROJECT_NUMBER default to njdaniel/14.
 USAGE
 }
@@ -31,8 +33,10 @@ action=$1 issue=$2
 shift 2
 case "$action" in claim|resume|review|complete|release|status) ;; *) usage >&2; exit 2 ;; esac
 [[ $issue =~ ^[1-9][0-9]*$ ]] || die 'ISSUE must be a positive integer'
-agent='' branch='' files='' reason=''
+agent='' branch='' files='' reason='' remove_worktree=false
+gc_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/worktree-gc.sh"
 while [[ $# -gt 0 ]]; do
+    if [[ $1 == --remove-worktree ]]; then remove_worktree=true; shift; continue; fi
     [[ $# -ge 2 ]] || die "missing value for $1"
     case "$1" in
         --agent) agent=$2 ;; --branch) branch=$2 ;;
@@ -47,6 +51,7 @@ if [[ $action == claim ]]; then
     git check-ref-format --branch "$branch" >/dev/null
 fi
 [[ $action != release || -n $reason ]] || die 'release requires --reason'
+[[ $remove_worktree == false || $action == complete ]] || die '--remove-worktree is for complete only'
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
@@ -226,3 +231,20 @@ gh issue edit "$issue" --repo "$repo" --remove-label agent/in-progress >/dev/nul
 git push --porcelain --no-follow-tags --force-with-lease="$ref:$sha" origin ":$ref"
 rm "$state_file"
 printf '%s #%s; reservation removed\n' "$action" "$issue"
+if [[ $remove_worktree == true ]]; then
+    # The worktree checked out on the claimed branch, if any.
+    wt='' path=''
+    while IFS= read -r -d '' field; do
+        case "$field" in
+            'worktree '*) path=${field#worktree } ;;
+            "branch refs/heads/$branch") wt=$path ;;
+        esac
+    done < <(git worktree list --porcelain -z)
+    if [[ -z $wt ]]; then
+        printf 'no worktree on %s\n' "$branch"
+    else
+        # Explicit and just merged: skip the recent-activity guard only.
+        bash "$gc_script" --apply --min-age 0 --path "$wt" \
+            || die "completed, but removing $wt failed; see above"
+    fi
+fi

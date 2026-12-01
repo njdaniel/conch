@@ -147,7 +147,10 @@ bash ops/issue-claim.sh release 123 --agent 'codex-session-20261026-01' \
   moves to Review. The reservation and busy label remain through review.
 - `complete` requires a merged PR on that branch, moves to Ready to test and
   removes the busy label/reservation. It does not close acceptance issues or
-  mark Done: deployed acceptance evidence is still required.
+  mark Done: deployed acceptance evidence is still required. With
+  `--remove-worktree` it then removes the branch's worktree through
+  `ops/worktree-gc.sh` (below), which keeps and reports one that is not safe
+  to remove.
 - `release` requires an explicit reason, no linked/open PR, and that the worker
   has stopped. It returns to Backlog, clears the busy label and removes only
   the matching remote reservation. Working files and branches are preserved.
@@ -158,6 +161,27 @@ no implementation may start. Repair the named error and resume. A crashed or
 timed-out runner retains its claim and worktree until the dispatcher inspects
 the session and explicitly resumes or releases it. Never launch a duplicate
 because an old comment looks stale.
+
+Finished worktrees are deleted: each holds a `voice/target` of 10–34 GB plus
+`node_modules`, and 298 of them once filled 1.4 TB (issue #2355).
+`bash ops/worktree-gc.sh` lists every worktree with its PR state, modified
+tracked files, commits ahead of its remote, whether a process is inside, and a
+verdict; `--apply` removes the removable ones (copying untracked `*.md` and
+`*.patch` notes to `--save-dir` first) and reports the space freed. A worktree
+is removable only when its PR is merged or closed or its HEAD is in
+`origin/main`, it has no modified tracked file and nothing unpushed, no
+process has its cwd inside, its untracked files are scratch only (`.tmp/`,
+`*.log`, `*REVIEW*`, `*.patch`, `.gocache/`, `node_modules/.vite/`), no local
+claim receipt names its branch, and it was not checked out or committed to in
+the last hour (`--min-age`). A detached checkout, often a hand-made dev or
+release setup, also needs a week (`--detached-min-age`) without a checkout,
+commit or changed file outside build directories. The main checkout, locked
+worktrees, `agent-claims/*`, open-PR branches, branches whose PR state gh
+could not report, and detached checkouts not in `origin/main` are never
+touched. Nor is a worktree whose path `.claude/settings.json` or
+`.claude/settings.local.json` names (the production deploy checkout), or one
+with a `.worktree-keep` file at its root: put the reason in it, and the dry
+run shows it. The file is ignored by Git.
 
 Receipts live under the checkout's Git common directory, in
 `conch-claims/issue-N.json`, shared by that clone's linked worktrees. A failed
