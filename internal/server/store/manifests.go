@@ -84,43 +84,54 @@ func (e *ChannelNotFoundError) Error() string {
 // It returns ErrPrincipalNotFound, ErrPrincipalNotAgent, *ChannelNotFoundError,
 // or the request's validation error without writing anything.
 func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID int64, req schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, bool, error) {
+	m, created, _, err := s.PutAgentManifestRevoking(ctx, actor, principalID, req)
+	return m, created, err
+}
+
+// PutAgentManifestRevoking is PutAgentManifest that also returns the ids of
+// the credentials a widened grant revoked (issue #2286), for the caller to
+// drop their open sockets.
+func (s *Store) PutAgentManifestRevoking(ctx context.Context, actor string, principalID int64, req schema.PutAgentManifestRequestV1) (schema.AgentManifestV1, bool, []int64, error) {
 	if principalID <= 0 {
-		return schema.AgentManifestV1{}, false, fmt.Errorf("store: put manifest: principal id must be positive, got %d", principalID)
+		return schema.AgentManifestV1{}, false, nil, fmt.Errorf("store: put manifest: principal id must be positive, got %d", principalID)
 	}
 	if err := req.Validate(); err != nil {
-		return schema.AgentManifestV1{}, false, err
+		return schema.AgentManifestV1{}, false, nil, err
 	}
 	capsJSON, err := marshalList(req.Capabilities)
 	if err != nil {
-		return schema.AgentManifestV1{}, false, fmt.Errorf("store: put manifest: %w", err)
+		return schema.AgentManifestV1{}, false, nil, fmt.Errorf("store: put manifest: %w", err)
 	}
 	channelsJSON, err := marshalList(req.Channels)
 	if err != nil {
-		return schema.AgentManifestV1{}, false, fmt.Errorf("store: put manifest: %w", err)
+		return schema.AgentManifestV1{}, false, nil, fmt.Errorf("store: put manifest: %w", err)
 	}
 	limitsJSON, err := marshalList(req.RateLimits)
 	if err != nil {
-		return schema.AgentManifestV1{}, false, fmt.Errorf("store: put manifest: %w", err)
+		return schema.AgentManifestV1{}, false, nil, fmt.Errorf("store: put manifest: %w", err)
 	}
 	permsJSON, err := marshalList(req.Permissions)
 	if err != nil {
-		return schema.AgentManifestV1{}, false, fmt.Errorf("store: put manifest: %w", err)
+		return schema.AgentManifestV1{}, false, nil, fmt.Errorf("store: put manifest: %w", err)
 	}
 	adminJSON := ""
 	if req.Admin != nil {
 		b, err := json.Marshal(req.Admin)
 		if err != nil {
-			return schema.AgentManifestV1{}, false, fmt.Errorf("store: put manifest: %w", err)
+			return schema.AgentManifestV1{}, false, nil, fmt.Errorf("store: put manifest: %w", err)
 		}
 		adminJSON = string(b)
 	}
 	if req.Admin != nil && !grantsRead(req.Channels, req.Admin.ApprovalChannelID) {
-		return schema.AgentManifestV1{}, false, ErrAdminChannelNotGranted
+		return schema.AgentManifestV1{}, false, nil, ErrAdminChannelNotGranted
 	}
 
 	var out schema.AgentManifestV1
 	var created bool
+	var runs []EndedRun
+	var revokedIDs []int64
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		runs, revokedIDs = nil, nil
 		var kind string
 		switch err := tx.QueryRowContext(ctx, "SELECT kind FROM principals WHERE id = ?", principalID).Scan(&kind); {
 		case errors.Is(err, sql.ErrNoRows):
@@ -225,6 +236,23 @@ func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID 
 			if err := appendAuditEventTx(ctx, tx, actor, AuditAdminGrantChanged, principalActor(principalID), detail, now); err != nil {
 				return err
 			}
+			// A widened grant ends what stands on someone else's authority
+			// (issue #2286, ADR-010 D1's precedent for the owner mark): the
+			// credentials and hooks an operator issued to this agent. What
+			// the agent's provisioning, the host or an owner made stays.
+			if widens(decodePermissions(prevPerms), req.Permissions) {
+				credIDs, hooks, err := revokeForeignIssuedAccessTx(ctx, tx, actor, principalID, "agent permissions widened", now, &runs)
+				if err != nil {
+					return err
+				}
+				revokedIDs = credIDs
+				if creds := len(credIDs); creds+hooks > 0 {
+					if err := appendAuditEventTx(ctx, tx, actor, AuditAgentAccessRevoked, principalActor(principalID),
+						fmt.Sprintf("credentials=%d hooks=%d reason=permissions widened", creds, hooks), now); err != nil {
+						return err
+					}
+				}
+			}
 			switch had, has := prevPerms != "[]", permsJSON != "[]"; {
 			case !had && has:
 				err = appendAuditEventTx(ctx, tx, actor, AuditAIAdminCreated, principalActor(principalID), "", now)
@@ -252,9 +280,10 @@ func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID 
 		return nil
 	})
 	if err != nil {
-		return schema.AgentManifestV1{}, false, err
+		return schema.AgentManifestV1{}, false, nil, err
 	}
-	return out, created, nil
+	s.announceRunsEnded(runs)
+	return out, created, revokedIDs, nil
 }
 
 // decidersHoldManageMembersTx refuses, with *DeciderLacksManageMembersError,

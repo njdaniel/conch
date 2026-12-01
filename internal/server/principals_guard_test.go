@@ -60,6 +60,7 @@ var principalReads = []principalRead{
 	// administrator's grant), and at the run by the agent that asked.
 	{"store/admin_actions.go", "adminTargetNameTx", 1, readOperatorOrMaker},
 	{"store/approvals.go", "Store.castDecision", 2, readGated},
+	{"store/approvals.go", "Store.countHoldersTx", 1, readGated},
 	// #851: the ban list, behind the channel-manager class (an owner, an
 	// operator holding manage_channels, or a manager of the channel), and a
 	// manager's ban target, a member of the channel it manages.
@@ -169,7 +170,11 @@ var principalReads = []principalRead{
 	// #2307: the deciders named when a manifest write is refused, shown only
 	// to the writer of a manifest (an operator, or the host).
 	{"store/manifests.go", "decidersHoldManageMembersTx", 1, readOperatorOrMaker},
-	{"store/manifests.go", "Store.PutAgentManifest", 1, readOwnOrInternal},
+	{"store/manifests.go", "Store.PutAgentManifestRevoking", 1, readOwnOrInternal},
+	// #2286: the subset rule reads a target's kind and an issuer's owner mark
+	// to decide a refusal; neither is returned to anyone.
+	{"store/act_as_subset.go", "agentGrantTx", 1, readOwnOrInternal},
+	{"store/act_as_subset.go", "Store.CredentialMayUseAgentGrant", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},
 	{"store/members.go", "Store.ListChannelMembers", 1, readGated},

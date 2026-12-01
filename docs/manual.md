@@ -432,6 +432,25 @@ sending, either server-wide or for a person. Blocks and member visibility still
 apply. When the server hides the member directory, new contact requires mutual
 visibility. Contact settings leave your existing history available to you.
 
+**Private calls need LiveKit.** The **Call** button in a conversation rings
+the other person on every device they are signed in on, and the first to
+answer takes the call. Ringing, answering, declining and hanging up go through
+conchd alone; the audio goes through the same optional LiveKit as channel
+voice ([Voice (optional)](#voice-optional)). Without LiveKit settings
+conchd answers the call's audio request `voice_not_configured`; with settings
+but LiveKit stopped it answers `voice_unavailable`. Either way nobody can
+join the audio, and an answered call that nobody joins fails when its 30 s join
+window passes (the design note's transition table; the browser suite does not
+run this case). Text and everything else are unaffected. A
+call rings for 40 s; one nobody answers is a missed call in the conversation
+for the person called only. A call ends when either side hangs up, when
+someone has been absent from the room for more than 20 s, when a block, a
+disabled person, a revoked sign-in or a DM switch (a person's or the
+server's) removes either side, and when conchd restarts: every call in
+progress then fails and its room is removed. Calls are voice only. The times
+observed with a real LiveKit are in
+[docs/testing.md](testing.md#private-call-release-coverage-alpha24).
+
 Only the author can edit or remove their message. **Remove** replaces its
 body with a removal placeholder for both people. **Hide** removes the
 conversation from your inbox only. conchd has no age-based DM retention job,

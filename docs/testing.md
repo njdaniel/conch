@@ -212,6 +212,7 @@ browser test of their own. The browser voice specs use plain members.
 | `W68a` | `68-restricted-operator`: R1669 an operator with manage_channels off is offered no rename, archive, visibility change or private-channel view, and the server refuses each | the channel menu is exactly Invite people, Leave channel, Favorite; the person menu in Settings is nine items, none of them Add to a channel…; no Channels section, no Every channel list; from the page, Rename channel, Ban from channel and Remove from channel are 403 `forbidden`, Make private, Make default, Archive and `GET /v1/directory/channels?scope=all` are 403 `permission_denied` naming `manage_channels`, and a private channel it is not in is 404 `channel_not_found` for adding a member and listing members; the cells are restored and read back |
 | `W68b` | `68-restricted-operator`: R1669 an operator with manage_members off is offered no removal, disabling or role change, and the server refuses each | `act_as_members` goes with it (it needs `manage_members`); the person menu in Settings is exactly Add to a channel…, so no voice or member-link switch, sign-out, Disable sign-in…, Remove from server… or act-as item; the channel menu and the channel member panel's Remove from voice, Ban from channel and Remove from channel stay (they are `manage_channels`'s); from the page, remove from server, disable, enable, voice and member-link switches, credential list, making a person and the joining settings are 403 `permission_denied` naming `manage_members`, and Change role is 403 `forbidden`; the cells are restored and read back |
 | `W73` | `73-local-dms` (#2035): two local password sign-ins discover each other through Message and exchange DMs with Cloud unreachable and LiveKit absent | after Bob comes back online, polling recovers the two unread messages and opening the conversation shows them and clears the badge. History and the read mark survive reload. After conchd restarts on the same database, the single unread message and the full history survive |
+| `W89` | `89-private-calls` (#2036): private 1:1 calls over the voice world's real LiveKit, Cloud unreachable | two humans, the callee's second device and an outsider; ring on both devices and the other ring stops on an answer; accept, join and hang up; decline and cancel; a ring that times out and a missed call after reconnect (`@heavy`); the outsider has no ring, call, DM or grant (404), cannot invite on the pair's conversation, and is not in LiveKit; the pages of the join, decline and cancel, block and outsider tests (the outsider's included) pass `expectClean` with every device's credential, room name and join token as secrets (no secret, console error or failed request); the revocation, closed-page and restart pages are not scanned, as their requests fail by design; a block and the per-person and server-wide DM switches refuse calling; LiveKit lists one MICROPHONE per person and the page never asked for a camera or display; a revoked credential leaves the room; a closed page ends the call for the peer (`@heavy`); conchd restarted mid-ring and mid-call. One `test.fixme` for the dropped join below |
 
 ### Go keys
 
@@ -269,6 +270,73 @@ restart. The backup and restore drill in `scripts/deploy-scripts-test.sh`
 uses channel messages and files. The desktop app uses the same DM client,
 and this evidence covers the browser build only. DM release checks on
 the packaged desktop app remain pending.
+
+### Private call release coverage (alpha.24)
+
+`W89` is the browser evidence for private calls (#2036); the desktop path is
+`desktop/tests/e2e/private-call-live.test.ts` under `desktop-voice-check`
+(real helpers, a real LiveKit, tone sources and counting sinks: accept, both
+directions of audio, hang up, helper exit and room removal). Run the browser
+spec with `make web-e2e E2E_ARGS=89-private-calls.spec.ts` (the two `@heavy`
+tests only in the heavy lane). It needs Docker for the pinned LiveKit image,
+as `58-call-workspace` does, and fails without it when `CI` is set.
+
+Every test makes fresh accounts, because a person has one live call at a
+time and a pair has a repeat-invite limit. Each page is signed in with a
+password, so it has its own credential, and its context can reach only conchd
+and this LiveKit (every other HTTP and WebSocket request is aborted).
+
+**Observed bounds** (Chromium, one local machine, three runs each; conchd and
+LiveKit on loopback; each figure is the time from the cause to the effect and
+the polling step is 100 to 300 ms):
+
+| From | To | Observed | Server value |
+| --- | --- | --- | --- |
+| invite click | ring on both callee devices | 80 ms | none |
+| answer on one device | the other device's ring gone | 130 ms | none |
+| both Join clicks | both people listed by LiveKit | 0.3 s | join deadline 30 s |
+| hang up | peer page ended; room gone from LiveKit | 30 ms; 0.6 to 0.9 s | one poller pass |
+| operator revokes the callee's credential | callee out of the room; caller's page ended; room gone | 0.11 s; 0.11 s; 0.4 to 0.7 s | "about 4 s plus one pass" (design 6) |
+| the same | LiveKit's `/rtc/validate` answer for the callee's join token (200 while the call was live) | 404 "room does not exist", 0.4 to 0.7 s after the revoke | token 15 s plus 60 s leeway |
+| callee closes the page mid-call | callee out of the room; caller's page ended; room removed | 10 ms; 21.1 s; 22.0 s | 20 s reconnect grace |
+| invite with nobody answering | caller's page says the call went unanswered | 40.3 to 40.9 s | ring deadline 40 s |
+| conchd restarted mid-ring | ring gone on both pages | 1.2 s (restart itself 0.23 s) | the failed sweep at start |
+| conchd restarted mid-call | both pages ended; room removed | 0.24 s after conchd answered | rooms swept at start |
+| a block while ringing | both rings stopped | 17 ms | none |
+
+The test limits are looser than these figures (for example 45 s for the grace
+and 30 s for rooms), so a slow runner does not flake, but a figure moving by
+an order of magnitude is worth a look.
+
+**Not proved here.**
+
+- The stale-token cutoff "including leeway" is only measured with the room
+  deleted: the world's LiveKit has `auto_create: false`, so a token held past
+  the revoke is refused at once (`/rtc/validate` answers 404 "room does not exist", where it answered 200 for the same token while the call was live). The 75 s
+  window of design section 6 (15 s lifetime plus LiveKit's 60 s leeway) with
+  auto-create on, and the re-created room it allows, is not exercised.
+- LiveKit downtime during a call (pause, stop, restart) and the sweep after it
+  returns are not run for calls; the channel-voice version is `e2e/voice`.
+- The media is Chromium's fake microphone. The tests assert what LiveKit lists
+  (one `MICROPHONE` track per person) and that the page never called
+  `getDisplayMedia` or asked for video; they do not judge what anyone hears.
+- Chromium only: the spec is not `@cross`, so Firefox and WebKit do not run it.
+- Cloud is made unreachable by aborting requests in the browser context. conchd
+  itself has no outbound dependency in these runs.
+- A restart is a SIGTERM and start on the same port and data; a kill or a
+  restore is not run. Phones and the TUI and CLI have no calls (ADR-017).
+- Camera and screen share in calls are #2053 and #2054.
+
+**Product finding.** When the second person's room entry turns the call
+`active` before their own Join has resolved, `web/src/calls/controller.ts`
+(`setCurrent`, the `revisionChanged && this.view.media === 'joining'` branch,
+line 203) drops the join in progress: the page leaves the room, shows "Join
+call" again with no message, and the call ends after the 20 s grace unless the
+person clicks again. Two simultaneous clicks hit it in about 1 run in 10 here
+(3 of 30 in the first full run, and every time in a world that had restarted
+conchd); the test `both people clicking Join together are both joined without
+a second click` is `test.fixme` for it, and the other tests click again, as a
+person would, and record the retries.
 
 #### DM follow-ups
 

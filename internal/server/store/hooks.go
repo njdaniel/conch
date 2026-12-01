@@ -123,6 +123,10 @@ func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label str
 				return ErrOwnerProtected
 			}
 		}
+		// Never more authority than the issuer holds (issue #2286).
+		if err := issuerCoversTargetTx(ctx, tx, actor, principalID); err != nil {
+			return err
+		}
 		// issued_by is the actor's principal (issue #1024): what the
 		// hook_created row says, so the column and the trail agree.
 		res, err := tx.ExecContext(ctx,

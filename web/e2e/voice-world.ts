@@ -13,7 +13,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import type { BrowserLogEntry, LiveKitJoinEvent } from './console-lines';
-import { listIdentities, listTracks, roomCount, untilAnswered, type NoAnswer, type PublishedTrack } from './livekit-admin';
+import { listIdentities, listTracks, noAnswer, roomCount, untilAnswered, type NoAnswer, type PublishedTrack } from './livekit-admin';
 import { tokensInSignal } from './signal-tokens';
 import { repoRoot, safePath, type World } from './world';
 
@@ -169,6 +169,12 @@ export interface VoiceWorld {
   // An operator's stop of someone's stream: since #1508 it names the person
   // (a bare DELETE is the caller's own stream).
   stopShareAsOperator: (who: Member) => Promise<number>;
+  // Every source of every track one member publishes, in any room, sorted:
+  // MICROPHONE alone for a voice-only call (issue #2036).
+  sources: (member: Pick<Member, 'id'>) => Promise<string[] | NoAnswer>;
+  // Stops conchd and starts it again on the same address and data (issue
+  // #2036). LiveKit keeps running, so rooms outlive the restart.
+  restartConchd: () => Promise<void>;
   stopLiveKit: () => void;
   startLiveKit: () => Promise<void>;
   stop: () => void;
@@ -238,17 +244,46 @@ room:
     // conchd picks its own port (issue #803): a port guessed here could be
     // taken already, or held by another server that answers /healthz.
     const logPath = join(dir, 'conchd.log');
-    const log = openSync(logPath, 'a');
-    server = spawn(
-      bin,
-      // Relaxed invite limits, as the shared server has (global-setup.ts): every
-      // sign-in reads /v1/join from 127.0.0.1, and a spec that signs many people
-      // in would otherwise run the per-address preview budget dry (issue #2207).
-      ['serve', '--listen', '127.0.0.1:0', '--web-dir', join(repoRoot, 'web', 'dist'), '--data', data, '--livekit-url', livekitOrigin, '--test-relax-invite-limits'],
-      { cwd: dir, env: { ...baseEnv, CONCHD_LIVEKIT_API_KEY: key, CONCHD_LIVEKIT_API_SECRET: secret }, stdio: ['ignore', log, log] },
-    );
-    closeSync(log);
+    // Relaxed invite limits, as the shared server has (global-setup.ts): every
+    // sign-in reads /v1/join from 127.0.0.1, and a spec that signs many people
+    // in would otherwise run the per-address preview budget dry (issue #2207).
+    const launch = (listen: string, file = logPath): ChildProcess => {
+      const log = openSync(file, 'a');
+      try {
+        return spawn(
+          bin,
+          ['serve', '--listen', listen, '--web-dir', join(repoRoot, 'web', 'dist'), '--data', data, '--livekit-url', livekitOrigin, '--test-relax-invite-limits'],
+          { cwd: dir, env: { ...baseEnv, CONCHD_LIVEKIT_API_KEY: key, CONCHD_LIVEKIT_API_SECRET: secret }, stdio: ['ignore', log, log] },
+        );
+      } finally {
+        closeSync(log);
+      }
+    };
+    server = launch('127.0.0.1:0');
     const origin = await conchdUp(server, logPath, 30_000, (s) => s.replaceAll(secret, '[redacted]').replaceAll(operator, '[redacted]'));
+    let restarts = 0;
+    // restartConchd (issue #2036) stops conchd with SIGTERM, as a supervisor
+    // does, and starts it again on the same port and data, so every page's
+    // origin and credential stays good.
+    const restartConchd = async (): Promise<void> => {
+      const old = server;
+      if (old === undefined) throw new Error('no conchd to restart');
+      const port = new URL(origin).port;
+      if (old.exitCode === null && old.signalCode === null) {
+        const gone = new Promise<void>((resolve) => { old.once('exit', () => { resolve(); }); });
+        old.kill('SIGTERM');
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stopped = await Promise.race([gone.then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => { r(false); }, 20_000); })]);
+        clearTimeout(timer);
+        if (!stopped) throw new Error('conchd did not stop within 20 s of SIGTERM');
+      }
+      // A log of its own, so that the listening line read is the new
+      // process's and not the first launch's.
+      const restartLog = join(dir, `conchd-restart-${String(++restarts)}.log`);
+      server = launch(`127.0.0.1:${port}`, restartLog);
+      const again = await conchdUp(server, restartLog, 30_000, (s) => s.replaceAll(secret, '[redacted]').replaceAll(operator, '[redacted]'));
+      if (again !== origin) throw new Error('conchd came back on another address');
+    };
 
     const api: VoiceWorld['api'] = async (token, method, path, body) => {
       const res = await fetch(origin + path, {
@@ -343,6 +378,11 @@ room:
         await must(`disable ${m.name}`, operator, 'POST', `/v1/principals/${String(m.id)}/disable`);
       },
       stopShareAsOperator: async (who) => (await api(operator, 'DELETE', `/v1/channels/${channel}/voice/share?principal=${String(who.id)}`)).status,
+      sources: async (m) => {
+        const found = await untilAnswered(() => listTracks(lk, key, secret, `p${String(m.id)}`, () => true));
+        return found === noAnswer ? found : found.map((t) => t.source).sort();
+      },
+      restartConchd,
       stopLiveKit: () => {
         docker(['stop', '-t', '1', container]);
       },
