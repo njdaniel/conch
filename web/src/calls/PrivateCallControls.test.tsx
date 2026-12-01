@@ -18,6 +18,7 @@ import sessionJSON from '../../../pkg/schema/testdata/private-call-session-v1.js
 import snapshotJSON from '../../../pkg/schema/testdata/private-call-snapshot-v1.json';
 import stoppedJSON from '../../../pkg/schema/testdata/private-call-stop-ringing-v1.json';
 import unavailableJSON from '../../../pkg/schema/testdata/private-call-response-v1-unavailable.json';
+import * as conchAPI from '../api';
 import { Lobby } from '../Lobby';
 import { DmProvider } from '../dm/DmContext';
 import { conversation, fake, snapshot as dmSnapshot } from '../dm/testkit';
@@ -28,11 +29,12 @@ import {
 } from '../schema/generated';
 import type { Validator } from '../schema/validate';
 import { initialChannels } from '../state/channels';
+import type { SocketEvents } from '../state/feed';
 import { VoiceClient } from '../voice/connection';
 import * as channelVoice from '../voice/useVoice';
 import { channelVoiceBusy, leaveVoice, useVoice } from '../voice/useVoice';
-import { type CallEvent, type CallReply, type CallScope, type PrivateCallAPI, type PrivateCallMedia } from './api';
-import type { PrivateCalls } from './controller';
+import { privateCallAPI, type CallEvent, type CallReply, type CallScope, type PrivateCallAPI, type PrivateCallMedia } from './api';
+import { PrivateCalls } from './controller';
 import { DMCallControls, PrivateCallBanner, PrivateCallProvider, usePrivateCalls } from './PrivateCallControls';
 
 function fixture<T>(value: unknown, validate: Validator<T>): T {
@@ -161,6 +163,48 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('private call feed', () => {
+  it.each([
+    { state: 'an unreconciled accepted hint', frames: [snapshot, stopped], pending: false, delays: [1000, 2000, 3000, 3000] },
+    { state: 'a pending invite', frames: [idle], pending: true, delays: [1000, 2000, 3000, 3000] },
+    {
+      state: 'an accepted hint reconciled by a terminal state',
+      frames: [snapshot, stopped, { ...active, call: { ...failed, role: 'callee' as const } }],
+      pending: false,
+      delays: [1000, 2000, 4000, 8000],
+    },
+  ])('uses the expected reconnect delays with $state', async ({ frames, pending, delays }) => {
+    vi.useFakeTimers();
+    const sockets: SocketEvents[] = [];
+    vi.spyOn(conchAPI, 'openPersonSocket').mockImplementation((events) => {
+      sockets.push(events);
+      return Promise.resolve({ ok: true, value: { close: () => undefined } });
+    });
+    const invite = deferred<CallReply>();
+    const calls = new PrivateCalls(callee, { ...privateCallAPI, invite: () => invite.promise }, undefined, () => undefined);
+    const stop = calls.start();
+    try {
+      sockets[0]?.onOpen();
+      for (const frame of frames) sockets[0]?.onFrame(JSON.stringify(frame));
+      if (pending) void calls.invite(conversationId);
+      expect(calls.snapshot().current).toBeNull();
+      expect(calls.snapshot().pending.has(conversationId)).toBe(pending);
+
+      // Disconnect before any more call state arrives, then fail each retry
+      // before it opens so the feed keeps increasing its backoff.
+      for (const [index, delay] of delays.entries()) {
+        sockets[index]?.onClose(1006);
+        await vi.advanceTimersByTimeAsync(delay - 1);
+        expect(sockets).toHaveLength(index + 1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(sockets).toHaveLength(index + 2);
+      }
+    } finally {
+      stop();
+    }
+  });
 });
 
 describe('private call controls', () => {
@@ -1484,9 +1528,9 @@ describe('private call controls', () => {
         pending.add(action === 'invite' ? conversationId : ring.id);
         command = action === 'invite' ? controller.invite(conversationId) : controller.act(ring, 'accept');
       });
-      const reply = (call: PrivateCallV1) => step('HTTP reply', async () => {
+      const reply = (result: CallReply) => step('HTTP reply', async () => {
         pending.clear();
-        response.resolve(ok({ call }));
+        response.resolve(result);
         await command;
       });
 
@@ -1503,14 +1547,15 @@ describe('private call controls', () => {
           if (random(2) === 0) await flush(() => 'drop-tail');
           await reconnect();
           const timing = random(6);
-          if (timing === 0) await reply(answered);
+          const answerReply = ok({ call: answered });
+          if (timing === 0) await reply(answerReply);
           commitAndEnqueue({ ...terminal, revision: answered.revision + 1, ended_at: '2026-11-19T10:00:30.000Z' });
           commitAndEnqueue(secondRing);
           await subscribe();
           open();
-          if (timing >= 2) await reply(answered);
+          if (timing >= 2) await reply(answerReply);
           await initial();
-          if (timing === 1) await reply(answered);
+          if (timing === 1) await reply(answerReply);
           if (random(2) === 0) {
             commitAndEnqueue({ ...answered, id: secondRing.id, created_at: secondRing.created_at, join_deadline: secondRing.ring_deadline });
             await flush();
@@ -1527,16 +1572,18 @@ describe('private call controls', () => {
           await reconnect();
           commitAndEnqueue(terminal);
           const timing = random(6);
-          if (timing === 0) await reply(ring);
+          const inviteReply = ok({ call: ring });
+          if (timing === 0) await reply(inviteReply);
           await subscribe();
           open();
-          if (timing === 1) await reply(ring);
+          if (timing === 1) await reply(inviteReply);
           await initial();
-          if (timing >= 2) await reply(ring);
+          if (timing >= 2) await reply(inviteReply);
           await navigate(true);
         } else if (scenario === 2) {
           // A sibling starts A after the server samples idle. A new invite
-          // waits for that snapshot even if the browser has opened the socket.
+          // waits for that snapshot even if the browser has opened the socket,
+          // then the server refuses it with call_in_progress.
           await subscribe();
           await step('invite before open', () => { void controller.invite(conversationId); });
           open();
@@ -1545,10 +1592,26 @@ describe('private call controls', () => {
           commitAndEnqueue(ring);
           await initial();
           await send('invite');
+          // The API maps call_in_progress to an unavailable reply. The
+          // sibling's ring clears an earlier refusal and suppresses a late one.
+          const refusal: CallReply = { kind: 'unavailable' };
+          const checkRefusal = (label: string, visible: boolean) => {
+            check(label, () => {
+              expect(controller.snapshot().unavailableFor.has(conversationId)).toBe(visible);
+              expect(container.textContent.includes('Call unavailable')).toBe(visible);
+            });
+          };
           const replyBeforeRing = random(2) === 0;
-          if (replyBeforeRing) await reply(ring);
+          if (replyBeforeRing) {
+            await reply(refusal);
+            checkRefusal('refusal before sibling ring', true);
+          }
           await flush();
-          if (!replyBeforeRing) await reply(ring);
+          checkRefusal('sibling ring clears refusal', false);
+          if (!replyBeforeRing) {
+            await reply(refusal);
+            checkRefusal('refusal after sibling ring', false);
+          }
           if (random(2) === 0) {
             commitAndEnqueue(answered);
             if (random(2) === 0) await flush();

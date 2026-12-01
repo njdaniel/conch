@@ -81,13 +81,19 @@ export class PrivateCalls {
     for (const listener of this.listeners) listener();
   }
 
+  private hasUnsettledCall = (): boolean => {
+    const { current, pending } = this.view;
+    // A stop-ringing hint can clear the prompt before its full state arrives.
+    return (current !== null && live(current)) || this.stopHints.size > 0 || pending.size > 0;
+  };
+
   start(): () => void {
     const binding = new AbortController();
     this.binding = binding;
     this.update({ available: true });
     this.api.subscribe(this.scope, (event) => {
       if (!binding.signal.aborted) this.receive(event);
-    }, binding.signal, () => this.view.current !== null);
+    }, binding.signal, this.hasUnsettledCall);
     return () => { this.clear(); };
   }
 

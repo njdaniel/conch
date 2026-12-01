@@ -34,7 +34,7 @@ export type CallReply =
 export interface PrivateCallAPI {
   // Each connection delivers validated frames in stream order, beginning
   // with its snapshot. Access loss on the stream ends the binding.
-  subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal, hasLiveCall?: () => boolean): void;
+  subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal, hasUnsettledCall?: () => boolean): void;
   invite(scope: CallScope, conversation: number, request: InvitePrivateCallRequestV1, signal: AbortSignal): Promise<CallReply>;
   action(scope: CallScope, call: string, action: CallAction, request: PrivateCallActionRequestV1, signal: AbortSignal): Promise<CallReply>;
   history(scope: CallScope, conversation: number, signal: AbortSignal): Promise<ListPrivateCallsResponseV1 | null>;
@@ -83,7 +83,7 @@ async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateC
 }
 
 export const privateCallAPI: PrivateCallAPI = {
-  subscribe(scope, receive, signal, hasLiveCall) {
+  subscribe(scope, receive, signal, hasUnsettledCall) {
     let connection = 0;
     const feed = new Feed({
       channel: '',
@@ -99,8 +99,9 @@ export const privateCallAPI: PrivateCallAPI = {
         setTimeout: (run, ms) => window.setTimeout(run, ms),
         clearTimeout: (handle) => { window.clearTimeout(handle as number); },
       },
-      // A held call needs a fresh snapshot quickly, even across repeated failures.
-      reconnectDelayLimit: () => hasLiveCall?.() === true ? 3_000 : maxDelay,
+      // An unsettled call needs a fresh snapshot quickly, even across repeated
+      // failures, so the client can recover within the join deadline.
+      reconnectDelayLimit: () => hasUnsettledCall?.() === true ? 3_000 : maxDelay,
       onFrame: (raw) => {
         const parsed = parsePersonFrame(raw);
         if (parsed?.kind === 'call') receive({ scope, connection, frame: parsed.frame });
