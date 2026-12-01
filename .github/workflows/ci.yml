@@ -395,7 +395,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           missing=""
-          for t in pkg-config; do command -v "$t" >/dev/null || missing="$missing $t"; done
+          for t in pkg-config shellcheck; do command -v "$t" >/dev/null || missing="$missing $t"; done
           for p in glib-2.0 libpipewire-0.3; do pkg-config --exists "$p" || missing="$missing $p"; done
           ls /usr/lib/llvm-*/lib/libclang.so >/dev/null 2>&1 || missing="$missing libclang"
           if [ -n "$missing" ]; then echo "the self-hosted runner lacks:$missing"; exit 1; fi
@@ -405,6 +405,11 @@ jobs:
 
       - name: rust check
         run: make rust-check
+
+      # release-prep.sh's own tests run on a copy of voice/, so they need the
+      # cargo cache rust-check just filled (#2344).
+      - name: release prep tests
+        run: ./scripts/release-version-test.sh
 
       # desktop/.nvmrc names the same Node as web/.nvmrc.
       - uses: actions/setup-node@v4
@@ -1065,6 +1070,13 @@ jobs:
       # mocked GitHub and model calls, no network.
       - name: agent claims
         run: make agent-claim-test
+
+      # The hand-kept release versions agree (#2344): voice/Cargo.toml's
+      # version is the newest CHANGELOG release, and desktop/build/compat.json
+      # lists the deployed releases. Needs only jq, so it runs on docs-only
+      # pull requests too, the ones that edit CHANGELOG.md.
+      - name: release versions
+        run: ./scripts/release-version-check.sh
 
       - name: every check passed
         env:

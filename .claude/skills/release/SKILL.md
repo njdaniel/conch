@@ -30,17 +30,27 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
 2. Update `CHANGELOG.md` (Keep a Changelog format; create the file on the
    first release): move Unreleased into the new version section, dated. Land
    this via a normal PR before tagging — the tag points at a clean `main`.
-   **In the same PR, set the voice helper's version to the tag:** the
-   `[workspace.package]` `version` in `voice/Cargo.toml` (for `v0.1.0-alpha.19`,
-   `0.1.0-alpha.19`). A desktop release build (`CONCH_RELEASE_VERSION`, #1596)
-   checks the bundled `conch-voice --version` against the tag and fails on a
-   mismatch.
+   **In the same PR, run `scripts/release-prep.sh <tag>`** (for example
+   `scripts/release-prep.sh v0.1.0-alpha.25`) once the CHANGELOG section is
+   written, and commit what it changes. It sets the voice helper's version,
+   the `[workspace.package]` `version` in `voice/Cargo.toml`, to the tag's
+   (`0.1.0-alpha.25`), moves the four workspace entries in `voice/Cargo.lock`
+   (`cargo update --workspace --offline`), refuses if `CHANGELOG.md` has no
+   `## [0.1.0-alpha.25]` section (it prints the heading to add), and runs
+   `scripts/release-version-check.sh`. Running it again changes nothing. A
+   desktop release build (`CONCH_RELEASE_VERSION`, #1596) checks the bundled
+   `conch-voice --version` against the tag and fails on a mismatch, and
+   `make check` fails while the voice version and the newest CHANGELOG release
+   disagree (#2344): alpha.24's PR missed the bump until it was fixed by hand.
    A release build lists its own tag as a tested server by itself
    (`scripts/desktop-version.sh`, #1596). **After the upgrade, also add the
    new tag to `desktop/build/compat.json`,** the development builds' list, once
    the desktop app has been run against it. Unlisted, a development build
    refuses to sign in to that server with "server version not tested". The
-   list sat at alpha.9 until alpha.18 because no step said so.
+   list sat at alpha.9 until alpha.18 because no step said so, and at alpha.21
+   until #2344. `make check` now fails when a release older than the newest
+   is missing (from alpha.18 on), so the next release PR cannot pass without
+   it; it also refuses a tag that has no CHANGELOG release.
 3. Tag: annotated, on the reviewed `main` commit —
    `git tag -a vX.Y.Z -m "..."` — pushed **by Nick**, or by the session only
    under his explicit, recorded authorization for this release.

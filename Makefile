@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check release-check check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -36,7 +36,18 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check web-check desktop-check
+check: fmt-check invisible-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check web-check desktop-check
+
+# The release versions kept by hand agree (issue #2344): voice/Cargo.toml's
+# workspace version is the newest CHANGELOG release, and desktop/build/compat.json
+# follows its rule (scripts/release-version-check.sh says which). The test runs
+# scripts/release-prep.sh on a copy of voice/, so it needs cargo and the
+# workspace's dependencies in cargo's cache: it comes after rust-check, which
+# fills that cache. CI runs the two scripts directly: the check in the check
+# job, the test in the rust job after rust-check (.github/workflows/ci.yml).
+release-check:
+	./scripts/release-version-test.sh
+	./scripts/release-version-check.sh
 
 # Real local Git remotes and mocked gh/model calls; no network or AI account.
 agent-claim-test:
