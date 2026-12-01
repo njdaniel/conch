@@ -106,11 +106,11 @@ func (s *Server) adminSpend(ctx context.Context, c adminCaller, subject string) 
 //
 // The catalog's default gate is per request for a brake action: applying a
 // brake runs direct, lifting one is gated (issue #2307).
-func (c adminCaller) gated(entry adminCatalogEntry, params json.RawMessage) bool {
+func (c adminCaller) gated(entry adminCatalogEntry, body json.RawMessage) bool {
 	if !c.agent {
 		return false
 	}
-	return entry.gateFor(params) == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
+	return entry.gateFor(body) == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
 }
 
 // auditDoor writes one row of the door's trail; a failure is logged, not
@@ -192,7 +192,7 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	if refusal := s.adminSpend(ctx, c, subject); refusal != nil {
 		return schema.AdminActionResultV1{}, 0, refusal
 	}
-	if c.gated(entry, req.Params) {
+	if c.gated(entry, built.req.body) {
 		return s.requestAdminAction(ctx, c, entry, built, req.Reason, via)
 	}
 	out, err := s.dispatch(ctx, entry, 0, built.req)

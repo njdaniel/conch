@@ -284,13 +284,18 @@ func TestDirectActionsThatWidenReadAreClassified(t *testing.T) {
 		schema.AdminActionAddChannelMember: true,
 		schema.AdminActionExportAudit:      true,
 	}
+	// widening only when the request says so, and then gated by approval:
+	// a member link that names landing channels (security review of #2307).
+	widensPerRequest := map[schema.AdminAction]string{
+		schema.AdminActionCreateMemberLink: `{"kind":"member","landing_channels":["room"]}`,
+	}
 	notWidening := map[schema.AdminAction]bool{}
 	for _, a := range []schema.AdminAction{
 		schema.AdminActionListMembers, schema.AdminActionCreateMember, schema.AdminActionRenameMember,
 		schema.AdminActionSetVoicePermission, schema.AdminActionSetInvitePermission,
 		schema.AdminActionListCredentials, schema.AdminActionListHooks, schema.AdminActionListChannels,
 		schema.AdminActionCreateChannel, schema.AdminActionRenameChannel, schema.AdminActionSetChannelDefault,
-		schema.AdminActionRestoreChannel, schema.AdminActionListChannelMembers, schema.AdminActionCreateMemberLink,
+		schema.AdminActionRestoreChannel, schema.AdminActionListChannelMembers,
 		schema.AdminActionListMemberLinks, schema.AdminActionCloseMemberLink, schema.AdminActionListLinkJoiners,
 		schema.AdminActionPauseInvites, schema.AdminActionGetJoinSettings, schema.AdminActionGetPermissions,
 		schema.AdminActionListReports, schema.AdminActionGetReport, schema.AdminActionUpdateReport,
@@ -302,6 +307,15 @@ func TestDirectActionsThatWidenReadAreClassified(t *testing.T) {
 		if e.gate != schema.AdminGateDirect {
 			if widening[e.action] || notWidening[e.action] {
 				t.Errorf("%s is classified as direct but the catalog gates it", e.action)
+			}
+			continue
+		}
+		if body, ok := widensPerRequest[e.action]; ok {
+			if e.gatedWhen == nil || e.gateFor(json.RawMessage(body)) != approval {
+				t.Errorf("%s widens read access when it names channels, so that request must need approval", e.action)
+			}
+			if widening[e.action] || notWidening[e.action] {
+				t.Errorf("%s is in two lists", e.action)
 			}
 			continue
 		}
@@ -344,6 +358,19 @@ func TestBrakeActionsAreGatedPerRequest(t *testing.T) {
 		{"invite off", schema.AdminActionSetInvitePermission, `{"may_invite":false}`, direct},
 		{"invite on", schema.AdminActionSetInvitePermission, `{"may_invite":true}`, approval},
 		{"invite wrong field", schema.AdminActionSetInvitePermission, `{"voice_allowed":false}`, approval},
+		{"voice later duplicate wins as in the route", schema.AdminActionSetVoicePermission, `{"Voice_Allowed":true,"voice_allowed":false}`, direct},
+		{"voice later case variant lifts", schema.AdminActionSetVoicePermission, `{"voice_allowed":false,"VOICE_ALLOWED":true}`, approval},
+		{"voice only a case variant is refused by the route, so gated", schema.AdminActionSetVoicePermission, `{"VOICE_ALLOWED":false}`, approval},
+		{"voice unknown field", schema.AdminActionSetVoicePermission, `{"voice_allowed":false,"x":1}`, approval},
+		{"invite later case variant lifts", schema.AdminActionSetInvitePermission, `{"may_invite":false,"May_Invite":true}`, approval},
+		{"invite case variant off", schema.AdminActionSetInvitePermission, `{"MAY_INVITE":false}`, direct},
+		{"invite trailing data", schema.AdminActionSetInvitePermission, `{"may_invite":false} {}`, approval},
+		{"plain member link", schema.AdminActionCreateMemberLink, `{"kind":"member"}`, direct},
+		{"member link no params", schema.AdminActionCreateMemberLink, ``, direct},
+		{"member link with a landing channel", schema.AdminActionCreateMemberLink, `{"kind":"member","landing_channels":["private-room"]}`, approval},
+		{"member link landing case variant", schema.AdminActionCreateMemberLink, `{"kind":"member","Landing_Channels":["x"]}`, approval},
+		{"member link empty landing list", schema.AdminActionCreateMemberLink, `{"kind":"member","landing_channels":[]}`, direct},
+		{"member link unreadable", schema.AdminActionCreateMemberLink, `[1]`, approval},
 		{"disable stays gated", schema.AdminActionDisableMember, ``, approval},
 		{"rename stays direct", schema.AdminActionRenameMember, `{"name":"x"}`, direct},
 	} {

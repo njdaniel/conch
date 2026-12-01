@@ -612,3 +612,58 @@ func TestParseSetupOriginRefusesShellCharacters(t *testing.T) {
 		}
 	}
 }
+
+// TestAIAdminCreateRefusesDecidersWithoutManageMembers (issue #2307, G06):
+// a --decider who is a plain member, and an existing channel whose member
+// decides, are refused in the read-only planning phase with a remedy, and
+// no agent is left behind with its name taken.
+func TestAIAdminCreateRefusesDecidersWithoutManageMembers(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(t *testing.T, w *aiWorld) []string // returns create's args
+		want  []string
+	}{
+		{"a named decider who is a member", func(t *testing.T, w *aiWorld) []string {
+			wren, err := w.st.CreatePrincipal(context.Background(), store.PrincipalHuman, "wren")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return []string{"--decider", fmt.Sprint(wren.ID)}
+		}, []string{"--decider", "manage_members", "principal role"}},
+		{"an existing channel whose member decides", func(t *testing.T, w *aiWorld) []string {
+			ctx := context.Background()
+			wren, err := w.st.CreatePrincipal(ctx, store.PrincipalHuman, "wren")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ch, err := w.st.CreateChannel(ctx, "ops")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := w.st.AddChannelMember(ctx, "system", ch.ID, wren.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+			return []string{"--channel", "ops"}
+		}, []string{`"wren"`, "manage_members", "member decide --off ops", "nothing changed"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newAIWorld(t, true)
+			args := append(tc.setup(t, w), "robo")
+			_, stderr, err := w.create(t, args...)
+			if err == nil {
+				t.Fatal("create succeeded")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error()+stderr, want) {
+					t.Errorf("error %q (stderr %q) does not say %q", err, stderr, want)
+				}
+			}
+			if n, err := w.st.CountAgentsWithoutManifest(context.Background()); err != nil || n != 0 {
+				t.Errorf("agents left behind = %d, %v; want none", n, err)
+			}
+			if strings.Contains(err.Error(), "disabled again") {
+				t.Errorf("the refusal came after the agent was made: %v", err)
+			}
+		})
+	}
+}

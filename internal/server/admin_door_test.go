@@ -360,6 +360,78 @@ func TestAdminCatalogListsTheLiftedBrake(t *testing.T) {
 	}
 }
 
+// TestAdminLandingLinkFullChain is the rule 3 chain for a member link that
+// lands its redeemer in a private channel (security review of #2307): a
+// plain link is the agent's own direct act, but one naming landing channels
+// raises an approval; no link exists until the owner decides and the agent
+// runs it, and the trail says so in order.
+func TestAdminLandingLinkFullChain(t *testing.T) {
+	ctx := context.Background()
+	d := newDoorFixture(t, schema.PermManageMembers, schema.PermManageChannels, schema.PermMakeMemberLinks)
+	if _, err := d.srv.store.CreateUnownedChannel(ctx, "system", "vault", schema.ChannelPrivate); err != nil {
+		t.Fatal(err)
+	}
+	links := func() int {
+		var n int
+		if err := d.db.QueryRow("SELECT COUNT(*) FROM invites").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	base := links()
+	// A plain link runs at once.
+	rec := d.do(t, "POST", "/v1/admin/actions", d.agentTok, submitBody(schema.AdminActionCreateMemberLink, nil, `{"kind":"member"}`, "for a friend"))
+	if res := decodeBody[schema.AdminActionResultV1](t, rec); rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || links() != base+1 {
+		t.Fatalf("plain link = %d %+v, links %d; want a direct run", rec.Code, res, links())
+	}
+	d.mu.Lock()
+	if len(d.notified) != 0 {
+		t.Fatalf("a plain link notified %v, want nothing", d.notified)
+	}
+	d.mu.Unlock()
+
+	// One that lands in the vault raises an approval, whatever the key case.
+	id := d.submitGated(t, submitBody(schema.AdminActionCreateMemberLink, nil, `{"kind":"member","Landing_Channels":["vault"]}`, "a contractor joins the vault"))
+	d.waitNtfy(t, 1, "approval request")
+	if links() != base+1 {
+		t.Fatal("the landing link existed before the decision")
+	}
+	d.decide(t, id, "run")
+	d.waitNtfy(t, 2, "approval resolution")
+	rec = d.run(t, id, d.agentTok)
+	res := decodeBody[schema.AdminActionResultV1](t, rec)
+	if rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || links() != base+2 {
+		t.Fatalf("run = %d %+v, links %d; want the link made", rec.Code, res, links())
+	}
+	assertErrorBody(t, d.run(t, id, d.agentTok), http.StatusConflict, schema.ErrorCodeApprovalAlreadyRun)
+
+	agentA, rootA := fmt.Sprintf("principal:%d", d.agent.ID), fmt.Sprintf("principal:%d", d.root.ID)
+	subject := fmt.Sprintf("approval:%d", id)
+	var chain []string
+	for _, e := range d.audit(t) {
+		if (e.Subject == subject && (e.Action == store.AuditApprovalCreated || e.Action == store.AuditAdminActionRequested ||
+			e.Action == "notify_sent" || e.Action == store.AuditDecisionCast || e.Action == store.AuditApprovalResolved ||
+			e.Action == store.AuditAdminActionRan)) || e.Action == store.AuditInviteCreated {
+			chain = append(chain, e.Action+" "+e.Actor)
+		}
+	}
+	want := []string{
+		store.AuditInviteCreated + " " + agentA, // the plain link
+		store.AuditApprovalCreated + " " + agentA,
+		store.AuditAdminActionRequested + " " + agentA,
+		"notify_sent system",
+		store.AuditDecisionCast + " " + rootA,
+		store.AuditApprovalResolved + " system",
+		"notify_sent system",
+		store.AuditInviteCreated + " " + agentA, // the landing link, after the decision
+		store.AuditAdminActionRan + " " + agentA,
+	}
+	// The plain link's admin_action_ran is not on this approval's subject.
+	if strings.Join(chain, "|") != strings.Join(want, "|") {
+		t.Errorf("audit chain:\n got %q\nwant %q", chain, want)
+	}
+}
+
 func (d *doorFixture) aliceDisabled(t *testing.T) bool {
 	t.Helper()
 	p, err := d.srv.store.PrincipalByID(context.Background(), d.alice.ID)

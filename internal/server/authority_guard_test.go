@@ -692,6 +692,9 @@ func TestVoiceIsNeverDecidedByTheBrakeAlone(t *testing.T) {
 		// The voice switch's own route writes the brake (the request and
 		// response fields); it decides no voice from it (issue #984).
 		"voice_permission.go Server.handleVoicePermission": true,
+		// The admin door reads the request's voice_allowed to gate lifting
+		// the brake (issue #2307); it decides no voice from a principal's.
+		"admin_actions.go liftsVoiceBrake": true,
 	}
 	authoritySources(t, func(_ *token.FileSet, rel string, file *ast.File) {
 		if strings.HasPrefix(rel, "store/") {

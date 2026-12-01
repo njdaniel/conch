@@ -65,17 +65,20 @@ type adminCatalogEntry struct {
 	// changesTarget: the action changes the channel it targets, so it is
 	// refused on the agent's approval channel (§3.5.6).
 	changesTarget bool
-	// liftsBrake, when set, makes the gate per request (issue #2307, design
-	// §3.3): gate is the gate of a request that applies a brake, and a
-	// request for which liftsBrake is true runs by approval instead. The
-	// catalog lists such an entry as approval, the stricter of the two.
-	liftsBrake func(params json.RawMessage) bool
+	// gatedWhen, when set, makes the gate per request (issue #2307, design
+	// §3.3): gate is the gate of an ordinary request, and a request whose
+	// built body makes gatedWhen true runs by approval instead (lifting a
+	// brake; a member link that lands people in channels). It reads the body
+	// the route will read, with the route's own typed decoder, so spelling
+	// cannot make it see otherwise. The catalog lists such an entry as
+	// approval, the stricter of the two.
+	gatedWhen func(body json.RawMessage) bool
 }
 
-// gateFor is the gate of one request: gate, or approval when liftsBrake says
-// the params lift a brake.
-func (e adminCatalogEntry) gateFor(params json.RawMessage) schema.AdminGate {
-	if e.liftsBrake != nil && e.liftsBrake(params) {
+// gateFor is the gate of one request, given its built body: gate, or
+// approval when gatedWhen says the body is the gated kind.
+func (e adminCatalogEntry) gateFor(body json.RawMessage) schema.AdminGate {
+	if e.gatedWhen != nil && e.gatedWhen(body) {
 		return approval
 	}
 	return e.gate
@@ -84,25 +87,70 @@ func (e adminCatalogEntry) gateFor(params json.RawMessage) schema.AdminGate {
 // listedGate is the gate the catalog shows: approval for an entry that is
 // ever gated by request.
 func (e adminCatalogEntry) listedGate() schema.AdminGate {
-	if e.liftsBrake != nil {
+	if e.gatedWhen != nil {
 		return approval
 	}
 	return e.gate
 }
 
-// appliesBrake builds a liftsBrake for a body whose boolean field turns a
-// permission off when false. Only an explicit false applies the brake; a
-// missing, true, null, malformed or non-object value is treated as lifting
-// (fail closed: the route refuses what it cannot read, and a gated request
-// refused there costs a decider nothing).
-func appliesBrake(field string) func(json.RawMessage) bool {
-	return func(params json.RawMessage) bool {
-		m, err := paramsObject(params)
-		if err != nil {
-			return true
-		}
-		return !bytes.Equal(bytes.TrimSpace(m[field]), []byte("false"))
+// decodeRouteBody decodes body as the routes of the invite and voice
+// permissions do: strictly, one value, typed (so field names fold case and
+// a later duplicate wins, as the route's decoder has it).
+func decodeRouteBody(body json.RawMessage, dst any) error {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(dst); err != nil {
+		return err
 	}
+	if dec.More() {
+		return errors.New("trailing data")
+	}
+	return nil
+}
+
+// liftsVoiceBrake is gatedWhen for set_voice_permission: anything but a body
+// the route reads as voice_allowed=false. A body the route would refuse is
+// treated as lifting (fail closed: a refused gated request costs a decider
+// nothing).
+func liftsVoiceBrake(body json.RawMessage) bool {
+	var b voicePermissionBody
+	return decodeRouteBody(body, &b) != nil || b.VoiceAllowed
+}
+
+// liftsInviteBrake is gatedWhen for set_invite_permission, as above for
+// may_invite. The route's body has a plain bool, so a missing field reads
+// false there; here it is treated as lifting, which only gates more.
+func liftsInviteBrake(body json.RawMessage) bool {
+	var b schema.InvitePermissionRequestV1
+	if decodeRouteBody(body, &b) != nil {
+		return true
+	}
+	m, err := paramsObject(body)
+	if err != nil {
+		return true
+	}
+	present := false
+	for k := range m {
+		if strings.EqualFold(k, "may_invite") {
+			present = true
+		}
+	}
+	return b.MayInvite || !present
+}
+
+// widensByLanding is gatedWhen for create_member_link: a link that names
+// landing channels lets whoever redeems it join them, private ones included,
+// so it needs a decision; a plain member link does not. An unreadable body is
+// gated.
+func widensByLanding(body json.RawMessage) bool {
+	if emptyParams(body) {
+		return false
+	}
+	var req schema.CreateInviteRequestV2
+	if err := decodeRouteBody(body, &req); err != nil {
+		return true
+	}
+	return len(req.LandingChannels) > 0
 }
 
 const (
@@ -134,8 +182,8 @@ var adminCatalog = []adminCatalogEntry{
 		build: queryParams("kind", "role", "state", "invite_id", "guest", "name_prefix", "before", "limit")},
 	{action: schema.AdminActionCreateMember, pattern: "POST /v0/principals", permission: pMembers, gate: direct, build: buildCreateMember},
 	{action: schema.AdminActionRenameMember, pattern: "PUT /v1/principals/{id}/name", permission: pMembers, gate: direct, target: tPrincipal, build: passBody("")},
-	{action: schema.AdminActionSetVoicePermission, pattern: "PUT /v1/principals/{id}/voice-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody(""), liftsBrake: appliesBrake("voice_allowed")},
-	{action: schema.AdminActionSetInvitePermission, pattern: "PUT /v1/principals/{id}/invite-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody(""), liftsBrake: appliesBrake("may_invite")},
+	{action: schema.AdminActionSetVoicePermission, pattern: "PUT /v1/principals/{id}/voice-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody(""), gatedWhen: liftsVoiceBrake},
+	{action: schema.AdminActionSetInvitePermission, pattern: "PUT /v1/principals/{id}/invite-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody(""), gatedWhen: liftsInviteBrake},
 	{action: schema.AdminActionDisableMember, pattern: "POST /v1/principals/{id}/disable", permission: pMembers, gate: approval, target: tPrincipal, build: noBody},
 	{action: schema.AdminActionEnableMember, pattern: "POST /v1/principals/{id}/enable", permission: pMembers, gate: approval, target: tPrincipal, build: noBody},
 	{action: schema.AdminActionHideMember, pattern: "POST /v1/principals/{id}/hide", permission: pMembers, gate: approval, target: tPrincipal, build: noBody},
@@ -157,7 +205,7 @@ var adminCatalog = []adminCatalogEntry{
 	{action: schema.AdminActionRemoveChannelMember, pattern: "DELETE /v1/channels/{channel}/members/{principal_id}", permission: pChannels, gate: approval, target: tChannel, build: buildMemberPath(false), changesTarget: true},
 	{action: schema.AdminActionSetChannelMemberRights, pattern: "PUT /v1/channels/{channel}/members/{principal_id}", permission: pChannels, gate: approval, target: tChannel, build: buildMemberPath(true), changesTarget: true},
 
-	{action: schema.AdminActionCreateMemberLink, pattern: "POST /v2/invites", permission: pLinks, gate: direct, build: buildMemberLink},
+	{action: schema.AdminActionCreateMemberLink, pattern: "POST /v2/invites", permission: pLinks, gate: direct, build: buildMemberLink, gatedWhen: widensByLanding},
 	{action: schema.AdminActionListMemberLinks, pattern: "GET /v2/invites", permission: pMembers, gate: direct, build: noBody},
 	{action: schema.AdminActionCloseMemberLink, pattern: "DELETE /v1/invites/{id}", permission: pMembers, gate: direct, target: tInvite, build: noBody},
 	{action: schema.AdminActionListLinkJoiners, pattern: "GET /v2/invites/{id}/joiners", permission: pMembers, gate: direct, target: tInvite, build: noBody},
