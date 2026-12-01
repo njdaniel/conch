@@ -129,9 +129,13 @@ describe('DM credential capability', () => {
     const sockets = socketsOf();
     const ring = fixture<PrivateCallRingingV1>('private-call-ringing-v1');
     const accepted = fixture<PrivateCallResponseV1>('private-call-response-v1-accepted');
-    const nextRing = { ...ring, call: { ...ring.call, id: 'second-attempt' } };
+    const nextRing = {
+      ...ring,
+      call: { ...ring.call, id: 'second-attempt', created_at: '2026-11-19T10:08:00.000Z', ring_deadline: '2026-11-19T10:08:40.000Z' },
+    };
     const idle = { ...fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle'), taken_at: ring.call.created_at };
-    const current = vi.fn(() => json({ ...idle, call: nextRing.call }));
+    const nextSnapshot = { ...idle, taken_at: nextRing.call.created_at, call: nextRing.call };
+    const current = vi.fn(() => json(nextSnapshot)).mockReturnValueOnce(json({ ...idle, call: ring.call }));
     const checkCommand = (init: RequestInit | undefined, revision: number) => {
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
       expect(init?.method).toBe('POST');
@@ -177,19 +181,22 @@ describe('DM credential capability', () => {
     expect(acceptRequest).toHaveBeenCalledTimes(1);
     expect(hangupRequest).toHaveBeenCalledTimes(1);
     expect(requests.mock.calls.some(([input]) => requestPath(input).endsWith('/session'))).toBe(false);
+    // Each ringing frame omitted by the last snapshot needs a current read.
+    expect(current).toHaveBeenCalledTimes(1);
     frame(nextRing);
-    expect(screen.getByRole('button', { name: 'Answer' })).toBeDefined();
+    expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
+    expect(current).toHaveBeenCalledTimes(2);
     act(() => { person?.onclose?.({ code: 1006 }); });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
     expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
-    expect(current).toHaveBeenCalledOnce();
+    expect(current).toHaveBeenCalledTimes(3);
     const reconnected = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate !== person && candidate.url.includes('/v1/events/person/ws'));
       expect(socket).toBeDefined();
       return socket;
     }, { timeout: 2500 });
     act(() => {
-      reconnected?.onmessage?.({ data: JSON.stringify({ ...idle, call: nextRing.call }) });
+      reconnected?.onmessage?.({ data: JSON.stringify(nextSnapshot) });
       reconnected?.onclose?.({ code: 1008 });
     });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();

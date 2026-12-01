@@ -1,7 +1,7 @@
 import { newClientNonce } from '../api';
 import { withRequestDeadline } from '../requestDeadline';
 import {
-  PRIVATE_CALL_JOIN_SECONDS, privateCallSessionV1,
+  privateCallSessionV1,
   type PrivateCallSnapshotV1, type PrivateCallStopRingingV1, type PrivateCallV1,
 } from '../schema/generated';
 import type { CallAlert } from './alerts';
@@ -48,17 +48,17 @@ export class PrivateCalls {
   private view = idle;
   private readonly listeners = new Set<() => void>();
   private readonly calls = new Map<string, PrivateCallV1>();
-  private readonly stopped = new Map<string, PrivateCallStopRingingV1>();
-  private readonly clearedBySnapshot = new Set<string>();
+  private readonly acceptedHints = new Map<string, number>();
+  private readonly retired = new Set<string>();
   private readonly openConversations = new Set<number>();
   private readonly lastServerSeq = new Map<number, number>();
   private serverSeq = 0;
   private binding: AbortController | undefined;
   private capture: AbortController | undefined;
   private closeAlert: (() => void) | undefined;
-  private snapshotAt = -Infinity;
-  private currentStateAt: number | undefined;
-  private readingCurrentFor: PrivateCallV1 | undefined;
+  private latestSnapshot: PrivateCallSnapshotV1 | undefined;
+  private dismissedRing: PrivateCallV1 | undefined;
+  private currentReadAlerts: Set<string> | undefined;
 
   constructor(
     private readonly scope: CallScope,
@@ -95,12 +95,12 @@ export class PrivateCalls {
     this.stopCapture();
     this.closeAlert?.();
     this.closeAlert = undefined;
-    this.snapshotAt = -Infinity;
-    this.currentStateAt = undefined;
-    this.readingCurrentFor = undefined;
+    this.latestSnapshot = undefined;
+    this.dismissedRing = undefined;
+    this.currentReadAlerts = undefined;
     this.calls.clear();
-    this.stopped.clear();
-    this.clearedBySnapshot.clear();
+    this.acceptedHints.clear();
+    this.retired.clear();
     this.lastServerSeq.clear();
     this.update(idle);
   }
@@ -145,13 +145,15 @@ export class PrivateCalls {
       call.caller_id !== call.callee_id;
   }
 
-  private recordServerEvent(conversation: number): Pick<View, 'unavailableFor' | 'problems'> {
+  private recordServerEvent(
+    conversation: number, changes: Partial<Pick<View, 'unavailableFor' | 'problems'>> = {},
+  ): Pick<View, 'unavailableFor' | 'problems'> {
     // Applied server state advances this DM's sequence and clears any local
     // request outcome. A reply in flight can still complete its own lock.
     this.lastServerSeq.set(conversation, ++this.serverSeq);
-    const unavailableFor = new Set(this.view.unavailableFor);
+    const unavailableFor = new Set(changes.unavailableFor ?? this.view.unavailableFor);
     unavailableFor.delete(conversation);
-    const problems = new Map(this.view.problems);
+    const problems = new Map(changes.problems ?? this.view.problems);
     problems.delete(conversation);
     // A request failure can also be keyed to a call. Keep media errors
     // tied to their existing call and revision lifecycle.
@@ -176,54 +178,74 @@ export class PrivateCalls {
     };
   }
 
-  private record(call: PrivateCallV1, source: 'stream' | 'snapshot' | 'reply' | 'history'): void {
+  private record(call: PrivateCallV1, source: 'stream' | 'reply' | 'history'): void {
     if (!this.belongs(call)) return;
     const previous = this.calls.get(call.id);
     if (previous !== undefined && (previous.conversation_id !== call.conversation_id || previous.caller_id !== call.caller_id ||
       previous.callee_id !== call.callee_id || previous.role !== call.role)) return;
-    if (previous !== undefined && (previous.revision >= call.revision || !live(previous))) return;
     const current = this.view.current;
-    const isLive = live(call);
-    const listed = !isLive && this.view.finished.some((finished) => finished.id === call.id);
-    if (source === 'history' && listed) return;
-    if (isLive && this.clearedBySnapshot.has(call.id)) return;
-    const stop = this.stopped.get(call.id);
-    // A terminal stop hint blocks live updates, and the full terminal state
-    // can still arrive at the same revision with the outcome details.
-    if (stop !== undefined && (call.revision < stop.revision || (isLive && !live(stop)))) return;
-    if (isLive && previous === undefined && source !== 'snapshot' && Date.parse(call.created_at) < this.snapshotAt) return;
+    if (live(call)) {
+      if (this.retired.has(call.id)) return;
+      const alertRing = source === 'stream' && incoming(call) && previous === undefined;
+      // A frame or delayed reply for an omitted ID could be a new call,
+      // a visible-again call, or a replay. Ask for a fresh snapshot.
+      if (this.latestSnapshot !== undefined && this.latestSnapshot.call?.id !== call.id) {
+        void this.readCurrent(alertRing ? call.id : undefined);
+        return;
+      }
+      if ((previous?.revision ?? 0) >= call.revision || (this.acceptedHints.get(call.id) ?? 0) > call.revision) return;
 
-    // Keep each call's revision even when a newer attempt occupies the UI.
-    // History supplies outcomes without advancing the live state.
-    if (source !== 'history') this.calls.set(call.id, call);
-    if (isLive && current !== null && current.id !== call.id && Date.parse(call.created_at) < Date.parse(current.created_at)) return;
-
-    // Rings and terminal updates, including calls first seen in history,
-    // supersede the local outcome by arrival order.
-    const serverChanges = this.recordServerEvent(call.conversation_id);
-    if (isLive) {
-      // Active frames and replies carry no transition timestamp. A snapshot
-      // can date that revision by when the server observed it.
-      const createdAt = Date.parse(call.created_at);
-      this.currentStateAt = call.state === 'ringing' ? createdAt
-        : call.join_deadline === undefined ? undefined
-        : Math.max(createdAt, Date.parse(call.join_deadline) - PRIVATE_CALL_JOIN_SECONDS * 1000);
-      this.setCurrent(call, serverChanges);
-      if (source === 'stream' && incoming(call) && previous === undefined) this.closeAlert = this.alert(this.scope);
-    } else {
-      // The caller can receive a terminal outcome before seeing the ring.
-      const showNotice = previous !== undefined || (source !== 'history' && call.role === 'caller');
-      // The caller can see that ringing went unanswered. Only the callee
-      // gets a missed-call history entry.
-      const callerMissed = call.state === 'missed' && call.role === 'caller';
-      const changes = {
-        ...serverChanges,
-        ...(showNotice ? this.noticeChanges(call) : {}),
-        ...(listed || callerMissed || call.state === 'unavailable' ? {} : { finished: [call, ...this.view.finished] }),
-      };
-      if (source !== 'history' && current?.id === call.id) this.setCurrent(null, changes);
-      else this.update(changes);
+      // Before the first snapshot, revisions only order updates for the
+      // same ID. Keep a newer attempt visible if an older reply arrives.
+      this.calls.set(call.id, call);
+      if (current !== null && current.id !== call.id && Date.parse(call.created_at) < Date.parse(current.created_at)) return;
+      if (this.dismissedRing?.id === call.id) this.dismissedRing = undefined;
+      this.setCurrent(call, this.recordServerEvent(call.conversation_id));
+      if (alertRing) this.closeAlert = this.alert(this.scope);
+      return;
     }
+
+    // A terminal state is final even when history is the first to report it.
+    // A full state can supply the outcome after a terminal stop hint.
+    if (previous !== undefined && !live(previous)) return;
+    this.retired.add(call.id);
+    this.acceptedHints.delete(call.id);
+    this.calls.set(call.id, call);
+    if (this.dismissedRing?.id === call.id) this.dismissedRing = undefined;
+    // The caller can receive a terminal outcome before seeing the ring, and
+    // can see that a ring went unanswered without getting a history entry.
+    const showNotice = previous !== undefined || (source !== 'history' && call.role === 'caller');
+    const callerMissed = call.state === 'missed' && call.role === 'caller';
+    const changes = {
+      ...this.recordServerEvent(call.conversation_id),
+      ...(showNotice ? this.noticeChanges(call) : {}),
+      ...(callerMissed || call.state === 'unavailable' ? {} : { finished: [call, ...this.view.finished] }),
+    };
+    if (current?.id === call.id) this.setCurrent(null, changes);
+    else this.update(changes);
+  }
+
+  private stopRinging(frame: PrivateCallStopRingingV1): void {
+    const id = frame.call_id;
+    if (this.retired.has(id)) return;
+    const call = this.calls.get(id);
+    const accepted = frame.state === 'accepted';
+    if (accepted) {
+      // An accepted hint dismisses an older ring. The full accepted state
+      // can still arrive at the hint's revision.
+      if (Math.max(call?.revision ?? 0, this.acceptedHints.get(id) ?? 0) >= frame.revision) return;
+      this.acceptedHints.set(id, frame.revision);
+    } else {
+      this.retired.add(id);
+      this.acceptedHints.delete(id);
+    }
+    if (call === undefined) return;
+    const changes = this.recordServerEvent(call.conversation_id);
+    const current = this.view.current;
+    if (current?.id === id && (!accepted || incoming(current))) {
+      this.dismissedRing = current;
+      this.setCurrent(null, changes);
+    } else this.update(changes);
   }
 
   private receive(event: CallEvent): void {
@@ -246,86 +268,76 @@ export class PrivateCalls {
       case 'conch.private_call_state.v1':
         this.record(frame.call, 'stream');
         break;
-      case 'conch.private_call_stop_ringing.v1': {
-        // Stop hints carry only a call ID. A known live call supplies the DM
-        // when the hint advances its revision.
-        const call = this.calls.get(frame.call_id);
-        if (call !== undefined && (!live(call) || call.revision >= frame.revision)) break;
-        const stop = this.stopped.get(frame.call_id);
-        if (stop !== undefined && (stop.revision >= frame.revision || (!live(stop) && live(frame)))) break;
-        this.stopped.set(frame.call_id, frame);
-        if (call === undefined) break;
-        const changes = this.recordServerEvent(call.conversation_id);
-        if (incoming(this.view.current) && this.view.current?.id === call.id) this.setCurrent(null, changes);
-        else this.update(changes);
+      case 'conch.private_call_stop_ringing.v1':
+        this.stopRinging(frame);
         break;
-      }
       case 'conch.private_call_snapshot.v1':
         this.applySnapshot(frame);
         break;
     }
   }
 
-  private applySnapshot(frame: PrivateCallSnapshotV1, readFor?: PrivateCallV1): void {
+  private applySnapshot(frame: PrivateCallSnapshotV1, ringAlerts?: ReadonlySet<string>): void {
     if (frame.call !== undefined && (!this.belongs(frame.call) || !live(frame.call))) return;
-    const takenAt = Date.parse(frame.taken_at);
-    if (takenAt < this.snapshotAt) return;
+    const previousSnapshot = this.latestSnapshot;
+    // Socket and HTTP snapshots can arrive in the opposite order to their reads.
+    if (previousSnapshot !== undefined && Date.parse(frame.taken_at) < Date.parse(previousSnapshot.taken_at)) {
+      if (this.view.reconnecting) this.update({ reconnecting: false });
+      return;
+    }
+    this.latestSnapshot = frame;
 
     // Refresh an open DM on recovery even if this tab never saw the ring.
-    const reconcile = new Set(this.view.reconnecting || this.snapshotAt !== -Infinity ? this.openConversations : []);
-    this.snapshotAt = takenAt;
+    const reconcile = new Set(this.view.reconnecting || previousSnapshot !== undefined ? this.openConversations : []);
+    const call = frame.call !== undefined && !this.retired.has(frame.call.id) ? frame.call : null;
     const current = this.view.current;
-    const omitted = current !== null && current.id !== frame.call?.id;
-    // A server timestamp can tie with creation or a transition. A read
-    // started after applying the held revision can settle that ambiguity.
-    const ambiguous = omitted && current !== readFor &&
-      (takenAt <= Date.parse(current.created_at) || this.currentStateAt === undefined || takenAt <= this.currentStateAt);
-    if (ambiguous) {
-      if (readFor === undefined) void this.readCurrent(current);
-    } else {
-      if (omitted) {
-        this.clearedBySnapshot.add(current.id);
-        const outcome = this.view.finished.find((call) => call.id === current.id);
-        const { id, conversation_id, created_at, role } = current;
-        this.setCurrent(null, {
-          ...this.recordServerEvent(conversation_id),
-          ...this.noticeChanges(outcome ?? { id, conversation_id, created_at, role, state: 'unknown' }),
-        });
-        reconcile.add(conversation_id);
-      }
-      if (frame.call !== undefined) {
-        this.record(frame.call, 'snapshot');
-        if (sameRevision(this.view.current, frame.call)) {
-          this.currentStateAt = Math.max(this.currentStateAt ?? -Infinity, takenAt);
-        }
-      }
+    const dismissed = this.dismissedRing;
+    this.dismissedRing = undefined;
+    const previous = current ?? dismissed;
+    let changes: Partial<View> = {};
+    if (previous != null && previous.id !== call?.id) {
+      const { id, conversation_id, created_at, role } = previous;
+      changes = {
+        ...this.recordServerEvent(conversation_id),
+        ...this.noticeChanges({ id, conversation_id, created_at, role, state: 'unknown' }),
+      };
+      reconcile.add(conversation_id);
     }
-    if (this.view.reconnecting) this.update({ reconnecting: false });
 
     // A stop-ringing hint may already have cleared the UI. Fetch history
     // for the outcome there too.
-    for (const call of this.calls.values()) {
-      if (live(call) && call.id !== current?.id && call.id !== frame.call?.id &&
-          !this.clearedBySnapshot.has(call.id) && Date.parse(call.created_at) <= takenAt) reconcile.add(call.conversation_id);
+    if (dismissed !== undefined && dismissed.id !== call?.id) reconcile.add(dismissed.conversation_id);
+
+    // Replace the live view, including at an equal revision after a temporary omission.
+    if (call !== null) {
+      this.calls.set(call.id, call);
+      if (!sameRevision(current, call)) changes = { ...changes, ...this.recordServerEvent(call.conversation_id, changes) };
     }
+    this.setCurrent(call, { ...changes, reconnecting: false });
+    if (call !== null && current?.id !== call.id && incoming(call) && ringAlerts?.has(call.id)) this.closeAlert = this.alert(this.scope);
     for (const conversation of reconcile) void this.loadHistory(conversation);
   }
 
-  private async readCurrent(current: PrivateCallV1): Promise<void> {
+  private async readCurrent(alertFor?: string): Promise<void> {
     const signal = this.binding?.signal;
-    if (signal === undefined || this.readingCurrentFor === current) return;
-    this.readingCurrentFor = current;
+    if (signal === undefined) return;
+    // Keep the stream's first-ring alert if the read confirms it. A snapshot
+    // on its own is silent.
+    const ringAlerts = this.currentReadAlerts ?? new Set<string>();
+    if (alertFor !== undefined) ringAlerts.add(alertFor);
+    if (this.currentReadAlerts !== undefined) return;
+    this.currentReadAlerts = ringAlerts;
     try {
       const frame = await withRequestDeadline(
         (requestSignal) => this.api.current(this.scope, requestSignal), undefined, signal,
       );
       if (signal.aborted || frame === undefined) return;
       if (frame === null) this.clear();
-      else this.applySnapshot(frame, current);
+      else this.applySnapshot(frame, ringAlerts);
     } catch {
       // A later stream snapshot can still settle the current call.
     } finally {
-      if (this.readingCurrentFor === current) this.readingCurrentFor = undefined;
+      if (this.currentReadAlerts === ringAlerts) this.currentReadAlerts = undefined;
     }
   }
 
