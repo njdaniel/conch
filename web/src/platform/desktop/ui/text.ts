@@ -86,9 +86,8 @@ export const keepText = {
 // keepLine is the status beside the choice, and says what will happen, never
 // something else: with the choice off, the sign-in lasts until the app
 // closes; with it on, where a kept sign-in goes, or why none can be kept here.
-// Where the keyring may still answer before the sign-in (it has not answered
-// yet, or none is unlocked yet), main will keep the sign-in if it does, and
-// the line says that too.
+// The choice starts off when storage is unavailable. After the person asks
+// to keep a sign-in, the line gives the reason and any recovery step.
 export function keepLine(storage: StorageStatus, platform: string, keep: boolean): string {
   const each = 'you’ll be asked to sign in each time Conch starts';
   if (!keep) return 'This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.';
@@ -103,7 +102,7 @@ export function keepLine(storage: StorageStatus, platform: string, keep: boolean
     case 'session-only':
       switch (storage.reason) {
         case 'no-keyring':
-          return `No system keyring is unlocked, so ${each}. If you unlock one before you sign in, your sign-in will be kept in it; uncheck this to keep it only until Conch closes.`;
+          return `No system keyring is unlocked, so ${each}. Unlock your keyring, then choose ${keepText.retry}.`;
         case 'insecure-backend':
           return `This desktop gives Conch no keyring that protects anything, so ${each}.`;
         case 'unavailable':
@@ -116,16 +115,20 @@ export function keepLine(storage: StorageStatus, platform: string, keep: boolean
   }
 }
 
+export function canRetryRestore(notice: ProfileNotice | null): boolean {
+  return notice === 'could-not-verify' || notice === 'sign-in-again';
+}
+
 // The fixed notices. legacy-not-ended names its server, so it is made by
 // noticeLine below.
 export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-ended'>, string>> = {
   'operator-window-only':
     'Operator sign-ins aren’t remembered on this computer. They’re kept for this window only, and the server ends them after 12 hours or an hour idle. Use a member account for everyday use.',
-  'sign-in-again': 'The saved sign-in for this server could not be used. Sign in again.',
+  'sign-in-again': 'The saved sign-in for this server could not be read. Choose Check again or sign in again.',
   'sign-in-ended': 'Your saved sign-in for this server has ended: it was signed out elsewhere, revoked or expired. Sign in again.',
-  'not-kept': 'The system keyring did not take this sign-in, so it lasts only until the app closes.',
+  'not-kept': 'Conch couldn’t save this sign-in to protected storage. It lasts only until the app closes.',
   'could-not-verify':
-    'The saved sign-in for this server could not be checked because the server did not answer, so it was not used. Switch to the server again when it can be reached.',
+    'Conch couldn’t restore your saved sign-in. If you’ve unlocked your keyring or reconnected to the server, choose Check again.',
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
   'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',
@@ -147,6 +150,9 @@ export function noticeLine(notice: ProfileNotice, server: string | null): string
 // version as /healthz named it, or "unknown"; Y is this app's own.
 export const untested = (server: string | null, desktop: string): string =>
   `This server’s version (${server ?? 'unknown'}) has not been tested with this app (${desktop}).`;
+
+export const savedSignInBlocked =
+  'Conch paused sign-in because of the server version. Any saved sign-in stays sealed for when the app and server versions are compatible.';
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;

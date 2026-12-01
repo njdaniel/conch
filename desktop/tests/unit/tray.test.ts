@@ -292,6 +292,24 @@ describe('the menu', () => {
     expect(r.shown).toBe(2);
   });
 
+  it('refreshes sign-in status while hidden and clears it while switching', async () => {
+    const r = rig();
+    let status: string | null = null;
+    const controller = new TrayController({ ...r.deps, signInStatus: () => status });
+    await controller.sync();
+    const tray = r.trays[0] as FakeTray;
+    r.state.hidden = true;
+    status = 'Sign-in could not be saved';
+    controller.refresh();
+    expect(item(tray, status).enabled).toBe(false);
+    expect(r.shown).toBe(0);
+    controller.blank();
+    expect(labels(tray)).not.toContain(status);
+    status = null;
+    controller.activated();
+    expect(labels(tray)).not.toContain('Sign-in could not be saved');
+  });
+
   it('Quit asks the app to quit', async () => {
     const r = rig();
     await new TrayController(r.deps).sync();

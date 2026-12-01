@@ -322,7 +322,9 @@ describe('a credential file open to group or others (issue #2227)', () => {
     const s = await setup(healthy, { listingFails: true, vaultBoundMs: 100, plant: { mark: 'v11', mode: 0o044 } });
     expect(deleting).toHaveBeenCalledWith(join(root, 'profiles', B), { recursive: true, force: true });
     expect(s.active().spec.token).toBeNull();
-    expect(s.service.view().notice).toBeNull();
+    // Report the blocked restore now and the specific cleanup outcome once
+    // the vault tells main what it found.
+    expect(s.service.view().notice).toBe('could-not-verify');
     failDeletion();
     await vi.waitFor(() => {
       expect(s.log).toContain('log: conch-desktop: a saved sign-in open to group or others: not-deleted');

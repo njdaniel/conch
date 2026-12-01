@@ -131,7 +131,6 @@ export function fakeVault(classification: Classification = { kind: 'protected' }
     get(id): Promise<GetResult> {
       calls.push(`get ${id}`);
       return serial<GetResult>(id, () => {
-        if (vault.classification.kind !== 'protected') return Promise.resolve(vault.classification);
         if (legacy.has(id)) {
           // Sealed with the built-in key: deleted unread, as the real vault does.
           if (vault.legacyRemoveFails) return Promise.resolve({ kind: 'unusable' } as const);
@@ -140,7 +139,9 @@ export function fakeVault(classification: Classification = { kind: 'protected' }
         }
         if (vault.unusable.has(id)) return Promise.resolve({ kind: 'unusable' } as const);
         const secret = secrets.get(id);
-        return Promise.resolve(secret === undefined ? ({ kind: 'absent' } as const) : ({ kind: 'found', secret } as const));
+        if (secret === undefined) return Promise.resolve({ kind: 'absent' });
+        if (vault.classification.kind !== 'protected') return Promise.resolve(vault.classification);
+        return Promise.resolve({ kind: 'found', secret });
       });
     },
     remove(id): Promise<RemoveResult> {
@@ -202,6 +203,16 @@ export function fakeFactory(log: string[] = []) {
       signedOut: false,
       profileId: spec.profile?.id ?? null,
       token: () => activation.held,
+      beginRestore: () => {
+        if (activation.held !== null) return null;
+        const stillSignedOut = (): boolean => activation.held === null && activation.done.length === 0;
+        return {
+          stillSignedOut,
+          apply: (token) => {
+            if (stillSignedOut()) activation.held = token;
+          },
+        };
+      },
       voiceGeneration: () => null,
       voiceCredential: () => null,
       voiceCurrent: () => activation.held !== null,

@@ -7,7 +7,7 @@ import { ProfileStore } from '../../main/profiles/store.ts';
 import type { GetResult } from '../../main/vault/vault.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation, type FakeVault } from './profiles-support.ts';
 
-async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck; servers?: string[]; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean } = {}) {
+async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoundMs?: number; files?: string; vaultBoundMs?: number; verify?: (origin: string, token: string) => StoredCheck | Promise<StoredCheck>; servers?: string[]; override?: boolean; health?: (origin: string) => Promise<HealthResult>; sweepHealth?: (origin: string) => Promise<HealthResult>; healthBoundMs?: number; revoke?: (origin: string, token: string) => Promise<'ended' | 'unconfirmed' | 'unsent'>; revokeBoundMs?: number; background?: boolean; onNoticeChange?: () => void } = {}) {
   const log: string[] = [];
   const files = memoryFiles(options.files);
   const store = new ProfileStore(files);
@@ -27,6 +27,7 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
     platform: 'linux',
     now: () => ++clock,
     log: (line) => log.push(`log: ${line}`),
+    ...(options.onNoticeChange === undefined ? {} : { onNoticeChange: options.onNoticeChange }),
     // By default the server says the stored credential is the member the
     // profile is bound to.
     // By default the server says it is a release on the list.
@@ -200,6 +201,9 @@ describe('credentials and storage', () => {
     const s = await setup({ vault });
     expect(s.service.view().storage).toEqual({ kind: 'session-only', reason: 'insecure-backend' });
     const id = await addAndSwitch(s, ORIGIN_A);
+    expect(s.service.view().keep).toBe(false);
+    expect(s.service.view().notice).toBeNull();
+    expect((await s.service.setKeep(true)).keep).toBe(true);
     s.active().held = 'tok-ada';
     await s.service.signedIn(ADA);
     expect(vault.secrets.size).toBe(0);
@@ -389,9 +393,11 @@ describe('Retry never writes back what was deleted meanwhile', () => {
   async function twoHeld() {
     const s = await setup({ vault: fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' }) });
     const one = await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(true);
     s.active().held = 'tok-1';
     await s.service.signedIn(ADA);
     const two = await addAndSwitch(s, ORIGIN_B);
+    await s.service.setKeep(true);
     s.active().held = 'tok-2';
     await s.service.signedIn(ADA);
     return { s, one, two };
@@ -802,6 +808,141 @@ describe('keeping a sign-in across restarts', () => {
     for (const line of lines) expect(line).not.toContain(token);
   };
 
+  async function skippedAtStart(options: Parameters<typeof setup>[0] = {}) {
+    const initial = await setup();
+    const id = await addAndSwitch(initial, ORIGIN_A);
+    initial.active().held = 'tok-saved';
+    await initial.service.signedIn(ADA);
+    initial.vault.classification = { kind: 'sessionOnly', reason: 'no-keyring' };
+    const s = await setup({ vault: initial.vault, files: initial.files.text ?? undefined, ...options });
+    return { s, id };
+  }
+
+  it('Check again restores a sign-in skipped at launch without switching profiles or windows', async () => {
+    const { s, id } = await skippedAtStart();
+    const window = s.active();
+    expect(window.token()).toBeNull();
+    expect(s.verified).toEqual([]);
+    expect(s.service.view().notice).toBe('could-not-verify');
+    expect(s.service.traySignInStatus()).toBe('Saved sign-in could not be restored');
+    expect(s.service.view().keep).toBe(false);
+
+    s.vault.classification = { kind: 'protected' };
+    const view = await s.service.retry();
+    expect(s.active()).toBe(window);
+    expect(s.factory.made).toHaveLength(1);
+    expect(s.verified).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(window.token()).toBe('tok-saved');
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    expect(view.notice).toBeNull();
+    expect(s.service.traySignInStatus()).toBeNull();
+    noToken([...s.log, JSON.stringify(view)], 'tok-saved');
+  });
+
+  it('checks compatibility again before reading a skipped sign-in and leaves it sealed on a mismatch', async () => {
+    let version = 'v1.0.0';
+    const { s, id } = await skippedAtStart({ health: () => Promise.resolve({ kind: 'answered', version }) });
+    const calls = s.vault.calls.length;
+    version = 'v2.0.0';
+    s.vault.classification = { kind: 'protected' };
+    const view = await s.service.retry();
+    expect(view.compat).toMatchObject({ state: 'unsupported', server: 'v2.0.0' });
+    expect(s.vault.calls.slice(calls)).not.toContain(`get ${id}`);
+    expect(s.verified).toEqual([]);
+    expect(s.active().token()).toBeNull();
+    expect(s.vault.secrets.has(id)).toBe(true);
+    expect(s.service.traySignInStatus()).toBe('Sign-in paused for this server version');
+
+    const window = s.active();
+    version = 'v1.0.0';
+    expect((await s.service.retry()).compat.state).toBe('supported');
+    expect(s.active()).toBe(window);
+    expect(s.verified).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(window.token()).toBe('tok-saved');
+  });
+
+  it.each([
+    { ...ADA, id: 99 },
+    { ...ADA, lasting: false },
+    { ...ADA, lasting: false, guest: true },
+  ])('does not adopt a saved account that is ineligible or mismatched (%j)', async (account) => {
+    const { s, id } = await skippedAtStart({ verify: () => ({ kind: 'account', account }) });
+    s.vault.classification = { kind: 'protected' };
+    expect((await s.service.retry()).notice).toBe('account-mismatch');
+    expect(s.active().token()).toBeNull();
+    expect(s.vault.calls).toContain(`remove ${id}`);
+  });
+
+  it('a late Check again cannot restore a sign-in after sign-out', async () => {
+    let started: () => void = () => undefined;
+    let finish: (result: StoredCheck) => void = () => undefined;
+    const checking = new Promise<void>((resolve) => { started = resolve; });
+    const checked = new Promise<StoredCheck>((resolve) => { finish = resolve; });
+    const { s, id } = await skippedAtStart({ verify: () => { started(); return checked; } });
+    const window = s.active();
+    s.vault.classification = { kind: 'protected' };
+    const retry = s.service.retry();
+    await checking;
+    await s.service.signOut();
+    finish({ kind: 'account', account: ADA });
+    await retry;
+    expect(window.token()).toBeNull();
+    expect(s.active().token()).toBeNull();
+    expect(s.vault.secrets.has(id)).toBe(false);
+  });
+
+  it('does not restore for a document that reloaded during the storage check', async () => {
+    const { s } = await skippedAtStart();
+    const window = s.active();
+    let document = 0;
+    window.beginRestore = () => {
+      const captured = document;
+      return {
+        stillSignedOut: () => captured === document,
+        apply: (token) => { window.held = token; },
+      };
+    };
+    s.vault.classification = { kind: 'protected' };
+    const retry = s.service.retry();
+    document++;
+    await retry;
+    expect(s.verified).toEqual([]);
+    expect(window.token()).toBeNull();
+    expect(s.service.view().notice).toBe('could-not-verify');
+  });
+
+  it('publishes a failed save with no renderer call and clears the notice after saving on Retry', async () => {
+    let changes = 0;
+    const s = await setup({ onNoticeChange: () => { changes++; } });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.vault.classification = { kind: 'sessionOnly', reason: 'no-keyring' };
+    s.active().held = 'tok-save';
+    await s.service.signedIn(ADA);
+    expect(changes).toBe(1);
+    expect(s.service.view().notice).toBe('not-kept');
+    expect(s.service.traySignInStatus()).toBe('Sign-in could not be saved');
+    expect(s.vault.secrets.has(id)).toBe(false);
+    s.vault.classification = { kind: 'protected' };
+    expect((await s.service.retry()).notice).toBeNull();
+    expect(s.service.traySignInStatus()).toBeNull();
+    expect(changes).toBe(2);
+  });
+
+  it('checking storage from the server list does not opt in an unchecked sign-in choice', async () => {
+    const s = await setup({ vault: fakeVault({ kind: 'sessionOnly', reason: 'no-keyring' }) });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    expect(s.service.view().keep).toBe(false);
+    s.vault.classification = { kind: 'protected' };
+    const view = await s.service.retry();
+    expect(view.storage).toEqual({ kind: 'protected' });
+    expect(view.keep).toBe(false);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    expect(s.service.view().notice).toBeNull();
+    expect(s.vault.calls).not.toContain(`put ${id}`);
+    expect(s.active().token()).toBe('tok-ada');
+  });
+
   it('is on by default: a member’s sign-in goes to the vault, and a restart opens signed in without a password', async () => {
     const s = await setup();
     const id = await addAndSwitch(s, ORIGIN_A);
@@ -1110,6 +1251,7 @@ describe('keeping a sign-in across restarts', () => {
     const vault = fakeVault(classification);
     const s = await setup({ vault });
     const id = await addAndSwitch(s, ORIGIN_A);
+    await s.service.setKeep(true);
     s.active().held = 'tok-ada';
     await s.service.signedIn(ADA);
     expect(vault.secrets.has(id)).toBe(false);

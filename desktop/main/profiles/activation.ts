@@ -119,6 +119,25 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
     const activation: Activation = {
       profileId: profile?.id ?? null,
       token: () => identity.capture().token,
+      beginRestore: () => {
+        if (profile === null || identity.signedIn || window.isDestroyed()) return null;
+        const before = identity.capture();
+        const document = gate.generation;
+        const stillSignedOut = (): boolean => identity.current(before) && gate.shows(document) && !window.isDestroyed();
+        return {
+          stillSignedOut,
+          apply: (token) => {
+            if (!stillSignedOut()) return;
+            // End the signed-out document's IPC and feeds before the new
+            // identity can be used. The gate reopens on navigation commit.
+            gate.begin();
+            if (token !== null) identity.adopt(token);
+            // The same window and profile stay in place. The shell reads the
+            // verdict and restores its stand-in when the new document mounts.
+            window.webContents.reload();
+          },
+        };
+      },
       voiceCredential: () => identity.voiceCredential(),
       voiceGeneration: () => identity.signedIn && identity.origin !== null ? identity.generation : null,
       voiceCurrent: (generation) => identity.generation === generation && live.service === service,

@@ -381,6 +381,13 @@ export async function start(): Promise<void> {
     probe: prober(log),
     revokeStored: revoker(log),
     verifyStored: verifier(log),
+    onNoticeChange: () => {
+      try {
+        tray?.refresh();
+      } catch {
+        log('tray: sign-in status could not be refreshed');
+      }
+    },
     platform: process.platform,
     now: Date.now,
     log,
@@ -747,6 +754,7 @@ export async function start(): Promise<void> {
       const id = profiles.active?.profileId ?? null;
       return id === null ? null : (store.get(id)?.label ?? null);
     },
+    signInStatus: () => profiles.traySignInStatus(),
     show: () => {
       const window = live.window;
       if (window === null || window.isDestroyed()) return;

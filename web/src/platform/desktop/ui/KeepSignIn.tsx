@@ -1,19 +1,14 @@
 // "Keep me signed in on this computer" on the desktop sign-in form (issue
-// #2077). The box shows main's choice for the window in force
-// (ProfilesView.keep), whatever storage is, because main acts on that choice:
-// a keyring that answers by the time of the sign-in keeps it. Beside it, what
-// will happen: kept in the system keyring, or why it cannot be (no keyring
-// unlocked, a keyring that protects nothing, a folder that is not private),
-// with Check again for the keyring (the server list's Retry, under its own
-// name) and the help page. Unchecking only keeps less, so it is always
-// allowed; checking is only where storage is protected. An operator's sign-in
-// is never kept, and the line says so. No password passes through here, and
+// #2077). The box shows main's choice for the window. With no protected
+// storage it starts off, and the reason appears when the person asks to keep
+// their sign-in. Check again also lets them retry a skipped saved sign-in.
+// The operator rule stays visible. No password passes through here, and
 // nothing is stored by the page.
 import { useEffect, useState } from 'react';
 
 import { bridge } from '../access';
 import type { ProfilesView } from '../bridge';
-import { keepLine, keepText } from './text';
+import { canRetryRestore, keepLine, keepText } from './text';
 
 export function KeepSignIn() {
   const [view, setView] = useState<ProfilesView | null>(null);
@@ -68,8 +63,7 @@ export function KeepSignIn() {
           type="checkbox"
           name="keep-signed-in"
           checked={keep}
-          // Off is always allowed; on only where storage can keep it.
-          disabled={busy || (!kept && !keep)}
+          disabled={busy}
           aria-describedby="keep-signin-status"
           onChange={(event) => {
             const keep = event.currentTarget.checked;
@@ -84,7 +78,7 @@ export function KeepSignIn() {
       <p id="keep-signin-status" className="hint" role="status" aria-label="Staying signed in">
         {keepLine(view.storage, view.platform, keep)} {keepText.operator}
       </p>
-      {kept ? null : (
+      {(!kept && keep) || canRetryRestore(view.notice) ? (
         <button
           type="button"
           disabled={busy}
@@ -95,8 +89,8 @@ export function KeepSignIn() {
         >
           {keepText.retry}
         </button>
-      )}
-      {help === null ? null : (
+      ) : null}
+      {help === null || (!kept && !keep) ? null : (
         <a className="hint" href={help} target="_blank" rel="noopener noreferrer">
           {keepText.help}
         </a>

@@ -1,10 +1,12 @@
 // What the app says of the server's release (issue #946): the state that
 // replaces the client for a server that is not on the tested list, and the
 // warnings that sit over it. Main decides; this only shows.
+import { useState } from 'react';
+
 import { bridge } from '../access';
 import type { CompatView, ProfilesView } from '../bridge';
 import { ServerList } from './ServerList';
-import { incompatibleLine, overrideLine, unreadable, untested } from './text';
+import { incompatibleLine, overrideLine, savedSignInBlocked, unreadable, untested } from './text';
 
 // blocks: the states in which the client is not shown at all.
 export function blocks(compat: CompatView): boolean {
@@ -14,6 +16,23 @@ export function blocks(compat: CompatView): boolean {
 export function Unsupported({ view, onView }: { readonly view: ProfilesView; readonly onView: (view: ProfilesView) => void }) {
   const { compat } = view;
   const current = view.profiles.find((p) => p.id === view.active);
+  const [busy, setBusy] = useState(false);
+
+  async function retry(): Promise<void> {
+    const b = bridge();
+    if (b === undefined || busy) return;
+    setBusy(true);
+    try {
+      const next = await b.storageRetry();
+      // Main reloads the document if the server becomes compatible.
+      if (blocks(next.compat)) onView(next);
+    } catch {
+      // The last verdict stays on screen.
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <main className="signin desktop-chooser">
       <h1>Conch</h1>
@@ -21,13 +40,14 @@ export function Unsupported({ view, onView }: { readonly view: ProfilesView; rea
       <p role="alert" className="notice">
         {compat.state === 'unreachable' ? unreadable(compat.desktop) : untested(compat.server, compat.desktop)}
       </p>
+      {compat.state === 'unsupported' && current !== undefined ? <p className="hint">{savedSignInBlocked}</p> : null}
       <p className="hint">Nothing was signed in, and no sign-in is offered for this server.{current === undefined ? '' : ` (${current.host})`}</p>
       {current === undefined ? null : (
         <button
           type="button"
+          disabled={busy}
           onClick={() => {
-            // Main asks the server again and replaces this page.
-            void bridge()?.profileSwitch(current.id);
+            void retry();
           }}
         >
           Check again

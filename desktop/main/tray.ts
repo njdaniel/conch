@@ -1,6 +1,6 @@
 // The opt-in tray (issue #1589, D5-03 of #773; linux-desktop.md §9).
 // Input: the app's settings, the voice service's confirmed view, the screen
-// companion's state, and a detector for the session's tray host. Output: a
+// companion's state, sign-in status, and a detector for the tray host. Output: a
 // tray icon and menu while (and only while) closeToTray is on, the answer to
 // "is a tray working?" for the close rule, and the window shown again if the
 // tray stops working while the window is hidden.
@@ -139,6 +139,8 @@ export interface TrayDeps {
   readonly endCompanion: () => Promise<boolean>;
   // The label of the profile in force.
   readonly profile: () => string | null;
+  // A persistence or restore notice, kept in main while the window is hidden.
+  readonly signInStatus?: () => string | null;
   // Show or focus the window, making one visible again if it was hidden.
   readonly show: () => void;
   // Whether the window is hidden by a close.
@@ -353,6 +355,8 @@ export class TrayController {
   #items(model: TrayModel): TrayMenuItem[] {
     const items: TrayMenuItem[] = [{ label: model.header, enabled: false }, { label: model.voiceLine, enabled: false }];
     if (model.stateLine !== null) items.push({ label: model.stateLine, enabled: false });
+    const signInStatus = this.#blank ? null : this.#deps.signInStatus?.();
+    if (signInStatus != null) items.push({ label: signInStatus, enabled: false });
     items.push(
       { type: 'separator' },
       {
