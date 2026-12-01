@@ -53,6 +53,8 @@ Out of v1 (ADR-017, cut list): camera and screen share in calls; companion ident
 
 DM files: #2017 and #2023 choose between one more branch in `FileVisibleTo` (`internal/server/store/audience.go:695`), so that one function decides for one id space, or a separate route and id space. **Not** two independent checks on one id space. DM files are never readable by agents (`humansOnlyFiles`, `internal/server/authz.go:820`).
 
+**Decided in #2023:** a separate route and id space. `POST /v1/dms/{conversation}/files`, `GET .../files/{file}` and `.../content` live in `internal/server/dm_files.go`; the rows are `dm_files`, and the public file id is a number within its conversation (`dm_files.sequence`, migration 59), so ids sample nothing server-wide. Upload is a write: the switches and the contact rules apply as to a send (`AddDMFile`); reads stay open as the matrix says. A pending upload is its uploader's alone until sent and has no age limit; a removed message's files stop being readable by either side, their bytes stay in the blob store, and backups carry rows and bytes. A refused or failed upload places no bytes (the store places them last, inside its transaction).
+
 ### 2.3 Frames on the per-person socket (sketch)
 
 `dm.message`, `dm.message_edited`, `dm.message_removed`, `dm.read` (the caller's own marks, for other devices), `call.state` (attempt id, state, reason, revision), and a `snapshot` frame on open carrying unread counts and the current call attempt. Recipients are computed at fan-out time against current state (§3), as `dropPrincipal` does for channels. A frame never names a principal the receiver may not see.
