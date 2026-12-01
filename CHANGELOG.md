@@ -8,6 +8,54 @@ release that Nick publishes.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.24] - 2026-12-01
+
+This pre-release updates the server, web client and desktop app together. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server:** a packaged desktop accepts only the server release it was built for.
+
+**Back up each server before upgrading from alpha.23.** The database gains migrations for direct messages and for the credential sweep below. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back).
+
+**Deciding an administrative approval now takes the action's permission** (#2294). When an AI administrator's gated action needs approval, a plain member with `can_decide` can no longer approve it. For example, `disable_member` needs `manage_members`, so only an operator or owner who holds that permission can decide it. The person who requested an approval can't decide it unless they are an owner. A credential someone else issued decides only if its issuer still holds the permission. Ordinary approvals are unchanged. If your approval channel's deciders are plain members, move the approvers to operators or owners before upgrading.
+
+**`conchd ai-admin create --channel` refuses a channel whose deciders lack `manage_members`** (#2313). Use a channel whose deciders are operators or owners. Related: a member link that names landing channels now needs approval, and so does lifting a brake (turning an invite or voice permission on).
+
+**The upgrade revokes some agent credentials once** (#2295). A one-time, audited sweep (migration 60) revokes agent credentials and hooks whose issuer lacked the authority the agent carried. Credentials made by owners, by the host or by the agent itself are kept. If an agent stops working after the upgrade, issue it a new credential.
+
+### Added
+- **Private calls, in the browser and the desktop app** (#2032, #2033, #2041, #2034). Start a call from a direct message with **Call**. The other person sees **Answer** and **Decline**, and you see **Cancel** while it rings. Media starts only after an explicit join, and answering from channel voice asks before leaving it. Busy, offline and blocked all show as one "unavailable".
+  - **Ringing reaches the right devices** (#2031): it rings eligible sessions, dismisses the other tabs when one answers, declines or cancels, and restores the call on reconnect. A call ends when a person loses access or a block takes effect.
+  - **Mute and push-to-talk work in browser calls** (#2034). They use your saved microphone and voice mode. In push-to-talk, nothing is sent until you hold the key.
+  - **The desktop app joins calls through its voice helper** (#2041). Switching from channel voice to a call asks first, and hanging up, a server-side end or losing the helper stops the call.
+  - Calls need LiveKit, as channel voice does. Messaging works without it.
+- **Local direct messages** (#2021, #2022, #2026, #2027, #2023). The web client has a Message action on profiles and member rows, an inbox with unread counts, and a transcript with send, edit, remove and retry. Read marks and a changes feed keep devices in step.
+  - **Updates arrive live** (#2253). One connection per tab applies new messages and edits without a reload. It polls every 15 seconds only while that connection is down.
+  - **Attachments in DMs** (#2023). Upload and download are limited to the two people in the conversation. Agents, guests and act-as sessions are refused. Files stay readable after a block, and a removed message's files go with it.
+  - **The operator's per-person DM switch** (#2243). An operator with `manage_members` can turn DMs off for one person, and it takes effect at once, including ringing calls.
+  - **The server-wide DM switch and each member's contact preference** (#2235). Sends and edits honour both.
+  - `whoami` reports a `dm` capability (#2232), so the web client skips DM requests for operators, agents and act-as sessions instead of logging a 403 on every page load.
+- **A blocked person can't tell they are blocked** (#2238). A block no longer silences a person's own read marks or sent messages, so their view looks the same as when the other side set "nobody" or DMs are off.
+
+### Changed
+- **Direct-message ids count per conversation** (#2236), so one conversation's activity no longer shows in another's ids. A migration renumbers existing DM messages and needs the backup above.
+- **Desktop: Check again re-reads a kept sign-in** (#2258) that was skipped at launch, for example because the keyring was locked and then unlocked. A failed save or restore while the window is in the tray shows when it reopens and in the tray status. When the sign-in wasn't restored because the server is not compatible with the app, the app says so and keeps the saved sign-in. **Keep me signed in** isn't pre-checked when protected storage is unavailable.
+- **The notice for an old Linux desktop sign-in gives steps that work** (#2226): **Settings, Your sign-ins, End this sign-in**, **Sign out everywhere**, or ask an operator. The old text said to sign out on another device, which ends only that device's sign-in.
+
+### Fixed
+- **"Who can message me" now shows** (#2251). The web client wasn't reading the contact preference, so the selector stayed hidden.
+- **A private-call join no longer drops when the other person enters the room** (#2302). The join is tied to the call, not to its revision.
+- **Desktop calls survive a reload** (#2254). An invite or cancel reply still in flight is kept and acted on: a ringing call is cancelled and an accepted one is hung up.
+- **A call vanishes from the lobby when it should** (#2282). When a change in who can see whom hides a call, an open stream is sent a fresh snapshot, and an outsider never learns of the call.
+- **Desktop sign-out revokes a saved sign-in that was never loaded** (#2279). If the keyring was locked, the server unreachable or the sign-in held for compatibility, signing out or removing a server now still ends the saved sign-in at the server, and says so if it couldn't.
+- **DM requests no longer carry a replaced credential** (#2312, #2317, #2321). In this release's DM client, a read or retry sent during a password change could carry the old credential. It now waits for the replacement, for at most 30 seconds from the change's start, then sends the credential still in force. A desktop file save open across two credential changes reports "stale" instead of signing the window out. This was found and fixed before it shipped.
+- **Voice options closes when the window narrows** (#2203), including the browser's, which could stay open until a later resize.
+- Test and release-process fixes (#2280, #2283, #2309, #2311, #2036) that don't change behaviour: an isolation check that matched a random id, flaky smoke and voice-report tests, an end-to-end test of private calls and DMs, and download retries when fetching the voice toolchain.
+
+### Security
+- **Deciding a gated approval re-checks authority at decision time** (#2287). The decider must hold the action's permission now, a vote stops counting if its decider loses it, the requester can't decide their own request unless an owner, and an act-as credential decides only if its issuer holds the permission. Unmapped actions are refused.
+- **Act-as never gives an agent more than its issuer holds** (#2286). An operator without `read_audit_log` could mint a credential for an AI administrator that had it and export the audit log through the admin door. Minting, rotating and hooks for an agent now need the issuer to hold every permission the agent carries. Using the credential does too. Widening an agent's permissions revokes the credentials others issued for it. Owners, the host and self-issue are unchanged.
+- **Authority writes re-check permission inside the database transaction** (#2306). Credential create, rotate and revoke, hook create and revoke, disable, enable and hide, agent permission changes, join settings and the start of an audit export are refused if the permission is removed between the check and the write. Changing a person's invite permission and the server's invite settings are re-checked too, and an owner's protection is read in the same transaction. The remaining writes are tracked in #2316.
+- **AI-admin approval channels need deciders who hold `manage_members`** (#2307), and lifting an invite or voice brake is gated, failing closed on missing or malformed parameters.
+- **Linux desktop deletes an exposed saved sign-in without reading it** (#2227). A saved sign-in file with group or other permission bits is deleted unread at startup, and the notice above tells the person to end it.
+
 ## [0.1.0-alpha.23] - 2026-11-27
 
 This pre-release updates the web client, the desktop app and the server. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server:** a packaged desktop accepts only the server release it was built for, so an alpha.22 desktop refuses an alpha.23 server, and the reverse. There are no schema version changes and no database migrations since alpha.22.
