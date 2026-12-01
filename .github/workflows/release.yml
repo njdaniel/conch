@@ -74,7 +74,7 @@ jobs:
       # cache: false, as in the desktop-deb job: a release is built from
       # nothing a cache could have supplied unverified (a poisoned cache from
       # another ref would otherwise reach the released binaries).
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.5.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false
@@ -95,7 +95,7 @@ jobs:
           echo "version=v${v#v}" >> "$GITHUB_OUTPUT"
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@1e7e51e771db61008b38414a730f564565cf7c20 # v8.0.0
+        uses: golangci/golangci-lint-action@1e7e51e771db61008b38414a730f564565cf7c20 # v9.2.0
         with:
           version: ${{ steps.lint-version.outputs.version }}
           verify: false # network-dependent; see ci.yml
@@ -216,7 +216,7 @@ jobs:
       # cache: false, as in the desktop-deb job: a release is built from
       # nothing a cache could have supplied unverified (a poisoned cache from
       # another ref would otherwise reach the released binaries).
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.5.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false

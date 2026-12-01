@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check release-check quarantine-check check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-check quarantine-check check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -36,7 +36,7 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check quarantine-check web-check desktop-check
+check: fmt-check invisible-check actions-pinned go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check quarantine-check web-check desktop-check
 
 # The flake quarantine (issue #2367): ci/quarantine.yml's entries are well
 # formed, name tests that exist, are at most 14 days old unless Nick waived
@@ -57,6 +57,14 @@ quarantine-check:
 release-check:
 	./scripts/release-version-test.sh
 	./scripts/release-version-check.sh
+
+# Every `uses:` in .github/workflows is a full commit SHA with its tag in a
+# trailing comment (issue #2346): a moved upstream tag cannot change what our
+# jobs run. The script's own test, with deliberately unpinned fixtures, runs
+# first. CI runs the same two in the check job.
+actions-pinned:
+	./scripts/actions-pinned-check-test.sh
+	./scripts/actions-pinned-check.sh
 
 # Real local Git remotes and mocked gh/model calls; no network or AI account.
 # ops/worktree-gc.sh (issue #2355) is tested the same way, with a stubbed gh.
@@ -301,11 +309,13 @@ go-scope:
 # The deployment files in ops/deploy (issue #435): shellcheck, systemd-analyze
 # verify, and the backup, restore, upgrade and rollback scripts run against a
 # real conchd. Needs no droplet. sqlite3 is a host prerequisite of the scripts.
+# ops/backup-pull.sh (issue #2366) against a stand-in droplet; needs rsync.
 # Also the Android release checks that release.yml runs (issue #2348): the
 # certificate check with a stub apksigner, and the environment guard on API
 # fixtures.
 deploy-test:
 	./scripts/deploy-scripts-test.sh
+	./scripts/backup-pull-test.sh
 	./scripts/android-release-cert-check-test.sh
 	./scripts/android-release-env-check-test.sh
 

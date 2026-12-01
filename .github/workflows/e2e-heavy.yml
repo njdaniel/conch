@@ -40,13 +40,13 @@ jobs:
       # only its own (web/e2e/voice-world.ts reads it).
       VOICE_CHECK_RUN: heavy-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: web/.nvmrc
           cache: npm
@@ -68,7 +68,7 @@ jobs:
       # Chromium needs, keyed on the Playwright web/package-lock.json pins and
       # the image.
       - name: browser system packages cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ci-apt/playwright
           key: ci-apt-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('web/package-lock.json') }}
@@ -103,7 +103,7 @@ jobs:
       # cancelled() too: a run that hits timeout-minutes is cancelled, not failed.
       - name: traces of the failed tests
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-heavy-test-results
           path: web/test-results
@@ -129,13 +129,13 @@ jobs:
       VOICE_CHECK_RUN: cross-${{ matrix.engine }}-${{ github.run_id }}-${{ github.run_attempt }}
       CONCH_E2E_BROWSERS: ${{ matrix.engine }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: web/.nvmrc
           cache: npm
@@ -157,7 +157,7 @@ jobs:
       # PulseAudio, below), keyed on the engine, the Playwright
       # web/package-lock.json pins and the image.
       - name: system packages cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ci-apt/e2e-cross
           key: ci-apt-playwright-chromium-${{ matrix.engine }}${{ matrix.engine == 'firefox' && '-pulseaudio-pulseaudio-utils' || '' }}-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('web/package-lock.json') }}
@@ -203,7 +203,7 @@ jobs:
       # credentials of a world already torn down, and no server log is uploaded.
       - name: traces of the failed tests
         if: failure() || cancelled()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: e2e-cross-${{ matrix.engine }}-test-results
           path: web/test-results
