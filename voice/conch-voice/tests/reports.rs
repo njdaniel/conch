@@ -92,16 +92,17 @@ async fn presses_faster_than_the_release_tail_are_still_reported_in_pairs_and_in
 
 #[tokio::test]
 async fn a_conchd_that_never_answers_delays_audio_by_nothing_and_never_stops_it() {
-    // Generous so that a loaded machine cannot tip the bounds below: the old behaviour
-    // waited the whole `WAIT`, the assertions allow a half of it.
-    const WAIT: Duration = Duration::from_secs(1);
-    const TIMEOUT: Duration = Duration::from_secs(1);
+    // No stopwatch decides this test. Both limits are far longer than the harness waits
+    // for anything (`PATIENCE`), so the report cannot be answered, timed out or given up
+    // on while the press is in progress, however slow the machine. Audio that waited for
+    // the report (the old behaviour waited the whole `WAIT`) would then never arrive and
+    // the wait for frames would fail; audio that does not wait arrives with the report
+    // still unanswered, which is the property and is asserted as an ordering.
+    const WAIT: Duration = Duration::from_secs(600);
+    const TIMEOUT: Duration = Duration::from_secs(600);
     let conchd = Stub::start().await;
-    for _ in 0..3 {
-        conchd.next_transmit(Reply::Stall);
-    }
+    conchd.next_transmit(Reply::Stall);
     let setup = Setup {
-        // Each attempt is given far longer than the press below.
         report_timeout: TIMEOUT,
         timings: Timings {
             report_wait: WAIT,
@@ -112,26 +113,26 @@ async fn a_conchd_that_never_answers_delays_audio_by_nothing_and_never_stops_it(
     let rig = Rig::start_with(conchd, setup, |_| {}).await;
     rig.ready().await;
 
-    let pressed = tokio::time::Instant::now();
     rig.line(Down);
     rig.frames_beyond(4).await;
-    let heard_after = pressed.elapsed();
-    rig.line(Up);
-    rig.not_talking().await;
-    let released_after = pressed.elapsed();
-    let sent = rig.sdk.frames();
-
-    // The press did not wait for the answer at all, and was over while the first report
-    // was still unanswered.
-    assert!(
-        heard_after < WAIT / 2 && released_after < TIMEOUT / 2,
-        "audio waited for the report: first frames after {heard_after:?}, shut after {released_after:?}"
-    );
+    // Frames are flowing and the first report has been sent but is still unanswered.
+    rig.reported(1).await;
     assert_eq!(
         rig.conchd.reported(),
         ["started"],
         "still the first attempt"
     );
+    assert!(
+        rig.events_named("report").is_empty(),
+        "audio flowed before the report resolved or failed"
+    );
+    rig.line(Up);
+    rig.not_talking().await;
+    let sent = rig.sdk.frames();
+
+    // The release shut the gate while the first report was still unanswered, and the
+    // `stopped` is queued behind it.
+    assert_eq!(rig.conchd.reported(), ["started"]);
     assert!(rig.events_named("report").is_empty());
     several_frames().await;
     assert_eq!(
@@ -139,9 +140,33 @@ async fn a_conchd_that_never_answers_delays_audio_by_nothing_and_never_stops_it(
         sent,
         "and the release shut the gate all the same"
     );
+}
 
-    // The report is then tried three times in all, given up on, and shown as such; the
-    // `stopped` that was queued behind it goes out afterwards.
+#[tokio::test]
+async fn a_report_that_is_never_answered_is_tried_three_times_and_given_up_on() {
+    // The report is tried three times in all, given up on, and shown as such; the
+    // `stopped` that was queued behind it goes out afterwards. Nothing here is a
+    // statement about timing, only about the sequence.
+    let conchd = Stub::start().await;
+    for _ in 0..3 {
+        conchd.next_transmit(Reply::Stall);
+    }
+    let setup = Setup {
+        report_timeout: Duration::from_millis(300),
+        timings: Timings {
+            report_wait: Duration::from_millis(100),
+            ..quick()
+        },
+        ..Setup::default()
+    };
+    let rig = Rig::start_with(conchd, setup, |_| {}).await;
+    rig.ready().await;
+
+    rig.line(Down);
+    rig.frames_beyond(4).await;
+    rig.line(Up);
+    rig.not_talking().await;
+
     rig.reported(4).await;
     assert_eq!(
         rig.conchd.reported(),
