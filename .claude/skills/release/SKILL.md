@@ -67,6 +67,28 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    release (the run or a job of it): tag a new version. `attest` asserts the
    exact file set and `publish` verifies every attestation before it creates
    the release.
+
+   **Approvals: three per release, Nick's, in the Actions UI.** `android-sign`,
+   `attest` and `publish` run in the `release` environment (#2348, #2372),
+   whose required reviewer is Nick, and `android-release-guard` checks that
+   environment before any of them starts. Each waits as "Waiting for review"
+   until he approves it: on the run's page, **Review deployments**, tick
+   `release`, **Approve and deploy** (GitHub also e-mails him). Until then
+   the job has no token, no OIDC identity and no secrets. One approval covers
+   every job waiting on `release` in the run at that moment, but these three
+   wait one after another, each needing the one before:
+   - `android-sign`, about 15 minutes after the tag push, once the APK has
+     built (approve it straight away: the Go gates and desktop builds go on
+     meanwhile);
+   - `attest`, once every build and `android-sign` are done (about an hour in,
+     set by the desktop builds);
+   - `publish`, a minute or two after approving `attest`.
+   `attest` and `publish` stay separate jobs so that no job holds both the
+   attestation identity and `contents: write`. GitHub lets a job wait for
+   approval for weeks, far longer than that is safe: **approve within 7
+   days**: the run's artifacts are kept that long, and a later
+   approval fails on a missing artifact, which means a new tag. Rejecting a
+   job fails the run and creates no release.
 5. Sanity-check the artifacts (download one, `--version`, run against a temp
    db), note the dogfood-check run in the release notes, hand the draft to
    Nick to publish (a pre-release is already published: check its notes and tester checklist).
