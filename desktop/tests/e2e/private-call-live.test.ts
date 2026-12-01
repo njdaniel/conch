@@ -90,21 +90,31 @@ it('answers through the helper after leaving channel voice and hangs up both end
     expect(c.helper.version).toBe(4);
     expect(a.view.channel).toBeNull();
     expect(c.view.channel).toBeNull();
-    const listing = await inRoom();
-    expect(listing.rooms).toBeGreaterThanOrEqual(2);
-    const present = listing.participants.filter((p) => p.identity === `p${String(world.a.id)}` || p.identity === `p${String(world.c.id)}`);
-    expect(present).toHaveLength(2);
-    const callRoom = present[0]?.room;
+    const callerIdentity = `p${String(world.a.id)}`;
+    const calleeIdentity = `p${String(world.c.id)}`;
+    let matchedRoom: string | undefined;
+    // The helpers can report connected before LiveKit finishes negotiating their tracks.
+    await expect.poll(async () => {
+      const listing = await inRoom();
+      const present = listing.participants.filter((p) => p.identity === callerIdentity || p.identity === calleeIdentity);
+      const callerParticipant = present.find((p) => p.identity === callerIdentity);
+      const calleeParticipant = present.find((p) => p.identity === calleeIdentity);
+      if (listing.rooms < 2 || present.length !== 2 || callerParticipant === undefined || callerParticipant.room !== calleeParticipant?.room) return false;
+      if (!present.every((p) => p.sources.length === 1 && (p.sources[0] === 'MICROPHONE' || p.sources[0] === '2'))) return false;
+      matchedRoom = callerParticipant.room;
+      return true;
+    }, { timeout: 10_000, message: 'both call participants share a room and each publishes one microphone' }).toBe(true);
+    const callRoom = matchedRoom;
     if (callRoom === undefined) throw new Error('no private call room in LiveKit');
-    expect(present.map((p) => p.room)).toEqual([callRoom, callRoom]);
-    expect(present.every((p) => p.sources.length === 1 && (p.sources[0] === 'MICROPHONE' || p.sources[0] === '2'))).toBe(true);
     const helpers = [a.children.at(-1), c.children.at(-1)];
     expect(helpers.every((child) => child?.pid !== undefined)).toBe(true);
 
     expect((await callee.calls.act({ action: 'end', call }, () => true)).ok).toBe(true);
     await until(() => [a, c].every((o) => o.view.call === undefined), 10_000, 'both call views cleared');
     await until(() => helpers.every((child) => child !== undefined && (child.exitCode !== null || child.signalCode !== null)), 10_000, 'both call helper processes exited');
-    await expect.poll(async () => (await inRoom()).room_names, { timeout: 10_000 }).not.toContain(callRoom);
+    // Keep room names out of the matcher's failure output.
+    const callRoomStillListed = async () => (await inRoom()).room_names.includes(callRoom);
+    await expect.poll(callRoomStillListed, { timeout: 10_000, message: 'call room still listed' }).toBe(false);
   } finally {
     caller.close();
     callee.close();

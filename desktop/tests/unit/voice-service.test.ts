@@ -1021,10 +1021,41 @@ it('asks before replacing channel voice and starts a call without a channel', as
   await svc.joinCall(call, { confirm, prepare });
   expect(prepare).toHaveBeenCalledOnce();
   expect(fake.calls).toEqual(['stop']);
-  expect(fake.starts[1]).toMatchObject({ call });
+  expect(fake.starts[1]).toMatchObject({ call, muted: false, deafened: false });
   expect(fake.starts[1]).not.toHaveProperty('channel');
   expect(svc.state()).toMatchObject({ channel: null, call });
   expect((await join()).problem).toBe('busy');
+});
+
+describe.each(['muted', 'deafened'] as const)('channel to call switch for %s', (flag) => {
+  it.each([
+    { pending: undefined, reported: false, expected: false },
+    { pending: undefined, reported: true, expected: true },
+    { pending: true, reported: false, expected: true },
+    { pending: true, reported: true, expected: true },
+    { pending: false, reported: false, expected: false },
+    { pending: false, reported: true, expected: false },
+  ])('starts with $expected when the pending request is $pending and the helper reports $reported', async ({ pending, reported, expected }) => {
+    const saved = { muted: false, deafened: false, [flag]: !reported };
+    fake.next = { status: 'running', generation: 1, helper: helper(saved) };
+    await join('general', saved.muted, saved.deafened);
+    // The channel helper's latest state differs from its saved start flags.
+    fake.set({ status: 'running', generation: 1, helper: helper({ [flag]: reported }) });
+    let confirm: (yes: boolean) => void = () => undefined;
+    const prompt = new Promise<boolean>((resolve) => { confirm = resolve; });
+    const call = 'k3Jx9dQ0mT7vB2nYw5LcRg';
+    const joining = svc.joinCall(call, { confirm: () => prompt });
+    let ack: (result: CommandResult) => void = () => undefined;
+    const commandName = flag === 'muted' ? 'setMute' : 'setDeafen';
+    vi.spyOn(fake, commandName).mockReturnValue(new Promise((resolve) => { ack = resolve; }));
+    // Keep the old helper's report visible until the switch starts the call.
+    const command = pending === undefined ? undefined : svc[commandName](pending);
+    confirm(true);
+    expect(await joining).toBe(true);
+    expect(fake.starts[1]).toMatchObject({ call, muted: false, deafened: false, [flag]: expected });
+    ack({ ok: true });
+    await command;
+  });
 });
 
 it('carries mute and deafen set during the channel switch prompt into the call helper', async () => {
@@ -1033,10 +1064,15 @@ it('carries mute and deafen set during the channel switch prompt into the call h
   const prompt = new Promise<boolean>((resolve) => { confirm = resolve; });
   let ackMute: (ack: CommandResult) => void = () => undefined;
   vi.spyOn(fake, 'setMute').mockReturnValue(new Promise((resolve) => { ackMute = resolve; }));
+  vi.spyOn(fake, 'setDeafen').mockImplementation((deafened) => {
+    // The helper reports a command's effect before acknowledging it.
+    fake.set({ status: 'running', generation: 1, helper: helper({ deafened }) });
+    return Promise.resolve({ ok: true });
+  });
   const joining = svc.joinCall('k3Jx9dQ0mT7vB2nYw5LcRg', { confirm: () => prompt });
   const muting = svc.setMute(true);
   expect(await svc.setDeafen(true)).toEqual({ ok: true });
-  expect(svc.state().helper).toMatchObject({ muted: false, deafened: false });
+  expect(svc.state().helper).toMatchObject({ muted: false, deafened: true });
   confirm(true);
   expect(await joining).toBe(true);
   expect(fake.starts[1]).toMatchObject({ muted: true, deafened: true });
@@ -1044,18 +1080,20 @@ it('carries mute and deafen set during the channel switch prompt into the call h
   await muting;
 });
 
-it('carries a mute requested between the channel helper stopping and the call helper starting', async () => {
-  await join();
+it.each([true, false])('carries mute and deafen set to %s between the channel helper stopping and the call helper starting', async (requested) => {
+  fake.next = { status: 'running', generation: 1, helper: helper({ muted: !requested, deafened: !requested }) };
+  await join('general', !requested, !requested);
   let accept: (yes: boolean) => void = () => undefined;
   const prepare = vi.fn(() => new Promise<boolean>((resolve) => { accept = resolve; }));
   const joining = svc.joinCall('k3Jx9dQ0mT7vB2nYw5LcRg', { confirm: () => Promise.resolve(true), prepare });
   await vi.waitFor(() => { expect(prepare).toHaveBeenCalledOnce(); });
   expect(svc.state().status).toBe('idle');
   fake.ack = { ok: false, error: 'not-running' };
-  await svc.setMute(true);
+  await svc.setMute(requested);
+  await svc.setDeafen(requested);
   accept(true);
   expect(await joining).toBe(true);
-  expect(fake.starts[1]).toMatchObject({ muted: true });
+  expect(fake.starts[1]).toMatchObject({ muted: requested, deafened: requested });
 });
 
 describe('private call teardown', () => {

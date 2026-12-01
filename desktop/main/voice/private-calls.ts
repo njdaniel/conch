@@ -130,8 +130,8 @@ export class PrivateCalls {
       return this.end(client, call, current);
     }
     if (intent.action === 'decline' && this.joining?.id === intent.call) {
-      const ring = this.call;
-      if (ring?.id === intent.call && ring.state === 'ringing' && ring.role === 'callee') return this.end(client, ring, current);
+      const ringing = this.call;
+      if (ringing?.id === intent.call && ringing.state === 'ringing' && ringing.role === 'callee') return this.end(client, ringing, current);
     }
     if (this.pending) return unavailable;
     this.pending = true;

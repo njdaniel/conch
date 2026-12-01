@@ -204,6 +204,10 @@ const NOT_SIGNED_IN = 'not-signed-in';
 // (the page words it: "Restart Conch to finish the update").
 export const UPDATE_PENDING = 'update-pending';
 
+function callStartFlag(pending: boolean | undefined, reported: boolean | undefined, saved: boolean | undefined): boolean {
+  return pending ?? reported ?? saved ?? false;
+}
+
 function helperOf(h: HelperView): NativeVoiceHelper {
   const audio = h.shareAudio;
   return {
@@ -448,11 +452,11 @@ export class VoiceService {
     try {
       if (this.running()) {
         if (this.channel === null || !await confirm() || !allowed()) return false;
-        // The flags can change while the prompt is open. Carry confirmed
-        // flags and requested mute/deafen across the stop of the old helper.
+        // Read after the prompt so pending commands take precedence over the
+        // channel helper's report. Use saved flags when there is no report.
         const { helper } = this.state();
-        request.muted = this.deps.locked() || helper?.muted === true || this.last?.muted === true || this.pendingMute?.muted === true;
-        request.deafened = helper?.deafened === true || this.last?.deafened === true || this.pendingDeafen?.deafened === true;
+        request.muted = this.deps.locked() || callStartFlag(this.pendingMute?.muted, helper?.muted, this.last?.muted);
+        request.deafened = callStartFlag(this.pendingDeafen?.deafened, helper?.deafened, this.last?.deafened);
         const ending = endCompanion?.();
         const leaving = this.leave();
         epoch++;
@@ -773,9 +777,9 @@ export class VoiceService {
       if (!byKey) this.deps.log('voice: unmute refused: the screen is locked');
       return { ok: false, error: 'locked' };
     }
-    // A mute can arrive between the two helpers. Keep it for the new start
-    // even when the old helper has already stopped taking commands.
-    if (muted && this.switchingCall !== null) this.switchingCall.request.muted = true;
+    // Keep the latest mute request for the new start even when the old
+    // helper has already stopped taking commands.
+    if (this.switchingCall !== null) this.switchingCall.request.muted = muted;
     const intent = { muted };
     const epoch = this.epoch;
     this.pendingMute = intent;
@@ -789,7 +793,7 @@ export class VoiceService {
   }
 
   async setDeafen(deafened: boolean): Promise<VoiceCommandResult> {
-    if (deafened && this.switchingCall !== null) this.switchingCall.request.deafened = true;
+    if (this.switchingCall !== null) this.switchingCall.request.deafened = deafened;
     const intent = { deafened };
     const epoch = this.epoch;
     this.pendingDeafen = intent;
