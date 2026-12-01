@@ -29,7 +29,66 @@ var (
 	// member of the approval's channel but does not hold the right to decide
 	// its approvals (issue #450), checked in the deciding transaction (#453).
 	ErrNoDecideRight = errors.New("store: member does not hold the right to decide this channel's approvals")
+	// ErrDecisionNeedsPermission is returned by CastMemberDecision when the
+	// approval gates an administrative action (an AI administrator's catalog
+	// action) and the decider does not hold, now, the permission that action
+	// needs (issue #2287): approving must never let someone do indirectly what
+	// they could not do directly. It is also returned when the action's
+	// permission is unknown, so an unregistered action fails closed.
+	ErrDecisionNeedsPermission = errors.New("store: decider does not hold the permission the approved action needs")
+	// ErrSelfDecision is returned by CastMemberDecision when the decider is
+	// the requester of an approval that gates an administrative action and
+	// is not an owner (issue #2287).
+	ErrSelfDecision = errors.New("store: the requester of an approval may not decide it")
+	// ErrActAsDecision is returned by CastMemberDecision when the decider of
+	// an approval that gates an administrative action authenticated with a
+	// credential someone else issued for them (act-as): deciding it is the
+	// decider's own act (issue #2287).
+	ErrActAsDecision = errors.New("store: a credential issued by someone else may not decide approvals")
 )
+
+// decidingCredentialKey carries the id of the credential a decision was made
+// with, so the deciding transaction can refuse an act-as credential.
+type decidingCredentialKey struct{}
+
+// WithDecidingCredential returns ctx carrying the id of the credential the
+// caller authenticated with, for CastMemberDecision (issue #2287). Without it
+// the credential check is skipped, as for a decision made by the system or
+// under --auth off.
+func WithDecidingCredential(ctx context.Context, credentialID int64) context.Context {
+	return context.WithValue(ctx, decidingCredentialKey{}, credentialID)
+}
+
+// OnAdminActionPermission tells the store which permission each
+// administrative catalog action needs (the server owns the catalog), so a
+// decision on an approval that gates such an action can be checked against
+// it in the deciding transaction (issue #2287). Without it, a decision on an
+// approval that gates an action is refused: fail closed.
+func (s *Store) OnAdminActionPermission(fn func(action string) (schema.Permission, bool)) {
+	s.adminActionPermission = fn
+}
+
+// requiredDecisionPermissionTx returns the permission a decider must hold to
+// decide approvalID, if it gates an administrative action, and whether it
+// does. An action the store cannot map answers ErrDecisionNeedsPermission.
+func (s *Store) requiredDecisionPermissionTx(ctx context.Context, tx execer, approvalID int64) (schema.Permission, bool, error) {
+	var action string
+	err := tx.QueryRowContext(ctx, "SELECT action FROM admin_actions WHERE approval_id = ?", approvalID).Scan(&action)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("store: read gated action of approval %d: %w", approvalID, err)
+	}
+	if s.adminActionPermission == nil {
+		return "", true, fmt.Errorf("store: approval %d gates %q, whose permission is not registered: %w", approvalID, action, ErrDecisionNeedsPermission)
+	}
+	perm, ok := s.adminActionPermission(action)
+	if !ok || !perm.Valid() {
+		return "", true, fmt.Errorf("store: approval %d gates unknown action %q: %w", approvalID, action, ErrDecisionNeedsPermission)
+	}
+	return perm, true, nil
+}
 
 // Audit actions for the approval lifecycle (approval-object.md §6). notify_sent
 // and notify_failed are appended by the notification layer, not here.
@@ -465,6 +524,9 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 			case can != 1:
 				return fmt.Errorf("store: decide approval %d: %w", approvalID, ErrNoDecideRight)
 			}
+			if err := s.checkDeciderAuthorityTx(ctx, tx, a, principalID); err != nil {
+				return err
+			}
 		}
 
 		if _, err := tx.ExecContext(ctx,
@@ -498,6 +560,21 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 		if err := tx.QueryRowContext(ctx, count, args...).Scan(&concurring); err != nil {
 			return fmt.Errorf("store: count concurring decisions: %w", err)
 		}
+		// For an approval that gates an administrative action, a concurring
+		// decision counts only while its decider still holds the action's
+		// permission (issue #2287), as a revoked decide right stops counting
+		// (#453): a vote stays on the record but resolves nothing.
+		if members {
+			if perm, gated, err := s.requiredDecisionPermissionTx(ctx, tx, approvalID); err != nil {
+				return err
+			} else if gated {
+				held, err := s.countHoldersTx(ctx, tx, approvalID, optionID, perm)
+				if err != nil {
+					return err
+				}
+				concurring = min(concurring, held)
+			}
+		}
 		if concurring < a.Quorum {
 			return nil
 		}
@@ -513,6 +590,102 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 		return schema.Decision{}, nil, err
 	}
 	return d, resolution, nil
+}
+
+// checkDeciderAuthorityTx is the decision-time authority check of issue
+// #2287, run in the deciding transaction after membership and the decide
+// right:
+//
+//   - for an approval that gates an administrative action (one that grants
+//     authority when approved): a credential someone else issued for the
+//     decider (act-as) may not decide, since deciding it is the decider's
+//     own act; the requester may not decide it unless an owner; and the
+//     decider must hold, now, the permission that action needs. Only an
+//     explicit issuer other than the holder counts as act-as, so
+//     credentials that predate provenance (migration 52 marked them "not
+//     self-made" without an issuer) keep working.
+//   - An ordinary approval, which grants nothing its requester could not
+//     do, keeps today's rule: any member with the decide right, the
+//     requester included, with any of their credentials (operators issue
+//     CLI credentials to approvers; the dogfood loop decides with one).
+func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approval, principalID int64) error {
+	perm, gated, err := s.requiredDecisionPermissionTx(ctx, tx, a.ID)
+	if err != nil {
+		return err
+	}
+	if gated {
+		if credID, ok := ctx.Value(decidingCredentialKey{}).(int64); ok {
+			var issuedBy sql.NullInt64
+			err := tx.QueryRowContext(ctx,
+				"SELECT issued_by FROM credentials WHERE id = ? AND principal_id = ?", credID, principalID).Scan(&issuedBy)
+			switch {
+			case errors.Is(err, sql.ErrNoRows):
+				// Not this principal's credential: refuse rather than guess.
+				return fmt.Errorf("store: decide approval %d with credential %d: %w", a.ID, credID, ErrActAsDecision)
+			case err != nil:
+				return fmt.Errorf("store: read deciding credential: %w", err)
+			case issuedBy.Valid && issuedBy.Int64 != principalID:
+				return fmt.Errorf("store: decide approval %d with a credential principal %d issued: %w", a.ID, issuedBy.Int64, ErrActAsDecision)
+			}
+		}
+		if a.RequesterID == principalID {
+			p, found, err := queryPrincipal(ctx, tx, principalID)
+			if err != nil {
+				return err
+			}
+			if !found || !p.Owner {
+				return fmt.Errorf("store: decide approval %d as its requester: %w", a.ID, ErrSelfDecision)
+			}
+		}
+		held, err := permittedTx(ctx, tx, principalID, perm)
+		if err != nil {
+			return err
+		}
+		if !held {
+			return fmt.Errorf("store: decide approval %d without %s: %w", a.ID, perm, ErrDecisionNeedsPermission)
+		}
+	}
+	return nil
+}
+
+// countHoldersTx counts the concurring decisions on approvalID for optionID
+// whose deciders still count as members (the same filter as the quorum
+// count) and hold perm now.
+func (s *Store) countHoldersTx(ctx context.Context, tx execer, approvalID int64, optionID string, perm schema.Permission) (int, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT d.principal_id FROM approval_decisions d
+		 JOIN approvals a ON a.id = d.approval_id
+		 JOIN `+liveMembers+` m ON m.channel_id = a.channel_id AND m.principal_id = d.principal_id AND m.can_decide = 1
+		 JOIN principals p ON p.id = d.principal_id AND p.kind = 'human' AND p.disabled_at IS NULL AND NOT `+activeGuestSQL+`
+		 WHERE d.approval_id = ? AND d.option_id = ?`, approvalID, optionID)
+	if err != nil {
+		return 0, fmt.Errorf("store: list concurring deciders: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return 0, fmt.Errorf("store: scan decider: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Close(); err != nil {
+		return 0, err
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	held := 0
+	for _, id := range ids {
+		ok, err := permittedTx(ctx, tx, id, perm)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			held++
+		}
+	}
+	return held, nil
 }
 
 // resolveTx transitions an open approval to resolved inside an open

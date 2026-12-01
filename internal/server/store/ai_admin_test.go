@@ -31,6 +31,9 @@ func newAIAdminFixture(t *testing.T) *aiAdminFixture {
 	t.Helper()
 	ctx := context.Background()
 	f := &aiAdminFixture{s: openTestStore(t)}
+	// Decision-time authority (issue #2287): the server registers its catalog;
+	// these tests register the one action they raise.
+	f.s.OnAdminActionPermission(testAdminActionPermission)
 	var err error
 	if f.owner, _, _, err = f.s.BootstrapOperator(ctx, "root"); err != nil {
 		t.Fatal(err)
@@ -569,4 +572,15 @@ func mustAudit(t *testing.T, f *aiAdminFixture) []AuditEvent {
 		t.Fatal(err)
 	}
 	return all
+}
+
+// testAdminActionPermission maps the catalog actions store tests raise to
+// the permission the server's catalog gives them (internal/server
+// admin_actions.go). An action not listed fails closed, as in production.
+func testAdminActionPermission(action string) (schema.Permission, bool) {
+	switch schema.AdminAction(action) {
+	case schema.AdminActionDisableMember:
+		return schema.PermManageMembers, true
+	}
+	return "", false
 }

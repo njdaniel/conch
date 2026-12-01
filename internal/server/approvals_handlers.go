@@ -313,6 +313,10 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 	caller, authed := callerFrom(ctx)
 	if authed {
 		decide = s.approvals.DecideAsMember
+		// The deciding transaction refuses an act-as credential (issue #2287).
+		if credID, ok := credentialIDFrom(ctx); ok {
+			ctx = store.WithDecidingCredential(ctx, credID)
+		}
 	}
 	decision, resolution, err := decide(ctx, approvalID, req.PrincipalID, req.OptionID, req.Reason)
 	switch {
@@ -321,6 +325,15 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, store.ErrNoDecideRight):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "you may see this approval but not decide it; an operator can grant you the right")
+		return
+	case errors.Is(err, store.ErrDecisionNeedsPermission):
+		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "this approval gates an action you may not take yourself; only someone who holds its permission can decide it")
+		return
+	case errors.Is(err, store.ErrSelfDecision):
+		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "you requested this approval, so someone else must decide it")
+		return
+	case errors.Is(err, store.ErrActAsDecision):
+		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "a sign-in someone else made for you cannot decide approvals; sign in yourself")
 		return
 	case errors.Is(err, store.ErrTerminalApproval):
 		writeError(w, http.StatusConflict, "approval_terminal", "approval is already resolved or expired")
