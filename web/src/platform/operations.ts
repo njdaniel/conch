@@ -589,6 +589,38 @@ export function fileQuery(name: string): string {
   return `filename=${encodeURIComponent(name)}`;
 }
 
+// fileNameHeader carries an upload's file name to conchd. A name in the query
+// string is written into a reverse proxy's access log with the rest of the
+// request line (#2292); a header is not. conchd still reads the query, for
+// clients older than this one.
+export const fileNameHeader = 'X-Conch-Filename';
+
+// fileNameHeaderValue is a file name as the header takes it: a URI component,
+// so a name with any character, a space or a non-ASCII one included, travels
+// as ASCII and conchd decodes it back.
+export function fileNameHeaderValue(name: string): string {
+  return encodeURIComponent(name);
+}
+
+// withFileNameHeader splits an upload call into the call to send, with the
+// file name taken out of its query, and the header that carries the name
+// instead. A call whose query names no file is returned as it is, with no
+// header; the server refuses it.
+export function withFileNameHeader(c: Call): { readonly call: Call; readonly headers: Readonly<Record<string, string>> } {
+  const query = new URLSearchParams(c.query ?? '');
+  const name = query.get('filename');
+  if (name === null) return { call: c, headers: {} };
+  query.delete('filename');
+  const rest = query.toString();
+  const sent: Call = {
+    op: c.op,
+    ...(c.params === undefined ? {} : { params: c.params }),
+    ...(rest === '' ? {} : { query: rest }),
+    ...(c.previewAs === undefined ? {} : { previewAs: c.previewAs }),
+  };
+  return { call: sent, headers: { [fileNameHeader]: fileNameHeaderValue(name) } };
+}
+
 // pathOf is the request target of a call: the path template with each {name}
 // replaced by the encoded value, then the query. A name the call does not
 // give is an error in the caller, never sent as it stands.

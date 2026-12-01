@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/approvals"
@@ -53,6 +54,18 @@ type Config struct {
 	// disables uploads (fetching existing files still works). conchd defaults
 	// it to DefaultMaxUploadBytes; the zero value here is off.
 	MaxUploadBytes int64
+	// MaxPendingUploads and MaxPendingUploadBytes cap what one principal may
+	// hold in pending uploads: files uploaded, to a channel or a
+	// conversation, and not yet sent in a message (issue #2292). Zero or less
+	// is no cap on that count; conchd defaults them to
+	// DefaultMaxPendingUploads and DefaultMaxPendingUploadBytes.
+	MaxPendingUploads     int64
+	MaxPendingUploadBytes int64
+	// PendingUploadTTL is how long a pending upload is kept before the sweep
+	// deletes it, row and bytes. Zero or less keeps them for good, which
+	// leaves only the cap to bound them; conchd defaults it to
+	// DefaultPendingUploadTTL.
+	PendingUploadTTL time.Duration
 	// AgentUploadsPerHour is how many files an hour each agent may upload,
 	// under the grant of issue #1798 (agent_uploads.go). Zero or less means
 	// agents upload nothing, whatever their manifests grant. conchd defaults
@@ -215,6 +228,11 @@ type Server struct {
 	// sessionSweepInterval is how often the session sweeper runs. Unexported
 	// so tests can shorten it before serving.
 	sessionSweepInterval time.Duration
+	// uploadSweepInterval is how often the pending-upload sweep runs; zero
+	// means defaultUploadSweepInterval. blobMu keeps that sweep from removing
+	// bytes an upload in flight is about to name (upload_quota.go).
+	uploadSweepInterval time.Duration
+	blobMu              sync.RWMutex
 	// guestSweepInterval is the guest deadline sweeper's fallback poll
 	// (guests.go); zero means defaultGuestSweepInterval.
 	guestSweepInterval time.Duration
@@ -598,6 +616,10 @@ func (s *Server) Serve(ctx context.Context) error {
 	// Sessions: the sweeper marks silent sessions stale and then offline. It
 	// stops with ctx and Serve waits for it, so no goroutine outlives Serve.
 	defer s.startSessionSweeper(ctx)()
+
+	// Pending uploads: the sweeper deletes those older than the TTL, with
+	// their bytes. It stops with ctx, waited for like the rest.
+	defer s.startUploadSweeper(ctx)()
 
 	// Guest visits: the sweeper ends each at its deadline (access is refused
 	// at the deadline already) and stops with ctx, waited for like the rest.

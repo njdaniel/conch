@@ -363,6 +363,10 @@ type pendingUploads struct {
 	// placed says at least one file's bytes were put under their hash. From
 	// then on the budget stays spent, whatever becomes of the post.
 	placed bool
+	// locked says this call holds s.blobMu for reading, taken before its first
+	// blob is placed and held until finish, so the pending-upload sweep cannot
+	// remove bytes that a row about to be committed names (upload_quota.go).
+	locked bool
 }
 
 // forStore is what the store's message insert needs: the rows to make and the
@@ -378,6 +382,10 @@ func (p *pendingUploads) forStore(ctx context.Context) *store.MessageUploads {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		if !p.locked && len(p.staged) > 0 {
+			p.s.blobMu.RLock()
+			p.locked = true
+		}
 		for _, b := range p.staged {
 			if err := b.place(); err != nil {
 				return err
@@ -392,6 +400,10 @@ func (p *pendingUploads) forStore(ctx context.Context) *store.MessageUploads {
 // every temporary file that was not placed, and gives the budget back if
 // nothing was. After a post that was stored there is nothing left to do.
 func (p *pendingUploads) finish() {
+	if p.locked {
+		p.locked = false
+		p.s.blobMu.RUnlock()
+	}
 	for _, b := range p.staged {
 		b.discard()
 	}

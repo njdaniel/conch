@@ -889,7 +889,9 @@ func dmAttachableTx(ctx context.Context, q execer, convID, author, fileID int64)
 }
 
 // dmNewestFileIDTx returns the largest file id convID has issued, 0 for none.
-// Files are never deleted, so the next id is this plus one and never repeats.
+// Attached files are never deleted; a pending upload is, when it expires
+// (migration 60), so the next id is this plus one and repeats only the id of
+// an upload that expired unattached and was never sent to anyone.
 func dmNewestFileIDTx(ctx context.Context, q execer, convID int64) (int64, error) {
 	var newest int64
 	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM dm_files WHERE conversation_id = ?`, convID).Scan(&newest); err != nil {
@@ -958,4 +960,58 @@ func (s *Store) DMFileVisibleTo(ctx context.Context, viewer, convID, fileID int6
 		return err
 	})
 	return out, err
+}
+
+// The three functions below are the system and owner-only reads of dm_files
+// that the pending-upload quota and expiry need (#2292). None returns a file
+// to anyone: they count an uploader's own pending rows, delete pending rows
+// no message carries, and say whether a blob is still named. They live here
+// because this is the only file that reads DM rows.
+
+// dmPendingUploadsTx is how many DM files uploader holds that no message
+// carries, and their bytes.
+func dmPendingUploadsTx(ctx context.Context, q execer, uploader int64) (count, bytes int64, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size), 0) FROM dm_files WHERE uploader_id = ? AND message_id IS NULL`,
+		uploader).Scan(&count, &bytes); err != nil {
+		return 0, 0, fmt.Errorf("store: count pending DM uploads of principal %d: %w", uploader, err)
+	}
+	return count, bytes, nil
+}
+
+// dmExpirePendingTx deletes the DM files created before cutoffMs that no
+// message carries, and returns the hashes of their bytes and how many went.
+func dmExpirePendingTx(ctx context.Context, q execer, cutoffMs int64) (hashes []string, rows int64, err error) {
+	found, err := q.QueryContext(ctx, `SELECT DISTINCT sha256 FROM dm_files WHERE message_id IS NULL AND created_at < ?`, cutoffMs)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
+	}
+	for found.Next() {
+		var h string
+		if err := found.Scan(&h); err != nil {
+			_ = found.Close()
+			return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
+		}
+		hashes = append(hashes, h)
+	}
+	if err := found.Close(); err != nil {
+		return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
+	}
+	res, err := q.ExecContext(ctx, `DELETE FROM dm_files WHERE message_id IS NULL AND created_at < ?`, cutoffMs)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: delete expired DM uploads: %w", err)
+	}
+	if rows, err = res.RowsAffected(); err != nil {
+		return nil, 0, fmt.Errorf("store: delete expired DM uploads: %w", err)
+	}
+	return hashes, rows, nil
+}
+
+// dmBlobReferencedTx reports whether any DM file row names the bytes with
+// this hash.
+func dmBlobReferencedTx(ctx context.Context, q execer, sum string) (bool, error) {
+	var used bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM dm_files WHERE sha256 = ?)`, sum).Scan(&used); err != nil {
+		return false, fmt.Errorf("store: check DM blob references: %w", err)
+	}
+	return used, nil
 }

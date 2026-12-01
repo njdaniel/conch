@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -118,8 +120,9 @@ func fileToWire(f store.File) schema.FileV1 {
 	}
 }
 
-// handleUploadFile serves POST /v2/channels/{channel}/files?filename=<name>:
-// the request body is the file. It is for people, and for an agent that holds
+// handleUploadFile serves POST /v2/channels/{channel}/files: the request body
+// is the file, and its name is the X-Conch-Filename header (or, from older
+// clients, the filename query parameter). It is for people, and for an agent that holds
 // the grant of issue #1798 (agent_uploads.go): files.upload, attach in the
 // channel, and membership of it. An agent without the grant is refused here,
 // first, with the 403 it always got on this route.
@@ -156,14 +159,21 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errUploadsDisabled.Code, errUploadsDisabled.Message)
 		return
 	}
-	names := r.URL.Query()["filename"]
-	if len(names) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_filename", "exactly one filename is required")
+	filename, ok := uploadFilename(w, r)
+	if !ok {
 		return
 	}
-	if err := schema.ValidateFileName(names[0]); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filename", err.Error())
-		return
+	if !agent {
+		// Agents hold no pending uploads (a post carries its own), so only a
+		// person has an allowance to be past.
+		if reached, err := s.uploadQuotaReached(ctx, caller.ID); err != nil {
+			slog.ErrorContext(ctx, "files: read pending uploads failed", "error", err)
+			writeInternalError(w)
+			return
+		} else if reached {
+			writeUploadQuota(w)
+			return
+		}
 	}
 	tooLarge := func() {
 		// Close the connection after answering. Otherwise the server would
@@ -209,6 +219,10 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		}
 		body = checked
 	}
+	// The bytes and the row go in under blobMu, read-locked, so the pending
+	// upload sweep cannot remove bytes that are placed and not yet named.
+	s.blobMu.RLock()
+	defer s.blobMu.RUnlock()
 	sum, size, err := s.storeBlob(body)
 	if err != nil && agent {
 		// Nothing was stored, so nothing is counted. Once the bytes are in
@@ -253,10 +267,13 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	// The row is recorded only after the bytes are in place, so a row never
 	// points at nothing.
 	stored, err := s.store.InsertFile(ctx, store.NewFile{
-		ChannelID: channel.ID, UploaderID: caller.ID, Filename: names[0],
-		MediaType: mediaType, Size: size, SHA256: sum,
+		ChannelID: channel.ID, UploaderID: caller.ID, Filename: filename,
+		MediaType: mediaType, Size: size, SHA256: sum, Quota: s.uploadQuota(),
 	})
 	switch {
+	case errors.Is(err, store.ErrUploadQuota):
+		writeUploadQuota(w)
+		return
 	case errors.Is(err, store.ErrNotChannelMember):
 		// Removed from the channel while the body was arriving.
 		writeChannelNotFound(w)
@@ -458,30 +475,32 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.serveFileBytes(w, r, f.ID, f.SHA256, f.Filename, f.Size)
+	s.serveFileBytes(w, r, "channel file", f.ID, f.SHA256, f.Filename, f.Size)
 }
 
 // serveFileBytes writes the bytes of a file the caller has already been shown
 // to may read, by the one path for channel files and DM files alike: opened
 // from the stored hash alone, checked against the recorded size, and sent as
-// a download that is never rendered.
-func (s *Server) serveFileBytes(w http.ResponseWriter, r *http.Request, id int64, sum, filename string, size int64) {
+// a download that is never rendered. kind ("channel file" or "dm file") only
+// labels the log lines, whose ids are numbered apart; they never carry the
+// blob's path, which is its content hash.
+func (s *Server) serveFileBytes(w http.ResponseWriter, r *http.Request, kind string, id int64, sum, filename string, size int64) {
 	ctx := r.Context()
 	path, err := s.blobPath(sum)
 	if err != nil {
-		slog.ErrorContext(ctx, "files: stored hash is unusable", "file", id)
+		slog.ErrorContext(ctx, "files: stored hash is unusable", "kind", kind, "file", id)
 		writeInternalError(w)
 		return
 	}
 	blob, err := os.Open(path) // #nosec G304 -- derived from the stored hash alone
 	if err != nil {
-		slog.ErrorContext(ctx, "files: open stored file failed", "file", id, "error", err)
+		slog.ErrorContext(ctx, "files: open stored file failed", "kind", kind, "file", id, "error", withoutPath(err))
 		writeInternalError(w)
 		return
 	}
 	defer func() { _ = blob.Close() }()
 	if st, err := blob.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() != size {
-		slog.ErrorContext(ctx, "files: stored file does not match its record", "file", id)
+		slog.ErrorContext(ctx, "files: stored file does not match its record", "kind", kind, "file", id)
 		writeInternalError(w)
 		return
 	}
@@ -497,6 +516,38 @@ func (s *Server) serveFileBytes(w http.ResponseWriter, r *http.Request, id int64
 	h.Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
 	if _, err := io.CopyN(w, blob, size); err != nil {
-		slog.WarnContext(ctx, "files: download interrupted", "file", id, "error", err)
+		slog.WarnContext(ctx, "files: download interrupted", "kind", kind, "file", id, "error", withoutPath(err))
 	}
+}
+
+// withoutPath is err without the file path an *fs.PathError names: the path of
+// a blob is its content hash, which a log must not carry.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	return err
+}
+
+// removeBlobs deletes the bytes with these hashes, which the caller has found
+// no row names, and returns how many it removed. It is here with every other
+// derivation of a path from a hash. The pending-upload sweep calls it with
+// blobMu held for writing.
+func (s *Server) removeBlobs(ctx context.Context, sums []string) int {
+	removed := 0
+	for _, sum := range sums {
+		path, err := s.blobPath(sum)
+		if err != nil {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				slog.ErrorContext(ctx, "files: remove expired bytes failed", "error", withoutPath(err))
+			}
+			continue
+		}
+		removed++
+	}
+	return removed
 }

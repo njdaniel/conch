@@ -1,0 +1,218 @@
+package server
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+// Pending-upload quota, expiry and the filename transport (issue #2292).
+
+const quotaCode = "upload_quota_exceeded"
+
+// uploadAs posts an upload to path as token with exactly the given headers.
+func (f *dmFixture) uploadAs(t *testing.T, path, token, content string, header http.Header) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(content))
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Content-Type", "image/png")
+	for k, vs := range header {
+		for _, v := range vs {
+			req.Header.Add(k, v)
+		}
+	}
+	rec := httptest.NewRecorder()
+	f.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
+
+func (f *dmFixture) uploadChannel(t *testing.T, token, name, content string) *httptest.ResponseRecorder {
+	t.Helper()
+	return f.uploadAs(t, "/v2/channels/general/files?filename="+name, token, content, nil)
+}
+
+func (f *dmFixture) sendWithFile(t *testing.T, conv int64, token string, nonce string, fileID int64) {
+	t.Helper()
+	body, _ := json.Marshal(schema.PostDMMessageRequestV1{Body: "pic", ClientNonce: nonce, FileIDs: []int64{fileID}})
+	if rec := f.do(t, http.MethodPost, fmt.Sprintf("/v1/dms/%d/messages", conv), token, string(body)); rec.Code != http.StatusCreated {
+		t.Fatalf("send: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestUploadQuotaCountSharedByDMAndChannel(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxPendingUploads = 3
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	dmPath := fmt.Sprintf("/v1/dms/%d/files?filename=x.png", conv.ID)
+
+	first := f.mustUploadDM(t, conv.ID, a.tok, "1.png", "ONE")
+	if rec := f.uploadChannel(t, a.tok, "2.png", "TWO"); rec.Code != http.StatusCreated {
+		t.Fatalf("channel upload: %d %s", rec.Code, rec.Body)
+	}
+	f.mustUploadDM(t, conv.ID, a.tok, "3.png", "THREE")
+	blobs := blobCount(t, f.srv.cfg.DataDir)
+
+	// At the cap, a DM upload and a channel upload are both refused, with
+	// the one code, and place no bytes.
+	f.wantError(t, f.uploadAs(t, dmPath, a.tok, "FOUR", nil), http.StatusTooManyRequests, quotaCode)
+	f.wantError(t, f.uploadChannel(t, a.tok, "4.png", "FOUR"), http.StatusTooManyRequests, quotaCode)
+	if got := blobCount(t, f.srv.cfg.DataDir); got != blobs {
+		t.Errorf("blobs after refusals = %d, want %d", got, blobs)
+	}
+
+	// Sending a file in a message gives its allowance back, and the cap is
+	// per principal: the peer, who sees the conversation now, has its own.
+	f.sendWithFile(t, conv.ID, a.tok, "n1", first.ID)
+	f.mustUploadDM(t, conv.ID, b.tok, "b.png", "BEE")
+	if rec := f.uploadChannel(t, a.tok, "5.png", "FIVE"); rec.Code != http.StatusCreated {
+		t.Fatalf("upload after attach: %d %s", rec.Code, rec.Body)
+	}
+	f.wantError(t, f.uploadChannel(t, a.tok, "6.png", "SIX"), http.StatusTooManyRequests, quotaCode)
+}
+
+func TestUploadQuotaBytes(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxPendingUploadBytes = 10
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	path := fmt.Sprintf("/v1/dms/%d/files?filename=x.png", conv.ID)
+
+	for _, tc := range []struct {
+		name, content string
+		status        int
+	}{
+		{"fits", "123456", http.StatusCreated},
+		{"would pass the cap", "123456", http.StatusTooManyRequests},
+		{"fills it exactly", "1234", http.StatusCreated},
+		{"cap reached", "1", http.StatusTooManyRequests},
+	} {
+		rec := f.uploadAs(t, path, a.tok, tc.content, nil)
+		if rec.Code != tc.status {
+			t.Fatalf("%s: %d %s, want %d", tc.name, rec.Code, rec.Body, tc.status)
+		}
+		if tc.status != http.StatusCreated {
+			f.wantError(t, rec, tc.status, quotaCode)
+		}
+	}
+	if n := blobCount(t, f.srv.cfg.DataDir); n != 2 {
+		t.Errorf("blobs = %d, want 2: a refused upload places none", n)
+	}
+}
+
+func TestSweepUploadsExpiresPendingAndFreesBytes(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxPendingUploads = 2
+	f.srv.cfg.PendingUploadTTL = time.Hour
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	dir := f.srv.cfg.DataDir
+
+	sent := f.mustUploadDM(t, conv.ID, a.tok, "kept.png", "SHARED")
+	f.sendWithFile(t, conv.ID, a.tok, "n1", sent.ID)
+	f.mustUploadDM(t, conv.ID, a.tok, "same.png", "SHARED") // same bytes as the sent file
+	if rec := f.uploadChannel(t, a.tok, "gone.png", "ALONE"); rec.Code != http.StatusCreated {
+		t.Fatalf("channel upload: %d %s", rec.Code, rec.Body)
+	}
+	f.wantError(t, f.uploadChannel(t, a.tok, "x.png", "MORE"), http.StatusTooManyRequests, quotaCode)
+	if n := blobCount(t, dir); n != 2 {
+		t.Fatalf("blobs = %d, want 2", n)
+	}
+
+	// Within the TTL nothing goes.
+	f.srv.sweepUploads(t.Context())
+	f.wantError(t, f.uploadChannel(t, a.tok, "x.png", "MORE"), http.StatusTooManyRequests, quotaCode)
+	if n := blobCount(t, dir); n != 2 {
+		t.Fatalf("blobs after an early sweep = %d, want 2", n)
+	}
+
+	// Past it, the pending uploads and the bytes only they named are gone;
+	// the bytes a sent file names stay, and the sent file is still served.
+	f.srv.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	f.srv.sweepUploads(t.Context())
+	if n := blobCount(t, dir); n != 1 {
+		t.Errorf("blobs after the sweep = %d, want 1", n)
+	}
+	if rec := f.do(t, http.MethodGet, fmt.Sprintf("/v1/dms/%d/files/%d/content", conv.ID, sent.ID), a.tok, ""); rec.Code != http.StatusOK || rec.Body.String() != "SHARED" {
+		t.Errorf("sent file after the sweep: %d %q", rec.Code, rec.Body)
+	}
+	for i := 0; i < 2; i++ {
+		if rec := f.uploadChannel(t, a.tok, fmt.Sprintf("again%d.png", i), fmt.Sprintf("AGAIN%d", i)); rec.Code != http.StatusCreated {
+			t.Fatalf("upload after expiry: %d %s", rec.Code, rec.Body)
+		}
+	}
+
+	// No TTL, no expiry.
+	f.srv.cfg.PendingUploadTTL = 0
+	f.srv.now = func() time.Time { return time.Now().Add(1000 * time.Hour) }
+	f.srv.sweepUploads(t.Context())
+	if n := blobCount(t, dir); n != 3 {
+		t.Errorf("blobs with no TTL = %d, want 3", n)
+	}
+}
+
+func TestUploadFilenameTransport(t *testing.T) {
+	f := newDMFileFixture(t)
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	routes := []struct {
+		name, path string
+		filename   func(t *testing.T, rec *httptest.ResponseRecorder) string
+	}{
+		{"dm", fmt.Sprintf("/v1/dms/%d/files", conv.ID), func(t *testing.T, rec *httptest.ResponseRecorder) string {
+			var out schema.DMFileV1
+			dmDecode(t, rec, &out)
+			return out.Filename
+		}},
+		{"channel", "/v2/channels/general/files", func(t *testing.T, rec *httptest.ResponseRecorder) string {
+			var out schema.FileV1
+			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+				t.Fatal(err)
+			}
+			return out.Filename
+		}},
+	}
+	hdr := func(v ...string) http.Header { return http.Header{"X-Conch-Filename": v} }
+	tests := []struct {
+		name   string
+		query  string
+		header http.Header
+		status int
+		want   string
+	}{
+		{"header", "", hdr("shot.png"), http.StatusCreated, "shot.png"},
+		{"header is percent-decoded", "", hdr("my%20caf%C3%A9%2B1.png"), http.StatusCreated, "my café+1.png"},
+		{"legacy query", "?filename=old%20name.png", nil, http.StatusCreated, "old name.png"},
+		{"header wins over query", "?filename=query.png", hdr("header.png"), http.StatusCreated, "header.png"},
+		{"no name", "", nil, http.StatusBadRequest, ""},
+		{"two headers", "", hdr("a.png", "b.png"), http.StatusBadRequest, ""},
+		{"bad escape", "", hdr("a%zz.png"), http.StatusBadRequest, ""},
+		{"empty header", "?filename=query.png", hdr(""), http.StatusBadRequest, ""},
+		{"path in header", "", hdr("..%2Fx.png"), http.StatusBadRequest, ""},
+	}
+	for _, rt := range routes {
+		for _, tc := range tests {
+			t.Run(rt.name+"/"+tc.name, func(t *testing.T) {
+				rec := f.uploadAs(t, rt.path+tc.query, a.tok, "DATA-"+tc.name, tc.header)
+				if rec.Code != tc.status {
+					t.Fatalf("status %d %s, want %d", rec.Code, rec.Body, tc.status)
+				}
+				if tc.status != http.StatusCreated {
+					if got := answerCode(t, rec); got != "invalid_filename" {
+						t.Fatalf("code %q, want invalid_filename", got)
+					}
+					return
+				}
+				if got := rt.filename(t, rec); got != tc.want {
+					t.Errorf("filename = %q, want %q", got, tc.want)
+				}
+			})
+		}
+	}
+}

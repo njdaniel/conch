@@ -208,6 +208,8 @@ func writeDMMessageError(w http.ResponseWriter, r *http.Request, err error) {
 		writeDMRefusal(w, http.StatusForbidden, schema.ErrorCodeContactUnavailable)
 	case errors.Is(err, store.ErrDMNonceConflict):
 		writeDMRefusal(w, http.StatusConflict, schema.ErrorCodeDMNonceConflict)
+	case errors.Is(err, store.ErrUploadQuota):
+		writeUploadQuota(w)
 	case errors.Is(err, store.ErrDMFileNotAttachable):
 		writeDMRefusal(w, http.StatusConflict, schema.ErrorCodeDMFileNotAttachable)
 	case errors.Is(err, store.ErrDMNotAuthor):
