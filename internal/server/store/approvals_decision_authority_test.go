@@ -125,18 +125,39 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		}
 	})
 
-	t.Run("an act-as credential may not decide; a legacy one without an issuer may", func(t *testing.T) {
+	t.Run("an act-as credential decides only if its issuer could", func(t *testing.T) {
 		f := newAIAdminFixture(t)
 		f.seatDecider(t, f.op.ID)
+		// An owner-issued credential (how approvers get CLI credentials) decides.
 		a := f.gatedApproval(t, f.agent.ID, 1)
-		issued, _, err := f.s.CreateCredential(ctx, f.ownerA, f.op.ID, "issued for op", nil)
+		byOwner, _, err := f.s.CreateCredential(ctx, f.ownerA, f.op.ID, "issued by the owner", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, issued.ID), a.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
-			t.Fatalf("decision with an owner-issued credential: err = %v, want ErrActAsDecision", err)
+		if _, res, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, byOwner.ID), a.ID, f.op.ID, "run", "x"); err != nil || res == nil {
+			t.Fatalf("decision with an owner-issued credential: res = %v, err = %v; want resolved", res, err)
 		}
-		// A credential that predates provenance: no issuer, not marked self-made.
+		// One issued by an operator who has since been disabled (and so holds
+		// nothing) does not.
+		quinn, err := f.s.CreatePrincipal(ctx, PrincipalHuman, "quinn")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, quinn.ID, RoleOperator, nil); err != nil {
+			t.Fatal(err)
+		}
+		b := f.gatedApproval(t, f.agent.ID, 1)
+		byQuinn, _, err := f.s.CreateCredential(ctx, principalActor(quinn.ID), f.op.ID, "issued by quinn", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.ExecContext(ctx, "UPDATE principals SET disabled_at = ? WHERE id = ?", time.Now().UnixMilli(), quinn.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, byQuinn.ID), b.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
+			t.Fatalf("decision with a credential its now-powerless issuer made: err = %v, want ErrActAsDecision", err)
+		}
+		// A credential that predates provenance (no issuer) decides.
 		legacy, _, err := f.s.CreateCredential(ctx, "system", f.op.ID, "legacy", nil)
 		if err != nil {
 			t.Fatal(err)
@@ -144,7 +165,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		if _, err := f.s.db.ExecContext(ctx, "UPDATE credentials SET issued_by = NULL, self_made = 0 WHERE id = ?", legacy.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, res, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, legacy.ID), a.ID, f.op.ID, "run", "x"); err != nil || res == nil {
+		if _, res, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, legacy.ID), b.ID, f.op.ID, "run", "x"); err != nil || res == nil {
 			t.Fatalf("decision with a legacy credential: res = %v, err = %v; want resolved", res, err)
 		}
 	})

@@ -333,7 +333,7 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "you requested this approval, so someone else must decide it")
 		return
 	case errors.Is(err, store.ErrActAsDecision):
-		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "a sign-in someone else made for you cannot decide approvals; sign in yourself")
+		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "this sign-in was made for you by someone who could not approve this action; sign in yourself to decide it")
 		return
 	case errors.Is(err, store.ErrTerminalApproval):
 		writeError(w, http.StatusConflict, "approval_terminal", "approval is already resolved or expired")

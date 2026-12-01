@@ -21,10 +21,9 @@ import (
 // the decide right, does not hold change_server_settings (operators don't, by
 // default) and is refused: approving must not let her do indirectly what she
 // cannot do directly. The owner then grants operators change_server_settings;
-// a credential the owner issued for opal (act-as) is still refused, because a
-// decision is the decider's own act. opal's own credential decides, the
-// approval resolves, the agent runs it once, and the trail shows only opal's
-// counted decision.
+// opal decides with a credential the owner issued her (the CLI provisioning
+// path), the approval resolves, the agent runs it once, and the trail shows
+// only opal's counted decision.
 func TestDecisionTimeAuthorityFullChain(t *testing.T) {
 	ctx := context.Background()
 	d := newDoorFixture(t, schema.PermChangeServerSettings)
@@ -70,19 +69,18 @@ func TestDecisionTimeAuthorityFullChain(t *testing.T) {
 		t.Fatalf("grant operators change_server_settings: %v", err)
 	}
 
-	// A credential the owner issued for opal (act-as) is refused, even now
-	// that opal holds the permission.
+	// A credential the owner issued for opal (how approvers get CLI
+	// credentials) decides now that she holds the permission; quorum 1
+	// resolves. (A credential whose issuer could not approve the action is
+	// refused: the store test covers it.)
 	rec := d.do(t, "POST", fmt.Sprintf("/v1/principals/%d/credentials", opal.ID), d.rootTok, `{"label":"issued for opal"}`)
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("owner issues a credential for opal = %d %s", rec.Code, rec.Body)
 	}
-	actAsTok := decodeBody[schema.CreateCredentialResponseV1](t, rec).Token
-	assertErrorBody(t, d.do(t, "POST", decide, actAsTok, approve), http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
-
-	// opal's own credential decides; quorum 1 resolves.
-	rec = d.do(t, "POST", decide, opalTok, approve)
+	issuedTok := decodeBody[schema.CreateCredentialResponseV1](t, rec).Token
+	rec = d.do(t, "POST", decide, issuedTok, approve)
 	if rec.Code != http.StatusOK {
-		t.Fatalf("opal's own decision = %d %s", rec.Code, rec.Body)
+		t.Fatalf("opal's decision = %d %s", rec.Code, rec.Body)
 	}
 	if resp := decodeBody[schema.CastDecisionResponseV1](t, rec); resp.State != schema.ApprovalStateResolved {
 		t.Fatalf("state = %s, want resolved", resp.State)

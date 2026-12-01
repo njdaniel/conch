@@ -42,8 +42,8 @@ var (
 	ErrSelfDecision = errors.New("store: the requester of an approval may not decide it")
 	// ErrActAsDecision is returned by CastMemberDecision when the decider of
 	// an approval that gates an administrative action authenticated with a
-	// credential someone else issued for them (act-as): deciding it is the
-	// decider's own act (issue #2287).
+	// credential someone else issued for them (act-as) and that issuer is
+	// neither an owner nor holds the action's permission (issue #2287).
 	ErrActAsDecision = errors.New("store: a credential issued by someone else may not decide approvals")
 )
 
@@ -598,8 +598,9 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //
 //   - for an approval that gates an administrative action (one that grants
 //     authority when approved): a credential someone else issued for the
-//     decider (act-as) may not decide, since deciding it is the decider's
-//     own act; the requester may not decide it unless an owner; and the
+//     decider (act-as) decides only if its issuer is an owner or holds the
+//     action's permission now, so no one launders an approval through a
+//     credential they made; the requester may not decide it unless an owner; and the
 //     decider must hold, now, the permission that action needs. Only an
 //     explicit issuer other than the holder counts as act-as, so
 //     credentials that predate provenance (migration 52 marked them "not
@@ -625,7 +626,24 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 			case err != nil:
 				return fmt.Errorf("store: read deciding credential: %w", err)
 			case issuedBy.Valid && issuedBy.Int64 != principalID:
-				return fmt.Errorf("store: decide approval %d with a credential principal %d issued: %w", a.ID, issuedBy.Int64, ErrActAsDecision)
+				// Issued by someone else: it decides only if its issuer could
+				// (an owner, or holding the action's permission now), so no one
+				// approves through a credential they made what they could not
+				// approve themselves. Owners and operators issue CLI
+				// credentials to approvers; those keep working.
+				issuer, found, err := queryPrincipal(ctx, tx, issuedBy.Int64)
+				if err != nil {
+					return err
+				}
+				if !found || !issuer.Owner {
+					ok, err := permittedTx(ctx, tx, issuedBy.Int64, perm)
+					if err != nil {
+						return err
+					}
+					if !ok {
+						return fmt.Errorf("store: decide approval %d with a credential principal %d issued without %s: %w", a.ID, issuedBy.Int64, perm, ErrActAsDecision)
+					}
+				}
 			}
 		}
 		if a.RequesterID == principalID {
