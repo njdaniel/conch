@@ -36,13 +36,14 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test release-check rust-check web-check desktop-check
+check: fmt-check invisible-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check web-check desktop-check
 
 # The release versions kept by hand agree (issue #2344): voice/Cargo.toml's
 # workspace version is the newest CHANGELOG release, and desktop/build/compat.json
 # follows its rule (scripts/release-version-check.sh says which). The test runs
 # scripts/release-prep.sh on a copy of voice/, so it needs cargo and the
-# workspace's dependencies in cargo's cache, as rust-check does.
+# workspace's dependencies in cargo's cache: it comes after rust-check, which
+# fills that cache. CI does not run `make check`, so neither runs there yet.
 release-check:
 	./scripts/release-version-test.sh
 	./scripts/release-version-check.sh

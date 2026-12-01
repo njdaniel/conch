@@ -42,8 +42,8 @@ fail() {
 COMPAT_FLOOR=0.1.0-alpha.18
 
 here=$(cd "$(dirname "$0")" && pwd)
-root=${RELEASE_CHECK_ROOT:-$(cd "$here/.." && pwd)}
-cd "$root"
+root=${RELEASE_CHECK_ROOT:-$here/..}
+cd "$root" || fail "no directory $root"
 
 cargo=voice/Cargo.toml
 changelog=CHANGELOG.md
@@ -77,14 +77,17 @@ newest=$(head -n 1 <<<"$releases")
 # compat.json: shape first, then each entry.
 # The app's own parser (parseCompat, desktop/main/compat.ts) refuses any other
 # key and more than 64 entries, and then trusts no server at all.
+# Each entry a non-empty string on one line, so the line-by-line checks below
+# see every entry as it is; duplicates are named after.
 jq -e '(type == "object") and ((keys - ["servers", "version"]) == []) and (.version == 1)
-    and (.servers | type == "array") and (.servers | length <= 64) and (.servers | all(type == "string"))' "$compat" >/dev/null 2>&1 ||
-    fail "$compat is not {\"version\": 1, \"servers\": [\"v...\", ...]} with at most 64 entries"
+    and (.servers | type == "array") and (.servers | length <= 64)
+    and (.servers | all(type == "string" and length > 0 and (test("[\\n\\r]") | not)))' "$compat" >/dev/null 2>&1 ||
+    fail "$compat is not {\"version\": 1, \"servers\": [\"v...\", ...]} with at most 64 non-empty, one-line entries"
 listed=$(jq -r '.servers[]' "$compat")
 dup=$(sort <<<"$listed" | uniq -d)
 [ -z "$dup" ] || fail "$compat lists $(head -n 1 <<<"$dup") twice"
 while IFS= read -r tag; do
-    [ -n "$tag" ] || continue
+    [ -n "$tag" ] || continue # an empty list; jq refused empty entries above
     app=$("$here/desktop-version.sh" app "$tag" 2>/dev/null) ||
         fail "$compat lists '$tag', which is not a release tag (v<major>.<minor>.<patch>[-<prerelease>])"
     grep -qxF -- "$app" <<<"$releases" ||

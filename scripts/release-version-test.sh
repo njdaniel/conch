@@ -18,18 +18,43 @@ fail() {
     exit 1
 }
 
-shellcheck scripts/release-prep.sh scripts/release-version-check.sh scripts/release-version-test.sh ||
-    fail "shellcheck"
+# The shellcheck run is skipped with a line when absent, and a failure when CI is set
+# (as in scripts/deploy-scripts-test.sh).
+if command -v shellcheck >/dev/null; then
+    shellcheck scripts/release-prep.sh scripts/release-version-check.sh scripts/release-version-test.sh ||
+        fail "shellcheck"
+elif [ -n "${CI:-}" ]; then
+    fail "shellcheck is not installed (CI is set, so this is not a skip)"
+else
+    echo "release-version-test: skip: shellcheck is not installed"
+fi
+
+# Without cargo the prep cannot run at all: skipped with a line, and a failure
+# when CI is set. The check needs no cargo and runs anyway (make release-check).
+if ! command -v cargo >/dev/null; then
+    [ -z "${CI:-}" ] || fail "cargo is not installed (CI is set, so this is not a skip)"
+    echo "release-version-test: skip: cargo is not installed, so release-prep.sh is not tested (scripts/release-version-check.sh still runs)"
+    exit 0
+fi
 
 repo=$tmp/repo
 mkdir -p "$repo/desktop/build"
 git ls-files -z voice | tar --null -T - -cf - | tar -xf - -C "$repo"
 
+# unreleased: notes under [Unreleased] when set, as between releases.
+unreleased=
 changelog() { # changelog <version>...: a CHANGELOG with these releases, newest first
     {
         echo "# Changelog"
         echo
         echo "## [Unreleased]"
+        if [ -n "$unreleased" ]; then
+            echo
+            echo "### Added"
+            echo
+            echo "- $unreleased"
+            echo "- a note that names ## [9.9.9] inside a line, which is no heading"
+        fi
         local v
         for v in "$@"; do
             echo
@@ -83,13 +108,28 @@ refuses "not a release tag" "$prep" 0.1.0-alpha.20
 refuses "usage" "$prep"
 [ -z "$(git -C "$repo" status --porcelain)" ] || fail "a refused tag changed files: $(git -C "$repo" status --porcelain)"
 
+# From here the CHANGELOG has notes under [Unreleased], as between releases.
+unreleased="a change not yet released"
+changelog 0.1.0-alpha.19 0.1.0-alpha.18 0.1.0-alpha.9
+passes "$check"
+git -C "$repo" commit -q -am "unreleased notes"
+
 # No CHANGELOG section for the tag: the prep says what to add, fails and
 # changes nothing.
 refuses "## [0.1.0-alpha.20] - " "$prep" v0.1.0-alpha.20
 [ -z "$(git -C "$repo" status --porcelain)" ] || fail "a prep without a CHANGELOG section changed files: $(git -C "$repo" status --porcelain)"
 
-# With the section, the previous release must be in compat.json.
+# With the section, a failed cargo update leaves voice/ as it was: the
+# version is not moved without the lock.
 changelog 0.1.0-alpha.20 0.1.0-alpha.19 0.1.0-alpha.18 0.1.0-alpha.9
+mkdir -p "$tmp/fakebin"
+printf '#!/bin/sh\necho "error: no matching package (offline)" >&2\nexit 101\n' >"$tmp/fakebin/cargo"
+chmod +x "$tmp/fakebin/cargo"
+PATH="$tmp/fakebin:$PATH" refuses "are as they were" "$prep" v0.1.0-alpha.20
+[ -z "$(git -C "$repo" status --porcelain -- voice)" ] || fail "a failed cargo update left voice/ changed: $(git -C "$repo" status --porcelain -- voice)"
+[ -z "$(find "$repo/voice" -maxdepth 1 -name '.Cargo.toml.*')" ] || fail "a failed prep left a temporary file in voice/"
+
+# The previous release must be in compat.json.
 refuses "does not list v0.1.0-alpha.19" "$prep" v0.1.0-alpha.20
 git -C "$repo" checkout -q -- voice
 compat '["v0.1.0-alpha.9", "v0.1.0-alpha.18", "v0.1.0-alpha.19"]'
@@ -120,6 +160,17 @@ after=$(git -C "$repo" diff; cat "$repo/CHANGELOG.md" "$repo/desktop/build/compa
 case $out in *"already 0.1.0-alpha.20"*"Cargo.lock: unchanged"*) ;; *) fail "a second prep did not say it changed nothing: $out" ;; esac
 [ -z "$(find "$repo/voice" -maxdepth 1 -name '.Cargo.toml.*')" ] || fail "the prep left a temporary file in voice/"
 
+# An older release than the CHANGELOG's newest is refused before voice/ moves.
+refuses "the newest release in CHANGELOG.md is 0.1.0-alpha.20, not 0.1.0-alpha.19" "$prep" v0.1.0-alpha.19
+after=$(git -C "$repo" diff; cat "$repo/CHANGELOG.md" "$repo/desktop/build/compat.json")
+[ "$before" = "$after" ] || fail "a prep for an older release changed files"
+
+# A relative RELEASE_CHECK_ROOT is the same root.
+(cd "$tmp" && RELEASE_CHECK_ROOT=repo "$prep" v0.1.0-alpha.20 >/dev/null 2>&1) ||
+    fail "a relative RELEASE_CHECK_ROOT failed the prep"
+(cd "$tmp" && RELEASE_CHECK_ROOT=repo "$check" >/dev/null 2>&1) ||
+    fail "a relative RELEASE_CHECK_ROOT failed the check"
+
 # The check: the voice version and the CHANGELOG head must agree, both ways.
 git -C "$repo" checkout -q -- voice
 refuses "says version 0.1.0-alpha.19, but the newest release in CHANGELOG.md is 0.1.0-alpha.20" "$check"
@@ -143,6 +194,11 @@ refuses "lists v0.1.0-alpha.18 twice" "$check"
 printf '{"version": 1, "servers": ["v0.1.0-alpha.18", "v0.1.0-alpha.19"], "extra": true}\n' >"$repo/desktop/build/compat.json"
 refuses "is not {" "$check"
 printf '{"version": 2, "servers": ["v0.1.0-alpha.18", "v0.1.0-alpha.19"]}\n' >"$repo/desktop/build/compat.json"
+refuses "is not {" "$check"
+# An empty entry, or two tags in one entry, is what the app's parser refuses.
+compat '["v0.1.0-alpha.18", "v0.1.0-alpha.19", ""]'
+refuses "is not {" "$check"
+compat '["v0.1.0-alpha.18\nv0.1.0-alpha.19"]'
 refuses "is not {" "$check"
 compat '["v0.1.0-alpha.18", "v0.1.0-alpha.19"]'
 passes "$check"
