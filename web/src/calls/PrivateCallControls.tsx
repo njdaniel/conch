@@ -78,6 +78,7 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
   useEffect(() => calls?.watchHistory(conversationId), [calls, conversationId]);
   if (context === null || !context.view.available) return null;
   const { view } = context;
+  const problem = view.problems.get(conversationId);
   const current = !view.reconnecting && view.current?.conversation_id === conversationId ? view.current : null;
   const finished = view.finished.filter((call) => call.conversation_id === conversationId)
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
@@ -90,10 +91,10 @@ export function DMCallControls({ conversationId }: { readonly conversationId: nu
     <section className="dm-call-controls" aria-label="Private call controls">
       {current === null ? (
         <>
-          <button type="button" disabled={view.pending || view.reconnecting || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
+          <button type="button" disabled={view.pending.has(conversationId) || view.reconnecting || view.current !== null} onClick={() => { void context.calls.invite(conversationId); }}>Call</button>
           <p role="status">{view.unavailableFor === conversationId ? outcome.unavailable
             : latest === undefined || (latest.state === 'missed' && latest.role === 'callee') ? '' : describeOutcome(latest)}</p>
-          {view.current === null && view.problem !== null ? <p role="alert">{view.problem}</p> : null}
+          {problem === undefined ? null : <p role="alert">{problem}</p>}
         </>
       ) : incoming(current) ? null : (
         <AttemptControls key={current.id} context={context} call={current} />
@@ -180,6 +181,8 @@ function AttemptControls({ context, call, invitation }: {
   readonly invitation?: string;
 }) {
   const { calls, view, channelVoice, mediaAvailable, onConfirmation } = context;
+  const pending = view.pending.has(call.id);
+  const problem = view.problems.get(call.id);
   const [confirm, setConfirm] = useState<{ action: 'accept' | 'join'; revision: number } | null>(null);
   const answer = useRef<HTMLButtonElement>(null);
   const confirming = confirm?.revision === call.revision ? confirm.action : null;
@@ -209,20 +212,20 @@ function AttemptControls({ context, call, invitation }: {
         {call.state === 'ringing' ? (
           call.role === 'callee' ? (
             <>
-              <button ref={answer} type="button" disabled={view.pending} onClick={() => { ask('accept'); }}>Answer</button>
-              <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'decline'); }}>Decline</button>
+              <button ref={answer} type="button" disabled={pending} onClick={() => { ask('accept'); }}>Answer</button>
+              <button type="button" disabled={pending} onClick={() => { void calls.act(call, 'decline'); }}>Decline</button>
             </>
           ) : (
-            <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'cancel'); }}>Cancel</button>
+            <button type="button" disabled={pending} onClick={() => { void calls.act(call, 'cancel'); }}>Cancel</button>
           )
         ) : (
           <>
             {call.selected_here && mediaAvailable && view.media !== 'joined' ? (
-              <button ref={answer} type="button" disabled={view.pending || view.media === 'joining'} onClick={() => { ask('join'); }}>
+              <button ref={answer} type="button" disabled={pending || view.media === 'joining'} onClick={() => { ask('join'); }}>
                 {view.media === 'joining' ? 'Joining…' : 'Join call'}
               </button>
             ) : null}
-            <button type="button" disabled={view.pending} onClick={() => { void calls.act(call, 'hangup'); }}>Hang up</button>
+            <button type="button" disabled={pending} onClick={() => { void calls.act(call, 'hangup'); }}>Hang up</button>
           </>
         )}
       </div>
@@ -236,7 +239,7 @@ function AttemptControls({ context, call, invitation }: {
         />
       )}
       {call.selected_here && call.state === 'accepted' && !mediaAvailable ? <p>Call audio is unavailable.</p> : null}
-      {view.problem === null ? null : <p role="alert">{view.problem}</p>}
+      {problem === undefined ? null : <p role="alert">{problem}</p>}
     </>
   );
 }

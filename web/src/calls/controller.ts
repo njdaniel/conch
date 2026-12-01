@@ -16,9 +16,7 @@ export function incoming(call: PrivateCallV1 | null): boolean {
   return call?.state === 'ringing' && call.role === 'callee';
 }
 
-type CallRevision = Pick<PrivateCallV1, 'id' | 'revision'>;
-
-function sameRevision(left: CallRevision | null, right: CallRevision | null): boolean {
+function sameRevision(left: PrivateCallV1 | null, right: PrivateCallV1 | null): boolean {
   return left?.id === right?.id && left?.revision === right?.revision;
 }
 
@@ -28,13 +26,13 @@ interface View {
   readonly notice: PrivateCallV1 | null;
   readonly available: boolean;
   readonly reconnecting: boolean;
-  readonly pending: boolean;
+  readonly pending: ReadonlySet<string | number>;
   readonly unavailableFor: number | null;
   readonly media: 'idle' | 'joining' | 'joined';
-  readonly problem: string | null;
+  readonly problems: ReadonlyMap<string | number, string>;
 }
 
-const idle: View = { current: null, finished: [], notice: null, available: false, reconnecting: false, pending: false, unavailableFor: null, media: 'idle', problem: null };
+const idle: View = { current: null, finished: [], notice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: null, media: 'idle', problems: new Map() };
 
 export class PrivateCalls {
   private view = idle;
@@ -42,10 +40,8 @@ export class PrivateCalls {
   private readonly calls = new Map<string, PrivateCallV1>();
   private readonly stopped = new Map<string, number>();
   private readonly retired = new Set<string>();
-  private readonly seenCallIds = new Set<string>();
   private readonly openConversations = new Set<number>();
   private binding: AbortController | undefined;
-  private command: { conversation: number; target: CallRevision | null; controller: AbortController } | undefined;
   private capture: AbortController | undefined;
   private closeAlert: (() => void) | undefined;
   private snapshotAt = -Infinity;
@@ -82,7 +78,6 @@ export class PrivateCalls {
   private clear(): void {
     this.binding?.abort();
     this.binding = undefined;
-    this.cancelCommand();
     this.stopCapture();
     this.closeAlert?.();
     this.closeAlert = undefined;
@@ -90,32 +85,14 @@ export class PrivateCalls {
     this.calls.clear();
     this.stopped.clear();
     this.retired.clear();
-    this.seenCallIds.clear();
     this.update(idle);
   }
 
-  private cancelCommand(): void {
-    const command = this.command;
-    this.command = undefined;
-    command?.controller.abort();
-  }
-
-  private retireCommandFor(frame: CallRevision, conversation?: number): boolean {
-    const seen = this.seenCallIds.has(frame.id);
-    this.seenCallIds.add(frame.id);
-    const command = this.command;
-    if (command === undefined) return false;
-    // An unbound invite can only match a newly seen attempt in its DM. Once
-    // bound, only a higher revision of that attempt supersedes the action.
-    if (command.target === null) {
-      if (seen || conversation !== command.conversation) return false;
-      command.target = frame;
-    } else if (frame.id !== command.target.id || frame.revision <= command.target.revision) {
-      return false;
-    }
-    this.cancelCommand();
-    this.update({ pending: false });
-    return true;
+  private problemsWith(key: string | number, message?: string): Map<string | number, string> {
+    const problems = new Map(this.view.problems);
+    if (message === undefined) problems.delete(key);
+    else problems.set(key, message);
+    return problems;
   }
 
   private stopCapture(): void {
@@ -135,11 +112,13 @@ export class PrivateCalls {
     if (previous?.id !== call?.id || call?.selected_here !== true || (revisionChanged && this.view.media === 'joining')) {
       this.stopCapture();
     }
+    const problems = new Map(this.view.problems);
+    if (revisionChanged && previous !== null) problems.delete(previous.id);
+    if (call !== null) problems.delete(call.conversation_id);
     this.update({
       current: call,
-      pending: this.command !== undefined,
       media: this.capture === undefined ? 'idle' : this.view.media,
-      problem: revisionChanged ? null : this.view.problem,
+      problems,
     });
   }
 
@@ -153,15 +132,6 @@ export class PrivateCalls {
     const previous = this.calls.get(call.id);
     if (previous !== undefined && (previous.conversation_id !== call.conversation_id || previous.caller_id !== call.caller_id ||
       previous.callee_id !== call.callee_id || previous.role !== call.role)) return;
-    // Match frames even when the revision is already reflected in the view.
-    let retiredCommand = false;
-    if (source === 'stream' || source === 'snapshot') {
-      retiredCommand = this.retireCommandFor(call, call.conversation_id);
-    } else {
-      // Remember attempts learned through replies or history, including calls
-      // that ended before their stream frames reached this controller.
-      this.seenCallIds.add(call.id);
-    }
     if (previous !== undefined && (previous.revision >= call.revision || !live(previous))) return;
     if (call.revision < (this.stopped.get(call.id) ?? 0)) return;
 
@@ -180,15 +150,15 @@ export class PrivateCalls {
       this.calls.set(call.id, call);
       if (current?.id === call.id) this.setCurrent(null);
       const lastNotice = this.view.notice;
-      // A terminal frame can be the first confirmation of a pending invite.
-      const showNotice = (retiredCommand || previous !== undefined || source === 'reply') &&
+      // The caller can receive a terminal outcome before seeing the ring.
+      const showNotice = (previous !== undefined || (source !== 'history' && call.role === 'caller')) &&
         (lastNotice === null || Date.parse(call.created_at) >= Date.parse(lastNotice.created_at));
       // The caller can see that ringing went unanswered. Only the callee
       // gets a missed-call history entry.
       const callerMissed = call.state === 'missed' && call.role === 'caller';
       this.update({
         ...(showNotice ? { notice: call } : {}),
-        ...(callerMissed ? {} : { finished: [call, ...this.view.finished] }),
+        ...(callerMissed || call.state === 'unavailable' ? {} : { finished: [call, ...this.view.finished] }),
       });
     }
   }
@@ -214,7 +184,6 @@ export class PrivateCalls {
         this.record(frame.call, 'stream');
         break;
       case 'conch.private_call_stop_ringing.v1': {
-        this.retireCommandFor({ id: frame.call_id, revision: frame.revision });
         if (frame.revision <= (this.stopped.get(frame.call_id) ?? 0)) return;
         this.stopped.set(frame.call_id, frame.revision);
         const call = this.view.current;
@@ -275,7 +244,7 @@ export class PrivateCalls {
   }
 
   async invite(conversation: number): Promise<void> {
-    if (this.binding === undefined || this.view.current !== null || this.view.pending || this.view.reconnecting) return;
+    if (this.view.current !== null || this.view.reconnecting) return;
     const request = { action_id: newClientNonce() };
     await this.request(conversation, null, async (signal) => {
       const reply = await this.api.invite(this.scope, conversation, request, signal);
@@ -287,7 +256,7 @@ export class PrivateCalls {
   }
 
   async act(call: PrivateCallV1, action: CallAction, leaveVoice?: () => Promise<void>): Promise<void> {
-    if (!this.isCurrent(call)) return;
+    if (!this.isCurrent(call) || this.view.pending.has(call.id)) return;
     const ringing = call.state === 'ringing';
     const allowed = action === 'hangup' ? joinable(call) : ringing && (
       action === 'cancel' ? call.role === 'caller' : call.role === 'callee'
@@ -299,7 +268,7 @@ export class PrivateCalls {
       this.stopCapture();
       this.update({ media: 'idle' });
     }
-    await this.request(call.conversation_id, call, async (signal) => {
+    await this.request(call.conversation_id, call.id, async (signal) => {
       if (leaveVoice !== undefined) await leaveVoice();
       // The server checks the targeted revision even if the stream is reconnecting.
       if (signal.aborted) return undefined;
@@ -309,44 +278,47 @@ export class PrivateCalls {
 
   private async request(
     conversation: number,
-    target: CallRevision | null,
+    target: string | null,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
   ): Promise<void> {
-    if (this.binding === undefined || this.command !== undefined) return;
-    const command = { conversation, target, controller: new AbortController() };
-    this.command = command;
-    const { signal } = command.controller;
-    this.update({ pending: true, problem: null, unavailableFor: null });
+    const signal = this.binding?.signal;
+    const key = target ?? conversation;
+    if (signal === undefined || this.view.pending.has(key)) return;
+    // Call actions lock their call ID, and invites lock their DM. Server
+    // state may change during the request without changing either lock.
+    this.update({
+      pending: new Set([...this.view.pending, key]),
+      problems: this.problemsWith(key),
+      unavailableFor: this.view.unavailableFor === conversation ? null : this.view.unavailableFor,
+    });
     try {
-      const reply = await withRequestDeadline(send, { kind: 'failed' }, signal);
-      if (signal.aborted || reply === undefined) return;
+      const reply = await withRequestDeadline(send, undefined, signal);
+      if (signal.aborted) return;
+      if (reply === undefined || reply.kind === 'failed' || reply.kind === 'no-reply') throw new Error('Call request failed');
       if (reply.kind === 'access-lost') {
         this.clear();
         return;
       }
-      if (reply.kind === 'failed' || reply.kind === 'no-reply') throw new Error('Call request failed');
       if (reply.kind === 'unavailable') {
         this.update({ unavailableFor: conversation });
         return;
       }
 
       const call = reply.value.call;
-      if (!this.belongs(call) || call.conversation_id !== conversation || (command.target !== null && call.id !== command.target.id)) {
+      if (call.conversation_id !== conversation || (target !== null && call.id !== target) || !this.belongs(call)) {
         throw new Error('Call response did not match the request');
-      }
-      command.target ??= call;
-      if (call.state === 'unavailable') {
-        this.seenCallIds.add(call.id);
-        this.update({ unavailableFor: conversation });
-        return;
       }
       this.record(call, 'reply');
     } catch {
-      if (!signal.aborted) this.update({ problem: 'Could not complete the call action. Try again.' });
+      const current = this.view.current;
+      if (!signal.aborted && (target === null ? current?.conversation_id !== conversation : current?.id === target)) {
+        this.update({ problems: this.problemsWith(key, 'Could not complete the call action. Try again.') });
+      }
     } finally {
-      if (this.command === command) {
-        this.command = undefined;
-        this.update({ pending: false });
+      if (!signal.aborted) {
+        const pending = new Set(this.view.pending);
+        pending.delete(key);
+        this.update({ pending });
       }
     }
   }
@@ -360,13 +332,13 @@ export class PrivateCalls {
     const session = api.session?.bind(api);
     const binding = this.binding;
     if (media === undefined || session === undefined || binding === undefined ||
-      !this.isCurrent(call) || !joinable(call) || !call.selected_here || this.capture !== undefined || this.view.pending) return;
+      !this.isCurrent(call) || !joinable(call) || !call.selected_here || this.capture !== undefined || this.view.pending.has(call.id)) return;
 
     const capture = new AbortController();
     this.capture = capture;
-    this.update({ media: 'joining', problem: null });
+    this.update({ media: 'joining', problems: this.problemsWith(call.id) });
     const stillBound = () => !binding.signal.aborted && !capture.signal.aborted &&
-      this.isCurrent(call) && this.view.current?.selected_here === true && !this.view.pending && !channelVoiceBusy();
+      this.isCurrent(call) && this.view.current?.selected_here === true && !this.view.pending.has(call.id) && !channelVoiceBusy();
 
     try {
       if (leaveVoice !== undefined) await leaveVoice();
@@ -381,7 +353,7 @@ export class PrivateCalls {
       await media.connect(this.scope, grant, capture.signal);
       if (!capture.signal.aborted) this.update({ media: 'joined' });
     } catch {
-      if (!capture.signal.aborted) this.update({ problem: 'Could not join call audio. Try again.' });
+      if (!capture.signal.aborted) this.update({ problems: this.problemsWith(call.id, 'Could not join call audio. Try again.') });
     } finally {
       if (this.capture === capture && this.view.media !== 'joined') {
         this.stopCapture();
