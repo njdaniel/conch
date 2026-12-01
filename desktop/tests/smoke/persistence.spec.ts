@@ -335,13 +335,21 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     // The new process has no stderr pipe, so read Chromium's endpoint file.
     const portFile = join(userData, 'DevToolsActivePort');
     let cdpUrl = '';
+    const evidence = (): string => {
+      const ps = spawnSync('ps', ['-eo', 'pid,ppid,etimes,stat,args'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.includes(userData)).map((l) => l.slice(0, 200));
+      const lock = spawnSync('ls', ['-la', userData], { encoding: 'utf8' }).stdout;
+      const port = existsSync(portFile) ? readFileSync(portFile, 'utf8') : '(none)';
+      return `relaunch evidence\nprocesses:\n${ps.join('\n')}\nDevToolsActivePort: ${port}\nlisting:\n${lock}\noutput:\n${previous.output().slice(-3000)}`;
+    };
     await expect.poll(() => {
       if (!existsSync(portFile)) return false;
       const match = /^(\d+)\r?\n(\/devtools\/browser\/[a-f0-9-]+)\s*$/u.exec(readFileSync(portFile, 'utf8'));
       if (match?.[1] === undefined || match[2] === undefined) return false;
       cdpUrl = `ws://127.0.0.1:${match[1]}${match[2]}`;
       return cdpUrl !== previousUrl;
-    }, { timeout: 30_000 }).toBe(true);
+    }, { timeout: 30_000, message: 'the relaunched app published no new DevTools endpoint' }).toBe(true).catch((error: unknown) => {
+      throw new Error(`${String(error)}\n${evidence()}`);
+    });
     const relaunched = await chromium.connectOverCDP(cdpUrl);
     try {
       const restored = await livePage(relaunched);
