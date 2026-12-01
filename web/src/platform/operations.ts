@@ -22,7 +22,6 @@ import {
   privateCallActionRequestV1,
   privateCallConflictV1,
   privateCallResponseV1,
-  privateCallSnapshotV1,
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
@@ -481,7 +480,6 @@ export const operations = {
 
   invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
-  currentPrivateCall: op('GET', '/v1/calls/current', 'bearer', { response: reply(privateCallSnapshotV1) }),
   acceptPrivateCall: op('POST', '/v1/calls/{call}/accept', 'bearer', privateCallAction),
   declinePrivateCall: op('POST', '/v1/calls/{call}/decline', 'bearer', privateCallAction),
   cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),

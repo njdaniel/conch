@@ -58,6 +58,9 @@ import {
 import { privateCallAPI } from './calls/api';
 import { PrivateCalls } from './calls/controller';
 import { dmApi } from './dm/api';
+import { fixture } from './dm/testkit';
+import type { PrivateCallSnapshotV1 } from './schema/generated';
+import { firstDelay, silenceTimeout } from './state/feed';
 
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -209,29 +212,48 @@ describe.each(['headers', 'success body', 'refusal body'])('private call deadlin
   });
 });
 
-it('aborts a stalled current-call body before the next socket retry', async () => {
+it('recovers a silent person socket with a replacement call snapshot', async () => {
   await signedInFrom(window.sessionStorage, memberToken);
-  const current = vi.fn(() => new Response(new ReadableStream()));
   const fetch = vi.fn<typeof globalThis.fetch>((path) => {
-    if (path === '/v1/calls/current') return Promise.resolve(current());
     expect(path).toBe('/v1/ws-tickets');
-    return Promise.resolve(json({}, 503));
+    return Promise.resolve(json({ ticket: 'conch_wst_T', expires_at: '2026-10-14T10:00:00Z' }, 201));
   });
   vi.stubGlobal('fetch', fetch);
+  const sockets: Socket[] = [];
+  class Socket {
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    close = vi.fn();
+    constructor() { sockets.push(this); }
+  }
+  vi.stubGlobal('WebSocket', Socket);
   vi.useFakeTimers();
   const binding = new AbortController();
+  const receive = vi.fn();
+  const scope = { origin: 'https://conch.example.test', account: member.id };
+  const frame = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
   try {
-    privateCallAPI.subscribe({ origin: 'https://conch.example.test', account: member.id }, () => undefined, binding.signal);
-    // Failed socket opens wait 1, 2, 4, then 8 seconds. The next retry now
-    // waits 16 seconds, longer than the current-call request's own deadline.
-    await vi.advanceTimersByTimeAsync(15_000);
-    expect(current).toHaveBeenCalledTimes(5);
-    const signal = fetch.mock.calls.filter(([path]) => path === '/v1/calls/current').at(-1)?.[1]?.signal;
-    await vi.advanceTimersByTimeAsync(9_999);
-    expect(signal?.aborted).toBe(false);
+    privateCallAPI.subscribe(scope, receive, binding.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = sockets[0];
+    first?.onopen?.();
+    const stale = first?.onmessage;
+    stale?.({ data: JSON.stringify(frame) });
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 1, frame });
+
+    await vi.advanceTimersByTimeAsync(silenceTimeout - 1);
+    expect(first?.close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    expect(signal?.aborted).toBe(true);
-    expect(current).toHaveBeenCalledTimes(5);
+    expect(first?.close).toHaveBeenCalledOnce();
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 1, disconnected: true });
+    await vi.advanceTimersByTimeAsync(firstDelay);
+    expect(sockets).toHaveLength(2);
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 2, connecting: true });
+    stale?.({ data: JSON.stringify(frame) });
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 2, connecting: true });
+    sockets[1]?.onmessage?.({ data: JSON.stringify(frame) });
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 2, frame });
+    expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
     binding.abort();
     vi.useRealTimers();

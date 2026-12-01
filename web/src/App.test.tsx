@@ -135,7 +135,7 @@ describe('DM credential capability', () => {
     };
     const idle = { ...fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle'), taken_at: ring.call.created_at };
     const nextSnapshot = { ...idle, taken_at: nextRing.call.created_at, call: nextRing.call };
-    const current = vi.fn(() => json(nextSnapshot));
+    const ended = { ...fixture<PrivateCallV1>('private-call-v1-ended'), role: 'callee' as const };
     const checkCommand = (init: RequestInit | undefined, revision: number) => {
       const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
       expect(init?.method).toBe('POST');
@@ -148,7 +148,7 @@ describe('DM credential capability', () => {
     };
     const hangup: Handler = (_auth, init) => {
       checkCommand(init, accepted.call.revision);
-      return json({ call: { ...fixture<PrivateCallV1>('private-call-v1-ended'), role: 'callee' } });
+      return json({ call: ended });
     };
     const acceptRequest = vi.fn(answer);
     const hangupRequest = vi.fn(hangup);
@@ -158,7 +158,6 @@ describe('DM credential capability', () => {
       '/v1/ws-tickets': socketTicket,
       '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
       '/v1/dms/12/calls': () => json({ calls: [] }),
-      '/v1/calls/current': current,
       [`/v1/calls/${ring.call.id}/accept`]: acceptRequest,
       [`/v1/calls/${ring.call.id}/hangup`]: hangupRequest,
     });
@@ -175,31 +174,34 @@ describe('DM credential capability', () => {
     fireEvent.click(row);
     expect(await screen.findByRole('button', { name: 'Call' })).toBeDefined();
     frame(ring);
-    fireEvent.click(await screen.findByRole('button', { name: 'Answer' }));
-    fireEvent.click(await screen.findByRole('button', { name: 'Hang up' }));
+    const answerControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Answer' });
+    fireEvent.click(answerControl);
+    await waitFor(() => { expect(answerControl.disabled).toBe(false); });
+    expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
+    frame({ schema: 'conch.private_call_state.v1', call: accepted.call });
+    const hangupControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Hang up' });
+    fireEvent.click(hangupControl);
+    await waitFor(() => { expect(hangupControl.disabled).toBe(false); });
+    frame({ schema: 'conch.private_call_state.v1', call: ended });
     expect(await screen.findByText('Call ended')).toBeDefined();
     expect(acceptRequest).toHaveBeenCalledTimes(1);
     expect(hangupRequest).toHaveBeenCalledTimes(1);
     expect(requests.mock.calls.some(([input]) => requestPath(input).endsWith('/session'))).toBe(false);
-    // Both ringing frames introduce new IDs, so only the disconnect
-    // triggers a current read.
-    expect(current).not.toHaveBeenCalled();
+
     frame(nextRing);
     expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
-    expect(current).not.toHaveBeenCalled();
     act(() => { person?.onclose?.({ code: 1006 }); });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
-    expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
-    expect(current).toHaveBeenCalledOnce();
     const reconnected = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate !== person && candidate.url.includes('/v1/events/person/ws'));
       expect(socket).toBeDefined();
       return socket;
     }, { timeout: 2500 });
-    act(() => {
-      reconnected?.onmessage?.({ data: JSON.stringify(nextSnapshot) });
-      reconnected?.onclose?.({ code: 1008 });
-    });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    act(() => { reconnected?.onmessage?.({ data: JSON.stringify(nextSnapshot) }); });
+    expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
+    expect(requests.mock.calls.some(([input]) => requestPath(input) === '/v1/calls/current')).toBe(false);
+    act(() => { reconnected?.onclose?.({ code: 1008 }); });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
   });

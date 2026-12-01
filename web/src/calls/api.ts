@@ -1,10 +1,9 @@
 import { dmRequest, dmTransport, openPersonSocket, type DmCall } from '../api';
-import { withRequestDeadline } from '../requestDeadline';
 import { errorV0, type ErrorV0 } from '../schema/error';
 import {
-  listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallSnapshotV1,
+  listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1,
   type InvitePrivateCallRequestV1, type ListPrivateCallsResponseV1, type PrivateCallActionRequestV1,
-  type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallSessionV1, type PrivateCallSnapshotV1,
+  type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallSessionV1,
 } from '../schema/generated';
 import { fromServer } from '../schema/validate';
 import { Feed } from '../state/feed';
@@ -17,8 +16,9 @@ export interface CallScope {
 
 export type CallAction = 'accept' | 'decline' | 'cancel' | 'hangup';
 
-export type CallEvent = { readonly scope: CallScope } & (
-  | { readonly frame: PrivateCallFrame; readonly sampledAt?: number }
+export type CallEvent = { readonly scope: CallScope; readonly connection: number } & (
+  | { readonly connecting: true }
+  | { readonly frame: PrivateCallFrame }
   | { readonly accessLost: true }
   | { readonly disconnected: true }
 );
@@ -32,12 +32,9 @@ export type CallReply =
   | { readonly kind: 'failed' };
 
 export interface PrivateCallAPI {
-  // Each subscription delivers validated frames in stream order, with a
-  // snapshot on reconnect. Stamp snapshots with the controller's delivery
-  // sequence at socket open or recovery GET send. Access loss ends the binding.
-  subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal, deliverySequence?: () => number): void;
-  // An idle snapshot omits call. A null response means access was lost.
-  current(scope: CallScope, signal: AbortSignal): Promise<PrivateCallSnapshotV1 | null>;
+  // Each connection delivers validated frames in stream order, beginning
+  // with its snapshot. Access loss on the stream ends the binding.
+  subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal): void;
   invite(scope: CallScope, conversation: number, request: InvitePrivateCallRequestV1, signal: AbortSignal): Promise<CallReply>;
   action(scope: CallScope, call: string, action: CallAction, request: PrivateCallActionRequestV1, signal: AbortSignal): Promise<CallReply>;
   history(scope: CallScope, conversation: number, signal: AbortSignal): Promise<ListPrivateCallsResponseV1 | null>;
@@ -85,17 +82,9 @@ async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateC
   return { kind: 'failed' };
 }
 
-async function readCurrent(_scope: CallScope, signal: AbortSignal): Promise<PrivateCallSnapshotV1 | null> {
-  const result = await dmTransport.read(call('currentPrivateCall'), privateCallSnapshotV1, signal);
-  if (result.ok) return result.value;
-  if (result.failure === 'unauthorized' || result.code === 'own_sign_in_required') return null;
-  throw new Error('Current call is unavailable');
-}
-
 export const privateCallAPI: PrivateCallAPI = {
-  subscribe(scope, receive, signal, deliverySequence) {
-    let recovery: AbortController | undefined;
-    let socketOpenedAt: number | undefined;
+  subscribe(scope, receive, signal) {
+    let connection = 0;
     const feed = new Feed({
       channel: '',
       after: () => 0,
@@ -112,40 +101,19 @@ export const privateCallAPI: PrivateCallAPI = {
       },
       onFrame: (raw) => {
         const parsed = parsePersonFrame(raw);
-        if (parsed?.kind === 'call') {
-          const { frame } = parsed;
-          receive({ scope, frame, sampledAt: frame.schema === 'conch.private_call_snapshot.v1' ? socketOpenedAt : undefined });
-        }
+        if (parsed?.kind === 'call') receive({ scope, connection, frame: parsed.frame });
       },
       onStatus: (status) => {
-        recovery?.abort();
-        socketOpenedAt = status === 'open' ? deliverySequence?.() : undefined;
-        if (status === 'denied' || status === 'unauthorized') receive({ scope, accessLost: true });
-        if (status !== 'waiting') return;
-        receive({ scope, disconnected: true });
-        // While the socket retries, ask the server for current state. An open
-        // stream replaces this recovery read with its own reconnect snapshot.
-        const read = new AbortController();
-        recovery = read;
-        const sampledAt = deliverySequence?.();
-        void withRequestDeadline(
-          (signal) => readCurrent(scope, signal), undefined, read.signal,
-        ).then((frame) => {
-          if (read.signal.aborted || frame === undefined) return;
-          if (frame === null) receive({ scope, accessLost: true });
-          else receive({ scope, frame, sampledAt });
-        }).catch(() => {
-          // The socket will retry and supply its own snapshot.
-        });
+        // Feed scopes all callbacks to the current socket attempt and
+        // reconnects after the heartbeat watchdog detects silence.
+        if (status === 'connecting') receive({ scope, connection: ++connection, connecting: true });
+        if (status === 'denied' || status === 'unauthorized') receive({ scope, connection, accessLost: true });
+        if (status === 'waiting') receive({ scope, connection, disconnected: true });
       },
     });
-    signal.addEventListener('abort', () => {
-      recovery?.abort();
-      feed.stop();
-    }, { once: true });
+    signal.addEventListener('abort', () => { feed.stop(); }, { once: true });
     if (!signal.aborted) feed.start();
   },
-  current: readCurrent,
   invite: (_scope, conversation, request, signal) => send(call('invitePrivateCall', { conversation }), request, signal),
   action: (_scope, id, action, request, signal) => send(call(commands[action], { call: id }), request, signal),
   async history(_scope, conversation, signal) {
