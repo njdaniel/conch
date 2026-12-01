@@ -332,7 +332,13 @@ async function holdSockets(): Promise<void> {
 function pin(held: Held | null): void {
   pinned = held;
   replaced.clear();
+  // A sign-in that is over lets go of what waited on a change of its credential.
+  for (const release of [...pinWatchers]) release();
 }
+
+// What waits for a credential replacement (readyToSend) and is to be let go
+// when the pinned credential changes by anything but a rotation.
+const pinWatchers = new Set<() => void>();
 
 // rotate pins next in the place of from, which the server has revoked: the
 // same sign-in, under a new credential.
@@ -377,10 +383,11 @@ function whileReplacing<T>(from: Held | null, work: () => Promise<T>): Promise<T
       answered = true;
       clearTimeout(timer);
       const rotated = replaced.has(from.token);
-      if (!expired) tellReplacing({ phase: 'end', id, rotated, late: false });
-      else if (rotated) tellReplacing({ phase: 'end', id, rotated, late: true });
+      // Let go first: a listener that reads at once is not held by this write.
       requestHolds.delete(hold);
       release();
+      if (!expired) tellReplacing({ phase: 'end', id, rotated, late: false });
+      else if (rotated) tellReplacing({ phase: 'end', id, rotated, late: true });
     });
   const settled = done.then(
     () => undefined,
@@ -3530,13 +3537,64 @@ async function authedFile(send: (token: string) => Promise<Response>, signal?: A
   return { kind: 'none' };
 }
 
+// readyToSend settles what a DM request does after a write replacing its
+// credential (a password change, issue #2312). It is bound to the sign-in it
+// started under: it waits (bounded by replacingWait, and let go at once when
+// the pinned credential changes) only for a change of that credential, and
+// sends only if the credential now pinned is that one or its rotation. A
+// sign-out, or another sign-in meanwhile, is never sent as: 'unauthorized' for
+// a page with nobody signed in, 'stale' for one signed in as someone else, or
+// when the caller gave up (signal).
+export async function readyToSend(signal: AbortSignal): Promise<'ready' | 'unauthorized' | 'stale'> {
+  const before = current();
+  if (before === null) return 'unauthorized';
+  const change = replacing.get(before.token);
+  if (change !== undefined && !signal.aborted) {
+    let letGo = (): void => undefined;
+    const released = new Promise<void>((resolve) => { letGo = resolve; });
+    pinWatchers.add(letGo);
+    signal.addEventListener('abort', letGo, { once: true });
+    try {
+      await within(Promise.race([change, released]), replacingWait);
+    } finally {
+      pinWatchers.delete(letGo);
+      signal.removeEventListener('abort', letGo);
+    }
+  }
+  if (signal.aborted) return 'stale';
+  const now = current();
+  if (now === null) return 'unauthorized';
+  if (now.token !== before.token && !replaced.has(before.token)) return 'stale';
+  return 'ready';
+}
+
 // DMs and private calls use the same credential and refusal handling as channels.
+// Each request first settles with readyToSend, then reads the credential in
+// force when it is sent, never one it held before.
 export const dmTransport = {
-  read: <T>(request: Call, check: Validator<T>, signal: AbortSignal) => authed(request, check, true, signal),
-  write: (request: Call, body: unknown, signal: AbortSignal) => authedSend(request, body, false, signal),
-  upload: (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal) =>
-    authedFile((token) => platform.http.upload(request, token, mediaType, bytes, signal), signal),
-  download: (request: Call, signal: AbortSignal) => authedFile((token) => platform.http.download(request, token, signal), signal),
+  ready: readyToSend,
+  read: async <T>(request: Call, check: Validator<T>, signal: AbortSignal): Promise<ApiResult<T>> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return { ok: false, failure: go === 'unauthorized' ? 'unauthorized' : 'network' };
+    return authed(request, check, true, signal);
+  },
+  // A write that never went out says so ('unsent'), unlike 'none', which is no
+  // answer to one that did: the caller may tell the person it was not sent.
+  write: async (request: Call, body: unknown, signal: AbortSignal): Promise<PostReply | { readonly kind: 'unsent' }> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'unsent' };
+    return authedSend(request, body, false, signal);
+  },
+  upload: async (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal): Promise<PostReply> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'none' };
+    return authedFile((token) => platform.http.upload(request, token, mediaType, bytes, signal), signal);
+  },
+  download: async (request: Call, signal: AbortSignal): Promise<PostReply> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'none' };
+    return authedFile((token) => platform.http.download(request, token, signal), signal);
+  },
 } as const;
 
 // The request builders and route availability for DMs and private calls.
