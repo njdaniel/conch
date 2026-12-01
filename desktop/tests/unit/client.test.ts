@@ -482,3 +482,62 @@ describe('two rotations while a save dialog is open (issue #2321)', () => {
     expect(session.signedIn).toBe(false);
   });
 });
+
+describe('the superseded credentials of a session (issue #2321)', () => {
+  it.each([
+    ['a sign-out', (s: Session) => void s.forget()],
+    ['a switch of account', (s: Session) => { s.adopt('conch_other'); }],
+    ['a switch of server', (s: Session) => { s.setOrigin('http://127.0.0.1:1'); }],
+  ])('forgets every replaced credential after %s', (_name, change) => {
+    const session = new Session();
+    session.setOrigin('http://127.0.0.1:2');
+    session.adopt('t0');
+    session.rotate('t0', 't1');
+    const capture = session.capture();
+    expect(session.superseded(capture, 't0')).toBe(true);
+    change(session);
+    session.adopt('t9');
+    expect(session.superseded(session.capture(), 't0')).toBe(false);
+  });
+
+  it('keeps the eight most recent, so the ninth rotation evicts the oldest, whose 401 signs out', async () => {
+    const fake = await serve((_r, res) => {
+      sendJson(res, 401, { code: 'unauthorized', message: 'no' });
+    });
+    const { session, client } = stack();
+    session.setOrigin(fake.origin);
+    session.adopt('t0');
+    for (let i = 0; i < 9; i++) expect(session.rotate(`t${String(i)}`, `t${String(i + 1)}`)).toBe(true);
+    const capture = session.capture();
+    expect(session.superseded(capture, 't0')).toBe(false);
+    expect(session.superseded(capture, 't1')).toBe(true);
+    expect(session.superseded(capture, 't9')).toBe(false);
+    // A request that started with the evicted t0 is refused: it is not known.
+    expect(await client.send({ op: 'listChannels', capture: { ...capture, token: 't0' } })).toEqual({ kind: 'unauthorized' });
+    expect(session.signedIn).toBe(false);
+  });
+
+  it('answers stale after exactly two requests when the re-sent credential is itself replaced', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fake = await serve((r, res) => {
+      if (r.headers['authorization'] === 'Bearer t1') void gate.then(() => { sendJson(res, 401, { code: 'unauthorized', message: 'no' }); });
+      else sendJson(res, 401, { code: 'unauthorized', message: 'no' });
+    });
+    const { session, client } = stack();
+    session.setOrigin(fake.origin);
+    session.adopt('t0');
+    const pending = client.send({ op: 'listChannels' });
+    session.rotate('t0', 't1');
+    await vi.waitFor(() => {
+      expect(fake.seen).toHaveLength(2);
+    });
+    session.rotate('t1', 't2');
+    release();
+    expect(await pending).toEqual({ kind: 'none', reason: 'stale' });
+    expect(fake.seen).toHaveLength(2);
+    expect(session.signedIn).toBe(true);
+  });
+});

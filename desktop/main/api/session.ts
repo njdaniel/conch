@@ -13,7 +13,7 @@
 // The token is a private field and has no getter that returns it other than
 // capture(), which only the request executor calls, and voiceCredential(), which
 // only the native voice service's Join and Retry call.
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 
 export interface Capture {
   readonly generation: number;
@@ -31,6 +31,7 @@ interface PendingChallenge {
 
 const MAX_PENDING = 4;
 const MAX_RETIRED = 8;
+const digest = (token: string): string => createHash('sha256').update(token).digest('hex');
 
 // A pasted credential that whoami accepted but that is not yet in force: it is
 // put in force only when the page keeps it (keepCredential), which an operator's
@@ -55,8 +56,9 @@ export class Session {
   // answered 401 for it; successor() says so. Cleared with every change of
   // identity, so it never outlives the generation and origin it was made in.
   #rotation: { readonly old: string; readonly next: string } | null = null;
-  // Every credential this identity has had replaced by rotate, oldest first
-  // and bounded, so a 401 for one of them is told from a revocation of the
+  // SHA-256 digests of every credential this identity has had replaced by
+  // rotate, oldest first and bounded (digests, so a heap snapshot holds no
+  // extra bearer strings), so a 401 for one of them is told from a revocation of the
   // current one (superseded()). Only ever compared with, never sent. Cleared
   // with every change of identity, like #rotation.
   #retired: string[] = [];
@@ -110,7 +112,7 @@ export class Session {
     if (this.#token === null || old !== this.#token) return false;
     this.#token = next;
     this.#rotation = { old, next };
-    this.#retired = [...this.#retired, old].slice(-MAX_RETIRED);
+    this.#retired = [...this.#retired, digest(old)].slice(-MAX_RETIRED);
     return true;
   }
 
@@ -130,7 +132,7 @@ export class Session {
   // a revocation of the credential in force: the caller answers stale and does
   // not sign out. It never yields a token to send.
   superseded(capture: Capture, token: string): boolean {
-    return this.current(capture) && this.#token !== null && token !== this.#token && this.#retired.includes(token);
+    return this.current(capture) && this.#token !== null && token !== this.#token && this.#retired.includes(digest(token));
   }
 
   // forget drops the credential and ends everything in flight. It returns the
