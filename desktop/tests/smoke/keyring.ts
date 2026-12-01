@@ -133,6 +133,13 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
       keyring.stdin?.end(PASSPHRASE);
       await waitForLock(false);
     };
+    const startLockedKeyring = async (): Promise<void> => {
+      // Service.Lock may leave the collection waiting on a prompt, which cannot
+      // run on this bus. Starting the existing keyring without --unlock locks
+      // it during daemon initialization instead.
+      keyring = spawn('gnome-keyring-daemon', ['--foreground', '--components=secrets', `--control-directory=${control}`], { env, stdio: ['ignore', 'ignore', 'ignore'] });
+      await waitForLock(true);
+    };
     if (options.keyring === 'unlocked') await startUnlockedKeyring();
 
     // GNOME: a desktop name Chromium maps to its libsecret backend, as it does
@@ -140,9 +147,8 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
     return {
       env: { ...env, XDG_CURRENT_DESKTOP: 'GNOME' },
       lock: async () => {
-        const result = spawnSync('busctl', ['--user', 'call', SERVICE, '/org/freedesktop/secrets', 'org.freedesktop.Secret.Service', 'Lock', 'ao', '1', COLLECTION], { env, stdio: 'ignore' });
-        if (result.status !== 0) throw new Error('the test keyring refused to lock');
-        await waitForLock(true);
+        await stopChild(keyring);
+        await startLockedKeyring();
       },
       unlock: async () => {
         // --unlock applies at daemon startup. Reopen the existing collection
