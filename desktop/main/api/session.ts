@@ -30,6 +30,7 @@ interface PendingChallenge {
 }
 
 const MAX_PENDING = 4;
+const MAX_RETIRED = 8;
 
 // A pasted credential that whoami accepted but that is not yet in force: it is
 // put in force only when the page keeps it (keepCredential), which an operator's
@@ -54,6 +55,11 @@ export class Session {
   // answered 401 for it; successor() says so. Cleared with every change of
   // identity, so it never outlives the generation and origin it was made in.
   #rotation: { readonly old: string; readonly next: string } | null = null;
+  // Every credential this identity has had replaced by rotate, oldest first
+  // and bounded, so a 401 for one of them is told from a revocation of the
+  // current one (superseded()). Only ever compared with, never sent. Cleared
+  // with every change of identity, like #rotation.
+  #retired: string[] = [];
 
   get generation(): number {
     return this.#generation;
@@ -76,6 +82,7 @@ export class Session {
     this.#challenges.clear();
     this.#pasted = null;
     this.#rotation = null;
+    this.#retired = [];
   }
 
   // setOrigin selects the server. Changing it is a change of identity; setting
@@ -103,6 +110,7 @@ export class Session {
     if (this.#token === null || old !== this.#token) return false;
     this.#token = next;
     this.#rotation = { old, next };
+    this.#retired = [...this.#retired, old].slice(-MAX_RETIRED);
     return true;
   }
 
@@ -114,6 +122,15 @@ export class Session {
     const rotation = this.#rotation;
     if (rotation === null || !this.current(capture) || token !== rotation.old || this.#token !== rotation.next) return null;
     return rotation.next;
+  }
+
+  // superseded says whether token is a credential this identity once had and
+  // rotate has since replaced, while capture is still this identity and token
+  // is not the one in force. A 401 for it is the request's own staleness, not
+  // a revocation of the credential in force: the caller answers stale and does
+  // not sign out. It never yields a token to send.
+  superseded(capture: Capture, token: string): boolean {
+    return this.current(capture) && this.#token !== null && token !== this.#token && this.#retired.includes(token);
   }
 
   // forget drops the credential and ends everything in flight. It returns the
