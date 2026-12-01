@@ -220,6 +220,12 @@ jobs:
       - name: deployment scripts
         run: ./scripts/deploy-scripts-test.sh
 
+      # ops/backup-pull.sh (#2366) against a stand-in droplet. The image has
+      # rsync, and rrsync with it; without rrsync the forced-command leg is
+      # skipped with a line.
+      - name: backup pull script
+        run: ./scripts/backup-pull-test.sh
+
   # go test -race for internal/server, in five jobs. On a hosted runner the
   # package alone took 12 minutes and store 5.5, so one job was the run's
   # longest by ten minutes (#471, #1318). Shards 1 to 4 split the package's

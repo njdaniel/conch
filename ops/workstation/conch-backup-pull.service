@@ -1,0 +1,36 @@
+# Pull the droplet's nightly backups to this workstation (issue #2366;
+# docs/deploy.md §8, "Off-site option B: pull to a workstation").
+# A systemd user unit; conch-backup-pull.timer starts it.
+#
+# Installed DISABLED. Copying these files switches nothing on:
+#   install -D -m 0755 ops/backup-pull.sh ~/.local/bin/conch-backup-pull
+#   install -D -m 0644 -t ~/.config/systemd/user \
+#       ops/workstation/conch-backup-pull.service ops/workstation/conch-backup-pull.timer
+#   systemctl --user daemon-reload
+#   systemctl --user start conch-backup-pull.service   # one run by hand, to look
+# Switch it on:   systemctl --user enable --now conch-backup-pull.timer
+# Switch it off:  systemctl --user disable --now conch-backup-pull.timer
+#
+# The unit fails (systemctl --user --failed) when a copy or its hash check
+# failed (exit 1) or an instance's newest archive is more than 36 hours old
+# (exit 3); ~/.local/share/conch/backups/freshness says which.
+
+[Unit]
+Description=Pull Conch backups from the droplet to this workstation
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+# The host and key default from ~/.config/conch/server.env (the file
+# ops/conch-server reads): conch-pull@ the droplet. The pull's own key, the one
+# restricted to rrsync -ro on the droplet:
+ExecStart=%h/.local/bin/conch-backup-pull --key %h/.ssh/conch-backup-pull
+# Optional: re-encrypt each archive for an age recipient (needs age):
+#ExecStart=
+#ExecStart=%h/.local/bin/conch-backup-pull --key %h/.ssh/conch-backup-pull --encrypt-to age1...
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# A wedged connection must not hold the next night's run.
+TimeoutStartSec=2h
+Nice=10
+IOSchedulingClass=idle

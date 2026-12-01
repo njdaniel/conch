@@ -342,7 +342,7 @@ A `.sha256` file sits beside it. `conch-backup@<instance>.timer` runs it nightly
 
 **Retention.** Nightly archives are kept locally for 14 days (`CONCH_BACKUP_KEEP_DAYS`). The upgrade script's backups are named `pre-upgrade-<tag>-<instance>-<time>.tar.gz`, which the nightly retention does not match, and are kept by count instead: the newest 3 per instance (`CONCH_BACKUP_KEEP_PRE_UPGRADE`), so the one a rollback needs is never aged out between upgrades. They stay on the droplet; the nightly ones are what go off-site.
 
-**Off-site is not optional.** Without a destination the script still writes the local archive, then says `NO OFF-SITE COPY WAS MADE` and exits 3, so `systemctl --failed` and `systemctl status conch-backup@alpha` show it.
+**Off-site is not optional.** Without a destination the script still writes the local archive, then says `NO OFF-SITE COPY WAS MADE` and exits 3, so `systemctl --failed` and `systemctl status conch-backup@alpha` show it. Two ways off the droplet are documented: an encrypted rclone remote the droplet pushes to (below), and a workstation that pulls ([option B](#off-site-option-b-pull-to-a-workstation)), for which `CONCH_BACKUP_OFFSITE=pulled` ends the run with exit 0.
 
 ### Off-site: an encrypted rclone remote on a versioned Space
 
@@ -409,6 +409,64 @@ systemctl start conch-backup@alpha; journalctl -u conch-backup@alpha -n 5 --no-p
 systemctl enable --now conch-backup@alpha.timer
 systemctl list-timers 'conch-backup@*'
 ```
+
+### Off-site option B: pull to a workstation
+
+Instead of, or as well as, the Space, the operator's own workstation can pull the archives every night. **Pull, not push:** the droplet holds no credential for the workstation, so someone who takes the droplet can neither reach nor delete these copies. It is built and **off**: nothing below is applied by the scripts, and the timer is installed disabled.
+
+`ops/backup-pull.sh` runs on the workstation. Over SSH, with rsync, it pulls from `/var/backups/conch/<instance>/` only finished nightly archives: a `conch-<instance>-<time>.tar.gz` with its `.sha256` beside it, both more than a minute old (so a backup still being written is left for the next night). It checks each archive's SHA-256 against its `.sha256` before keeping it; an archive that does not match is deleted on the workstation, named in the log, and fails the run. It never deletes or writes anything on the droplet. It keeps 14 days (`--keep-days`) in `~/.local/share/conch/backups/<instance>/` (`--dest`, mode 0700), never removing an instance's newest archive, and writes `freshness` there: per instance, `ok` or `stale`, the newest archive and its age in hours. It exits 1 when a copy or a hash check failed, and 3 when an instance's newest archive is more than 36 hours old (`--max-age-hours`) or there is none. `--dry-run` says what it would pull and remove and writes nothing; `--instances alpha,opctl` limits it (by default, every instance directory on the droplet).
+
+The host and the key default from `~/.config/conch/server.env`, the file `ops/conch-server` reads: `conch-pull@` the host of `CONCH_SERVER_HOST`, with `CONCH_SERVER_SSH_KEY`. Give the pull a key of its own (`--key`, as the unit below does), so the workstation's timer never holds root's.
+
+**1. On the droplet, as root: a read-only user.** The pull logs in as `conch-pull`, whose key is restricted by a forced command to `rrsync -ro /var/backups/conch`: it can only read that directory with rsync, with no shell, no forwarding and no writes (`restrict`). The archives are `conch-backup`'s, mode 0600, so `conch-pull` is given read access with an ACL, including on the files later backups write (a default ACL):
+
+```sh
+apt install -y acl rsync    # rsync 3.2.4 and later install /usr/bin/rrsync
+useradd --system --create-home --home-dir /var/lib/conch-pull --shell /bin/sh conch-pull
+setfacl -m u:conch-pull:rx /var/backups/conch
+setfacl -R -m u:conch-pull:rX /var/backups/conch       # what is there now
+setfacl -R -d -m u:conch-pull:rX /var/backups/conch    # what later backups write
+install -d -m 0700 -o conch-pull -g conch-pull /var/lib/conch-pull/.ssh
+# The public half of the workstation's key (step 2), after the options:
+cat > /var/lib/conch-pull/.ssh/authorized_keys <<'KEYS'
+restrict,command="rrsync -ro /var/backups/conch" ssh-ed25519 AAAA...your-public-key... conch-backup-pull
+KEYS
+chown conch-pull:conch-pull /var/lib/conch-pull/.ssh/authorized_keys
+chmod 0600 /var/lib/conch-pull/.ssh/authorized_keys
+```
+
+The user needs a real shell (`/bin/sh`) because sshd runs the forced command through it; the forced command is all the key can run. If `sshd_config` has `AllowUsers`, add `conch-pull`. Then tell the backups the copies are pulled, in `/etc/conch/backup.env` (made as in the section above, mode 0600, owned by `conch-backup`):
+
+```sh
+CONCH_BACKUP_OFFSITE=pulled
+```
+
+With it, and no push destination, `conch-backup.sh` writes the archive and exits **0**, saying `off-site copies are pulled by a workstation ... their freshness is checked there`. Without it, nothing changes: no destination is still exit 3. A push destination set too is still pushed to. The nightly unit no longer fails when the copies stop, so the workstation's freshness check is what notices.
+
+**2. On the workstation: the key, the script and the units, disabled.**
+
+```sh
+ssh-keygen -t ed25519 -N '' -C conch-backup-pull -f ~/.ssh/conch-backup-pull   # no passphrase: the timer runs unattended; it can only read
+install -D -m 0755 ops/backup-pull.sh ~/.local/bin/conch-backup-pull
+install -D -m 0644 -t ~/.config/systemd/user ops/workstation/conch-backup-pull.service ops/workstation/conch-backup-pull.timer
+systemctl --user daemon-reload
+conch-backup-pull --key ~/.ssh/conch-backup-pull --dry-run     # look first; it writes nothing
+systemctl --user start conch-backup-pull.service; journalctl --user -u conch-backup-pull -n 20 --no-pager
+```
+
+Connect once by hand first (`ssh -i ~/.ssh/conch-backup-pull conch-pull@<droplet>`; it prints an rrsync error and closes) if the droplet's host key is not yet in `~/.ssh/known_hosts`: the unit runs with `BatchMode` and does not ask.
+
+**Switch it on and off.** The timer runs nightly at about 04:30 local time, after the droplet's 03:15 UTC backups, with `Persistent=true`, so a night the workstation was off runs at its next start. It runs while your user manager does (`loginctl enable-linger` for nights you are logged out).
+
+```sh
+systemctl --user enable --now conch-backup-pull.timer     # on
+systemctl --user list-timers conch-backup-pull.timer
+systemctl --user disable --now conch-backup-pull.timer    # off; the copies stay
+```
+
+To stop entirely, also remove `CONCH_BACKUP_OFFSITE=pulled` from `backup.env` (the nightly unit then fails with exit 3 again, as it should with no off-site copy) and delete the `authorized_keys` line on the droplet.
+
+**Encryption.** The archives are pulled as they are on the droplet, unencrypted: each one holds **every message and every uploaded file** of its instance. Keep them on an encrypted disk (full-disk encryption, or an encrypted home directory), or re-encrypt each archive with [age](https://age-encryption.org) for a recipient whose private key lives elsewhere: `--encrypt-to age1...` (refused when `age` is not installed) keeps `<archive>.tar.gz.age` in place of the archive, beside the plaintext's `.sha256`. Decrypt with `age -d -i <key> -o archive.tar.gz archive.tar.gz.age`, then `sha256sum -c` before restoring from it.
 
 ## 9. The restore drill (before testers join)
 
@@ -902,6 +960,7 @@ The audit log records each step, never a password or a code: `password_reset_iss
 ## What to watch
 
 - `systemctl --failed`, and `systemctl list-timers 'conch-backup@*'`: a failed backup unit means no off-site copy last night.
+- With off-site option B, the workstation instead: `systemctl --user --failed`, and `~/.local/share/conch/backups/freshness` (a `stale` line, or a unit that failed with exit 3, means no copy newer than 36 hours).
 - `journalctl -u conchd@alpha -u livekit -u caddy --since today`.
 - Memory and CPU while people are on voice (`htop`, `docker stats livekit`): the 4 GB / 2 vCPU start is a guess until A15 measures it. The droplet's graphs in the DigitalOcean console show bandwidth, which is what a screen share spends.
 - Disk: `df -h /var/lib/conch /var/backups/conch`; the data directory grows with uploads.
@@ -924,4 +983,6 @@ The audit log records each step, never a password or a code: `password_reset_iss
 | `ops/deploy/conch-upgrade.sh` | upgrade and rollback |
 | `ops/deploy/add-instance.sh`, `remove-instance.sh`, `list-instances.sh` | add, remove and list the servers on the droplet |
 | `ops/conch-server` | the workstation command: `new`, `rm`, `list`, `upgrade`, `sync` |
+| `ops/backup-pull.sh`, `ops/workstation/conch-backup-pull.service`, `.timer` | the workstation's nightly pull of the backups (off-site option B), installed disabled |
 | `scripts/deploy-scripts-test.sh` | the test of all of the above that needs no droplet |
+| `scripts/backup-pull-test.sh` | the test of `backup-pull.sh`, against a stand-in droplet |
