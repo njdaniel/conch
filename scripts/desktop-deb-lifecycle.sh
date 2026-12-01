@@ -85,14 +85,18 @@
 # It needs Docker and network: `docker pull` of the image, then apt inside
 # the container fetches the package index and every Depends (the packages are
 # installed from Ubuntu's archive). Each apt fetch runs with
-# -o Acquire::Retries=5 and a 30 s timeout, and `apt-get update` and every
-# install that fetches are tried up to three times (5 s, then 15 s apart) when
-# apt's log shows a fetch or network error (Failed to fetch, Unable to connect,
-# Temporary failure resolving, Could not connect, Hash Sum mismatch); any other
-# apt failure (a Depends problem, a maintainer script) fails at once, with the
-# tail of apt's log (issue #2325). Without Docker it prints SKIPPED and why;
-# with CI set it fails instead. The container runs as root inside, which is
-# fine; the host needs no root beyond Docker access. The image is pinned by
+# -o Acquire::Retries=5 and a 30 s timeout, and `apt-get update` (with
+# APT::Update::Error-Mode=any, as by default it exits 0 when an index fails to
+# download) and every install that fetches are tried up to three times (5 s,
+# then 15 s apart) when apt's log shows a fetch or network error (Failed to
+# fetch, Unable to connect, Temporary failure resolving, Could not resolve,
+# Could not connect, Hash Sum mismatch, Some index files failed to download);
+# a retried install runs `apt-get update` first, in case the archive moved on.
+# Any other apt failure (a Depends problem, a maintainer script: dpkg returned
+# an error code) fails at once, with the tail of apt's log (issue #2325).
+# Without Docker it prints SKIPPED and why; with CI set it fails instead. The
+# container runs as root inside, which is fine; the host needs no root beyond
+# Docker access. The image is pinned by
 # digest (CONCH_LIFECYCLE_IMAGE overrides it).
 #
 # The fixture packages use the host's own `curl` as the ELF stand-in for the
@@ -127,36 +131,66 @@ seeded=
 
 # apt_opts: apt retries each download itself and gives up on a stalled one.
 apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
+# apt_update_opts: `apt-get update` fails, not warns, when an index fails to
+# download (by default it exits 0 and leaves the lists empty or stale).
+apt_update_opts=(-o APT::Update::Error-Mode=any)
 # apt_fetch_errors: the lines of apt's log that mean the archive or the network
 # failed, not the packages. Only these are retried.
-apt_fetch_errors='Failed to fetch|Unable to connect|Temporary failure resolving|Could not connect|Hash Sum mismatch'
+apt_fetch_errors='Failed to fetch|Unable to connect|Temporary failure resolving|Could not resolve|Could not connect|Hash Sum mismatch|Some index files failed to download'
+# apt_dpkg_error: dpkg itself failed (a maintainer script, a file conflict).
+# That is never retried, even when apt also met a fetch error on the way.
+apt_dpkg_error='Sub-process /usr/bin/dpkg returned an error code'
 # apt_backoff: the waits, in seconds, before the second and third attempts.
 apt_backoff=(5 15)
 
 # apt_retry <log> <command>...: runs an apt command with its output in <log>,
 # up to three attempts. It tries again only when the failed attempt's log has a
-# fetch or network error; any other failure returns at once. The status is the
-# last attempt's, and <log> holds the last attempt's output.
+# fetch or network error and no dpkg error; any other failure returns at once.
+# An update that exits 0 but says an index failed to download (an apt that
+# ignores APT::Update::Error-Mode) counts as failed. The status is the last
+# attempt's, and <log> holds the last attempt's output.
+# apt_attempt is the current attempt's number, for the command to read.
+apt_attempt=1
 apt_retry() {
-    local log=$1 attempt=1 rc
+    local log=$1 rc
     shift
+    apt_attempt=1
     while :; do
         rc=0
         "$@" >"$log" 2>&1 || rc=$?
-        [ "$rc" -ne 0 ] || return 0
-        [ "$attempt" -le "${#apt_backoff[@]}" ] || return "$rc"
+        if [ "$rc" -eq 0 ]; then
+            grep -qF 'Some index files failed to download' "$log" || return 0
+            rc=100
+        fi
+        [ "$apt_attempt" -le "${#apt_backoff[@]}" ] || return "$rc"
         grep -qE "$apt_fetch_errors" "$log" || return "$rc"
-        echo "  apt: fetch error on attempt $attempt, retrying in ${apt_backoff[attempt - 1]} s: $(grep -m1 -E "$apt_fetch_errors" "$log")"
-        sleep "${apt_backoff[attempt - 1]}"
-        attempt=$((attempt + 1))
+        ! grep -qF "$apt_dpkg_error" "$log" || return "$rc"
+        echo "  apt: fetch error on attempt $apt_attempt, retrying in ${apt_backoff[apt_attempt - 1]} s: $(grep -m1 -E "$apt_fetch_errors" "$log")"
+        sleep "${apt_backoff[apt_attempt - 1]}"
+        apt_attempt=$((apt_attempt + 1))
     done
+}
+
+# apt_update: `apt-get update`, failing when any index fails to download.
+apt_update() {
+    apt-get "${apt_opts[@]}" "${apt_update_opts[@]}" update -q
+}
+
+# apt_get_install <package or file>...: `apt-get install` for apt_retry. A
+# retry updates the package lists first, as a fetch that failed with 404 means
+# the archive has moved on since the last update.
+apt_get_install() {
+    if [ "$apt_attempt" -gt 1 ]; then
+        apt_update || return
+    fi
+    DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -q "$@"
 }
 
 # apt_install <deb>: installs a package file with apt (Depends from the
 # archive), retrying fetch errors (apt_retry); on failure shows the tail of
 # apt's output.
 apt_install() {
-    apt_retry /var/tmp/apt.log env DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -q "$1" || {
+    apt_retry /var/tmp/apt.log apt_get_install "$1" || {
         tail -n 15 /var/tmp/apt.log
         die "apt install $1 failed"
     }
@@ -318,7 +352,7 @@ inside() {
     chmod 755 /var/tmp/pkg
     cp "/debs/$old" "/debs/$new" /var/tmp/pkg/
     chmod 644 /var/tmp/pkg/*.deb
-    apt_retry /var/tmp/apt-update.log apt-get "${apt_opts[@]}" update -q || { tail -n 10 /var/tmp/apt-update.log; die "apt-get update failed (apt needs network)"; }
+    apt_retry /var/tmp/apt-update.log apt_update || { tail -n 10 /var/tmp/apt-update.log; die "apt-get update failed (apt needs network)"; }
     oldv=$(dpkg-deb -f "/var/tmp/pkg/$old" Version)
     newv=$(dpkg-deb -f "/var/tmp/pkg/$new" Version)
     dpkg --compare-versions "$newv" gt "$oldv" || die "$new has version $newv, not higher than $old's $oldv"
@@ -337,7 +371,7 @@ inside() {
     list_old=$(dpkg -L conch-desktop | sort)
     echo "  installed $oldv"
     step="1 install $oldv (desktop database)"
-    apt_retry /var/tmp/apt-tools.log apt-get "${apt_opts[@]}" install -y -q xdg-utils desktop-file-utils || { tail -n 10 /var/tmp/apt-tools.log; die "apt install xdg-utils failed"; }
+    apt_retry /var/tmp/apt-tools.log apt_get_install xdg-utils desktop-file-utils || { tail -n 10 /var/tmp/apt-tools.log; die "apt install xdg-utils failed"; }
     update-desktop-database -q /usr/share/applications
     command -v xdg-mime >/dev/null 2>&1 || die "xdg-mime is missing after xdg-utils was installed"
     got=$(su tester -c 'xdg-mime query default x-scheme-handler/conch' 2>/dev/null || true)
