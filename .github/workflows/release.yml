@@ -223,7 +223,14 @@ jobs:
             voice-apt-${{ runner.os }}-${{ hashFiles('scripts/ci-voice-apt.sh') }}-${{ steps.image.outputs.os }}-
 
       # GLib, PipeWire and libclang for the helper's build (ci.yml's rust job).
+      # The cache above comes from another ref and apt does not hash-check a
+      # .deb already in its cache (only its size), so the script checks each
+      # against the SHA-256 in the signed index before installing and deletes
+      # any that does not match (#2342). CI_APT_STRICT: a mismatch fails the
+      # release, after the deletion and before anything is installed.
       - name: rust system packages
+        env:
+          CI_APT_STRICT: "1"
         run: ./scripts/ci-voice-apt.sh ~/.cache/conch-apt
 
       # The pinned clang and libwebrtc. There is deliberately no cache of
@@ -237,11 +244,24 @@ jobs:
 
       # dpkg-shlibdeps (dpkg-dev) computes the package's Depends;
       # desktop-file-validate (desktop-file-utils) is checked by the package
-      # test when present. Both come from the runner's own apt sources.
+      # test when present. Both come from the runner's own apt sources, through
+      # scripts/ci-apt.sh, which retries a fetch error (#2342). Their .debs are
+      # cached as the system packages' are (ci.yml's desktop-deb job, the same
+      # key), and checked the same way: apt does not hash-check a cached .deb,
+      # so ci-apt.sh checks each against the SHA-256 in the signed index
+      # before installing, deletes a mismatch, and with CI_APT_STRICT fails.
+      - name: packaging tools cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ci-apt/packaging
+          key: ci-apt-dpkg-dev-desktop-file-utils-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
+          restore-keys: |
+            ci-apt-dpkg-dev-desktop-file-utils-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
       - name: packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils
+        env:
+          CI_APT_STRICT: "1"
+        run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/packaging install --no-install-recommends dpkg-dev desktop-file-utils
 
       # desktop/.nvmrc is the desktop's Node; web/.nvmrc names the same one.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0

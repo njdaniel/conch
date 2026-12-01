@@ -46,11 +46,13 @@ agent-claim-test:
 # or a control character other than tab, LF and CR (issue #244). The script's
 # own test runs first, so a check that has stopped checking fails here too.
 # The Android device run sheet's row IDs are checked against the mobile
-# capability matrix here too (issue #2008), the same way.
+# capability matrix here too (issue #2008), the same way. So is the CI apt
+# helper's retry logic, with stubs (issue #2342).
 invisible-check:
 	./scripts/invisible-chars-test.sh
 	./scripts/invisible-chars.sh
 	./scripts/ci-docs-only-test.sh
+	./scripts/ci-apt-test.sh
 	./scripts/mobile-rows-check-test.sh
 	./scripts/mobile-rows-check.sh
 	python3 ./scripts/linux-mic-capture-status-test.py
@@ -95,8 +97,9 @@ web-check: web-node
 # real browser against the fixture community of e2e/p3-local. It is not part of
 # `make check`, which needs no browser. The browser is the one Playwright's own
 # version pins; fetch it once with `cd web && npx playwright install chromium`
-# (CI uses --with-deps, which needs root; do not here). The suite starts and
-# removes its own server and root, and leaves nothing running.
+# (CI installs its system packages with scripts/ci-apt.sh playwright-deps,
+# which needs root; do not here). The suite starts and removes its own server
+# and root, and leaves nothing running.
 # E2E_ARGS goes to Playwright as is: CI runs a third of the spec files in each
 # of three jobs with E2E_ARGS=--shard=1/3, 2/3 and 3/3 (#1290, #1305). Empty
 # locally.

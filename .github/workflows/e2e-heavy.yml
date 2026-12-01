@@ -56,9 +56,32 @@ jobs:
         working-directory: web
         run: npm ci --no-audit
 
+      # The runner image names the apt cache below: its .debs are the image
+      # release's packages. Runner environment variables, so not in `env`.
+      - name: runner image
+        id: image
+        run: |
+          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      # As in ci.yml's web-e2e (the same key): the .debs of the libraries
+      # Chromium needs, keyed on the Playwright web/package-lock.json pins and
+      # the image.
+      - name: browser system packages cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ci-apt/playwright
+          key: ci-apt-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            ci-apt-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
+      # The system libraries through scripts/ci-apt.sh, which retries a fetch
+      # error (#2342), not --with-deps, whose apt-get is not retried.
       - name: browser
         working-directory: web
-        run: npx playwright install --with-deps chromium
+        run: |
+          ../scripts/ci-apt.sh --cache ~/.cache/ci-apt/playwright playwright-deps chromium
+          npx playwright install chromium
 
       # --pass-with-no-tests: until the first @heavy test lands (#1608) there
       # is nothing to run, and that is a green run, not a failure. retries stay
@@ -122,9 +145,32 @@ jobs:
         working-directory: web
         run: npm ci --no-audit
 
+      # The runner image names the apt cache below: its .debs are the image
+      # release's packages. Runner environment variables, so not in `env`.
+      - name: runner image
+        id: image
+        run: |
+          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      # The .debs of the engines' libraries (and of the Firefox job's
+      # PulseAudio, below), keyed on the engine, the Playwright
+      # web/package-lock.json pins and the image.
+      - name: system packages cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ci-apt/e2e-cross
+          key: ci-apt-playwright-chromium-${{ matrix.engine }}${{ matrix.engine == 'firefox' && '-pulseaudio-pulseaudio-utils' || '' }}-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            ci-apt-playwright-chromium-${{ matrix.engine }}${{ matrix.engine == 'firefox' && '-pulseaudio-pulseaudio-utils' || '' }}-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
+      # The system libraries through scripts/ci-apt.sh, which retries a fetch
+      # error (#2342), not --with-deps, whose apt-get is not retried.
       - name: browsers
         working-directory: web
-        run: npx playwright install --with-deps chromium ${{ matrix.engine }}
+        run: |
+          ../scripts/ci-apt.sh --cache ~/.cache/ci-apt/e2e-cross playwright-deps chromium ${{ matrix.engine }}
+          npx playwright install chromium ${{ matrix.engine }}
 
       # Firefox's audio graph may need an output device, and a GitHub-hosted
       # runner has none (#1707). Start a PulseAudio null sink as the default
@@ -132,13 +178,13 @@ jobs:
       # runtime dir (XDG_RUNTIME_DIR/pulse/native), which `pulseaudio --start`
       # uses for the same user, so the test step needs no extra variable.
       # Every command is checked: a sink that did not start fails the job here,
-      # not as a silent -120 dB in 65.
+      # not as a silent -120 dB in 65. scripts/ci-apt.sh installs PulseAudio,
+      # retrying a fetch error (#2342), into the cache above.
       - name: null audio sink (firefox)
         if: matrix.engine == 'firefox'
         run: |
           set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y pulseaudio pulseaudio-utils
+          ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/e2e-cross install pulseaudio pulseaudio-utils
           pulseaudio --start --exit-idle-time=-1
           pactl info
           pactl load-module module-null-sink sink_name=conch_null

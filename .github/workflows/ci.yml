@@ -190,15 +190,32 @@ jobs:
       - name: dependency gate
         run: ./scripts/depgate.sh
 
+      # The runner image names the apt cache below: its .debs are the image
+      # release's packages. Runner environment variables, so not in `env`.
+      - name: runner image
+        id: image
+        run: |
+          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
       # The deployment files in ops/deploy (#435): shellcheck, systemd-analyze
       # verify, and the backup, restore, upgrade and rollback scripts against
       # a real conchd. sqlite3 and shellcheck are host prerequisites of those
       # scripts; the image has systemd-analyze, and with CI set the test fails
-      # rather than skips when one is missing.
+      # rather than skips when one is missing. scripts/ci-apt.sh retries a
+      # fetch error (#2342) and keeps the .debs in the cache below, keyed on
+      # the package list (in the key: change both together) and the image; a
+      # new image version starts from the last one's .debs.
+      - name: deployment script packages cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ci-apt/deploy
+          key: ci-apt-sqlite3-shellcheck-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
+          restore-keys: |
+            ci-apt-sqlite3-shellcheck-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
       - name: deployment script packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends sqlite3 shellcheck
+        run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/deploy install --no-install-recommends sqlite3 shellcheck
 
       - name: deployment scripts
         run: ./scripts/deploy-scripts-test.sh
@@ -1026,12 +1043,14 @@ jobs:
 
       # No tracked text file may hold a bidi control, a line or paragraph
       # separator, or a control character other than tab, LF and CR (#244).
-      # The script's own test runs first.
+      # The script's own test runs first. The CI apt helper's stub test
+      # (#2342) runs here too, as in `make invisible-check`.
       - name: invisible characters
         run: |
           ./scripts/invisible-chars-test.sh
           ./scripts/invisible-chars.sh
           ./scripts/ci-docs-only-test.sh
+          ./scripts/ci-apt-test.sh
 
       # The Android device run sheet and its receipt name only rows of the
       # mobile capability matrix, and every row (#2008). Runs on docs-only
@@ -1290,9 +1309,9 @@ jobs:
   # Does a push to main touch what the desktop .deb is made of (#1598)? The
   # .deb job below builds the Rust voice helper, the web client and the
   # desktop app, so it does not run on every pull request or push: only when
-  # desktop/, voice/, web/, scripts/desktop-* or the helper's toolchain pins
-  # changed. (A release builds it anyway: release.yml.) The compare API lists
-  # at most 300 files; a list that long builds.
+  # desktop/, voice/, web/, scripts/desktop-*, the helper's toolchain pins or
+  # the apt scripts changed. (A release builds it anyway: release.yml.) The
+  # compare API lists at most 300 files; a list that long builds.
   desktop-deb-touched:
     if: ${{ github.event_name == 'push' }}
     runs-on: ubuntu-latest
@@ -1313,7 +1332,7 @@ jobs:
              files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$BEFORE...$AFTER" --jq '.files[].filename'); then
             n=$(printf '%s\n' "$files" | grep -c . || true)
             if [ "$n" -lt 300 ] &&
-               ! printf '%s\n' "$files" | grep -Eq '^(desktop/|voice/|web/|scripts/desktop-|scripts/voice-pins\.sh|scripts/ci-voice-apt\.sh|Makefile$)'; then
+               ! printf '%s\n' "$files" | grep -Eq '^(desktop/|voice/|web/|scripts/desktop-|scripts/voice-pins\.sh|scripts/ci-voice-apt\.sh|scripts/ci-apt\.sh|Makefile$)'; then
               build=false
             fi
           fi
@@ -1391,10 +1410,19 @@ jobs:
       - name: rust toolchain
         run: ./scripts/voice-toolchain.sh
 
+      # scripts/ci-apt.sh retries a fetch error (#2342); the .debs are kept
+      # as the system packages' are, keyed on the package list (in the key:
+      # change both together) and the image.
+      - name: packaging tools cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ci-apt/packaging
+          key: ci-apt-dpkg-dev-desktop-file-utils-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
+          restore-keys: |
+            ci-apt-dpkg-dev-desktop-file-utils-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
       - name: packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils
+        run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/packaging install --no-install-recommends dpkg-dev desktop-file-utils
 
       - uses: actions/setup-node@v4
         with:
@@ -1474,10 +1502,31 @@ jobs:
           path: ~/.cache/conch/electron
           key: desktop-electron-${{ runner.os }}-${{ hashFiles('scripts/desktop-pins.sh') }}
 
+      # The runner image names the apt cache below: its .debs are the image
+      # release's packages. Runner environment variables, so not in `env`.
+      - name: runner image
+        id: image
+        run: |
+          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      # The .debs of this job's system packages: the display and keyring
+      # below and the libraries Chromium needs, which the Playwright that
+      # desktop/package-lock.json pins names. Keyed on those and the image (the
+      # named packages are in the key: change both together).
+      - name: system packages cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ci-apt/desktop-smoke
+          key: ci-apt-xvfb-gnome-keyring-dbus-x11-utils-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            ci-apt-xvfb-gnome-keyring-dbus-x11-utils-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
       # gnome-keyring gives the persistence smoke test (#2077) a real, isolated
       # Secret Service on a private bus; without it that spec skips.
+      # scripts/ci-apt.sh retries a fetch error (#2342).
       - name: virtual display and keyring
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb gnome-keyring dbus x11-utils
+        run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/desktop-smoke install --no-install-recommends xvfb gnome-keyring dbus x11-utils
 
       # The browser build must not change because the desktop shell exists:
       # web/dist is hashed before and after the desktop build, and holds no
@@ -1493,10 +1542,14 @@ jobs:
 
       # The feeds smoke test (#943) puts a browser user, in the Chromium that
       # Playwright's own version pins, beside the app on the same conchd,
-      # which serves the web/dist built above at /app/.
+      # which serves the web/dist built above at /app/. Its system libraries
+      # go through scripts/ci-apt.sh (#2342), not --with-deps, whose apt-get
+      # is not retried.
       - name: browser for the second client
         working-directory: desktop
-        run: npx playwright install --with-deps chromium
+        run: |
+          ../scripts/ci-apt.sh --cache ~/.cache/ci-apt/desktop-smoke playwright-deps chromium
+          npx playwright install chromium
 
       - name: browser build after
         run: |
@@ -1839,11 +1892,33 @@ jobs:
         working-directory: web
         run: npm ci --no-audit
 
-      # --with-deps installs the system libraries Chromium needs, with sudo,
-      # which the runner has. Locally, `npx playwright install chromium` alone.
+      # The runner image names the apt cache below: its .debs are the image
+      # release's packages. Runner environment variables, so not in `env`.
+      - name: runner image
+        id: image
+        run: |
+          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      # The .debs of the libraries Chromium needs, which the Playwright that
+      # web/package-lock.json pins names: keyed on that and the image.
+      - name: browser system packages cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ci-apt/playwright
+          key: ci-apt-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('web/package-lock.json') }}
+          restore-keys: |
+            ci-apt-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
+      # scripts/ci-apt.sh installs the system libraries Chromium needs, with
+      # sudo, which the runner has, retrying a fetch error (#2342); then the
+      # browser without --with-deps, whose apt-get is not retried. Locally,
+      # `npx playwright install chromium` alone.
       - name: browser
         working-directory: web
-        run: npx playwright install --with-deps chromium
+        run: |
+          ../scripts/ci-apt.sh --cache ~/.cache/ci-apt/playwright playwright-deps chromium
+          npx playwright install chromium
 
       - name: web-e2e
         # --grep-invert @heavy (#1613): a test tagged @heavy runs only in the
@@ -2089,14 +2164,30 @@ jobs:
             desktop/package-lock.json
             web/package-lock.json
 
+      # The .debs of the libraries Chromium needs, which the Playwright that
+      # desktop/package-lock.json pins names: keyed on that and the image.
+      - name: browser system packages cache
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ci-apt/playwright
+          key: ci-apt-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            ci-apt-playwright-chromium-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
       # The screen companion's page and the browser principal V run in the
       # Chromium Playwright's own version pins (#1583). Locally, `npx
       # playwright install chromium` alone. The npm ci comes first so that npx
       # runs the Playwright desktop/package-lock.json pins, not whatever npx
       # would fetch; make desktop-voice-e2e then installs again, harmlessly.
+      # Its system libraries go through scripts/ci-apt.sh (#2342), not
+      # --with-deps, whose apt-get is not retried.
       - name: browser for the companion test
         working-directory: desktop
-        run: npm ci --no-audit && npx playwright install --with-deps chromium
+        run: |
+          npm ci --no-audit
+          ../scripts/ci-apt.sh --cache ~/.cache/ci-apt/playwright playwright-deps chromium
+          npx playwright install chromium
 
       - name: desktop voice live test
         run: make desktop-voice-e2e
