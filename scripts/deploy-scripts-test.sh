@@ -10,7 +10,9 @@
 #                     stand-in rclone; --local-only and temporary mode (only
 #                     an exact env-file line, no secrets exposed); a backup.env
 #                     that is not 0600 is refused; retention by age for nightly archives
-#                     and by count for pre-upgrade ones
+#                     and by count for pre-upgrade ones; CONCH_BACKUP_OFFSITE=pulled
+#                     exits 0 and says so (ops/backup-pull.sh has its own test,
+#                     scripts/backup-pull-test.sh)
 #   conch-restore.sh  the drill: the message and the file are back and /healthz
 #                     answers ok; the backup's operator token is refused by
 #                     the restored data (conchd restore, issue #716); a second
@@ -93,7 +95,7 @@ trap cleanup EXIT
 # --- static checks ---------------------------------------------------------
 
 if command -v shellcheck >/dev/null; then
-    shellcheck "$deploy"/*.sh ops/conch-server scripts/deploy-scripts-test.sh scripts/dev-stack.sh || fail "shellcheck"
+    shellcheck "$deploy"/*.sh ops/conch-server ops/backup-pull.sh scripts/deploy-scripts-test.sh scripts/backup-pull-test.sh scripts/dev-stack.sh || fail "shellcheck"
     ok "shellcheck"
 else
     skip shellcheck
@@ -322,6 +324,35 @@ out=$(CONCH_BACKUP_ENV=$work/loose.env "$deploy/conch-backup.sh" alpha --local-o
 [ "$status" -eq 2 ] || fail "a backup.env of mode 0644 was accepted (exit $status): $out"
 case "$out" in *"make it 0600"*) ;; *) fail "loose backup.env: wrong reason: $out" ;; esac
 ok "a backup.env that is not 0600 is refused"
+
+# CONCH_BACKUP_OFFSITE=pulled (issue #2366): the archive is written, the log
+# says a workstation pulls the copies and checks their freshness, exit 0. Any
+# other value is refused before anything is written; unset is still exit 3.
+for offsite in pulled unset bogus; do
+    if [ "$offsite" = unset ]; then
+        printf 'CONCH_BACKUP_KEEP_DAYS=14\n' >"$work/offsite.env"
+    else
+        printf 'CONCH_BACKUP_OFFSITE=%s\n' "$offsite" >"$work/offsite.env"
+    fi
+    chmod 0600 "$work/offsite.env"
+    status=0
+    out=$(CONCH_BACKUP_DIR=$work/offsite-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
+    case "$offsite" in
+        pulled)
+            [ "$status" -eq 0 ] || fail "CONCH_BACKUP_OFFSITE=pulled exited $status, want 0: $out"
+            case "$out" in *"off-site copies are pulled by a workstation"*"freshness is checked there"*) ;; *) fail "pulled mode did not say so: $out" ;; esac
+            case "$out" in *'NO OFF-SITE COPY'*) fail "pulled mode still warned: $out" ;; esac
+            ls "$work/offsite-backups/alpha"/conch-alpha-*.tar.gz.sha256 >/dev/null 2>&1 || fail "pulled mode wrote no archive" ;;
+        unset)
+            [ "$status" -eq 3 ] || fail "CONCH_BACKUP_OFFSITE unset exited $status, want 3: $out"
+            case "$out" in *'NO OFF-SITE COPY WAS MADE'*) ;; *) fail "unset: the warning is gone: $out" ;; esac ;;
+        bogus)
+            [ "$status" -eq 2 ] || fail "CONCH_BACKUP_OFFSITE=bogus exited $status, want 2: $out"
+            [ ! -e "$work/offsite-backups" ] || fail "CONCH_BACKUP_OFFSITE=bogus still wrote an archive" ;;
+    esac
+    rm -rf "$work/offsite-backups"
+done
+ok "CONCH_BACKUP_OFFSITE=pulled exits 0 and says the workstation pulls; unset exits 3; another value is refused"
 
 mkdir "$work/fakebin" "$work/offsite"
 cat >"$work/fakebin/rclone" <<EOF

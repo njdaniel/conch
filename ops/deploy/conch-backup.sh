@@ -38,6 +38,10 @@
 # says that no off-site copy exists and exits 3, so a timer shows as failed.
 # --local-only says that is intended and skips the off-site copy. Temporary
 # instances use that path automatically (ADR-011 item 2.2).
+# CONCH_BACKUP_OFFSITE=pulled says the off-site copies are pulled from here by
+# a workstation (ops/backup-pull.sh, docs/deploy.md §8, option B): nothing is
+# pushed, the script says so and exits 0, and the workstation checks that its
+# copies are fresh. Unset, nothing changes (exit 3 without a destination).
 #
 # --pre-upgrade <tag> is for conch-upgrade.sh: a local-only archive named
 # pre-upgrade-<tag>-<instance>-<time>.tar.gz, which the nightly retention
@@ -53,6 +57,8 @@
 #   CONCH_BACKUP_KEEP_PRE_UPGRADE  default 3
 #   CONCH_BACKUP_RCLONE_DEST  e.g. conch-crypt:conch   (rclone remote path)
 #   CONCH_BACKUP_S3CMD_DEST   e.g. s3://my-bucket/conch (s3cmd)
+#   CONCH_BACKUP_OFFSITE    unset, or "pulled" (see above); a push destination,
+#                           when one is set too, is still pushed to
 # rclone and s3cmd read their own credentials (RCLONE_CONFIG, ~/.s3cfg); keep
 # those in files of mode 0600 too, never in this repository.
 # CONCH_DATA_ROOT (default /var/lib/conch) comes from the environment only.
@@ -147,6 +153,7 @@ store() {
     keep_pre=${CONCH_BACKUP_KEEP_PRE_UPGRADE:-3}
     case "$keep_days" in '' | *[!0-9]*) die "CONCH_BACKUP_KEEP_DAYS must be a number" 2 ;; esac
     case "$keep_pre" in '' | 0 | *[!0-9]*) die "CONCH_BACKUP_KEEP_PRE_UPGRADE must be a number above 0" 2 ;; esac
+    case "${CONCH_BACKUP_OFFSITE:-}" in '' | pulled) ;; *) die "CONCH_BACKUP_OFFSITE must be unset or \"pulled\"" 2 ;; esac
 
     umask 077
     out_dir=$backup_dir/$instance
@@ -192,6 +199,8 @@ store() {
         command -v s3cmd >/dev/null || die "CONCH_BACKUP_S3CMD_DEST is set but s3cmd is not installed"
         s3cmd put "$archive" "$archive.sha256" "$CONCH_BACKUP_S3CMD_DEST/$instance/"
         echo "conch-backup: copied off-site with s3cmd to $CONCH_BACKUP_S3CMD_DEST/$instance/"
+    elif [ "${CONCH_BACKUP_OFFSITE:-}" = pulled ]; then
+        echo "conch-backup: off-site copies are pulled by a workstation (CONCH_BACKUP_OFFSITE=pulled), not pushed from here; their freshness is checked there (ops/backup-pull.sh)"
     else
         echo "conch-backup: NO OFF-SITE COPY WAS MADE: set CONCH_BACKUP_RCLONE_DEST or CONCH_BACKUP_S3CMD_DEST (docs/deploy.md). The archive is on this host only." >&2
         exit 3
