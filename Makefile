@@ -43,7 +43,8 @@ check: fmt-check invisible-check go-scope vet lint test schema-compat schema-ts 
 # follows its rule (scripts/release-version-check.sh says which). The test runs
 # scripts/release-prep.sh on a copy of voice/, so it needs cargo and the
 # workspace's dependencies in cargo's cache: it comes after rust-check, which
-# fills that cache. CI does not run `make check`, so neither runs there yet.
+# fills that cache. CI runs the two scripts directly: the check in the check
+# job, the test in the rust job after rust-check (.github/workflows/ci.yml).
 release-check:
 	./scripts/release-version-test.sh
 	./scripts/release-version-check.sh
