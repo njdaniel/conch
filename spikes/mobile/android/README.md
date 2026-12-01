@@ -28,7 +28,7 @@ Set `CONCH_ACCEPT_ANDROID_LICENCES=1` once you accept the [Android SDK License A
 
 The application ID is `com.gankbears.conch`, chosen permanently: the M14 client (#1119) installs over this app, so it keeps the ID and the release key. The Kotlin package stays `com.conchspike`. Three build types:
 
-- `release`: what each release publishes as `conch-android-<tag>.apk` ([install guide](../../../docs/mobile/android-install.md)). Signed with the release key, from the environment only: `CONCH_ANDROID_KEYSTORE` (the keystore's path), `CONCH_ANDROID_KEYSTORE_PASSWORD`, `CONCH_ANDROID_KEY_ALIAS` and `CONCH_ANDROID_KEY_PASSWORD`, with `CONCH_RELEASE_VERSION` set to the tag. Without any of them the build fails (`checkReleaseInputs`); it never falls back to the debug key. Only release.yml's `android` job has the key.
+- `release`: what each release publishes as `conch-android-<tag>.apk` ([install guide](../../../docs/mobile/android-install.md)). It needs `CONCH_RELEASE_VERSION` set to the tag. release.yml builds it unsigned (`-PconchReleaseUnsigned=true`, refused if a `CONCH_ANDROID_*` signing variable is set) and signs it afterwards with apksigner, outside Gradle; only that step has the key. A local signed build reads the key from the environment only: `CONCH_ANDROID_KEYSTORE` (the keystore's path), `CONCH_ANDROID_KEYSTORE_PASSWORD`, `CONCH_ANDROID_KEY_ALIAS` and `CONCH_ANDROID_KEY_PASSWORD`. Without any of them the build fails (`checkReleaseInputs`), and a keystore holding the debug certificate is refused; it never falls back to the debug key.
 - `spike`: the release build signed with the committed debug keystore (`android/app/debug.keystore`), as `com.gankbears.conch.spike`. For CI's artifact and local device runs; never published.
 - `debug`: Metro, debug-signed, as `com.gankbears.conch.debug`.
 
@@ -62,7 +62,7 @@ CI builds the same standalone spike APK as the recipe above, so no local toolcha
 
 ## Lockfiles
 
-`package-lock.json`; `android/app/gradle.lockfile` (all configurations, release and debug) and `android/buildscript-gradle.lockfile` (AGP, Kotlin, the RN plugin). After changing a Gradle dependency: `./gradlew assembleDebug assembleSpike assembleRelease --write-locks` (the release build needs a signing environment: a throwaway keystore will do locally). The React Native Gradle plugin's own builds (included from `node_modules`) are locked by npm, not Gradle.
+`package-lock.json`; `android/app/gradle.lockfile` (all configurations, release and debug) and `android/buildscript-gradle.lockfile` (AGP, Kotlin, the RN plugin). After changing a Gradle dependency: `./gradlew assembleDebug assembleSpike assembleRelease --write-locks` (the release build needs `CONCH_RELEASE_VERSION` and `-PconchReleaseUnsigned=true`, or a signing environment). The React Native Gradle plugin's own builds (included from `node_modules`) are locked by npm, not Gradle.
 
 ## Licences
 

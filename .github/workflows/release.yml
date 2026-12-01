@@ -11,7 +11,7 @@ name: Release
 # (v0.1.0-alpha.1) is published at once as a GitHub pre-release, since
 # pushing that tag is itself Nick's sign-off for a test build.
 #
-# Six jobs, so that nothing is released unless everything built:
+# Seven jobs, so that nothing is released unless everything built:
 #   release      the gates and the Go binaries (unchanged), uploaded as an
 #                artifact. It no longer writes checksums or the release.
 #   desktop-deb  the guard (the tag is HEAD, the tree is clean, the helper's
@@ -19,9 +19,13 @@ name: Release
 #                the .deb and its package test, uploaded as an artifact.
 #   desktop-windows  the same guard, conch-voice.exe, and the unsigned preview
 #                    installer, uploaded after checking the installed files.
-#   android      in the `release` environment (v* tags only), the only job
-#                that reads the Android signing key: the APK, signed, checked
-#                against the pinned certificate, uploaded as an artifact.
+#   android-release-guard  no secrets: fails unless the `release`
+#                environment admits only v* tags and has a required reviewer,
+#                and the release certificate is pinned (#2348).
+#   android      after the guard, in the `release` environment, the only job
+#                that reads the Android signing key: the APK built unsigned,
+#                signed with apksigner, checked against the pinned
+#                certificate, uploaded as an artifact.
 #   attest       the only job with id-token and attestations: write. It
 #                collects the four artifacts, writes the one checksums.txt over
 #                all of them and attests every file (GitHub artifact
@@ -449,22 +453,72 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android-release-guard:
+    # Before the android job may start (#2348), without secrets: the
+    # `release` environment exists, admits only the tag rule v* and has a
+    # required reviewer, and the release certificate is pinned. android needs
+    # this job, so it never runs in an unprotected environment, and GitHub
+    # never creates the environment unprotected by first use. Until key
+    # custody is finished this fails, naming every missing piece, and so does
+    # the release: attest needs android. Fail-closed on purpose.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # the checkout: the pin and the check scripts
+      actions: read # GET environments/release and its deployment-branch-policies
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: check the release environment and the pinned certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/release-env.XXXXXX")
+          # get <path> <file>: the API's answer into <file>; a 404 leaves no
+          # file. Any other failure (a 403 would mean this token cannot read
+          # environments) stops here, fail-closed.
+          get() {
+            if ! gh api "repos/$GITHUB_REPOSITORY/$1" >"$2" 2>"$dir/err"; then
+              rm -f "$2"
+              if ! grep -q 'HTTP 404' "$dir/err"; then
+                cat "$dir/err" >&2
+                echo "::error title=Android release guard::could not read $1 from the GitHub API"
+                exit 1
+              fi
+            fi
+          }
+          get environments/release "$dir/environment.json"
+          if [ -f "$dir/environment.json" ]; then
+            get environments/release/deployment-branch-policies "$dir/policies.json"
+          fi
+          ./scripts/android-release-env-check.sh "$dir/environment.json" "$dir/policies.json" mobile/android-release-cert.sha256
+
   android:
     # The signed Android APK (#2348): the spike app (spikes/mobile/android),
     # application ID com.gankbears.conch, signed with the release key and
     # published on every release so testers' installs update in place. The
     # M14 client (#1119) later installs over it with the same ID and key.
     #
-    # Only this job reads the signing key. It runs in the `release`
-    # environment, whose deployment rule admits only v* tags and which holds
-    # the secrets (never repository secrets, so no pull request or branch
-    # workflow can read them). It only reads the repository; attest and
-    # publish handle the APK like every other file.
+    # Only this job reads the signing key, and within it only the signing
+    # step. It runs in the `release` environment, whose deployment rule admits
+    # only v* tags, which needs a reviewer's approval, and which holds the
+    # secrets (never repository secrets, so no pull request or branch workflow
+    # can read them); android-release-guard checks those settings first. It
+    # only reads the repository; attest and publish handle the APK like every
+    # other file.
+    #
+    # Gradle and Metro build the APK unsigned, with no secret in their
+    # environment; scripts/android-release-sign.sh signs it with apksigner.
     #
     # No cache, as in desktop-deb: the toolchain is fetched cold (JDK and
     # command-line tools digest-checked by toolchain.sh) and npm ci checks the
     # lockfile's hashes.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: android-release-guard
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: release
@@ -482,12 +536,6 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-
-      # First, so a release without the real fingerprint fails in seconds: the
-      # pin is a placeholder until the release key exists (key custody,
-      # docs/mobile/android-install.md).
-      - name: check the pinned release certificate
-        run: ../../../scripts/android-release-cert-check.sh --pin-only ../../../mobile/android-release-cert.sha256
 
       - name: prepare build environment
         run: |
@@ -512,34 +560,13 @@ jobs:
       - name: install npm dependencies and check licences, types and unit tests
         run: ./check.sh
 
-      # The keystore exists only inside this step: decoded from the secret
-      # into a private temporary directory (umask 077), and shredded when the
-      # step ends, whatever its result. The secrets reach only this step's
-      # environment; GitHub masks them in the log, nothing derived from them
-      # is printed, and they are never passed on a command line. Gradle runs
-      # without a daemon, so no process keeps them after the step.
-      - name: build and sign the release APK
-        env:
-          KEYSTORE_BASE64: ${{ secrets.CONCH_ANDROID_KEYSTORE_BASE64 }}
-          CONCH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CONCH_ANDROID_KEYSTORE_PASSWORD }}
-          CONCH_ANDROID_KEY_ALIAS: ${{ secrets.CONCH_ANDROID_KEY_ALIAS }}
-          CONCH_ANDROID_KEY_PASSWORD: ${{ secrets.CONCH_ANDROID_KEY_PASSWORD }}
+      # Unsigned: -PconchReleaseUnsigned=true, and no secret in this step.
+      # build.gradle refuses this build if a CONCH_ANDROID_* signing variable
+      # is set.
+      - name: build the unsigned release APK
         run: |
           set -euo pipefail
-          set +x
           fail() { echo "android: $*" >&2; exit 1; }
-          for name in KEYSTORE_BASE64 CONCH_ANDROID_KEYSTORE_PASSWORD CONCH_ANDROID_KEY_ALIAS CONCH_ANDROID_KEY_PASSWORD; do
-            [ -n "${!name}" ] || fail "the release environment has no secret for $name (key custody, docs/mobile/android-install.md)"
-          done
-          umask 077
-          signing=$(mktemp -d "$RUNNER_TEMP/android-signing.XXXXXX")
-          trap 'find "$signing" -type f -exec shred -u {} + 2>/dev/null; rm -rf "$signing"' EXIT
-          # printf is a builtin: the secret is on no process's command line.
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d >"$signing/release.keystore" ||
-            fail "CONCH_ANDROID_KEYSTORE_BASE64 is not base64"
-          unset KEYSTORE_BASE64
-          export CONCH_ANDROID_KEYSTORE="$signing/release.keystore"
-
           source "$CONCH_CACHE/android-env.sh"
           # As in ci.yml's android-spike job: build with the pinned SDK, NDK
           # and JDK only, not the runner image's.
@@ -552,7 +579,24 @@ jobs:
           esac
           [ "$JAVA_HOME" = "$CONCH_CACHE/jdk-$jdk_version" ] || fail "JAVA_HOME=$JAVA_HOME is not the pinned JDK"
           [ "$(command -v java)" = "$JAVA_HOME/bin/java" ] || fail "java on PATH is $(command -v java), not the pinned JDK"
-          (cd android && ./gradlew --no-daemon assembleRelease -Pandroid.builder.sdkDownload=false)
+          (cd android && ./gradlew --no-daemon assembleRelease -PconchReleaseUnsigned=true -Pandroid.builder.sdkDownload=false)
+          test -f android/app/build/outputs/apk/release/app-release-unsigned.apk
+
+      # The only step that receives the keystore and its passwords. The
+      # script decodes the keystore into a private temporary directory
+      # (umask 077), shreds it on exit whatever the result, and passes the
+      # passwords to apksigner as env:NAME, never on a command line. GitHub
+      # masks the secrets in the log; nothing derived from them is printed.
+      - name: sign the APK
+        env:
+          CONCH_ANDROID_KEYSTORE_BASE64: ${{ secrets.CONCH_ANDROID_KEYSTORE_BASE64 }}
+          CONCH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CONCH_ANDROID_KEYSTORE_PASSWORD }}
+          CONCH_ANDROID_KEY_PASSWORD: ${{ secrets.CONCH_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          source "$CONCH_CACHE/android-env.sh"
+          ANDROID_BUILD_TOOLS="$ANDROID_HOME/build-tools/36.0.0" ../../../scripts/android-release-sign.sh \
+            android/app/build/outputs/apk/release/app-release-unsigned.apk "$TMPDIR/conch-android-signed.apk"
 
       # Before upload: the APK verifies, its one signer is the pinned release
       # certificate, and it is the app and version this tag names.
@@ -561,7 +605,7 @@ jobs:
           set -euo pipefail
           source "$CONCH_CACHE/android-env.sh"
           tools="$ANDROID_HOME/build-tools/36.0.0"
-          apk=android/app/build/outputs/apk/release/app-release.apk
+          apk="$TMPDIR/conch-android-signed.apk"
           unzip -Z1 "$apk" | grep -Fx 'assets/index.android.bundle'
           APKSIGNER="$tools/apksigner" ../../../scripts/android-release-cert-check.sh "$apk" ../../../mobile/android-release-cert.sha256
           badging=$("$tools/aapt2" dump badging "$apk" | head -n1)
@@ -581,8 +625,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      # The step above shreds the keystore when it ends; this covers a
-      # cancelled run, which may skip that step's trap.
+      # The signing script shreds the keystore when it exits; this covers a
+      # cancelled run, which may kill it before its trap runs.
       - name: remove signing material
         if: always()
         run: |

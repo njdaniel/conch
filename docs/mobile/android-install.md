@@ -99,13 +99,25 @@ The key is generated once and never replaced: an APK signed with another key
 cannot update an installed one, so **losing it means every tester must
 uninstall**. It lives on Nick's workstation, backed up offline (password
 manager plus an offline copy), and in the GitHub `release` environment.
-Before the first tag that should publish an APK:
+Until all of the below is done, every release fails, on purpose: the
+`android-release-guard` job lists each missing piece (the environment, its
+tag rule, its reviewer, the pinned fingerprint), and the `android` job's
+signing step names any missing secret. Before the next tag:
 
-1. Create the `release` environment (**Settings → Environments**) with
-   deployment branches and tags limited to the tag rule `v*`. Do this first:
-   a job naming an environment that does not exist creates it without rules.
-2. Generate the keystore (PKCS12, RSA 4096, 30 years) with a random password
-   that `keytool` prompts for:
+1. Create the `release` environment first (**Settings → Environments → New
+   environment**, name `release`): a job naming an environment that does not
+   exist would create it without protection (the guard job stops that, but
+   then the release fails). Its settings, exactly:
+   - **Required reviewers**: on, with at least one reviewer (Nick).
+     **Prevent self-review**: off, since the one who pushes the tag approves
+     the deployment.
+   - **Deployment branches and tags**: **Selected branches and tags**, with
+     exactly one rule: **Ref type: Tag**, pattern `v*`. No branch rule.
+   - **Environment secrets**: the three below, and nothing as a repository or
+     organisation secret: those reach every workflow, including pull
+     requests'.
+2. Generate the keystore (PKCS12, RSA 4096, 30 years, one key) with a random
+   password that `keytool` prompts for:
 
    ```sh
    install -d -m 700 ~/.config/conch/android-release
@@ -115,19 +127,25 @@ Before the first tag that should publish an APK:
    chmod 600 ~/.config/conch/android-release/conch-release.p12
    ```
 
-3. Set the environment's secrets (a PKCS12 key's password is the store
-   password, so both password secrets take the same value):
+3. Set the environment's secrets. A PKCS12 key's password is the store
+   password, so both password secrets take the same value. No alias: the
+   keystore holds one key, and `apksigner` refuses one with more.
 
    ```sh
    ks=~/.config/conch/android-release/conch-release.p12
    base64 -w0 "$ks" | gh secret set CONCH_ANDROID_KEYSTORE_BASE64 --env release
    gh secret set CONCH_ANDROID_KEYSTORE_PASSWORD --env release   # prompts
    gh secret set CONCH_ANDROID_KEY_PASSWORD --env release        # prompts
-   printf conch-release | gh secret set CONCH_ANDROID_KEY_ALIAS --env release
    ```
 
-   Never as repository secrets: those reach every workflow.
 4. Replace the placeholder line in `mobile/android-release-cert.sha256` with
    the certificate's SHA-256 (`keytool -list -v -keystore "$ks" | grep SHA256:`)
-   and merge that. Until then the release's `android` job fails at its first
-   step, and with it the release.
+   and merge that.
+
+How release.yml uses them: Gradle and Metro build the APK unsigned, with no
+secret in their environment; then one step, the only one given the secrets,
+decodes the keystore into a private temporary file, signs with `zipalign`
+and `apksigner` (`scripts/android-release-sign.sh`), and shreds the keystore.
+The next step publishes the APK only if its one signer is the pinned
+certificate. That pin check is the real guard against a wrong key, the debug
+key included.

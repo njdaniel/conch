@@ -3,5 +3,5 @@
 # (scripts/android-release-cert-check.sh). One line of 64 hex digits; colons
 # and case do not matter. Replace the placeholder line below with the output
 # of the key custody step in docs/mobile/android-install.md; until then every
-# release's android job fails.
+# release fails at its android-release-guard job.
 PLACEHOLDER: the release key has not been generated yet
