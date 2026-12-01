@@ -13,7 +13,8 @@ import type { Browser, BrowserContext, Page } from '@playwright/test';
 import { call, loadWorld, ok, type World } from './world';
 import { makeMemberLink } from './api';
 import { accountPassword, closeAll, expect, signInWithPassword, statusLine, test } from './fixtures';
-import { answered } from './livekit-admin';
+import { answered, mustAnswer } from './livekit-admin';
+import { expectClean } from './people';
 import { dockerAvailable, startVoiceWorld, watchPage, type Member, type VoiceWorld, type Watch } from './voice-world';
 import {
   credentialV1, listPrivateCallsResponseV1, openDMResponseV1, redeemInviteResponseV1,
@@ -37,6 +38,12 @@ interface Device {
   readonly grants: string[];
   // The status of every call-session answer, for a failed join's message.
   readonly sessions: string[];
+  // Resolves once every call-session answer seen so far has been read and its
+  // token and room name added to the world's secrets.
+  readonly settled: () => Promise<void>;
+  // This page's own credential (its password sign-in made it), in the world's
+  // secrets so that expectClean scans every page for it.
+  readonly credential: string;
   readonly close: () => Promise<void>;
 }
 
@@ -74,10 +81,8 @@ test.describe('private calls over real LiveKit', () => {
     stopWorld?.();
   });
 
-  const bounds: string[] = [];
   function record(name: string, ms: number): void {
     const line = `${name}: ${String(ms)} ms`;
-    bounds.push(line);
     test.info().annotations.push({ type: 'bound', description: line });
     console.log(`#2036 bound ${line}`);
   }
@@ -146,22 +151,27 @@ test.describe('private calls over real LiveKit', () => {
       const watch = await watchPage(page, vw);
       const grants: string[] = [];
       const sessions: string[] = [];
+      const reads: Promise<void>[] = [];
       page.on('response', (res) => {
         if (!/^\/v1\/calls\/[^/]+\/session$/.test(new URL(res.url()).pathname)) return;
         sessions.push(String(res.status()));
-        res.json().then((body: unknown) => {
-          const token = (body as { token?: unknown }).token;
+        reads.push(res.json().then((body: unknown) => {
+          const { token, room } = body as { token?: unknown; room?: unknown };
           if (typeof token === 'string') {
             vw.addLiveKitToken(token);
             grants.push(token);
           }
-        }, () => undefined);
+          if (typeof room === 'string') vw.addLiveKitToken(room);
+        }, () => undefined));
       });
       await page.goto(vw.appUrl);
       await signInWithPassword(page, human.name);
       await expect(statusLine(page)).toContainText(human.name);
       await expect(statusLine(page)).toContainText('Connected');
-      return { human, page, context, watch, grants, sessions, close: () => closeAll(context) };
+      const credential = await page.evaluate(() => window.localStorage.getItem('conch.web.token') ?? '');
+      expect(credential, 'the signed-in page stores a credential').not.toBe('');
+      vw.addLiveKitToken(credential);
+      return { human, page, context, watch, credential, grants, sessions, settled: async () => { await Promise.all(reads); }, close: () => closeAll(context) };
     } catch (err) {
       await closeAll(context);
       throw err;
@@ -169,8 +179,19 @@ test.describe('private calls over real LiveKit', () => {
   }
 
   // credentialOf reads the device's own credential from the page.
-  const credentialOf = (d: Device): Promise<string> =>
-    d.page.evaluate(() => window.localStorage.getItem('conch.web.token') ?? '');
+  const credentialOf = (d: Device): Promise<string> => Promise.resolve(d.credential);
+
+  // scan settles every device, then runs the voice suites' expectClean over
+  // each: no credential (any device's), room name or join token in the page,
+  // its storage or its console, no console error, policy report or failed
+  // request.
+  async function scan(devices: readonly Device[]): Promise<void> {
+    await Promise.all(devices.map((d) => d.settled()));
+    for (const d of devices) {
+      await expectClean(vw, { page: d.page, watch: d.watch, member: { token: d.credential } });
+      expect(d.watch.console.filter((line) => /^(error|pageerror): /.test(line)), `${d.human.name} console errors`).toEqual([]);
+    }
+  }
 
   async function openMessage(page: Page, peer: string): Promise<void> {
     const members = page.getByRole('button', { name: 'Members', exact: true });
@@ -203,7 +224,7 @@ test.describe('private calls over real LiveKit', () => {
       // The label is "Joining…" while a join runs, so "Join call" again means
       // the join was dropped.
       const again = button(d.page, 'Join call');
-      if ((await again.count()) > 0 && (await again.isEnabled())) {
+      if ((await again.count()) > 0 && (await again.isEnabled({ timeout: 1_000 }).catch(() => false))) {
         await d.page.waitForTimeout(500);
         if ((await joined(d.page).count()) === 0 && (await again.count()) > 0) {
           retries++;
@@ -275,7 +296,8 @@ test.describe('private calls over real LiveKit', () => {
 
       const joinStarted = Date.now();
       const clicks = [button(a.page, 'Join call').click(), button(b1.page, 'Join call').click()];
-      await Promise.all([joinCall(a, clicks[0] ?? Promise.resolve()), joinCall(b1, clicks[1] ?? Promise.resolve())]);
+      const tried = await Promise.all([joinCall(a, clicks[0] ?? Promise.resolve()), joinCall(b1, clicks[1] ?? Promise.resolve())]);
+      if (tried[0] + tried[1] > 0) test.info().annotations.push({ type: 'join retries', description: `${String(tried[0] + tried[1])} (see the fixme about a join dropped when the call turns active)` });
       const both = [`p${String(alice.id)}`, `p${String(bob.id)}`].sort();
       await expect.poll(() => answered(vw.participants()), { timeout: 20_000 }).toEqual(both);
       record('join to both people listed by LiveKit', Date.now() - joinStarted);
@@ -301,18 +323,16 @@ test.describe('private calls over real LiveKit', () => {
       // Hang up from the caller ends both and removes the room.
       const hung = Date.now();
       await button(a.page, 'Hang up').click();
-      record('hang up to the peer UI ended', await within(hung, "the callee's call ends", 15_000, async () => (await joined(b1.page).count()) === 0));
+      record('hang up to the peer UI ended', await within(hung, "the callee's call ends", 15_000, async () => (await joined(b1.page).count()) === 0 && (await button(b1.page, 'Hang up').count()) === 0));
       record('hang up to the room removed', await within(hung, 'the room is gone', 30_000, async () => (await rooms()) === 0));
       await expect(ctl(a.page)).toContainText('Call ended');
       expect((await currentCall(alice.token))).toBeUndefined();
       const calls = await history(alice.token, await conversationOf(alice.token, bob));
       expect(calls[0]).toMatchObject({ state: 'ended', reason: 'hangup' });
-      // No page logged an error or a secret.
-      for (const d of [a, b1, b2]) {
-        await d.watch.settled();
-        expect(d.watch.console.filter((line) => line.startsWith('pageerror: ')), `${d.human.name} page errors`).toEqual([]);
-        expect(d.watch.failed, 'requests to conchd that failed').toEqual([]);
-      }
+      // No page logged an error, a policy violation or a secret (a credential,
+      // a room name, a join token): the same scan every voice spec runs. Each
+      // page's own credential is the one it stores.
+      await scan([a, b1, b2]);
     } finally {
       await Promise.all([a.close(), b1.close(), b2.close()]);
     }
@@ -335,12 +355,13 @@ test.describe('private calls over real LiveKit', () => {
       await button(a.page, 'Cancel').click();
       await expect(ctl(a.page)).toContainText('Call cancelled');
       await expect(button(b.page, 'Answer')).toHaveCount(0);
+      await scan([a, b]);
 
       const conversation = await conversationOf(alice.token, bob);
       expect((await history(alice.token, conversation)).map((c) => c.state)).toEqual(['cancelled', 'declined']);
       // A declined or cancelled ring leaves no missed-call record.
       expect((await history(bob.token, conversation)).filter((c) => c.state === 'missed')).toEqual([]);
-      expect(await rooms()).toBe(0);
+      expect(await mustAnswer(vw.rooms())).toBe(0);
     } finally {
       await Promise.all([a.close(), b.close()]);
     }
@@ -369,7 +390,7 @@ test.describe('private calls over real LiveKit', () => {
       await expect(button(page, 'Answer')).toHaveCount(0);
       const conversation = await conversationOf(bob.token, alice);
       expect((await history(bob.token, conversation))[0]).toMatchObject({ state: 'missed', role: 'callee' });
-      expect(await rooms()).toBe(0);
+      expect(await mustAnswer(vw.rooms())).toBe(0);
     } finally {
       await Promise.all([a.close(), b.close()]);
     }
@@ -391,6 +412,13 @@ test.describe('private calls over real LiveKit', () => {
       const early = await call(local, bob.token, 'POST', `/v1/calls/${id}/session`);
       expect(early.status, 'a grant before the answer').toBe(409);
       expect((await currentCall(alice.token))?.state).toBe('ringing');
+      // While it rings the outsider's page shows nothing, and the outsider
+      // cannot ring in on the pair's conversation.
+      await expect(ctl(c.page)).toHaveCount(0);
+      await expect(button(c.page, 'Answer')).toHaveCount(0);
+      const butIn = await call(local, carol.token, 'POST', `/v1/dms/${String(conversation)}/calls`, { action_id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
+      expect(butIn.status, 'the outsider inviting on the pair conversation').toBe(404);
+      expect((await currentCall(alice.token))?.state, 'the pair call is untouched').toBe('ringing');
       await answerAndJoin(a, b);
       // The outsider's page shows no ring, banner or call, and the server
       // answers every call and DM route as if there were none.
@@ -410,10 +438,12 @@ test.describe('private calls over real LiveKit', () => {
       // The outsider cannot ring in on the pair either, and LiveKit lists
       // only the two.
       const carolId = `p${String(carol.id)}`;
-      expect(await answered(vw.participants())).not.toContain(carolId);
-      expect(await answered(vw.participants())).toHaveLength(2);
+      const listed = await mustAnswer(vw.participants());
+      expect(listed).not.toContain(carolId);
+      expect(listed).toHaveLength(2);
       await button(a.page, 'Hang up').click();
       await within(Date.now(), 'the room is gone', 30_000, async () => (await rooms()) === 0);
+      await scan([a, b, c]);
     } finally {
       await Promise.all([a.close(), b.close(), c.close()]);
     }
@@ -437,6 +467,7 @@ test.describe('private calls over real LiveKit', () => {
         await button(a.page, 'Call').click();
         await expect(ctl(a.page)).toContainText('Call unavailable');
         await expect(button(b.page, 'Answer')).toHaveCount(0);
+        await scan([a, b]);
         await call(local, bob.token, 'DELETE', `/v1/blocks/${String(alice.id)}`);
       } finally {
         await Promise.all([a.close(), b.close()]);
@@ -461,24 +492,24 @@ test.describe('private calls over real LiveKit', () => {
           const on = await call(local, vw.operator, 'PUT', `/v1/principals/${String(bob.id)}/dm-permission`, { dm_allowed: true });
           expect(on.status).toBe(200);
         }
-        // The server-wide switch, through the API: the invite is never a ring.
+        // The server-wide switch: the server refuses a new conversation and a
+        // call invite with dms_off.
         const conversation = await conversationOf(alice.token, bob);
-        const read = await call(local, vw.operator, 'GET', '/v1/dms/settings');
-        expect(read.status).toBe(200);
         const settings = await call(local, vw.operator, 'PUT', '/v1/dms/settings', { dms_enabled: false });
         expect(settings.status).toBe(200);
         try {
           const refused = await call(local, carol.token, 'POST', '/v1/dms', { peer_id: alice.id });
-          expect(refused.status, 'a new conversation with DMs off for the server').not.toBe(201);
+          expect(refused.status, 'a new conversation with DMs off for the server').toBe(403);
+          expect((refused.body as { code?: string } | null)?.code).toBe('dms_off');
           const invite = await call(local, alice.token, 'POST', `/v1/dms/${String(conversation)}/calls`, { action_id: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
-          const state = (invite.body as { call?: { state?: string } } | null)?.call?.state;
-          expect(invite.status === 200 || invite.status === 403 || invite.status === 201, `status ${String(invite.status)}`).toBe(true);
-          expect(state === undefined || state === 'unavailable', `state ${String(state)}`).toBe(true);
+          expect(invite.status, 'a call invite with DMs off for the server').toBe(403);
+          expect((invite.body as { code?: string } | null)?.code).toBe('dms_off');
+          expect(await currentCall(alice.token), 'no call was made').toBeUndefined();
         } finally {
           const back = await call(local, vw.operator, 'PUT', '/v1/dms/settings', { dms_enabled: true });
           expect(back.status).toBe(200);
         }
-        expect(await rooms()).toBe(0);
+        expect(await mustAnswer(vw.rooms())).toBe(0);
       } finally {
         await Promise.all([a.close(), b.close()]);
       }
@@ -494,6 +525,7 @@ test.describe('private calls over real LiveKit', () => {
     try {
       await ring(a, bob, [b]);
       await answerAndJoin(a, b);
+      await b.settled();
       const grant = b.grants.at(-1);
       if (grant === undefined) throw new Error('the callee was given no grant');
       const listed = await call(local, vw.operator, 'GET', `/v1/principals/${String(bob.id)}/credentials`);
@@ -504,21 +536,28 @@ test.describe('private calls over real LiveKit', () => {
       // The page's own credential is the newest one: the invite made the first.
       const selected = (all as CredentialV1[]).filter((c) => c.id !== bob.credential && c.revoked_at === undefined).at(-1);
       if (selected === undefined) throw new Error('no credential for the callee page');
+      // The probe has a baseline: while the room lives, LiveKit's validate
+      // route accepts this very token (200), so a later refusal means the
+      // room is gone, not that the probe is malformed.
+      const probe = () => fetch(`${lkHttp}/rtc/validate?access_token=${encodeURIComponent(grant)}`, { signal: AbortSignal.timeout(5_000) });
+      expect((await probe()).status, 'LiveKit accepts the grant while the call is live').toBe(200);
       const t0 = Date.now();
       const revoked = await call(local, vw.operator, 'DELETE', `/v1/credentials/${String(selected.id)}`);
       expect(revoked.status, 'revoke').toBeLessThan(300);
       record('revocation to the callee left the room', await within(t0, 'the callee is out of the room', 30_000, async () =>
         !((await answered(vw.participants())) ?? [`p${String(bob.id)}`]).includes(`p${String(bob.id)}`)));
-      record('revocation to the call UI ended on the caller', await within(t0, 'the caller sees the call end', 30_000, async () => (await joined(a.page).count()) === 0));
+      record('revocation to the call UI ended on the caller', await within(t0, 'the caller sees the call end', 30_000, async () => (await joined(a.page).count()) === 0 && (await button(a.page, 'Hang up').count()) === 0));
       record('revocation to the room removed', await within(t0, 'the room is gone', 30_000, async () => (await rooms()) === 0));
       // The revoked credential gets no new grant, and the join token it held is
       // refused by LiveKit: the room is deleted, and this LiveKit never
-      // creates one for a token (auto_create is off).
+      // creates one for a token (auto_create is off). The baseline above is the check's meaning.
       const again = await call(local, mine, 'POST', `/v1/calls/${(await history(alice.token, await conversationOf(alice.token, bob)))[0]?.id ?? ''}/session`);
       expect(again.status, 'a grant for the revoked credential').toBe(401);
-      const stale = await fetch(`${lkHttp}/rtc/v1/validate?access_token=${encodeURIComponent(grant)}`, { signal: AbortSignal.timeout(5_000) });
+      const stale = await probe();
+      const staleBody = await stale.text();
       record(`stale join token after cleanup answered by LiveKit with status ${String(stale.status)}`, Date.now() - t0);
-      expect(stale.status, 'the stale join token is refused').not.toBe(200);
+      expect(stale.status, 'the stale join token is refused: the room does not exist').toBe(404);
+      expect(staleBody).toContain('room does not exist');
       const [last] = await history(alice.token, await conversationOf(alice.token, bob));
       expect(last).toMatchObject({ state: 'ended' });
     } finally {
@@ -541,7 +580,7 @@ test.describe('private calls over real LiveKit', () => {
       await b.page.close();
       record('callee page closed to the callee left LiveKit', await within(t0, 'the callee is out of the room', graceWithin, async () =>
         !((await answered(vw.participants())) ?? [`p${String(bob.id)}`]).includes(`p${String(bob.id)}`)));
-      record('callee page closed to the caller UI ended', await within(t0, 'the caller sees the call end', graceWithin, async () => (await joined(a.page).count()) === 0));
+      record('callee page closed to the caller UI ended', await within(t0, 'the caller sees the call end', graceWithin, async () => (await joined(a.page).count()) === 0 && (await button(a.page, 'Hang up').count()) === 0));
       record('callee page closed to the room removed', await within(t0, 'the room is gone', graceWithin, async () => (await rooms()) === 0));
       expect((await history(alice.token, await conversationOf(alice.token, bob)))[0]).toMatchObject({ state: 'ended' });
       expect(await currentCall(alice.token)).toBeUndefined();
@@ -616,7 +655,8 @@ test.describe('private calls over real LiveKit', () => {
         await vw.restartConchd();
         record('mid-call restart to conchd healthy again', Date.now() - t0);
         record('mid-call restart to both UIs ended', await within(t0, 'both pages end the call', graceWithin, async () =>
-          (await joined(a.page).count()) === 0 && (await joined(b.page).count()) === 0));
+          (await joined(a.page).count()) === 0 && (await joined(b.page).count()) === 0 &&
+          (await button(a.page, 'Hang up').count()) === 0 && (await button(b.page, 'Hang up').count()) === 0));
         record('mid-call restart to the room removed', await within(t0, 'the room is gone', graceWithin, async () => (await rooms()) === 0));
         expect(await currentCall(alice.token)).toBeUndefined();
         expect((await history(alice.token, conversation))[0]).toMatchObject({ state: 'failed', reason: 'server_restart' });

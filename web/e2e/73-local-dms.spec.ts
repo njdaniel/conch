@@ -15,6 +15,8 @@ const dmRow = (page: Page, peer: string) => dmInbox(page).getByRole('button', { 
 const transcript = (page: Page, peer: string) => page.getByRole('region', { name: `Conversation with ${peer}` });
 const channel = 'dm-lobby';
 const dmPollTimeout = 25_000;
+// A frame on the person stream, not the 15 s poll of #2035: faster than one poll interval.
+const dmLiveTimeout = 8_000;
 
 async function messageFromMembers(page: Page, peer: string): Promise<void> {
   const members = page.getByRole('button', { name: 'Members', exact: true });
@@ -32,7 +34,7 @@ async function sendDM(page: Page, peer: string, body: string): Promise<void> {
   expect((await reply).ok(), `send "${body}"`).toBe(true);
 }
 
-async function expectUnread(page: Page, peer: string, count: number): Promise<void> {
+async function expectUnread(page: Page, peer: string, count: number, timeout = dmPollTimeout): Promise<void> {
   const row = dmRow(page, peer);
   const heading = dmInbox(page).getByRole('heading', { name: /^Direct messages/ });
   if (count === 0) {
@@ -43,15 +45,15 @@ async function expectUnread(page: Page, peer: string, count: number): Promise<vo
     const badge = `${String(count)} unread`;
     await expect.poll(() => row.getByText(badge, { exact: true }).isVisible(), {
       message: `${peer}'s inbox row shows ${badge}`,
-      timeout: dmPollTimeout,
+      timeout,
     }).toBe(true);
     await expect(heading.getByText(badge, { exact: true })).toBeVisible();
   }
 }
 
-async function expectHistory(page: Page, peer: string, bodies: readonly string[]): Promise<void> {
+async function expectHistory(page: Page, peer: string, bodies: readonly string[], timeout = dmPollTimeout): Promise<void> {
   const log = transcript(page, peer).getByRole('log', { name: 'Messages' });
-  await expect(log.getByRole('listitem')).toHaveCount(bodies.length, { timeout: dmPollTimeout });
+  await expect(log.getByRole('listitem')).toHaveCount(bodies.length, { timeout });
   for (const [index, body] of bodies.entries()) {
     await expect(log.getByRole('listitem').nth(index).getByText(body, { exact: true })).toBeVisible();
   }
@@ -143,17 +145,25 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     const reply = 'Hello from Bob';
     await sendDM(alice.page, bobName, first);
     await bob.page.bringToFront();
-    await expectUnread(bob.page, aliceName, 1);
+    // No reload and no poll: the stream's frame lands well inside 15 s.
+    await expectUnread(bob.page, aliceName, 1, dmLiveTimeout);
     await messageFromMembers(bob.page, aliceName);
     await expectHistory(bob.page, aliceName, [first]);
     await expectUnread(bob.page, aliceName, 0);
     await sendDM(bob.page, aliceName, reply);
     await alice.page.bringToFront();
-    await expectHistory(alice.page, bobName, [first, reply]);
+    await expectHistory(alice.page, bobName, [first, reply], dmLiveTimeout);
+    // Bob's open transcript takes Alice's next message as it arrives too.
+    await bob.page.bringToFront();
+    const live = 'Alice while Bob has the conversation open';
+    await sendDM(alice.page, bobName, live);
+    await expectHistory(bob.page, aliceName, [first, reply, live], dmLiveTimeout);
+    await expectUnread(bob.page, aliceName, 0);
     await channelButton(bob.page, channel).click();
 
-    // Alice can keep sending while Bob is offline on the channel page. The
-    // visible web client polls every 15 seconds. Person-stream delivery is #2253.
+    // Alice can keep sending while Bob is offline on the channel page. His
+    // person stream drops with the network; the snapshot of its reconnect (or
+    // the poll that covers the gap) brings the unread count and history back.
     await bob.context.setOffline(true);
     const missed = ['Alice while Bob is offline', 'Another message while away'];
     for (const body of missed) await sendDM(alice.page, bobName, body);
@@ -162,7 +172,7 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await bob.context.setOffline(false);
     await expectUnread(bob.page, aliceName, 2);
     await dmRow(bob.page, aliceName).click();
-    const beforeRestart = [first, reply, ...missed];
+    const beforeRestart = [first, reply, live, ...missed];
     await expectHistory(bob.page, aliceName, beforeRestart);
     await expectUnread(bob.page, aliceName, 0);
 

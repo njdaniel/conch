@@ -251,6 +251,23 @@ describe('the transcript', () => {
     expect(bodies().filter((b) => b === 'hello')).toHaveLength(1);
   });
 
+  it('tells a send that never went out as not sent, and keeps it with Retry on the same nonce', async () => {
+    const send = vi.fn<DmApi['send']>()
+      .mockResolvedValueOnce({ ok: false, failure: 'not_sent' })
+      .mockResolvedValueOnce({ ok: true, message: { ...ownMessage(), id: 4311, revision: 7, body: 'hello' } });
+    const f = fake({ send });
+    mount(f);
+    await ready();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message to Grace' }), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(alert).toContain('Not sent.');
+    expect(alert).not.toContain('may not have been sent');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => { expect(send).toHaveBeenCalledTimes(2); });
+    expect(send.mock.calls[1]?.[1].client_nonce).toBe(send.mock.calls[0]?.[1].client_nonce);
+  });
+
   it('keeps the send and its attachments when the reply arrives after switching routes', async () => {
     mockOperationAvailability({ uploadDmFile: true });
     const answer = later<Awaited<ReturnType<DmApi['send']>>>();
@@ -703,7 +720,7 @@ describe('the transcript', () => {
         ? Promise.resolve(new Response(new ReadableStream(), { status: 403 }))
         : later<Response>().promise)
       .mockResolvedValueOnce(Response.json({ messages: [reply] }))
-      .mockResolvedValueOnce(Response.json({ messages: [] }));
+      .mockImplementation(() => Promise.resolve(Response.json({ messages: [] })));
     vi.stubGlobal('fetch', vi.fn<typeof fetch>((path, init) => {
       if (path === '/v1/whoami') return Promise.resolve(Response.json({ id: me, kind: 'human', name: 'Ada', role: 'member' }));
       if (typeof path === 'string' && path.startsWith('/v1/dms/12/changes?')) return changes(path, init);
@@ -727,7 +744,8 @@ describe('the transcript', () => {
         expect(changes).toHaveBeenCalledTimes(1);
       }
       await act(async () => { await vi.advanceTimersByTimeAsync(stall === 'body' ? 10_000 : 15_000); });
-      expect(changes.mock.calls.map(([path]) => path)).toEqual([
+      // The failed read is also retried by itself (5 s), with no stream poll to do it.
+      expect(changes.mock.calls.map(([path]) => path).slice(0, 2)).toEqual([
         '/v1/dms/12/changes?after=6', '/v1/dms/12/changes?after=6',
       ]);
       expect(changes.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);

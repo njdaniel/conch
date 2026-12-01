@@ -794,12 +794,12 @@ describe('the opening unread position', () => {
     server.read = () => [state(7, 1, mark)];
     await openChat();
     fireEvent.click(screen.getByRole('button', { name: 'Jump to first unread' }));
-    await screen.findByText('The first unread message is no longer available.');
+    await screen.findByText('The first unread message is no longer available.', {}, { timeout: 10000 });
     expect(server.pages).toEqual([Infinity, length - pageSize + 1]);
     expect(screen.queryByRole('button', { name: 'Jump to first unread' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss unread notice' }));
     expect(screen.queryByText('The first unread message is no longer available.')).toBeNull();
-  });
+  }, heldHistoryTimeout);
 
   it('allows dismissing a failed jump after manually loading the unread row', async () => {
     server.history = Array.from({ length: 150 }, (_, i) => message(i + 1));

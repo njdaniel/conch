@@ -247,8 +247,8 @@ room:
     // Relaxed invite limits, as the shared server has (global-setup.ts): every
     // sign-in reads /v1/join from 127.0.0.1, and a spec that signs many people
     // in would otherwise run the per-address preview budget dry (issue #2207).
-    const launch = (listen: string): ChildProcess => {
-      const log = openSync(logPath, 'a');
+    const launch = (listen: string, file = logPath): ChildProcess => {
+      const log = openSync(file, 'a');
       try {
         return spawn(
           bin,
@@ -261,10 +261,10 @@ room:
     };
     server = launch('127.0.0.1:0');
     const origin = await conchdUp(server, logPath, 30_000, (s) => s.replaceAll(secret, '[redacted]').replaceAll(operator, '[redacted]'));
+    let restarts = 0;
     // restartConchd (issue #2036) stops conchd with SIGTERM, as a supervisor
     // does, and starts it again on the same port and data, so every page's
-    // origin and credential stays good. The listening line is read from the
-    // part of the log written since.
+    // origin and credential stays good.
     const restartConchd = async (): Promise<void> => {
       const old = server;
       if (old === undefined) throw new Error('no conchd to restart');
@@ -272,10 +272,16 @@ room:
       if (old.exitCode === null && old.signalCode === null) {
         const gone = new Promise<void>((resolve) => { old.once('exit', () => { resolve(); }); });
         old.kill('SIGTERM');
-        await gone;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const stopped = await Promise.race([gone.then(() => true), new Promise<boolean>((r) => { timer = setTimeout(() => { r(false); }, 20_000); })]);
+        clearTimeout(timer);
+        if (!stopped) throw new Error('conchd did not stop within 20 s of SIGTERM');
       }
-      server = launch(`127.0.0.1:${port}`);
-      const again = await conchdUp(server, logPath, 30_000, (s) => s.replaceAll(secret, '[redacted]').replaceAll(operator, '[redacted]'));
+      // A log of its own, so that the listening line read is the new
+      // process's and not the first launch's.
+      const restartLog = join(dir, `conchd-restart-${String(++restarts)}.log`);
+      server = launch(`127.0.0.1:${port}`, restartLog);
+      const again = await conchdUp(server, restartLog, 30_000, (s) => s.replaceAll(secret, '[redacted]').replaceAll(operator, '[redacted]'));
       if (again !== origin) throw new Error('conchd came back on another address');
     };
 
