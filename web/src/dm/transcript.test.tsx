@@ -76,6 +76,11 @@ describe('the transcript', () => {
     const log = await ready();
     const scrollTo = vi.fn();
     Object.defineProperty(log, 'scrollTo', { value: scrollTo });
+    // The first render's scroll to the newest message runs in an effect that may
+    // not have flushed when the log appeared. Flush it, then count only what
+    // loading earlier history adds.
+    await act(async () => {});
+    scrollTo.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
     await screen.findByText('Earlier');
     expect(scrollTo).not.toHaveBeenCalled();
@@ -356,7 +361,7 @@ describe('the transcript', () => {
       f.frames({ type: 'poll' });
       await Promise.resolve();
     });
-    expect(screen.queryByText('Direct messages are off.', { selector: '.banner' })).toBeNull();
+    await waitFor(() => { expect(screen.queryByText('Direct messages are off.', { selector: '.banner' })).toBeNull(); });
     expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBeDefined();
     expect(screen.getByRole('log', { name: 'Messages' })).toBe(log);
   });
