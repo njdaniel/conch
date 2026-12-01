@@ -83,7 +83,7 @@ export interface IpcDeps {
   readonly keyringQuit?: () => void;
   // Native voice (issue #1374): main's one owner of the helper.
   readonly voice: VoiceApi;
-  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'> & Partial<Pick<PrivateCalls, 'trackInvite'>>;
   // The installed files replaced under the running app (issue #1600).
   readonly installed: InstalledApi;
   // Opening an invite link (issue #1591).
@@ -238,7 +238,7 @@ interface Handlers {
   readonly profiles: ProfilesApi;
   readonly keyringQuit: IpcDeps['keyringQuit'];
   readonly voice: VoiceApi;
-  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'>;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'> & Partial<Pick<PrivateCalls, 'trackInvite'>>;
   readonly installed: InstalledApi;
   readonly invites: InvitesApi;
   readonly notifications: NotificationsApi;
@@ -579,10 +579,14 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     // On a server the app may not sign in to (issue #946), nothing but the
     // health check goes out: a preview of an invite or a sign-in link carries
     // a secret code, and the page has no use for anything else there.
-    run: ({ service, profiles }, [request]) =>
-      profiles.signInPermitted() || (request as BridgeRequest).operation === 'health'
-        ? service.request(request as BridgeRequest)
-        : Promise.resolve(INCOMPATIBLE_REPLY),
+    // An invite's reply is also handed to the private-call coordinator, which
+    // keeps it for a reset that outruns the page (issue #2254).
+    run: ({ service, profiles, privateCalls }, [request]) => {
+      if (!profiles.signInPermitted() && (request as BridgeRequest).operation !== 'health') return Promise.resolve(INCOMPATIBLE_REPLY);
+      const reply = service.request(request as BridgeRequest);
+      return (request as BridgeRequest).operation === 'invitePrivateCall' && privateCalls?.trackInvite !== undefined
+        ? privateCalls.trackInvite(reply) : reply;
+    },
   },
   restore: { limit: 120, maxBytes: 0, parse: none, run: ({ service }) => service.restore() },
   signInWithCredential: {

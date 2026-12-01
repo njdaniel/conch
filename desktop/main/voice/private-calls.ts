@@ -2,8 +2,8 @@
 // starting the helper, which obtains its own session grant.
 import { randomUUID } from 'node:crypto';
 import { EventEmitter, once } from 'node:events';
-import type { NativeVoiceView, PrivateCallIntent, PrivateCallResult } from '../../../web/src/platform/desktop/bridge.ts';
-import { privateCallConflictV1, type PrivateCallConflictV1, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
+import type { BridgeReply, NativeVoiceView, PrivateCallIntent, PrivateCallResult } from '../../../web/src/platform/desktop/bridge.ts';
+import { privateCallConflictV1, privateCallResponseV1, type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import type { PersonFrame } from '../../../web/src/state/personStream.ts';
 import type { Client } from '../api/client.ts';
@@ -37,6 +37,15 @@ const FEED_WAIT_MS = 10_000;
 // Cleanup has to finish before a profile teardown drops its credential.
 const RESET_DEADLINE_MS = 2_000;
 
+// An invite the renderer sent through main whose reply main has not yet seen.
+// A reset marks it orphaned: the reply then belongs to main, which cancels the
+// call it opened. The signal bounds that by the reset deadline, however many
+// resets follow.
+interface Invite {
+  orphan?: AbortSignal;
+  settled: Promise<void>;
+}
+
 function canJoin(call: PrivateCallV1 | null): call is PrivateCallV1 & { readonly selected_here: true } {
   return call !== null && call.selected_here && (call.state === 'accepted' || call.state === 'active');
 }
@@ -55,6 +64,7 @@ export class PrivateCalls {
   private permit: Permit | undefined;
   private readonly feed = new EventEmitter();
   private ending: { readonly call: string; readonly done: Promise<void> } | undefined;
+  private readonly invites = new Set<Invite>();
 
   constructor(private readonly deps: Deps) {}
 
@@ -70,7 +80,42 @@ export class PrivateCalls {
     this.disconnect();
     this.dropPermit();
     this.call = null;
-    if (call !== null) await this.end(call);
+    // A reset while an earlier one's Cancel or Hang up is still in flight must
+    // not return before it: teardown would drop the credential under it.
+    const earlier = this.ending?.done;
+    const orphaned = [...this.invites].map((invite) => this.orphan(invite));
+    await Promise.all([call === null ? earlier : this.end(call), ...orphaned]);
+  }
+
+  // trackInvite passes the renderer's invite reply through and keeps main's own
+  // copy of it. If the document is gone by the time the reply arrives (a reset
+  // marked it orphaned) and the server opened a call as caller, main cancels
+  // that call, or hangs up if the callee already accepted it.
+  trackInvite(reply: Promise<BridgeReply>): Promise<BridgeReply> {
+    const invite: Invite = { settled: Promise.resolve() };
+    invite.settled = reply.then((answer) => this.settleInvite(invite, answer), () => undefined)
+      .finally(() => { this.invites.delete(invite); });
+    this.invites.add(invite);
+    return reply;
+  }
+
+  private orphan(invite: Invite): Promise<void> {
+    invite.orphan ??= AbortSignal.timeout(RESET_DEADLINE_MS);
+    const { orphan } = invite;
+    if (orphan.aborted) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      orphan.addEventListener('abort', () => { resolve(); }, { once: true });
+      void invite.settled.then(resolve);
+    });
+  }
+
+  private async settleInvite(invite: Invite, answer: BridgeReply): Promise<void> {
+    const { orphan } = invite;
+    if (orphan === undefined || orphan.aborted || answer.kind !== 'reply' || answer.status < 200 || answer.status > 299) return;
+    if (fromServer(privateCallResponseV1)(answer.body).length !== 0) return;
+    const { call } = answer.body as PrivateCallResponseV1;
+    if (call.role !== 'caller' || !validCallId(call.id) || (call.state !== 'ringing' && !canJoin(call))) return;
+    await this.end(call, true, orphan);
   }
 
   private localCall(): PrivateCallV1 | null {
@@ -227,11 +272,10 @@ export class PrivateCalls {
     return unavailable;
   }
 
-  private end(call: PrivateCallV1, stopMedia = true): Promise<void> {
+  private end(call: PrivateCallV1, stopMedia = true, signal = AbortSignal.timeout(RESET_DEADLINE_MS)): Promise<void> {
     if (this.ending?.call === call.id) return this.ending.done;
     const leaving = stopMedia ? this.deps.voice.leaveCall(call.id) : undefined;
     const client = this.deps.client();
-    const signal = AbortSignal.timeout(RESET_DEADLINE_MS);
     const current = () => this.deps.client() === client && !signal.aborted;
     const finished = Promise.all([leaving, this.hangUp(client, call, current, signal)]).then(() => undefined);
     this.ending = { call: call.id, done: finished };

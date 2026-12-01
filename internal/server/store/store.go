@@ -18,6 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/njdaniel/conch/internal/server/names"
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
 // migrations is the ordered list of schema migrations. Each migration is a
@@ -1235,6 +1236,10 @@ type Store struct {
 	// it to a statement that fails, to exercise the path where a transaction
 	// cannot be ended and the connection must be discarded.
 	rollbackSQL string
+	// adminActionPermission, when set, maps an administrative catalog action
+	// to the permission it needs, for decision-time authority (issue #2287;
+	// OnAdminActionPermission).
+	adminActionPermission func(action string) (schema.Permission, bool)
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)

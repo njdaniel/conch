@@ -60,6 +60,7 @@ var principalReads = []principalRead{
 	// administrator's grant), and at the run by the agent that asked.
 	{"store/admin_actions.go", "adminTargetNameTx", 1, readOperatorOrMaker},
 	{"store/approvals.go", "Store.castDecision", 2, readGated},
+	{"store/approvals.go", "Store.countHoldersTx", 1, readGated},
 	// #851: the ban list, behind the channel-manager class (an owner, an
 	// operator holding manage_channels, or a manager of the channel), and a
 	// manager's ban target, a member of the channel it manages.
