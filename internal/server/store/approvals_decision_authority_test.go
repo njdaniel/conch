@@ -170,6 +170,64 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		}
 	})
 
+	t.Run("a disabled owner's act-as credential no longer decides", func(t *testing.T) {
+		f := newAIAdminFixture(t)
+		f.seatDecider(t, f.op.ID)
+		second, err := f.s.CreatePrincipal(ctx, PrincipalHuman, "second-owner")
+		if err != nil {
+			t.Fatal(err)
+		}
+		yes := true
+		if _, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, second.ID, RoleOperator, &yes); err != nil {
+			t.Fatal(err)
+		}
+		cred, _, err := f.s.CreateCredential(ctx, principalActor(second.ID), f.op.ID, "issued by the second owner", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.ExecContext(ctx, "UPDATE principals SET disabled_at = ? WHERE id = ?", time.Now().UnixMilli(), second.ID); err != nil {
+			t.Fatal(err)
+		}
+		a := f.gatedApproval(t, f.agent.ID, 1)
+		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, cred.ID), a.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
+			t.Fatalf("decision with a disabled owner's credential: err = %v, want ErrActAsDecision", err)
+		}
+	})
+
+	t.Run("a sign-in link's credential is its maker's act-as", func(t *testing.T) {
+		f := newAIAdminFixture(t)
+		f.seatDecider(t, f.op.ID)
+		quinn, err := f.s.CreatePrincipal(ctx, PrincipalHuman, "quinn")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.SetRole(ctx, f.ownerA, f.owner.ID, quinn.ID, RoleOperator, nil); err != nil {
+			t.Fatal(err)
+		}
+		// A credential redeemed from quinn's sign-in link: issued_by NULL,
+		// the maker recorded on the link.
+		cred, _, err := f.s.CreateCredential(ctx, "system", f.op.ID, "from a sign-in link", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now().UnixMilli()
+		if _, err := f.s.db.ExecContext(ctx, "UPDATE credentials SET issued_by = NULL, self_made = 0 WHERE id = ?", cred.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.ExecContext(ctx,
+			"INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, used_at, credential_id) VALUES ('h', ?, ?, ?, ?, ?, ?)",
+			f.op.ID, quinn.ID, now, now+60000, now, cred.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.s.db.ExecContext(ctx, "UPDATE principals SET disabled_at = ? WHERE id = ?", now, quinn.ID); err != nil {
+			t.Fatal(err)
+		}
+		a := f.gatedApproval(t, f.agent.ID, 1)
+		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, cred.ID), a.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
+			t.Fatalf("decision with a disabled maker's sign-in link credential: err = %v, want ErrActAsDecision", err)
+		}
+	})
+
 	t.Run("an ordinary approval keeps today's rule", func(t *testing.T) {
 		f := newAIAdminFixture(t)
 		f.seatDecider(t, f.alice.ID)

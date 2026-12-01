@@ -616,33 +616,23 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 	}
 	if gated {
 		if credID, ok := ctx.Value(decidingCredentialKey{}).(int64); ok {
-			var issuedBy sql.NullInt64
-			err := tx.QueryRowContext(ctx,
-				"SELECT issued_by FROM credentials WHERE id = ? AND principal_id = ?", credID, principalID).Scan(&issuedBy)
-			switch {
-			case errors.Is(err, sql.ErrNoRows):
-				// Not this principal's credential: refuse rather than guess.
-				return fmt.Errorf("store: decide approval %d with credential %d: %w", a.ID, credID, ErrActAsDecision)
-			case err != nil:
-				return fmt.Errorf("store: read deciding credential: %w", err)
-			case issuedBy.Valid && issuedBy.Int64 != principalID:
-				// Issued by someone else: it decides only if its issuer could
-				// (an owner, or holding the action's permission now), so no one
-				// approves through a credential they made what they could not
-				// approve themselves. Owners and operators issue CLI
-				// credentials to approvers; those keep working.
-				issuer, found, err := queryPrincipal(ctx, tx, issuedBy.Int64)
+			issuer, foreign, err := credentialIssuerTx(ctx, tx, credID, principalID)
+			if err != nil {
+				return fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+			}
+			if foreign {
+				// Issued by someone else: it decides only if its issuer could,
+				// now (permittedTx: an enabled owner holds everything, a
+				// disabled or hidden one nothing), so no one approves through
+				// a credential they made what they could not approve
+				// themselves. Owners and operators issue CLI credentials to
+				// approvers; those keep working while their issuer could.
+				ok, err := permittedTx(ctx, tx, issuer, perm)
 				if err != nil {
 					return err
 				}
-				if !found || !issuer.Owner {
-					ok, err := permittedTx(ctx, tx, issuedBy.Int64, perm)
-					if err != nil {
-						return err
-					}
-					if !ok {
-						return fmt.Errorf("store: decide approval %d with a credential principal %d issued without %s: %w", a.ID, issuedBy.Int64, perm, ErrActAsDecision)
-					}
+				if !ok {
+					return fmt.Errorf("store: decide approval %d with a credential principal %d made without %s: %w", a.ID, issuer, perm, ErrActAsDecision)
 				}
 			}
 		}
@@ -651,7 +641,7 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 			if err != nil {
 				return err
 			}
-			if !found || !p.Owner {
+			if !found || !p.IsOwner() {
 				return fmt.Errorf("store: decide approval %d as its requester: %w", a.ID, ErrSelfDecision)
 			}
 		}
@@ -664,6 +654,36 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 		}
 	}
 	return nil
+}
+
+// credentialIssuerTx reports who made credID for principalID when that was
+// someone else (act-as): its issued_by, or, for a credential redeemed from a
+// sign-in link (issued_by NULL), the link's maker. A credential that is not
+// principalID's is refused as act-as. A credential with neither, which
+// predates provenance or is the holder's own, is not foreign.
+func credentialIssuerTx(ctx context.Context, tx execer, credID, principalID int64) (int64, bool, error) {
+	var issuedBy sql.NullInt64
+	err := tx.QueryRowContext(ctx,
+		"SELECT issued_by FROM credentials WHERE id = ? AND principal_id = ?", credID, principalID).Scan(&issuedBy)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, false, fmt.Errorf("credential %d is not the decider's: %w", credID, ErrActAsDecision)
+	case err != nil:
+		return 0, false, fmt.Errorf("read deciding credential: %w", err)
+	case issuedBy.Valid:
+		return issuedBy.Int64, issuedBy.Int64 != principalID, nil
+	}
+	var maker int64
+	err = tx.QueryRowContext(ctx,
+		"SELECT created_by FROM sign_in_links WHERE credential_id = ? AND created_by IS NOT NULL AND created_by <> ?",
+		credID, principalID).Scan(&maker)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, false, nil
+	case err != nil:
+		return 0, false, fmt.Errorf("read deciding credential's sign-in link: %w", err)
+	}
+	return maker, true, nil
 }
 
 // countHoldersTx counts the concurring decisions on approvalID for optionID
