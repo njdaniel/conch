@@ -1,7 +1,8 @@
 # The cross-release compatibility matrix (issue #2374, step 1 of #2147): this
 # checkout's conch and conchd against the previous published releases' (their
-# binaries from the release, checked against its checksums.txt), both ways,
-# plus each previous database served by this conchd. Evidence only: nothing
+# binaries from the release, checked against its checksums.txt and their
+# build-provenance attestations), both ways, plus each previous database
+# served by this conchd. Evidence only: nothing
 # reads its result yet, and it changes no gate. The evidence
 # (compat-evidence.json and compat-summary.md) is the run's artifact, and the
 # summary is the run's job summary.
@@ -27,9 +28,11 @@ on:
         type: boolean
         default: false
 
-# gh reads releases; nothing here writes to the repository.
+# gh reads releases and their build-provenance attestations; nothing here
+# writes to the repository.
 permissions:
   contents: read
+  attestations: read
 
 concurrency:
   group: compat-matrix-${{ github.ref }}
@@ -43,11 +46,12 @@ jobs:
     steps:
       # Every tag: git describe names the local build, and each release's
       # desktop server list is read at its tag.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
 
@@ -64,10 +68,10 @@ jobs:
         if: always()
         run: |
           for f in compat-out/*/compat-summary.md; do
-            [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"
+            if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
           done
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
           name: compat-evidence

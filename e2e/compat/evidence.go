@@ -27,10 +27,14 @@ const (
 // The outcome of one check.
 const (
 	statusPass   = "pass"
-	statusFail   = "fail"   // fails here and passes in both same-version baselines: an incompatibility
-	statusAbsent = "absent" // fails in a same-version baseline too: that release lacks it
+	statusFail   = "fail"   // did not hold, with no evidence that a previous release lacks it
+	statusAbsent = "absent" // a previous release has no route or command for it (MissingIn)
 	statusPinned = "pinned" // the desktop's exact-tag gate, by design until step 3b
 )
+
+// checkSetup is the check a pair records when its set-up failed and nothing
+// else could run.
+const checkSetup = "setup"
 
 // Evidence is compat-evidence.json: one candidate against its previous
 // releases.
@@ -50,12 +54,15 @@ type Evidence struct {
 
 // Artifact is one binary the matrix ran, with the digest it was run at.
 // Verified means the digest matched the release's checksums.txt; a local
-// build has none to match.
+// build has none to match. Attestation says whether its build provenance
+// was checked: "verified" (gh attestation verify, pinned to release.yml and
+// the tag), "not checked" with the reason, or empty for a local build.
 type Artifact struct {
-	Version  string `json:"version"`
-	Name     string `json:"name"`
-	SHA256   string `json:"sha256"`
-	Verified bool   `json:"verified"`
+	Version     string `json:"version"`
+	Name        string `json:"name"`
+	SHA256      string `json:"sha256"`
+	Verified    bool   `json:"verified"`
+	Attestation string `json:"attestation,omitempty"`
 }
 
 // Pair is one client against one server, and what held.
@@ -69,11 +76,16 @@ type Pair struct {
 
 // Check is one step of a pair's smoke. OK is false only for a check that did
 // not hold; a pinned desktop gate is not a failure (Status says which).
+// MissingIn names the version that does not have what the check needs, and
+// is set only on positive evidence of that: conchd answering the check's
+// route with its router's own 404 or 405 (no handler at all), or the CLI
+// refusing the command as unknown. Detail then says which.
 type Check struct {
-	Name   string `json:"name"`
-	OK     bool   `json:"ok"`
-	Status string `json:"status"`
-	Detail string `json:"detail"`
+	Name      string `json:"name"`
+	OK        bool   `json:"ok"`
+	Status    string `json:"status"`
+	MissingIn string `json:"missing_in,omitempty"`
+	Detail    string `json:"detail"`
 }
 
 // Summary counts the checks by status. Incompatible is the count of fail.
@@ -85,26 +97,13 @@ type Summary struct {
 }
 
 // assemble classifies every check and counts them. A failing check is
-// absent when it fails in a previous release's own baseline, or when it
-// fails across versions and the same check fails in the baseline of either
-// release involved (the feature is missing there, whoever talks to it). Any
-// other failure, the candidate's own baseline included, is a fail.
+// absent only when the check itself showed that a previous release lacks
+// what it needs (MissingIn names a version other than the candidate); a
+// failure in another release's baseline never excuses one here. Set-up and
+// migration checks are never absent: set-up runs before any check, and a
+// migration runs the candidate's binaries alone. Every other failure is a
+// fail.
 func assemble(candidate, source string, previous []string, artifacts []Artifact, pairs []Pair, now time.Time) Evidence {
-	baseline := map[string]map[string]bool{} // version -> check name -> ok
-	for _, p := range pairs {
-		if p.Kind != kindBaseline {
-			continue
-		}
-		m := map[string]bool{}
-		for _, c := range p.Checks {
-			m[c.Name] = c.OK
-		}
-		baseline[p.ServerVersion] = m
-	}
-	failsAt := func(version, name string) bool {
-		ok, ran := baseline[version][name]
-		return ran && !ok
-	}
 	var sum Summary
 	out := make([]Pair, len(pairs))
 	for i, p := range pairs {
@@ -116,10 +115,7 @@ func assemble(candidate, source string, previous []string, artifacts []Artifact,
 				c.OK = true
 			case c.OK:
 				c.Status = statusPass
-			case p.Kind == kindBaseline && p.ServerVersion != candidate:
-				// A previous release that fails its own smoke lacks the feature.
-				c.Status = statusAbsent
-			case p.Kind != kindBaseline && (failsAt(p.ClientVersion, c.Name) || failsAt(p.ServerVersion, c.Name)):
+			case c.MissingIn != "" && c.MissingIn != candidate && c.Name != checkSetup && p.Kind != kindMigration:
 				c.Status = statusAbsent
 			default:
 				c.Status = statusFail
@@ -169,7 +165,7 @@ func markdown(e Evidence) string {
 	fmt.Fprintf(&b, "Candidate %s (%s) against %s. Generated %s.\n\n", e.Candidate, e.CandidateSource, strings.Join(e.Previous, ", "), e.GeneratedAt)
 	fmt.Fprintf(&b, "**%d passed, %d incompatible, %d absent in a release, %d pinned.**\n\n",
 		e.Summary.Passed, e.Summary.Incompatible, e.Summary.Absent, e.Summary.Pinned)
-	b.WriteString("Absent: the check fails in that release's own same-version baseline too, so the release lacks it.\n")
+	b.WriteString("Absent: that release has no route or command for the check (its conchd router answers 404 or 405, or its CLI does not know the command).\n")
 	b.WriteString("Pinned: the desktop's exact-tag server gate, by design until step 3b of #2147.\n\n")
 	b.WriteString("| Kind | Client | Server | Result |\n| --- | --- | --- | --- |\n")
 	for _, p := range e.Pairs {
@@ -191,13 +187,17 @@ func markdown(e Evidence) string {
 		b.WriteString("\n")
 	}
 	if len(e.Artifacts) > 0 {
-		b.WriteString("\n## Artifacts\n\n| Version | File | sha256 | Checked against checksums.txt |\n| --- | --- | --- | --- |\n")
+		b.WriteString("\n## Artifacts\n\n| Version | File | sha256 | Checked against checksums.txt | Build provenance |\n| --- | --- | --- | --- | --- |\n")
 		for _, a := range e.Artifacts {
 			v := "no (local build)"
 			if a.Verified {
 				v = "yes"
 			}
-			fmt.Fprintf(&b, "| %s | %s | `%s` | %s |\n", a.Version, a.Name, a.SHA256, v)
+			att := a.Attestation
+			if att == "" {
+				att = "-"
+			}
+			fmt.Fprintf(&b, "| %s | %s | `%s` | %s | %s |\n", a.Version, a.Name, a.SHA256, v, oneLine(att))
 		}
 	}
 	return b.String()
@@ -220,8 +220,8 @@ func pairResult(p Pair) string {
 func oneLine(s string) string {
 	s = strings.Join(strings.Fields(s), " ")
 	s = strings.ReplaceAll(s, "|", `\|`)
-	if len(s) > 300 {
-		s = s[:300] + "…"
+	if r := []rune(s); len(r) > 300 {
+		s = string(r[:300]) + "…"
 	}
 	return s
 }
@@ -258,6 +258,22 @@ func previousTags(releases []release, candidate string, n int) []string {
 	tags := []string{}
 	for i := 0; i < len(pick) && i < n; i++ {
 		tags = append(tags, pick[i].TagName)
+	}
+	return tags
+}
+
+// previousList is -previous as given: trimmed, without repeats, and without
+// the candidate's own version, which is never its own previous release.
+func previousList(flagValue, candidate string) []string {
+	seen := map[string]bool{candidate: true}
+	tags := []string{}
+	for _, t := range strings.Split(flagValue, ",") {
+		t = strings.TrimSpace(t)
+		if t == "" || seen[t] {
+			continue
+		}
+		seen[t] = true
+		tags = append(tags, t)
 	}
 	return tags
 }

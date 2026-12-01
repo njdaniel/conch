@@ -92,7 +92,7 @@ func startServer(ctx context.Context, bin, version, dir, data, op string) (*serv
 		}
 		select {
 		case <-s.done:
-			return nil, fmt.Errorf("conchd %s exited before answering /healthz; see %s", version, logPath)
+			return nil, fmt.Errorf("conchd %s exited before answering /healthz; its log ends: %s", version, logTail(logPath, op))
 		case <-ctx.Done():
 			s.stop()
 			return nil, ctx.Err()
@@ -100,7 +100,7 @@ func startServer(ctx context.Context, bin, version, dir, data, op string) (*serv
 		}
 		if time.Now().After(deadline) {
 			s.stop()
-			return nil, fmt.Errorf("conchd %s did not answer /healthz in 20s; see %s", version, logPath)
+			return nil, fmt.Errorf("conchd %s did not answer /healthz in 20s; its log ends: %s", version, logTail(logPath, op))
 		}
 	}
 }
@@ -121,6 +121,62 @@ func (s *server) stop() {
 		_ = s.cmd.Process.Kill()
 		<-s.done
 	}
+}
+
+// logTail is the end of a conchd log for an error message, with the
+// operator token taken out: the run's directory is gone by the time anyone
+// reads the evidence.
+func logTail(path, op string) string {
+	data, err := os.ReadFile(path) // #nosec G304 -- under this run's directory
+	if err != nil {
+		return "(no log: " + err.Error() + ")"
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) > 8 {
+		lines = lines[len(lines)-8:]
+	}
+	text := strings.Join(lines, " / ")
+	if op != "" {
+		text = strings.ReplaceAll(text, op, "[operator token]")
+	}
+	return text
+}
+
+// routeMissing reports whether conchd has no handler at all for method and
+// path: its router's own 404 or 405, a plain-text body, where a handler that
+// exists answers in JSON (a refusal, or an unknown conversation). It is the
+// only evidence the matrix accepts that a release lacks an endpoint.
+func (s *server) routeMissing(ctx context.Context, token, method, path string) (bool, string) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	var body io.Reader
+	if method != http.MethodGet {
+		body = strings.NewReader("{}")
+	}
+	req, err := http.NewRequestWithContext(ctx, method, s.url+path, body)
+	if err != nil {
+		return false, err.Error()
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := http.DefaultClient.Do(req) // #nosec G107 -- this run's own conchd on 127.0.0.1
+	if err != nil {
+		return false, err.Error()
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return isRouterMiss(resp.StatusCode, data), fmt.Sprintf("%s %s answers %d %s", method, path, resp.StatusCode, oneLine(string(data)))
+}
+
+// isRouterMiss is the router's answer for a route with no handler: 404 or
+// 405 with a body that is not a JSON document.
+func isRouterMiss(status int, body []byte) bool {
+	if status != http.StatusNotFound && status != http.StatusMethodNotAllowed {
+		return false
+	}
+	return !json.Valid(bytes.TrimSpace(body))
 }
 
 // health is /healthz as the server states it.
@@ -204,11 +260,15 @@ type client struct {
 }
 
 // run runs the CLI as one person, with --server inserted after the command
-// words, and returns stdout, stderr and the error.
+// words (none when srv is nil), and returns stdout, stderr and the error.
 func (c client) run(ctx context.Context, p person, srv *server, words []string, args ...string) (string, string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	argv := append(append(append([]string{}, words...), "--server", srv.url), args...)
+	argv := append([]string{}, words...)
+	if srv != nil {
+		argv = append(argv, "--server", srv.url)
+	}
+	argv = append(argv, args...)
 	cmd := exec.CommandContext(ctx, c.bin, argv...) // #nosec G204 -- a verified release or this checkout's build
 	cmd.Env = c.env(p)
 	var stdout, stderr bytes.Buffer

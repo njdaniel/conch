@@ -6,9 +6,7 @@
 // published releases (the two newest before it by default), it runs a
 // protocol-level smoke of the conch CLI against conchd for every pairing:
 //
-//   - baseline: each release's CLI against its own conchd, so a check that
-//     fails there is known to be missing from that release, not broken by
-//     the other side;
+//   - baseline: each release's CLI against its own conchd;
 //   - old-client: a previous CLI against the candidate conchd;
 //   - new-client: the candidate CLI against a previous conchd;
 //   - migration: a previous conchd's database, with a message in it, served
@@ -24,14 +22,22 @@
 // set-up (a channel and two people who joined through member links) goes
 // through the server's own REST API, never through the client under test.
 //
+// A failing check is a fail unless the check itself proves a previous
+// release lacks what it needs: that release's conchd router has no handler
+// for the check's route (a plain 404 or 405 where a handler answers JSON),
+// or its CLI does not know the command. Then it is absent. A failure in some
+// baseline never excuses another, and set-up and migration checks are never
+// absent.
+//
 // Release binaries come from `gh release download` and are checked against
-// the release's checksums.txt before anything runs them. A local candidate
+// the release's checksums.txt, and their build provenance with gh
+// attestation verify (pinned to release.yml and the tag) where gh has it,
+// before anything runs them. A local candidate
 // is built from this checkout with its git describe as the version.
 //
 // It writes <out>/<candidate>/compat-evidence.json and compat-summary.md, and
 // exits 0 when the matrix ran, whatever it found, unless -strict is given:
-// then an incompatibility (a check failing across versions that passes in
-// both same-version baselines) exits 1. Run it from the module root:
+// then any fail exits 1. Run it from the module root:
 //
 //	go run ./e2e/compat [-candidate local|<tag>] [-previous <tag>,<tag>] [-n 2] [-out compat-out]
 package main
@@ -76,7 +82,7 @@ func realMain() int {
 	flag.IntVar(&o.n, "n", 2, "how many previous releases when -previous is not given")
 	flag.StringVar(&o.out, "out", "compat-out", "directory for the evidence")
 	flag.StringVar(&o.repo, "repo", "", "the GitHub repository for gh (default: gh's own choice for this checkout)")
-	flag.BoolVar(&o.strict, "strict", false, "exit 1 when any check is incompatible")
+	flag.BoolVar(&o.strict, "strict", false, "exit 1 when any check fails (an absent or pinned one does not)")
 	flag.BoolVar(&o.migration, "migration", true, "also run each previous database under the candidate conchd")
 	flag.Parse()
 
@@ -123,19 +129,18 @@ func run(ctx context.Context, o options) (Evidence, error) {
 		return Evidence{}, fmt.Errorf("candidate %s: %w", o.candidate, err)
 	}
 
+	// The previous releases are chosen against the version the candidate
+	// states, so a local build of a tagged commit is not compared with its
+	// own release.
 	var previous []string
 	if o.previous != "" {
-		for _, t := range strings.Split(o.previous, ",") {
-			if t = strings.TrimSpace(t); t != "" {
-				previous = append(previous, t)
-			}
-		}
+		previous = previousList(o.previous, cand.version)
 	} else {
 		releases, err := listReleases(ctx, o.repo)
 		if err != nil {
 			return Evidence{}, err
 		}
-		previous = previousTags(releases, o.candidate, o.n)
+		previous = previousTags(releases, cand.version, o.n)
 	}
 	if len(previous) == 0 {
 		return Evidence{}, errors.New("no previous release to compare with")
@@ -153,7 +158,7 @@ func run(ctx context.Context, o options) (Evidence, error) {
 	var pairs []Pair
 	say := func(p Pair) {
 		pairs = append(pairs, p)
-		fmt.Printf("  %-12s %-13s %-28s conchd %-28s %s\n", p.Kind, p.Client, p.ClientVersion, p.ServerVersion, pairResult(classified(pairs, cand.version)))
+		fmt.Printf("  %-12s %-13s %-28s conchd %-28s %s\n", p.Kind, p.Client, p.ClientVersion, p.ServerVersion, pairResult(classified(p, cand.version)))
 	}
 	fmt.Printf("compat: candidate %s (%s) against %s\n", cand.version, source, strings.Join(previous, ", "))
 
@@ -216,12 +221,10 @@ func run(ctx context.Context, o options) (Evidence, error) {
 	return e, nil
 }
 
-// classified is the last of pairs as assemble classifies it against the
-// baselines run so far, for the progress line. Each release's baseline runs
-// before the pairs that involve it, so it is the final classification.
-func classified(pairs []Pair, candidate string) Pair {
-	e := assemble(candidate, "", nil, nil, pairs, time.Time{})
-	return e.Pairs[len(e.Pairs)-1]
+// classified is p as assemble classifies it, for the progress line: each
+// check's status depends on the check alone.
+func classified(p Pair, candidate string) Pair {
+	return assemble(candidate, "", nil, nil, []Pair{p}, time.Time{}).Pairs[0]
 }
 
 // pairRun starts a fresh server, sets it up and runs the smoke with client.
@@ -242,7 +245,7 @@ func pairRun(ctx context.Context, work, kind string, cl, sv build) (Pair, error)
 	pair := Pair{Kind: kind, Client: "conch", ClientVersion: cl.version, ServerVersion: sv.version}
 	ann, bob, err := srv.populate(ctx)
 	if err != nil {
-		pair.Checks = []Check{{Name: "setup", OK: false, Detail: redact(err.Error(), srv)}}
+		pair.Checks = []Check{{Name: checkSetup, OK: false, Detail: redact(err.Error(), srv)}}
 		return pair, nil
 	}
 	c := client{bin: cl.conch, version: cl.version, home: filepath.Join(dir, "home")}
@@ -272,7 +275,7 @@ func migrationRun(ctx context.Context, work string, old, cand build) (Pair, erro
 	ann, bob, err := srv.populate(ctx)
 	if err != nil {
 		srv.stop()
-		pair.Checks = []Check{{Name: "setup", OK: false, Detail: redact(err.Error(), srv)}}
+		pair.Checks = []Check{{Name: checkSetup, OK: false, Detail: redact(err.Error(), srv)}}
 		return pair, nil
 	}
 	home := filepath.Join(dir, "home")
@@ -284,7 +287,7 @@ func migrationRun(ctx context.Context, work string, old, cand build) (Pair, erro
 	out, errOut, err := client{bin: old.conch, version: old.version, home: home}.run(ctx, ann, srv, []string{"send"}, channel, oldText)
 	srv.stop()
 	if err != nil {
-		pair.Checks = []Check{{Name: "setup", OK: false, Detail: redact(fmt.Sprintf("send under %s: %v: %s %s", old.version, err, out, errOut), srv, ann, bob)}}
+		pair.Checks = []Check{{Name: checkSetup, OK: false, Detail: redact(fmt.Sprintf("send under %s: %v: %s %s", old.version, err, out, errOut), srv, ann, bob)}}
 		return pair, nil
 	}
 	up, err := startServer(ctx, cand.conchd, cand.version, dir, data, op)
@@ -366,24 +369,54 @@ func download(ctx context.Context, repo, tag, dir string) (build, []Artifact, er
 	sums := parseChecksums(string(listing))
 	var arts []Artifact
 	for _, n := range names {
-		want, ok := sums[n]
-		if !ok {
-			return build{}, nil, fmt.Errorf("%s: %s is not in its checksums.txt", tag, n)
-		}
 		path := filepath.Join(dir, n)
-		got, err := fileSHA256(path)
+		got, err := checkDigest(path, n, sums)
 		if err != nil {
-			return build{}, nil, err
-		}
-		if got != want {
-			return build{}, nil, fmt.Errorf("%s: %s does not match checksums.txt (%s, want %s)", tag, n, got, want)
+			return build{}, nil, fmt.Errorf("%s: %w", tag, err)
 		}
 		if err := os.Chmod(path, 0o700); err != nil { // #nosec G302 -- an executable, for this user only
 			return build{}, nil, err
 		}
-		arts = append(arts, Artifact{Version: tag, Name: n, SHA256: got, Verified: true})
+		att, err := attest(ctx, repo, tag, path)
+		if err != nil {
+			return build{}, nil, err
+		}
+		arts = append(arts, Artifact{Version: tag, Name: n, SHA256: got, Verified: true, Attestation: att})
 	}
 	return build{version: tag, conch: filepath.Join(dir, names[0]), conchd: filepath.Join(dir, names[1])}, arts, nil
+}
+
+// releaseRepo is the repository release.yml attests for; gh's own default
+// for this checkout is used for downloads unless -repo names another.
+const releaseRepo = "njdaniel/conch"
+
+// attest checks a downloaded binary's build provenance the way release.yml's
+// header says a download is checked: gh attestation verify, pinned to the
+// release workflow and the tag, so checksums.txt is not the only thing
+// vouching for a file that came from the same release. A gh without the
+// attestation command is recorded as not checked; an attestation that does
+// not verify refuses the file.
+func attest(ctx context.Context, repo, tag, path string) (string, error) {
+	if !ghHasAttestation(ctx) {
+		return "not checked: this gh has no attestation command", nil
+	}
+	if repo == "" {
+		repo = releaseRepo
+	}
+	out, err := exec.CommandContext(ctx, "gh", "attestation", "verify", path, // #nosec G204 -- fixed command; a tag the caller named and a file this run downloaded
+		"--repo", repo,
+		"--signer-workflow", repo+"/.github/workflows/release.yml",
+		"--source-ref", "refs/tags/"+tag).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("%s: %s: build provenance does not verify: %w: %s", tag, filepath.Base(path), err, oneLine(string(out)))
+	}
+	return "verified (release.yml, refs/tags/" + tag + ")", nil
+}
+
+// ghHasAttestation reports whether this gh has the attestation command (gh
+// 2.49 and later).
+func ghHasAttestation(ctx context.Context) bool {
+	return exec.CommandContext(ctx, "gh", "attestation", "verify", "--help").Run() == nil
 }
 
 func listReleases(ctx context.Context, repo string) ([]release, error) {
@@ -435,6 +468,23 @@ func desktopAdmitsLocal() []string {
 		return nil
 	}
 	return l.Servers
+}
+
+// checkDigest is the file's sha256 when checksums.txt lists name with that
+// digest, and an error when it lists another or none.
+func checkDigest(path, name string, sums map[string]string) (string, error) {
+	want, ok := sums[name]
+	if !ok {
+		return "", fmt.Errorf("%s is not in its checksums.txt", name)
+	}
+	got, err := fileSHA256(path)
+	if err != nil {
+		return "", err
+	}
+	if got != want {
+		return "", fmt.Errorf("%s does not match checksums.txt (%s, want %s)", name, got, want)
+	}
+	return got, nil
 }
 
 func fileSHA256(path string) (string, error) {

@@ -3,17 +3,39 @@ package main
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
 )
+
+// route is the conchd endpoint a check needs, probed only when the check
+// fails, to tell a release that lacks it from one that broke it. Only the
+// direct-message checks have one: they are the newest surface, and a
+// release before it has no handler for these. A channel send, a tail or a
+// whoami that fails is always a fail.
+type route struct{ method, path string }
+
+func dmRoutes(conv string) map[string]route {
+	if conv == "" {
+		conv = "0" // the router matches the pattern whatever the id
+	}
+	return map[string]route{
+		"dm-open":    {http.MethodPost, "/v1/dms"},
+		"dm-send":    {http.MethodPost, "/v1/dms/" + conv + "/messages"},
+		"dm-history": {http.MethodGet, "/v1/dms/" + conv + "/messages"},
+		"read-state": {http.MethodPut, "/v1/dms/" + conv + "/read-state"},
+	}
+}
 
 // smoke is the protocol-level check of one CLI against one conchd that
 // populate set up: the client's stated version, the server's, whoami, a
 // channel send seen live by another member's tail, and a direct message
 // opened, sent, read in history and marked read. Each check runs whatever
 // came before it held or not; one that needs an earlier result it lacks says
-// so.
+// so. A failing check is then looked at for positive evidence that one side
+// lacks it (missing).
 func smoke(ctx context.Context, c client, srv *server, ann, bob person) []Check {
 	var checks []Check
 	add := func(name string, ok bool, format string, args ...any) {
@@ -24,7 +46,7 @@ func smoke(ctx context.Context, c client, srv *server, ann, bob person) []Check 
 	}
 
 	// The versions the binaries state, beside the ones the matrix asked for.
-	stated, errOut, err := c.run(ctx, ann, srv, []string{"version"})
+	stated, errOut, err := c.run(ctx, ann, nil, []string{"version"})
 	stated = strings.TrimSpace(stated)
 	switch {
 	case err != nil:
@@ -46,21 +68,9 @@ func smoke(ctx context.Context, c client, srv *server, ann, bob person) []Check 
 		add("whoami", ok, "%s", firstLines(out, 4))
 	}
 
-	// tail first, as bob, so the send below arrives on a live stream.
-	text := fmt.Sprintf("compat channel message %d", time.Now().UnixNano())
-	t, err := c.startTail(ctx, bob, srv)
-	if err != nil {
-		add("send", false, "conch tail did not start: %v", err)
-		add("tail", false, "conch tail did not start: %v", err)
-	} else {
-		// The stream says nothing when it is up; give it a moment.
-		time.Sleep(1500 * time.Millisecond)
-		out, errOut, err = c.run(ctx, ann, srv, []string{"send"}, channel, text)
-		add("send", err == nil, "%s", orOK(err, fail(out, errOut, err)))
-		seen := t.waitFor(text, 10*time.Second)
-		t.stop()
-		add("tail", seen, "bob's tail %s: %s", map[bool]string{true: "showed the message", false: "did not show the message in 10s"}[seen], firstLines(t.text(), 3))
-	}
+	sendOK, tailDetail, seen := sendAndTail(ctx, c, srv, ann, bob)
+	add("send", sendOK, "%s", tailDetail.send)
+	add("tail", seen, "%s", tailDetail.tail)
 
 	// Direct messages: ann opens and sends, bob reads and marks read.
 	out, errOut, err = c.run(ctx, ann, srv, []string{"dm", "open"}, strconv.FormatInt(bob.id, 10))
@@ -76,44 +86,112 @@ func smoke(ctx context.Context, c client, srv *server, ann, bob person) []Check 
 		}
 		add("dm-open", conv != "", "%s", firstLines(out, 1))
 	}
+	msgID := ""
 	if conv == "" {
 		add("dm-send", false, "no conversation: dm open did not give one")
 		add("dm-history", false, "no conversation: dm open did not give one")
 		add("read-state", false, "no conversation: dm open did not give one")
-		return checks
-	}
-	dmText := fmt.Sprintf("compat direct message %d", time.Now().UnixNano())
-	out, errOut, err = c.run(ctx, ann, srv, []string{"dm", "send"}, conv, dmText)
-	msgID := ""
-	if err != nil {
-		add("dm-send", false, "%s", fail(out, errOut, err))
 	} else {
-		msgID = strings.TrimSpace(out)
-		_, perr := strconv.ParseInt(msgID, 10, 64)
-		add("dm-send", perr == nil, "message id %q", msgID)
+		dmText := fmt.Sprintf("compat direct message %d", time.Now().UnixNano())
+		out, errOut, err = c.run(ctx, ann, srv, []string{"dm", "send"}, conv, dmText)
+		if err != nil {
+			add("dm-send", false, "%s", fail(out, errOut, err))
+		} else {
+			id := strings.TrimSpace(out)
+			if _, perr := strconv.ParseInt(id, 10, 64); perr == nil {
+				msgID = id
+			}
+			add("dm-send", msgID != "", "message id %q", id)
+		}
+		out, errOut, err = c.run(ctx, bob, srv, []string{"dm", "history"}, conv)
+		if err != nil {
+			add("dm-history", false, "%s", fail(out, errOut, err))
+		} else {
+			add("dm-history", strings.Contains(out, dmText), "bob's history: %s", firstLines(out, 3))
+		}
+		checks = append(checks, readState(ctx, c, srv, ann, bob, conv, msgID))
 	}
-	out, errOut, err = c.run(ctx, bob, srv, []string{"dm", "history"}, conv)
-	if err != nil {
-		add("dm-history", false, "%s", fail(out, errOut, err))
-	} else {
-		add("dm-history", strings.Contains(out, dmText), "bob's history: %s", firstLines(out, 3))
+
+	routes := dmRoutes(conv)
+	for i := range checks {
+		ch := &checks[i]
+		if ch.OK {
+			continue
+		}
+		if cliUnknownCommand(ch.Detail) {
+			ch.MissingIn = c.version
+			ch.Detail += fmt.Sprintf("; conch %s has no such command", c.version)
+			continue
+		}
+		if r, ok := routes[ch.Name]; ok {
+			if missing, what := srv.routeMissing(ctx, bob.token, r.method, r.path); missing {
+				ch.MissingIn = srv.version
+				ch.Detail += fmt.Sprintf("; conchd %s has no handler: %s", srv.version, what)
+			}
+		}
 	}
-	if msgID == "" {
-		add("read-state", false, "no message id: dm send did not give one")
-		return checks
-	}
-	before, _, _ := c.run(ctx, bob, srv, []string{"dm", "list"})
-	out, errOut, err = c.run(ctx, bob, srv, []string{"dm", "mark-read"}, conv, msgID)
-	if err != nil {
-		add("read-state", false, "%s", fail(out, errOut, err))
-		return checks
-	}
-	after, errOut, err := c.run(ctx, bob, srv, []string{"dm", "list"})
-	ok := err == nil && strings.Contains(before, "1 unread") && strings.Contains(after, conv) && strings.Contains(after, " 0 unread")
-	add("read-state", ok, "before: %s; mark-read: %s; after: %s %s",
-		firstLines(before, 1), strings.TrimSpace(out), firstLines(after, 1), strings.TrimSpace(errOut))
 	return checks
 }
+
+type sendTail struct{ send, tail string }
+
+// sendAndTail starts bob's tail, then has ann send until the tail shows one
+// of her messages, up to three times: the tail says nothing when its stream
+// is up, so a send can beat it.
+func sendAndTail(ctx context.Context, c client, srv *server, ann, bob person) (bool, sendTail, bool) {
+	t, err := c.startTail(ctx, bob, srv)
+	if err != nil {
+		d := fmt.Sprintf("conch tail did not start: %v", err)
+		return false, sendTail{d, d}, false
+	}
+	defer t.stop()
+	time.Sleep(time.Second)
+	var d sendTail
+	for attempt := 1; attempt <= 3; attempt++ {
+		text := fmt.Sprintf("compat channel message %d", time.Now().UnixNano())
+		out, errOut, err := c.run(ctx, ann, srv, []string{"send"}, channel, text)
+		if err != nil {
+			d.send = fmt.Sprintf("%v: %s", err, strings.TrimSpace(out+" "+errOut))
+			d.tail = "nothing was sent for bob's tail to show"
+			return false, d, false
+		}
+		d.send = "ok"
+		if t.waitFor(text, 5*time.Second) {
+			d.tail = fmt.Sprintf("bob's tail showed the message (send %d of 3): %s", attempt, firstLines(t.text(), 1))
+			return true, d, true
+		}
+	}
+	d.tail = "bob's tail showed none of 3 messages in 5s each: " + firstLines(t.text(), 3)
+	return true, d, false
+}
+
+// readState has bob mark ann's message read and checks his unread count
+// goes from 1 to 0.
+func readState(ctx context.Context, c client, srv *server, ann, bob person, conv, msgID string) Check {
+	ch := Check{Name: "read-state"}
+	if msgID == "" {
+		ch.Detail = "no message id: dm send did not give one"
+		return ch
+	}
+	before, _, _ := c.run(ctx, bob, srv, []string{"dm", "list"})
+	out, errOut, err := c.run(ctx, bob, srv, []string{"dm", "mark-read"}, conv, msgID)
+	if err != nil {
+		ch.Detail = redact(fmt.Sprintf("%v: %s", err, strings.TrimSpace(out+" "+errOut)), srv, ann, bob)
+		return ch
+	}
+	after, errOut, err := c.run(ctx, bob, srv, []string{"dm", "list"})
+	ch.OK = err == nil && strings.Contains(before, "1 unread") && strings.Contains(after, conv) && strings.Contains(after, " 0 unread")
+	ch.Detail = redact(fmt.Sprintf("before: %s; mark-read: %s; after: %s %s",
+		firstLines(before, 1), strings.TrimSpace(out), firstLines(after, 1), strings.TrimSpace(errOut)), srv, ann, bob)
+	return ch
+}
+
+// cliUnknownRE is the CLI's own refusal of a command it does not have:
+// "unknown command" or "unknown dm subcommand", or the usage text it prints
+// for a top-level word it does not know.
+var cliUnknownRE = regexp.MustCompile(`unknown (\w+ )?(sub)?command|conch — the Conch command-line client`)
+
+func cliUnknownCommand(detail string) bool { return cliUnknownRE.MatchString(detail) }
 
 // migrationChecks are run after the candidate conchd took over a previous
 // release's database: it started, ann's old sign-in still works, the
@@ -137,13 +215,6 @@ func migrationChecks(ctx context.Context, c client, srv *server, ann, bob person
 	out, errOut, err = c.run(ctx, ann, srv, []string{"send"}, channel, "compat after the upgrade")
 	add("send", err == nil, "%s %s", firstLines(out, 1), strings.TrimSpace(errOut))
 	return checks
-}
-
-func orOK(err error, detail string) string {
-	if err == nil {
-		return "ok"
-	}
-	return detail
 }
 
 func firstLines(s string, n int) string {

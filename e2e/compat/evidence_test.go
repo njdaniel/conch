@@ -1,11 +1,16 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -15,16 +20,24 @@ const (
 
 func check(name string, ok bool) Check { return Check{Name: name, OK: ok, Detail: name + " detail"} }
 
+func missing(name, in string) Check {
+	return Check{Name: name, MissingIn: in, Detail: name + " detail"}
+}
+
 func TestAssembleClassifies(t *testing.T) {
 	pairs := []Pair{
 		{Kind: kindBaseline, Client: "conch", ClientVersion: cand, ServerVersion: cand,
-			Checks: []Check{check("whoami", true), check("dm-send", true), check("tail", false)}},
+			Checks: []Check{check("whoami", true), check("tail", false), missing("dm-send", cand)}},
 		{Kind: kindBaseline, Client: "conch", ClientVersion: prev, ServerVersion: prev,
-			Checks: []Check{check("whoami", true), check("dm-send", false), check("tail", true)}},
+			Checks: []Check{check("tail", false), missing("dm-send", prev)}},
 		{Kind: kindOldClient, Client: "conch", ClientVersion: prev, ServerVersion: cand,
-			Checks: []Check{check("whoami", false), check("dm-send", false), check("tail", false)}},
+			Checks: []Check{check("tail", false), missing("dm-open", prev)}},
 		{Kind: kindNewClient, Client: "conch", ClientVersion: cand, ServerVersion: prev,
-			Checks: []Check{check("whoami", true), check("dm-send", false), check("send", false)}},
+			Checks: []Check{missing("dm-send", prev), check("dm-history", false)}},
+		{Kind: kindBaseline, Client: "conch", ClientVersion: prev, ServerVersion: prev,
+			Checks: []Check{missing(checkSetup, prev)}},
+		{Kind: kindMigration, Client: "database", ClientVersion: prev, ServerVersion: cand,
+			Checks: []Check{check("whoami", false), missing("send", prev)}},
 		{Kind: kindDesktop, Client: "conch-desktop", ClientVersion: prev, ServerVersion: cand,
 			Checks: []Check{desktopAdmission(prev, []string{prev}, cand)}},
 	}
@@ -36,15 +49,18 @@ func TestAssembleClassifies(t *testing.T) {
 		ok          bool
 	}{
 		{0, 0, statusPass, true},
-		{0, 2, statusFail, false},   // the candidate's own baseline failing is a fail
-		{1, 1, statusAbsent, false}, // a previous release failing its own smoke lacks it
-		{2, 0, statusFail, false},   // passes in both baselines, fails across: incompatible
-		{2, 1, statusAbsent, false}, // fails in the previous baseline too
-		{2, 2, statusAbsent, false}, // fails in the candidate baseline too
-		{3, 0, statusPass, true},
-		{3, 1, statusAbsent, false},
-		{3, 2, statusFail, false}, // no baseline ran it: nothing says it is absent
-		{4, 0, statusPinned, true},
+		{0, 1, statusFail, false},   // the candidate's own baseline failing is a fail
+		{0, 2, statusFail, false},   // the candidate lacking a route is a fail, never absent
+		{1, 0, statusFail, false},   // a previous baseline's failure without evidence is a fail (a flake shows)
+		{1, 1, statusAbsent, false}, // the previous conchd has no handler for it
+		{2, 0, statusFail, false},   // the previous baseline failing tail too excuses nothing
+		{2, 1, statusAbsent, false}, // the previous CLI has no such command
+		{3, 0, statusAbsent, false},
+		{3, 1, statusFail, false}, // failed with no evidence of absence
+		{4, 0, statusFail, false}, // set-up is never absent
+		{5, 0, statusFail, false}, // migration runs the candidate alone: never absent
+		{5, 1, statusFail, false},
+		{6, 0, statusPinned, true},
 	}
 	for _, tt := range tests {
 		c := e.Pairs[tt.pair].Checks[tt.check]
@@ -52,7 +68,7 @@ func TestAssembleClassifies(t *testing.T) {
 			t.Errorf("pair %d check %s: status %q ok %v, want %q %v", tt.pair, c.Name, c.Status, c.OK, tt.status, tt.ok)
 		}
 	}
-	want := Summary{Passed: 5, Incompatible: 3, Absent: 4, Pinned: 1}
+	want := Summary{Passed: 1, Incompatible: 8, Absent: 3, Pinned: 1}
 	if e.Summary != want {
 		t.Errorf("summary %+v, want %+v", e.Summary, want)
 	}
@@ -107,7 +123,7 @@ func TestEvidenceJSON(t *testing.T) {
 }
 
 func TestMarkdown(t *testing.T) {
-	e := assemble(cand, "local build", []string{prev}, []Artifact{{Version: prev, Name: "conchd_x", SHA256: "ab", Verified: true}}, []Pair{
+	e := assemble(cand, "local build", []string{prev}, []Artifact{{Version: prev, Name: "conchd_x", SHA256: "ab", Verified: true, Attestation: "verified (release.yml, refs/tags/" + prev + ")"}}, []Pair{
 		{Kind: kindBaseline, Client: "conch", ClientVersion: cand, ServerVersion: cand, Checks: []Check{check("whoami", true)}},
 		{Kind: kindNewClient, Client: "conch", ClientVersion: cand, ServerVersion: prev, Checks: []Check{{Name: "send", Detail: "a | b\nc"}}},
 		{Kind: kindDesktop, Client: "conch-desktop", ClientVersion: prev, ServerVersion: cand, Checks: []Check{desktopAdmission(prev, []string{prev}, cand)}},
@@ -119,7 +135,7 @@ func TestMarkdown(t *testing.T) {
 		"| new-client | conch " + cand + " | conchd " + prev + " | 1 fail |",
 		"`send` fail: a \\| b c",
 		"pinned (by design until step 3b)",
-		"| " + prev + " | conchd_x | `ab` | yes |",
+		"| " + prev + " | conchd_x | `ab` | yes | verified (release.yml, refs/tags/" + prev + ") |",
 	} {
 		if !strings.Contains(md, want) {
 			t.Errorf("markdown lacks %q:\n%s", want, md)
@@ -179,6 +195,111 @@ func TestDesktopAdmission(t *testing.T) {
 		c := desktopAdmission(prev, tt.admits, tt.server)
 		if !c.OK || c.Status != statusPinned || !strings.Contains(c.Detail, tt.want) || !strings.HasPrefix(c.Detail, "pinned (by design until step 3b)") {
 			t.Errorf("desktopAdmission(%v, %s) = %+v, want pinned, %q", tt.admits, tt.server, c, tt.want)
+		}
+	}
+}
+
+func TestPreviousList(t *testing.T) {
+	tests := []struct {
+		flag, candidate string
+		want            []string
+	}{
+		{"v1, v2", "local-ish", []string{"v1", "v2"}},
+		{"v1,v1,,v2", "v3", []string{"v1", "v2"}},
+		{"v3,v2", "v3", []string{"v2"}}, // never the candidate itself
+		{"", "v3", []string{}},
+	}
+	for _, tt := range tests {
+		if got := previousList(tt.flag, tt.candidate); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("previousList(%q, %q) = %v, want %v", tt.flag, tt.candidate, got, tt.want)
+		}
+	}
+}
+
+func TestIsRouterMiss(t *testing.T) {
+	tests := []struct {
+		status int
+		body   string
+		want   bool
+	}{
+		{404, "404 page not found\n", true},
+		{405, "Method Not Allowed\n", true},
+		{404, "", true},
+		{404, `{"error":{"code":"dm_not_found","message":"conversation not found"}}`, false}, // a handler that answered
+		{400, "bad request", false},
+		{200, "{}", false},
+	}
+	for _, tt := range tests {
+		if got := isRouterMiss(tt.status, []byte(tt.body)); got != tt.want {
+			t.Errorf("isRouterMiss(%d, %q) = %v, want %v", tt.status, tt.body, got, tt.want)
+		}
+	}
+}
+
+func TestCLIUnknownCommand(t *testing.T) {
+	tests := []struct {
+		detail string
+		want   bool
+	}{
+		{`exit status 2: conch: cli: unknown dm subcommand "send"`, true},
+		{"exit status 2: conch — the Conch command-line client Usage: ...", true},
+		{"exit status 1: conch: cli: unknown command \"dm\"", true},
+		{"exit status 1: conch: cli: server returned 404 Not Found", false},
+		{"exit status 1: conch: conversation not found", false},
+	}
+	for _, tt := range tests {
+		if got := cliUnknownCommand(tt.detail); got != tt.want {
+			t.Errorf("cliUnknownCommand(%q) = %v, want %v", tt.detail, got, tt.want)
+		}
+	}
+}
+
+func TestRedact(t *testing.T) {
+	srv := &server{op: "op-secret"}
+	ann := person{name: "ann", token: "ann-secret"}
+	bob := person{name: "bob", token: ""}
+	got := redact("op-secret then ann-secret twice ann-secret", srv, ann, bob)
+	if want := "[operator token] then [ann's token] twice [ann's token]"; got != want {
+		t.Errorf("redact = %q, want %q", got, want)
+	}
+	if got := redact("nothing", nil); got != "nothing" {
+		t.Errorf("redact without a server = %q", got)
+	}
+}
+
+func TestOneLineTruncatesOnRunes(t *testing.T) {
+	s := strings.Repeat("é", 301)
+	got := oneLine(s)
+	if !utf8.ValidString(got) {
+		t.Fatalf("oneLine split a character: %q", got)
+	}
+	if want := strings.Repeat("é", 300) + "…"; got != want {
+		t.Errorf("oneLine kept %d runes, want 300 and an ellipsis", utf8.RuneCountInString(got))
+	}
+}
+
+func TestCheckDigest(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conchd_v1")
+	if err := os.WriteFile(path, []byte("binary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte("binary"))
+	good := hex.EncodeToString(sum[:])
+	tests := []struct {
+		sums    map[string]string
+		wantErr string
+	}{
+		{map[string]string{"conchd_v1": good}, ""},
+		{map[string]string{"conchd_v1": strings.Repeat("0", 64)}, "does not match checksums.txt"},
+		{map[string]string{"other": good}, "is not in its checksums.txt"},
+	}
+	for _, tt := range tests {
+		got, err := checkDigest(path, "conchd_v1", tt.sums)
+		switch {
+		case tt.wantErr == "" && (err != nil || got != good):
+			t.Errorf("checkDigest(%v) = %q, %v; want %q", tt.sums, got, err, good)
+		case tt.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tt.wantErr)):
+			t.Errorf("checkDigest(%v) error %v, want %q", tt.sums, err, tt.wantErr)
 		}
 	}
 }
