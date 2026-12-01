@@ -65,6 +65,44 @@ type adminCatalogEntry struct {
 	// changesTarget: the action changes the channel it targets, so it is
 	// refused on the agent's approval channel (§3.5.6).
 	changesTarget bool
+	// liftsBrake, when set, makes the gate per request (issue #2307, design
+	// §3.3): gate is the gate of a request that applies a brake, and a
+	// request for which liftsBrake is true runs by approval instead. The
+	// catalog lists such an entry as approval, the stricter of the two.
+	liftsBrake func(params json.RawMessage) bool
+}
+
+// gateFor is the gate of one request: gate, or approval when liftsBrake says
+// the params lift a brake.
+func (e adminCatalogEntry) gateFor(params json.RawMessage) schema.AdminGate {
+	if e.liftsBrake != nil && e.liftsBrake(params) {
+		return approval
+	}
+	return e.gate
+}
+
+// listedGate is the gate the catalog shows: approval for an entry that is
+// ever gated by request.
+func (e adminCatalogEntry) listedGate() schema.AdminGate {
+	if e.liftsBrake != nil {
+		return approval
+	}
+	return e.gate
+}
+
+// appliesBrake builds a liftsBrake for a body whose boolean field turns a
+// permission off when false. Only an explicit false applies the brake; a
+// missing, true, null, malformed or non-object value is treated as lifting
+// (fail closed: the route refuses what it cannot read, and a gated request
+// refused there costs a decider nothing).
+func appliesBrake(field string) func(json.RawMessage) bool {
+	return func(params json.RawMessage) bool {
+		m, err := paramsObject(params)
+		if err != nil {
+			return true
+		}
+		return !bytes.Equal(bytes.TrimSpace(m[field]), []byte("false"))
+	}
 }
 
 const (
@@ -96,8 +134,8 @@ var adminCatalog = []adminCatalogEntry{
 		build: queryParams("kind", "role", "state", "invite_id", "guest", "name_prefix", "before", "limit")},
 	{action: schema.AdminActionCreateMember, pattern: "POST /v0/principals", permission: pMembers, gate: direct, build: buildCreateMember},
 	{action: schema.AdminActionRenameMember, pattern: "PUT /v1/principals/{id}/name", permission: pMembers, gate: direct, target: tPrincipal, build: passBody("")},
-	{action: schema.AdminActionSetVoicePermission, pattern: "PUT /v1/principals/{id}/voice-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody("")},
-	{action: schema.AdminActionSetInvitePermission, pattern: "PUT /v1/principals/{id}/invite-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody("")},
+	{action: schema.AdminActionSetVoicePermission, pattern: "PUT /v1/principals/{id}/voice-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody(""), liftsBrake: appliesBrake("voice_allowed")},
+	{action: schema.AdminActionSetInvitePermission, pattern: "PUT /v1/principals/{id}/invite-permission", permission: pMembers, gate: direct, target: tPrincipal, build: passBody(""), liftsBrake: appliesBrake("may_invite")},
 	{action: schema.AdminActionDisableMember, pattern: "POST /v1/principals/{id}/disable", permission: pMembers, gate: approval, target: tPrincipal, build: noBody},
 	{action: schema.AdminActionEnableMember, pattern: "POST /v1/principals/{id}/enable", permission: pMembers, gate: approval, target: tPrincipal, build: noBody},
 	{action: schema.AdminActionHideMember, pattern: "POST /v1/principals/{id}/hide", permission: pMembers, gate: approval, target: tPrincipal, build: noBody},

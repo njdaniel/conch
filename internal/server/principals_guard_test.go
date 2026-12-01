@@ -166,6 +166,9 @@ var principalReads = []principalRead{
 	{"store/invites_v2.go", "Store.ListMemberLinks", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "inviteJoinersTx", 1, readOperatorOrMaker},
 	{"store/manifests.go", "Store.CountAgentsWithoutManifest", 1, readOperatorOrMaker},
+	// #2307: the deciders named when a manifest write is refused, shown only
+	// to the writer of a manifest (an operator, or the host).
+	{"store/manifests.go", "decidersHoldManageMembersTx", 1, readOperatorOrMaker},
 	{"store/manifests.go", "Store.PutAgentManifest", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},

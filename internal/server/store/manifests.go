@@ -34,6 +34,30 @@ var (
 	ErrAdminChannelNotGranted = errors.New("store: the approval channel must be one of the manifest's channels, granted read")
 )
 
+// DeciderLacksManageMembersError is a manifest whose admin approval channel
+// has a can_decide member that does not hold manage_members (issue #2307,
+// inventory G06; ai-administrators §3.4). Whoever decides an AI
+// administrator's approvals decides what it may do, so each decider must be
+// someone who could do it themselves. Principals names them.
+type DeciderLacksManageMembersError struct {
+	ChannelID  int64
+	Principals []DeciderRef
+}
+
+// DeciderRef names one such member.
+type DeciderRef struct {
+	ID   int64
+	Name string
+}
+
+func (e *DeciderLacksManageMembersError) Error() string {
+	names := make([]string, len(e.Principals))
+	for i, p := range e.Principals {
+		names[i] = fmt.Sprintf("%s (#%d)", p.Name, p.ID)
+	}
+	return fmt.Sprintf("store: approval channel %d has deciders without manage_members: %s", e.ChannelID, strings.Join(names, ", "))
+}
+
 // The audit actions of an AI administrator's grant (issue #1326,
 // ai-administrators §3.7). admin_grant_changed is written on every change of
 // the grant or its admin settings; ai_admin_created when an agent that held
@@ -145,6 +169,15 @@ func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID 
 			}
 		}
 
+		// Whoever decides this agent's approvals decides what it may do, so
+		// every decider there must hold manage_members (G06): refused here,
+		// under the write lock, with their names.
+		if req.Admin != nil {
+			if err := decidersHoldManageMembersTx(ctx, tx, req.Admin.ApprovalChannelID); err != nil {
+				return err
+			}
+		}
+
 		now := time.Now().Truncate(time.Millisecond)
 		createdAt, updatedAt := now, now
 		var prevCreated, prevUpdated int64
@@ -222,6 +255,57 @@ func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID 
 		return schema.AgentManifestV1{}, false, err
 	}
 	return out, created, nil
+}
+
+// decidersHoldManageMembersTx refuses, with *DeciderLacksManageMembersError,
+// a channel with a member who may decide there (the rule of DecideApproval:
+// a live, human, enabled, non-guest member with can_decide) but does not hold
+// manage_members now. An owner always holds it (principalHolds).
+func decidersHoldManageMembersTx(ctx context.Context, tx execer, channelID int64) error {
+	rows, err := tx.QueryContext(ctx,
+		`SELECT m.principal_id FROM `+liveMembers+` m
+		 JOIN principals p ON p.id = m.principal_id AND p.kind = 'human' AND p.disabled_at IS NULL AND NOT `+activeGuestSQL+`
+		 WHERE m.channel_id = ? AND m.can_decide = 1 ORDER BY m.principal_id`, channelID)
+	if err != nil {
+		return fmt.Errorf("store: put manifest: list deciders: %w", err)
+	}
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("store: put manifest: scan decider: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return fmt.Errorf("store: put manifest: list deciders: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return fmt.Errorf("store: put manifest: list deciders: %w", err)
+	}
+	var lacking []DeciderRef
+	for _, id := range ids {
+		p, found, err := queryPrincipal(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if !found {
+			continue
+		}
+		ok, err := principalPermittedTx(ctx, tx, p, schema.PermManageMembers)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			lacking = append(lacking, DeciderRef{ID: id, Name: p.Name})
+		}
+	}
+	if len(lacking) > 0 {
+		return &DeciderLacksManageMembersError{ChannelID: channelID, Principals: lacking}
+	}
+	return nil
 }
 
 // AgentManifestByPrincipal returns the manifest of an agent principal. It

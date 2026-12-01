@@ -272,3 +272,98 @@ func TestAdminParamsAreCanonical(t *testing.T) {
 		}
 	}
 }
+
+// TestDirectActionsThatWidenReadAreClassified pins G10 (issue #2307,
+// ai-administrators §3.3): the set of actions that run without a person's
+// decision and widen who can read is exactly add_channel_member and
+// export_audit, each accepted deliberately. Every other direct action must be
+// listed as not widening. A new direct action fails this test until it is
+// classified, and a new widening one needs approval or Nick's decision.
+func TestDirectActionsThatWidenReadAreClassified(t *testing.T) {
+	widening := map[schema.AdminAction]bool{
+		schema.AdminActionAddChannelMember: true,
+		schema.AdminActionExportAudit:      true,
+	}
+	notWidening := map[schema.AdminAction]bool{}
+	for _, a := range []schema.AdminAction{
+		schema.AdminActionListMembers, schema.AdminActionCreateMember, schema.AdminActionRenameMember,
+		schema.AdminActionSetVoicePermission, schema.AdminActionSetInvitePermission,
+		schema.AdminActionListCredentials, schema.AdminActionListHooks, schema.AdminActionListChannels,
+		schema.AdminActionCreateChannel, schema.AdminActionRenameChannel, schema.AdminActionSetChannelDefault,
+		schema.AdminActionRestoreChannel, schema.AdminActionListChannelMembers, schema.AdminActionCreateMemberLink,
+		schema.AdminActionListMemberLinks, schema.AdminActionCloseMemberLink, schema.AdminActionListLinkJoiners,
+		schema.AdminActionPauseInvites, schema.AdminActionGetJoinSettings, schema.AdminActionGetPermissions,
+		schema.AdminActionListReports, schema.AdminActionGetReport, schema.AdminActionUpdateReport,
+		schema.AdminActionListChannelBans, schema.AdminActionSetChannelTopic,
+	} {
+		notWidening[a] = true
+	}
+	for _, e := range adminCatalog {
+		if e.gate != schema.AdminGateDirect {
+			if widening[e.action] || notWidening[e.action] {
+				t.Errorf("%s is classified as direct but the catalog gates it", e.action)
+			}
+			continue
+		}
+		switch {
+		case widening[e.action] && notWidening[e.action]:
+			t.Errorf("%s is in both lists", e.action)
+		case !widening[e.action] && !notWidening[e.action]:
+			t.Errorf("%s is a direct action nobody has classified. A direct action runs without a person's decision: if it widens who can read (adds a reader, exports data), it must be gated by approval, or its addition to the widening list here needs Nick's sign-off (G10, #2307); otherwise add it to the not-widening list", e.action)
+		}
+	}
+	got := map[schema.AdminAction]bool{}
+	for _, e := range adminCatalog {
+		if e.gate == schema.AdminGateDirect && widening[e.action] {
+			got[e.action] = true
+		}
+	}
+	if len(got) != len(widening) {
+		t.Errorf("the direct widening actions are %v, want exactly %v", got, widening)
+	}
+}
+
+// TestBrakeActionsAreGatedPerRequest (issue #2307): applying a brake runs
+// direct, lifting one needs approval, decided from the params; whatever does
+// not clearly apply one is treated as a lift, and the catalog lists the
+// stricter gate.
+func TestBrakeActionsAreGatedPerRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action schema.AdminAction
+		params string
+		want   schema.AdminGate
+	}{
+		{"voice off", schema.AdminActionSetVoicePermission, `{"voice_allowed":false}`, direct},
+		{"voice on", schema.AdminActionSetVoicePermission, `{"voice_allowed":true}`, approval},
+		{"voice duplicate key lifts last", schema.AdminActionSetVoicePermission, `{"voice_allowed":false,"voice_allowed":true}`, approval},
+		{"voice missing", schema.AdminActionSetVoicePermission, `{}`, approval},
+		{"voice no params", schema.AdminActionSetVoicePermission, ``, approval},
+		{"voice null", schema.AdminActionSetVoicePermission, `{"voice_allowed":null}`, approval},
+		{"voice not an object", schema.AdminActionSetVoicePermission, `[false]`, approval},
+		{"invite off", schema.AdminActionSetInvitePermission, `{"may_invite":false}`, direct},
+		{"invite on", schema.AdminActionSetInvitePermission, `{"may_invite":true}`, approval},
+		{"invite wrong field", schema.AdminActionSetInvitePermission, `{"voice_allowed":false}`, approval},
+		{"disable stays gated", schema.AdminActionDisableMember, ``, approval},
+		{"rename stays direct", schema.AdminActionRenameMember, `{"name":"x"}`, direct},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := adminCatalogByAction[tc.action]
+			if got := e.gateFor(json.RawMessage(tc.params)); got != tc.want {
+				t.Errorf("gateFor(%s) = %s, want %s", tc.params, got, tc.want)
+			}
+			agent := adminCaller{agent: true}
+			if got := agent.gated(e, json.RawMessage(tc.params)); got != (tc.want == approval) {
+				t.Errorf("agent gated = %v, want %v", got, tc.want == approval)
+			}
+			if human := (adminCaller{}); human.gated(e, json.RawMessage(tc.params)) {
+				t.Error("a human at the door is never gated")
+			}
+		})
+	}
+	for _, a := range []schema.AdminAction{schema.AdminActionSetVoicePermission, schema.AdminActionSetInvitePermission} {
+		if g := adminCatalogByAction[a].listedGate(); g != approval {
+			t.Errorf("%s is listed as %s; the catalog shows the stricter gate", a, g)
+		}
+	}
+}

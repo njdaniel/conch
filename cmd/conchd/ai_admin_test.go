@@ -258,6 +258,10 @@ func TestAIAdminCreateOptions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// A decider must hold manage_members (issue #2307, G06).
+	if _, err := w.st.SetRole(ctx, fmt.Sprintf("principal:%d", w.root.ID), w.root.ID, wren.ID, store.RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
 	ops, err := w.st.CreateChannelAs(ctx, "system", "ops", wren.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -573,6 +577,10 @@ func TestAIAdminCreateNamesExistingDeciders(t *testing.T) {
 	ctx := context.Background()
 	wren, err := w.st.CreatePrincipal(ctx, store.PrincipalHuman, "wren")
 	if err != nil {
+		t.Fatal(err)
+	}
+	// A decider must hold manage_members (issue #2307, G06).
+	if _, err := w.st.SetRole(ctx, fmt.Sprintf("principal:%d", w.root.ID), w.root.ID, wren.ID, store.RoleOperator, nil); err != nil {
 		t.Fatal(err)
 	}
 	ch, err := w.st.CreateChannel(ctx, "ops")

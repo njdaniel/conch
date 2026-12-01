@@ -237,6 +237,129 @@ func TestAdminActionGatedFullChain(t *testing.T) {
 	}
 }
 
+// TestAdminLiftedBrakeFullChain is the rule 3 chain for a lifted brake (issue
+// #2307; ai-administrators §3.3): turning alice's voice off is the agent's
+// own direct act, but turning it back on raises an approval in the approval
+// channel, notified; nothing changes until the owner decides and the agent
+// runs it once, and the trail says so in order.
+func TestAdminLiftedBrakeFullChain(t *testing.T) {
+	ctx := context.Background()
+	d := newDoorFixture(t, schema.PermManageMembers)
+	voice := func() bool {
+		p, err := d.srv.store.PrincipalByID(ctx, d.alice.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p.VoiceAllowed
+	}
+	// Applying the brake runs at once, with no approval.
+	rec := d.do(t, "POST", "/v1/admin/actions", d.agentTok,
+		submitBody(schema.AdminActionSetVoicePermission, principalTarget(d.alice.ID), `{"voice_allowed":false}`, "spam in voice"))
+	res := decodeBody[schema.AdminActionResultV1](t, rec)
+	if rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || voice() {
+		t.Fatalf("applying the brake = %d %+v, voice allowed %v; want a direct run that switched voice off", rec.Code, res, voice())
+	}
+	d.mu.Lock()
+	if len(d.notified) != 0 {
+		t.Fatalf("applying a brake notified %v, want nothing", d.notified)
+	}
+	d.mu.Unlock()
+
+	// Lifting it raises an approval.
+	id := d.submitGated(t, submitBody(schema.AdminActionSetVoicePermission, principalTarget(d.alice.ID), `{"voice_allowed":true}`, "alice apologised"))
+	d.waitNtfy(t, 1, "approval request")
+	a, err := d.srv.store.ApprovalByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ChannelID != d.approvalCh.ID || a.RequesterID != d.agent.ID || a.Payload == nil || a.Payload.Schema != schema.AdminActionV1Name {
+		t.Fatalf("approval = %+v, want the agent's in the approval channel with the door's payload", a)
+	}
+	wantRoute := fmt.Sprintf("PUT /v1/principals/%d/voice-permission", d.alice.ID)
+	for _, want := range []string{"Will run:   " + wantRoute, `{"voice_allowed":true}`} {
+		if !strings.Contains(a.Body, want) {
+			t.Errorf("body does not say %q:\n%s", want, a.Body)
+		}
+	}
+	if voice() {
+		t.Fatal("voice was switched on before the decision")
+	}
+
+	d.decide(t, id, "run")
+	d.waitNtfy(t, 2, "approval resolution")
+	rec = d.run(t, id, d.agentTok)
+	res = decodeBody[schema.AdminActionResultV1](t, rec)
+	if rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || res.HTTPStatus != http.StatusOK || !voice() {
+		t.Fatalf("run = %d %+v, voice allowed %v; want the lift applied", rec.Code, res, voice())
+	}
+	// Once only.
+	assertErrorBody(t, d.run(t, id, d.agentTok), http.StatusConflict, schema.ErrorCodeApprovalAlreadyRun)
+
+	agentA, rootA := fmt.Sprintf("principal:%d", d.agent.ID), fmt.Sprintf("principal:%d", d.root.ID)
+	subject := fmt.Sprintf("approval:%d", id)
+	var chain []string
+	for _, e := range d.audit(t) {
+		switch {
+		case e.Subject == subject && (e.Action == store.AuditApprovalCreated || e.Action == store.AuditAdminActionRequested ||
+			e.Action == "notify_sent" || e.Action == store.AuditDecisionCast || e.Action == store.AuditApprovalResolved ||
+			e.Action == store.AuditAdminActionRan):
+			chain = append(chain, e.Action+" "+e.Actor)
+		case e.Action == store.AuditVoicePermissionChanged && e.Subject == fmt.Sprintf("principal:%d", d.alice.ID):
+			chain = append(chain, e.Action+" "+e.Actor+" "+e.Detail)
+		}
+	}
+	if len(chain) < 8 || strings.Join(chain[:3], "|") != strings.Join([]string{
+		store.AuditVoicePermissionChanged + " " + agentA + " " + chain[0][len(store.AuditVoicePermissionChanged+" "+agentA+" "):],
+		store.AuditApprovalCreated + " " + agentA,
+		store.AuditAdminActionRequested + " " + agentA,
+	}, "|") {
+		t.Fatalf("audit chain = %q", chain)
+	}
+	rest := chain[3:]
+	want := []string{
+		"notify_sent system",
+		store.AuditDecisionCast + " " + rootA,
+		store.AuditApprovalResolved + " system",
+		"notify_sent system",
+	}
+	for i, w := range want {
+		if rest[i] != w {
+			t.Errorf("audit chain[%d] = %q, want %q (chain %q)", i+3, rest[i], w, chain)
+		}
+	}
+	tail := rest[len(want):]
+	if len(tail) != 2 || !strings.HasPrefix(tail[0], store.AuditVoicePermissionChanged+" "+agentA+" ") || tail[1] != store.AuditAdminActionRan+" "+agentA {
+		t.Errorf("audit chain tail = %q, want the lift by the agent then admin_action_ran", tail)
+	}
+}
+
+// TestAdminCatalogListsTheLiftedBrake: describe_admin_actions lists a brake
+// action as gated (the stricter of its two gates), so the agent expects an
+// approval to lift one.
+func TestAdminCatalogListsTheLiftedBrake(t *testing.T) {
+	d := newDoorFixture(t, schema.PermManageMembers)
+	rec := d.do(t, "GET", "/v1/admin/actions", d.agentTok, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("catalog = %d %s", rec.Code, rec.Body)
+	}
+	res := decodeBody[schema.AdminCatalogResponseV1](t, rec)
+	if err := res.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, e := range res.Actions {
+		if e.Action == schema.AdminActionSetVoicePermission || e.Action == schema.AdminActionSetInvitePermission {
+			seen++
+			if e.Gate != schema.AdminGateApproval || !e.Gated {
+				t.Errorf("%s listed as gate %s gated %v, want approval and gated", e.Action, e.Gate, e.Gated)
+			}
+		}
+	}
+	if seen != 2 {
+		t.Errorf("saw %d brake actions", seen)
+	}
+}
+
 func (d *doorFixture) aliceDisabled(t *testing.T) bool {
 	t.Helper()
 	p, err := d.srv.store.PrincipalByID(context.Background(), d.alice.ID)
@@ -655,7 +778,7 @@ func TestAdminCatalogParity(t *testing.T) {
 				}
 				return
 			}
-			if entry.gate == schema.AdminGateApproval {
+			if entry.gateFor(json.RawMessage(params)) == schema.AdminGateApproval {
 				if rec.Code != http.StatusCreated {
 					t.Fatalf("gated submit = %d %s", rec.Code, rec.Body)
 				}
@@ -739,5 +862,55 @@ func TestRefusedRunsAreCoalesced(t *testing.T) {
 	}
 	if rows == 0 || rows >= 30 {
 		t.Errorf("admin_action_refused rows for 30 refused runs = %d; want some, thinned", rows)
+	}
+}
+
+// TestManifestWriteRefusesDecidersWithoutManageMembers (issue #2307, G06):
+// the manifest route answers 409 decider_lacks_manage_members, naming the
+// members, and writes nothing; once they cannot decide there it succeeds.
+func TestManifestWriteRefusesDecidersWithoutManageMembers(t *testing.T) {
+	ctx := context.Background()
+	d := newDoorFixture(t)
+	if _, err := d.srv.store.AddChannelMember(ctx, "system", d.approvalCh.ID, d.alice.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	body := fmt.Sprintf(`{"display_name":"helper","tier":"A","capabilities":["admin.act"],"channels":[{"channel_id":%d,"permissions":["read","post"]}],"permissions":["manage_members"],"admin":{"approval_channel_id":%d}}`,
+		d.approvalCh.ID, d.approvalCh.ID)
+	path := fmt.Sprintf("/v1/principals/%d/manifest", d.agent.ID)
+	rec := d.do(t, "PUT", path, d.rootTok, body)
+	assertErrorBody(t, rec, http.StatusConflict, "decider_lacks_manage_members")
+	if !strings.Contains(rec.Body.String(), "alice") {
+		t.Errorf("body %s does not name alice", rec.Body)
+	}
+	if m, err := d.srv.store.AgentManifestByPrincipal(ctx, d.agent.ID); err == nil && len(m.Permissions) > 0 {
+		t.Fatal("a refused write stored a grant")
+	}
+	no := false
+	if _, err := d.srv.store.PutChannelMember(ctx, "system", d.approvalCh.ID, d.alice.ID, 0, &no); err != nil {
+		t.Fatal(err)
+	}
+	if rec := d.do(t, "PUT", path, d.rootTok, body); rec.Code != http.StatusOK && rec.Code != http.StatusCreated {
+		t.Fatalf("write after alice stopped deciding = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// onlyOperatorsDecide takes can_decide from every person in channelID who is
+// not an operator, so the channel can be an AI administrator's approval
+// channel (issue #2307, G06: its deciders must hold manage_members). For
+// fixtures that borrow a busy channel as the approval channel.
+func onlyOperatorsDecide(t *testing.T, st *store.Store, channelID int64) {
+	t.Helper()
+	ctx := context.Background()
+	members, err := st.ListChannelMembers(ctx, channelID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	for _, m := range members {
+		if m.Kind == store.PrincipalHuman && m.Role != store.RoleOperator && m.CanDecide {
+			if _, err := st.PutChannelMember(ctx, "system", channelID, m.PrincipalID, 0, &no); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
 }

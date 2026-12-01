@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -64,6 +65,7 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 
 	manifest, created, err := s.store.PutAgentManifest(ctx, auditActor(ctx), id, req)
 	var noChannel *store.ChannelNotFoundError
+	var lacking *store.DeciderLacksManageMembersError
 	switch {
 	case errors.Is(err, store.ErrPrincipalNotFound):
 		writeError(w, http.StatusNotFound, "principal_not_found", "principal not found")
@@ -73,6 +75,16 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.As(err, &noChannel):
 		writeError(w, http.StatusBadRequest, "channel_not_found", "channel "+strconv.FormatInt(noChannel.ChannelID, 10)+" not found")
+		return
+	case errors.As(err, &lacking):
+		// G06: the names are people's own, shown to the person writing the
+		// manifest, who is an operator or the host.
+		names := make([]string, len(lacking.Principals))
+		for i, p := range lacking.Principals {
+			names[i] = p.Name
+		}
+		writeError(w, http.StatusConflict, "decider_lacks_manage_members",
+			"the approval channel has deciders who do not hold manage_members: "+strings.Join(names, ", ")+"; remove their can_decide there or grant them the permission")
 		return
 	case errors.Is(err, store.ErrNotOwner):
 		// Granting an agent permissions is an owner's act (issue #1326).
