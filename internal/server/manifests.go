@@ -62,7 +62,7 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	manifest, created, err := s.store.PutAgentManifest(ctx, auditActor(ctx), id, req)
+	manifest, created, revoked, err := s.store.PutAgentManifestRevoking(ctx, auditActor(ctx), id, req)
 	var noChannel *store.ChannelNotFoundError
 	switch {
 	case errors.Is(err, store.ErrPrincipalNotFound):
@@ -93,6 +93,11 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 	// when the socket opened; close the ones the new manifest no longer
 	// permits, or a revoked read grant would keep streaming (issue #79).
 	s.dropAgentSubscriptionsRevokedBy(ctx, id, manifest)
+	// A widened grant revoked the credentials that stood on someone else's
+	// authority (issue #2286): their sockets close at once, as for any revoke.
+	for _, credID := range revoked {
+		s.credentialRevoked(ctx, credID)
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated

@@ -77,6 +77,12 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 		}
 		cred, token, err = s.store.CreateCredential(ctx, auditActor(ctx), principalID, req.Label, expiresAt, forbidOwner)
 	}
+	var denied *store.PermissionError
+	if errors.As(err, &denied) && errors.Is(err, store.ErrPermissionDenied) {
+		// Issuing to an agent whose grant the caller lacks (issue #2286).
+		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, denied.Reason, denied.Permission)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
@@ -131,6 +137,12 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 	}
 	caller, authed := callerFrom(ctx)
 	cred, token, err := s.store.RotateCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	var denied *store.PermissionError
+	if errors.As(err, &denied) && errors.Is(err, store.ErrPermissionDenied) {
+		// Issuing to an agent whose grant the caller lacks (issue #2286).
+		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, denied.Reason, denied.Permission)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrCredentialNotFound):
 		writeError(w, http.StatusNotFound, "credential_not_found", "credential not found")

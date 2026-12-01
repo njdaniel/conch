@@ -1193,6 +1193,10 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	dmSequenceMigration,
 	// 59: per-conversation direct message file IDs (#2023).
 	dmFileSequenceMigration,
+	// 60 (agentAccessSweepMigration): revokes, once, the credentials and
+	// hooks an operator issued to an agent that holds admin Permissions
+	// (issue #2286). No SQL: sweepForeignIssuedAgentAccess does it.
+	{},
 }
 
 // migrationSteps holds Go code that runs inside a migration's transaction
@@ -1220,6 +1224,9 @@ var migrationSteps = map[int]func(ctx context.Context, tx *sql.Tx) error{
 	// Cameras stay off on a server that existed before they became a default
 	// (issue #1361).
 	cameraDefaultMigration: pinCameraOff,
+
+	// Agent access issued by an operator ends (issue #2286).
+	agentAccessSweepMigration: sweepForeignIssuedAgentAccess,
 }
 
 // Store is the embedded SQLite database. It is safe for concurrent use.
