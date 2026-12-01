@@ -271,7 +271,8 @@ let pinned: Held | null = null;
 // same person's. Every other way the pin changes (a sign-in, a sign-out, a
 // 401) empties it, so a call is never sent again as someone else.
 const replacing = new Map<string, Promise<void>>();
-// When each change in replacing began (ms). readyToSend measures its bound from
+// When each change in replacing began (performance.now(), monotonic: a clock
+// step or a resume cannot skip or stretch the wait). readyToSend measures its bound from
 // here, not from the request, so a change that never answers is waited for
 // once in all and not once by every DM request (issue #2317).
 const replacingSince = new Map<string, number>();
@@ -398,7 +399,7 @@ function whileReplacing<T>(from: Held | null, work: () => Promise<T>): Promise<T
     () => undefined,
   );
   replacing.set(from.token, settled);
-  replacingSince.set(from.token, Date.now());
+  replacingSince.set(from.token, performance.now());
   void settled.then(() => {
     if (replacing.get(from.token) === settled) {
       replacing.delete(from.token);
@@ -3564,10 +3565,10 @@ export async function readyToSend(signal: AbortSignal): Promise<'ready' | 'unaut
     signal.addEventListener('abort', letGo, { once: true });
     try {
       // The bound runs from the start of the change: once it has been out
-      // that long, the request goes on with the credential pinned now, which
-      // the server has not revoked (no rotation is known), and the check
+      // that long, the request goes on with the credential pinned now, which is
+      // not known to be revoked (a 401 is settled by settleRefusal), and the check
       // below still refuses a superseded or another sign-in's credential.
-      const left = replacingWait - (Date.now() - (replacingSince.get(before.token) ?? Date.now()));
+      const left = replacingWait - (performance.now() - (replacingSince.get(before.token) ?? performance.now()));
       if (left > 0) await within(Promise.race([change, released]), left);
     } finally {
       pinWatchers.delete(letGo);

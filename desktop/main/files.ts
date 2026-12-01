@@ -195,10 +195,10 @@ export class Files {
   // began under are captured once: both requests are made under that capture,
   // and the dialog (which can stay open as long as the person likes) is not
   // shown to, nor the file written for, an identity that has since ended.
-  // Accepted (issue #2317): the capture follows one rotation (see
-  // session.successor); a second one while the dialog is open ends the capture
-  // and the save is refused as 'unauthorized'. Following more would widen what
-  // a stale capture may send, for a rare case.
+  // Accepted (issue #2317, follow-up #2321): two rotations while the dialog is
+  // open sign the window out. The first request's 401 finds session.successor
+  // null (session.ts:115) and client.ts calls session.forget(). It fails
+  // closed: nothing is sent under a superseded credential.
   async save(file: FileTarget): Promise<SaveOutcome> {
     const { client, session, chooseSavePath, writeFile, log } = this.#deps;
     const capture = session.capture();

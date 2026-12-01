@@ -1745,6 +1745,29 @@ describe('a credential replaced while a call was out', () => {
     }
   });
 
+  // Past the bound the request is sent with the credential pinned; if the
+  // server had revoked it (the rotation committed, the answer not yet read), the
+  // 401 is settled by the change's answer and sent again with the new one.
+  it('sends again with the new credential when a request sent past the bound is refused', async () => {
+    vi.useFakeTimers();
+    try {
+      const server = await signedInToChange();
+      const change = holding(server, 'PUT', changing, memberToken);
+      const changed = changePassword('the old one', 'a new one');
+      await vi.advanceTimersByTimeAsync(31_000);
+      server.state.revoked = true;
+      const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      change.give(json(rotated));
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await changed).ok).toBe(true);
+      await read;
+      expect(auths(server, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`, `Bearer ${rotatedToken}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   function openVoice() {
     vi.stubGlobal('WebSocket', vi.fn(function () {
       return { close: vi.fn() };
