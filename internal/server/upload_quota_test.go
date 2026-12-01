@@ -314,3 +314,29 @@ func TestStalledUploadBodyBlocksNothing(t *testing.T) {
 	_ = pw.CloseWithError(io.ErrUnexpectedEOF)
 	<-stalled
 }
+
+// An agent at its pending-upload cap is refused before its body is read: a
+// body that never arrives does not hold the answer back.
+func TestAgentAtQuotaIsRefusedBeforeTheBody(t *testing.T) {
+	f := newAgentUploadFixture(t)
+	f.srv.cfg.MaxPendingUploads = 1
+	f.grant(t, "aria")
+	if res := f.upload(t, "aria", "one.png", schema.MediaTypePNG, pngOfSize(64, 'a')); res.status != http.StatusCreated {
+		t.Fatalf("first upload = %s", res)
+	}
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	done := make(chan fileResp, 1)
+	go func() {
+		done <- f.do(t, "POST", uploadPath("ops", "two.png"), "aria", schema.MediaTypePNG, pr)
+	}()
+	select {
+	case res := <-done:
+		var e schema.Error
+		if res.status != http.StatusTooManyRequests || json.Unmarshal(res.body, &e) != nil || e.Code != quotaCode {
+			t.Errorf("second upload = %s, want 429 %s", res, quotaCode)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("the refusal waited for the body")
+	}
+}

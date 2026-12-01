@@ -66,6 +66,9 @@ func (s *Server) uploadQuota() store.UploadQuota {
 }
 
 func writeUploadQuota(w http.ResponseWriter) {
+	// Close the connection after answering, as a refused size does: the body
+	// may not have been read, and the server would otherwise wait for it.
+	w.Header().Set("Connection", "close")
 	writeError(w, http.StatusTooManyRequests, errUploadQuota.Code, errUploadQuota.Message)
 }
 

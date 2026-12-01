@@ -163,17 +163,16 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !agent {
-		// Agents hold no pending uploads (a post carries its own), so only a
-		// person has an allowance to be past.
-		if reached, err := s.uploadQuotaReached(ctx, caller.ID); err != nil {
-			slog.ErrorContext(ctx, "files: read pending uploads failed", "error", err)
-			writeInternalError(w)
-			return
-		} else if reached {
-			writeUploadQuota(w)
-			return
-		}
+	// An agent that uploads over REST holds pending uploads like a person
+	// (only an MCP post carries its attachments with it and holds none), so
+	// the cap applies to it too, and before its body is read.
+	if reached, err := s.uploadQuotaReached(ctx, caller.ID); err != nil {
+		slog.ErrorContext(ctx, "files: read pending uploads failed", "error", err)
+		writeInternalError(w)
+		return
+	} else if reached {
+		writeUploadQuota(w)
+		return
 	}
 	tooLarge := func() {
 		// Close the connection after answering. Otherwise the server would
@@ -255,8 +254,8 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	// first decision was made before a byte was read, and an upload can take
 	// as long as its sender likes. An agent whose grant was taken away in the
 	// meantime gets the 403 of an agent without one, and no row. Its bytes
-	// are only staged, and are discarded; the upload stays counted against the
-	// agent's budget.
+	// are only staged, and are discarded; nothing was placed, so the upload is
+	// given back to the agent's budget.
 	if agent {
 		_, reason, err := s.agentUploadGrantIn(ctx, caller.ID, routeSubject(r), channel)
 		if err != nil {
