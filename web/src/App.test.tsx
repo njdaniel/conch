@@ -170,9 +170,14 @@ describe('DM credential capability', () => {
       return socket;
     });
     const frame = (doc: unknown) => { act(() => { person?.onmessage?.({ data: JSON.stringify(doc) }); }); };
-    frame(idle);
     fireEvent.click(row);
-    expect(await screen.findByRole('button', { name: 'Call' })).toBeDefined();
+    act(() => { person?.onopen?.(); });
+    const callControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Call' });
+    expect(callControl.disabled).toBe(true);
+    fireEvent.click(callControl);
+    expect(requests.mock.calls.some(([input, init]) => requestPath(input) === '/v1/dms/12/calls' && init?.method === 'POST')).toBe(false);
+    frame(idle);
+    expect(callControl.disabled).toBe(false);
     frame(ring);
     const answerControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Answer' });
     fireEvent.click(answerControl);
@@ -189,21 +194,70 @@ describe('DM credential capability', () => {
     expect(requests.mock.calls.some(([input]) => requestPath(input).endsWith('/session'))).toBe(false);
 
     frame(nextRing);
-    expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
+    const nextAnswer = await screen.findByRole<HTMLButtonElement>('button', { name: 'Answer' });
     act(() => { person?.onclose?.({ code: 1006 }); });
-    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(nextAnswer.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decline' }).disabled).toBe(false);
+    expect(screen.getByText('Reconnecting…').getAttribute('role')).toBe('status');
     const reconnected = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate !== person && candidate.url.includes('/v1/events/person/ws'));
       expect(socket).toBeDefined();
       return socket;
     }, { timeout: 2500 });
-    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Answer' })).toBe(nextAnswer);
     act(() => { reconnected?.onmessage?.({ data: JSON.stringify(nextSnapshot) }); });
-    expect(await screen.findByRole('button', { name: 'Answer' })).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Answer' })).toBe(nextAnswer);
+    expect(screen.queryByText('Reconnecting…')).toBeNull();
     expect(requests.mock.calls.some(([input]) => requestPath(input) === '/v1/calls/current')).toBe(false);
     act(() => { reconnected?.onclose?.({ code: 1008 }); });
     expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+  });
+
+  it('keeps an outgoing ring and sends Cancel over HTTP while the person socket is down', async () => {
+    const sockets = socketsOf();
+    const { call } = fixture<PrivateCallResponseV1>('private-call-response-v1');
+    const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+    const cancelled = { ...fixture<PrivateCallV1>('private-call-v1-cancelled'), role: 'caller' as const };
+    const cancel = vi.fn<Handler>((_auth, init) => {
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      expect(init?.method).toBe('POST');
+      expect(privateCallActionRequestV1(body)).toEqual([]);
+      expect(body).toMatchObject({ revision: call.revision });
+      return json({ call: cancelled });
+    });
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, id: call.caller_id, capabilities: { dm: true } }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
+      '/v1/dms/12/calls': () => json({ calls: [] }),
+      [`/v1/calls/${call.id}/cancel`]: cancel,
+    });
+    render(<App origin={origin} />);
+    signIn();
+    const row = await screen.findByRole('button', { name: /^Grace/ });
+    const person = await waitFor(() => {
+      const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
+      if (socket === undefined) throw new Error('Waiting for the person socket');
+      return socket;
+    });
+    fireEvent.click(row);
+    const dm = within(await screen.findByRole('region', { name: 'Private call controls' }));
+    act(() => { person.onmessage?.({ data: JSON.stringify({ ...idle, call }) }); });
+    const control = dm.getByRole<HTMLButtonElement>('button', { name: 'Cancel' });
+    control.focus();
+    act(() => { person.onclose?.({ code: 1006 }); });
+    expect(dm.getByText('Reconnecting…').getAttribute('role')).toBe('status');
+    expect(dm.getByRole('button', { name: 'Cancel' })).toBe(control);
+    expect(document.activeElement).toBe(control);
+    expect(control.disabled).toBe(false);
+    fireEvent.click(control);
+    expect(control.disabled).toBe(true);
+    await waitFor(() => { expect(control.disabled).toBe(false); });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(dm.queryByRole('alert')).toBeNull();
+    expect(dm.getByRole('button', { name: 'Cancel' })).toBe(control);
   });
 
   it('shows one unavailable result for the server call outcome and DM switch refusal', async () => {

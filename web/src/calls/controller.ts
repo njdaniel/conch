@@ -35,6 +35,7 @@ interface View {
   readonly notices: ReadonlyMap<number, CallNotice>;
   readonly bannerNotice: CallNotice | null;
   readonly available: boolean;
+  readonly stream: 'disconnected' | 'snapshot' | 'live';
   readonly reconnecting: boolean;
   readonly pending: ReadonlySet<string | number>;
   readonly unavailableFor: ReadonlySet<number>;
@@ -42,7 +43,7 @@ interface View {
   readonly problems: ReadonlyMap<string | number, string>;
 }
 
-const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: new Set(), media: 'idle', problems: new Map() };
+const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, stream: 'disconnected', reconnecting: false, pending: new Set(), unavailableFor: new Set(), media: 'idle', problems: new Map() };
 
 // The person stream owns the live view. Each connection starts with a
 // replacement snapshot, then advances each call by revision. HTTP actions
@@ -59,7 +60,6 @@ export class PrivateCalls {
   private capture: AbortController | undefined;
   private closeAlert: (() => void) | undefined;
   private connection = 0;
-  private phase: 'disconnected' | 'snapshot' | 'live' = 'disconnected';
   private dismissedRing: PrivateCallV1 | undefined;
 
   constructor(
@@ -87,7 +87,7 @@ export class PrivateCalls {
     this.update({ available: true });
     this.api.subscribe(this.scope, (event) => {
       if (!binding.signal.aborted) this.receive(event);
-    }, binding.signal);
+    }, binding.signal, () => this.view.current !== null);
     return () => { this.clear(); };
   }
 
@@ -98,7 +98,6 @@ export class PrivateCalls {
     this.closeAlert?.();
     this.closeAlert = undefined;
     this.connection = 0;
-    this.phase = 'disconnected';
     this.dismissedRing = undefined;
     this.calls.clear();
     this.stopHints.clear();
@@ -233,37 +232,36 @@ export class PrivateCalls {
     if ('connecting' in event) {
       if (event.connection > this.connection) {
         this.connection = event.connection;
-        this.phase = 'snapshot';
+        this.update({ stream: 'snapshot' });
       }
       return;
     }
-    if (event.connection !== this.connection || this.phase === 'disconnected') return;
+    if (event.connection !== this.connection || this.view.stream === 'disconnected') return;
     if ('accessLost' in event) {
       this.clear();
       return;
     }
     if ('disconnected' in event) {
-      this.phase = 'disconnected';
       this.closeAlert?.();
       this.closeAlert = undefined;
-      // The request keeps its original deadline while the stream recovers.
+      // Keep the last call and pending HTTP actions while the stream recovers.
+      // A media join in progress can be retried with a fresh grant.
       if (this.view.media === 'joining') this.stopCapture();
-      this.update({ reconnecting: true, media: this.capture === undefined ? 'idle' : this.view.media });
+      this.update({ stream: 'disconnected', reconnecting: true, media: this.capture === undefined ? 'idle' : this.view.media });
       return;
     }
     const { frame } = event;
     if (frame.schema === 'conch.private_call_snapshot.v1') {
-      if (this.phase === 'snapshot' && (frame.call === undefined || this.belongs(frame.call) && live(frame.call))) {
+      if (this.view.stream === 'snapshot' && (frame.call === undefined || this.belongs(frame.call) && live(frame.call))) {
         this.applySnapshot(frame);
       }
-    } else if (this.phase === 'live') {
+    } else if (this.view.stream === 'live') {
       if (frame.schema === 'conch.private_call_stop_ringing.v1') this.stopRinging(frame);
       else this.record(frame.call);
     }
   }
 
   private applySnapshot(frame: PrivateCallSnapshotV1): void {
-    this.phase = 'live';
     const call = frame.call ?? null;
     const previous = this.view.current ?? this.dismissedRing;
     // Refresh an open DM on recovery even if this tab never saw the ring.
@@ -283,7 +281,7 @@ export class PrivateCalls {
     this.stopHints.clear();
     this.dismissedRing = undefined;
     if (call !== null) this.calls.set(call.id, call);
-    this.setCurrent(call, { ...changes, reconnecting: false });
+    this.setCurrent(call, { ...changes, stream: 'live', reconnecting: false });
     for (const conversation of refresh) void this.loadHistory(conversation);
   }
 
@@ -317,7 +315,7 @@ export class PrivateCalls {
   }
 
   async invite(conversation: number): Promise<void> {
-    if (this.view.current !== null || this.view.reconnecting) return;
+    if (this.view.current !== null || this.view.stream !== 'live') return;
     const request = { action_id: newClientNonce() };
     await this.request(conversation, null, async (signal) => {
       const reply = await this.api.invite(this.scope, conversation, request, signal);
@@ -427,7 +425,7 @@ export class PrivateCalls {
   }
 
   private isCurrent(call: PrivateCallV1): boolean {
-    return !this.view.reconnecting && sameRevision(this.view.current, call);
+    return sameRevision(this.view.current, call);
   }
 
   async join(call: PrivateCallV1, channelVoiceBusy: () => boolean, leaveVoice?: () => Promise<void>): Promise<void> {

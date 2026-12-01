@@ -59,7 +59,7 @@ import { privateCallAPI } from './calls/api';
 import { PrivateCalls } from './calls/controller';
 import { dmApi } from './dm/api';
 import { fixture } from './dm/testkit';
-import type { PrivateCallSnapshotV1 } from './schema/generated';
+import type { PrivateCallResponseV1, PrivateCallSnapshotV1 } from './schema/generated';
 import { firstDelay, silenceTimeout } from './state/feed';
 
 afterEach(async () => {
@@ -187,8 +187,15 @@ describe.each(['headers', 'success body', 'refusal body'])('private call deadlin
     const fetch = vi.fn<typeof globalThis.fetch>(() => response);
     vi.stubGlobal('fetch', fetch);
     vi.useFakeTimers();
-    const calls = new PrivateCalls({ origin: 'https://conch.example.test', account: member.id },
-      { ...privateCallAPI, subscribe: () => undefined }, undefined, () => undefined);
+    const scope = { origin: 'https://conch.example.test', account: member.id };
+    const frame = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+    const calls = new PrivateCalls(scope, {
+      ...privateCallAPI,
+      subscribe: (_scope, receive) => {
+        receive({ scope, connection: 1, connecting: true });
+        receive({ scope, connection: 1, frame });
+      },
+    }, undefined, () => undefined);
     const stop = calls.start();
     try {
       const done = vi.fn();
@@ -256,6 +263,48 @@ it('recovers a silent person socket with a replacement call snapshot', async () 
     expect(fetch).toHaveBeenCalledTimes(2);
   } finally {
     binding.abort();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { view: 'a live call', delays: [1000, 2000, 3000, 3000], live: true },
+  { view: 'an idle snapshot', delays: [1000, 2000, 4000, 8000], live: false },
+])('uses the expected reconnect delays while holding $view', async ({ delays, live }) => {
+  await signedInFrom(window.sessionStorage, memberToken);
+  vi.stubGlobal('fetch', () => Promise.resolve(json({ ticket: 'conch_wst_T', expires_at: '2026-10-14T10:00:00Z' }, 201)));
+  const sockets: Socket[] = [];
+  class Socket {
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    onclose?: (event: { code: number }) => void;
+    close() {}
+    constructor() { sockets.push(this); }
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  vi.useFakeTimers();
+  const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+  const { call } = fixture<PrivateCallResponseV1>('private-call-response-v1');
+  const scope = { origin: 'https://conch.example.test', account: call.caller_id };
+  const calls = new PrivateCalls(scope, privateCallAPI, undefined, () => undefined);
+  const stop = calls.start();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]?.onopen?.();
+    sockets[0]?.onmessage?.({ data: JSON.stringify(live ? { ...idle, call } : idle) });
+    expect(calls.snapshot().current).toEqual(live ? call : null);
+    await vi.advanceTimersByTimeAsync(silenceTimeout);
+    expect(calls.snapshot().reconnecting).toBe(true);
+    for (const [index, delay] of delays.entries()) {
+      if (index !== 0) sockets[index]?.onclose?.({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(sockets).toHaveLength(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(index + 2);
+    }
+    expect(calls.snapshot().current).toEqual(live ? call : null);
+  } finally {
+    stop();
     vi.useRealTimers();
   }
 });

@@ -69,19 +69,29 @@ const validGrant = () => ({ ...session, identity: 'p5', expires_at: new Date(Dat
 
 type TestEvent = CallEvent extends infer E ? E extends CallEvent ? Omit<E, 'connection'> : never : never;
 
-function fakeAPI() {
+function fakeAPI({ initialSnapshot = true } = {}) {
   const subscribers: ((event: CallEvent) => void)[] = [];
+  const connections = new Map<string, number>();
+  const scopeKey = (scope: CallScope) => JSON.stringify([scope.origin, scope.account]);
   const api = {
-    subscribe: vi.fn<PrivateCallAPI['subscribe']>((_scope, receive) => { subscribers.push(receive); }),
+    subscribe: vi.fn<PrivateCallAPI['subscribe']>((scope, receive) => {
+      subscribers.push(receive);
+      if (initialSnapshot) {
+        const key = scopeKey(scope);
+        const connection = connections.get(key) ?? 1;
+        connections.set(key, connection);
+        receive({ scope, connection, connecting: true });
+        receive({ scope, connection, frame: idle });
+      }
+    }),
     invite: vi.fn<PrivateCallAPI['invite']>().mockResolvedValue(ok(outgoing)),
     action: vi.fn<PrivateCallAPI['action']>().mockResolvedValue(ok(accepted)),
     history: vi.fn<PrivateCallAPI['history']>().mockResolvedValue({ calls: [] }),
     session: vi.fn<NonNullable<PrivateCallAPI['session']>>().mockImplementation(() => Promise.resolve(validGrant())),
   };
-  const connections = new Map<string, number>();
   const emit = (event: TestEvent) => {
     const { scope } = event;
-    const key = JSON.stringify([scope.origin, scope.account]);
+    const key = scopeKey(scope);
     let connection = connections.get(key) ?? 0;
     const send = (doc: TestEvent) => { for (const receive of subscribers) receive({ ...doc, connection }); };
     act(() => {
@@ -256,10 +266,11 @@ describe('private call controls', () => {
     emit({ scope: callee, frame: ringing });
     expect(button('Answer')).toBeDefined();
     expect(status()).toBe('Call unavailable');
-    // Disconnect reveals the DM status while recovery is waiting for a snapshot.
+    // The held ring stays in the banner while recovery waits for a snapshot.
     emit({ scope: callee, disconnected: true });
     rerender(page(conversationId));
-    expect(status()).toBe('');
+    expect(button('Answer').disabled).toBe(false);
+    expect(screen.queryByText('Call unavailable')).toBeNull();
     emit({ scope: callee, frame: idle });
     emit({ scope: callee, frame: { ...active, call: cancelled } });
     expect(status()).toBe('Call cancelled');
@@ -822,7 +833,7 @@ describe('private call controls', () => {
     { control: 'Cancel', scope: caller, call: outgoing.call, reply: ok({ call: { ...cancelled, role: 'caller' } }), status: 'Call cancelled' },
     { control: 'Hang up', scope: caller, call: { ...active.call, role: 'caller' as const }, reply: ok({ call: ended }), status: 'Call ended' },
     { control: 'Call', scope: caller, call: undefined, reply: ok(outgoing), status: 'Calling…' },
-  ])('keeps $control pending on equal-revision snapshots', async ({ control, scope, call, reply, status }) => {
+  ])('keeps $control pending across disconnects and equal-revision snapshots', async ({ control, scope, call, reply, status }) => {
     const { api, emit, state } = fakeAPI();
     const pending = deferred<CallReply>();
     api.invite.mockReturnValueOnce(pending.promise);
@@ -831,7 +842,10 @@ describe('private call controls', () => {
     // An invite is keyed by the DM, so its replay is the same idle snapshot.
     const frame = { ...idle, ...(call === undefined ? {} : { call }), taken_at: outgoing.call.created_at };
     emit({ scope, frame });
+    if (control !== 'Call') emit({ scope, disconnected: true });
+    expect(button(control).disabled).toBe(false);
     click(control);
+    expect(button(control).disabled).toBe(true);
     emit({ scope, frame });
     expect(button(control).disabled).toBe(true);
     emit({ scope, disconnected: true });
@@ -959,7 +973,7 @@ describe('private call controls', () => {
   });
 
   it('keeps the replacement snapshot when callbacks from an old socket arrive', async () => {
-    const { api, subscribers } = fakeAPI();
+    const { api, subscribers } = fakeAPI({ initialSnapshot: false });
     render(controls(api));
     const receive = (event: CallEvent) => { act(() => { subscribers[0]?.(event); }); };
     receive({ scope: callee, connection: 1, connecting: true });
@@ -967,11 +981,11 @@ describe('private call controls', () => {
     expect(button('Answer').disabled).toBe(false);
     receive({ scope: callee, connection: 1, disconnected: true });
     receive({ scope: callee, connection: 1, frame: snapshot });
-    expect(button('Call').disabled).toBe(true);
+    expect(button('Answer').disabled).toBe(false);
     receive({ scope: callee, connection: 2, connecting: true });
     // The new connection needs its first call frame to be a snapshot.
-    receive({ scope: callee, connection: 2, frame: ringing });
-    expect(button('Call').disabled).toBe(true);
+    receive({ scope: callee, connection: 2, frame: active });
+    expect(button('Answer').disabled).toBe(false);
     receive({ scope: callee, connection: 2, frame: { ...idle, call: next } });
     expect(button('Answer').disabled).toBe(false);
     receive({ scope: callee, connection: 1, frame: active });
@@ -1164,7 +1178,7 @@ describe('private call controls', () => {
     emit({ scope: callee, frame: { ...idle, call: accepted.call } });
 
     const banner = screen.getByRole('region', { name: 'Private call' });
-    expect(within(banner).getByRole('status').textContent).toBe('Call accepted');
+    expect(within(banner).getAllByRole('status').map((status) => status.textContent)).toContain('Call accepted');
     const ended = history.calls[0];
     if (ended === undefined) throw new Error('missing ended fixture');
     api.action.mockResolvedValue(ok({ call: ended }));
@@ -1288,7 +1302,7 @@ describe('private call controls', () => {
   });
 
   it('keeps an active call when a duplicate snapshot, older frame, hint or reply arrives', async () => {
-    const { api, subscribers } = fakeAPI();
+    const { api, subscribers } = fakeAPI({ initialSnapshot: false });
     const reply = deferred<CallReply>();
     api.action.mockReturnValueOnce(reply.promise);
     render(controls(api));
@@ -1312,10 +1326,10 @@ describe('private call controls', () => {
     const failures: { seed: number; scenario: number; errors: string[] }[] = [];
     for (let seed = 1; seed <= 1024; seed++) {
       const random = seededRandom(seed);
-      const scenario = seed % 4;
-      const role = scenario === 0 || (scenario === 3 && random(2) === 0) ? 'callee' : 'caller';
+      const scenario = seed % 5;
+      const role = scenario === 0 || (scenario >= 3 && random(2) === 0) ? 'callee' : 'caller';
       const scope = role === 'callee' ? callee : caller;
-      const { api, subscribers } = fakeAPI();
+      const { api, subscribers } = fakeAPI({ initialSnapshot: false });
       let controller!: PrivateCalls;
       const alert = () => undefined;
       const media = { connect: async () => {} };
@@ -1346,10 +1360,12 @@ describe('private call controls', () => {
       api.history.mockImplementation(() => Promise.resolve({ calls: visible ? [...finished.values()] : [] }));
 
       // The oracle folds delivered frames only. The server's sampled snapshot,
-      // queued revisions and credential projection are modeled separately.
+      // post-commit callbacks, queued revisions and credential projection are
+      // modeled separately.
       type Frame = Extract<CallEvent, { frame: unknown }>['frame'];
       let delivered: Frame[] = [];
       let reconnecting = false;
+      let synchronized = false;
       let connection = 0;
       const expectedView = () => delivered.reduce<PrivateCallV1 | null>((call, frame) => {
         if (frame.schema === idle.schema) return frame.call ?? null;
@@ -1366,16 +1382,19 @@ describe('private call controls', () => {
         check(`${label} view`, () => {
           expect(controller.snapshot().current).toEqual(expected);
           expect(controller.snapshot().pending).toEqual(pending);
+          expect(controller.snapshot().stream === 'live').toBe(synchronized);
         });
         check(`${label} controls`, () => {
-          const names = reconnecting || expected === null ? (inDM ? ['Call'] : [])
+          const names = expected === null ? (inDM ? ['Call'] : [])
             : expected.state === 'ringing' ? (role === 'caller' ? ['Cancel'] : ['Answer', 'Decline'])
               : [...(expected.selected_here ? ['Join call'] : []), 'Hang up'];
           const controls = [...container.querySelectorAll<HTMLButtonElement>('button')]
             .filter((button) => button.textContent !== 'Dismiss');
           expect(controls.map((button) => [button.textContent, button.disabled])).toEqual(
-            names.map((name) => [name, reconnecting || pending.has(expected?.id ?? conversationId)]),
+            names.map((name) => [name, name === 'Call' && !synchronized || pending.has(expected?.id ?? conversationId)]),
           );
+          const statuses = [...container.querySelectorAll('[role="status"]')];
+          expect(statuses.some((status) => status.textContent === 'Reconnecting…')).toBe(reconnecting && expected !== null);
         });
       };
 
@@ -1390,6 +1409,7 @@ describe('private call controls', () => {
       const subscribe = () => step('new socket', () => {
         const sampled = visible ? current : undefined;
         stream = { initial: { ...idle, taken_at: new Date(now).toISOString(), call: sampled }, seen: sampled, queued: [], opened: false };
+        synchronized = false;
         receive({ scope, connection: ++connection, connecting: true });
       });
       const open = () => {
@@ -1401,6 +1421,7 @@ describe('private call controls', () => {
           if (frame.schema === idle.schema) {
             delivered = [];
             reconnecting = false;
+            synchronized = true;
           }
           delivered.push(frame);
           receive({ scope, connection, frame });
@@ -1414,6 +1435,7 @@ describe('private call controls', () => {
         await step('disconnect drops socket tail', () => {
           stream = undefined;
           reconnecting = true;
+          synchronized = false;
           receive({ scope, connection, disconnected: true });
         });
       };
@@ -1421,7 +1443,13 @@ describe('private call controls', () => {
         now = Math.max(now + 1, Date.parse(call.ended_at ?? call.created_at));
         current = call.ended_at === undefined ? call : undefined;
         if (call.ended_at !== undefined) finished.set(call.id, call);
+      };
+      const enqueue = (call: PrivateCallV1) => {
         stream?.queued.push(call);
+      };
+      const commitAndEnqueue = (call: PrivateCallV1) => {
+        commit(call);
+        enqueue(call);
       };
       const latest = (id: string) => current?.id === id ? current : finished.get(id);
       const flush = async (afterHint?: () => 'drop-tail' | undefined) => {
@@ -1466,25 +1494,25 @@ describe('private call controls', () => {
         if (scenario === 0) {
           // Answer A in the lobby. The replacement socket samples B while
           // A's successful Answer reply can still arrive before that snapshot.
-          commit(ring);
+          commitAndEnqueue(ring);
           await subscribe();
           open();
           await initial();
           await send('answer');
-          commit(answered);
+          commitAndEnqueue(answered);
           if (random(2) === 0) await flush(() => 'drop-tail');
           await reconnect();
           const timing = random(6);
           if (timing === 0) await reply(answered);
-          commit({ ...terminal, revision: answered.revision + 1, ended_at: '2026-11-19T10:00:30.000Z' });
-          commit(secondRing);
+          commitAndEnqueue({ ...terminal, revision: answered.revision + 1, ended_at: '2026-11-19T10:00:30.000Z' });
+          commitAndEnqueue(secondRing);
           await subscribe();
           open();
           if (timing >= 2) await reply(answered);
           await initial();
           if (timing === 1) await reply(answered);
           if (random(2) === 0) {
-            commit({ ...answered, id: secondRing.id, created_at: secondRing.created_at, join_deadline: secondRing.ring_deadline });
+            commitAndEnqueue({ ...answered, id: secondRing.id, created_at: secondRing.created_at, join_deadline: secondRing.ring_deadline });
             await flush();
           }
         } else if (scenario === 1) {
@@ -1494,10 +1522,10 @@ describe('private call controls', () => {
           open();
           await initial();
           await send('invite');
-          commit(ring);
+          commitAndEnqueue(ring);
           await navigate(false);
           await reconnect();
-          commit(terminal);
+          commitAndEnqueue(terminal);
           const timing = random(6);
           if (timing === 0) await reply(ring);
           await subscribe();
@@ -1507,40 +1535,42 @@ describe('private call controls', () => {
           if (timing >= 2) await reply(ring);
           await navigate(true);
         } else if (scenario === 2) {
-          // The server sampled idle before A existed. Delivery of the HTTP
-          // reply may precede even the browser's open callback.
+          // A sibling starts A after the server samples idle. A new invite
+          // waits for that snapshot even if the browser has opened the socket.
           await subscribe();
-          await send('invite');
-          commit(ring);
-          const timing = random(6);
-          if (timing >= 2) await reply(ring);
+          await step('invite before open', () => { void controller.invite(conversationId); });
           open();
+          await step('invite before snapshot', () => { void controller.invite(conversationId); });
+          expect(api.invite).not.toHaveBeenCalled();
+          commitAndEnqueue(ring);
           await initial();
-          if (timing === 0) await reply(ring);
+          await send('invite');
+          const replyBeforeRing = random(2) === 0;
+          if (replyBeforeRing) await reply(ring);
           await flush();
-          if (timing === 1) await reply(ring);
+          if (!replyBeforeRing) await reply(ring);
           if (random(2) === 0) {
-            commit(answered);
+            commitAndEnqueue(answered);
             if (random(2) === 0) await flush();
-            commit(connected);
+            commitAndEnqueue(connected);
             await flush();
           }
-        } else {
+        } else if (scenario === 3) {
           // Losing directory visibility allows revisions of a seen ID on
           // this connection, but omits the same call in a reconnect snapshot.
-          commit(ring);
+          commitAndEnqueue(ring);
           await subscribe();
           open();
           await initial();
           visible = false;
-          commit(answered);
+          commitAndEnqueue(answered);
           const restoreWithSnapshot = random(2) === 0;
           if (restoreWithSnapshot) {
             const timing = random(role === 'callee' ? 3 : 2);
             if (timing === 0) await flush();
-            if (timing < 2) commit(connected);
+            if (timing < 2) commitAndEnqueue(connected);
             await flush(() => {
-              if (timing === 2) commit(connected);
+              if (timing === 2) commitAndEnqueue(connected);
               return undefined;
             });
           } else {
@@ -1557,13 +1587,38 @@ describe('private call controls', () => {
             open();
             await initial();
           } else {
-            commit(connected);
+            commitAndEnqueue(connected);
             await flush();
           }
           if (random(2) === 0) {
-            commit(project(ended));
+            commitAndEnqueue(project(ended));
             await flush();
           }
+        } else {
+          // Lose the socket mid-ring. Both the wait and the replacement
+          // socket's handshake keep A's controls until its snapshot arrives.
+          commitAndEnqueue(ring);
+          await subscribe();
+          open();
+          await initial();
+          await reconnect();
+          await subscribe();
+          open();
+          await initial();
+
+          // A ends before B starts, but the post-commit callbacks can enqueue
+          // in either order. Once the socket sends B, it suppresses A's terminal frame.
+          const cancelledRing = project(cancelled);
+          commit(cancelledRing);
+          commit(secondRing);
+          const replacementFirst = random(2) === 0;
+          const first = replacementFirst ? secondRing : cancelledRing;
+          const last = replacementFirst ? cancelledRing : secondRing;
+          enqueue(first);
+          if (random(2) === 0) await flush();
+          enqueue(last);
+          await flush();
+          expect(delivered.some((frame) => frame.schema === active.schema && frame.call.id === ring.id)).toBe(!replacementFirst);
         }
         check('server truth after final delivery', () => {
           const serverView = stream?.seen;
@@ -1578,7 +1633,7 @@ describe('private call controls', () => {
       }
       if (errors.length > 0) failures.push({ seed, scenario, errors });
     }
-    const counts = Array.from({ length: 4 }, (_, scenario) => failures.filter((failure) => failure.scenario === scenario).length);
+    const counts = Array.from({ length: 5 }, (_, scenario) => failures.filter((failure) => failure.scenario === scenario).length);
     const examples = counts.flatMap((_, scenario) => failures.find((failure) => failure.scenario === scenario) ?? []);
     expect(failures, `${String(failures.length)} failed seeds by scenario [${counts.join(', ')}]
 ${JSON.stringify(examples, null, 2)}`)
