@@ -4,7 +4,7 @@ import type { PrivateCallV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
 import type { CallScope, PrivateCallAPI, PrivateCallMedia } from './api';
-import { incoming, PrivateCalls } from './controller';
+import { incoming, PrivateCalls, type CallNotice } from './controller';
 
 export interface PrivateCallOptions {
   readonly api: PrivateCallAPI;
@@ -66,7 +66,8 @@ const outcome: Record<PrivateCallV1['state'], string> = {
   failed: 'Call failed',
 };
 
-function describeOutcome(call: PrivateCallV1): string {
+function describeOutcome(call: CallNotice): string {
+  if (call.state === 'unknown') return outcome.ended;
   return call.state === 'missed' && call.role === 'caller' ? 'Call went unanswered' : outcome[call.state];
 }
 
@@ -117,7 +118,7 @@ export function PrivateCallBanner({ conversationId, nameOf, restoreFocus }: {
   readonly restoreFocus?: (opener: HTMLElement | null) => void;
 }) {
   const context = useContext(Calls);
-  const [dismissed, setDismissed] = useState<PrivateCallV1 | null>(null);
+  const [dismissed, setDismissed] = useState<CallNotice | null>(null);
   if (context === null || !context.view.available) return null;
 
   const { current, bannerNotice: notice, reconnecting } = context.view;

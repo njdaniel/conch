@@ -4,7 +4,7 @@ import { errorV0, type ErrorV0 } from '../schema/error';
 import {
   listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallSnapshotV1,
   type InvitePrivateCallRequestV1, type ListPrivateCallsResponseV1, type PrivateCallActionRequestV1,
-  type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallSessionV1,
+  type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallSessionV1, type PrivateCallSnapshotV1,
 } from '../schema/generated';
 import { fromServer } from '../schema/validate';
 import { Feed } from '../state/feed';
@@ -35,6 +35,8 @@ export interface PrivateCallAPI {
   // Each subscription delivers validated frames in stream order, with a
   // snapshot on reconnect. Access loss ends this signed-in binding.
   subscribe(scope: CallScope, receive: (event: CallEvent) => void, signal: AbortSignal): void;
+  // An idle snapshot omits call. A null response means access was lost.
+  current(scope: CallScope, signal: AbortSignal): Promise<PrivateCallSnapshotV1 | null>;
   invite(scope: CallScope, conversation: number, request: InvitePrivateCallRequestV1, signal: AbortSignal): Promise<CallReply>;
   action(scope: CallScope, call: string, action: CallAction, request: PrivateCallActionRequestV1, signal: AbortSignal): Promise<CallReply>;
   history(scope: CallScope, conversation: number, signal: AbortSignal): Promise<ListPrivateCallsResponseV1 | null>;
@@ -82,6 +84,13 @@ async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateC
   return { kind: 'failed' };
 }
 
+async function readCurrent(_scope: CallScope, signal: AbortSignal): Promise<PrivateCallSnapshotV1 | null> {
+  const result = await dmTransport.read(call('currentPrivateCall'), privateCallSnapshotV1, signal);
+  if (result.ok) return result.value;
+  if (result.failure === 'unauthorized' || result.code === 'own_sign_in_required') return null;
+  throw new Error('Current call is unavailable');
+}
+
 export const privateCallAPI: PrivateCallAPI = {
   subscribe(scope, receive, signal) {
     let recovery: AbortController | undefined;
@@ -113,11 +122,13 @@ export const privateCallAPI: PrivateCallAPI = {
         const read = new AbortController();
         recovery = read;
         void withRequestDeadline(
-          (signal) => dmTransport.read(call('currentPrivateCall'), privateCallSnapshotV1, signal), undefined, read.signal,
-        ).then((result) => {
-          if (read.signal.aborted || result === undefined) return;
-          if (result.ok) receive({ scope, frame: result.value });
-          else if (result.failure === 'unauthorized' || result.code === 'own_sign_in_required') receive({ scope, accessLost: true });
+          (signal) => readCurrent(scope, signal), undefined, read.signal,
+        ).then((frame) => {
+          if (read.signal.aborted || frame === undefined) return;
+          if (frame === null) receive({ scope, accessLost: true });
+          else receive({ scope, frame });
+        }).catch(() => {
+          // The socket will retry and supply its own snapshot.
         });
       },
     });
@@ -127,6 +138,7 @@ export const privateCallAPI: PrivateCallAPI = {
     }, { once: true });
     if (!signal.aborted) feed.start();
   },
+  current: readCurrent,
   invite: (_scope, conversation, request, signal) => send(call('invitePrivateCall', { conversation }), request, signal),
   action: (_scope, id, action, request, signal) => send(call(commands[action], { call: id }), request, signal),
   async history(_scope, conversation, signal) {

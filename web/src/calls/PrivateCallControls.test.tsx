@@ -69,6 +69,7 @@ function fakeAPI() {
   const subscribers: ((event: CallEvent) => void)[] = [];
   const api = {
     subscribe: vi.fn<PrivateCallAPI['subscribe']>((_scope, receive) => { subscribers.push(receive); }),
+    current: vi.fn<PrivateCallAPI['current']>().mockResolvedValue(idle),
     invite: vi.fn<PrivateCallAPI['invite']>().mockResolvedValue(ok(outgoing)),
     action: vi.fn<PrivateCallAPI['action']>().mockResolvedValue(ok(accepted)),
     history: vi.fn<PrivateCallAPI['history']>().mockResolvedValue({ calls: [] }),
@@ -850,20 +851,24 @@ describe('private call controls', () => {
 
   it.each(['frame', 'snapshot'] as const)('keeps Cancel and then shows Hang up when a late idle snapshot precedes acceptance by %s', async (source) => {
     const { api, emit } = fakeAPI();
+    const read = deferred<typeof idle>();
+    api.current.mockReturnValueOnce(read.promise);
     render(controls(api, caller));
     click('Call');
     await screen.findByText('Calling…');
 
     // The socket took its snapshot before the invite in the same server millisecond.
-    emit({ scope: caller, frame: { ...idle, taken_at: outgoing.call.created_at } });
+    const frame = { ...idle, taken_at: outgoing.call.created_at };
+    emit({ scope: caller, frame });
+    emit({ scope: caller, frame });
     expect(button('Cancel').disabled).toBe(false);
-    expect(api.history).toHaveBeenCalledTimes(2);
-    await act(async () => {});
+    expect(api.current).toHaveBeenCalledExactlyOnceWith(caller, expect.any(AbortSignal));
+    await act(async () => { read.resolve({ ...frame, call: outgoing.call }); await read.promise; });
     emit({ scope: caller, frame: { ...active, call: outgoing.call } });
     expect(button('Cancel').disabled).toBe(false);
 
     const call = { ...accepted.call, role: 'caller' as const };
-    emit({ scope: caller, frame: source === 'frame' ? { ...active, call } : { ...idle, call } });
+    emit({ scope: caller, frame: source === 'frame' ? { ...active, call } : { ...idle, taken_at: '2026-11-19T10:00:15.000Z', call } });
     expect(screen.getByText('Call accepted')).toBeDefined();
     expect(button('Hang up').disabled).toBe(false);
     emit({ scope: caller, frame: { ...active, call: outgoing.call } });
@@ -871,7 +876,77 @@ describe('private call controls', () => {
     expect(button('Hang up').disabled).toBe(false);
   });
 
-  it('retires an omitted call only after the DM history read confirms it ended', async () => {
+  it('clears an expired outgoing ring on reconnect and allows a new call while history is pending', async () => {
+    const { api, emit } = fakeAPI();
+    const recovered = deferred<typeof history>();
+    const nextInvite = deferred<CallReply>();
+    api.invite.mockResolvedValueOnce(ok(outgoing)).mockReturnValueOnce(nextInvite.promise);
+    render(controls(api, caller));
+    click('Call');
+    await screen.findByText('Calling…');
+    emit({ scope: caller, disconnected: true });
+    api.history.mockReturnValueOnce(recovered.promise);
+    emit({ scope: caller, frame: { ...idle, taken_at: '2026-11-19T10:00:41.000Z' } });
+
+    expect(screen.queryByText('Calling…')).toBeNull();
+    expect(screen.getByText('Call ended')).toBeDefined();
+    expect(button('Call').disabled).toBe(false);
+    expect(api.current).not.toHaveBeenCalled();
+    click('Call');
+    expect(api.invite).toHaveBeenCalledTimes(2);
+
+    await act(async () => { recovered.resolve({ calls: [] }); await recovered.promise; });
+    expect(screen.getByText('Call ended')).toBeDefined();
+    expect(screen.queryByText('Call went unanswered')).toBeNull();
+    expect(screen.queryByRole('list', { name: 'Missed calls' })).toBeNull();
+    await act(async () => {
+      nextInvite.resolve(ok({ call: { ...next, role: 'caller', selected_here: true } }));
+      await nextInvite.promise;
+    });
+    expect(await screen.findByText('Calling…')).toBeDefined();
+  });
+
+  it('clears the call when the follow-up current read is idle in the same server millisecond', async () => {
+    const { api, emit } = fakeAPI();
+    const read = deferred<typeof idle>();
+    api.current.mockReturnValueOnce(read.promise);
+    render(controls(api, caller));
+    click('Call');
+    await screen.findByText('Calling…');
+    const frame = { ...idle, taken_at: outgoing.call.created_at };
+    emit({ scope: caller, frame });
+    expect(button('Cancel').disabled).toBe(false);
+    await act(async () => { read.resolve(frame); await read.promise; });
+    expect(screen.queryByText('Calling…')).toBeNull();
+    expect(screen.getByText('Call ended')).toBeDefined();
+    expect(button('Call').disabled).toBe(false);
+    expect(api.current).toHaveBeenCalledOnce();
+  });
+
+  it('checks current state when an idle snapshot is newer than creation but predates acceptance', async () => {
+    const { api, emit } = fakeAPI();
+    const read = deferred<typeof idle>();
+    api.current.mockReturnValueOnce(read.promise);
+    render(controls(api, callee));
+    emit({ scope: callee, frame: { ...active, call: accepted.call } });
+    emit({ scope: callee, disconnected: true });
+    api.history.mockResolvedValueOnce(history);
+    emit({ scope: callee, frame: idle });
+    // A history result can arrive before the current read settles liveness.
+    await act(async () => {});
+    expect(button('Hang up').disabled).toBe(false);
+    expect(api.current).toHaveBeenCalledOnce();
+
+    // An active update arrived while the read was in flight. The older
+    // response can no longer settle the revision the UI holds.
+    emit({ scope: callee, frame: active });
+    await act(async () => { read.resolve(idle); await read.promise; });
+    expect(screen.getByText('Call in progress')).toBeDefined();
+    expect(button('Hang up').disabled).toBe(false);
+    expect(api.current).toHaveBeenCalledOnce();
+  });
+
+  it('clears an omitted active call immediately and blocks later live replays', async () => {
     const { api, emit } = fakeAPI();
     const recovered = deferred<typeof history>();
     render(
@@ -879,19 +954,25 @@ describe('private call controls', () => {
         <PrivateCallBanner />
       </PrivateCallProvider>,
     );
-    emit({ scope: caller, frame: { ...active, call: { ...active.call, role: 'caller' } } });
+    emit({ scope: caller, frame: { ...idle, call: { ...active.call, role: 'caller' } } });
     api.history.mockReturnValueOnce(recovered.promise);
     emit({ scope: caller, frame: { ...idle, taken_at: ended.ended_at ?? idle.taken_at } });
 
     expect(api.history).toHaveBeenCalledExactlyOnceWith(caller, conversationId, expect.any(AbortSignal));
-    expect(button('Hang up').disabled).toBe(false);
+    expect(api.current).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Call ended');
+
+    // A live replay cannot revive the attempt while its history is loading.
+    const replay = { ...active.call, role: 'caller' as const, revision: ended.revision + 1 };
+    emit({ scope: caller, frame: { ...active, call: replay } });
+    expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
+
     await act(async () => { recovered.resolve({ calls: [ended] }); await recovered.promise; });
     expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Call ended');
 
-    // Even a higher revision cannot revive an explicitly terminal attempt.
-    const replay = { ...active.call, role: 'caller' as const, revision: ended.revision + 1 };
-    emit({ scope: caller, frame: { ...active, call: replay } });
+    // A snapshot listing the stale attempt cannot revive it either.
     emit({ scope: caller, frame: { ...idle, taken_at: '2026-11-19T10:08:00.000Z', call: replay } });
     expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
     expect(screen.getByRole('status').textContent).toBe('Call ended');
@@ -1110,7 +1191,7 @@ describe('private call controls', () => {
     expect(screen.queryByRole('button', { name: action })).toBeNull();
   });
 
-  it('applies a delayed Answer reply after an idle snapshot until history confirms the call ended', async () => {
+  it('keeps an Answer request pending after the snapshot clears its ring and uses history for the outcome', async () => {
     const { api, emit } = fakeAPI();
     const answer = deferred<CallReply>();
     const finished = deferred<typeof history>();
@@ -1124,17 +1205,17 @@ describe('private call controls', () => {
     );
     emit({ scope: callee, frame: ringing });
     click('Answer');
-    emit({ scope: callee, frame: stopped });
-    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
     emit({ scope: callee, frame: { ...idle, taken_at: '2026-11-19T10:08:00.000Z' } });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Call ended');
     expect(api.history).toHaveBeenCalledExactlyOnceWith(callee, conversationId, expect.any(AbortSignal));
     expect(api.action.mock.calls[0]?.[4].aborted).toBe(false);
     await act(async () => { answer.resolve(ok(accepted)); await answer.promise; });
-    expect(button('Join call').disabled).toBe(false);
-    expect(api.session).not.toHaveBeenCalled();
-    await act(async () => { finished.resolve(history); await finished.promise; });
     expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
-    expect(screen.getByRole('status').textContent).toBe('Call ended');
+    expect(api.session).not.toHaveBeenCalled();
+    await act(async () => { finished.resolve({ calls: [cancelled] }); await finished.promise; });
+    expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
+    expect(screen.getByRole('status').textContent).toBe('Call cancelled');
   });
 
   it('ignores an unseen late ring after an idle snapshot and keeps a missed call in the DM history', async () => {
