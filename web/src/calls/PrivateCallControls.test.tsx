@@ -193,6 +193,62 @@ describe('private call controls', () => {
     });
   });
 
+  it('clears a refused invite when a newer incoming call starts in that DM', async () => {
+    const refusedAt = Date.parse(ringing.call.created_at) - 1_000;
+    vi.spyOn(Date, 'now').mockReturnValue(refusedAt);
+    const { api, emit } = fakeAPI();
+    // The transport reports an invite refused by voice policy as unavailable.
+    api.invite.mockResolvedValue({ kind: 'unavailable' });
+    const otherDM = conversationId + 1;
+    const page = (dm: number) => (
+      <PrivateCallProvider scope={callee} options={{ api }} channelVoice={noVoice}>
+        <PrivateCallBanner conversationId={dm} />
+        <DMCallControls conversationId={dm} />
+      </PrivateCallProvider>
+    );
+    const status = () => within(screen.getByRole('region', { name: 'Private call controls' })).getByRole('status').textContent;
+    const { rerender } = render(page(conversationId));
+    click('Call');
+    await screen.findByText('Call unavailable');
+    const earlier = { ...declined, id: 'earlier-attempt', role: 'callee' as const,
+      created_at: new Date(refusedAt - 40_000).toISOString(), ended_at: new Date(refusedAt + 500).toISOString() };
+    emit({ scope: callee, frame: { ...active, call: earlier } });
+    expect(status()).toBe('Call unavailable');
+    rerender(page(otherDM));
+    click('Call');
+    await screen.findByText('Call unavailable');
+
+    emit({ scope: callee, frame: ringing });
+    expect(button('Answer')).toBeDefined();
+    expect(status()).toBe('Call unavailable');
+    emit({ scope: callee, frame: stopped });
+    rerender(page(conversationId));
+    expect(status()).toBe('Call declined');
+    emit({ scope: callee, frame: { ...active, call: cancelled } });
+    expect(status()).toBe('Call cancelled');
+    rerender(page(otherDM));
+    expect(status()).toBe('Call unavailable');
+  });
+
+  it.each(['before', 'after'] as const)('prefers a newer revision that arrives %s a call-bound refusal', async (order) => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(ringing.call.created_at) + 1_000);
+    const { api, emit } = fakeAPI();
+    const reply = deferred<CallReply>();
+    api.action.mockReturnValue(reply.promise);
+    render(controls(api));
+    emit({ scope: callee, frame: ringing });
+    click('Decline');
+    const cancellation = { scope: callee, frame: { ...active, call: cancelled } };
+    if (order === 'before') emit(cancellation);
+    await act(async () => { reply.resolve({ kind: 'unavailable' }); await reply.promise; });
+    if (order === 'after') {
+      emit({ scope: callee, frame: stopped });
+      expect(screen.getByText('Call unavailable')).toBeDefined();
+      emit(cancellation);
+    }
+    expect(screen.getByText('Call cancelled')).toBeDefined();
+  });
+
   it('retries a committed invite with no reply within the same gesture without ringing again', async () => {
     const { api } = fakeAPI();
     const inviteSent = vi.fn();

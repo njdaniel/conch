@@ -20,6 +20,18 @@ function sameRevision(left: PrivateCallV1 | null, right: PrivateCallV1 | null): 
   return left?.id === right?.id && left?.revision === right?.revision;
 }
 
+type CallRevision = Pick<PrivateCallV1, 'id' | 'revision'>;
+
+interface UnavailableOutcome {
+  readonly recordedAt: number;
+  readonly target: CallRevision | null;
+}
+
+function supersedes(call: PrivateCallV1, outcome: UnavailableOutcome): boolean {
+  return Date.parse(call.created_at) > outcome.recordedAt ||
+    (call.id === outcome.target?.id && call.revision > outcome.target.revision);
+}
+
 interface View {
   readonly current: PrivateCallV1 | null;
   readonly finished: readonly PrivateCallV1[];
@@ -28,12 +40,12 @@ interface View {
   readonly available: boolean;
   readonly reconnecting: boolean;
   readonly pending: ReadonlySet<string | number>;
-  readonly unavailableFor: ReadonlySet<number>;
+  readonly unavailableFor: ReadonlyMap<number, UnavailableOutcome>;
   readonly media: 'idle' | 'joining' | 'joined';
   readonly problems: ReadonlyMap<string | number, string>;
 }
 
-const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: new Set(), media: 'idle', problems: new Map() };
+const idle: View = { current: null, finished: [], notices: new Map(), bannerNotice: null, available: false, reconnecting: false, pending: new Set(), unavailableFor: new Map(), media: 'idle', problems: new Map() };
 
 export class PrivateCalls {
   private view = idle;
@@ -101,7 +113,7 @@ export class PrivateCalls {
     this.capture = undefined;
   }
 
-  private setCurrent(call: PrivateCallV1 | null): void {
+  private setCurrent(call: PrivateCallV1 | null, changes: Partial<View> = {}): void {
     const previous = this.view.current;
     const revisionChanged = !sameRevision(previous, call);
     if (previous?.id !== call?.id || !incoming(call)) {
@@ -117,6 +129,7 @@ export class PrivateCalls {
     if (revisionChanged && previous !== null) problems.delete(previous.id);
     if (call !== null) problems.delete(call.conversation_id);
     this.update({
+      ...changes,
       current: call,
       media: this.capture === undefined ? 'idle' : this.view.media,
       problems,
@@ -137,19 +150,31 @@ export class PrivateCalls {
     if (call.revision < (this.stopped.get(call.id) ?? 0)) return;
 
     const current = this.view.current;
-    if (live(call)) {
+    const isLive = live(call);
+    if (isLive) {
       if (this.retired.has(call.id)) return;
       if (previous === undefined && source !== 'snapshot' && Date.parse(call.created_at) < this.snapshotAt) return;
       if (current !== null && current.id !== call.id) {
         if (Date.parse(call.created_at) < Date.parse(current.created_at)) return;
         this.retired.add(current.id);
       }
-      this.calls.set(call.id, call);
-      this.setCurrent(call);
+    }
+
+    // Reconcile the DM's local outcome for all accepted server call data,
+    // including a ring or a terminal call first seen through history.
+    let { unavailableFor } = this.view;
+    const local = unavailableFor.get(call.conversation_id);
+    if (local !== undefined && supersedes(call, local)) {
+      const remaining = new Map(unavailableFor);
+      remaining.delete(call.conversation_id);
+      unavailableFor = remaining;
+    }
+
+    this.calls.set(call.id, call);
+    if (isLive) {
+      this.setCurrent(call, { unavailableFor });
       if (source === 'stream' && incoming(call) && previous === undefined) this.closeAlert = this.alert(this.scope);
     } else {
-      this.calls.set(call.id, call);
-      if (current?.id === call.id) this.setCurrent(null);
       const { notices, bannerNotice, finished } = this.view;
       const lastNotice = notices.get(call.conversation_id);
       // The caller can receive a terminal outcome before seeing the ring.
@@ -161,11 +186,14 @@ export class PrivateCalls {
       // The caller can see that ringing went unanswered. Only the callee
       // gets a missed-call history entry.
       const callerMissed = call.state === 'missed' && call.role === 'caller';
-      this.update({
+      const changes = {
+        unavailableFor,
         ...(showNotice ? { notices: new Map(notices).set(call.conversation_id, call) } : {}),
         ...(showBannerNotice ? { bannerNotice: call } : {}),
         ...(callerMissed || call.state === 'unavailable' ? {} : { finished: [call, ...finished] }),
-      });
+      };
+      if (current?.id === call.id) this.setCurrent(null, changes);
+      else this.update(changes);
     }
   }
 
@@ -274,7 +302,7 @@ export class PrivateCalls {
       this.stopCapture();
       this.update({ media: 'idle' });
     }
-    await this.request(call.conversation_id, call.id, async (signal) => {
+    await this.request(call.conversation_id, call, async (signal) => {
       if (leaveVoice !== undefined) await leaveVoice();
       // The server checks the targeted revision even if the stream is reconnecting.
       if (signal.aborted) return undefined;
@@ -284,13 +312,13 @@ export class PrivateCalls {
 
   private async request(
     conversation: number,
-    target: string | null,
+    target: CallRevision | null,
     send: (signal: AbortSignal) => Promise<CallReply | undefined>,
   ): Promise<void> {
     const signal = this.binding?.signal;
-    const key = target ?? conversation;
+    const key = target?.id ?? conversation;
     if (signal === undefined || this.view.pending.has(key)) return;
-    const unavailableFor = new Set(this.view.unavailableFor);
+    const unavailableFor = new Map(this.view.unavailableFor);
     unavailableFor.delete(conversation);
     // Call actions lock their call ID, and invites lock their DM. Server
     // state may change during the request without changing either lock.
@@ -308,18 +336,22 @@ export class PrivateCalls {
         return;
       }
       if (reply.kind === 'unavailable') {
-        this.update({ unavailableFor: new Set([...this.view.unavailableFor, conversation]) });
+        const local = { recordedAt: Date.now(), target };
+        const known = target === null ? undefined : this.calls.get(target.id);
+        if (known === undefined || !supersedes(known, local)) {
+          this.update({ unavailableFor: new Map(this.view.unavailableFor).set(conversation, local) });
+        }
         return;
       }
 
       const call = reply.value.call;
-      if (call.conversation_id !== conversation || (target !== null && call.id !== target) || !this.belongs(call)) {
+      if (call.conversation_id !== conversation || (target !== null && call.id !== target.id) || !this.belongs(call)) {
         throw new Error('Call response did not match the request');
       }
       this.record(call, 'reply');
     } catch {
       const current = this.view.current;
-      if (!signal.aborted && (target === null ? current?.conversation_id !== conversation : current?.id === target)) {
+      if (!signal.aborted && (target === null ? current?.conversation_id !== conversation : current?.id === target.id)) {
         this.update({ problems: this.problemsWith(key, 'Could not complete the call action. Try again.') });
       }
     } finally {
