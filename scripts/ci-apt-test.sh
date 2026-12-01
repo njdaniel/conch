@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
-# Test for scripts/ci-apt.sh (issue #2342): the retry rules, the cache options
-# and the Playwright dependency list, with stub apt-get, sudo, sleep and npx on
-# PATH. It needs no root, no network and no apt. Each stub records its calls;
+# Test for scripts/ci-apt.sh (issue #2342): the retry rules, the cache options,
+# the check of a restored cache against the signed index and the Playwright
+# dependency list, with stub apt-get, apt-cache, sudo, sleep and npx on PATH.
+# It needs no root, no network and no apt. Each stub records its calls;
 # apt-get and npx answer from a plan: plan/<subcommand>.<n> is the n-th call's
 # exit status (first line) and output (the rest), and a call without one
-# succeeds. `make check` runs it (invisible-check).
+# succeeds. apt-cache show <spec> prints index/<spec>, the index record, or
+# fails as apt-cache does for a package it does not know. `make check` runs it
+# (invisible-check).
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -35,6 +38,10 @@ done
 n=$(($(cat "$STUB/n.$sub" 2>/dev/null || echo 0) + 1))
 echo "$n" >"$STUB/n.$sub"
 echo "apt-get DEBIAN_FRONTEND=${DEBIAN_FRONTEND:-} $sub $n: $args" >>"$STUB/calls"
+# What the install would take from the cache.
+if [ "$sub" = install ] && [ -d "$STUB/cache" ]; then
+    ls "$STUB/cache" >"$STUB/at-install"
+fi
 if [ -f "$STUB/plan/$sub.$n" ]; then
     tail -n +2 "$STUB/plan/$sub.$n"
     exit "$(head -n 1 "$STUB/plan/$sub.$n")"
@@ -53,6 +60,14 @@ fi
 echo "All system dependencies are installed."
 EOF
     printf '%s\n' '#!/bin/sh' 'exec "$@"' >"$s/bin/sudo"
+    cat >"$s/bin/apt-cache" <<'EOF'
+#!/usr/bin/env bash
+echo "apt-cache $*" >>"$STUB/calls"
+for spec; do :; done
+if [ -f "$STUB/index/$spec" ]; then cat "$STUB/index/$spec"; exit 0; fi
+echo "E: No packages found" >&2
+exit 100
+EOF
     # shellcheck disable=SC2016 # expanded by the stub, not here
     printf '%s\n' '#!/bin/sh' 'echo "sleep $*" >>"$STUB/calls"' >"$s/bin/sleep"
     chmod +x "$s/bin/"*
@@ -168,6 +183,8 @@ case="--cache"
 setup cache
 mkdir -p "$s/cache"
 touch "$s/cache/old_1.0_amd64.deb"
+mkdir -p "$s/index"
+printf 'Package: old\nArchitecture: amd64\nVersion: 1.0\nSHA256: %s\n' "$(sha256sum <"$s/cache/old_1.0_amd64.deb" | cut -d' ' -f1)" >"$s/index/old:amd64=1.0"
 run --cache "$s/cache" install dpkg-dev
 [ "$rc" -eq 0 ] || fail "$case: exit $rc: $out"
 for c in update install autoclean; do
@@ -178,6 +195,89 @@ done
 grep -q "ci-apt: 1 cached .debs in $s/cache" <<<"$out" || fail "$case: no cache count: $out"
 grep -q 'ci-apt: 1 .debs to cache' <<<"$out" || fail "$case: no final count: $out"
 
+# A restored cache (#2342 review): apt checks only the size of a .deb already
+# in its cache, so ci-apt.sh checks each against the signed index's SHA-256,
+# after the update and before the install. index_record <file> <name> <version>
+# <arch> [sha256]: the index's record of that package, with the file's own
+# SHA-256 unless one is given.
+index_record() {
+    local spec=$2:$4 sum=${5:-$(sha256sum <"$1" | cut -d' ' -f1)}
+    [ "$4" != all ] || spec=$2
+    mkdir -p "$s/index"
+    {
+        # Another architecture's record of the same version comes first: it
+        # must not count.
+        printf 'Package: %s\nArchitecture: i386\nVersion: %s\nSHA256: %s\n\n' "$2" "$3" "$(printf x | sha256sum | cut -d' ' -f1)"
+        printf 'Package: %s\nArchitecture: %s\nVersion: %s\nFilename: pool/x.deb\nSHA256: %s\n' "$2" "$4" "$3" "$sum"
+    } >"$s/index/$spec=$3"
+}
+
+# restored_cache: $s/cache as a restored cache: a good .deb (an epoch, %-quoted
+# in the name, as apt names it), a good "all" one, a tampered one (the size
+# the index gives, other bytes), one the index does not name, a stray file, a
+# symlink to a good file and a leftover partial download.
+restored_cache() {
+    local c=$s/cache
+    mkdir -p "$c/partial"
+    printf 'good deb\n' >"$c/libgood1_1%3a2.0-1ubuntu1_amd64.deb"
+    index_record "$c/libgood1_1%3a2.0-1ubuntu1_amd64.deb" libgood1 1:2.0-1ubuntu1 amd64
+    printf 'fonts\n' >"$c/fonts-good_1.0_all.deb"
+    index_record "$c/fonts-good_1.0_all.deb" fonts-good 1.0 all
+    printf 'real one\n' >"$s/real.deb"
+    printf 'evil one\n' >"$c/libbad0_3.1_amd64.deb"
+    index_record "$c/libbad0_3.1_amd64.deb" libbad0 3.1 amd64 "$(sha256sum <"$s/real.deb" | cut -d' ' -f1)"
+    printf 'stale\n' >"$c/libgone2_0.9_amd64.deb"
+    printf 'what\n' >"$c/notes.txt"
+    ln -s "libgood1_1%3a2.0-1ubuntu1_amd64.deb" "$c/liblink1_1.0_amd64.deb"
+    index_record "$c/libgood1_1%3a2.0-1ubuntu1_amd64.deb" liblink1 1.0 amd64
+    printf 'half\n' >"$c/partial/libbad0_3.1_amd64.deb"
+}
+
+case="restored cache: a tampered .deb is deleted before the install"
+setup verify
+restored_cache
+run --cache "$s/cache" install libbad0 libgood1
+[ "$rc" -eq 0 ] || fail "$case: exit $rc: $out"
+want_at_install=$(printf '%s\n' fonts-good_1.0_all.deb 'libgood1_1%3a2.0-1ubuntu1_amd64.deb' partial)
+[ "$(cat "$s/at-install" 2>/dev/null)" = "$want_at_install" ] || fail "$case: the cache at the install:
+$(cat "$s/at-install" 2>/dev/null)
+want:
+$want_at_install"
+[ -e "$s/cache/libgood1_1%3a2.0-1ubuntu1_amd64.deb" ] || fail "$case: the good .deb was deleted"
+[ -e "$s/cache/fonts-good_1.0_all.deb" ] || fail "$case: the good all .deb was deleted"
+[ ! -e "$s/cache/libbad0_3.1_amd64.deb" ] || fail "$case: the tampered .deb was kept"
+[ ! -e "$s/cache/libgone2_0.9_amd64.deb" ] || fail "$case: the .deb the index does not name was kept"
+[ ! -e "$s/cache/notes.txt" ] || fail "$case: the stray file was kept"
+[ ! -L "$s/cache/liblink1_1.0_amd64.deb" ] || fail "$case: the symlink was kept"
+grep -q 'libbad0_3.1_amd64.deb does not match the SHA-256 in the signed index' <<<"$out" || fail "$case: no warning: $out"
+grep -q '2 .debs match the signed index, 4 other entries deleted (1 mismatched)' <<<"$out" || fail "$case: no summary: $out"
+# The check runs after the update (current, verified indexes), before the install.
+order=$(grep -nE '^apt-get .* (update|install) 1:|^apt-cache ' "$s/calls" | sed -E 's/^([0-9]+):(apt-get|apt-cache).*(update|install) 1:.*/\2 \3/; s/^([0-9]+):apt-cache.*/apt-cache/' | uniq | tr '\n' ' ')
+[ "$order" = "apt-get update apt-cache apt-get install " ] || fail "$case: order: $order"
+grep -qF 'apt-cache show -- libgood1:amd64=1:2.0-1ubuntu1' "$s/calls" || fail "$case: the epoch was not unquoted: $(calls)"
+grep -qF 'apt-cache show -- fonts-good=1.0' "$s/calls" || fail "$case: an all package looked up with an arch: $(calls)"
+
+case="restored cache, CI_APT_STRICT=1: a mismatch fails before the install"
+setup verify-strict
+restored_cache
+rc=0
+out=$(cd "$s/proj" && CI_APT_STRICT=1 STUB=$s RUNNER_TEMP=$s/tmp PATH="$s/bin:$PATH" "$script" --cache "$s/cache" install libbad0 2>&1) || rc=$?
+[ "$rc" -eq 1 ] || fail "$case: exit $rc, want 1: $out"
+grep -q 'install 1:' "$s/calls" && fail "$case: installed: $(calls)"
+[ ! -e "$s/cache/libbad0_3.1_amd64.deb" ] || fail "$case: the tampered .deb was kept"
+grep -q 'CI_APT_STRICT=1: nothing is installed' <<<"$out" || fail "$case: no FAIL line: $out"
+
+case="restored cache, CI_APT_STRICT=1: no mismatch, the install runs"
+setup verify-strict-ok
+mkdir -p "$s/cache"
+printf 'good deb\n' >"$s/cache/libgood1_2.0_amd64.deb"
+index_record "$s/cache/libgood1_2.0_amd64.deb" libgood1 2.0 amd64
+printf 'stale\n' >"$s/cache/libgone2_0.9_amd64.deb"
+rc=0
+out=$(cd "$s/proj" && CI_APT_STRICT=1 STUB=$s RUNNER_TEMP=$s/tmp PATH="$s/bin:$PATH" "$script" --cache "$s/cache" install libgood1 2>&1) || rc=$?
+[ "$rc" -eq 0 ] || fail "$case: exit $rc: $out"
+[ "$(cat "$s/at-install" 2>/dev/null)" = "$(printf '%s\n' libgood1_2.0_amd64.deb partial)" ] || fail "$case: the cache at the install: $(cat "$s/at-install" 2>/dev/null)"
+
 case="playwright-deps: some missing"
 setup pw-missing
 plan npx.1 1 "npm warn exec something" "Missing system dependencies (2):" "  libavif16" "  libwoff1"
@@ -186,7 +286,7 @@ run playwright-deps chromium firefox
 want_calls \
     "apt-get DEBIAN_FRONTEND=noninteractive update 1: update -q" \
     "npx 1: playwright install-deps --dry-run chromium firefox (in proj)" \
-    "apt-get DEBIAN_FRONTEND=noninteractive install 1: install -y -q --no-install-recommends libavif16 libwoff1" \
+    "apt-get DEBIAN_FRONTEND=noninteractive install 1: install -y -q --no-install-recommends -- libavif16 libwoff1" \
     "npx 2: playwright install-deps --dry-run chromium firefox (in proj)"
 
 case="playwright-deps: none missing"

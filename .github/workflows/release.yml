@@ -223,7 +223,14 @@ jobs:
             voice-apt-${{ runner.os }}-${{ hashFiles('scripts/ci-voice-apt.sh') }}-${{ steps.image.outputs.os }}-
 
       # GLib, PipeWire and libclang for the helper's build (ci.yml's rust job).
+      # The cache above comes from another ref and apt does not hash-check a
+      # .deb already in its cache (only its size), so the script checks each
+      # against the SHA-256 in the signed index before installing and deletes
+      # any that does not match (#2342). CI_APT_STRICT: a mismatch fails the
+      # release, after the deletion and before anything is installed.
       - name: rust system packages
+        env:
+          CI_APT_STRICT: "1"
         run: ./scripts/ci-voice-apt.sh ~/.cache/conch-apt
 
       # The pinned clang and libwebrtc. There is deliberately no cache of
@@ -240,7 +247,9 @@ jobs:
       # test when present. Both come from the runner's own apt sources, through
       # scripts/ci-apt.sh, which retries a fetch error (#2342). Their .debs are
       # cached as the system packages' are (ci.yml's desktop-deb job, the same
-      # key): apt checks each against the hash in the signed index.
+      # key), and checked the same way: apt does not hash-check a cached .deb,
+      # so ci-apt.sh checks each against the SHA-256 in the signed index
+      # before installing, deletes a mismatch, and with CI_APT_STRICT fails.
       - name: packaging tools cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -250,6 +259,8 @@ jobs:
             ci-apt-dpkg-dev-desktop-file-utils-${{ runner.os }}-${{ steps.image.outputs.os }}-
 
       - name: packaging tools
+        env:
+          CI_APT_STRICT: "1"
         run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/packaging install --no-install-recommends dpkg-dev desktop-file-utils
 
       # desktop/.nvmrc is the desktop's Node; web/.nvmrc names the same one.

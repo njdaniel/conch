@@ -8,7 +8,12 @@
 # between runs with actions/cache, keyed on this file (the package list below)
 # and the runner image. With a warm cache nothing is downloaded but the package
 # indexes. Whatever is missing or out of date is fetched, then the cache is
-# pruned to what the current indexes still name, so it does not grow.
+# pruned to what the current indexes still name, so it does not grow. A
+# restored cache is not trusted: before anything is installed, each .deb in
+# it is checked against the SHA-256 in the signed index and deleted, to be
+# downloaded again, when it does not match (scripts/ci-apt.sh,
+# ci_apt_cache_verify; with CI_APT_STRICT=1, as in release.yml, a mismatch
+# fails the job).
 #
 # The packages: GLib's headers for the LiveKit SDK's build, and PipeWire's
 # headers and libclang for dmn-audio's (bindgen generates its PipeWire bindings
@@ -43,6 +48,7 @@ download_seconds=${APT_DOWNLOAD_SECONDS:-180}
 ci_apt_runner_mode
 ci_apt_cache_use "$archives"
 ci_apt_update
+ci_apt_cache_verify "$archives"
 
 # Two bounded attempts, the second from the primary archive; then the last
 # runs to the end, however slowly. Failing on a slow mirror is worse than
