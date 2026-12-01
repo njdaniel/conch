@@ -17,7 +17,9 @@
 #        voice/ back), and the fragments are merged into it;
 #      the fragments go under `### Added`, `### Changed`, `### Fixed` and
 #      `### Security`, each sorted by number and appended to a subsection the
-#      section already has, or in a new one placed in Keep a Changelog order;
+#      section already has, or in a new one placed in Keep a Changelog order
+#      (other headings, such as `### Known issues`, stay after it). Every line
+#      of every fragment must be in the result before anything is written;
 #   3. sets [workspace.package] `version` in voice/Cargo.toml to the tag's
 #      version, the version the desktop release guard and the packaged helper
 #      are checked against (scripts/desktop-release-guard.sh);
@@ -91,7 +93,7 @@ trap 'exit 130' INT TERM
 # precedence: a release is newer than its pre-releases, numeric identifiers
 # compare as numbers and sort before alphanumeric ones).
 semver_gt() {
-    local a=$1 b=$2 ap='' bp='' i x y
+    local a=$1 b=$2 ap='' bp='' i x y LC_ALL=C
     local -a ac bc ai bi
     case $a in *-*) ap=${a#*-} a=${a%%-*} ;; esac
     case $b in *-*) bp=${b#*-} b=${b%%-*} ;; esac
@@ -123,7 +125,7 @@ semver_gt() {
 
 # trim <file>: its lines without leading and trailing blank lines.
 trim() {
-    awk '{ l[NR] = $0 }
+    awk '{ sub(/\r$/, ""); l[NR] = $0 }
         END {
             s = 1; while (s <= NR && l[s] ~ /^[ \t\r]*$/) s++
             e = NR; while (e >= s && l[e] ~ /^[ \t\r]*$/) e--
@@ -140,7 +142,7 @@ bad=()
 : >"$work/fixed"
 : >"$work/security"
 if [ -d "$fragdir" ]; then
-    names=$(find "$fragdir" -mindepth 1 -maxdepth 1 ! -name README.md ! -name '.*' -printf '%f\n' | LC_ALL=C sort -t. -k1,1n -k2,2)
+    names=$(find "$fragdir" -mindepth 1 -maxdepth 1 ! -name README.md ! -name '.*' | sed 's|.*/||' | LC_ALL=C sort -t. -k1,1n -k2,2)
     while IFS= read -r name; do
         [ -n "$name" ] || continue
         f=$fragdir/$name
@@ -154,13 +156,13 @@ if [ -d "$fragdir" ]; then
             bad+=("$f: empty")
             continue
         fi
-        if [ "${body:0:2}" != "- " ]; then
-            bad+=("$f: does not start with '- ' (one bullet: a bold lead, then a plain sentence)")
+        if ! [[ $body =~ ^-\ [^[:space:]] ]]; then
+            bad+=("$f: does not start with '- ' and text (one bullet: a bold lead, then a plain sentence)")
             continue
         fi
         # One top-level bullet: any further line is indented (a wrapped line
         # or a sub-bullet), and none is blank, which would split the list.
-        if tail -n +2 <<<"$body" | grep -qvE '^[ ]{2,}[^ ]'; then
+        if tail -n +2 <<<"$body" | grep -qvE '^ {2,}[^[:space:]]'; then
             bad+=("$f: holds more than one bullet, or a blank or unindented line after the first")
             continue
         fi
@@ -178,7 +180,7 @@ nfrags=${#frags[@]}
 newest=$(sed -n 's/^## \[\([^]]*\)\].*/\1/p' "$changelog" | grep -vx Unreleased | head -n 1 || true)
 unreleased_notes=$(awk '
     /^## / { if (in_u) exit; in_u = ($0 ~ /^## \[Unreleased\]/); next }
-    in_u && NF { print; exit }
+    in_u && $0 !~ /^[ \t\r]*$/ { print; exit }
 ' "$changelog")
 if grep -q "^## \[${app//./\\.}\]" "$changelog"; then
     [ "$newest" = "$app" ] ||
@@ -220,8 +222,12 @@ if [ "$mode" != none ]; then
             return (t in order) ? order[t] : 0
         }
         # emit_body <from> <to>: the body lines from..to (to < from: none)
-        # with the fragments merged in, as blocks one blank line apart.
-        function emit_body(from, to,   i, pre, k, ns, head, text, t, f, found, j, at, out) {
+        # with the fragments merged in, as blocks one blank line apart. A new
+        # subsection goes after the last Keep a Changelog one that ranks
+        # below it; failing that, before the first that ranks above it;
+        # failing that (none of the six), before the first other heading
+        # ("### Known issues", "### Docs": the house style puts these last).
+        function emit_body(from, to,   i, pre, k, ns, head, text, t, f, found, j, at, r) {
             pre = ""; ns = 0
             for (i = from; i <= to; i++) {
                 if (line[i] ~ /^### /) { ns++; head[ns] = line[i]; text[ns] = ""; continue }
@@ -239,14 +245,16 @@ if [ "$mode" != none ]; then
                     text[found] = (text[found] == "" ? f : text[found] "\n" f)
                     continue
                 }
-                at = ns + 1
-                for (j = 1; j <= ns; j++) if (rank(head[j]) > order[t]) { at = j; break }
+                at = 0
+                for (j = 1; j <= ns; j++) { r = rank(head[j]); if (r > 0 && r < order[t]) at = j + 1 }
+                if (!at) for (j = 1; j <= ns; j++) if (rank(head[j]) > order[t]) { at = j; break }
+                if (!at) for (j = 1; j <= ns; j++) if (rank(head[j]) == 0) { at = j; break }
+                if (!at) at = ns + 1
                 for (j = ns; j >= at; j--) { head[j + 1] = head[j]; text[j + 1] = text[j] }
                 head[at] = "### " t; text[at] = f; ns++
             }
-            out = 0
             pre = trimboth(pre)
-            if (pre != "") { print ""; print pre; out = 1 }
+            if (pre != "") { print ""; print pre }
             for (j = 1; j <= ns; j++) {
                 print ""
                 print head[j]
@@ -303,6 +311,15 @@ if [ "$mode" != none ]; then
 fi
 
 moved=${unreleased_notes:+ and the [Unreleased] notes}
+# No fragment's text may be lost: every line of every fragment must be in the
+# new CHANGELOG.md before anything is written or deleted.
+for f in "${frags[@]}"; do
+    while IFS= read -r l; do
+        grep -qxF -- "$l" "$work/CHANGELOG.md" ||
+            fail "internal error: the assembled $changelog lacks this line of $f, so nothing was changed: $l"
+    done < <(trim "$f")
+done
+
 case $mode in
 insert)
     changelog_line="$changelog: added the [$app] section from $nfrags fragment(s)$moved"
@@ -359,8 +376,14 @@ fi
 # All or nothing: the three files are copied first, and put back unless the
 # CHANGELOG, the version and the lock were all moved (a failed or interrupted
 # cargo update).
-backup=$(mktemp -d)
-cp -p "$cargo" "$lock" "$changelog" "$backup/"
+# backup is set only once the copies are all made, so finish() never
+# restores from a partial backup.
+copies=$(mktemp -d)
+cp -p "$cargo" "$lock" "$changelog" "$copies/" || {
+    rm -rf "$copies"
+    fail "could not back up $cargo, $lock and $changelog; nothing was changed"
+}
+backup=$copies
 
 if [ "$mode" != none ]; then
     # cat keeps the file's mode and inode.

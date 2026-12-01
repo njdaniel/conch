@@ -127,7 +127,11 @@ for bad in "12.add.md|- **Bold** sentence.|not <issue-or-PR number>" \
     "12.fixed.md|**Bold** sentence.|does not start with '- '" \
     "12.fixed.md||empty" \
     "12.fixed.md|- **One** sentence.\n- **Two** sentences.|more than one bullet" \
-    "12.fixed.md|- **One** sentence.\n\n  - a sub-bullet after a blank|more than one bullet"; do
+    "12.fixed.md|- **One** sentence.\n\n  - a sub-bullet after a blank|more than one bullet" \
+    "12.fixed.md|- **One** sentence.\r\n  \r\n  - a sub-bullet after a CRLF blank|more than one bullet" \
+    "12.fixed.md|- **One** sentence.\n  \t\n  - a sub-bullet after a tab blank|more than one bullet" \
+    "12.fixed.md|- |does not start with '- ' and text" \
+    "12.fixed.md|-   |does not start with '- ' and text"; do
     IFS='|' read -r name body reason <<<"$bad"
     printf '%b\n' "$body" >"$repo/changelog.d/$name"
     prep_no "$reason" "$prep" v0.1.0-alpha.20
@@ -221,7 +225,7 @@ A note on upgrading.
 EOF
 )
 [ "$(cat "$repo/CHANGELOG.md")" = "$want" ] || fail "the assembled CHANGELOG.md is not as expected:
-$(diff <(printf '%s\n' "$want") "$repo/CHANGELOG.md")"
+$(diff <(printf '%s\n' "$want") "$repo/CHANGELOG.md" || true)"
 [ "$(cd "$repo/changelog.d" && ls -A)" = README.md ] || fail "the prep left fragments, or deleted README.md: $(ls -A "$repo/changelog.d")"
 [ "$(voice_version)" = 0.1.0-alpha.20 ] || fail "the prep left the voice version at $(voice_version)"
 passes "$check"
@@ -289,7 +293,7 @@ Written by hand.
 EOF
 )
 [ "$(section 0.1.0-alpha.20)" = "$want" ] || fail "the merged section is not as expected:
-$(diff <(printf '%s\n' "$want") <(section 0.1.0-alpha.20))"
+$(diff <(printf '%s\n' "$want") <(section 0.1.0-alpha.20) || true)"
 [ "$(grep -c '^## \[0.1.0-alpha.20\]' "$repo/CHANGELOG.md")" = 1 ] || fail "the merge repeated the section heading"
 [ "$(sed -n '/^## \[0.1.0-alpha.19\]/,$p' "$repo/CHANGELOG.md" | wc -l)" = 7 ] || fail "the merge changed the older releases"
 [ "$(cd "$repo/changelog.d" && ls -A)" = README.md ] || fail "the merge left fragments: $(ls -A "$repo/changelog.d")"
@@ -297,6 +301,84 @@ $(diff <(printf '%s\n' "$want") <(section 0.1.0-alpha.20))"
 before=$(state)
 prep_ok v0.1.0-alpha.20
 [ "$(state)" = "$before" ] || fail "a second prep changed files"
+
+# Custom subsections: a new Keep a Changelog subsection goes after the last
+# one ranked below it, so a trailing "### Known issues" stays last; with none
+# below, before the first ranked above; with none of the six, before the first
+# custom heading. A fragment with CRLF line ends joins with LF ones.
+cat >"$repo/CHANGELOG.md" <<EOF
+# Changelog
+
+## [Unreleased]
+
+## [0.1.0-alpha.20] - 2026-11-30
+
+### Upgrade notice
+- **Back up** first.
+
+### Fixed
+- **Two** is fixed.
+
+### Known issues
+- **A known issue.**
+
+## [0.1.0-alpha.19] - 2026-11-01
+
+- notes for 0.1.0-alpha.19
+
+## [0.1.0-alpha.18] - 2026-11-01
+
+- notes for 0.1.0-alpha.18
+EOF
+frag 40.security.md "- **Forty** is secured."
+frag 41.added.md "- **Forty-one** is added."
+printf -- '- **Forty-two** is changed.\r\n  - **A sub-bullet** under it.\r\n' >"$repo/changelog.d/42.changed.md"
+prep_ok v0.1.0-alpha.20
+want=$(
+    cat <<EOF
+## [0.1.0-alpha.20] - 2026-11-30
+
+### Upgrade notice
+- **Back up** first.
+
+### Added
+- **Forty-one** is added.
+
+### Changed
+- **Forty-two** is changed.
+  - **A sub-bullet** under it.
+
+### Fixed
+- **Two** is fixed.
+
+### Security
+- **Forty** is secured.
+
+### Known issues
+- **A known issue.**
+
+EOF
+)
+[ "$(section 0.1.0-alpha.20)" = "$want" ] || fail "the section with custom subsections is not as expected:
+$(diff <(printf '%s\n' "$want") <(section 0.1.0-alpha.20) || true)"
+! grep -q $'\r' "$repo/CHANGELOG.md" || fail "a CRLF fragment left a carriage return in CHANGELOG.md"
+sed -i.bak '/^### Fixed$/,/^$/d; /^### Added$/,/^$/d; /^### Changed$/,/^$/d; /^### Security$/,/^$/d' "$repo/CHANGELOG.md"
+rm -f "$repo/CHANGELOG.md.bak"
+frag 43.fixed.md "- **Forty-three** is fixed."
+prep_ok v0.1.0-alpha.20
+[ "$(section 0.1.0-alpha.20 | grep '^###' | tr '\n' '|')" = "### Fixed|### Upgrade notice|### Known issues|" ] ||
+    fail "with no Keep a Changelog subsection, ### Fixed did not go before the first custom heading: $(section 0.1.0-alpha.20)"
+
+# [Unreleased] notes alone, with no fragment, make the section; a release is
+# newer than its pre-releases, and a pre-release is not newer than its release.
+printf '# Changelog\n\n## [Unreleased]\n\n- **A hand-written note.**\n\n## [0.1.0-alpha.20] - 2026-11-30\n\n- old\n' >"$repo/CHANGELOG.md"
+prep_ok --dry-run v0.1.0
+case $out in *"would add the [0.1.0] section from 0 fragment(s) and the [Unreleased] notes"*"## [0.1.0] - $today"*"- **A hand-written note.**"*) ;;
+*) fail "[Unreleased] notes alone did not make the section: $out" ;;
+esac
+printf '# Changelog\n\n## [Unreleased]\n\n- **A note.**\n\n## [0.1.0] - 2026-11-30\n\n- old\n' >"$repo/CHANGELOG.md"
+prep_no "0.1.0-beta.1 is not newer than 0.1.0" "$prep" --dry-run v0.1.0-beta.1
+prep_ok --dry-run v0.1.1-alpha.1
 
 # A first release, with no [Unreleased] heading, goes above the first one.
 printf '# Changelog\n\nIntro.\n\n## [0.1.0-alpha.18] - 2026-11-01\n\n- old\n' >"$repo/CHANGELOG.md"

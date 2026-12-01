@@ -121,23 +121,27 @@ jobs:
             echo "ok: not labelled bug or enhancement, so no fragment is expected"
             exit 0
           fi
-          if ! files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | "\(.status) \(.filename)"'); then
+          # Tab-separated, so a filename with spaces stays one field.
+          if ! files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | "\(.status)\t\(.filename)"'); then
             echo "::warning::Could not list this PR's files, so the changelog.d fragment check did not run."
             exit 0
           fi
-          product=$(awk '$2 ~ /^(cmd|internal|desktop|voice)\// || $2 ~ /^web\/src\// { print $2 }' <<<"$files")
-          added=$(awk '($1 == "added" || $1 == "renamed") && $2 ~ /^changelog\.d\// && $2 != "changelog.d/README.md" { print $2 }' <<<"$files")
+          product=$(awk -F'\t' '$2 ~ /^(cmd|internal|desktop|voice)\// || $2 ~ /^web\/src\// { print $2 }' <<<"$files")
+          # New files directly in changelog.d/, less README.md and dotfiles,
+          # which scripts/release-prep.sh skips.
+          added=$(awk -F'\t' '($1 == "added" || $1 == "renamed") && $2 ~ /^changelog\.d\/[^\/]+$/ && $2 != "changelog.d/README.md" && $2 !~ /^changelog\.d\/\./ { print $2 }' <<<"$files")
+          valid=$(grep -E '^changelog\.d/[0-9]+\.(added|changed|fixed|security)\.md$' <<<"$added" || true)
           misnamed=$(grep -vE '^changelog\.d/[0-9]+\.(added|changed|fixed|security)\.md$' <<<"$added" || true)
           if [ -n "$misnamed" ]; then
             echo "::warning::changelog.d/ fragments are named <issue-or-PR number>.<added|changed|fixed|security>.md, and scripts/release-prep.sh refuses others: $(tr '\n' ' ' <<<"$misnamed")"
           fi
           if [ -z "$product" ]; then
             echo "ok: no product code changed (cmd/, internal/, web/src/, desktop/, voice/)"
-          elif [ -n "$added" ]; then
+          elif [ -n "$valid" ]; then
             echo "ok: fragment added:"
-            echo "$added"
+            echo "$valid"
           else
-            echo "::warning::This PR is labelled bug or enhancement and changes product code, but adds no changelog.d/ fragment. If users will notice the change, add changelog.d/<issue-or-PR number>.<added|changed|fixed|security>.md holding one bullet (changelog.d/README.md). This check only warns."
+            echo "::warning::This PR is labelled bug or enhancement and changes product code, but adds no well-named changelog.d/ fragment. If users will notice the change, add changelog.d/<issue-or-PR number>.<added|changed|fixed|security>.md holding one bullet (changelog.d/README.md). This check only warns."
             echo "product files changed:"
             echo "$product"
           fi
