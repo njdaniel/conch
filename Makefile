@@ -50,8 +50,10 @@ release-check:
 	./scripts/release-version-check.sh
 
 # Real local Git remotes and mocked gh/model calls; no network or AI account.
+# ops/worktree-gc.sh (issue #2355) is tested the same way, with a stubbed gh.
 agent-claim-test:
 	bash ./scripts/issue-claim-test.sh
+	bash ./scripts/worktree-gc-test.sh
 
 # No tracked text file may hold a bidi control, a line or paragraph separator
 # or a control character other than tab, LF and CR (issue #244). The script's
