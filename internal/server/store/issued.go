@@ -16,8 +16,9 @@ import (
 // docs/design/admin-roles.md §7.5, §12 A12). credentials.issued_by and
 // hooks.issued_by name the principal that issued the row: the operator who
 // created or rotated the credential or bound the hook, or the person
-// themself for a sign-in. NULL where no principal did (a bootstrap, a link
-// or invite redemption, whose actors are not principals) or where none is on
+// themself for a sign-in. A credential redeemed from a sign-in link names the
+// link's maker (issue #2296). NULL where no principal did (a bootstrap or an
+// invite redemption, whose actors are not principals) or where none is on
 // record (rows from before e48b6e3, 2026-10-08, backfilled from the audit
 // trail by migration 42). What a non-owner issued to someone other than
 // itself stays live when its act_as_members goes, when it is demoted and
@@ -397,8 +398,9 @@ func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerI
 // themselves, which the list and the sweep leave out (issued_by <>
 // principal_id). Re-running it changes nothing.
 var signInLinkIssuerMigrationStatements = []string{
-	`UPDATE credentials SET issued_by = (SELECT l.created_by FROM sign_in_links l WHERE l.credential_id = credentials.id)
-	  WHERE issued_by IS NULL
-	    AND id IN (SELECT l.credential_id FROM sign_in_links l
-	                WHERE l.credential_id IS NOT NULL AND l.created_by IN (SELECT id FROM principals))`,
+	// UPDATE ... FROM (SQLite 3.33+) joins once; a correlated subquery was
+	// quadratic, as sign_in_links.credential_id has no index.
+	`UPDATE credentials SET issued_by = l.created_by FROM sign_in_links l
+	  WHERE l.credential_id = credentials.id AND credentials.issued_by IS NULL
+	    AND l.created_by IN (SELECT id FROM principals)`,
 }

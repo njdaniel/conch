@@ -101,9 +101,10 @@ func nullableMillis(t *time.Time) any {
 // authentication generation as it is in this transaction (issue #707), so a
 // credential lives only until the generation next moves. issuedBy is the
 // principal issuing it (issue #1024): the operator creating or rotating it,
-// the person signing in, or 0 when no principal is (a bootstrap, a link or
-// invite redemption), stored NULL. It is what the credential_created or
-// credential_rotated row's actor says, so the column and the trail agree.
+// the person signing in, a sign-in link's maker (issue #2296), or 0 when no
+// principal is (a bootstrap or an invite redemption), stored NULL. For all
+// but a link redemption it is what the credential_created or
+// credential_rotated row's actor says; a link's row names the link.
 // maker is who made it, for credentials.self_made (issue #2042,
 // provenance.go): madeBySelf only on a path that proves the principal is
 // the one asking, madeByAnother everywhere else.
