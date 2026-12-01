@@ -58,7 +58,8 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    p2-hardening-check re-ran green, binaries built for all three platforms,
    the `desktop-deb` job built the Linux desktop `.deb` (its first step,
    `scripts/desktop-release-guard.sh`, refuses unless the tag is the commit
-   built, the tree is clean and `voice/Cargo.toml`'s version is the tag's),
+   built, the tree is clean, the commit is on `main` or a protected
+   `release/**` branch and `voice/Cargo.toml`'s version is the tag's),
    the `attest` job wrote `checksums.txt` and attested every file, and the
    release was created by `publish` (a draft, or for a pre-release tag a
    published pre-release). If any of the first three jobs fails, no release
@@ -84,6 +85,42 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    package was built from this tag by this workflow; it does not say the app
    works, and it is not approval or real-device acceptance.** Only the
    acceptance record (#1603) is that.
+
+## Hotfix releases (a fix on top of a deployed tag)
+
+When the deployed release needs a fix and `main` has moved on with work that
+must not ship yet, release the fix from a branch cut from the deployed tag
+(design: `docs/design/release-engineering/00-design.md` §3.3, #2371).
+
+1. **Fix on `main` first**, by the normal issue → PR → review → merge. The fix
+   is never made only on the release branch.
+2. **Cut `release/conchd/<version>` from the deployed tag**, for example
+   `git push origin v0.1.0-alpha.25^{commit}:refs/heads/release/conchd/0.1.0-alpha.25`.
+   The branch must be **protected** (a branch protection rule on
+   `release/**`, Nick's setting): check with
+   `gh api repos/njdaniel/conch/branches/release/conchd/0.1.0-alpha.25 --jq .protected`,
+   which must print `true`. An unprotected branch's tag is refused.
+3. **Cherry-pick by PR**: a branch from the release branch with
+   `git cherry-pick -x <main commit>`, a PR into `release/conchd/<version>`,
+   reviewed, and **merged by Nick**. In the same PR, as for any release, add
+   the CHANGELOG section and run `scripts/release-prep.sh v0.1.0-alpha.N.M`
+   so `voice/Cargo.toml` and `desktop/build/compat.json` say the hotfix
+   version.
+4. **Tag `v0.1.0-alpha.N.M`** (for example `v0.1.0-alpha.25.1`) on the merged
+   release-branch commit, annotated, pushed by Nick, as in step 3 of the
+   procedure. `release.yml` runs `scripts/release-ancestry-guard.sh` in every
+   job that builds or signs an artifact: the commit must be on `origin/main`
+   or on a `release/**` branch the API reports as protected. Anything else,
+   or an API error, fails the release (fail-closed).
+5. **The desktop app is built from the same tag.** The exact-tag gate still
+   holds: a release build signs in only to the servers its manifest lists,
+   by exact match (its own tag plus `desktop/build/compat-extra.json`;
+   `scripts/desktop-build.sh`, `desktop/main/compat.ts`), so a
+   `v0.1.0-alpha.25.1` server needs the `v0.1.0-alpha.25.1` desktop builds,
+   which this same run makes. Testers on the alpha.25 desktop upgrade with
+   the server.
+
+After the release, the CHANGELOG entry on `main` gets the hotfix section too.
 
 ## Desktop release notes section
 
@@ -111,7 +148,8 @@ run is "not tried", never "works". Link the user page,
 - Tag on a failing or stale dogfood-check or p2-hardening-check.
 - Tag without recorded sign-off, or move/delete a pushed tag, or re-run a
   release: tag a new version.
-- Tag a commit that is not on `main`: the guard refuses it, but that is only
-  accident protection. The real control is a `v*` tag ruleset on the
-  repository (Nick's setting).
+- Tag a commit that is not on `main` or a protected `release/**` branch
+  (the hotfix flow above): the guard refuses it, but that is only accident
+  protection. The real controls are a `v*` tag ruleset and the protection on
+  `release/**` (Nick's settings).
 - Edit a published release's artifacts — regressions get a new patch release.

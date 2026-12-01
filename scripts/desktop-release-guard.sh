@@ -9,7 +9,8 @@
 #     tag names the commit being built, not an older or newer one;
 #   - the working tree is clean: no modified, staged or untracked file, so
 #     nothing was added to the checkout after it was made;
-#   - HEAD is an ancestor of origin/main (fetched here, read-only), so a tag
+#   - HEAD is on origin/main or on a protected release/** branch (the hotfix
+#     flow), checked by scripts/release-ancestry-guard.sh (#2371), so a tag
 #     on a side branch or an unreviewed commit is refused. This is accident
 #     protection only: a tagged commit carries its own copy of this script and
 #     could delete the check. The real control is a `v*` tag ruleset on the
@@ -62,13 +63,12 @@ if [ "$dry_run" = false ]; then
     [ -z "$dirty" ] || fail "the working tree is not clean:
 $dirty"
 
-    # Read-only: this updates one remote-tracking ref and fetches no tags. The
+    # Read-only: it fetches main and the release/** branches, no tags, and asks
+    # the GitHub API (GH_TOKEN) whether a release branch is protected. The
     # release job checks out with full history (fetch-depth: 0), so the ancestry
-    # test below sees every commit between HEAD and main.
-    git fetch --quiet --no-tags origin '+refs/heads/main:refs/remotes/origin/main' ||
-        fail "cannot fetch origin/main to check that $tag is on main"
-    git merge-base --is-ancestor HEAD refs/remotes/origin/main ||
-        fail "HEAD ($(git rev-parse --short HEAD)) is not on origin/main: tag the reviewed main commit (.claude/skills/release/SKILL.md)"
+    # test sees every commit between HEAD and those branches.
+    "$here/release-ancestry-guard.sh" HEAD ||
+        fail "$tag is not on origin/main or a protected release/** branch (above)"
 fi
 
 cargo=voice/Cargo.toml
@@ -93,4 +93,4 @@ fi
 [ "$got" = "$app" ] ||
     fail "$cargo says version $got, but the tag $tag is $app; set [workspace.package] version to $app on main before tagging (.claude/skills/release/SKILL.md)"
 
-echo "desktop-release-guard: OK: $tag is HEAD ($(git rev-parse --short HEAD)), the tree is clean, it is on main and the helper version is $app"
+echo "desktop-release-guard: OK: $tag is HEAD ($(git rev-parse --short HEAD)), the tree is clean, it is on main or a protected release branch and the helper version is $app"

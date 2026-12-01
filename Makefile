@@ -151,6 +151,7 @@ desktop-check: desktop-node
 	./scripts/desktop-voice-helper-test.sh
 	./scripts/test-desktop-launch-linux-dev.sh
 	./scripts/desktop-version-test.sh
+	./scripts/release-ancestry-guard-test.sh
 	./scripts/desktop-release-guard-test.sh
 	./scripts/desktop-deb-test.sh
 	./scripts/desktop-lint.sh

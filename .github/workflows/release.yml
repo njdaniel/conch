@@ -37,6 +37,13 @@ name: Release
 #                for the tag.
 #   publish      verifies the attestation of every file, then creates the
 #                release from them.
+# The ancestry guard, scripts/release-ancestry-guard.sh (#2371), runs in
+# every job that builds or signs a release artifact: release, android and
+# android-sign directly, desktop-deb and desktop-windows through
+# scripts/desktop-release-guard.sh. The tag's commit must be on main or on a
+# protected release/** branch (the hotfix flow in the release skill); the
+# guard asks the API with the job's read-only GITHUB_TOKEN and fails closed.
+# attest and publish run no repository code: they need the guarded jobs.
 # A failure before publish creates no release. A release is never
 # re-run: a re-run would build again under the same tag. Tag a new version.
 #
@@ -69,7 +76,17 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
+      # Full history: the guard checks that the tagged commit is on main or a
+      # protected release/** branch.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+
+      # First, so a tag on an unreviewed commit fails before the gates.
+      - name: guard the tag's ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release-ancestry-guard.sh HEAD
 
       # cache: false, as in the desktop-deb job: a release is built from
       # nothing a cache could have supplied unverified (a poisoned cache from
@@ -188,16 +205,21 @@ jobs:
       CONCH_RELEASE_VERSION: ${{ github.ref_name }}
       DESKTOP_REQUIRE_VOICE: "1"
     steps:
-      # Full history: the guard checks that the tagged commit is on main.
+      # Full history: the guard checks that the tagged commit is on main or a
+      # protected release/** branch.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
 
       # First, so a bad tag fails in seconds and not after the Rust build:
-      # the tag must be this commit, the tree clean, the commit on main, and
-      # voice/Cargo.toml's version the tag's. (`git describe` needs the tag, which a tag-push
-      # checkout fetches.)
+      # the tag must be this commit, the tree clean, the commit on main or a
+      # protected release/** branch (scripts/release-ancestry-guard.sh asks
+      # the API, with this read-only token), and voice/Cargo.toml's version
+      # the tag's. (`git describe` needs the tag, which a tag-push checkout
+      # fetches.)
       - name: guard the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/desktop-release-guard.sh "$GITHUB_REF_NAME"
 
       # As the rust job in ci.yml: the hosted image ships tool trees this job
@@ -345,6 +367,8 @@ jobs:
 
       - name: guard the tag
         if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/desktop-release-guard.sh "$GITHUB_REF_NAME"
 
       - name: validate dry-run tag
@@ -547,9 +571,19 @@ jobs:
       # The tag: build.gradle derives versionName and versionCode from it.
       CONCH_RELEASE_VERSION: ${{ github.ref_name }}
     steps:
+      # Full history for the ancestry guard. Without persisted credentials the
+      # guard's fetch is anonymous, which works because the repository is
+      # public; were it private, the guard would fail, closed.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: guard the tag's ancestry
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release-ancestry-guard.sh HEAD
 
       - name: prepare build environment
         run: |
@@ -647,10 +681,18 @@ jobs:
       contents: read # the checkout of the tag
       actions: read # gh run download, of this run's unsigned APK
     steps:
+      # Full history for the ancestry guard, as in the android job.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           ref: ${{ github.ref }}
+          fetch-depth: 0
           persist-credentials: false
+
+      # Before anything touches the key. No secret is in this step's env.
+      - name: guard the tag's ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release-ancestry-guard.sh HEAD
 
       - name: fetch the signing tools
         run: |
