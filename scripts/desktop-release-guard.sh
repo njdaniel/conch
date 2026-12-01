@@ -9,13 +9,16 @@
 #     tag names the commit being built, not an older or newer one;
 #   - the working tree is clean: no modified, staged or untracked file, so
 #     nothing was added to the checkout after it was made;
-#   - HEAD is on origin/main or on a protected release/** branch (the hotfix
-#     flow), checked by scripts/release-ancestry-guard.sh (#2371), so a tag
-#     on a side branch or an unreviewed commit is refused. This is accident
-#     protection only: a tagged commit carries its own copy of this script and
-#     could delete the check. The real control is a `v*` tag ruleset on the
-#     repository (who may create tags, and from where), which is Nick's
-#     repository setting and not something this script can enforce;
+#   - HEAD is on origin/main, or is reached from it only through pull
+#     requests merged into a protected release/** branch (the hotfix flow:
+#     every commit on its first-parent chain down to main is one), checked by
+#     scripts/release-ancestry-guard.sh (#2371), so a tag on a side branch or
+#     an unreviewed commit is refused. This is accident protection only: a
+#     tagged commit carries its own copy of this script and could delete the
+#     check. It is not access control: who may create a `v*` tag is a
+#     repository rule of its own (P1.8, #2373; the `v*` tag ruleset today
+#     blocks only updating and deleting a tag), not something this script
+#     can enforce;
 #   - the voice helper's version, [workspace.package] `version` in
 #     voice/Cargo.toml, is the tag's app version. This is the early form of
 #     the check scripts/desktop-version.sh helper makes on the built binary:
@@ -68,7 +71,7 @@ $dirty"
     # release job checks out with full history (fetch-depth: 0), so the ancestry
     # test sees every commit between HEAD and those branches.
     "$here/release-ancestry-guard.sh" HEAD ||
-        fail "$tag is not on origin/main or a protected release/** branch (above)"
+        fail "$tag is not on origin/main, nor reached from it only through pull requests merged into a protected release/** branch (above)"
 fi
 
 cargo=voice/Cargo.toml
@@ -93,4 +96,4 @@ fi
 [ "$got" = "$app" ] ||
     fail "$cargo says version $got, but the tag $tag is $app; set [workspace.package] version to $app on main before tagging (.claude/skills/release/SKILL.md)"
 
-echo "desktop-release-guard: OK: $tag is HEAD ($(git rev-parse --short HEAD)), the tree is clean, it is on main or a protected release branch and the helper version is $app"
+echo "desktop-release-guard: OK: $tag is HEAD ($(git rev-parse --short HEAD)), the tree is clean, it is on main or merged by pull request into a protected release branch, and the helper version is $app"

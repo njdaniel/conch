@@ -40,9 +40,13 @@ name: Release
 # The ancestry guard, scripts/release-ancestry-guard.sh (#2371), runs in
 # every job that builds or signs a release artifact: release, android and
 # android-sign directly, desktop-deb and desktop-windows through
-# scripts/desktop-release-guard.sh. The tag's commit must be on main or on a
-# protected release/** branch (the hotfix flow in the release skill); the
-# guard asks the API with the job's read-only GITHUB_TOKEN and fails closed.
+# scripts/desktop-release-guard.sh. The tag's commit must be on main, or be
+# reached from main only through pull requests merged into one protected
+# release/** branch: it and every commit under it on its first-parent chain
+# down to main is such a pull request's merge or squash commit (the hotfix
+# flow in the release skill). The guard asks the API with
+# the job's read-only GITHUB_TOKEN (contents and pull-requests: read) and
+# fails closed.
 # attest and publish run no repository code: they need the guarded jobs.
 # A failure before publish creates no release. A release is never
 # re-run: a re-run would build again under the same tag. Tag a new version.
@@ -67,17 +71,21 @@ on:
 # attest gets the two attestation write permissions (#1598); publish reads
 # attestations, to verify them before it creates the release. Only
 # android-sign runs in the `release` environment and so sees its secrets
-# (#2348).
+# (#2348). pull-requests: read is for the ancestry guard, which asks which
+# pull request merged a hotfix commit (#2371); jobs with their own
+# permissions that run the guard grant it too.
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   release:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
-      # Full history: the guard checks that the tagged commit is on main or a
-      # protected release/** branch.
+      # Full history: the guard checks that the tagged commit is on main, or
+      # reached from it only through pull requests merged into a protected
+      # release/** branch.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
@@ -205,16 +213,19 @@ jobs:
       CONCH_RELEASE_VERSION: ${{ github.ref_name }}
       DESKTOP_REQUIRE_VOICE: "1"
     steps:
-      # Full history: the guard checks that the tagged commit is on main or a
-      # protected release/** branch.
+      # Full history: the guard checks that the tagged commit is on main, or
+      # reached from it only through pull requests merged into a protected
+      # release/** branch.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
 
       # First, so a bad tag fails in seconds and not after the Rust build:
-      # the tag must be this commit, the tree clean, the commit on main or a
-      # protected release/** branch (scripts/release-ancestry-guard.sh asks
-      # the API, with this read-only token), and voice/Cargo.toml's version
+      # the tag must be this commit, the tree clean, the commit on main or
+      # reached from it only through pull requests merged into a protected
+      # release/** branch (scripts/release-ancestry-guard.sh asks the API,
+      # with this read-only
+      # token), and voice/Cargo.toml's version
       # the tag's. (`git describe` needs the tag, which a tag-push checkout
       # fetches.)
       - name: guard the tag
@@ -560,6 +571,7 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
+      pull-requests: read # the ancestry guard: the pull request of a hotfix commit
     outputs:
       sha256: ${{ steps.stage.outputs.sha256 }}
     defaults:
@@ -680,6 +692,7 @@ jobs:
     permissions:
       contents: read # the checkout of the tag
       actions: read # gh run download, of this run's unsigned APK
+      pull-requests: read # the ancestry guard: the pull request of a hotfix commit
     steps:
       # Full history for the ancestry guard, as in the android job.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1

@@ -94,24 +94,36 @@ must not ship yet, release the fix from a branch cut from the deployed tag
 
 1. **Fix on `main` first**, by the normal issue → PR → review → merge. The fix
    is never made only on the release branch.
-2. **Cut `release/conchd/<version>` from the deployed tag**, for example
-   `git push origin v0.1.0-alpha.25^{commit}:refs/heads/release/conchd/0.1.0-alpha.25`.
-   The branch must be **protected** (a branch protection rule on
-   `release/**`, Nick's setting): check with
+2. **Cut `release/conchd/<version>` at the deployed tag, exactly**, for
+   example
+   `git push origin v0.1.0-alpha.25^{commit}:refs/heads/release/conchd/0.1.0-alpha.25`:
+   the tag's commit and no extra commits. That push is the only direct push
+   the branch ever gets; check that the new branch's head is the tag's
+   commit. The branch must be **protected** (a branch protection rule on
+   `release/**` that requires a pull request, Nick's setting): check with
    `gh api repos/njdaniel/conch/branches/release/conchd/0.1.0-alpha.25 --jq .protected`,
    which must print `true`. An unprotected branch's tag is refused.
-3. **Cherry-pick by PR**: a branch from the release branch with
-   `git cherry-pick -x <main commit>`, a PR into `release/conchd/<version>`,
-   reviewed, and **merged by Nick**. In the same PR, as for any release, add
+3. **Every change arrives by PR**: cherry-pick on a branch from the release
+   branch (`git cherry-pick -x <main commit>`), open a PR into
+   `release/conchd/<version>`, have it reviewed, and **Nick merges it**. In the same PR, as for any release, add
    the CHANGELOG section and run `scripts/release-prep.sh v0.1.0-alpha.N.M`
    so `voice/Cargo.toml` and `desktop/build/compat.json` say the hotfix
    version.
-4. **Tag `v0.1.0-alpha.N.M`** (for example `v0.1.0-alpha.25.1`) on the merged
-   release-branch commit, annotated, pushed by Nick, as in step 3 of the
-   procedure. `release.yml` runs `scripts/release-ancestry-guard.sh` in every
-   job that builds or signs an artifact: the commit must be on `origin/main`
-   or on a `release/**` branch the API reports as protected. Anything else,
-   or an API error, fails the release (fail-closed).
+4. **Tag `v0.1.0-alpha.N.M`** (for example `v0.1.0-alpha.25.1`) on **the
+   merge commit of that PR** (`gh pr view <n> --json mergeCommit`),
+   annotated, pushed by Nick, as in step 3 of the procedure. `release.yml`
+   runs `scripts/release-ancestry-guard.sh` in every job that builds or
+   signs an artifact: the commit must be on `origin/main`, or the guard
+   walks its first-parent chain down to the first commit on `origin/main`,
+   and **every** commit on that walk must be the merge (or squash) commit of
+   a merged PR whose base is the same `release/**` branch, which the API
+   reports as protected. That is why the branch is cut at the deployed tag
+   with nothing on top and every change arrives by PR: one commit pushed
+   directly, even under a reviewed PR, refuses the tag. Protection alone is
+   not enough: it says how the branch is guarded now, not how its commits
+   got there. A chain longer than 50 commits, a commit with no PR, or an API
+   error fails the release (fail-closed). A second hotfix of the same
+   release goes on the same branch, by PR, and is tagged `.M+1`.
 5. **The desktop app is built from the same tag.** The exact-tag gate still
    holds: a release build signs in only to the servers its manifest lists,
    by exact match (its own tag plus `desktop/build/compat-extra.json`;
@@ -148,8 +160,10 @@ run is "not tried", never "works". Link the user page,
 - Tag on a failing or stale dogfood-check or p2-hardening-check.
 - Tag without recorded sign-off, or move/delete a pushed tag, or re-run a
   release: tag a new version.
-- Tag a commit that is not on `main` or a protected `release/**` branch
-  (the hotfix flow above): the guard refuses it, but that is only accident
-  protection. The real controls are a `v*` tag ruleset and the protection on
-  `release/**` (Nick's settings).
+- Tag a commit that is not on `main`, nor the merge commit of a PR into a
+  protected `release/**` branch (the hotfix flow above): the guard refuses
+  it, but that is only accident protection, since a tagged commit carries
+  its own copy of the guard. Who may create a `v*` tag is a repository rule
+  still to come (P1.8, #2373): the `v*` tag ruleset today blocks only
+  updating and deleting a tag.
 - Edit a published release's artifacts — regressions get a new patch release.
