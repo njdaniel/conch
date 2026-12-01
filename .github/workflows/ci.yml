@@ -252,11 +252,14 @@ jobs:
           go-version-file: go.mod
 
       # The pattern comes in through the environment, never through the
-      # shell's parsing: shard 4's "(" and "|" are regexp, not shell.
+      # shell's parsing: shard 4's "(" and "|" are regexp, not shell. The
+      # quarantined tests (ci/quarantine.yml, #2367) are skipped; the nightly
+      # quarantine.yml workflow runs them.
       - name: go test (internal/server, shard ${{ matrix.shard }})
         env:
           RUN: ${{ matrix.run }}
         run: |
+          SKIP=$(./scripts/quarantine.sh skip-regex go)
           if [ -z "$RUN" ]; then
             # The package's examples would match no shard's pattern (shard 4
             # takes the fuzz targets): fail here so one gets added when the
@@ -266,9 +269,9 @@ jobs:
             fi
             pkgs=$(go list ./internal/server/... | grep -v '/internal/server$')
             [ -n "$pkgs" ] || { echo "no internal/server subpackages listed"; exit 1; }
-            go test -race -timeout 25m $pkgs
+            go test -race -timeout 25m -skip "$SKIP" $pkgs
           else
-            go test -race -timeout 25m ./internal/server -run "$RUN"
+            go test -race -timeout 25m -skip "$SKIP" ./internal/server -run "$RUN"
           fi
 
   go-test:
@@ -283,11 +286,13 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Quarantined tests (ci/quarantine.yml, #2367) are skipped.
       - name: go test (everything but internal/server)
         run: |
           pkgs=$(go list ./... | grep -v -e '/internal/server$' -e '/internal/server/')
           [ -n "$pkgs" ] || { echo "no packages listed"; exit 1; }
-          go test -race -timeout 25m $pkgs
+          SKIP=$(./scripts/quarantine.sh skip-regex go)
+          go test -race -timeout 25m -skip "$SKIP" $pkgs
 
   # The Rust voice client under voice/ (ADR-006), and the desktop
   # voice-helper integration, which drives the conch-voice this job builds.
@@ -625,8 +630,13 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
+      # Quarantined tests (ci/quarantine.yml, #2367) are skipped: vite.config.ts
+      # reads the pattern.
       - name: web check
-        run: make web-check
+        run: |
+          CONCH_QUARANTINE_VITEST=$(./scripts/quarantine.sh skip-regex vitest)
+          export CONCH_QUARANTINE_VITEST
+          make web-check
 
   # The desktop shell under desktop/ (#940): the fetch script's test, the
   # repository rules, the dependency and licence gates, then npm ci,
@@ -1943,8 +1953,13 @@ jobs:
       - name: web-e2e
         # --grep-invert @heavy (#1613): a test tagged @heavy runs only in the
         # heavy lane (e2e-heavy.yml, nightly and on demand), never here. See
-        # docs/testing.md for the tags and the PR budget.
-        run: make web-e2e E2E_ARGS="--shard=${{ matrix.shard }}/3 --grep-invert @heavy"
+        # docs/testing.md for the tags and the PR budget. Quarantined tests
+        # (ci/quarantine.yml, #2367) are left out too: playwright.config.ts
+        # reads the pattern.
+        run: |
+          CONCH_QUARANTINE_PLAYWRIGHT=$(./scripts/quarantine.sh skip-regex playwright)
+          export CONCH_QUARANTINE_PLAYWRIGHT
+          make web-e2e E2E_ARGS="--shard=${{ matrix.shard }}/3 --grep-invert @heavy"
 
       # The spec removes its own container on every path; this is for the case
       # where the runner killed it. Only the container of this run.

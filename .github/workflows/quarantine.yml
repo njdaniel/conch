@@ -1,0 +1,135 @@
+# The flake quarantine's two scheduled jobs (issue #2367; flake policy in
+# docs/design/release-engineering/00-design.md §3.3). Neither gates anything:
+# no pull request or release waits on this workflow.
+#
+#   quarantined   nightly: every test on ci/quarantine.yml, which the gating
+#                 jobs in ci.yml skip, run on its own (scripts/quarantine-run.sh),
+#                 with a pass or fail per entry in the run's summary. Red when
+#                 any of them failed or is no longer found.
+#   flake-report  weekly (Mondays): the first-attempt failure rate of each
+#                 ci.yml job on main over the last 7 days
+#                 (scripts/flake-report.sh), in the run's summary.
+#
+# Both also run on demand (workflow_dispatch, "which" picks). GitHub runs
+# schedules on the default branch only. Like web-e2e, the Playwright tests
+# start their own throwaway conchd and LiveKit; nothing targets production.
+name: quarantine
+
+on:
+  schedule:
+    - cron: "41 2 * * *"
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      which:
+        description: Which job to run
+        type: choice
+        options: [both, quarantined, flake-report]
+        default: both
+
+# Read-only: nothing here writes to the repository, an issue or a pull request.
+permissions:
+  contents: read
+
+concurrency:
+  group: quarantine-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  quarantined:
+    # Forks inherit the schedule; only the main repository runs it.
+    if: >-
+      github.repository == 'njdaniel/conch' &&
+      (github.event.schedule == '41 2 * * *' ||
+       (github.event_name == 'workflow_dispatch' && inputs.which != 'flake-report'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      # Labels this run's LiveKit container, so the clean-up step below removes
+      # only its own (web/e2e/voice-world.ts reads it).
+      VOICE_CHECK_RUN: quarantine-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # How many entries of each suite, so an empty list (or one with no
+      # Playwright entry) installs no toolchain it does not need.
+      - name: quarantine list
+        id: list
+        run: |
+          entries=$(./scripts/quarantine.sh entries)
+          for s in go vitest playwright; do
+            echo "$s=$(awk -F'\t' -v s="$s" '$1 == s' <<<"$entries" | wc -l)" >> "$GITHUB_OUTPUT"
+          done
+
+      - uses: actions/setup-go@v5
+        if: steps.list.outputs.go != '0' || steps.list.outputs.playwright != '0'
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v4
+        if: steps.list.outputs.vitest != '0' || steps.list.outputs.playwright != '0'
+        with:
+          node-version-file: web/.nvmrc
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: install
+        if: steps.list.outputs.vitest != '0' || steps.list.outputs.playwright != '0'
+        working-directory: web
+        run: npm ci --no-audit
+
+      # As in ci.yml's web-e2e: the system libraries Chromium needs, with
+      # retries (#2342), then the browser Playwright pins.
+      - name: browser
+        if: steps.list.outputs.playwright != '0'
+        working-directory: web
+        run: |
+          ../scripts/ci-apt.sh playwright-deps chromium
+          npx playwright install chromium
+
+      # The table goes to the run's summary; each test's output is in
+      # quarantine-logs/, uploaded below when one failed.
+      - name: quarantined tests
+        run: |
+          set -o pipefail
+          ./scripts/quarantine-run.sh | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: remove any leftover LiveKit container
+        if: always() && steps.list.outputs.playwright != '0'
+        run: docker ps -aq --filter "label=conch-web-voice=$VOICE_CHECK_RUN" | xargs -r docker rm -f
+
+      # As in web-e2e: the traces hold this run's throwaway fixture
+      # credentials, and the suite's teardown removed the world they open
+      # before this step.
+      - name: logs and traces of the failed tests
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v4
+        with:
+          name: quarantine-results
+          path: |
+            quarantine-logs
+            web/test-results
+          retention-days: 7
+          if-no-files-found: ignore
+
+  flake-report:
+    if: >-
+      github.repository == 'njdaniel/conch' &&
+      (github.event.schedule == '23 6 * * 1' ||
+       (github.event_name == 'workflow_dispatch' && inputs.which != 'quarantined'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Reads workflow runs and their jobs; writes nothing.
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: first-attempt failure rate, last 7 days
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -o pipefail
+          ./scripts/flake-report.sh | tee -a "$GITHUB_STEP_SUMMARY"
