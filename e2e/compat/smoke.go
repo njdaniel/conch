@@ -88,9 +88,9 @@ func smoke(ctx context.Context, c client, srv *server, ann, bob person) []Check 
 	}
 	msgID := ""
 	if conv == "" {
-		add("dm-send", false, "no conversation: dm open did not give one")
-		add("dm-history", false, "no conversation: dm open did not give one")
-		add("read-state", false, "no conversation: dm open did not give one")
+		add("dm-send", false, "%s", noConversation)
+		add("dm-history", false, "%s", noConversation)
+		add("read-state", false, "%s", noConversation)
 	} else {
 		dmText := fmt.Sprintf("compat direct message %d", time.Now().UnixNano())
 		out, errOut, err = c.run(ctx, ann, srv, []string{"dm", "send"}, conv, dmText)
@@ -128,6 +128,35 @@ func smoke(ctx context.Context, c client, srv *server, ann, bob person) []Check 
 				ch.MissingIn = srv.version
 				ch.Detail += fmt.Sprintf("; conchd %s has no handler: %s", srv.version, what)
 			}
+		}
+	}
+	return skippedForMissingCLI(checks, c.version)
+}
+
+// noConversation is the detail of a DM check that never ran because dm open
+// gave no conversation.
+const noConversation = "no conversation: dm open did not give one"
+
+// skippedForMissingCLI marks the DM checks that were skipped for want of a
+// conversation absent in the client's version, when dm open failed because
+// that CLI has no dm command: they could not have run with it. A DM check
+// skipped because dm open failed for any other reason stays as it is (a
+// fail).
+func skippedForMissingCLI(checks []Check, clientVersion string) []Check {
+	cliLacksDM := false
+	for _, ch := range checks {
+		if ch.Name == "dm-open" && !ch.OK && ch.MissingIn == clientVersion {
+			cliLacksDM = true
+		}
+	}
+	if !cliLacksDM {
+		return checks
+	}
+	for i := range checks {
+		ch := &checks[i]
+		if !ch.OK && ch.MissingIn == "" && ch.Detail == noConversation {
+			ch.MissingIn = clientVersion
+			ch.Detail += fmt.Sprintf("; not run: conch %s has no dm command", clientVersion)
 		}
 	}
 	return checks
@@ -173,7 +202,10 @@ func readState(ctx context.Context, c client, srv *server, ann, bob person, conv
 		ch.Detail = "no message id: dm send did not give one"
 		return ch
 	}
-	before, _, _ := c.run(ctx, bob, srv, []string{"dm", "list"})
+	before, beforeErrOut, beforeErr := c.run(ctx, bob, srv, []string{"dm", "list"})
+	if beforeErr != nil {
+		before = fmt.Sprintf("(dm list: %v: %s)", beforeErr, strings.TrimSpace(before+" "+beforeErrOut))
+	}
 	out, errOut, err := c.run(ctx, bob, srv, []string{"dm", "mark-read"}, conv, msgID)
 	if err != nil {
 		ch.Detail = redact(fmt.Sprintf("%v: %s", err, strings.TrimSpace(out+" "+errOut)), srv, ann, bob)

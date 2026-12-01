@@ -397,26 +397,49 @@ const releaseRepo = "njdaniel/conch"
 // attestation command is recorded as not checked; an attestation that does
 // not verify refuses the file.
 func attest(ctx context.Context, repo, tag, path string) (string, error) {
-	if !ghHasAttestation(ctx) {
+	has, err := ghHasAttestation(ctx)
+	if err != nil {
+		return "", err
+	}
+	if !has {
 		return "not checked: this gh has no attestation command", nil
 	}
 	if repo == "" {
 		repo = releaseRepo
 	}
-	out, err := exec.CommandContext(ctx, "gh", "attestation", "verify", path, // #nosec G204 -- fixed command; a tag the caller named and a file this run downloaded
-		"--repo", repo,
-		"--signer-workflow", repo+"/.github/workflows/release.yml",
-		"--source-ref", "refs/tags/"+tag).CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("%s: %s: build provenance does not verify: %w: %s", tag, filepath.Base(path), err, oneLine(string(out)))
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		out, err := exec.CommandContext(ctx, "gh", "attestation", "verify", path, // #nosec G204 -- fixed command; a tag the caller named and a file this run downloaded
+			"--repo", repo,
+			"--signer-workflow", repo+"/.github/workflows/release.yml",
+			"--source-ref", "refs/tags/"+tag).CombinedOutput()
+		if err == nil {
+			return "verified (release.yml, refs/tags/" + tag + ")", nil
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		// GitHub's attestation API answers a 5xx now and then, as the
+		// release CDN does: try again before refusing the file. A file that
+		// does not verify fails every attempt.
+		lastErr = fmt.Errorf("%s: %s: build provenance does not verify: %w: %s", tag, filepath.Base(path), err, oneLine(string(out)))
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(time.Duration(attempt*3) * time.Second):
+		}
 	}
-	return "verified (release.yml, refs/tags/" + tag + ")", nil
+	return "", lastErr
 }
 
 // ghHasAttestation reports whether this gh has the attestation command (gh
-// 2.49 and later).
-func ghHasAttestation(ctx context.Context) bool {
-	return exec.CommandContext(ctx, "gh", "attestation", "verify", "--help").Run() == nil
+// 2.49 and later). A cancelled run is its error, not a gh without it.
+func ghHasAttestation(ctx context.Context) (bool, error) {
+	err := exec.CommandContext(ctx, "gh", "attestation", "verify", "--help").Run()
+	if ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return err == nil, nil
 }
 
 func listReleases(ctx context.Context, repo string) ([]release, error) {

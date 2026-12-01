@@ -303,3 +303,47 @@ func TestCheckDigest(t *testing.T) {
 		}
 	}
 }
+
+// An old-client pair whose CLI predates conch dm: dm open is refused as an
+// unknown command and the DM checks after it never run. They are absent in
+// that CLI's version, not fails; a dm open that failed for another reason
+// leaves them failing.
+func TestSkippedDMChecksOfAPreDMClient(t *testing.T) {
+	skipped := func() []Check {
+		return []Check{
+			{Name: "whoami", OK: true, Detail: "name: ann"},
+			{Name: "dm-open", MissingIn: prev, Detail: `conch: cli: unknown command "dm"; conch ` + prev + " has no such command"},
+			{Name: "dm-send", Detail: noConversation},
+			{Name: "dm-history", Detail: noConversation},
+			{Name: "read-state", Detail: noConversation},
+		}
+	}
+	pair := Pair{Kind: kindOldClient, Client: "conch", ClientVersion: prev, ServerVersion: cand, Checks: skippedForMissingCLI(skipped(), prev)}
+	e := assemble(cand, "local build", []string{prev}, nil, []Pair{pair}, time.Time{})
+	for _, c := range e.Pairs[0].Checks[1:] {
+		if c.Status != statusAbsent || c.MissingIn != prev {
+			t.Errorf("%s: status %q missing_in %q, want absent in %s", c.Name, c.Status, c.MissingIn, prev)
+		}
+	}
+	if e.Summary != (Summary{Passed: 1, Absent: 4}) {
+		t.Errorf("summary %+v, want 1 passed and 4 absent", e.Summary)
+	}
+
+	// dm open failed for another reason: the skipped checks stay fails.
+	other := skipped()
+	other[1] = Check{Name: "dm-open", Detail: "exit status 1: conch: this person can't be messaged right now"}
+	pair.Checks = skippedForMissingCLI(other, prev)
+	e = assemble(cand, "local build", []string{prev}, nil, []Pair{pair}, time.Time{})
+	if e.Summary != (Summary{Passed: 1, Incompatible: 4}) {
+		t.Errorf("dm open refused by the server: summary %+v, want 1 passed and 4 incompatible", e.Summary)
+	}
+
+	// The candidate's own CLI lacking dm is never absent.
+	own := skipped()
+	own[1].MissingIn = cand
+	pair = Pair{Kind: kindNewClient, Client: "conch", ClientVersion: cand, ServerVersion: prev, Checks: skippedForMissingCLI(own, cand)}
+	e = assemble(cand, "local build", []string{prev}, nil, []Pair{pair}, time.Time{})
+	if e.Summary.Absent != 0 {
+		t.Errorf("the candidate's CLI lacking dm: %d absent, want none", e.Summary.Absent)
+	}
+}
