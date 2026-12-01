@@ -1,4 +1,4 @@
-import { dmRequest, dmTransport, openPersonSocket, type DmCall } from '../api';
+import { dmRequest, dmTransport, type DmCall } from '../api';
 import { errorV0, type ErrorV0 } from '../schema/error';
 import {
   listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallSessionV1,
@@ -6,8 +6,8 @@ import {
   type PrivateCallConflictV1, type PrivateCallResponseV1, type PrivateCallSessionV1,
 } from '../schema/generated';
 import { fromServer } from '../schema/validate';
-import { Feed, maxDelay } from '../state/feed';
-import { parsePersonFrame, type PrivateCallFrame } from '../state/personStream';
+import { personHub } from '../state/personHub';
+import type { PrivateCallFrame } from '../state/personStream';
 
 export interface CallScope {
   readonly origin: string;
@@ -103,40 +103,29 @@ async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateC
   return { kind: 'failed' };
 }
 
+// signal.aborted as it is now, which the callbacks above may have changed.
+const abortedNow = (signal: AbortSignal): boolean => signal.aborted;
+
 export const privateCallAPI: PrivateCallAPI = {
   subscribe(scope, receive, signal, hasUnsettledCall) {
-    let connection = 0;
-    const feed = new Feed({
-      channel: '',
-      after: () => 0,
-      open: (_channel, _after, events) => openPersonSocket({
-        ...events,
-        onClose: (code, reason) => {
-          // A full server queue also uses 1008. Reopen it to get a snapshot.
-          events.onClose(reason === 'subscriber too slow' ? 1013 : code, reason);
-        },
-      }),
-      clock: {
-        setTimeout: (run, ms) => window.setTimeout(run, ms),
-        clearTimeout: (handle) => { window.clearTimeout(handle as number); },
-      },
-      // An unsettled call needs a fresh snapshot quickly, even across repeated
-      // failures, so the client can recover within the join deadline.
-      reconnectDelayLimit: () => hasUnsettledCall?.() === true ? 3_000 : maxDelay,
-      onFrame: (raw) => {
-        const parsed = parsePersonFrame(raw);
-        if (parsed?.kind === 'call') receive({ scope, connection, frame: parsed.frame });
-      },
-      onStatus: (status) => {
-        // Feed scopes all callbacks to the current socket attempt and
-        // reconnects after the heartbeat watchdog detects silence.
-        if (status === 'connecting') receive({ scope, connection: ++connection, connecting: true });
-        if (status === 'denied' || status === 'unauthorized') receive({ scope, connection, accessLost: true });
-        if (status === 'waiting') receive({ scope, connection, disconnected: true });
+    // The tab's one person-stream connection, shared with DMs (state/personHub.ts).
+    if (signal.aborted) return;
+    const leave = personHub.subscribe({
+      scope: `${scope.origin}/${String(scope.account)}`,
+      needsSnapshot: true,
+      ...(hasUnsettledCall === undefined ? {} : { urgent: hasUnsettledCall }),
+      receive: (event) => {
+        const { connection } = event;
+        if ('connecting' in event) receive({ scope, connection, connecting: true });
+        else if ('frame' in event) {
+          if (event.frame.kind === 'call') receive({ scope, connection, frame: event.frame.frame });
+        } else if ('accessLost' in event) receive({ scope, connection, accessLost: true });
+        else if ('disconnected' in event) receive({ scope, connection, disconnected: true });
       },
     });
-    signal.addEventListener('abort', () => { feed.stop(); }, { once: true });
-    if (!signal.aborted) feed.start();
+    // An abort during the subscribe's own callbacks has already happened.
+    if (abortedNow(signal)) leave();
+    else signal.addEventListener('abort', leave, { once: true });
   },
   invite: (_scope, conversation, request, signal) => send(call('invitePrivateCall', { conversation }), request, signal),
   action: (_scope, id, action, request, signal) => send(call(commands[action], { call: id }), request, signal),
