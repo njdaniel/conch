@@ -20,9 +20,9 @@ func TestSessionEndingCallsReportTheirRuns(t *testing.T) {
 		{"client", func(f *runFixture) error {
 			return f.s.EndSession(ctx, "system", f.sess.ID, f.agtCred, runT0.Add(time.Minute))
 		}},
-		{"revoke", func(f *runFixture) error { return f.s.RevokeCredential(ctx, "op", f.agtCred) }},
-		{"rotate", func(f *runFixture) error { _, _, err := f.s.RotateCredential(ctx, "op", f.agtCred); return err }},
-		{"disable", func(f *runFixture) error { _, err := f.s.DisablePrincipal(ctx, "op", f.agt.ID); return err }},
+		{"revoke", func(f *runFixture) error { return f.s.RevokeCredential(ctx, "system", f.agtCred) }},
+		{"rotate", func(f *runFixture) error { _, _, err := f.s.RotateCredential(ctx, "system", f.agtCred); return err }},
+		{"disable", func(f *runFixture) error { _, err := f.s.DisablePrincipal(ctx, "system", f.agt.ID); return err }},
 		{"revoke all", func(f *runFixture) error { _, err := f.s.RevokeAllCredentials(ctx, "op", f.agt.ID); return err }},
 	}
 	for _, tc := range tests {

@@ -393,13 +393,13 @@ func TestRevocationEndsSessionsAtomically(t *testing.T) {
 		ended func(a1, a2, b1 Session) []int64
 		cause string
 	}{
-		{"revoke", func(w *sessionWorld) error { return w.s.RevokeCredential(ctx, "op", w.annCred) },
+		{"revoke", func(w *sessionWorld) error { return w.s.RevokeCredential(ctx, "system", w.annCred) },
 			func(a1, _, _ Session) []int64 { return []int64{a1.ID} }, SessionEndedByRevocation},
-		{"rotate", func(w *sessionWorld) error { _, _, err := w.s.RotateCredential(ctx, "op", w.annCred); return err },
+		{"rotate", func(w *sessionWorld) error { _, _, err := w.s.RotateCredential(ctx, "system", w.annCred); return err },
 			func(a1, _, _ Session) []int64 { return []int64{a1.ID} }, SessionEndedByRevocation},
-		{"revoke-all", func(w *sessionWorld) error { _, err := w.s.RevokeAllCredentials(ctx, "op", w.ann.ID); return err },
+		{"revoke-all", func(w *sessionWorld) error { _, err := w.s.RevokeAllCredentials(ctx, "system", w.ann.ID); return err },
 			func(a1, a2, _ Session) []int64 { return []int64{a1.ID, a2.ID} }, SessionEndedByRevocation},
-		{"disable", func(w *sessionWorld) error { _, err := w.s.DisablePrincipal(ctx, "op", w.ann.ID); return err },
+		{"disable", func(w *sessionWorld) error { _, err := w.s.DisablePrincipal(ctx, "system", w.ann.ID); return err },
 			func(a1, a2, _ Session) []int64 { return []int64{a1.ID, a2.ID} }, SessionEndedPrincipalDisabled},
 	}
 	for _, tt := range tests {
@@ -436,8 +436,8 @@ func TestRevocationEndsSessionsAtomically(t *testing.T) {
 				t.Fatalf("session_ended rows = %d, want %d", len(rows), len(want))
 			}
 			for _, r := range rows {
-				if r.Actor != "op" || !strings.Contains(r.Detail, "cause="+tt.cause) {
-					t.Errorf("row = %+v, want actor op and cause %s", r, tt.cause)
+				if r.Actor != "system" || !strings.Contains(r.Detail, "cause="+tt.cause) {
+					t.Errorf("row = %+v, want actor system and cause %s", r, tt.cause)
 				}
 			}
 		})
@@ -456,7 +456,7 @@ func TestRevocationEndsSessionsAtomically(t *testing.T) {
 			t.Fatal(err)
 		}
 		sess := w.create(t, op, opCred, sessionT0)
-		if err := w.s.RevokeCredential(ctx, "op", opCred); !errors.Is(err, ErrLastOperator) {
+		if err := w.s.RevokeCredential(ctx, "system", opCred); !errors.Is(err, ErrLastOperator) {
 			t.Fatalf("err = %v, want ErrLastOperator", err)
 		}
 		var ended sql.NullInt64
@@ -472,7 +472,7 @@ func TestRevocationEndsSessionsAtomically(t *testing.T) {
 		w := newSessionWorld(t)
 		w.create(t, w.ann, w.annCred, sessionT0)
 		for range 2 {
-			if err := w.s.RevokeCredential(ctx, "op", w.annCred); err != nil {
+			if err := w.s.RevokeCredential(ctx, "system", w.annCred); err != nil {
 				t.Fatal(err)
 			}
 		}

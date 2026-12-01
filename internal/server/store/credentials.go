@@ -191,6 +191,11 @@ func (s *Store) createCredential(ctx context.Context, actor string, principalID 
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
 			return err
 		}
+		// The actor's owner mark is read here too, not taken from the guard.
+		forbidOwner, err := forbidOwnerTx(ctx, tx, actor, forbidOwner)
+		if err != nil {
+			return err
+		}
 		// The principal checks and the insert share one IMMEDIATE transaction
 		// with disable and owner-promotion revocations, so a credential cannot
 		// be issued concurrently with either and survive it.
@@ -326,6 +331,10 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 		// The route guard asked act_as_members; ask again under the write
 		// lock (G04).
 		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
+		hideOwner, err := forbidOwnerTx(ctx, tx, actor, hideOwner)
+		if err != nil {
 			return err
 		}
 		var (
@@ -488,6 +497,10 @@ func (s *Store) revokeCredential(ctx context.Context, actor string, credentialID
 		runs, guests = nil, nil
 		if needs != "" {
 			if err := requireActorPermissionTx(ctx, tx, actor, needs); err != nil {
+				return err
+			}
+			var err error
+			if forbidOwner, err = forbidOwnerTx(ctx, tx, actor, forbidOwner); err != nil {
 				return err
 			}
 		}

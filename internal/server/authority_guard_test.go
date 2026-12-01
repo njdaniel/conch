@@ -966,14 +966,12 @@ var routeNotReadInTx = map[string]string{
 	"POST /v1/guests/{id}/end":                                        whyFollowUp,
 	"POST /v1/guests/end":                                             whyFollowUp,
 	"POST /v1/guests/{id}/conversion-permit":                          whyFollowUp,
-	"PUT /v1/principals/{id}/invite-permission":                       whyFollowUp,
-	"PUT /v1/invites/settings":                                        whyFollowUp,
 	"DELETE /v1/sign-in-links/{id}":                                   whyFollowUp,
 }
 
 const (
 	whyReadRoute = "a read: no write transaction"
-	whyFollowUp  = "a write outside #2306's list (G04 inventory), still the route guard's alone: follow-up"
+	whyFollowUp  = "a write outside #2306's list (G04 inventory), still the route guard's alone: follow-up issue #2316"
 )
 
 // TestEveryAuthorityRouteReadsItsPermissionInTx is the structural half of

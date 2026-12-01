@@ -214,7 +214,11 @@ func (s *Store) CreateSignInLink(ctx context.Context, actor string, creatorID, p
 		case !ok:
 			return ErrSignInLinkNotAllowed
 		}
-		if err := ownerProtectedTx(ctx, tx, principalID, len(forbidOwner) > 0 && forbidOwner[0]); err != nil {
+		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
+		if err != nil {
+			return err
+		}
+		if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
 			return err
 		}
 		if _, err := signInLinkTargetTx(ctx, tx, principalID); err != nil {
@@ -521,6 +525,10 @@ func (s *Store) CloseSignInLink(ctx context.Context, actor string, id int64, now
 	now = now.Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		changed = false
+		hideOwner, err := forbidOwnerTx(ctx, tx, actor, hideOwner)
+		if err != nil {
+			return err
+		}
 		var principalID int64
 		var role string
 		var targetOwner bool

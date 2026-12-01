@@ -163,6 +163,12 @@ func TestAuthorityWritesRequirePermissionInTx(t *testing.T) {
 				t.Errorf("system: %v", err)
 			}
 			denied(t, tt.write(t, e, principalActor(f.member.ID), f.member.ID))
+			// An actor that is neither "system" nor a principal names nobody
+			// the store can ask, and is refused (join settings name their actor by id,
+			// the manifest write has an earlier refusal for a non-person).
+			if tt.name != "join settings" && tt.name != "manifest write" {
+				denied(t, tt.write(t, e, "someone-else", 0))
+			}
 			set(false, tt.off...)
 			denied(t, tt.write(t, e, principalActor(f.op.ID), f.op.ID))
 			// An owner holds everything whatever the document says.
