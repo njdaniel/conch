@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -37,15 +38,39 @@ func personSock(ticket bool) probe {
 	return probe{method: http.MethodGet, path: personPath, socket: true, ticket: ticket, frame: 2}
 }
 
-// checkPersonHello is the person rows' own check: the first frame is a valid
-// hello and nothing more (no field it does not declare), so the stream
-// opens with nothing of anyone else's.
+// checkPersonHello requires exactly the schema and this socket's instance ID.
+// The random hex ID can match a six-character marker by chance, so check its
+// format here and scan the DM snapshot and subsequent frames for markers.
 func checkPersonHello(body []byte) error {
 	var hello schema.PersonStreamHelloV1
 	dec := json.NewDecoder(bytes.NewReader(body))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&hello); err != nil {
-		return fmt.Errorf("the person stream's first frame is not a hello: %w", err)
+	if start, err := dec.Token(); err != nil || start != json.Delim('{') {
+		return fmt.Errorf("the person stream's hello must be a JSON object")
+	}
+	// Exactly two keys plus Validate requires each field once. The decoder's
+	// struct mode accepts duplicate keys and case-insensitive field names.
+	for range 2 {
+		key, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("read person stream hello key: %w", err)
+		}
+		switch key {
+		case "schema":
+			err = dec.Decode(&hello.Schema)
+		case "instance_id":
+			err = dec.Decode(&hello.InstanceID)
+		default:
+			return fmt.Errorf("unexpected person stream hello field %q", key)
+		}
+		if err != nil {
+			return fmt.Errorf("read person stream hello field %q: %w", key, err)
+		}
+	}
+	if end, err := dec.Token(); err != nil || end != json.Delim('}') {
+		return fmt.Errorf("the person stream's hello must hold only schema and instance_id")
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return fmt.Errorf("the person stream's hello has trailing data")
 	}
 	return hello.Validate()
 }
@@ -138,9 +163,10 @@ func (w *world) checkLiveDMIsolation(outsider *member) error {
 	if ended, _ := outside.ended(); ended {
 		return fmt.Errorf("%s closed during the other pair's DM", outside.what)
 	}
-	for i, frame := range outside.received() {
+	// The hello already passed its shape check above.
+	for i, frame := range outside.received()[1:] {
 		if leaks := w.leaks(frame, asked{}); len(leaks) > 0 {
-			return fmt.Errorf("%s frame %d holds %s", outside.what, i+1, strings.Join(leaks, "; "))
+			return fmt.Errorf("%s frame %d holds %s", outside.what, i+2, strings.Join(leaks, "; "))
 		}
 	}
 	return nil
