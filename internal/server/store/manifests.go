@@ -135,6 +135,13 @@ func (s *Store) PutAgentManifest(ctx context.Context, actor string, principalID 
 				return ErrManifestActorNotHuman
 			}
 		}
+		// The route guard asked manage_members; after the owner and person
+		// rules above (each keeps its own refusal), the non-owner write asks
+		// manage_members again under the write lock (G04). The host
+		// ("system") names no principal and is not asked.
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		for _, g := range req.Channels {
 			var one int
 			switch err := tx.QueryRowContext(ctx, "SELECT 1 FROM channels WHERE id = ?", g.ChannelID).Scan(&one); {

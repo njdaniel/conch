@@ -111,6 +111,11 @@ func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label str
 	now := time.Now().Truncate(time.Millisecond)
 	var id int64
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked act_as_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
 		if len(forbidOwner) > 0 && forbidOwner[0] {
 			var owner bool
 			switch err := tx.QueryRowContext(ctx, "SELECT owner FROM principals WHERE id = ?", principalID).Scan(&owner); {
@@ -224,6 +229,11 @@ func (s *Store) ListHooks(ctx context.Context, excludeOwners ...bool) ([]schema.
 func (s *Store) RevokeHook(ctx context.Context, actor string, hookID int64, forbidOwner ...bool) error {
 	hideOwner := len(forbidOwner) > 0 && forbidOwner[0]
 	return s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		var (
 			principalID, channelID int64
 			label, role            string

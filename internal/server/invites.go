@@ -664,6 +664,13 @@ func (s *Server) finishBulkDisable(w http.ResponseWriter, r *http.Request, disab
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
 		return
 	}
+	if auditErr == nil {
+		// manage_members was removed after the guard (G04).
+		caller, _ := callerFrom(ctx)
+		if s.refuseLostPermission(w, r, caller, disableErr) {
+			return
+		}
+	}
 	if disableErr != nil || auditErr != nil {
 		slog.ErrorContext(ctx, "invites: bulk disable failed", "action", action, "subject", subject, "disabled", len(done),
 			"error", errors.Join(disableErr, auditErr))

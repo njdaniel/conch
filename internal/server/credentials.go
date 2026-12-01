@@ -64,6 +64,7 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 	)
 	caller, authed := callerFrom(ctx)
 	forbidOwner := authed && !isOwner(caller)
+	s.authorityWriteGap()
 	if req.RenewLifetimeSeconds != nil {
 		// A renewable credential (issue #439). Validate has refused one that
 		// also names expires_at.
@@ -76,6 +77,9 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 			expiresAt = &t
 		}
 		cred, token, err = s.store.CreateCredential(ctx, auditActor(ctx), principalID, req.Label, expiresAt, forbidOwner)
+	}
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
 	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
@@ -131,6 +135,9 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 	}
 	caller, authed := callerFrom(ctx)
 	cred, token, err := s.store.RotateCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrCredentialNotFound):
 		writeError(w, http.StatusNotFound, "credential_not_found", "credential not found")
@@ -165,7 +172,11 @@ func (s *Server) handleRevokeCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	caller, authed := callerFrom(ctx)
+	s.authorityWriteGap()
 	err := s.store.RevokeCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrCredentialNotFound):
 		writeError(w, http.StatusNotFound, "credential_not_found", "credential not found")

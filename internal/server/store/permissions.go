@@ -355,6 +355,39 @@ func permittedTx(ctx context.Context, tx execer, principalID int64, perm schema.
 	return principalHolds(p, d, perm), nil
 }
 
+// requirePermissionTx is the write-side form of permittedTx (issue #2306,
+// permissions-v2 G04): inside the write's own IMMEDIATE transaction, actorID
+// must hold perm now, or the write is refused with a *PermissionError
+// wrapping ErrPermissionDenied that names perm. A permission removed between
+// the route guard and the write is therefore seen. Owners hold everything
+// (principalHolds); actor 0, which has no row, is refused here as permittedTx
+// refuses it, so a call site that lets the system or a host command write
+// decides that itself (requireActorPermissionTx does, for the audit actor).
+func requirePermissionTx(ctx context.Context, tx execer, actorID int64, perm schema.Permission) error {
+	ok, err := permittedTx(ctx, tx, actorID, perm)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return &PermissionError{Err: ErrPermissionDenied, Permission: perm,
+			Reason: "this needs the " + string(perm) + " permission"}
+	}
+	return nil
+}
+
+// requireActorPermissionTx is requirePermissionTx for a store write that
+// names its actor only by the audit actor string: a principal actor must hold
+// perm now, and the system (a host command, or a server run with --auth off),
+// which names no principal (principalOfActor), is not asked, as before the check existed. It
+// never weakens what a route guard decided: it adds the in-transaction answer.
+func requireActorPermissionTx(ctx context.Context, tx execer, actor string, perm schema.Permission) error {
+	id, ok := principalOfActor(actor)
+	if !ok {
+		return nil
+	}
+	return requirePermissionTx(ctx, tx, id, perm)
+}
+
 // standingPermittedTx is permittedTx for a question about what someone made
 // earlier, not about the request at hand: does the principal who listed a
 // channel still hold what the listing needs? An agent's grant counts

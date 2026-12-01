@@ -166,6 +166,11 @@ func (s *Store) DisablePrincipal(ctx context.Context, actor string, principalID 
 	var guests []EndedGuest
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs, guests = nil, nil
+		// The route guard asked manage_members; ask again under the write
+		// lock, so a permission removed since is seen (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		now := credentialNow().Truncate(time.Millisecond)
 		if changed, err = disablePrincipalTx(ctx, tx, actor, principalID, now, &runs, len(forbidOwner) > 0 && forbidOwner[0]); err != nil {
 			return err
@@ -287,6 +292,10 @@ func disablePrincipalTx(ctx context.Context, tx execer, actor string, principalI
 // ErrPrincipalNotFound for an unknown id.
 func (s *Store) EnablePrincipal(ctx context.Context, actor string, principalID int64, forbidOwner ...bool) (changed bool, err error) {
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// manage_members again, under the write lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		p, err := principalByIDTx(ctx, tx, principalID)
 		if err != nil {
 			return err

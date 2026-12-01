@@ -6,10 +6,12 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -712,4 +714,334 @@ func TestVoiceIsNeverDecidedByTheBrakeAlone(t *testing.T) {
 			})
 		}
 	})
+}
+
+// storeCheckers are the store's in-transaction permission questions
+// (permissions-v2 G04, ADR-010 D7): a write that a permission gates asks one
+// of them again inside its own transaction.
+var storeCheckers = map[string]bool{
+	"requirePermissionTx":      true,
+	"requireActorPermissionTx": true,
+	"permittedTx":              true,
+	"principalPermittedTx":     true,
+	"standingPermittedTx":      true,
+	"principalHolds":           true,
+}
+
+// storeCheckerImplies names the checkers that ask a fixed permission without
+// naming it at the call site.
+var storeCheckerImplies = map[string]schema.Permission{
+	"selfOrAdministratorTx": schema.PermManageMembers,
+}
+
+// routeNeed is one accessPermission route: its pattern, the handler it runs
+// and the permission its class names.
+type routeNeed struct {
+	pattern, handler string
+	perm             schema.Permission
+}
+
+// funcIndex is every function of the server and the store by name, per
+// package, for the walk from a handler down to the store's transaction.
+type funcIndex struct {
+	server, store map[string][]*ast.FuncDecl
+}
+
+func permOf(e ast.Expr) (schema.Permission, bool) {
+	sel, ok := e.(*ast.SelectorExpr)
+	if !ok {
+		return "", false
+	}
+	if pkg, ok := sel.X.(*ast.Ident); !ok || pkg.Name != "schema" {
+		return "", false
+	}
+	p, ok := permissionConsts[sel.Sel.Name]
+	return p, ok
+}
+
+// scanAuthorityRoutes reads routes.go for every route whose class is
+// accessPermission with a .needs(...) permission, and indexes the functions
+// of the server and the store.
+func scanAuthorityRoutes(t *testing.T) ([]routeNeed, funcIndex) {
+	t.Helper()
+	fset := token.NewFileSet()
+	idx := funcIndex{server: map[string][]*ast.FuncDecl{}, store: map[string][]*ast.FuncDecl{}}
+	var routes []routeNeed
+	for _, dir := range []string{".", "store"} {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			name := e.Name()
+			if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			file, err := parser.ParseFile(fset, filepath.Join(dir, name), nil, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, decl := range file.Decls {
+				fd, ok := decl.(*ast.FuncDecl)
+				if !ok || fd.Body == nil {
+					continue
+				}
+				if dir == "store" {
+					idx.store[fd.Name.Name] = append(idx.store[fd.Name.Name], fd)
+				} else {
+					idx.server[fd.Name.Name] = append(idx.server[fd.Name.Name], fd)
+				}
+			}
+			if dir != "." || name != "routes.go" {
+				continue
+			}
+			ast.Inspect(file, func(n ast.Node) bool {
+				call, ok := n.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				sel, ok := call.Fun.(*ast.SelectorExpr)
+				if !ok || sel.Sel.Name != "needs" || len(call.Args) != 1 {
+					return true
+				}
+				perm, ok := permOf(call.Args[0])
+				if !ok {
+					return true
+				}
+				// Down the chain (.wasOwnerRoute() and the like) to rt(...).
+				x := sel.X
+				for {
+					c, ok := x.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					if id, ok := c.Fun.(*ast.Ident); ok && id.Name == "rt" {
+						if len(c.Args) < 3 {
+							return true
+						}
+						lit, ok := c.Args[0].(*ast.BasicLit)
+						if !ok {
+							return true
+						}
+						if cls, ok := c.Args[1].(*ast.Ident); !ok || cls.Name != "accessPermission" {
+							return true
+						}
+						pattern, err := strconv.Unquote(lit.Value)
+						if err != nil {
+							return true
+						}
+						handler := ""
+						ast.Inspect(c.Args[2], func(n ast.Node) bool {
+							if s, ok := n.(*ast.SelectorExpr); ok {
+								if id, ok := s.X.(*ast.Ident); ok && id.Name == "s" {
+									handler = s.Sel.Name
+								}
+							}
+							return true
+						})
+						routes = append(routes, routeNeed{pattern: pattern, handler: handler, perm: perm})
+						return true
+					}
+					s, ok := c.Fun.(*ast.SelectorExpr)
+					if !ok {
+						return true
+					}
+					x = s.X
+				}
+			})
+		}
+	}
+	if len(routes) < 30 {
+		t.Fatalf("only %d accessPermission routes were found in routes.go; the scan is not reading it", len(routes))
+	}
+	return routes, idx
+}
+
+// routeReadsPermissionInTx reports whether the store function(s) a route's
+// handler reaches ask perm again inside their transaction: it follows calls
+// from the handler (s.store.X into the store, s.X and plain calls within a
+// package) and looks for a storeCheckers call naming perm, or one that names
+// it through a parameter the caller passed it as a schema.Perm* argument.
+func routeReadsPermissionInTx(idx funcIndex, handler string, perm schema.Permission) bool {
+	type visit struct {
+		fd      *ast.FuncDecl
+		inStore bool
+		passed  map[schema.Permission]bool
+	}
+	seen := map[*ast.FuncDecl]bool{}
+	var queue []visit
+	for _, fd := range idx.server[handler] {
+		queue = append(queue, visit{fd: fd})
+	}
+	for len(queue) > 0 {
+		v := queue[0]
+		queue = queue[1:]
+		if seen[v.fd] {
+			continue
+		}
+		seen[v.fd] = true
+		found := false
+		ast.Inspect(v.fd.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			var name string
+			toStore, local := false, false
+			switch f := call.Fun.(type) {
+			case *ast.Ident:
+				name, local = f.Name, true
+			case *ast.SelectorExpr:
+				name = f.Sel.Name
+				switch x := f.X.(type) {
+				case *ast.Ident:
+					local = x.Name == "s"
+				case *ast.SelectorExpr:
+					toStore = x.Sel.Name == "store" && !v.inStore
+				}
+			}
+			if p, ok := storeCheckerImplies[name]; ok && v.inStore && p == perm {
+				found = true
+			}
+			if storeCheckers[name] && v.inStore {
+				for _, a := range call.Args {
+					if p, ok := permOf(a); ok && p == perm {
+						found = true
+					}
+					if _, isIdent := a.(*ast.Ident); isIdent && v.passed[perm] {
+						found = true
+					}
+				}
+			}
+			passed := map[schema.Permission]bool{}
+			for _, a := range call.Args {
+				if p, ok := permOf(a); ok {
+					passed[p] = true
+				}
+			}
+			switch {
+			case toStore:
+				for _, fd := range idx.store[name] {
+					queue = append(queue, visit{fd: fd, inStore: true, passed: passed})
+				}
+			case local && v.inStore:
+				for _, fd := range idx.store[name] {
+					queue = append(queue, visit{fd: fd, inStore: true, passed: passed})
+				}
+			case local && !v.inStore:
+				for _, fd := range idx.server[name] {
+					queue = append(queue, visit{fd: fd, passed: passed})
+				}
+			}
+			return true
+		})
+		if found {
+			return true
+		}
+	}
+	return false
+}
+
+// routeNotReadInTx lists, with its reason, every accessPermission route whose
+// store write does not ask its permission again in the transaction. A listed
+// route that does ask it, or that no longer exists, fails, so the list cannot
+// go stale (the same rule as authorityAllowlist).
+var routeNotReadInTx = map[string]string{
+	// Reads write nothing, so there is no write transaction to ask in; the
+	// route guard's answer is the whole check.
+	"GET /v1/principals/{id}/credentials": whyReadRoute,
+	"GET /v1/principals":                  whyReadRoute,
+	"GET /v1/hooks":                       whyReadRoute,
+	"GET /v1/guests":                      whyReadRoute,
+	"GET /v1/invites/{id}/principals":     whyReadRoute,
+	// Writes the G04 inventory row does not list. They are guarded by the
+	// route class alone today; each wants the same one-line check, as its
+	// own follow-up (#2306 is held to the writes it names).
+	"POST /v0/channels":                                               whyFollowUp,
+	"POST /v0/principals":                                             whyFollowUp,
+	"POST /v1/channels/{channel}/nets":                                whyFollowUp,
+	"DELETE /v1/channels/{channel}/nets/{net}":                        whyFollowUp,
+	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}":    whyFollowUp,
+	"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": whyFollowUp,
+	"POST /v1/guests/{id}/end":                                        whyFollowUp,
+	"POST /v1/guests/end":                                             whyFollowUp,
+	"POST /v1/guests/{id}/conversion-permit":                          whyFollowUp,
+	"PUT /v1/principals/{id}/invite-permission":                       whyFollowUp,
+	"PUT /v1/invites/settings":                                        whyFollowUp,
+	"DELETE /v1/sign-in-links/{id}":                                   whyFollowUp,
+}
+
+const (
+	whyReadRoute = "a read: no write transaction"
+	whyFollowUp  = "a write outside #2306's list (G04 inventory), still the route guard's alone: follow-up"
+)
+
+// TestEveryAuthorityRouteReadsItsPermissionInTx is the structural half of
+// issue #2306 (permissions-v2 G04, ADR-010 D7): a route whose class names a
+// permission (.needs) must reach, in its store function, a read of that
+// permission inside the write transaction (requirePermissionTx and its
+// siblings), so a permission removed between the route guard and the write is
+// seen. A route that cannot, because it writes nothing, is listed in
+// routeNotReadInTx with the reason.
+func TestEveryAuthorityRouteReadsItsPermissionInTx(t *testing.T) {
+	routes, idx := scanAuthorityRoutes(t)
+	seen := map[string]bool{}
+	for _, r := range routes {
+		key := r.pattern
+		seen[key] = true
+		reads := routeReadsPermissionInTx(idx, r.handler, r.perm)
+		reason, listed := routeNotReadInTx[key]
+		switch {
+		case !reads && !listed:
+			t.Errorf("%s needs %s, but its store function (via %s) does not ask it in the write transaction: call requirePermissionTx there, or list the route in routeNotReadInTx with the reason", key, r.perm, r.handler)
+		case reads && listed:
+			t.Errorf("%s now asks %s in the transaction but is still listed in routeNotReadInTx (%s): remove it", key, r.perm, reason)
+		}
+	}
+	for key := range routeNotReadInTx {
+		if !seen[key] {
+			t.Errorf("routeNotReadInTx lists %s, which is no accessPermission route with a permission: remove it", key)
+		}
+	}
+}
+
+// TestRouteScanSeesAMissingCheck proves the walk fails on a store function
+// that does not ask, and passes on one that does, through a helper and through
+// a permission passed as an argument.
+func TestRouteScanSeesAMissingCheck(t *testing.T) {
+	const src = `package fixture
+func (s *Server) handleAsks(w, r)   { s.store.Asks(1) }
+func (s *Server) handleSilent(w, r) { s.store.Silent(1) }
+func (s *Server) handleHelper(w, r) { s.helper() }
+func (s *Server) helper()           { s.store.ViaParam("x", schema.PermManageMembers) }
+func (s *Store) Asks(x int)         { requireActorPermissionTx(ctx, tx, a, schema.PermManageMembers) }
+func (s *Store) Silent(x int)       { _ = schema.PermManageMembers }
+func (s *Store) ViaParam(a string, p schema.Permission) { s.inner(a, schema.PermManageMembers) }
+func (s *Store) inner(a string, p schema.Permission)    { requirePermissionTx(ctx, tx, 1, p) }
+`
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "fixture.go", src, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx := funcIndex{server: map[string][]*ast.FuncDecl{}, store: map[string][]*ast.FuncDecl{}}
+	for _, d := range file.Decls {
+		fd := d.(*ast.FuncDecl)
+		if funcName(fd) == "Store."+fd.Name.Name {
+			idx.store[fd.Name.Name] = append(idx.store[fd.Name.Name], fd)
+		} else {
+			idx.server[fd.Name.Name] = append(idx.server[fd.Name.Name], fd)
+		}
+	}
+	for _, tc := range []struct {
+		handler string
+		want    bool
+	}{{"handleAsks", true}, {"handleSilent", false}, {"handleHelper", true}} {
+		if got := routeReadsPermissionInTx(idx, tc.handler, schema.PermManageMembers); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.handler, got, tc.want)
+		}
+	}
+	if routeReadsPermissionInTx(idx, "handleAsks", schema.PermActAsMembers) {
+		t.Error("a check of manage_members passed for act_as_members")
+	}
 }

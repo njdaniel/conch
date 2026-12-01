@@ -63,6 +63,10 @@ func (s *Server) handlePutManifest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	manifest, created, err := s.store.PutAgentManifest(ctx, auditActor(ctx), id, req)
+	caller, _ := callerFrom(ctx)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	var noChannel *store.ChannelNotFoundError
 	switch {
 	case errors.Is(err, store.ErrPrincipalNotFound):

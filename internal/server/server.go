@@ -341,6 +341,19 @@ type Server struct {
 	// (join.go, conversion.go): it runs after a password was verified or
 	// hashed and before the transaction that writes. Nil in conchd.
 	beforePasswordWrite func()
+	// beforeAuthorityWrite is the same seam for the authority routes the
+	// route guard lets through (credentials, hooks, disable, join settings):
+	// it runs after the guard and before the store's write transaction, so a
+	// test can remove the caller's permission in that gap (issue #2306,
+	// G04). Nil in conchd.
+	beforeAuthorityWrite func()
+}
+
+// authorityWriteGap runs beforeAuthorityWrite, when a test set it.
+func (s *Server) authorityWriteGap() {
+	if s.beforeAuthorityWrite != nil {
+		s.beforeAuthorityWrite()
+	}
 }
 
 // New builds a Server for cfg backed by st. It does not bind a socket; call

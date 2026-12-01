@@ -103,6 +103,11 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 	)
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		out, runs = HideResult{}, nil
+		// manage_members again, under the write lock; a bulk hide hides each
+		// target here, so each is checked (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		p, err := principalByIDTx(ctx, tx, id)
 		if err != nil {
 			return err
