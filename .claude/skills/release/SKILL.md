@@ -8,7 +8,7 @@ description: The gated release procedure — preconditions, version choice, CHAN
 Releases are Tier-H: Nick signs off, always (ADR-000). The tag push is the
 sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, and a tag with a pre-release suffix (`v0.1.0-alpha.1`) into a published pre-release for testers.
 
-## Preconditions — all four, verified fresh, before any tag
+## Preconditions — all five, verified fresh, before any tag
 
 1. CI green on `main` (`gh run list --branch main`), including the
    dogfood-check and p2-hardening-check jobs.
@@ -21,6 +21,15 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    (open drift → fix or get Nick's explicit acceptance first).
 4. **Nick's sign-off is recorded** — on the release issue or in writing.
    Session-scoped authorization counts only if it explicitly names releasing.
+5. `scripts/quarantine-check.sh` passes **with gh signed in**, so it checks
+   the issues too (its output has no "issue states not checked" note). It
+   fails when a test on the flake quarantine list, `ci/quarantine.yml`, has
+   been there over 14 days without a waiver naming Nick, or its issue is
+   closed (flake policy, `docs/design/release-engineering/00-design.md` §3.3,
+   #2367). A quarantine over 14 days blocks the release until the test is
+   fixed or Nick waives it (`waiver: "Nick: <why>"` on the entry, in a PR).
+   Look at the last nightly `quarantine` workflow run too: a quarantined
+   test that fails every night is broken, not flaky.
 
 ## Procedure
 
