@@ -55,6 +55,7 @@ function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge>): 
     profileRemove: never,
     profileSwitch: never,
     storageRetry: never,
+    keyringRestart: never,
     profileKeep: never,
     profilesRecover: never,
     uploadFile: never,

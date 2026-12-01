@@ -79,6 +79,7 @@ const named: Record<
   profileRemove: true,
   profileSwitch: true,
   storageRetry: true,
+  keyringRestart: true,
   profileKeep: true,
   profilesRecover: true,
   uploadFile: true,
@@ -161,7 +162,9 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:settingsSet', { launchAtLogin: true });
     await bridge.profileKeep(false);
     expect(invoke).toHaveBeenLastCalledWith('conch:profileKeep', false);
-    expect(INVOKED_FUNCTIONS).toHaveLength(71);
+    await bridge.keyringRestart();
+    expect(invoke).toHaveBeenLastCalledWith('conch:keyringRestart');
+    expect(INVOKED_FUNCTIONS).toHaveLength(72);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {

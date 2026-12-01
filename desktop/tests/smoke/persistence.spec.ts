@@ -8,8 +8,9 @@
 // (v11) and nothing readable is left on disk; the app quits and starts again
 // signed in, with no password; sign-out deletes the entry, and the next start
 // asks again. With the choice off, or with no Secret Service at all, nothing is
-// written and the next start asks again. A locked test keyring can be unlocked
-// without switching windows, and a failed save can be seen from the tray.
+// written and the next start asks again. A sign-in skipped with a locked
+// keyring is restored after unlock and relaunch, and a failed save can be
+// seen from the tray.
 //
 // What it does not prove: Nick's desktop (COSMIC, his gnome-keyring, a .deb
 // install, a keyring unlocked by PAM at login, a prompt to unlock one that is
@@ -152,10 +153,26 @@ async function holdLogin(origin: string) {
 
 // The watcher has no window or panel, but Electron exports the same tray menu
 // on this private bus that it would hand to a panel.
+// Asks the app's window to close the way a window manager does (WM_DELETE_WINDOW
+// over X11, ./close-window.py); returns how many windows were asked. Needs an X
+// display: CI's xvfb-run, or a local xvfb-run -a, not CONCH_SMOKE_HEADLESS.
+function closeWindow(pid: number | undefined): number {
+  return windowTool(pid);
+}
+
+// How many of the app's top-level windows are on screen (mapped).
+function shownWindows(pid: number | undefined): number {
+  return windowTool(pid, 'viewable');
+}
+
+function windowTool(pid: number | undefined, ...mode: string[]): number {
+  if (pid === undefined) throw new Error('the app has no pid');
+  const result = spawnSync('python3', ['-I', join(import.meta.dirname, 'close-window.py'), String(pid), ...mode], { encoding: 'utf8', timeout: 10_000 });
+  return result.status === 0 ? Number(result.stdout.trim()) : -1;
+}
+
 async function startTrayWatcher(bus: SecretBus) {
-  const watcher = spawn('python3', [join(import.meta.dirname, 'tray-watcher.py')], { env: bus.env, stdio: ['ignore', 'pipe', 'inherit'] });
-  let registered = '';
-  watcher.stdout.on('data', (chunk: Buffer) => { registered += chunk.toString('utf8'); });
+  const watcher = spawn('python3', [join(import.meta.dirname, 'tray-watcher.py')], { env: bus.env, stdio: ['ignore', 'ignore', 'inherit'] });
   const call = (args: readonly string[]): string => {
     const result = spawnSync('busctl', ['--user', ...args], { env: bus.env, encoding: 'utf8', timeout: 3_000 });
     return result.status === 0 ? result.stdout : '';
@@ -169,11 +186,13 @@ async function startTrayWatcher(bus: SecretBus) {
   }
   return {
     menu: (): string => {
-      const line = registered.split('\n').slice(0, -1).at(-1);
-      const [name, path] = line?.split(' ') ?? [];
-      if (name === undefined || path === undefined) return '';
+      // Chromium's item is the one name on the bus of this shape; the watcher's
+      // own record of registrations is not relied on.
+      const name = /^(org\.freedesktop\.StatusNotifierItem-\S+)/mu.exec(call(['list', '--no-legend']))?.[1];
+      if (name === undefined) return '';
+      const path = '/StatusNotifierItem';
       const menu = /^o "([^"]+)"$/u.exec(call(['get-property', name, path, 'org.kde.StatusNotifierItem', 'Menu']).trim())?.[1];
-      return menu === undefined ? '' : call(['call', name, menu, 'com.canonical.dbusmenu', 'GetLayout', 'iias', '0', '-1', '0']);
+      return menu === undefined ? '' : call(['call', name, menu, 'com.canonical.dbusmenu', 'GetLayout', 'iias', '0', '100', '0']);
     },
     stop: (): void => { watcher.kill(); },
   };
@@ -285,7 +304,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);
   });
 
-  test('a keyring locked at launch can be unlocked and Check again restores in the same window', async () => {
+  test('a keyring locked at launch can be unlocked and a restart restores the saved sign-in', async () => {
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'unlocked' });
     run = await start(userData, bus);
@@ -303,15 +322,48 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(bar(page)).toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
     expect(vaultFiles(userData)).toHaveLength(1);
 
-    await bus.unlock();
     await page.getByRole('button', { name: 'Check again', exact: true }).click();
-    await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
-    await expect(bar(page)).toContainText(server.member.name);
-    await expect(signInForm(page)).toHaveCount(0);
-    await expect(bar(page)).not.toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
+    const restart = page.getByRole('button', { name: 'Restart Conch to use your keyring', exact: true });
+    await expect(restart).toBeVisible();
+    const previous = run.app;
+    const previousUrl = await previous.cdpUrl();
+    await bus.unlock();
+    void restart.click().catch(() => undefined); // The clicked window closes.
+    await expect.poll(() => previous.child.exitCode, { timeout: 30_000 }).toBe(0);
+
+    // Electron relaunches with the same arguments and a fresh CDP endpoint.
+    // The new process has no stderr pipe, so read Chromium's endpoint file.
+    const portFile = join(userData, 'DevToolsActivePort');
+    let cdpUrl = '';
+    await expect.poll(() => {
+      if (!existsSync(portFile)) return false;
+      const match = /^(\d+)\r?\n(\/devtools\/browser\/[a-f0-9-]+)\s*$/u.exec(readFileSync(portFile, 'utf8'));
+      if (match?.[1] === undefined || match[2] === undefined) return false;
+      cdpUrl = `ws://127.0.0.1:${match[1]}${match[2]}`;
+      return cdpUrl !== previousUrl;
+    }, { timeout: 30_000 }).toBe(true);
+    const relaunched = await chromium.connectOverCDP(cdpUrl);
+    try {
+      const restored = await livePage(relaunched);
+      await expect(restored.getByRole('heading', { name: 'general' })).toBeVisible();
+      await expect(bar(restored)).toContainText(server.member.name);
+      await expect(signInForm(restored)).toHaveCount(0);
+      await expect(bar(restored)).not.toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
+    } finally {
+      // Quit the detached app before stopping its private keyring bus.
+      // Browser.close answers only as the browser goes, so the end of the
+      // connection is what is waited for, not the answer.
+      const gone = new Promise<void>((done) => relaunched.on('disconnected', () => { done(); }));
+      const cdp = await relaunched.newBrowserCDPSession();
+      void cdp.send('Browser.close').catch(() => undefined);
+      await gone;
+    }
   });
 
   test('a save that fails while closed to the tray appears in the menu and on the next show', async () => {
+    // The window is closed with an X11 close request (./close-window.py), which
+    // Chromium's headless platform has no equivalent of.
+    test.skip(process.env['CONCH_SMOKE_HEADLESS'] === '1' || process.env['DISPLAY'] === undefined, 'needs an X display: run under xvfb-run, not CONCH_SMOKE_HEADLESS');
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'unlocked' });
     const proxy = await holdLogin(server.origin);
@@ -335,15 +387,19 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
       await page.getByLabel('Password', { exact: true }).fill(server.member.password);
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       await proxy.login;
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send('Page.close');
-      await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('hidden');
+      // Close the window as the window manager's close button does, so main's
+      // BrowserWindow 'close' handler (and close-to-tray) runs. Page.close or
+      // window.close() would destroy the page instead of hiding the window.
+      await expect.poll(watcher.menu, { timeout: 30_000 }).toContain('Show Conch');
+      expect(closeWindow(run.app.child.pid)).toBeGreaterThan(0);
+      await expect.poll(() => shownWindows(run?.app.child.pid)).toBe(0);
+      expect(run.app.child.exitCode).toBeNull();
 
       proxy.release();
       await expect.poll(watcher.menu).toContain('Sign-in could not be saved');
       const second = launch({ userData, env: bus.env });
       try {
-        await expect.poll(() => page.evaluate(() => document.visibilityState)).toBe('visible');
+        await expect.poll(() => shownWindows(run?.app.child.pid)).toBeGreaterThan(0);
         await expect(bar(page)).toContainText('Conch couldn’t save this sign-in to protected storage');
       } finally {
         await second.stop();

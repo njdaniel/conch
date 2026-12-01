@@ -486,13 +486,20 @@ describe('a stored credential is checked before a window holds it', () => {
     expect(s.vault.secrets.has(id)).toBe(false);
   });
 
-  it('does not trust a server that cannot be asked with it, and keeps the entry', async () => {
-    const { s, id } = await stored(() => ({ kind: 'unreachable' }));
+  it('keeps the entry when whoami is unreachable and restores it on Check again when it answers', async () => {
+    let reachable = false;
+    const { s, id } = await stored(() => (reachable ? account(7) : { kind: 'unreachable' }));
     await s.service.switchTo(id);
-    expect(s.active().spec.token).toBeNull();
+    const window = s.active();
+    expect(window.token()).toBeNull();
     expect(s.service.view().notice).toBe('could-not-verify');
     expect(s.vault.secrets.get(id)).toBe('tok-ada');
     expect(s.revoked).toEqual([]);
+
+    reachable = true;
+    expect((await s.service.retry()).notice).toBeNull();
+    expect(s.active()).toBe(window);
+    expect(window.token()).toBe('tok-ada');
   });
 });
 
@@ -828,12 +835,17 @@ describe('keeping a sign-in across restarts', () => {
     for (const line of lines) expect(line).not.toContain(token);
   };
 
-  async function skippedAtStart(options: Parameters<typeof setup>[0] = {}) {
+  // A v11-capable process can recover from a transient storage failure.
+  // The restart case instead starts with the process stuck on the fallback.
+  async function skippedAtStart(
+    options: Parameters<typeof setup>[0] = {},
+    classification: FakeVault['classification'] = { kind: 'temporarilyUnavailable' },
+  ) {
     const initial = await setup();
     const id = await addAndSwitch(initial, ORIGIN_A);
     initial.active().held = 'tok-saved';
     await initial.service.signedIn(ADA);
-    initial.vault.classification = { kind: 'sessionOnly', reason: 'no-keyring' };
+    initial.vault.classification = classification;
     const s = await setup({ vault: initial.vault, files: initial.files.text ?? undefined, ...options });
     return { s, id };
   }
@@ -857,6 +869,22 @@ describe('keeping a sign-in across restarts', () => {
     expect(view.notice).toBeNull();
     expect(s.service.traySignInStatus()).toBeNull();
     noToken([...s.log, JSON.stringify(view)], 'tok-saved');
+  });
+
+  it('offers a restart when Check again still has no keyring and leaves the saved sign-in sealed', async () => {
+    const { s, id } = await skippedAtStart({}, { kind: 'sessionOnly', reason: 'no-keyring' });
+    expect(s.service.view().notice).toBe('could-not-verify');
+
+    expect((await s.service.retry()).notice).toBe('restart-for-keyring');
+    expect(s.service.traySignInStatus()).toBe('Saved sign-in could not be restored');
+    expect(s.active().token()).toBeNull();
+    expect(s.verified).toEqual([]);
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+
+    s.vault.classification = { kind: 'protected' };
+    const next = await restart(s);
+    expect(next.active().token()).toBe('tok-saved');
+    expect(next.service.view().notice).toBeNull();
   });
 
   it('checks compatibility again before reading a skipped sign-in and leaves it sealed on a mismatch', async () => {

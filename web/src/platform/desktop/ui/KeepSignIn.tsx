@@ -1,7 +1,8 @@
 // "Keep me signed in on this computer" on the desktop sign-in form (issue
 // #2077). The box shows main's choice for the window. With no protected
 // storage it starts off, and the reason appears when the person asks to keep
-// their sign-in. Check again also lets them retry a skipped saved sign-in.
+// their sign-in. Check again retries a skipped saved sign-in and can offer
+// a restart if Conch needs a new process to use the keyring.
 // The operator rule stays visible. No password passes through here, and
 // nothing is stored by the page.
 import { useEffect, useState } from 'react';
@@ -78,7 +79,21 @@ export function KeepSignIn() {
       <p id="keep-signin-status" className="hint" role="status" aria-label="Staying signed in">
         {keepLine(view.storage, view.platform, keep)} {keepText.operator}
       </p>
-      {(!kept && keep) || canRetryRestore(view.notice) ? (
+      {view.notice === 'restart-for-keyring' ? (
+        <>
+          <p id="keep-signin-restart" className="hint">{keepText.restartHelp}</p>
+          <button
+            type="button"
+            disabled={busy}
+            aria-describedby="keep-signin-restart"
+            onClick={() => {
+              void bridge()?.keyringRestart().catch(() => undefined);
+            }}
+          >
+            {keepText.restart}
+          </button>
+        </>
+      ) : (!kept && keep) || canRetryRestore(view.notice) ? (
         <button
           type="button"
           disabled={busy}

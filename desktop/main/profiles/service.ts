@@ -376,7 +376,8 @@ export class ProfilesService {
 
   // tokenFor is the credential a profile starts with: main's memory first (a
   // session-only credential of this run), then the vault. If restore fails,
-  // the notice says what happened and Check again can retry a skipped read.
+  // the notice says what happened and Check again can retry a skipped read
+  // or offer to restart with an unlocked keyring.
   async #tokenFor(profile: Profile | null, generation: number): Promise<string | null> {
     // Whatever was said of the last server is not said of this one.
     this.#activationGeneration = generation;
@@ -407,7 +408,7 @@ export class ProfilesService {
 
   // Shared by activation and Check again after the compatibility gate. A
   // retry also fences on the current signed-out identity inside that window.
-  async #readSaved(profile: Profile, stillCurrent: () => boolean): Promise<string | null> {
+  async #readSaved(profile: Profile, stillCurrent: () => boolean, retrying = false): Promise<string | null> {
     // The sweep of #2217 began before this activation and its search is local;
     // an entry it is ending is never a sign-in, and is not read here (its turn
     // in the vault may be waiting on the server).
@@ -466,7 +467,10 @@ export class ProfilesService {
         return null;
       case 'sessionOnly':
         this.#storage = got;
-        this.#setNotice('could-not-verify');
+        // On Linux, Electron chooses its safeStorage backend once per
+        // process. If the recheck still falls back to the built-in key, the
+        // saved sign-in stays sealed until a new process can use the keyring.
+        this.#setNotice(retrying && got.reason === 'no-keyring' ? 'restart-for-keyring' : 'could-not-verify');
         this.#deps.log(`conch-desktop: saved sign-ins are not available here (${got.reason})`, { ring: true });
         return null;
       case 'temporarilyUnavailable':
@@ -628,6 +632,7 @@ export class ProfilesService {
         return 'Sign-in could not be saved';
       case 'sign-in-again':
       case 'could-not-verify':
+      case 'restart-for-keyring':
       case 'account-mismatch':
         return 'Saved sign-in could not be restored';
       case 'sign-in-ended':
@@ -985,7 +990,7 @@ export class ProfilesService {
   // is still the credential held for that profile at the moment of its turn: a
   // profile signed out or removed while an earlier write was pending is not
   // written back. Retry also rechecks compatibility when sign-in is paused
-  // and can restore a skipped sign-in in place.
+  // and can restore a skipped sign-in in place or offer a restart.
   async retry(): Promise<ProfilesView> {
     const current = this.#switcher.current;
     const generation = this.#activationGeneration;
@@ -1021,8 +1026,9 @@ export class ProfilesService {
   async #retryRestore(current: Activation, generation: number, restore: RestoreTarget): Promise<void> {
     if (this.#restoring === current || !restore.stillSignedOut()) return;
     const blocked = this.#verdict !== null && !permits(this.#verdict.state);
-    const skipped = this.#notice === 'could-not-verify' || this.#notice === 'sign-in-again';
-    if (!blocked && (!skipped || this.#storage.kind !== 'protected')) return;
+    const skipped = this.#notice === 'could-not-verify' || this.#notice === 'sign-in-again' || this.#notice === 'restart-for-keyring';
+    const noKeyring = this.#storage.kind === 'sessionOnly' && this.#storage.reason === 'no-keyring';
+    if (!blocked && (!skipped || (this.#storage.kind !== 'protected' && !noKeyring))) return;
     const id = current.profileId;
     if (id === null) return;
     const profile = this.#deps.store.get(id);
@@ -1043,7 +1049,7 @@ export class ProfilesService {
       }
       let token = this.#held.get(id) ?? null;
       if (token === null && !this.#signedOut.has(id) && canReadSaved()) {
-        const saved = await this.#readSaved(profile, canReadSaved);
+        const saved = await this.#readSaved(profile, canReadSaved, true);
         if (canReadSaved()) token = saved;
       }
       if (stillCurrent() && (token !== null || blocked)) {

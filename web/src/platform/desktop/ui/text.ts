@@ -81,6 +81,8 @@ export const keepText = {
   help: 'How staying signed in works',
   checking: 'Checking whether this computer can keep your sign-in…',
   retry: 'Check again',
+  restart: 'Restart Conch to use your keyring',
+  restartHelp: 'Unlock your keyring before restarting so Conch can restore your saved sign-in.',
 };
 
 // keepLine is the status beside the choice, and says what will happen, never
@@ -102,7 +104,7 @@ export function keepLine(storage: StorageStatus, platform: string, keep: boolean
     case 'session-only':
       switch (storage.reason) {
         case 'no-keyring':
-          return `No system keyring is unlocked, so ${each}. Unlock your keyring, then choose ${keepText.retry}.`;
+          return `No system keyring is unlocked, so ${each}.`;
         case 'insecure-backend':
           return `This desktop gives Conch no keyring that protects anything, so ${each}.`;
         case 'unavailable':
@@ -129,6 +131,7 @@ export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-end
   'not-kept': 'Conch couldn’t save this sign-in to protected storage. It lasts only until the app closes.',
   'could-not-verify':
     'Conch couldn’t restore your saved sign-in. If you’ve unlocked your keyring or reconnected to the server, choose Check again.',
+  'restart-for-keyring': 'Conch couldn’t restore your saved sign-in.',
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
   'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',
