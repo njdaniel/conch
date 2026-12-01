@@ -93,7 +93,8 @@
 # Could not connect, Hash Sum mismatch, Some index files failed to download);
 # a retried install runs `apt-get update` first, in case the archive moved on.
 # Any other apt failure (a Depends problem, a maintainer script: dpkg returned
-# an error code) fails at once, with the tail of apt's log (issue #2325).
+# an error code) fails at once, with the tail of apt's log (issue #2325). The
+# retries are scripts/ci-apt.sh's, shared with every CI apt-get (issue #2342).
 # Without Docker it prints SKIPPED and why; with CI set it fails instead. The
 # container runs as root inside, which is fine; the host needs no root beyond
 # Docker access. The image is pinned by
@@ -129,62 +130,9 @@ cfg=/home/tester/.config/$data_dir
 label="~/.config/$data_dir"
 seeded=
 
-# apt_opts: apt retries each download itself and gives up on a stalled one.
-apt_opts=(-o Acquire::Retries=5 -o Acquire::http::Timeout=30 -o Acquire::https::Timeout=30)
-# apt_update_opts: `apt-get update` fails, not warns, when an index fails to
-# download (by default it exits 0 and leaves the lists empty or stale).
-apt_update_opts=(-o APT::Update::Error-Mode=any)
-# apt_fetch_errors: the lines of apt's log that mean the archive or the network
-# failed, not the packages. Only these are retried.
-apt_fetch_errors='Failed to fetch|Unable to connect|Temporary failure resolving|Could not resolve|Could not connect|Hash Sum mismatch|Some index files failed to download'
-# apt_dpkg_error: dpkg itself failed (a maintainer script, a file conflict).
-# That is never retried, even when apt also met a fetch error on the way.
-apt_dpkg_error='Sub-process /usr/bin/dpkg returned an error code'
-# apt_backoff: the waits, in seconds, before the second and third attempts.
-apt_backoff=(5 15)
-
-# apt_retry <log> <command>...: runs an apt command with its output in <log>,
-# up to three attempts. It tries again only when the failed attempt's log has a
-# fetch or network error and no dpkg error; any other failure returns at once.
-# An update that exits 0 but says an index failed to download (an apt that
-# ignores APT::Update::Error-Mode) counts as failed. The status is the last
-# attempt's, and <log> holds the last attempt's output.
-# apt_attempt is the current attempt's number, for the command to read.
-apt_attempt=1
-apt_retry() {
-    local log=$1 rc
-    shift
-    apt_attempt=1
-    while :; do
-        rc=0
-        "$@" >"$log" 2>&1 || rc=$?
-        if [ "$rc" -eq 0 ]; then
-            grep -qF 'Some index files failed to download' "$log" || return 0
-            rc=100
-        fi
-        [ "$apt_attempt" -le "${#apt_backoff[@]}" ] || return "$rc"
-        grep -qE "$apt_fetch_errors" "$log" || return "$rc"
-        ! grep -qF "$apt_dpkg_error" "$log" || return "$rc"
-        echo "  apt: fetch error on attempt $apt_attempt, retrying in ${apt_backoff[apt_attempt - 1]} s: $(grep -m1 -E "$apt_fetch_errors" "$log")"
-        sleep "${apt_backoff[apt_attempt - 1]}"
-        apt_attempt=$((apt_attempt + 1))
-    done
-}
-
-# apt_update: `apt-get update`, failing when any index fails to download.
-apt_update() {
-    apt-get "${apt_opts[@]}" "${apt_update_opts[@]}" update -q
-}
-
-# apt_get_install <package or file>...: `apt-get install` for apt_retry. A
-# retry updates the package lists first, as a fetch that failed with 404 means
-# the archive has moved on since the last update.
-apt_get_install() {
-    if [ "$apt_attempt" -gt 1 ]; then
-        apt_update || return
-    fi
-    DEBIAN_FRONTEND=noninteractive apt-get "${apt_opts[@]}" install -y -q "$@"
-}
+# apt_retry, apt_update and apt_get_install, with their retry settings, come
+# from scripts/ci-apt.sh (issue #2342), which the host mounts at /ci-apt.sh
+# and --inside sources: every CI apt-get retries by the same rules.
 
 # apt_install <deb>: installs a package file with apt (Depends from the
 # archive), retrying fetch errors (apt_retry); on failure shows the tail of
@@ -458,6 +406,8 @@ if [ "${1:-}" = --inside ]; then
         echo "desktop-deb-lifecycle: --inside runs only in the container that this script starts (it adds a user and purges packages)" >&2
         exit 1
     fi
+    # shellcheck source=scripts/ci-apt.sh disable=SC1091 # shellcheck -x from the root follows it
+    . /ci-apt.sh
     inside "$2" "$3"
     exit 0
 fi
@@ -663,6 +613,7 @@ set +e
 docker run --rm --name "$cname" -e CONCH_LIFECYCLE_INSIDE=1 -e "CONCH_LIFECYCLE_REAL=$real_env" \
     -e "CONCH_LIFECYCLE_DATA_DIR=$data_dir" \
     -v "$work/debs:/debs:ro" -v "$root/scripts/desktop-deb-lifecycle.sh:/lifecycle.sh:ro" \
+    -v "$root/scripts/ci-apt.sh:/ci-apt.sh:ro" \
     "$image" bash /lifecycle.sh --inside old.deb new.deb >"$work/out" 2>&1
 status=$?
 set -e

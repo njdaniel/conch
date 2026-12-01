@@ -426,7 +426,7 @@ builds. Firefox launched and passed the `@cross` set locally. `getDisplayMedia` 
 probed on a page of 127.0.0.1 with a click (it needs a user gesture) and never
 answered. WebKit does not launch on the development host (missing `libevent-2.1-7t64`,
 `libavif16`, `libwoff1`; no root here), so its column comes from CI, where
-`--with-deps` installs them: sign-in, messages and the `63` messaging smoke run
+`scripts/ci-apt.sh playwright-deps` installs them: sign-in, messages and the `63` messaging smoke run
 there. WebKit's fake microphone, fake display and WebRTC rows stay not
 established (`@voice` tests are left out of it). WebKit logs one console error on
 every page, "Viewport argument key "interactive-widget" not recognized and

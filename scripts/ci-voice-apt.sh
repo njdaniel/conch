@@ -21,8 +21,13 @@
 # APT_DOWNLOAD_SECONDS (default 180; the usual 41 MB takes a few seconds) and
 # retried, resuming what it already has: the second attempt from the primary
 # archive, the third with no bound, so a slow mirror slows the job and never
-# fails it.
+# fails it. The timeouts, the retries of `apt-get update` and of that last
+# download on a fetch error, and the cache options are scripts/ci-apt.sh's,
+# which every CI apt-get goes through (issue #2342).
 set -euo pipefail
+
+# shellcheck source=scripts/ci-apt.sh disable=SC1091 # shellcheck -x from the root follows it
+. "$(dirname "$0")/ci-apt.sh"
 
 packages=(libglib2.0-dev libpipewire-0.3-dev libclang-dev pkg-config)
 
@@ -33,46 +38,32 @@ fi
 archives=$1
 download_seconds=${APT_DOWNLOAD_SECONDS:-180}
 
-apt_opts=(
-    -o Acquire::http::Timeout=30
-    -o Acquire::https::Timeout=30
-    -o Acquire::Retries=3
-    -o Dir::Cache::Archives="$archives"
-    # Kept after installing, which is what fills the cache.
-    -o APT::Keep-Downloaded-Packages=true
-    # The cache lives in the runner's home, which apt's download user (_apt)
-    # cannot enter; without this apt warns and downloads as root anyway.
-    -o APT::Sandbox::User=root
-)
-
-mkdir -p "$archives/partial"
-echo "ci-voice-apt: $(find "$archives" -maxdepth 1 -name '*.deb' | wc -l) cached .debs in $archives"
-
-sudo apt-get "${apt_opts[@]}" update
+# apt's output in the job's log; a last failed update is reported, not fatal
+# (scripts/ci-apt.sh says why).
+ci_apt_runner_mode
+ci_apt_cache_use "$archives"
+ci_apt_update
 
 # Two bounded attempts, the second from the primary archive; then the last
 # runs to the end, however slowly. Failing on a slow mirror is worse than
 # being slow: on 2026-11-05 main's first, cold run failed this way (#1352),
 # since a cache saved on a PR branch is not one main can read.
-download() { sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends --download-only "${packages[@]}"; }
+# shellcheck disable=SC2154 # apt_opts is scripts/ci-apt.sh's
 if ! sudo timeout "$download_seconds" apt-get "${apt_opts[@]}" install -y --no-install-recommends --download-only "${packages[@]}"; then
     # The runner's Azure mirror is the one seen trickling (#1352).
     echo "ci-voice-apt: switching from the runner's mirror to archive.ubuntu.com" >&2
     sudo find /etc/apt -name '*.list' -o -name '*.sources' | xargs -r sudo sed -i 's#http://azure\.archive\.ubuntu\.com/ubuntu#http://archive.ubuntu.com/ubuntu#g'
-    sudo apt-get "${apt_opts[@]}" update
+    ci_apt_update
     echo "ci-voice-apt: download attempt 2 of 3" >&2
     if ! sudo timeout "$download_seconds" apt-get "${apt_opts[@]}" install -y --no-install-recommends --download-only "${packages[@]}"; then
-        echo "ci-voice-apt: download attempt 3 of 3, unbounded (resuming what it has)" >&2
-        download
+        echo "ci-voice-apt: download attempt 3 of 3, unbounded (resuming what it has; a fetch error is retried)" >&2
+        ci_apt_install --no-install-recommends --download-only "${packages[@]}"
     fi
 fi
 
-sudo apt-get "${apt_opts[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
+# shellcheck disable=SC2154 # apt_get and apt_opts are scripts/ci-apt.sh's
+"${apt_get[@]}" "${apt_opts[@]}" install -y --no-install-recommends --no-download "${packages[@]}"
 
-# Drop .debs the indexes no longer name (an older version after an update),
-# and hand the directory back to the runner's user so actions/cache can read
-# all of it when it saves.
-sudo apt-get "${apt_opts[@]}" autoclean
-sudo rm -rf "$archives/partial" "$archives/lock"
-sudo chown -R "$(id -u):$(id -g)" "$archives"
-echo "ci-voice-apt: $(find "$archives" -maxdepth 1 -name '*.deb' | wc -l) .debs to cache, $(du -sh "$archives" | cut -f1)"
+# Drop .debs the indexes no longer name and hand the cache back to the
+# runner's user (ci_apt_cache_done).
+ci_apt_cache_done "$archives"
