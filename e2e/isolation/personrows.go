@@ -153,6 +153,14 @@ func (w *world) checkLiveDMIsolation(outsider *member) error {
 	}); err != nil {
 		return err
 	}
+	// Directory-visibility changes among A's pair, with A's call accepted, owe
+	// the pair's streams a re-read of their call view (issue #2282). The
+	// outsider's stream, open throughout, is owed nothing of the call: it
+	// may only ever hold a snapshot with no call, and the leak scan below
+	// still looks for the call's id in every frame.
+	if err := w.changeCallVisibility(); err != nil {
+		return err
+	}
 	// Once the participant has the live frame, give the outsider's reader
 	// time to observe any stray delivery before checking its captured frames.
 	select {
@@ -167,6 +175,28 @@ func (w *world) checkLiveDMIsolation(outsider *member) error {
 	for i, frame := range outside.received()[1:] {
 		if leaks := w.leaks(frame, asked{}); len(leaks) > 0 {
 			return fmt.Errorf("%s frame %d holds %s", outside.what, i+2, strings.Join(leaks, "; "))
+		}
+	}
+	return nil
+}
+
+// changeCallVisibility has the operator put A's two people into a scratch
+// channel and take them out again: two changes of what each may know of the
+// other, with A's call live.
+func (w *world) changeCallVisibility() error {
+	scratch := w.aName("call-visibility")
+	w.marks.str("A's channel name", scratch)
+	if err := w.op.call(http.MethodPost, "/v0/channels", schema.CreateChannelRequest{Name: scratch}, nil); err != nil {
+		return fmt.Errorf("create the scratch channel: %w", err)
+	}
+	path := func(m *member) string {
+		return fmt.Sprintf("/v1/channels/%s/members/%d", url.PathEscape(scratch), m.id)
+	}
+	for _, method := range []string{http.MethodPut, http.MethodDelete} {
+		for _, m := range w.a.people[:2] {
+			if err := w.op.call(method, path(m), nil, nil); err != nil {
+				return fmt.Errorf("%s %s on the scratch channel: %w", method, m.name, err)
+			}
 		}
 	}
 	return nil
