@@ -222,6 +222,30 @@ describe('the inbox', () => {
     expect(await screen.findByRole('list', { name: 'Conversations' })).toBeDefined();
   });
 
+  it('applies a message frame to the row as it arrives, without reading the snapshot again', async () => {
+    const f = fake();
+    render(provide(f.api, <DmInbox />));
+    await screen.findByRole('list', { name: 'Conversations' });
+    const reads = vi.mocked(f.api.snapshot).mock.calls.length;
+    act(() => { f.frames({ type: 'message', message: { ...peerMessage(), id: 4311, revision: 7 } }); });
+    expect(await screen.findByText('2 unread', { selector: 'h2 *, h2' })).toBeDefined();
+    expect(vi.mocked(f.api.snapshot).mock.calls.length).toBe(reads);
+    // A repeat of the same revision is a duplicate and counts nothing.
+    act(() => { f.frames({ type: 'message', message: { ...peerMessage(), id: 4311, revision: 7 } }); });
+    expect(screen.getByText('2 unread', { selector: 'h2 *, h2' })).toBeDefined();
+  });
+
+  it('reads the snapshot when a frame leaves a gap, and replaces the rows with a stream snapshot', async () => {
+    const f = fake();
+    render(provide(f.api, <DmInbox />));
+    await screen.findByRole('list', { name: 'Conversations' });
+    const reads = vi.mocked(f.api.snapshot).mock.calls.length;
+    act(() => { f.frames({ type: 'message', message: { ...peerMessage(), id: 4399, revision: 9 } }); });
+    await waitFor(() => { expect(vi.mocked(f.api.snapshot).mock.calls.length).toBe(reads + 1); });
+    act(() => { f.frames({ type: 'snapshot', snapshot: { ...snapshot(), conversations: [] } }); });
+    expect(await screen.findByText(/No direct messages yet/)).toBeDefined();
+  });
+
   it('polls with the production adapter only while visible and subscribed', () => {
     vi.useFakeTimers();
     const listener = vi.fn();

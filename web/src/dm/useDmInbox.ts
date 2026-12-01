@@ -6,7 +6,7 @@
 // The snapshot carries the inbox rows and whether DMs are enabled for the
 // viewer. Use the list route when the snapshot reaches its row limit.
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
-import type { DMConversationV1, DMReadStateV1, DMSnapshotV1, DMState } from '../schema/generated';
+import type { DMConversationV1, DMMessageV1, DMReadStateV1, DMSnapshotV1, DMState } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame, DmResult } from './api';
 
 export type InboxStatus = 'loading' | 'ready' | 'failed' | 'unsupported' | 'own_sign_in_required' | 'revoked';
@@ -32,6 +32,7 @@ type Action = { readonly scope: string } & (
   | { readonly type: 'status'; readonly status: InboxStatus }
   | { readonly type: 'upsert'; readonly conversation: DMConversationV1 }
   | { readonly type: 'read'; readonly state: DMReadStateV1 }
+  | { readonly type: 'advance'; readonly message: DMMessageV1 }
   | { readonly type: 'select'; readonly id: number | null }
   | { readonly type: 'drop'; readonly id: number }
 );
@@ -47,12 +48,33 @@ function put(list: readonly DMConversationV1[], next: DMConversationV1): readonl
   return [...list.filter((c) => c.id !== next.id), next].sort(byRecent);
 }
 
+// How a stream frame for a held conversation moves it: 'next' is the one
+// revision after the held one and applies; at or below it is a duplicate; any
+// further ahead leaves a gap, and the inbox reads the snapshot instead. A new
+// message in a conversation that is not open, and one in an unknown
+// conversation, is read the same way: the client shows only what the server
+// says about the row.
+export type FrameFit = 'next' | 'duplicate' | 'gap';
+export function fitOf(held: DMConversationV1 | undefined, message: DMMessageV1): FrameFit {
+  if (held === undefined) return 'gap';
+  if (message.revision <= held.revision) return 'duplicate';
+  return message.revision === held.revision + 1 ? 'next' : 'gap';
+}
+
 export function reduceInbox(state: InboxState, action: Action): InboxState {
   if (action.type === 'reset') return start(action.scope);
   if (action.scope !== state.scope) return state;
   switch (action.type) {
     case 'rows':
-      return { ...state, status: 'ready', conversations: [...action.conversations].sort(byRecent) };
+      // A row a stream frame already advanced past this snapshot stays.
+      return {
+        ...state,
+        status: 'ready',
+        conversations: action.conversations.map((c) => {
+          const held = state.conversations.find((h) => h.id === c.id);
+          return held !== undefined && held.revision > c.revision ? held : c;
+        }).sort(byRecent),
+      };
     case 'enabled':
       return { ...state, enabled: action.enabled, snapshotVersion: state.snapshotVersion + 1 };
     case 'status':
@@ -64,6 +86,24 @@ export function reduceInbox(state: InboxState, action: Action): InboxState {
         ...state,
         conversations: state.conversations.map((c) => (c.id === action.state.conversation_id && action.state.last_read_id >= c.last_read_id ? { ...c, last_read_id: action.state.last_read_id, unread: action.state.unread } : c)),
       };
+    case 'advance': {
+      const { message } = action;
+      return {
+        ...state,
+        conversations: state.conversations.map((c) => {
+          if (c.id !== message.conversation_id || fitOf(c, message) !== 'next') return c;
+          if (message.edited_at !== undefined || message.removed === true) return { ...c, revision: message.revision };
+          const incoming = message.author_id === c.peer_id && message.id > c.last_read_id;
+          return {
+            ...c,
+            revision: message.revision,
+            last_message_id: Math.max(c.last_message_id, message.id),
+            last_message_at: message.created_at,
+            unread: incoming ? c.unread + 1 : c.unread,
+          };
+        }).sort(byRecent),
+      };
+    }
     case 'select':
       return state.selected === action.id ? state : { ...state, selected: action.id };
     case 'drop':
@@ -164,10 +204,32 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
       if (held.current.status === 'ready' || held.current.status === 'loading' || held.current.status === 'failed') void refresh();
     };
     const stop = api.live((frame: DmFrame) => {
-      if (frame.type === 'snapshot') {
-        const version = ++requests.revision;
-        void applyRows(frame.snapshot, () => version === requests.revision);
-      } else sync();
+      switch (frame.type) {
+        case 'snapshot': {
+          const version = ++requests.revision;
+          void applyRows(frame.snapshot, () => version === requests.revision);
+          return;
+        }
+        case 'message':
+        case 'edited': {
+          // Applied as it arrives when it is the next change of a conversation
+          // held; otherwise (a new conversation, a gap, a conversation that
+          // was archived) the snapshot says what the row is.
+          const message = frame.type === 'message' ? frame.message : frame.frame.message;
+          const row = held.current.conversations.find((c) => c.id === message.conversation_id);
+          const fit = fitOf(row, message);
+          if (fit === 'duplicate') return;
+          if (fit === 'next' && row?.state === 'open') act({ type: 'advance', message });
+          else sync();
+          return;
+        }
+        case 'removed':
+        case 'changed':
+        case 'poll':
+        case 'lost':
+          sync();
+          return;
+      }
     });
     const onFocus = () => {
       if (document.visibilityState === 'visible') sync();

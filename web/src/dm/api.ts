@@ -11,6 +11,7 @@
 import { dmRequest, dmTransport, type DmCall } from '../api';
 import { platform } from '../platform';
 import { withRequestDeadline } from '../requestDeadline';
+import { personHub } from '../state/personHub';
 import {
   dmConversationV1,
   dmFileV1,
@@ -269,12 +270,54 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
       const request: DMPreferencesV1 = { accept };
       return write(call('putDmPreferences'), request, dmPreferencesV1, (parsed) => parsed as DMPreferencesV1);
     },
-    // Refresh the inbox snapshot and open conversation's changes while visible.
+    // The per-person stream (state/personHub.ts), shared with calls, carries
+    // the inbox's and the open transcript's updates as they happen. Polling is
+    // only the fallback for while that stream is not connected; the snapshot
+    // that follows a reconnect resyncs unread counts and history.
     live: (listener) => {
+      let connected = false;
+      const stream = personHub.subscribe({
+        receive: (event) => {
+          if ('open' in event) {
+            connected = true;
+            return;
+          }
+          if ('frame' in event) {
+            const { frame } = event;
+            switch (frame.kind) {
+              case 'snapshot':
+                connected = true;
+                listener({ type: 'snapshot', snapshot: frame.snapshot });
+                return;
+              case 'dm_message':
+                listener({ type: 'message', message: frame.message });
+                return;
+              case 'dm_message_edited':
+                listener({ type: 'edited', frame: frame.edited });
+                return;
+              case 'dm_message_removed':
+                listener({ type: 'removed', frame: frame.removed });
+                return;
+              case 'dm_changed':
+                listener({ type: 'changed', conversation: frame.changed.conversation_id });
+                return;
+              default:
+                return;
+            }
+          }
+          // connecting, disconnected and access lost: not connected until the
+          // socket opens again, so the poll below covers the gap.
+          if (connected) listener({ type: 'lost' });
+          connected = false;
+        },
+      });
       const timer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') listener({ type: 'poll' });
+        if (!connected && document.visibilityState === 'visible') listener({ type: 'poll' });
       }, 15_000);
-      return () => { window.clearInterval(timer); };
+      return () => {
+        window.clearInterval(timer);
+        stream();
+      };
     },
   };
 }
