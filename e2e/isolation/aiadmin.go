@@ -38,9 +38,15 @@ func (w *world) aiAdminPhase() (direct, door int, err error) {
 			grant = append(grant, p)
 		}
 	}
+	// The approval channel is the owner's own: its deciders must hold
+	// manage_members (issue #2307), which B's members do not.
+	var approvals schema.CreateChannelResponse
+	if err := w.op.call(http.MethodPost, "/v0/channels", schema.CreateChannelRequest{Name: w.bName("ai-approvals")}, &approvals); err != nil {
+		return 0, 0, fmt.Errorf("the approval channel: %w", err)
+	}
 	req := schema.PutAgentManifestRequestV1{DisplayName: admin.name, Tier: schema.AgentTierA, Capabilities: schema.Capabilities(),
-		Channels:    []schema.ChannelGrant{{ChannelID: w.b.chanIDs[0], Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}},
-		Permissions: grant, Admin: &schema.AgentAdminV1{ApprovalChannelID: w.b.chanIDs[0]}}
+		Channels:    []schema.ChannelGrant{{ChannelID: approvals.Channel.ID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}},
+		Permissions: grant, Admin: &schema.AgentAdminV1{ApprovalChannelID: approvals.Channel.ID}}
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", admin.id), req, nil); err != nil {
 		return 0, 0, fmt.Errorf("the owner's grant: %w", err)
 	}

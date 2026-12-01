@@ -129,11 +129,14 @@ func (s *Server) adminSpend(ctx context.Context, c adminCaller, subject string) 
 // gated reports whether entry raises an approval for c: an agent's gated
 // action, by the catalog's default or its manifest's require_approval.
 // A human at the door is an operator acting for themself: nothing is gated.
-func (c adminCaller) gated(entry adminCatalogEntry) bool {
+//
+// The catalog's default gate is per request for a brake action: applying a
+// brake runs direct, lifting one is gated (issue #2307).
+func (c adminCaller) gated(entry adminCatalogEntry, body json.RawMessage) bool {
 	if !c.agent {
 		return false
 	}
-	return entry.gate == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
+	return entry.gateFor(body) == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
 }
 
 // auditDoor writes one row of the door's trail; a failure is logged, not
@@ -218,7 +221,7 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	if refusal := s.adminSpend(ctx, c, subject); refusal != nil {
 		return schema.AdminActionResultV1{}, 0, refusal
 	}
-	if c.gated(entry) {
+	if c.gated(entry, built.req.body) {
 		return s.requestAdminAction(ctx, c, entry, built, req.Reason, via)
 	}
 	out, err := s.dispatch(ctx, entry, 0, built.req)
@@ -588,8 +591,8 @@ func (s *Server) adminCatalogFor(ctx context.Context, p store.Principal, subject
 			holds[e.permission] = held
 		}
 		out.Actions = append(out.Actions, schema.AdminCatalogEntryV1{
-			Action: e.action, Route: e.pattern, Permission: e.permission, Gate: e.gate,
-			Held: held, Gated: e.gate == schema.AdminGateApproval || c.gated(e),
+			Action: e.action, Route: e.pattern, Permission: e.permission, Gate: e.listedGate(),
+			Held: held, Gated: e.listedGate() == schema.AdminGateApproval || c.gated(e, nil),
 		})
 	}
 	if c.agent {
