@@ -1612,6 +1612,84 @@ describe('a credential replaced while a call was out', () => {
     expect(auths(server, '/v1/dms/snapshot')).toEqual([`Bearer ${rotatedToken}`]);
   });
 
+  // Each DM transport call made while the change is out waits for the answer
+  // and then goes out with the new credential.
+  it.each([
+    { kind: 'write', path: '/v1/dms/preferences', run: () => dmTransport.write(dmRequest.call('putDmPreferences'), { accept: 'everyone' }, new AbortController().signal) },
+    { kind: 'upload', path: '/v1/dms/12/files?filename=a.png', run: () => dmTransport.upload(dmRequest.call('uploadDmFile', { conversation: 12 }, 'filename=a.png'), 'image/png', new Blob(['x']), new AbortController().signal) },
+    { kind: 'download', path: dmDownload, run: () => dmTransport.download(dmRequest.call('dmFileBytes', { conversation: 12, file: 41 }), new AbortController().signal) },
+  ])('holds a DM $kind while the change is out and sends it with the new credential', async ({ path, run }) => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const asked = run();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(auths(server, path)).toEqual([]);
+    change.give(json(rotated));
+    expect((await changed).ok).toBe(true);
+    await asked;
+    expect(auths(server, path)).toEqual([`Bearer ${rotatedToken}`]);
+  });
+
+  // The request belongs to the sign-in it started under: another person signed
+  // in while it waited is never sent as.
+  it('never sends a DM request that waited through a sign-out and another sign-in', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    await new Promise((r) => setTimeout(r, 20));
+    await signOut();
+    expect((await signIn(otherMemberToken)).ok).toBe(true);
+    change.give(json(rotated));
+    await changed;
+    // Let go by the sign-out, which left nobody signed in; the later sign-in is not its own.
+    expect(await asked).toEqual({ ok: false, failure: 'unauthorized' });
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+  });
+
+  it('answers a DM request unauthorized, and sends nothing, when the sign-in ended while it waited', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    await signOut();
+    // Let go by the sign-out itself, not by the change's answer.
+    expect(await asked).toEqual({ ok: false, failure: 'unauthorized' });
+    change.give(json(rotated));
+    await changed;
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+  });
+
+  it('sends a DM request with the credential it has when the change fails, and never waits past the bound when it does not answer', async () => {
+    const failed = await signedInToChange();
+    const change = holding(failed, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(failed, changing);
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    change.give(json({ code: 'forbidden', message: 'no' }, 403));
+    await changed;
+    await asked;
+    expect(auths(failed, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`]);
+
+    vi.useFakeTimers();
+    try {
+      const silent = await signedInToChange();
+      holding(silent, 'PUT', changing, memberToken);
+      void changePassword('the old one', 'a new one');
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(31_000);
+      await pending;
+      expect(auths(silent, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   function openVoice() {
     vi.stubGlobal('WebSocket', vi.fn(function () {
       return { close: vi.fn() };

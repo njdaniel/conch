@@ -256,6 +256,10 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
     ...(nativeSave === undefined ? {} : {
       // The native service owns its file requests and waits for a save dialog.
       saveFile: (conversation: number, file: number) => withAccess<null>(async () => {
+        // Its file requests are the native service's; the wait for a credential
+        // replacement and the check of the sign-in are done here, before them.
+        const go = await dmTransport.ready(new AbortController().signal);
+        if (go !== 'ready') return { ok: false, failure: go === 'unauthorized' ? 'unauthorized' : 'network' };
         const outcome = await nativeSave({ conversation, file });
         if (outcome === 'unauthorized' || outcome === 'forbidden') return { ok: false, failure: outcome };
         if (outcome === 'failed') return { ok: false, failure: 'refused' };
