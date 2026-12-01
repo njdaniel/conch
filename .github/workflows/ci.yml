@@ -1477,7 +1477,7 @@ jobs:
       # gnome-keyring gives the persistence smoke test (#2077) a real, isolated
       # Secret Service on a private bus; without it that spec skips.
       - name: virtual display and keyring
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb gnome-keyring dbus
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb gnome-keyring dbus x11-utils
 
       # The browser build must not change because the desktop shell exists:
       # web/dist is hashed before and after the desktop build, and holds no
