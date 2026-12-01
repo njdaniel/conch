@@ -82,6 +82,7 @@ import { leaveVoice, useInVoice } from './voice/useVoice';
 import { useNativeVoice } from './voice/native/useNativeVoice';
 import { useOccupantNames } from './voice/useOccupantNames';
 import { connectPrivateCall } from './voice/sdk';
+import { BrowserCallControls, browserCallStart } from './calls/BrowserCallControls';
 import { needsHttps } from './transport';
 import { PreviewBanner } from './PreviewBanner';
 import { leaveVoiceFirst, PreviewEntry } from './preview/entry';
@@ -93,7 +94,7 @@ import { applyAppearance, defaultAppearance, type AppearancePreferences } from '
 import { forgetFileNames, storedName } from './spoilerFiles';
 
 const noUnread: ReadonlyMap<string, number> = new Map();
-const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal, onDisconnected) => connectPrivateCall(grant, signal, onDisconnected) };
+const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal, onDisconnected) => connectPrivateCall(grant, signal, onDisconnected, browserCallStart()) };
 const checkingAudience = 'Checking who this draft goes to…';
 const audienceGone = 'Who this draft was for is no longer available. Choose who it goes to before sending.';
 
@@ -1793,7 +1794,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           origin={origin}
           name={shownName}
           me={auth.principal.id}
-          privateCalls={dm === null ? undefined : { api: privateCallAPI, ...(platform.privateCallMedia ?? { media: browserCallMedia }) }}
+          privateCalls={dm === null ? undefined : { api: privateCallAPI, ...(platform.privateCallMedia ?? { media: browserCallMedia, MediaControls: BrowserCallControls }) }}
           temporary={auth.principal.server_mode === 'temporary'}
           passwordSet={auth.principal.auth?.password_set === true}
           banner={

@@ -1376,7 +1376,7 @@ describe('private call controls', () => {
       const { api, subscribers } = fakeAPI({ initialSnapshot: false });
       let controller!: PrivateCalls;
       const alert = () => undefined;
-      const media = { connect: async () => {} };
+      const media = { connect: () => Promise.resolve(undefined) };
       const callPage = (inDM: boolean) => (
         <PrivateCallProvider scope={scope} options={{ api, media, alert }} channelVoice={noVoice}>
           <ObserveCalls observe={(calls) => { controller = calls; }} />
@@ -1796,6 +1796,29 @@ ${JSON.stringify(examples, null, 2)}`)
     } else {
       expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
     }
+  });
+
+  // Private calls are voice only in v1: neither the banner nor the DM controls
+  // offer a camera or a screen share, at any stage of the call.
+  it('offers no camera or screen share control while ringing, joining or joined', async () => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
+    const getDisplayMedia = vi.fn();
+    const getUserMedia = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia, getUserMedia } });
+    render(controls(api, callee, { connect }));
+    const none = () => { expect(screen.queryByRole('button', { name: /camera|video|screen|share/i })).toBeNull(); };
+    emit({ scope: callee, frame: ringing });
+    none();
+    await act(() => { click('Answer'); return Promise.resolve(); });
+    emit({ scope: callee, frame: { ...active, call: accepted.call } });
+    none();
+    click('Join call');
+    await waitFor(() => { expect(connect).toHaveBeenCalledOnce(); });
+    none();
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it('recovers from denied capture and aborts joined audio when call access is lost', async () => {

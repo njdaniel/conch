@@ -488,7 +488,9 @@ export const operations = {
   cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
   hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
   privateCallSession: op('POST', '/v1/calls/{call}/session', 'bearer', {
-    response: reply(privateCallSessionV1), renderer: false, credentials: ['token'],
+    // The grant names the room and carries its token: both are credentials,
+    // so the desktop renderer can never fetch a call grant through the bridge.
+    response: reply(privateCallSessionV1), renderer: false, credentials: ['token', 'room'],
   }),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
