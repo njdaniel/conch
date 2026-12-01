@@ -85,7 +85,10 @@ const unavailable = new Set(['dms_off', 'dm_not_found', 'contact_unavailable', '
 async function send(request: DmCall, body: InvitePrivateCallRequestV1 | PrivateCallActionRequestV1, signal: AbortSignal): Promise<CallReply> {
   const reply = await dmTransport.write(request, body, signal);
   if (reply.kind === 'unauthorized') return { kind: 'access-lost' };
-  if (reply.kind === 'none' || reply.kind === 'unsent') return { kind: 'no-reply' };
+  // Nothing went out: report a plain failure, never no-reply, so the caller's
+  // no-reply resend can't bind to whoever is signed in by then (#2314 review).
+  if (reply.kind === 'unsent') return { kind: 'failed' };
+  if (reply.kind === 'none') return { kind: 'no-reply' };
   const { res } = reply;
   const doc: unknown = await res.json().catch(() => null);
   if (res.ok && fromServer(privateCallResponseV1)(doc).length === 0) {
