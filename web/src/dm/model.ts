@@ -53,7 +53,8 @@ export interface Pending {
 }
 
 export function canRetrySend(send: Pending): boolean {
-  return send.status === 'unconfirmed' || (send.status === 'failed' && send.failure === 'rate_limited');
+  // not_sent never went out, so it is as safe to send again as a refused-for-rate one.
+  return send.status === 'unconfirmed' || (send.status === 'failed' && (send.failure === 'rate_limited' || send.failure === 'not_sent'));
 }
 
 export function settle(pending: readonly Pending[], arrived: readonly DMMessageV1[]): readonly Pending[] {

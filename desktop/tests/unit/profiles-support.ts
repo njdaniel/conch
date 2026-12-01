@@ -128,20 +128,26 @@ export function fakeVault(classification: Classification = { kind: 'protected' }
         return { kind: 'stored' } as const;
       });
     },
+    // As the real vault: the entry is read in the profile's turn, and what
+    // the keyring says about it is answered outside the turn, so a remove
+    // asked meanwhile is not held up by it (and cannot be beaten by it).
     get(id): Promise<GetResult> {
       calls.push(`get ${id}`);
-      return serial<GetResult>(id, () => {
+      return serial<{ done: GetResult } | { secret: string }>(id, () => {
         if (legacy.has(id)) {
           // Sealed with the built-in key: deleted unread, as the real vault does.
-          if (vault.legacyRemoveFails) return Promise.resolve({ kind: 'unusable' } as const);
+          if (vault.legacyRemoveFails) return Promise.resolve({ done: { kind: 'unusable' } } as const);
           legacy.delete(id);
-          return Promise.resolve({ kind: 'legacyRemoved' } as const);
+          return Promise.resolve({ done: { kind: 'legacyRemoved' } } as const);
         }
-        if (vault.unusable.has(id)) return Promise.resolve({ kind: 'unusable' } as const);
+        if (vault.unusable.has(id)) return Promise.resolve({ done: { kind: 'unusable' } } as const);
         const secret = secrets.get(id);
-        if (secret === undefined) return Promise.resolve({ kind: 'absent' });
-        if (vault.classification.kind !== 'protected') return Promise.resolve(vault.classification);
-        return Promise.resolve({ kind: 'found', secret });
+        if (secret === undefined) return Promise.resolve({ done: { kind: 'absent' } } as const);
+        return Promise.resolve({ secret });
+      }).then((read): GetResult => {
+        if ('done' in read) return read.done;
+        if (vault.classification.kind !== 'protected') return vault.classification;
+        return { kind: 'found', secret: read.secret };
       });
     },
     remove(id): Promise<RemoveResult> {

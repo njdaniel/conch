@@ -78,6 +78,8 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 		}
 		cred, token, err = s.store.CreateCredential(ctx, auditActor(ctx), principalID, req.Label, expiresAt, forbidOwner)
 	}
+	// A permission lost before the write (G04, #2306), or an agent grant the
+	// caller lacks (issue #2286): both are store PermissionErrors.
 	if s.refuseLostPermission(w, r, caller, err) {
 		return
 	}
@@ -135,6 +137,8 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 	}
 	caller, authed := callerFrom(ctx)
 	cred, token, err := s.store.RotateCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	// A permission lost before the write (G04, #2306), or an agent grant the
+	// caller lacks (issue #2286): both are store PermissionErrors.
 	if s.refuseLostPermission(w, r, caller, err) {
 		return
 	}

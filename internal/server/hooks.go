@@ -112,6 +112,12 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
 		return
 	}
+	var denied *store.PermissionError
+	if errors.As(err, &denied) && errors.Is(err, store.ErrPermissionDenied) {
+		// A hook for an agent whose grant the caller lacks (issue #2286).
+		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, denied.Reason, denied.Permission)
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "hooks: create failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")

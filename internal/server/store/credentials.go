@@ -221,6 +221,11 @@ func (s *Store) createCredential(ctx context.Context, actor string, principalID 
 		if (Principal{GuestState: schema.GuestState(guest.String)}).guestTarget() {
 			return ErrGuestNotAllowed
 		}
+		// Never more authority than the issuer holds (issue #2286): checked
+		// here, inside the transaction that inserts the credential.
+		if err := issuerCoversTargetTx(ctx, tx, actor, principalID); err != nil {
+			return err
+		}
 		// An issued credential is an act-as token (act_as_members), made by
 		// another even when the operator issues it to themselves: the route
 		// cannot tell which credential the caller holds came from where, and
@@ -377,6 +382,12 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 		}
 		if revokedAt.Valid || !current {
 			return ErrCredentialRevoked
+		}
+		// Rotation hands the rotator a fresh token, so it needs the same
+		// standing as an issue (issue #2286): an operator cannot rotate an
+		// owner-issued agent credential into their own hands.
+		if err := issuerCoversTargetTx(ctx, tx, actor, principalID); err != nil {
+			return err
 		}
 		now := credentialNow().Truncate(time.Millisecond)
 		var exp *time.Time
