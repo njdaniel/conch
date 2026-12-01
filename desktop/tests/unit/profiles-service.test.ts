@@ -702,6 +702,26 @@ describe('server compatibility (issue #946)', () => {
     expect(s.active().spec.token).toBe('tok-ada');
   });
 
+  it('Check again resumes a session-only sign-in when the server is listed again', async () => {
+    const vault = fakeVault({ kind: 'sessionOnly', reason: 'no-keyring' });
+    const { s, id, server } = await signedInProfile({ vault });
+    server.health = answers('v2.0.0');
+    await s.service.switchTo(id);
+    const window = s.active();
+    expect(window.token()).toBeNull();
+    expect(s.service.view().compat.state).toBe('unsupported');
+
+    const calls = vault.calls.length;
+    vault.classification = { kind: 'protected' };
+    server.health = answers('v1.0.0');
+    const view = await s.service.retry();
+    expect(view.compat.state).toBe('supported');
+    expect(s.active()).toBe(window);
+    expect(window.token()).toBe('tok-ada');
+    expect(view.keep).toBe(false);
+    expect(vault.calls.slice(calls)).toEqual([]);
+  });
+
   it('keeps the signed-out set: a signed-out profile starts signed out on a supported server and is not read on another', async () => {
     const { s, id, server } = await signedInProfile();
     await s.service.switchTo(id);

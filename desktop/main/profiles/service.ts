@@ -984,7 +984,8 @@ export class ProfilesService {
   // held in memory are put (not trusted to a get). Each is written only if it
   // is still the credential held for that profile at the moment of its turn: a
   // profile signed out or removed while an earlier write was pending is not
-  // written back.
+  // written back. Retry also rechecks compatibility when sign-in is paused
+  // and can restore a skipped sign-in in place.
   async retry(): Promise<ProfilesView> {
     const current = this.#switcher.current;
     const generation = this.#activationGeneration;
@@ -1013,11 +1014,12 @@ export class ProfilesService {
     return this.view();
   }
 
-  // Re-read only the current profile's skipped sign-in. A manual sign-in or
-  // sign-out, a switch, or an explicit opt-out takes precedence over a
-  // pending verification. The window stays in the same activation.
+  // Recheck compatibility and retry the current profile's sign-in in place.
+  // A manual sign-in, sign-out, or profile switch takes precedence.
+  // An opt-out prevents reading or adopting a saved credential from the vault.
+  // A session-only credential already held in memory can still resume.
   async #retryRestore(current: Activation, generation: number, restore: RestoreTarget): Promise<void> {
-    if (this.#restoring === current || this.#declinedNow() || !restore.stillSignedOut()) return;
+    if (this.#restoring === current || !restore.stillSignedOut()) return;
     const blocked = this.#verdict !== null && !permits(this.#verdict.state);
     const skipped = this.#notice === 'could-not-verify' || this.#notice === 'sign-in-again';
     if (!blocked && (!skipped || this.#storage.kind !== 'protected')) return;
@@ -1025,7 +1027,8 @@ export class ProfilesService {
     if (id === null) return;
     const profile = this.#deps.store.get(id);
     if (profile === undefined) return;
-    const stillCurrent = (): boolean => this.#switcher.isCurrent(generation) && restore.stillSignedOut() && !this.#declinedNow();
+    const stillCurrent = (): boolean => this.#switcher.isCurrent(generation) && restore.stillSignedOut();
+    const canReadSaved = (): boolean => stillCurrent() && !this.#declinedNow();
     this.#restoring = current;
     try {
       const verdict = await this.#compatible(profile);
@@ -1038,7 +1041,11 @@ export class ProfilesService {
         if (!blocked) restore.apply(null);
         return;
       }
-      const token = this.#held.get(id) ?? (this.#signedOut.has(id) ? null : await this.#readSaved(profile, stillCurrent));
+      let token = this.#held.get(id) ?? null;
+      if (token === null && !this.#signedOut.has(id) && canReadSaved()) {
+        const saved = await this.#readSaved(profile, canReadSaved);
+        if (canReadSaved()) token = saved;
+      }
       if (stillCurrent() && (token !== null || blocked)) {
         this.#defaultKeep = token !== null || this.#storage.kind === 'protected';
         restore.apply(token);
