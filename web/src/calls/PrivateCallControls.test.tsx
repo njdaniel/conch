@@ -193,9 +193,8 @@ describe('private call controls', () => {
     });
   });
 
-  it('clears a refused invite when a newer incoming call starts in that DM', async () => {
-    const refusedAt = Date.parse(ringing.call.created_at) - 1_000;
-    vi.spyOn(Date, 'now').mockReturnValue(refusedAt);
+  it('clears a refused invite on a same-DM server event with the device clock 30 seconds ahead', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(ringing.call.created_at) + 30_000);
     const { api, emit } = fakeAPI();
     // The transport reports an invite refused by voice policy as unavailable.
     api.invite.mockResolvedValue({ kind: 'unavailable' });
@@ -210,10 +209,6 @@ describe('private call controls', () => {
     const { rerender } = render(page(conversationId));
     click('Call');
     await screen.findByText('Call unavailable');
-    const earlier = { ...declined, id: 'earlier-attempt', role: 'callee' as const,
-      created_at: new Date(refusedAt - 40_000).toISOString(), ended_at: new Date(refusedAt + 500).toISOString() };
-    emit({ scope: callee, frame: { ...active, call: earlier } });
-    expect(status()).toBe('Call unavailable');
     rerender(page(otherDM));
     click('Call');
     await screen.findByText('Call unavailable');
@@ -221,17 +216,36 @@ describe('private call controls', () => {
     emit({ scope: callee, frame: ringing });
     expect(button('Answer')).toBeDefined();
     expect(status()).toBe('Call unavailable');
-    emit({ scope: callee, frame: stopped });
+    // Disconnect reveals the DM status while recovery is waiting for a snapshot.
+    emit({ scope: callee, disconnected: true });
     rerender(page(conversationId));
-    expect(status()).toBe('Call declined');
+    expect(status()).toBe('');
     emit({ scope: callee, frame: { ...active, call: cancelled } });
     expect(status()).toBe('Call cancelled');
     rerender(page(otherDM));
     expect(status()).toBe('Call unavailable');
   });
 
+  it.each([
+    { source: 'a ringing frame', frame: ringing },
+    { source: 'a snapshot', frame: snapshot },
+  ])('drops a late call_in_progress invite refusal after $source shows an incoming ring', async ({ frame }) => {
+    const { api, emit } = fakeAPI();
+    const invite = deferred<CallReply>();
+    // The transport maps call_in_progress to the unavailable reply kind.
+    api.invite.mockReturnValueOnce(invite.promise);
+    render(controls(api));
+    click('Call');
+    emit({ scope: callee, frame });
+    expect(button('Answer')).toBeDefined();
+    await act(async () => { invite.resolve({ kind: 'unavailable' }); await invite.promise; });
+    expect(button('Answer')).toBeDefined();
+
+    emit({ scope: callee, disconnected: true });
+    expect(screen.queryByText('Call unavailable')).toBeNull();
+  });
+
   it.each(['before', 'after'] as const)('prefers a newer revision that arrives %s a call-bound refusal', async (order) => {
-    vi.spyOn(Date, 'now').mockReturnValue(Date.parse(ringing.call.created_at) + 1_000);
     const { api, emit } = fakeAPI();
     const reply = deferred<CallReply>();
     api.action.mockReturnValue(reply.promise);
@@ -242,11 +256,34 @@ describe('private call controls', () => {
     if (order === 'before') emit(cancellation);
     await act(async () => { reply.resolve({ kind: 'unavailable' }); await reply.promise; });
     if (order === 'after') {
-      emit({ scope: callee, frame: stopped });
+      emit({ scope: callee, disconnected: true });
       expect(screen.getByText('Call unavailable')).toBeDefined();
+      emit({ scope: callee, frame: stopped });
+      expect(screen.queryByText('Call unavailable')).toBeNull();
       emit(cancellation);
     }
     expect(screen.getByText('Call cancelled')).toBeDefined();
+    expect(screen.queryByText('Call unavailable')).toBeNull();
+  });
+
+  it.each([
+    { kind: 'unavailable', local: 'Call unavailable' },
+    { kind: 'failed', local: 'Could not complete the call action. Try again.' },
+  ] as const)('clears a local $kind outcome when a history read applies a terminal call', async ({ kind, local }) => {
+    const { api } = fakeAPI();
+    const page = deferred<typeof history>();
+    api.history.mockReturnValueOnce(page.promise);
+    api.invite.mockResolvedValueOnce({ kind });
+    render(controls(api, caller));
+    click('Call');
+    await screen.findByText(local);
+
+    await act(async () => {
+      page.resolve({ calls: [{ ...cancelled, role: 'caller' }] });
+      await page.promise;
+    });
+    expect(screen.getByText('Call cancelled')).toBeDefined();
+    expect(screen.queryByText(local)).toBeNull();
   });
 
   it('retries a committed invite with no reply within the same gesture without ringing again', async () => {
@@ -571,7 +608,7 @@ describe('private call controls', () => {
     if (byDeadline) {
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
       expect(api.action.mock.calls[0]?.[4].aborted).toBe(true);
-      expect(screen.getByRole('alert').textContent).toBe('Could not complete the call action. Try again.');
+      expect(screen.queryByRole('alert')).toBeNull();
     }
     await act(async () => { answer.resolve(ok(accepted)); await answer.promise; });
     expect(screen.getByText('Call in progress')).toBeDefined();
@@ -656,7 +693,9 @@ describe('private call controls', () => {
     expect(button('Call').disabled).toBe(true);
     expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
     await act(async () => { invite.resolve({ kind: 'unavailable' }); await invite.promise; });
-    expect(screen.getByText('Call unavailable')).toBeDefined();
+    expect(screen.getByText('Call cancelled')).toBeDefined();
+    expect(screen.queryByText('Call unavailable')).toBeNull();
+    expect(button('Call').disabled).toBe(false);
   });
 
   it('allows Cancel when the stream confirms an invite before its reply', async () => {
@@ -712,15 +751,13 @@ describe('private call controls', () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(1); });
     expect(api.invite.mock.calls[0]?.[3].aborted).toBe(true);
     expect(button(nextButton).disabled).toBe(false);
+    expect(screen.queryByRole('alert')).toBeNull();
 
     if ('action' in entry) {
-      expect(screen.queryByRole('alert')).toBeNull();
       // The live attempt must finish before the DM can start another one.
       const terminal = entry.action === 'Cancel' ? { ...cancelled, role: 'caller' as const } : ended;
       api.action.mockResolvedValueOnce(ok({ call: terminal }));
       await act(() => { click(entry.action); return Promise.resolve(); });
-    } else {
-      expect(screen.getByRole('alert').textContent).toBe('Could not complete the call action. Try again.');
     }
     click('Call');
     expect(api.invite).toHaveBeenCalledTimes(2);
