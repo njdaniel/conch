@@ -4,6 +4,7 @@
 // is dropped by the reducer, so switching conversations, accounts or servers
 // can never show another conversation's messages (no matter what is late).
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { newClientNonce } from '../api';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame } from './api';
 import { canRetrySend, merge, ordered, pendingSends, revisionOf, settle, type Held, type Pending, type PendingSends } from './model';
@@ -327,9 +328,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
 
   const send = useCallback((body: string, fileIds: readonly number[]): boolean => {
     if (!canWrite || body.trim() === '') return false;
-    // getRandomValues also works on a plain-HTTP LAN origin.
-    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-    const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const nonce = newClientNonce();
     const pending: Pending = { nonce, body, fileIds, status: 'sending' };
     sends.update((held) => [...held, pending]);
     void transmit(pending);

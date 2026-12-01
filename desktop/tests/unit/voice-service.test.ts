@@ -1113,7 +1113,7 @@ describe('private call teardown', () => {
     created_at: accepted.created_at, reason: 'hangup', ended_at: '2026-11-19T10:00:30.000Z', selected_here: false,
   };
   const snapshot = (calls: PrivateCalls, call: PrivateCallV1) => {
-    calls.observe({ kind: 'call_snapshot', snapshot: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, call } });
+    calls.observe({ kind: 'call', frame: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, call } });
   };
   const coordinator = (client: Pick<Client, 'send'>): PrivateCalls => new PrivateCalls({
     voice: svc, client: () => client, confirmSwitch: () => Promise.resolve(true), endCompanion: () => Promise.resolve(),

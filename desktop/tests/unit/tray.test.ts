@@ -405,7 +405,7 @@ describe('menu commands', () => {
       confirmSwitch: () => Promise.resolve(true),
       endCompanion: () => Promise.resolve(),
     });
-    calls.observe({ kind: 'call_snapshot', snapshot: { schema: 'conch.private_call_snapshot.v1', call, taken_at: call.created_at } });
+    calls.observe({ kind: 'call', frame: { schema: 'conch.private_call_snapshot.v1', call, taken_at: call.created_at } });
     r.state.view = { ...running({ transmitting: true }, null), call: call.id };
     await new TrayController({ ...r.deps, leaveVoice: () => calls.leaveVoice() }).sync();
     const t = r.trays[0] as FakeTray;

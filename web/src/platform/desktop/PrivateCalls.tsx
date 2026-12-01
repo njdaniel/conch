@@ -44,23 +44,25 @@ export function DesktopPrivateCalls({ openPerson, selected, conversations }: Com
         onOpen: () => undefined,
         onFrame: (raw) => {
           if (!current) return;
-          const frame = parsePersonFrame(raw);
-          switch (frame?.kind) {
-            case 'call_snapshot':
+          const person = parsePersonFrame(raw);
+          if (person?.kind !== 'call') return;
+          const { frame } = person;
+          switch (frame.schema) {
+            case 'conch.private_call_snapshot.v1':
               delay = firstDelay;
               setReady(true);
               setDismissedRing(null);
-              setCall(frame.snapshot.call ?? null);
+              setCall(frame.call ?? null);
               break;
-            case 'call_ringing':
+            case 'conch.private_call_ringing.v1':
               setProblem(false);
-              setCall((old) => keepNewer(old, frame.ringing.call));
+              setCall((old) => keepNewer(old, frame.call));
               break;
-            case 'call_state':
-              setCall((old) => keepNewer(old, frame.state.call));
+            case 'conch.private_call_state.v1':
+              setCall((old) => keepNewer(old, frame.call));
               break;
-            case 'call_stop_ringing':
-              setDismissedRing(frame.stopped.call_id);
+            case 'conch.private_call_stop_ringing.v1':
+              setDismissedRing(frame.call_id);
               break;
           }
         },

@@ -75,16 +75,16 @@ export class PrivateCalls {
     return view;
   }
 
-  observe(frame: PersonFrame): void {
-    switch (frame.kind) {
-      case 'call_snapshot':
-        this.update(frame.snapshot.call ?? null, true);
+  observe(person: PersonFrame): void {
+    if (person.kind !== 'call') return;
+    const { frame } = person;
+    switch (frame.schema) {
+      case 'conch.private_call_snapshot.v1':
+        this.update(frame.call ?? null, true);
         break;
-      case 'call_ringing':
-        this.update(frame.ringing.call);
-        break;
-      case 'call_state':
-        this.update(frame.state.call);
+      case 'conch.private_call_ringing.v1':
+      case 'conch.private_call_state.v1':
+        this.update(frame.call);
         break;
     }
   }

@@ -1,0 +1,937 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import activeJSON from '../../../pkg/schema/testdata/private-call-state-v1.json';
+import acceptedJSON from '../../../pkg/schema/testdata/private-call-response-v1-accepted.json';
+import cancelledJSON from '../../../pkg/schema/testdata/private-call-v1-cancelled.json';
+import conflictJSON from '../../../pkg/schema/testdata/private-call-conflict-v1.json';
+import declinedJSON from '../../../pkg/schema/testdata/private-call-v1-declined.json';
+import endedJSON from '../../../pkg/schema/testdata/private-call-v1-ended.json';
+import failedJSON from '../../../pkg/schema/testdata/private-call-v1-failed-join-timeout.json';
+import glareJSON from '../../../pkg/schema/testdata/private-call-response-v1-glare.json';
+import historyJSON from '../../../pkg/schema/testdata/list-private-calls-response-v1.json';
+import idleJSON from '../../../pkg/schema/testdata/private-call-snapshot-v1-idle.json';
+import missedJSON from '../../../pkg/schema/testdata/private-call-v1-missed.json';
+import outgoingJSON from '../../../pkg/schema/testdata/private-call-response-v1.json';
+import ringingJSON from '../../../pkg/schema/testdata/private-call-ringing-v1.json';
+import sessionJSON from '../../../pkg/schema/testdata/private-call-session-v1.json';
+import snapshotJSON from '../../../pkg/schema/testdata/private-call-snapshot-v1.json';
+import stoppedJSON from '../../../pkg/schema/testdata/private-call-stop-ringing-v1.json';
+import unavailableJSON from '../../../pkg/schema/testdata/private-call-response-v1-unavailable.json';
+import { Lobby } from '../Lobby';
+import { DmProvider } from '../dm/DmContext';
+import { conversation, fake, snapshot as dmSnapshot } from '../dm/testkit';
+import {
+  listPrivateCallsResponseV1, privateCallConflictV1, privateCallResponseV1, privateCallRingingV1,
+  privateCallSessionV1, privateCallSnapshotV1, privateCallStateV1, privateCallStopRingingV1, privateCallV1,
+  type PrivateCallState, type PrivateCallV1,
+} from '../schema/generated';
+import type { Validator } from '../schema/validate';
+import { initialChannels } from '../state/channels';
+import { VoiceClient } from '../voice/connection';
+import * as channelVoice from '../voice/useVoice';
+import { channelVoiceBusy, leaveVoice, useVoice } from '../voice/useVoice';
+import { type CallEvent, type CallReply, type CallScope, type PrivateCallAPI, type PrivateCallMedia } from './api';
+import { DMCallControls, PrivateCallBanner, PrivateCallProvider } from './PrivateCallControls';
+
+function fixture<T>(value: unknown, validate: Validator<T>): T {
+  const problems = validate(value);
+  if (problems.length > 0) throw new Error(problems.join('\n'));
+  return value as T;
+}
+
+const active = fixture(activeJSON, privateCallStateV1);
+const accepted = fixture(acceptedJSON, privateCallResponseV1);
+const cancelled = fixture(cancelledJSON, privateCallV1);
+const conflict = fixture(conflictJSON, privateCallConflictV1);
+const declined = fixture(declinedJSON, privateCallV1);
+const ended = fixture(endedJSON, privateCallV1);
+const failed = fixture(failedJSON, privateCallV1);
+const glare = fixture(glareJSON, privateCallResponseV1);
+const history = fixture(historyJSON, listPrivateCallsResponseV1);
+const idle = fixture(idleJSON, privateCallSnapshotV1);
+const missed = fixture(missedJSON, privateCallV1);
+const outgoing = fixture(outgoingJSON, privateCallResponseV1);
+const ringing = fixture(ringingJSON, privateCallRingingV1);
+const session = fixture(sessionJSON, privateCallSessionV1);
+const snapshot = fixture(snapshotJSON, privateCallSnapshotV1);
+const stopped = fixture(stoppedJSON, privateCallStopRingingV1);
+const unavailable = fixture(unavailableJSON, privateCallResponseV1);
+
+const callee = { origin: 'https://conch.example.test', account: 5 };
+const caller = { ...callee, account: 3 };
+const conversationId = 12;
+const ok = (value: Extract<CallReply, { kind: 'ok' }>['value']): CallReply => ({ kind: 'ok', value });
+const noVoice = { isBusy: () => false, leave: () => Promise.resolve() };
+const validGrant = () => ({ ...session, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() });
+
+function fakeAPI() {
+  const subscribers: ((event: CallEvent) => void)[] = [];
+  const api = {
+    subscribe: vi.fn<PrivateCallAPI['subscribe']>((_scope, receive) => { subscribers.push(receive); }),
+    invite: vi.fn<PrivateCallAPI['invite']>().mockResolvedValue(ok(outgoing)),
+    action: vi.fn<PrivateCallAPI['action']>().mockResolvedValue(ok(accepted)),
+    history: vi.fn<PrivateCallAPI['history']>().mockResolvedValue({ calls: [] }),
+    session: vi.fn<NonNullable<PrivateCallAPI['session']>>().mockImplementation(() => Promise.resolve(validGrant())),
+  };
+  const emit = (event: CallEvent) => {
+    act(() => { for (const receive of subscribers) receive(event); });
+  };
+  return { api, emit, subscribers };
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+function controls(api: PrivateCallAPI, scope: CallScope = callee, media?: PrivateCallMedia, channelVoice = noVoice) {
+  return (
+    <PrivateCallProvider scope={scope} options={{ api, media }} channelVoice={channelVoice}>
+      <PrivateCallBanner conversationId={conversationId} />
+      <p>DM text</p>
+      <DMCallControls conversationId={conversationId} />
+    </PrivateCallProvider>
+  );
+}
+
+const ignoreUnauthorized = () => undefined;
+
+function ChannelVoiceButtons() {
+  const voice = useVoice({ signedIn: true, channel: 'general', voiceAllowed: true, reachable: false, onUnauthorized: ignoreUnauthorized });
+  return <>
+    <button type="button" onClick={() => { voice.join(); }}>Join voice</button>
+    <button type="button" onClick={() => { voice.watchOnly(); }}>Watch only</button>
+  </>;
+}
+
+const button = (name: string) => screen.getByRole<HTMLButtonElement>('button', { name });
+const click = (name: string) => { fireEvent.click(button(name)); };
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('private call controls', () => {
+  it('mounts Call for the DM route and an incoming prompt across Lobby navigation', async () => {
+    const { api, emit } = fakeAPI();
+    const dm = fake({ snapshot: () => Promise.resolve({ ok: true, value: { ...dmSnapshot(), conversations: [conversation()] } }) });
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('No server'))));
+    render(<DmProvider scope={callee.origin} me={callee.account} api={dm.api}>
+      <Lobby origin={callee.origin} me={callee.account} name="Ada" channels={initialChannels}
+      unread={new Map()} connection="connected" conversation={<p>Channel text</p>}
+      panel={null} voice={null} invites={null} signOutProblem={null} onOpen={() => undefined}
+      onRetry={() => undefined} onSignOut={() => undefined} onSignOutEverywhere={() => undefined}
+      privateCalls={{ api }} />
+    </DmProvider>);
+    expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+    emit({ scope: callee, frame: ringing });
+    expect(button('Answer')).toBeDefined();
+    fireEvent.click(await screen.findByRole('button', { name: /^Grace/ }));
+    expect(screen.getAllByRole('button', { name: 'Answer' })).toHaveLength(1);
+    expect(api.subscribe).toHaveBeenCalledTimes(1);
+    emit({ scope: callee, frame: stopped });
+    expect(button('Call')).toBeDefined();
+    await act(async () => {});
+  });
+
+  it('offers, cancels, and shows the same unavailable outcome for a refused invite', async () => {
+    const { api } = fakeAPI();
+    api.action.mockResolvedValue(ok({ call: { ...outgoing.call, revision: 2, state: 'cancelled', selected_here: false } }));
+    render(controls(api, caller));
+    click('Call');
+    expect(await screen.findByText('Calling…')).toBeDefined();
+    click('Cancel');
+    expect(await screen.findByText('Call cancelled')).toBeDefined();
+    expect(api.action).toHaveBeenCalledWith(caller, outgoing.call.id, 'cancel', expect.objectContaining({ revision: 1 }), expect.any(AbortSignal));
+    api.invite.mockResolvedValue(ok({ call: { ...unavailable.call, id: 'another-attempt', created_at: '2026-11-19T10:01:00.000Z' } }));
+    click('Call');
+    expect(await screen.findByText('Call unavailable')).toBeDefined();
+    expect(api.session).not.toHaveBeenCalled();
+  });
+
+  it('retries a committed invite with no reply within the same gesture without ringing again', async () => {
+    const { api } = fakeAPI();
+    const inviteSent = vi.fn();
+    const sent = new Set<string>();
+    api.invite.mockImplementation((_scope, _conversation, { action_id }) => {
+      if (sent.has(action_id)) {
+        return Promise.resolve(ok({ call: { ...missed, role: 'caller' }, replayed: true }));
+      }
+      sent.add(action_id);
+      inviteSent();
+      return Promise.resolve({ kind: 'no-reply' });
+    });
+    render(controls(api, caller));
+    click('Call');
+    expect(await screen.findByText('Call went unanswered')).toBeDefined();
+    expect(inviteSent).toHaveBeenCalledTimes(1);
+    expect(api.invite).toHaveBeenCalledTimes(2);
+    expect(api.invite.mock.calls[1]?.[2].action_id).toBe(api.invite.mock.calls[0]?.[2].action_id);
+    await act(() => { click('Call'); return Promise.resolve(); });
+    expect(screen.getByText('Call went unanswered')).toBeDefined();
+    expect(inviteSent).toHaveBeenCalledTimes(2);
+    expect(api.invite.mock.calls[2]?.[2].action_id).not.toBe(api.invite.mock.calls[0]?.[2].action_id);
+  });
+
+  it.each(['failed reply', 'timeout'] as const)('sends a fresh invite on the next Call click after a %s', async (outcome) => {
+    vi.useFakeTimers();
+    const { api } = fakeAPI();
+    const stalled = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(outcome === 'timeout' ? stalled.promise : Promise.resolve({ kind: 'failed' }));
+    render(controls(api, caller));
+    click('Call');
+    await act(async () => { await vi.advanceTimersByTimeAsync(outcome === 'timeout' ? 10_000 : 0); });
+    expect(screen.getByRole('alert').textContent).toBe('Could not complete the call action. Try again.');
+    expect(api.invite).toHaveBeenCalledTimes(1);
+    expect(button('Call').disabled).toBe(false);
+    if (outcome === 'failed reply') vi.advanceTimersByTime(60 * 60 * 1000);
+    await act(() => { click('Call'); return Promise.resolve(); });
+    expect(screen.getByText('Calling…')).toBeDefined();
+    expect(api.invite.mock.calls[0]?.[2].action_id).not.toBe(api.invite.mock.calls[1]?.[2].action_id);
+    await act(async () => { stalled.resolve({ kind: 'access-lost' }); await stalled.promise; });
+    expect(screen.getByText('Calling…')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows glare as incoming and supports decline without requesting audio', async () => {
+    const { api } = fakeAPI();
+    api.invite.mockResolvedValue(ok(glare));
+    api.action.mockResolvedValue(ok({ call: { ...glare.call, revision: 2, state: 'declined' } }));
+    render(controls(api, caller));
+    click('Call');
+    const prompt = await screen.findByRole('region', { name: 'Private call' });
+    expect(prompt.textContent).toContain('Incoming private call');
+    click('Decline');
+    expect(await screen.findByText('Call declined')).toBeDefined();
+    expect(api.action).toHaveBeenCalledWith(caller, glare.call.id, 'decline', expect.objectContaining({ revision: 1 }), expect.any(AbortSignal));
+    expect(api.session).not.toHaveBeenCalled();
+  });
+
+  it('dismisses both windows on stop, ignores late ringing, and joins only after an explicit click', async () => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
+    const first = render(controls(api, callee, { connect }));
+    const second = render(controls(api, callee, { connect }));
+    expect(connect).not.toHaveBeenCalled();
+
+    emit({ scope: callee, frame: ringing });
+    emit({ scope: callee, frame: ringing });
+    expect(screen.getAllByRole('button', { name: 'Answer' })).toHaveLength(2);
+    const win = deferred<CallReply>();
+    const lose = deferred<CallReply>();
+    api.action.mockReturnValueOnce(win.promise).mockReturnValueOnce(lose.promise);
+    fireEvent.click(within(first.container).getByRole('button', { name: 'Answer' }));
+    fireEvent.click(within(second.container).getByRole('button', { name: 'Answer' }));
+    emit({ scope: callee, frame: stopped });
+    emit({ scope: callee, frame: ringing });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+
+    // Both tabs can see selected_here when they share a credential.
+    emit({ scope: callee, frame: { ...active, call: accepted.call } });
+    await act(async () => {
+      win.resolve(ok(accepted));
+      lose.resolve({ kind: 'conflict', value: { ...conflict, call: accepted.call } });
+      await Promise.all([win.promise, lose.promise]);
+    });
+    expect(within(second.container).getByRole('button', { name: 'Join call' })).toBeDefined();
+    expect(api.session).not.toHaveBeenCalled();
+    expect(connect).not.toHaveBeenCalled();
+
+    fireEvent.click(within(first.container).getByRole('button', { name: 'Join call' }));
+    await waitFor(() => { expect(connect).toHaveBeenCalledTimes(1); });
+    expect(connect).toHaveBeenCalledWith(callee, expect.objectContaining({ call_id: accepted.call.id, revision: 2 }), expect.any(AbortSignal));
+    emit({ scope: callee, frame: active });
+    const signal = connect.mock.calls[0]?.[2];
+    expect(signal?.aborted).toBe(false);
+    const ended = history.calls[0];
+    if (ended === undefined) throw new Error('missing ended fixture');
+    api.action.mockResolvedValue(ok({ call: ended }));
+    fireEvent.click(within(first.container).getByRole('button', { name: 'Hang up' }));
+    await waitFor(() => { expect(signal?.aborted).toBe(true); });
+    expect(api.action).toHaveBeenLastCalledWith(callee, accepted.call.id, 'hangup', expect.objectContaining({ revision: 3 }), expect.any(AbortSignal));
+    expect(screen.getAllByText('Call ended')).toHaveLength(1);
+  });
+
+  it('prompts before leaving channel voice and supports Escape back to the Answer button', async () => {
+    const { api, emit } = fakeAPI();
+    const left = deferred<undefined>();
+    const leave = vi.fn(() => left.promise);
+    render(controls(api, callee, undefined, { isBusy: () => true, leave }));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    const question = screen.getByRole('dialog', { name: 'Leave channel voice to answer this call?' });
+    expect(document.activeElement).toBe(within(question).getByRole('button', { name: 'Keep channel voice' }));
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    expect(document.activeElement).toBe(button('Answer'));
+    expect(leave).not.toHaveBeenCalled();
+    expect(api.action).not.toHaveBeenCalled();
+    click('Answer');
+    click('Leave and answer');
+    expect(leave).toHaveBeenCalledTimes(1);
+    expect(api.action).not.toHaveBeenCalled();
+    await act(async () => { left.resolve(undefined); await left.promise; });
+    expect(await screen.findByText('Call audio is unavailable.')).toBeDefined();
+    expect(api.session).not.toHaveBeenCalled();
+  });
+
+  it.each<{ replay: string; events: CallEvent[] }>([
+    { replay: 'socket snapshot', events: [{ scope: callee, frame: snapshot }] },
+    { replay: 'recovery read followed by a socket snapshot', events: [
+      { scope: callee, disconnected: true }, { scope: callee, frame: snapshot }, { scope: callee, frame: snapshot },
+    ] },
+  ])('sends Answer after Leave and answer survives an equal-revision $replay', async ({ events }) => {
+    const { api, emit } = fakeAPI();
+    const left = deferred<undefined>();
+    const leave = vi.fn(() => left.promise);
+    render(controls(api, callee, undefined, { isBusy: () => true, leave }));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    click('Leave and answer');
+    expect(leave).toHaveBeenCalledOnce();
+    expect(api.action).not.toHaveBeenCalled();
+
+    for (const event of events) emit(event);
+    expect(button('Answer').disabled).toBe(true);
+    expect(api.action).not.toHaveBeenCalled();
+    await act(async () => { left.resolve(undefined); await left.promise; });
+    expect(api.action).toHaveBeenCalledExactlyOnceWith(
+      callee, ringing.call.id, 'accept', expect.objectContaining({ revision: ringing.call.revision }), expect.any(AbortSignal),
+    );
+    expect(await screen.findByText('Call accepted')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('makes the lobby inert during the leave confirmation and restores focus on Escape or stop ringing', async () => {
+    const { api, emit } = fakeAPI();
+    vi.spyOn(channelVoice, 'channelVoiceBusy').mockReturnValue(true);
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('No server'))));
+    const { container } = render(<Lobby origin={callee.origin} me={callee.account} name="Ada" channels={initialChannels}
+      unread={new Map()} connection="connected" conversation={<p>Channel text</p>}
+      panel={null} voice={null} invites={null} signOutProblem={null} onOpen={() => undefined}
+      onRetry={() => undefined} onSignOut={() => undefined} onSignOutEverywhere={() => undefined}
+      privateCalls={{ api }} />);
+    emit({ scope: callee, frame: ringing });
+    const answer = button('Answer');
+    answer.focus();
+    click('Answer');
+    expect(container.querySelector('.lobby[inert]')).not.toBeNull();
+    const keep = button('Keep channel voice');
+    expect(document.activeElement).toBe(keep);
+    fireEvent.keyDown(keep, { key: 'Tab', shiftKey: true });
+    const leave = button('Leave and answer');
+    expect(document.activeElement).toBe(leave);
+    fireEvent.keyDown(leave, { key: 'Tab' });
+    expect(document.activeElement).toBe(keep);
+    fireEvent.keyDown(keep, { key: 'Escape' });
+    expect(container.querySelector('.lobby[inert]')).toBeNull();
+    expect(document.activeElement).toBe(button('Answer'));
+    click('Answer');
+    emit({ scope: callee, frame: stopped });
+    expect(container.querySelector('.lobby[inert]')).toBeNull();
+    expect(screen.queryByRole('dialog', { name: /Leave channel voice/ })).toBeNull();
+    expect(document.activeElement).toBe(button('Settings'));
+    expect(api.action).not.toHaveBeenCalled();
+    await act(async () => {});
+  });
+
+  it('blocks channel voice and watch-only joins while private audio connects and after it joins', async () => {
+    const { api, emit } = fakeAPI();
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('No server'))));
+    vi.stubGlobal('AudioContext', undefined);
+    const connected = deferred<undefined>();
+    const connect = vi.fn<PrivateCallMedia['connect']>(() => connected.promise);
+    const channelJoin = vi.spyOn(VoiceClient.prototype, 'join').mockImplementation(() => undefined);
+    render(
+      <PrivateCallProvider scope={callee} options={{ api, media: { connect } }} channelVoice={{ isBusy: channelVoiceBusy, leave: leaveVoice }}>
+        <PrivateCallBanner />
+        <ChannelVoiceButtons />
+      </PrivateCallProvider>,
+    );
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    fireEvent.click(await screen.findByRole('button', { name: 'Join call' }));
+    await waitFor(() => { expect(connect).toHaveBeenCalledOnce(); });
+    click('Join voice');
+    click('Watch only');
+    expect(channelJoin).not.toHaveBeenCalled();
+    await act(async () => { connected.resolve(undefined); await connected.promise; });
+    expect(screen.queryByRole('button', { name: 'Joining…' })).toBeNull();
+    click('Join voice');
+    click('Watch only');
+    expect(channelJoin).not.toHaveBeenCalled();
+    emit({ scope: callee, accessLost: true });
+    expect(connect.mock.calls[0]?.[2].aborted).toBe(true);
+    click('Join voice');
+    expect(channelJoin).toHaveBeenCalledExactlyOnceWith('general', expect.any(Object));
+  });
+
+  it('reconciles missed history after an idle snapshot and shows failed calls to the caller', async () => {
+    const { api, emit } = fakeAPI();
+    const { rerender } = render(controls(api));
+    emit({ scope: callee, frame: snapshot });
+    expect(button('Answer')).toBeDefined();
+    api.history.mockResolvedValue(history);
+    emit({ scope: callee, frame: { ...idle, taken_at: '2026-11-19T10:08:00.000Z' } });
+    emit({ scope: callee, frame: ringing });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(await screen.findByRole('list', { name: 'Missed calls' })).toBeDefined();
+    expect(api.session).not.toHaveBeenCalled();
+
+    rerender(controls(api, caller));
+    expect(screen.queryByRole('list', { name: 'Missed calls' })).toBeNull();
+    emit({ scope: caller, frame: { ...active, call: failed } });
+    expect(await screen.findByText('Call failed')).toBeDefined();
+  });
+
+  it('refreshes an open DM on reconnect for a missed call this tab never saw', async () => {
+    const { api, emit } = fakeAPI();
+    render(controls(api));
+    await act(async () => {});
+    expect(api.history).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('list', { name: 'Missed calls' })).toBeNull();
+
+    emit({ scope: callee, disconnected: true });
+    api.history.mockResolvedValue({ calls: [missed] });
+    emit({ scope: callee, frame: { ...idle, taken_at: '2026-11-19T10:01:00.000Z' } });
+
+    const list = await screen.findByRole('list', { name: 'Missed calls' });
+    expect(within(list).getAllByRole('listitem')).toHaveLength(1);
+    expect(api.history).toHaveBeenCalledTimes(2);
+  });
+
+  const next = {
+    ...ringing.call, id: 'Pw6Ds1Jk4Hn8Ya2Fe7TbQo',
+    created_at: '2026-11-19T10:01:00.000Z', ring_deadline: '2026-11-19T10:01:40.000Z',
+  };
+  const nextRing = { scope: callee, frame: { ...ringing, call: next } };
+  const cancellation = { scope: callee, frame: { ...active, call: cancelled } };
+  it.each<{ transition: string; events: CallEvent[]; completesBy?: 'reply' }>([
+    { transition: 'cancellation', events: [cancellation, nextRing] },
+    { transition: 'stop ringing', events: [{ scope: callee, frame: stopped }, nextRing] },
+    { transition: 'replacement followed by a delayed cancellation', events: [nextRing, cancellation] },
+    { transition: 'replacement followed by a stale Answer reply', events: [nextRing], completesBy: 'reply' },
+    { transition: 'reconnect that misses the cancellation', events: [
+      { scope: callee, disconnected: true },
+      { scope: callee, frame: { ...idle, taken_at: next.created_at, call: next } },
+    ] },
+  ])('allows actions on a new ring after $transition while the previous Answer is pending', async ({ events, completesBy }) => {
+    vi.useFakeTimers();
+    const { api, emit } = fakeAPI();
+    const answer = deferred<CallReply>();
+    const decline = deferred<CallReply>();
+    api.action.mockReturnValueOnce(answer.promise).mockReturnValueOnce(decline.promise);
+    render(controls(api));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    expect(button('Decline').disabled).toBe(true);
+
+    const signal = api.action.mock.calls[0]?.[4];
+    for (const event of events) {
+      emit(event);
+      expect(signal?.aborted).toBe(false);
+    }
+    const nextDecline = button('Decline');
+    expect(button('Answer').disabled).toBe(false);
+    expect(nextDecline.disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+    click('Decline');
+    expect(api.action).toHaveBeenLastCalledWith(callee, next.id, 'decline', expect.objectContaining({ revision: 1 }), expect.any(AbortSignal));
+    expect(api.action.mock.calls[1]?.[3].action_id).not.toBe(api.action.mock.calls[0]?.[3].action_id);
+    if (completesBy === 'reply') {
+      await act(async () => { answer.resolve(ok(accepted)); await answer.promise; });
+      expect(signal?.aborted).toBe(false);
+    } else {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+      expect(signal?.aborted).toBe(true);
+      await act(async () => { answer.resolve(ok(accepted)); await answer.promise; });
+    }
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(button('Decline')).toBe(nextDecline);
+    expect(nextDecline.disabled).toBe(true);
+    expect(api.action.mock.calls[1]?.[4].aborted).toBe(false);
+    await act(async () => { decline.resolve(ok({ call: { ...next, revision: 2, state: 'declined' } })); await decline.promise; });
+    expect(screen.getByText('Call declined')).toBeDefined();
+  });
+
+  it.each([
+    { completion: 'a stale reply', byDeadline: false },
+    { completion: 'its deadline', byDeadline: true },
+  ])('keeps the same call locked through a state advance until Answer completes by $completion', async ({ byDeadline }) => {
+    vi.useFakeTimers();
+    const { api, emit } = fakeAPI();
+    const answer = deferred<CallReply>();
+    api.action.mockReturnValueOnce(answer.promise).mockResolvedValueOnce(ok({ call: { ...ended, role: 'callee' } }));
+    render(controls(api));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    emit({ scope: callee, frame: active });
+
+    expect(button('Hang up').disabled).toBe(true);
+    expect(api.action.mock.calls[0]?.[4].aborted).toBe(false);
+    if (byDeadline) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(api.action.mock.calls[0]?.[4].aborted).toBe(true);
+      expect(screen.getByRole('alert').textContent).toBe('Could not complete the call action. Try again.');
+    }
+    await act(async () => { answer.resolve(ok(accepted)); await answer.promise; });
+    expect(screen.getByText('Call in progress')).toBeDefined();
+    expect(button('Hang up').disabled).toBe(false);
+    await act(() => { click('Hang up'); return Promise.resolve(); });
+    expect(api.action).toHaveBeenLastCalledWith(callee, active.call.id, 'hangup', expect.objectContaining({ revision: 3 }), expect.any(AbortSignal));
+    expect(screen.getByText('Call ended')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each([
+    { control: 'Answer', scope: callee, call: ringing.call, reply: ok(accepted), status: 'Call accepted' },
+    { control: 'Decline', scope: callee, call: ringing.call, reply: ok({ call: { ...declined, role: 'callee' } }), status: 'Call declined' },
+    { control: 'Cancel', scope: caller, call: outgoing.call, reply: ok({ call: { ...cancelled, role: 'caller' } }), status: 'Call cancelled' },
+    { control: 'Hang up', scope: caller, call: { ...active.call, role: 'caller' as const }, reply: ok({ call: ended }), status: 'Call ended' },
+    { control: 'Call', scope: caller, call: undefined, reply: ok(outgoing), status: 'Calling…' },
+  ])('keeps $control pending on equal-revision snapshots', async ({ control, scope, call, reply, status }) => {
+    const { api, emit } = fakeAPI();
+    const pending = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(pending.promise);
+    api.action.mockReturnValueOnce(pending.promise);
+    render(controls(api, scope));
+    // An invite is keyed by the DM, so its replay is the same idle snapshot.
+    const frame = { ...idle, ...(call === undefined ? {} : { call }), taken_at: outgoing.call.created_at };
+    emit({ scope, frame });
+    click(control);
+    emit({ scope, frame });
+    expect(button(control).disabled).toBe(true);
+    emit({ scope, disconnected: true });
+    emit({ scope, frame });
+    expect(button(control).disabled).toBe(true);
+    const signal = control === 'Call' ? api.invite.mock.calls[0]?.[3] : api.action.mock.calls[0]?.[4];
+    expect(signal?.aborted).toBe(false);
+
+    await act(async () => { pending.resolve(reply); await pending.promise; });
+    expect(screen.getByText(status)).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it.each(['delayed cancellation', 'stale ringing', 'stale ringing snapshot', 'stop ringing'] as const)(
+    'keeps the next invite pending on %s for a terminal call', async (replay) => {
+      const { api, emit } = fakeAPI();
+      const invite = deferred<CallReply>();
+      const terminal = { ...cancelled, role: 'caller' as const };
+      api.invite.mockReturnValueOnce(Promise.resolve(ok(outgoing))).mockReturnValueOnce(invite.promise);
+      api.action.mockResolvedValueOnce(ok({ call: terminal }));
+      render(controls(api, caller));
+      click('Call');
+      await screen.findByText('Calling…');
+      click('Cancel');
+      await screen.findByText('Call cancelled');
+      click('Call');
+
+      const frames = {
+        'delayed cancellation': { ...active, call: terminal },
+        'stale ringing': { ...active, call: outgoing.call },
+        'stale ringing snapshot': { ...snapshot, call: outgoing.call },
+        'stop ringing': stopped,
+      };
+      emit({ scope: caller, frame: frames[replay] });
+      expect(button('Call').disabled).toBe(true);
+      expect(api.invite.mock.calls[1]?.[3].aborted).toBe(false);
+      await act(async () => { invite.resolve({ kind: 'unavailable' }); await invite.promise; });
+      expect(screen.getByText('Call unavailable')).toBeDefined();
+      expect(button('Call').disabled).toBe(false);
+    },
+  );
+
+  it.each([
+    { transition: 'stop ringing', frame: stopped },
+    { transition: 'an idle snapshot', frame: idle },
+  ])('keeps a new invite pending when an earlier ring cleared by $transition later ends', async ({ frame }) => {
+    const { api, emit } = fakeAPI();
+    const invite = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(invite.promise);
+    render(controls(api));
+    emit({ scope: callee, frame: ringing });
+    emit({ scope: callee, frame });
+    click('Call');
+
+    emit(cancellation);
+    expect(button('Call').disabled).toBe(true);
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
+    await act(async () => { invite.resolve({ kind: 'unavailable' }); await invite.promise; });
+    expect(screen.getByText('Call unavailable')).toBeDefined();
+  });
+
+  it('allows Cancel when the stream confirms an invite before its reply', async () => {
+    const { api, emit } = fakeAPI();
+    const invite = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(invite.promise).mockResolvedValueOnce({ kind: 'unavailable' });
+    api.action.mockResolvedValueOnce(ok({ call: { ...cancelled, role: 'caller' } }));
+    render(controls(api, caller));
+    click('Call');
+    emit({ scope: caller, frame: { ...active, call: outgoing.call } });
+
+    expect(button('Cancel').disabled).toBe(false);
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
+    click('Cancel');
+    await screen.findByText('Call cancelled');
+    expect(button('Call').disabled).toBe(true);
+    await act(async () => { invite.resolve(ok(outgoing)); await invite.promise; });
+    expect(screen.getByText('Call cancelled')).toBeDefined();
+    expect(screen.queryByRole('alert')).toBeNull();
+    click('Call');
+    expect(await screen.findByText('Call unavailable')).toBeDefined();
+    expect(api.invite.mock.calls[1]?.[2].action_id).not.toBe(api.invite.mock.calls[0]?.[2].action_id);
+  });
+
+  // Unavailable attempts are only returned in HTTP replies and never streamed.
+  const firstFrames = {
+    ringing: { call: outgoing.call, status: 'Calling…', action: 'Cancel' },
+    accepted: { call: accepted.call, status: 'Call accepted', action: 'Hang up' },
+    active: { call: active.call, status: 'Call in progress', action: 'Hang up' },
+    declined: { call: declined, status: 'Call declined' },
+    cancelled: { call: cancelled, status: 'Call cancelled' },
+    missed: { call: missed, status: 'Call went unanswered' },
+    ended: { call: ended, status: 'Call ended' },
+    failed: { call: failed, status: 'Call failed' },
+  } satisfies Record<Exclude<PrivateCallState, 'unavailable'>, { call: PrivateCallV1; status: string; action?: string }>;
+
+  it.each(Object.entries(firstFrames))('lets a stalled invite reach its deadline when its first frame is %s', async (_state, entry) => {
+    vi.useFakeTimers();
+    const { api, emit } = fakeAPI();
+    const invite = deferred<CallReply>();
+    const nextInvite = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(invite.promise).mockReturnValueOnce(nextInvite.promise);
+    render(controls(api, caller));
+    click('Call');
+    expect(button('Call').disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+
+    emit({ scope: caller, frame: { ...active, call: { ...entry.call, role: 'caller' } } });
+    const nextButton = 'action' in entry ? entry.action : 'Call';
+    expect(screen.getByText(entry.status)).toBeDefined();
+    expect(button(nextButton).disabled).toBe(!('action' in entry));
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(true);
+    expect(button(nextButton).disabled).toBe(false);
+
+    if ('action' in entry) {
+      expect(screen.queryByRole('alert')).toBeNull();
+      // The live attempt must finish before the DM can start another one.
+      const terminal = entry.action === 'Cancel' ? { ...cancelled, role: 'caller' as const } : ended;
+      api.action.mockResolvedValueOnce(ok({ call: terminal }));
+      await act(() => { click(entry.action); return Promise.resolve(); });
+    } else {
+      expect(screen.getByRole('alert').textContent).toBe('Could not complete the call action. Try again.');
+    }
+    click('Call');
+    expect(api.invite).toHaveBeenCalledTimes(2);
+    expect(api.invite.mock.calls[1]?.[2].action_id).not.toBe(api.invite.mock.calls[0]?.[2].action_id);
+    await act(async () => { invite.resolve({ kind: 'access-lost' }); await invite.promise; });
+    expect(button('Call').disabled).toBe(true);
+    expect(screen.queryByRole('alert')).toBeNull();
+    await act(async () => {
+      nextInvite.resolve(ok({ call: { ...next, role: 'caller', selected_here: true } }));
+      await nextInvite.promise;
+    });
+    expect(screen.getByText('Calling…')).toBeDefined();
+    expect(button('Cancel').disabled).toBe(false);
+  });
+
+  it('keeps a stalled invite pending on a terminal frame for another DM', async () => {
+    const { api, emit } = fakeAPI();
+    const invite = deferred<CallReply>();
+    api.invite.mockReturnValueOnce(invite.promise);
+    render(controls(api, caller));
+    click('Call');
+
+    emit({ scope: caller, frame: { ...active, call: { ...declined, id: next.id, conversation_id: conversationId + 1 } } });
+    expect(button('Call').disabled).toBe(true);
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
+    await act(async () => { invite.resolve(ok(outgoing)); await invite.promise; });
+    expect(button('Cancel').disabled).toBe(false);
+  });
+
+  it.each(['history', 'socket'] as const)('keeps an invite pending when %s first reports a sibling tab’s unseen call', async (first) => {
+    const { api, emit } = fakeAPI();
+    const pending = deferred<CallReply>();
+    const page = deferred<typeof history>();
+    const terminal = { ...cancelled, role: 'caller' as const };
+    api.invite.mockReturnValueOnce(pending.promise);
+    render(controls(api, caller));
+    click('Call');
+
+    // The sibling tab started and cancelled this call before this tab saw it.
+    api.history.mockReturnValueOnce(page.promise);
+    emit({ scope: caller, disconnected: true });
+    emit({ scope: caller, frame: idle });
+    const deliverHistory = () => act(async () => { page.resolve({ calls: [terminal] }); await page.promise; });
+    const deliverFrame = () => { emit({ scope: caller, frame: { ...active, call: terminal } }); };
+    if (first === 'history') await deliverHistory();
+    else deliverFrame();
+    expect(button('Call').disabled).toBe(true);
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
+
+    if (first === 'history') deliverFrame();
+    else await deliverHistory();
+    expect(screen.getByText('Call cancelled')).toBeDefined();
+    expect(button('Call').disabled).toBe(true);
+    expect(api.invite.mock.calls[0]?.[3].aborted).toBe(false);
+
+    await act(async () => {
+      pending.resolve(ok({ call: { ...next, role: 'caller', selected_here: true } }));
+      await pending.promise;
+    });
+    expect(button('Cancel').disabled).toBe(false);
+  });
+
+  it.each([
+    { state: 'idle', call: null },
+    { state: 'showing a call in a different DM', call: { ...outgoing.call, conversation_id: conversationId + 1 } },
+  ])('keeps a stalled invite scoped to its DM when $state', async ({ call }) => {
+    vi.useFakeTimers();
+    const { api, emit } = fakeAPI();
+    api.invite.mockReturnValueOnce(deferred<CallReply>().promise).mockReturnValueOnce(deferred<CallReply>().promise);
+    render(<PrivateCallProvider scope={caller} options={{ api }} channelVoice={noVoice}>
+      <DMCallControls conversationId={conversationId} />
+      <DMCallControls conversationId={conversationId + 1} />
+    </PrivateCallProvider>);
+    const [firstDM, secondDM] = screen.getAllByRole('region', { name: 'Private call controls' });
+    if (firstDM === undefined || secondDM === undefined) throw new Error('Both DM controls must be rendered');
+    const first = within(firstDM);
+    const second = within(secondDM);
+    const firstCall = first.getByRole<HTMLButtonElement>('button', { name: 'Call' });
+    const secondCall = second.getByRole<HTMLButtonElement>('button', { name: 'Call' });
+    fireEvent.click(firstCall);
+    expect(firstCall.disabled).toBe(true);
+    expect(secondCall.disabled).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    fireEvent.click(secondCall);
+    expect(api.invite.mock.calls.map(([, conversation]) => conversation)).toEqual([conversationId, conversationId + 1]);
+    if (call !== null) {
+      emit({ scope: caller, frame: { ...active, call } });
+      expect(second.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }).disabled).toBe(false);
+    }
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_999); });
+    expect(first.getByRole('alert')).toBeDefined();
+    expect(second.queryByRole('alert')).toBeNull();
+    expect(api.invite.mock.calls[1]?.[3].aborted).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(first.getByRole('alert')).toBeDefined();
+    expect(second.queryByRole('alert') !== null).toBe(call === null);
+  });
+
+  it('restores an accepted call and Hang up outside the DM when the Answer reply is lost', async () => {
+    const { api, emit } = fakeAPI();
+    api.action.mockRejectedValueOnce(new Error('Lost reply'));
+    render(
+      <PrivateCallProvider scope={callee} options={{ api }} channelVoice={noVoice}>
+        <PrivateCallBanner />
+      </PrivateCallProvider>,
+    );
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    await screen.findByRole('alert');
+    emit({ scope: callee, disconnected: true });
+    emit({ scope: callee, frame: { ...idle, call: accepted.call } });
+
+    const banner = screen.getByRole('region', { name: 'Private call' });
+    expect(within(banner).getByRole('status').textContent).toBe('Call accepted');
+    const ended = history.calls[0];
+    if (ended === undefined) throw new Error('missing ended fixture');
+    api.action.mockResolvedValue(ok({ call: ended }));
+    fireEvent.click(within(banner).getByRole('button', { name: 'Hang up' }));
+    expect(await screen.findByText('Call ended', { selector: '.banner p' })).toBeDefined();
+    expect(api.action).toHaveBeenLastCalledWith(callee, accepted.call.id, 'hangup', expect.objectContaining({ revision: 2 }), expect.any(AbortSignal));
+    expect(api.session).not.toHaveBeenCalled();
+  });
+
+  it.each([['Answer', true], ['Decline', false]] as const)('restores focus from %s when a sibling answers', async (action, openDM) => {
+    const { api, emit } = fakeAPI();
+    const dm = fake({ snapshot: () => Promise.resolve({ ok: true, value: { ...dmSnapshot(), conversations: [conversation()] } }) });
+    vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('No server'))));
+    render(<DmProvider scope={callee.origin} me={callee.account} api={dm.api}>
+      <Lobby origin={callee.origin} me={callee.account} name="Ada" channels={initialChannels}
+        unread={new Map()} connection="connected" conversation={<p>Channel text</p>}
+        panel={null} voice={null} invites={null} signOutProblem={null} onOpen={() => undefined}
+        onRetry={() => undefined} onSignOut={() => undefined} onSignOutEverywhere={() => undefined}
+        privateCalls={{ api }} />
+    </DmProvider>);
+    const row = await screen.findByRole('button', { name: /^Grace/ });
+    let destination: HTMLElement = button('Members');
+    if (openDM) {
+      fireEvent.click(row);
+      destination = await screen.findByRole('textbox', { name: 'Message to Grace' });
+    } else {
+      destination.focus();
+    }
+    emit({ scope: callee, frame: ringing });
+    const focused = button(action);
+    focused.focus();
+    expect(document.activeElement).toBe(focused);
+    emit({ scope: callee, frame: stopped });
+
+    await waitFor(() => { expect(document.activeElement).toBe(destination); });
+    expect(screen.queryByRole('button', { name: action })).toBeNull();
+  });
+
+  it('retires the call view on reconnect and applies a delayed Answer reply as server data', async () => {
+    const { api, emit } = fakeAPI();
+    const answer = deferred<CallReply>();
+    const finished = deferred<typeof history>();
+    api.action.mockReturnValue(answer.promise);
+    api.history.mockReturnValue(finished.promise);
+    const connect = vi.fn<PrivateCallMedia['connect']>();
+    render(
+      <PrivateCallProvider scope={callee} options={{ api, media: { connect } }} channelVoice={noVoice}>
+        <PrivateCallBanner />
+      </PrivateCallProvider>,
+    );
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    emit({ scope: callee, frame: stopped });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    emit({ scope: callee, frame: { ...idle, taken_at: '2026-11-19T10:08:00.000Z' } });
+    expect(api.history).toHaveBeenCalledExactlyOnceWith(callee, conversationId, expect.any(AbortSignal));
+    expect(api.action.mock.calls[0]?.[4].aborted).toBe(false);
+    await act(async () => { answer.resolve(ok(accepted)); await answer.promise; });
+    expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
+    expect(api.session).not.toHaveBeenCalled();
+    await act(async () => { finished.resolve(history); await finished.promise; });
+    expect(screen.getByRole('status').textContent).toBe('Call ended');
+  });
+
+  it('ignores an unseen late ring after an idle snapshot and keeps a missed call in the DM history', async () => {
+    const { api, emit } = fakeAPI();
+    render(
+      <PrivateCallProvider scope={callee} options={{ api }} channelVoice={noVoice}>
+        <PrivateCallBanner />
+        <DMCallControls conversationId={conversationId} />
+      </PrivateCallProvider>,
+    );
+    emit({ scope: callee, frame: { ...idle, taken_at: '2026-11-19T10:00:01.000Z' } });
+    emit({ scope: callee, frame: ringing });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+
+    const fresh = { ...missed, id: 'new-attempt', created_at: '2026-11-19T10:01:00.000Z', ended_at: '2026-11-19T10:01:40.000Z' };
+    emit({ scope: callee, frame: { ...active, call: fresh } });
+    expect(await screen.findByRole('list', { name: 'Missed calls' })).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    emit({ scope: callee, frame: { ...active, call: fresh } });
+    expect(within(screen.getByRole('list', { name: 'Missed calls' })).getAllByRole('listitem')).toHaveLength(1);
+    await act(async () => {});
+  });
+
+  it('rejects foreign events and ignores completions after permission loss or a scope change', async () => {
+    const { api, emit, subscribers } = fakeAPI();
+    const reply = deferred<CallReply>();
+    api.action.mockReturnValue(reply.promise);
+    const { rerender } = render(controls(api));
+
+    emit({ scope: { ...callee, origin: 'https://other.example.test' }, frame: ringing });
+    emit({ scope: caller, frame: ringing });
+    emit({ scope: callee, frame: { ...ringing, call: { ...ringing.call, callee_id: 99 } } });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    emit({ scope: callee, accessLost: true });
+    expect(screen.queryByRole('region', { name: 'Private call' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+
+    const next = { ...callee, origin: 'https://other.example.test' };
+    rerender(controls(api, next));
+    await act(async () => { reply.resolve(ok(accepted)); await reply.promise; });
+    act(() => { subscribers[0]?.({ scope: next, frame: ringing }); });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(button('Call')).toBeDefined();
+    expect(api.session).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { revision: 3 },
+    { identity: 'p99' },
+    { call_id: 'another-attempt' },
+    { expires_at: '2000-01-01T00:00:00.000Z' },
+  ])('rejects a grant with a mismatched binding (%o)', async (change) => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
+    api.session.mockResolvedValue({ ...validGrant(), ...change });
+    render(controls(api, callee, { connect }));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    fireEvent.click(await screen.findByRole('button', { name: 'Join call' }));
+    await screen.findByRole('alert');
+    expect(screen.getByRole('alert').textContent).toBe('Could not join call audio. Try again.');
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('recovers from denied capture and aborts joined audio when call access is lost', async () => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>()
+      .mockRejectedValueOnce(new DOMException('Permission denied', 'NotAllowedError'))
+      .mockResolvedValueOnce(undefined);
+    render(controls(api, callee, { connect }));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    fireEvent.click(await screen.findByRole('button', { name: 'Join call' }));
+    await screen.findByRole('alert');
+    expect(connect.mock.calls[0]?.[2].aborted).toBe(true);
+    click('Join call');
+    await waitFor(() => { expect(screen.queryByRole('button', { name: 'Joining…' })).toBeNull(); });
+    const signal = connect.mock.calls[1]?.[2];
+    expect(signal?.aborted).toBe(false);
+    emit({ scope: callee, accessLost: true });
+    expect(signal?.aborted).toBe(true);
+    expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
+  });
+
+  it('releases Join when a session request stalls', async () => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>();
+    api.session.mockReturnValueOnce(deferred<ReturnType<typeof validGrant>>().promise);
+    render(controls(api, callee, { connect }));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    await screen.findByRole('button', { name: 'Join call' });
+    vi.useFakeTimers();
+    try {
+      click('Join call');
+      expect(button('Joining…')).toBeDefined();
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Join call' }).disabled).toBe(false);
+      expect(screen.getByRole('alert').textContent).toBe('Could not join call audio. Try again.');
+      expect(api.session.mock.calls[0]?.[2].aborted).toBe(true);
+      expect(connect).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('never forwards a late grant after a revision advance or revoked entitlement', async () => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
+    const grant = deferred<ReturnType<typeof validGrant>>();
+    api.session.mockReturnValueOnce(grant.promise);
+    render(controls(api, callee, { connect }));
+    emit({ scope: callee, frame: ringing });
+    click('Answer');
+    fireEvent.click(await screen.findByRole('button', { name: 'Join call' }));
+    emit({ scope: callee, frame: active });
+    expect(button('Join call').disabled).toBe(false);
+    expect(api.session.mock.calls[0]?.[2].aborted).toBe(true);
+    await act(async () => { grant.resolve(validGrant()); await grant.promise; });
+    expect(connect).not.toHaveBeenCalled();
+
+    const revokedGrant = deferred<ReturnType<typeof validGrant>>();
+    api.session.mockReturnValueOnce(revokedGrant.promise);
+    click('Join call');
+    emit({ scope: callee, accessLost: true });
+    await act(async () => { revokedGrant.resolve({ ...validGrant(), revision: 3 }); await revokedGrant.promise; });
+    expect(connect).not.toHaveBeenCalled();
+    expect(api.session.mock.calls[1]?.[2].aborted).toBe(true);
+  });
+});

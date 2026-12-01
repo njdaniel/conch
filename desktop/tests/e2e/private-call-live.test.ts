@@ -34,15 +34,19 @@ function endpoint(owner: Owner, confirmSwitch: () => Promise<boolean>) {
     deliver: (document, event) => {
       if (event.type === 'frames') queueMicrotask(() => feeds.ack(document, event.id));
     },
-    personFrame: (frame) => {
-      calls.observe(frame);
-      if (frame.kind === 'call_snapshot') {
-        ready = true;
-        call = frame.snapshot.call ?? null;
-      } else if (frame.kind === 'call_ringing') {
-        call = frame.ringing.call;
-      } else if (frame.kind === 'call_state') {
-        call = frame.state.call;
+    personFrame: (person) => {
+      calls.observe(person);
+      if (person.kind !== 'call') return;
+      const { frame } = person;
+      switch (frame.schema) {
+        case 'conch.private_call_snapshot.v1':
+          ready = true;
+          call = frame.call ?? null;
+          break;
+        case 'conch.private_call_ringing.v1':
+        case 'conch.private_call_state.v1':
+          call = frame.call;
+          break;
       }
     },
   });

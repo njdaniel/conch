@@ -14,9 +14,8 @@
 //    the credential is not sent to the target;
 //  - TLS is never relaxed: a certificate this machine does not trust is the
 //    typed failure 'certificate';
-//  - the answer is read up to a cap, parsed, and validated by the operation's
-//    validator (a refusal by the operation's conflict or error document's)
-//    before anything returns;
+//  - the answer is read up to a cap, and a JSON body is returned only after
+//    validation as the operation's response, typed conflict, or error document;
 //  - the answer is dropped when the identity that asked has ended.
 import { errorV0 } from '../../../web/src/schema/error.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
@@ -244,11 +243,11 @@ export class Client {
       if (!parsed.ok || op.response(parsed.value).length > 0) return none('invalid');
       return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
     }
-    // A refusal: preserve a validated operation-specific conflict, otherwise
-    // return its error document if it is one, else only its status.
+    // An operation's typed conflict can give the caller the current state.
     if (response.status === 409 && parsed.ok && op.conflict?.(parsed.value).length === 0) {
       return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
     }
+    // For other refusals, return a validated error document when present.
     if (parsed.ok && fromServer(errorV0)(parsed.value).length === 0) return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
     return { kind: 'answer', status: response.status, ok, ...extras };
   }

@@ -55,6 +55,8 @@ import {
   writeTalkKeyLabel,
   writeVoiceMode,
 } from './api';
+import { privateCallAPI } from './calls/api';
+import { PrivateCalls } from './calls/controller';
 import { dmApi } from './dm/api';
 
 afterEach(async () => {
@@ -171,6 +173,70 @@ describe.each(['headers', 'success body', 'refusal body'])('DM deadline for stal
       vi.useRealTimers();
     }
   });
+});
+
+describe.each(['headers', 'success body', 'refusal body'])('private call deadline for stalled %s', (stall) => {
+  it.each(['invite', 'history'] as const)('releases %s and aborts its transport at the deadline', async (operation) => {
+    await signedInFrom(window.sessionStorage, memberToken);
+    const response = stall === 'headers'
+      ? new Promise<Response>(() => undefined)
+      : Promise.resolve(new Response(new ReadableStream(), { status: stall === 'refusal body' ? 403 : 200 }));
+    const fetch = vi.fn<typeof globalThis.fetch>(() => response);
+    vi.stubGlobal('fetch', fetch);
+    vi.useFakeTimers();
+    const calls = new PrivateCalls({ origin: 'https://conch.example.test', account: member.id },
+      { ...privateCallAPI, subscribe: () => undefined }, undefined, () => undefined);
+    const stop = calls.start();
+    try {
+      const done = vi.fn();
+      const request = operation === 'invite' ? calls.invite(12) : calls.loadHistory(12);
+      void request.then(done);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(done).not.toHaveBeenCalled();
+      if (operation === 'invite') expect(calls.snapshot().pending.has(12)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      if (operation === 'invite') {
+        const { pending, problems } = calls.snapshot();
+        expect(pending.has(12)).toBe(false);
+        expect(problems.get(12)).toBe('Could not complete the call action. Try again.');
+      }
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('aborts a stalled current-call body before the next socket retry', async () => {
+  await signedInFrom(window.sessionStorage, memberToken);
+  const current = vi.fn(() => new Response(new ReadableStream()));
+  const fetch = vi.fn<typeof globalThis.fetch>((path) => {
+    if (path === '/v1/calls/current') return Promise.resolve(current());
+    expect(path).toBe('/v1/ws-tickets');
+    return Promise.resolve(json({}, 503));
+  });
+  vi.stubGlobal('fetch', fetch);
+  vi.useFakeTimers();
+  const binding = new AbortController();
+  try {
+    privateCallAPI.subscribe({ origin: 'https://conch.example.test', account: member.id }, () => undefined, binding.signal);
+    // Failed socket opens wait 1, 2, 4, then 8 seconds. The next retry now
+    // waits 16 seconds, longer than the current-call request's own deadline.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(current).toHaveBeenCalledTimes(5);
+    const signal = fetch.mock.calls.filter(([path]) => path === '/v1/calls/current').at(-1)?.[1]?.signal;
+    await vi.advanceTimersByTimeAsync(9_999);
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal?.aborted).toBe(true);
+    expect(current).toHaveBeenCalledTimes(5);
+  } finally {
+    binding.abort();
+    vi.useRealTimers();
+  }
 });
 
 describe('openSocket', () => {

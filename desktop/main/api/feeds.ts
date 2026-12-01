@@ -43,12 +43,12 @@
 // 1008 when the credential turns out to have ended (one whoami says so), as
 // the browser learns from a ticket refused with 401.
 import type { GeometricSampler, FeedDiagnosticKey, FeedEnding as Ending, MainLog } from '../diagnostics.ts';
-import { parsePersonFrame, type PersonFrame } from '../../../web/src/state/personStream.ts';
 import { parseEventFrame } from '../../../web/src/agents/frames.ts';
 import type { FeedKind, FeedRequest } from '../../../web/src/platform/desktop/bridge.ts';
 import { operations, type OperationId } from '../../../web/src/platform/operations.ts';
 import { heartbeatV1, messageV2, voiceOccupancyV1, voicePresenceV2, voicePresenceV2Schema, voicePresenceV3, voicePresenceV3Schema } from '../../../web/src/schema/generated.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
+import { parsePersonFrame, type PersonFrame } from '../../../web/src/state/personStream.ts';
 import type { FeedEvent } from '../../shared/bridge-names.ts';
 import type { Client } from './client.ts';
 import type { Capture, Session } from './session.ts';
@@ -58,8 +58,8 @@ export { MAX_FRAME_BYTES } from './socket.ts';
 export type { Connect, SocketHandle, SocketHandlers } from './socket.ts';
 
 // How many feeds one document may hold at once. The web client holds four at
-// most for channel views, plus the person stream and the feed opened while
-// changing channel.
+// most in one channel (messages, events, voice and occupancy), plus the
+// signed-in person feed and a transient feed while changing channels.
 export const MAX_FEEDS = 32;
 // How many sockets main holds at once, open or closing, for every document.
 export const MAX_SOCKETS = 64;
@@ -159,7 +159,7 @@ const isHeartbeat = (doc: unknown): boolean => doc !== undefined && fromServer(h
 // the heartbeat on the messages feed; a document the events feed's own parser
 // accepts, or the heartbeat, on the events feed; a presence document on the
 // voice feed (the version feedUrl asks for); an occupancy document on the
-// occupancy feed.
+// occupancy feed; a per-person frame or heartbeat on the person feed.
 export function validFrame(kind: FeedKind, data: string, schema?: FeedRequest['schema']): boolean {
   switch (kind) {
     case 'messages': {
@@ -168,14 +168,14 @@ export function validFrame(kind: FeedKind, data: string, schema?: FeedRequest['s
     }
     case 'events':
       return parseEventFrame(data) !== null || isHeartbeat(parsed(data));
+    case 'person':
+      return parsePersonFrame(data) !== null || isHeartbeat(parsed(data));
     case 'voice': {
       const doc = parsed(data);
       return doc !== undefined && (schema === voicePresenceV3Schema
         ? fromServer(voicePresenceV3)(doc).length === 0
         : fromServer(voicePresenceV2)(doc).length === 0);
     }
-    case 'person':
-      return parsePersonFrame(data) !== null;
     case 'occupancy': {
       const doc = parsed(data);
       return doc !== undefined && fromServer(voiceOccupancyV1)(doc).length === 0;
@@ -405,7 +405,9 @@ export class Feeds {
     const bytes = typeof data === 'string' ? Buffer.byteLength(data, 'utf8') : 0;
     const person = sub.kind === 'person' && typeof data === 'string' && bytes <= MAX_FRAME_BYTES
       ? parsePersonFrame(data) : null;
-    if (typeof data !== 'string' || bytes > MAX_FRAME_BYTES || (sub.kind === 'person' ? person === null : !validFrame(sub.kind, data, sub.schema))) {
+    if (typeof data !== 'string' || bytes > MAX_FRAME_BYTES || !(sub.kind === 'person'
+      ? person !== null || isHeartbeat(parsed(data))
+      : validFrame(sub.kind, data, sub.schema))) {
       this.#invalid++;
       // Export geometrically per kind. Keep the every-hundredth progress
       // line in the local log so a server sending only invalid frames is visible.

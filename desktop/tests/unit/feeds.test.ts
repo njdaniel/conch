@@ -22,6 +22,7 @@ import {
   parseFeedRequest,
   validFrame,
   type Connect,
+  type FeedsDeps,
   type SocketHandlers,
 } from '../../main/api/feeds.ts';
 import { agentConstructor, connector, createNodeConnect } from '../../main/api/socket.ts';
@@ -33,6 +34,18 @@ import type { FeedEvent } from '../../shared/bridge-names.ts';
 // Frames are the Go golden fixtures, as the server writes them.
 const testdata = resolve(import.meta.dirname, '../../../pkg/schema/testdata');
 const fixture = (name: string): string => JSON.stringify(JSON.parse(readFileSync(join(testdata, `${name}.json`), 'utf8')) as unknown);
+
+it('admits the channel-free person stream and validates its call frames', () => {
+  const person = parseFeedRequest({ kind: 'person' });
+  expect(person).toEqual({ kind: 'person' });
+  expect(parseFeedRequest({ kind: 'person', channel: 'general' })).toBeNull();
+  if (person === null) throw new Error('person feed was refused');
+  expect(feedUrl('https://chat.example', person)).toBe('wss://chat.example/v1/events/person/ws');
+  for (const name of ['person-stream-hello-v1', 'dm-snapshot-v1', 'private-call-snapshot-v1', 'private-call-ringing-v1', 'private-call-stop-ringing-v1', 'private-call-state-v1', 'heartbeat-v1']) {
+    expect(validFrame(person.kind, fixture(name)), name).toBe(true);
+  }
+  expect(validFrame(person.kind, fixture('invalid-private-call-state-v1-unavailable'))).toBe(false);
+});
 const MESSAGE = fixture('message-v2');
 const HEARTBEAT = fixture('heartbeat-v1');
 // The voice feed is v2 presence (voice-multi-share.md §2.2, §7.4); a v1
@@ -72,7 +85,7 @@ interface Rig {
   readonly timers: { run: () => void; ms: number; cleared: boolean }[];
 }
 
-function rig(limits: { maxQueuedFrames?: number; maxQueuedBytes?: number } = {}, log?: MainLog, samples = new GeometricSampler<FeedDiagnosticKey>()): Rig {
+function rig(options: Pick<FeedsDeps, 'maxQueuedFrames' | 'maxQueuedBytes' | 'personFrame'> = {}, log?: MainLog, samples = new GeometricSampler<FeedDiagnosticKey>()): Rig {
   const session = new Session();
   session.setOrigin('http://127.0.0.1:8080');
   session.adopt(TOKEN);
@@ -133,7 +146,7 @@ function rig(limits: { maxQueuedFrames?: number; maxQueuedBytes?: number } = {},
     clearTimer: (timer) => {
       (timer as Rig['timers'][number]).cleared = true;
     },
-    ...limits,
+    ...options,
   });
   return Object.assign(r, { feeds });
 }
@@ -298,6 +311,24 @@ describe('the voice feed', () => {
 });
 
 describe('frames', () => {
+  it('forwards person heartbeats to the renderer and observes call frames in main', () => {
+    const observed: unknown[] = [];
+    const r = rig({ personFrame: (frame) => { observed.push(frame); } });
+    expect(r.feeds.subscribe(1, 1, { kind: 'person' })).toBe(true);
+    const [socket] = r.sockets;
+    socket?.on.open();
+    socket?.on.frame(HEARTBEAT);
+    expect(r.events.at(-1)).toEqual([1, { id: 1, type: 'frames', frames: [HEARTBEAT] }]);
+    expect(observed).toHaveLength(0);
+    expect(r.feeds.ack(1, 1)).toBe(true);
+
+    const snapshot = fixture('private-call-snapshot-v1');
+    socket?.on.frame(snapshot);
+    expect(r.events.at(-1)).toEqual([1, { id: 1, type: 'frames', frames: [snapshot] }]);
+    expect(observed).toEqual([{ kind: 'call', frame: JSON.parse(snapshot) as unknown }]);
+    expect(r.feeds.invalid).toBe(0);
+  });
+
   it('delivers v3 presence only to a subscription that requested it', () => {
     const r = rig();
     expect(r.feeds.subscribe(1, 1, { kind: 'voice', channel: 'general', schema: 'conch.voice_presence.v3' })).toBe(true);
