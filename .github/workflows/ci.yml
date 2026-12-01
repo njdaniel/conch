@@ -1232,7 +1232,10 @@ jobs:
         # check.sh runs npm ci --ignore-scripts, npm test and the Gradle lockfile checks.
         run: ./check.sh
 
-      - name: build the standalone release APK with the pinned toolchain
+      # The spike build type: the release build signed with the committed
+      # debug keystore, as com.gankbears.conch.spike (#2348). The release build
+      # type needs the release key, which only release.yml's android job has.
+      - name: build the standalone spike APK with the pinned toolchain
         run: |
           source "$CONCH_CACHE/android-env.sh"
           # The runner image has its own SDK, NDK and JDKs and points
@@ -1252,7 +1255,7 @@ jobs:
           java -version 2>&1 | grep -F "build $jdk_version" || fail "java is not version $jdk_version"
           # A package missing from the pinned SDK fails the build instead of
           # being downloaded by the Android Gradle plugin.
-          (cd android && ./gradlew assembleRelease -Pandroid.builder.sdkDownload=false)
+          (cd android && ./gradlew assembleSpike -Pandroid.builder.sdkDownload=false)
 
       - name: check licences.md matches the build's licence inventory
         run: |
@@ -1267,7 +1270,7 @@ jobs:
           # names on a pull_request run.
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
-          apk=android/app/build/outputs/apk/release/app-release.apk
+          apk=android/app/build/outputs/apk/spike/app-spike.apk
           unzip -Z1 "$apk" | grep -Fx 'assets/index.android.bundle'
           name="conch-android-spike-${HEAD_SHA:0:7}"
           cp "$apk" "$TMPDIR/$name.apk"

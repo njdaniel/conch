@@ -276,8 +276,11 @@ go-scope:
 # The deployment files in ops/deploy (issue #435): shellcheck, systemd-analyze
 # verify, and the backup, restore, upgrade and rollback scripts run against a
 # real conchd. Needs no droplet. sqlite3 is a host prerequisite of the scripts.
+# Also the Android release certificate check that release.yml runs (issue
+# #2348), with a stub apksigner.
 deploy-test:
 	./scripts/deploy-scripts-test.sh
+	./scripts/android-release-cert-check-test.sh
 
 hooks-install:
 	git config core.hooksPath .githooks

@@ -6,12 +6,12 @@ name: Release
 # p2-hardening-check (P2) and p3-local-check (P3); a release does not ship
 # when any fails. Builds both binaries, the Linux desktop .deb (issue #1598),
 # and the unsigned Windows installer (issue #1991), both with the bundled
-# voice helper. A plain tag (v1.2.3) creates a DRAFT
+# voice helper, and the signed Android APK (issue #2348). A plain tag (v1.2.3) creates a DRAFT
 # release that Nick publishes; a tag with a pre-release suffix
 # (v0.1.0-alpha.1) is published at once as a GitHub pre-release, since
 # pushing that tag is itself Nick's sign-off for a test build.
 #
-# Five jobs, so that nothing is released unless everything built:
+# Six jobs, so that nothing is released unless everything built:
 #   release      the gates and the Go binaries (unchanged), uploaded as an
 #                artifact. It no longer writes checksums or the release.
 #   desktop-deb  the guard (the tag is HEAD, the tree is clean, the helper's
@@ -19,11 +19,15 @@ name: Release
 #                the .deb and its package test, uploaded as an artifact.
 #   desktop-windows  the same guard, conch-voice.exe, and the unsigned preview
 #                    installer, uploaded after checking the installed files.
+#   android      in the `release` environment (v* tags only), the only job
+#                that reads the Android signing key: the APK, signed, checked
+#                against the pinned certificate, uploaded as an artifact.
 #   attest       the only job with id-token and attestations: write. It
-#                collects the three artifacts, writes the one checksums.txt over
+#                collects the four artifacts, writes the one checksums.txt over
 #                all of them and attests every file (GitHub artifact
 #                attestations). Before attesting it asserts the exact file
-#                set: the six Go binaries, one .deb and the installer for the tag.
+#                set: the six Go binaries, one .deb, the installer and the APK
+#                for the tag.
 #   publish      verifies the attestation of every file, then creates the
 #                release from them.
 # A failure before publish creates no release. A release is never
@@ -47,7 +51,8 @@ on:
 
 # Least privilege: every job reads. Only publish writes contents, and only
 # attest gets the two attestation write permissions (#1598); publish reads
-# attestations, to verify them before it creates the release.
+# attestations, to verify them before it creates the release. Only android
+# runs in the `release` environment and so sees its secrets (#2348).
 permissions:
   contents: read
 
@@ -145,7 +150,7 @@ jobs:
           done
 
       # The attest job writes one checksums file covering the binaries and
-      # both desktop installers. This job hands over the binaries only.
+      # both desktop installers and the APK. This job hands over the binaries only.
       - name: Keep the binaries for the later jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -444,12 +449,155 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android:
+    # The signed Android APK (#2348): the spike app (spikes/mobile/android),
+    # application ID com.gankbears.conch, signed with the release key and
+    # published on every release so testers' installs update in place. The
+    # M14 client (#1119) later installs over it with the same ID and key.
+    #
+    # Only this job reads the signing key. It runs in the `release`
+    # environment, whose deployment rule admits only v* tags and which holds
+    # the secrets (never repository secrets, so no pull request or branch
+    # workflow can read them). It only reads the repository; attest and
+    # publish handle the APK like every other file.
+    #
+    # No cache, as in desktop-deb: the toolchain is fetched cold (JDK and
+    # command-line tools digest-checked by toolchain.sh) and npm ci checks the
+    # lockfile's hashes.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/mobile/android
+    env:
+      CONCH_CACHE: ${{ github.workspace }}/.tmp/android-toolchain
+      # The tag: build.gradle derives versionName and versionCode from it.
+      CONCH_RELEASE_VERSION: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      # First, so a release without the real fingerprint fails in seconds: the
+      # pin is a placeholder until the release key exists (key custody,
+      # docs/mobile/android-install.md).
+      - name: check the pinned release certificate
+        run: ../../../scripts/android-release-cert-check.sh --pin-only ../../../mobile/android-release-cert.sha256
+
+      - name: prepare build environment
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.tmp/android-release"
+          echo "TMPDIR=$GITHUB_WORKSPACE/.tmp/android-release" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: spikes/mobile/android/.nvmrc
+
+      - name: install pinned Android toolchain
+        env:
+          CONCH_ACCEPT_ANDROID_LICENCES: '1'
+          CONCH_ANDROID_NO_EMULATOR: '1'
+        run: |
+          install_home=$(mktemp -d "$TMPDIR/home.XXXXXX")
+          HOME="$install_home" ./toolchain.sh
+          test ! -e "$install_home/.android"
+
+      # npm ci --ignore-scripts, the types, the unit tests and the Gradle
+      # lockfile checks, as the CI spike job runs them.
+      - name: install npm dependencies and check licences, types and unit tests
+        run: ./check.sh
+
+      # The keystore exists only inside this step: decoded from the secret
+      # into a private temporary directory (umask 077), and shredded when the
+      # step ends, whatever its result. The secrets reach only this step's
+      # environment; GitHub masks them in the log, nothing derived from them
+      # is printed, and they are never passed on a command line. Gradle runs
+      # without a daemon, so no process keeps them after the step.
+      - name: build and sign the release APK
+        env:
+          KEYSTORE_BASE64: ${{ secrets.CONCH_ANDROID_KEYSTORE_BASE64 }}
+          CONCH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CONCH_ANDROID_KEYSTORE_PASSWORD }}
+          CONCH_ANDROID_KEY_ALIAS: ${{ secrets.CONCH_ANDROID_KEY_ALIAS }}
+          CONCH_ANDROID_KEY_PASSWORD: ${{ secrets.CONCH_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          set +x
+          fail() { echo "android: $*" >&2; exit 1; }
+          for name in KEYSTORE_BASE64 CONCH_ANDROID_KEYSTORE_PASSWORD CONCH_ANDROID_KEY_ALIAS CONCH_ANDROID_KEY_PASSWORD; do
+            [ -n "${!name}" ] || fail "the release environment has no secret for $name (key custody, docs/mobile/android-install.md)"
+          done
+          umask 077
+          signing=$(mktemp -d "$RUNNER_TEMP/android-signing.XXXXXX")
+          trap 'find "$signing" -type f -exec shred -u {} + 2>/dev/null; rm -rf "$signing"' EXIT
+          # printf is a builtin: the secret is on no process's command line.
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d >"$signing/release.keystore" ||
+            fail "CONCH_ANDROID_KEYSTORE_BASE64 is not base64"
+          unset KEYSTORE_BASE64
+          export CONCH_ANDROID_KEYSTORE="$signing/release.keystore"
+
+          source "$CONCH_CACHE/android-env.sh"
+          # As in ci.yml's android-spike job: build with the pinned SDK, NDK
+          # and JDK only, not the runner image's.
+          unset ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK ANDROID_NDK_LATEST_HOME
+          jdk_version=$(sed -n 's/^JDK_VERSION="\(.*\)"$/\1/p' toolchain.sh)
+          [ -n "$jdk_version" ] || fail "no JDK_VERSION in toolchain.sh"
+          case "$ANDROID_HOME" in
+            "$CONCH_CACHE"/*) ;;
+            *) fail "ANDROID_HOME=$ANDROID_HOME is not under $CONCH_CACHE" ;;
+          esac
+          [ "$JAVA_HOME" = "$CONCH_CACHE/jdk-$jdk_version" ] || fail "JAVA_HOME=$JAVA_HOME is not the pinned JDK"
+          [ "$(command -v java)" = "$JAVA_HOME/bin/java" ] || fail "java on PATH is $(command -v java), not the pinned JDK"
+          (cd android && ./gradlew --no-daemon assembleRelease -Pandroid.builder.sdkDownload=false)
+
+      # Before upload: the APK verifies, its one signer is the pinned release
+      # certificate, and it is the app and version this tag names.
+      - name: verify and stage the APK
+        run: |
+          set -euo pipefail
+          source "$CONCH_CACHE/android-env.sh"
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          apk=android/app/build/outputs/apk/release/app-release.apk
+          unzip -Z1 "$apk" | grep -Fx 'assets/index.android.bundle'
+          APKSIGNER="$tools/apksigner" ../../../scripts/android-release-cert-check.sh "$apk" ../../../mobile/android-release-cert.sha256
+          badging=$("$tools/aapt2" dump badging "$apk" | head -n1)
+          echo "$badging"
+          case "$badging" in
+            "package: name='com.gankbears.conch' versionCode='"*"' versionName='$GITHUB_REF_NAME' "*) ;;
+            *) echo "android: the APK is not com.gankbears.conch at version $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          mkdir -p "$GITHUB_WORKSPACE/android-dist"
+          cp "$apk" "$GITHUB_WORKSPACE/android-dist/conch-android-$GITHUB_REF_NAME.apk"
+
+      - name: Keep the APK for the later jobs
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-apk
+          path: android-dist/conch-android-${{ github.ref_name }}.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      # The step above shreds the keystore when it ends; this covers a
+      # cancelled run, which may skip that step's trap.
+      - name: remove signing material
+        if: always()
+        run: |
+          for dir in "$RUNNER_TEMP"/android-signing.*; do
+            [ -d "$dir" ] || continue
+            find "$dir" -type f -exec shred -u {} +
+            rm -rf "$dir"
+          done
+
   attest:
     # Collects every artifact, writes the one checksums.txt over all of them
     # and attests them (Q-D6-4). The only job with the two attestation
     # permissions; it needs nothing else but to read this run's artifacts.
     if: github.event_name == 'push'
-    needs: [release, desktop-deb, desktop-windows]
+    needs: [release, desktop-deb, desktop-windows, android]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -467,10 +615,12 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name go-dist --dir dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name desktop-deb --dir dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name desktop-windows --dir dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name android-apk --dir dist
           # The exact set, before anything is checksummed or attested: the
           # six Go binaries named for this tag (the release job's matrix:
           # conchd and conch, each for linux/amd64, linux/arm64 and
-          # darwin/arm64), one .deb, and the installer named for this tag.
+          # darwin/arm64), one .deb, and the installer and the APK named for
+          # this tag.
           # find also lists directories and nested files, which are refused.
           debs=$(find dist -mindepth 1 -maxdepth 1 -type f -name 'conch-desktop_*_amd64.deb' -printf '%f\n')
           if [ "$(printf '%s\n' "$debs" | grep -c .)" != 1 ]; then
@@ -485,6 +635,7 @@ jobs:
               done
               echo "$debs"
               echo "Conch-${GITHUB_REF_NAME#v}-unsigned-preview-setup.exe"
+              echo "conch-android-${GITHUB_REF_NAME}.apk"
             } | LC_ALL=C sort
           )
           have=$(find dist -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
@@ -493,7 +644,7 @@ jobs:
             echo "have:"; echo "$have"; exit 1
           fi
           if [ -n "$(find dist -mindepth 1 ! -type f)" ]; then echo "dist holds a non-file"; find dist; exit 1; fi
-          # One checksums.txt, over the binaries and both installers, in the form
+          # One checksums.txt, over the binaries, both installers and the APK, in the form
           # `sha256sum -c` takes from the directory the files are in.
           (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt checksums.txt && sha256sum -c checksums.txt)
           cat dist/checksums.txt
@@ -567,6 +718,7 @@ jobs:
           checks="dogfood-check, p2-hardening-check and p3-local-check run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           web="The web client is served at /app/ by default (built into conchd; --web-dir serves a directory instead, --no-web turns it off)."
           deb="The Linux desktop app is conch-desktop_*_amd64.deb: a technical preview until real-device acceptance is recorded (#1603), not a supported release. Verify it with: sha256sum -c --ignore-missing checksums.txt, and gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref refs/tags/$GITHUB_REF_NAME."
+          android="The Android app is conch-android-$GITHUB_REF_NAME.apk, signed with Conch's release key, for testers: it installs over the previous release's APK. [Verify the download, its signing certificate and install it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/mobile/android-install.md)."
           windows="The Windows x64 installer, Conch-${GITHUB_REF_NAME#v}-unsigned-preview-setup.exe, is an unsigned preview for testers. Windows SmartScreen may warn. [Verify the download and follow the Windows install steps]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/desktop/windows.md)."
           # A tag with a semver pre-release suffix (v0.1.0-alpha.1) is
           # published at once, marked a pre-release, with generated notes; a
@@ -581,7 +733,9 @@ jobs:
 
           $deb
 
-          $windows"
+          $windows
+
+          $android"
               ;;
             *)
               gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
@@ -592,6 +746,8 @@ jobs:
 
           $deb
 
-          $windows"
+          $windows
+
+          $android"
               ;;
           esac

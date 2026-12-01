@@ -1,0 +1,7 @@
+# The SHA-256 fingerprint of the Android release signing certificate (#2348):
+# release.yml publishes an APK only when its signer is this certificate
+# (scripts/android-release-cert-check.sh). One line of 64 hex digits; colons
+# and case do not matter. Replace the placeholder line below with the output
+# of the key custody step in docs/mobile/android-install.md; until then every
+# release's android job fails.
+PLACEHOLDER: the release key has not been generated yet

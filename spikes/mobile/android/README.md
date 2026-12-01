@@ -24,21 +24,31 @@ The launcher and its Java process use a temporary scratch directory under `CONCH
 
 Set `CONCH_ACCEPT_ANDROID_LICENCES=1` once you accept the [Android SDK License Agreement](https://developer.android.com/studio/terms) for this installation. The Android CLI displays the agreement link on first use and records package licences in `android-sdk/licenses` without prompting.
 
+## Application ID, versions and signing (#2348)
+
+The application ID is `com.gankbears.conch`, chosen permanently: the M14 client (#1119) installs over this app, so it keeps the ID and the release key. The Kotlin package stays `com.conchspike`. Three build types:
+
+- `release`: what each release publishes as `conch-android-<tag>.apk` ([install guide](../../../docs/mobile/android-install.md)). Signed with the release key, from the environment only: `CONCH_ANDROID_KEYSTORE` (the keystore's path), `CONCH_ANDROID_KEYSTORE_PASSWORD`, `CONCH_ANDROID_KEY_ALIAS` and `CONCH_ANDROID_KEY_PASSWORD`, with `CONCH_RELEASE_VERSION` set to the tag. Without any of them the build fails (`checkReleaseInputs`); it never falls back to the debug key. Only release.yml's `android` job has the key.
+- `spike`: the release build signed with the committed debug keystore (`android/app/debug.keystore`), as `com.gankbears.conch.spike`. For CI's artifact and local device runs; never published.
+- `debug`: Metro, debug-signed, as `com.gankbears.conch.debug`.
+
+`versionName` is the tag. `versionCode` is `MAJOR * 10000000 + MINOR * 100000 + PATCH * 1000 + STAGE`, where STAGE is N for `-alpha.N`, 300 + N for `-beta.N`, 600 + N for `-rc.N` and 999 for a stable tag (N from 1 to 299): `v0.1.0-alpha.25` is 100025, `v0.1.0` is 100999. Each later tag has a larger code, so each release installs over the last. A build without `CONCH_RELEASE_VERSION` is version 1, `0.0.0-dev`. The formula is in `android/app/build.gradle`.
+
 ## Standalone APK for the device run (#1920)
 
-The debug build loads its JavaScript from Metro, so it needs the computer. For the unplugged M4 rows (lock, background, interruptions) build the release variant: it bundles the JS (`assets/index.android.bundle`), is signed with the debug keystore (`android/app/debug.keystore`), and needs no Metro or USB. No Gradle change is needed: the release build type already does this. It refuses cleartext (`usesCleartextTraffic=false`), so the server must be `https://`.
+The debug build loads its JavaScript from Metro, so it needs the computer. For the unplugged M4 rows (lock, background, interruptions) build the spike variant: it bundles the JS (`assets/index.android.bundle`), is signed with the debug keystore, and needs no Metro or USB. It refuses cleartext (`usesCleartextTraffic=false`), so the server must be `https://`.
 
     source ~/.cache/conch/android-env.sh
     nvm use && npm ci
-    (cd android && ./gradlew assembleRelease)
-    # -> android/app/build/outputs/apk/release/app-release.apk (about 107 MiB)
-    adb install -r android/app/build/outputs/apk/release/app-release.apk   # or copy the file to the phone and open it
+    (cd android && ./gradlew assembleSpike)
+    # -> android/app/build/outputs/apk/spike/app-spike.apk (about 107 MiB)
+    adb install -r android/app/build/outputs/apk/spike/app-spike.apk   # or copy the file to the phone and open it
 
-Open the app and, at sign-in, type `https://alpha.gankbears.com` as the server, then the name and password, or paste a one-use sign-in link (`conch admin principal sign-in-link <id>`). Check the bundle with `unzip -l app-release.apk | grep index.android.bundle`. An emulator start with Metro stopped is not device evidence.
+Open the app and, at sign-in, type `https://alpha.gankbears.com` as the server, then the name and password, or paste a one-use sign-in link (`conch admin principal sign-in-link <id>`). Check the bundle with `unzip -l app-spike.apk | grep index.android.bundle`. An emulator start with Metro stopped is not device evidence.
 
 ## Download from CI (#2007)
 
-CI builds the same standalone APK as the recipe above, so no local toolchain is needed for a device run. It's for test devices only: it is signed with the spike's committed debug keystore, and anyone with the file can install it.
+CI builds the same standalone spike APK as the recipe above, so no local toolchain is needed for a device run. It's for test devices only: it is signed with the spike's committed debug keystore, and anyone with the file can install it. Testers who just want the app install the signed release APK instead ([install guide](../../../docs/mobile/android-install.md)); the two install side by side.
 
 1. On GitHub, open **Actions → CI**, and either pick the latest run on `main` that ran the **android-spike** job, or start one with **Run workflow** (a manual run always builds the APK). A manual run on `main` shares the concurrency group of `main`'s push runs, so start it when no push run is pending, or run it on a branch.
 2. At the bottom of the run, under **Artifacts**, download `conch-android-spike-<commit>`. GitHub delivers it as a zip holding the `.apk` and its `.apk.sha256`.
@@ -52,7 +62,7 @@ CI builds the same standalone APK as the recipe above, so no local toolchain is 
 
 ## Lockfiles
 
-`package-lock.json`; `android/app/gradle.lockfile` (all configurations, release and debug) and `android/buildscript-gradle.lockfile` (AGP, Kotlin, the RN plugin). After changing a Gradle dependency: `./gradlew assembleDebug assembleRelease --write-locks`. The React Native Gradle plugin's own builds (included from `node_modules`) are locked by npm, not Gradle.
+`package-lock.json`; `android/app/gradle.lockfile` (all configurations, release and debug) and `android/buildscript-gradle.lockfile` (AGP, Kotlin, the RN plugin). After changing a Gradle dependency: `./gradlew assembleDebug assembleSpike assembleRelease --write-locks` (the release build needs a signing environment: a throwaway keystore will do locally). The React Native Gradle plugin's own builds (included from `node_modules`) are locked by npm, not Gradle.
 
 ## Licences
 
@@ -64,7 +74,7 @@ CI builds the same standalone APK as the recipe above, so no local toolchain is 
     emulator -avd conch35 -no-window -gpu swiftshader_indirect &
     npx react-native start & adb reverse tcp:8081 tcp:8081
     adb install -r android/app/build/outputs/apk/debug/app-debug.apk
-    adb shell am start -n com.conchspike/.MainActivity
+    adb shell am start -n com.gankbears.conch.debug/com.conchspike.MainActivity
 
 An emulator run is never device evidence.
 

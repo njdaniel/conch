@@ -102,6 +102,7 @@ Then follow [create the operator and start `conchd`](docs/manual.md#2-create-the
 | [Deployment runbook](docs/deploy.md) | A public server with Caddy, LiveKit, systemd, backups, upgrade and rollback |
 | [Alpha tester guide](docs/alpha-tester-guide.md) | Joining and using Conch as an invited tester |
 | [Linux desktop app](docs/desktop/linux.md) | Install, verify, update and remove the `.deb`, and what is supported where |
+| [Android app](docs/mobile/android-install.md) | Install, verify and update the signed preview APK from a release |
 | [Contributing](CONTRIBUTING.md) | Toolchains, checks, and the issue and PR workflow |
 | [Roadmap](ROADMAP.md) | Shipped phases, the private alpha, later direction |
 | [Client experience](docs/design/client-experience.md) | Interaction design, including voice and failure states |
