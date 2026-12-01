@@ -16,9 +16,13 @@
 #                         (every package's test of that name is skipped)
 #             vitest      the file, then the describe and test names, joined
 #                         by " > ": web/src/chat/list.test.tsx > list > scrolls
-#                         (the name part is matched in every web/ test file)
-#             playwright  the spec file, then the describe and test titles,
-#                         joined by " > ": web/e2e/chat.spec.ts > sends a message
+#                         (file and name must both match)
+#             playwright  the spec file, then each describe title and the test
+#                         title, joined by " > ", as `playwright test --list`
+#                         shows them: web/e2e/chat.spec.ts > chat > sends a message
+#                         (each title matched whole; option tags are allowed
+#                         around them, so a title must not differ from a listed
+#                         one only by trailing @words written into it)
 #   suite   go, vitest or playwright
 #   issue   the open issue tracking the flake (a number)
 #   since   the day it was quarantined, YYYY-MM-DD (UTC)

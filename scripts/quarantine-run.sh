@@ -12,13 +12,19 @@
 # pinned Chromium and what `make web-e2e` needs. The gating jobs' skip
 # variables (CONCH_QUARANTINE_VITEST, CONCH_QUARANTINE_PLAYWRIGHT) must not be
 # set here: they would skip the very tests this runs, so this unsets them.
-# Each test's output goes to $QUARANTINE_LOGS (default ./quarantine-logs).
+# Each test's output goes to $QUARANTINE_LOGS (default quarantine-logs/ in
+# the repository; a relative path is taken from the current directory), and a
+# Playwright entry's traces to its own N-playwright-results/ there, since each
+# Playwright run empties its output directory. QUARANTINE_ROOT (the tree to run
+# in) is for the tests.
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
-cd "$root"
+here=$(cd "$(dirname "$0")" && pwd)
+root=${QUARANTINE_ROOT:-$(cd "$here/.." && pwd)}
 logs=${QUARANTINE_LOGS:-$root/quarantine-logs}
 mkdir -p "$logs"
+logs=$(cd "$logs" && pwd)
+cd "$root"
 unset CONCH_QUARANTINE_VITEST CONCH_QUARANTINE_PLAYWRIGHT
 
 suites=("$@")
@@ -28,7 +34,7 @@ for s in "${suites[@]}"; do
 done
 wanted() { local s; for s in "${suites[@]}"; do [[ $s == "$1" ]] && return 0; done; return 1; }
 
-list=$(./scripts/quarantine.sh entries)
+list=$("$here/quarantine.sh" entries)
 
 rows=''
 failed=0
@@ -36,7 +42,7 @@ n=0
 while IFS=$'\t' read -r suite test issue since _; do
     if [[ -z $suite ]] || ! wanted "$suite"; then continue; fi
     n=$((n + 1))
-    pattern=$(./scripts/quarantine.sh run-regex "$suite" "$test")
+    pattern=$("$here/quarantine.sh" run-regex "$suite" "$test")
     log="$logs/$n-$suite.log"
     result=fail
     case $suite in
@@ -66,7 +72,7 @@ while IFS=$'\t' read -r suite test issue since _; do
             ;;
         playwright)
             # Without --pass-with-no-tests, a title that matches nothing fails.
-            if (cd web && npx playwright test --grep "$pattern") >"$log" 2>&1; then
+            if (cd web && npx playwright test --grep "$pattern" --output "$logs/$n-playwright-results") >"$log" 2>&1; then
                 result=pass
             elif grep -q 'No tests found' "$log"; then
                 result='not found'

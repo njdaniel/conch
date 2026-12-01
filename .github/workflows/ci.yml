@@ -259,7 +259,7 @@ jobs:
         env:
           RUN: ${{ matrix.run }}
         run: |
-          SKIP=$(./scripts/quarantine.sh skip-regex go)
+          SKIP=$(./scripts/quarantine.sh skip go)
           if [ -z "$RUN" ]; then
             # The package's examples would match no shard's pattern (shard 4
             # takes the fuzz targets): fail here so one gets added when the
@@ -291,7 +291,7 @@ jobs:
         run: |
           pkgs=$(go list ./... | grep -v -e '/internal/server$' -e '/internal/server/')
           [ -n "$pkgs" ] || { echo "no packages listed"; exit 1; }
-          SKIP=$(./scripts/quarantine.sh skip-regex go)
+          SKIP=$(./scripts/quarantine.sh skip go)
           go test -race -timeout 25m -skip "$SKIP" $pkgs
 
   # The Rust voice client under voice/ (ADR-006), and the desktop
@@ -634,7 +634,7 @@ jobs:
       # reads the pattern.
       - name: web check
         run: |
-          CONCH_QUARANTINE_VITEST=$(./scripts/quarantine.sh skip-regex vitest)
+          CONCH_QUARANTINE_VITEST=$(./scripts/quarantine.sh skip vitest)
           export CONCH_QUARANTINE_VITEST
           make web-check
 
@@ -1058,6 +1058,10 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # issues: read for the quarantine check's issue states (#2367).
+    permissions:
+      contents: read
+      issues: read
     steps:
       - uses: actions/checkout@v4
 
@@ -1092,6 +1096,17 @@ jobs:
       # pull requests too, the ones that edit CHANGELOG.md.
       - name: release versions
         run: ./scripts/release-version-check.sh
+
+      # The flake quarantine (#2367): ci/quarantine.yml is well formed, names
+      # tests that exist, holds nothing over 14 days without Nick's waiver,
+      # and names open issues. Under CI it fails, not skips, when it cannot
+      # read an issue. The scripts' own tests (stubbed gh) run first.
+      - name: flake quarantine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ./scripts/quarantine-test.sh
+          ./scripts/quarantine-check.sh
 
       - name: every check passed
         env:
@@ -1957,7 +1972,7 @@ jobs:
         # (ci/quarantine.yml, #2367) are left out too: playwright.config.ts
         # reads the pattern.
         run: |
-          CONCH_QUARANTINE_PLAYWRIGHT=$(./scripts/quarantine.sh skip-regex playwright)
+          CONCH_QUARANTINE_PLAYWRIGHT=$(./scripts/quarantine.sh skip playwright)
           export CONCH_QUARANTINE_PLAYWRIGHT
           make web-e2e E2E_ARGS="--shard=${{ matrix.shard }}/3 --grep-invert @heavy"
 

@@ -16,16 +16,17 @@
 # .github/workflows/quarantine.yml runs it weekly into the run's summary.
 set -euo pipefail
 
+usage() { echo "usage: flake-report.sh [--days N] [--workflow FILE] [--branch NAME] [--repo OWNER/NAME]" >&2; exit 2; }
 days=7
 workflow=ci.yml
 branch=main
 while [[ $# -gt 0 ]]; do
     case $1 in
-        --days) days=$2; shift 2 ;;
-        --workflow) workflow=$2; shift 2 ;;
-        --branch) branch=$2; shift 2 ;;
-        --repo) export GH_REPO=$2; shift 2 ;;
-        *) echo "usage: flake-report.sh [--days N] [--workflow FILE] [--branch NAME] [--repo OWNER/NAME]" >&2; exit 2 ;;
+        --days) [[ $# -ge 2 ]] || usage; days=$2; shift 2 ;;
+        --workflow) [[ $# -ge 2 ]] || usage; workflow=$2; shift 2 ;;
+        --branch) [[ $# -ge 2 ]] || usage; branch=$2; shift 2 ;;
+        --repo) [[ $# -ge 2 ]] || usage; export GH_REPO=$2; shift 2 ;;
+        *) usage ;;
     esac
 done
 [[ $days =~ ^[1-9][0-9]*$ ]] || { echo "flake-report: --days must be a positive number" >&2; exit 2; }

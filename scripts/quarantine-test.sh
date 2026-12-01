@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Tests for scripts/quarantine.sh and scripts/quarantine-check.sh (issue
-# #2367): the list's reader, the skip and run patterns built from it, and the
-# check's limits (expired, waived, bad entry, closed issue). The lists and the
-# tree their tests are looked up in are fixtures in a temporary directory; gh
-# is a local stub, so this never contacts GitHub.
+# Tests for the flake quarantine's scripts (issue #2367): quarantine.sh (the
+# list's reader, and the skip and run patterns built from it),
+# quarantine-check.sh (expired, waived, bad entry, closed issue, and failing
+# closed under CI), quarantine-run.sh and flake-report.sh. The lists and the
+# tree their tests are looked up in are fixtures in a temporary directory; gh,
+# go and npx are local stubs, so this never contacts GitHub or runs a test.
 set -euo pipefail
 source_root=$(cd "$(dirname "$0")/.." && pwd)
 q="$source_root/scripts/quarantine.sh"
@@ -44,7 +45,9 @@ EOF
 chmod +x "$tmp/bin/gh"
 printf '10 OPEN\n11 OPEN\n12 CLOSED\n' >"$tmp/issues"
 export GH_STUB=$tmp PATH="$tmp/bin:$PATH" QUARANTINE_ROOT=$tree QUARANTINE_TODAY=2026-12-01
-unset QUARANTINE_OFFLINE
+# The check behaves differently under CI and with a token in the environment;
+# each case below sets what it needs. (CI runs this with both set.)
+unset QUARANTINE_OFFLINE CI GH_TOKEN GITHUB_TOKEN
 
 list="$tmp/quarantine.yml"
 export QUARANTINE_FILE=$list
@@ -93,11 +96,21 @@ expect_check 1 'issue #12 is CLOSED' 'closed issue'
 write entry go TestStable 99 2026-11-30
 expect_check 1 'cannot read issue #99' 'missing issue'
 
+# Locally, no usable gh skips the issue check, loudly; under CI it fails.
 touch "$tmp/signed-out"
 write entry go TestStable 12 2026-11-30
-expect_check 0 'issue states not checked (gh is not signed in' 'offline skips the issue check'
+expect_check 0 'issue states NOT checked (gh is not signed in' 'locally, signed out skips the issue check'
+CI=true expect_check 1 'under CI this check needs gh and GH_TOKEN' 'under CI, signed out fails'
+# A token in the environment is used without asking auth status.
+CI=true GH_TOKEN=fixture expect_check 1 'issue #12 is CLOSED' 'under CI, with a token, the issue is read'
 rm "$tmp/signed-out"
-QUARANTINE_OFFLINE=1 expect_check 0 'issue states not checked (QUARANTINE_OFFLINE=1)' 'QUARANTINE_OFFLINE'
+QUARANTINE_OFFLINE=1 expect_check 0 'issue states NOT checked (QUARANTINE_OFFLINE=1)' 'QUARANTINE_OFFLINE'
+CI=true QUARANTINE_OFFLINE=1 expect_check 1 'issue #12 is CLOSED' 'under CI, QUARANTINE_OFFLINE is not honoured'
+# An empty list needs no gh, under CI too.
+echo 'quarantine: []' >"$list"
+touch "$tmp/signed-out"
+CI=true expect_check 0 'OK (0 quarantined)' 'under CI, an empty list needs no gh'
+rm "$tmp/signed-out"
 
 write entry go TestGone 10 2026-11-30
 expect_check 1 'no Go test function TestGone' 'go test not in the tree'
@@ -149,6 +162,15 @@ bad 'entries after []' 'nothing may follow' "$(printf 'quarantine: []\n'; entry 
 # The checked-in list parses (it starts empty, with a commented example).
 QUARANTINE_FILE="$source_root/ci/quarantine.yml" "$q" entries >/dev/null || fail 'ci/quarantine.yml does not parse'
 
+# A malformed list fails the gating jobs' step too: skip exits non-zero and
+# prints nothing, for every suite.
+printf 'quarantine:\n  - test: TestStable\n    suite: jest\n' >"$list"
+for s in go vitest playwright; do
+    rc=0
+    out=$("$q" skip "$s" 2>/dev/null) || rc=$?
+    [[ $rc != 0 && -z $out ]] || fail "malformed list, skip $s: exit $rc, output [$out]"
+done
+
 # --- skip and run patterns ---------------------------------------------------
 
 # expect_eq NAME GOT WANT
@@ -156,7 +178,7 @@ expect_eq() { [[ $2 == "$3" ]] || fail "$1: got [$2], want [$3]"; }
 
 echo 'quarantine: []' >"$list"
 for s in go vitest playwright; do
-    expect_eq "empty list, $s skip pattern" "$("$q" skip-regex "$s")" ''
+    expect_eq "empty list, skip $s" "$("$q" skip "$s")" ''
 done
 
 # shellcheck disable=SC2016 # $end is a literal dollar in a test name
@@ -167,16 +189,18 @@ write eval '
     entry vitest "web/src/list.test.ts > a.b+c?" 10 2026-11-30
     entry playwright "web/e2e/chat.spec.ts > chat > sends [1/2]" 10 2026-11-30
     entry playwright "web/e2e/sub/voice.spec.ts > joins" 10 2026-11-30'
-go_skip=$("$q" skip-regex go)
-vitest_skip=$("$q" skip-regex vitest)
-pw_skip=$("$q" skip-regex playwright)
+go_skip=$("$q" skip go)
+pw_skip=$("$q" skip playwright)
+pw_run=$("$q" run-regex playwright 'web/e2e/chat.spec.ts > chat > sends [1/2]')
 expect_eq 'go skip pattern' "$go_skip" '^(TestStable|TestOther)$'
-# shellcheck disable=SC2016 # a regular expression, not an expansion
-expect_eq 'vitest skip pattern' "$vitest_skip" '^(?!(?:list \(wide\) > scrolls to \$end|a\.b\+c\?)$)'
-expect_eq 'playwright skip pattern' "$pw_skip" '(^| )(?:chat\.spec\.ts chat sends \[1\/2\]|sub\/voice\.spec\.ts joins)( @|$)'
+# shellcheck disable=SC2016 # a literal dollar in a test name
+expect_eq 'vitest skip ids' "$("$q" skip vitest)" 'src/list.test.ts > list (wide) > scrolls to $end
+src/list.test.ts > a.b+c?'
+T='(?: @[^ ]+)*'
+expect_eq 'playwright skip pattern' "$pw_skip" "^ ?[^ ]+$T (?:chat\\.spec\\.ts$T chat$T sends \\[1\\/2\\]$T|sub\\/voice\\.spec\\.ts$T joins$T)\$"
 expect_eq 'go run pattern' "$("$q" run-regex go TestStable)" '^TestStable$'
 expect_eq 'vitest run pattern' "$("$q" run-regex vitest 'web/src/list.test.ts > a.b+c?')" '^a\.b\+c\?$'
-expect_eq 'playwright run pattern' "$("$q" run-regex playwright 'web/e2e/chat.spec.ts > chat > sends [1/2]')" '(^| )chat\.spec\.ts chat sends \[1\/2\]( @|$)'
+expect_eq 'playwright run pattern' "$pw_run" "^ ?[^ ]+$T (?:chat\\.spec\\.ts$T chat$T sends \\[1\\/2\\]$T)\$"
 
 # Go's -skip is RE2; for this pattern (an anchored alternation of names)
 # grep -E means the same.
@@ -187,35 +211,94 @@ for name in TestStableX TestOtherStable XTestStable; do
     ! grep -qE "$go_skip" <<<"$name" || fail "go skip pattern matches $name"
 done
 
-# The JavaScript patterns, as vitest and Playwright use them: vitest runs a
-# test whose full name matches its pattern; Playwright drops a test whose grep
-# title (project, file, titles, tags) matches grepInvert.
+# The Playwright patterns against grep titles as Playwright 1.61 builds them
+# (TestCase._grepTitleWithTags): the root's empty title, the project, the file
+# relative to web/e2e, the describe titles and the test title, each followed by
+# its option tags, joined by spaces. grepInvert drops a test whose title
+# matches. A tag written into a title is part of the title.
 if command -v node >/dev/null; then
     # shellcheck disable=SC2016 # JavaScript, not shell
     js=$(node -e '
-        const [vitest, pw, run] = process.argv.slice(1).map((s) => new RegExp(s));
+        const [pw, run] = process.argv.slice(1).map((s) => new RegExp(s));
         const cases = [
-            [vitest, "list (wide) > scrolls to $end", false],
-            [vitest, "a.b+c?", false],
-            [vitest, "list (wide) > scrolls", true],
-            [vitest, "abbbc", true],
-            [vitest, "x a.b+c?", true],
             [pw, " chromium chat.spec.ts chat sends [1/2]", true],
+            [pw, "chromium chat.spec.ts chat sends [1/2]", true],
             [pw, " chromium chat.spec.ts chat sends [1/2] @heavy @voice", true],
+            [pw, " chromium chat.spec.ts chat @voice sends [1/2]", true],
+            [pw, " chromium chat.spec.ts @suite chat sends [1/2] @heavy", true],
+            [pw, " webkit @proj chat.spec.ts chat sends [1/2]", true],
             [pw, " firefox sub/voice.spec.ts joins @cross", true],
+            [pw, " chromium chat.spec.ts chat sends [1/2] @alice in #general", false],
             [pw, " chromium chat.spec.ts chat sends [1/2] twice", false],
+            [pw, " chromium chat.spec.ts chat sends [1/2] twice @heavy", false],
+            [pw, " chromium chat.spec.ts sends [1/2]", false],
+            [pw, " chromium chat.spec.ts outer chat sends [1/2]", false],
             [pw, " chromium other-chat.spec.ts chat sends [1/2]", false],
+            [pw, " chromium x/chat.spec.ts chat sends [1/2]", false],
             [pw, " chromium voice.spec.ts joins", false],
-            [run, " chromium chat.spec.ts chat sends [1/2]", true],
-            [run, " chromium chat.spec.ts chat sends [1/2] more", false],
+            [pw, " chromium sub/voice.spec.ts joins late", false],
+            [run, " chromium chat.spec.ts chat sends [1/2] @heavy", true],
+            [run, " chromium chat.spec.ts chat sends [1/2] @alice in #general", false],
+            [run, " firefox sub/voice.spec.ts joins", false],
         ];
         const bad = cases.filter(([re, s, want]) => re.test(s) !== want).map(([re, s, want]) => `${re} on "${s}": want ${want}`);
         console.log(bad.join("\n"));
-    ' "$vitest_skip" "$pw_skip" "$("$q" run-regex playwright 'web/e2e/chat.spec.ts > chat > sends [1/2]')")
-    [[ -z $js ]] || fail "JavaScript patterns:"$'\n'"$js"
+    ' "$pw_skip" "$pw_run")
+    [[ -z $js ]] || fail "Playwright patterns:"$'\n'"$js"
 else
     fail 'node is not installed (make check needs it for web-check anyway)'
 fi
+
+# --- the nightly run, over stubbed go and npx --------------------------------
+
+# Five entries: a Go test that passes, one that fails, one no package
+# declares, a vitest test that passes and a Playwright test that fails. The
+# stubs refuse to run with the gating jobs' skip variables set, and record
+# where Playwright was told to write. QUARANTINE_LOGS is relative, from $tmp.
+rb="$tmp/runbin"
+mkdir -p "$rb"
+cat >"$rb/go" <<'STUB'
+#!/usr/bin/env bash
+[[ -z ${CONCH_QUARANTINE_VITEST:-}${CONCH_QUARANTINE_PLAYWRIGHT:-} ]] || exit 3
+while [[ $# -gt 0 && $1 != -run ]]; do shift; done
+case $2 in
+    '^TestStable$') echo '--- PASS: TestStable (0.00s)' ;;
+    *) echo "--- FAIL: ${2:1:-1} (0.00s)"; exit 1 ;;
+esac
+STUB
+cat >"$rb/npx" <<'STUB'
+#!/usr/bin/env bash
+[[ -z ${CONCH_QUARANTINE_VITEST:-}${CONCH_QUARANTINE_PLAYWRIGHT:-} ]] || exit 3
+case $1 in
+    vitest)
+        for a in "$@"; do [[ $a != --outputFile.json=* ]] || echo '{"numPassedTests":1,"numFailedTests":0}' >"${a#*=}"; done ;;
+    playwright)
+        while [[ $# -gt 0 && $1 != --output ]]; do shift; done
+        echo "$2" >>"$RUN_STUB/pw-output"
+        echo '1 failed'; exit 1 ;;
+esac
+STUB
+chmod +x "$rb/go" "$rb/npx"
+write eval '
+    entry go TestStable 10 2026-11-30
+    entry go TestOther 10 2026-11-30
+    entry go TestGone 10 2026-11-30
+    entry vitest "web/src/list.test.ts > list > scrolls" 10 2026-11-30
+    entry playwright "web/e2e/chat.spec.ts > chat > sends" 11 2026-11-29'
+rc=0
+run_out=$(cd "$tmp" && RUN_STUB=$tmp PATH="$rb:$PATH" CONCH_QUARANTINE_VITEST=x CONCH_QUARANTINE_PLAYWRIGHT=y \
+    QUARANTINE_LOGS=logs "$source_root/scripts/quarantine-run.sh" 2>/dev/null) || rc=$?
+[[ $rc == 1 ]] || fail "quarantine-run: exit $rc, want 1"
+# shellcheck disable=SC2016 # markdown backquotes, not command substitution
+for row in '| go | `TestStable` | #10 | 2026-11-30 | pass |' \
+    '| go | `TestOther` | #10 | 2026-11-30 | fail |' \
+    '| go | `TestGone` | #10 | 2026-11-30 | not found |' \
+    '| vitest | `web/src/list.test.ts > list > scrolls` | #10 | 2026-11-30 | pass |' \
+    '| playwright | `web/e2e/chat.spec.ts > chat > sends` | #11 | 2026-11-29 | fail |'; do
+    [[ $run_out == *"$row"* ]] || fail "quarantine-run: no row [$row] in:"$'\n'"$run_out"
+done
+[[ -f $tmp/logs/4-vitest.json ]] || fail 'quarantine-run: the vitest report is not under the absolute QUARANTINE_LOGS'
+expect_eq 'quarantine-run: playwright output directory' "$(cat "$tmp/pw-output" 2>/dev/null)" "$tmp/logs/5-playwright-results"
 
 # --- the flake report, over a stubbed gh -------------------------------------
 

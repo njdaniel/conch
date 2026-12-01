@@ -6,12 +6,11 @@
 #   quarantine.sh entries            the entries, one per line, tab-separated:
 #                                    suite, test, issue, since, waiver.
 #                                    Fails, naming the line, on a bad entry.
-#   quarantine.sh skip-regex SUITE   the pattern a gating job skips with, or
-#                                    nothing when no entry is of that suite:
+#   quarantine.sh skip SUITE         what a gating job skips, or nothing when
+#                                    no entry is of that suite:
 #                                      go          go test -skip PATTERN
-#                                      vitest      CONCH_QUARANTINE_VITEST, read
-#                                                  by web/vite.config.ts as the
-#                                                  test name pattern
+#                                      vitest      CONCH_QUARANTINE_VITEST, the
+#                                                  ids, read by web/vite.config.ts
 #                                      playwright  CONCH_QUARANTINE_PLAYWRIGHT, read
 #                                                  by web/playwright.config.ts as
 #                                                  grepInvert
@@ -29,7 +28,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 file=${QUARANTINE_FILE:-$root/ci/quarantine.yml}
 
 usage() {
-    echo "usage: quarantine.sh entries | skip-regex go|vitest|playwright | run-regex SUITE TEST" >&2
+    echo "usage: quarantine.sh entries | skip go|vitest|playwright | run-regex SUITE TEST" >&2
     exit 2
 }
 
@@ -114,61 +113,74 @@ esc() { sed 's/[][\.*+?^${}()|/]/\\&/g' <<<"$1"; }
 name_of() { printf '%s' "${1#* > }"; }
 file_of() { printf '%s' "${1%% > *}"; }
 
-# The pattern that matches one entry, before anchoring.
-#   go          the test name, whole: ^(A|B)$ once joined
-#   vitest      vitest's full test name, "describe > test", whole
-#   playwright  Playwright's grep title is "project file describe title
-#               @tags", space-separated, with the file relative to web/e2e;
-#               anchored on the title's end or a tag, so "sends" is not
-#               "sends twice"
-one() {
-    local suite=$1 test=$2 f
-    case $suite in
-        go) esc "$test" ;;
-        vitest) esc "$(name_of "$test")" ;;
-        playwright)
-            f=$(file_of "$test")
-            f=${f#web/e2e/}
-            local title
-            title=$(name_of "$test")
-            esc "$f ${title// > / }"
-            ;;
-    esac
+# Playwright's grep title (TestCase._grepTitleWithTags in Playwright 1.61) is
+# the title path joined by single spaces: the root's empty title (so a leading
+# space, once the project is attached to the root), the project, the file
+# relative to web/e2e, each describe title, the test title, each element
+# followed by the tags given in its options ({ tag: '@x' }). A tag written
+# into a title is just part of that title. The pattern for one entry is that
+# path with each element matched whole and room for option tags after each,
+# anchored at both ends: "sends" is not "sends twice", nor
+# "sends @alice in #general". (A title that differs from a listed one only by
+# trailing @words written into it cannot be told from option tags.)
+pw_tags='(?: @[^ ]+)*'
+pw_one() {
+    local test=$1 f rest seg out
+    f=$(file_of "$test")
+    out="$(esc "${f#web/e2e/}")$pw_tags"
+    rest=$(name_of "$test")
+    while :; do
+        seg=${rest%% > *}
+        out+=" $(esc "$seg")$pw_tags"
+        [[ $rest == *' > '* ]] || break
+        rest=${rest#* > }
+    done
+    printf '%s' "$out"
 }
+pw_wrap() { printf '^ ?[^ ]+%s (?:%s)$\n' "$pw_tags" "$1"; }
 
-wrap() {
-    local suite=$1 alt=$2
-    case $suite in
-        go) printf '^(%s)$\n' "$alt" ;;
-        vitest) printf '^(?!(?:%s)$)\n' "$alt" ;;
-        playwright) printf '(^| )(?:%s)( @|$)\n' "$alt" ;;
-    esac
-}
-
-skip_regex() {
-    local suite=$1 list s t alt=''
+# skip SUITE: what a gating job skips.
+#   go          a -skip pattern: the names, whole, ^(A|B)$
+#   playwright  a grepInvert pattern, the entries' grep titles (above)
+#   vitest      the ids, one per line, with the file relative to web/: vitest's
+#               test name pattern cannot name a file, so the setup file
+#               web/src/testQuarantine.ts compares the file and the full test
+#               name ("describe > test") of each test with these
+skip() {
+    local suite=$1 list s t alt='' ids=''
     case $suite in go | vitest | playwright) ;; *) usage ;; esac
     list=$(entries)
     while IFS=$'\t' read -r s t _; do
         [[ $s == "$suite" ]] || continue
-        alt+=${alt:+|}$(one "$s" "$t")
+        case $suite in
+            go) alt+=${alt:+|}$(esc "$t") ;;
+            playwright) alt+=${alt:+|}$(pw_one "$t") ;;
+            vitest) ids+="${t#web/}"$'\n' ;;
+        esac
     done <<<"$list"
-    [[ -z $alt ]] || wrap "$suite" "$alt"
+    case $suite in
+        go) [[ -z $alt ]] || printf '^(%s)$\n' "$alt" ;;
+        playwright) [[ -z $alt ]] || pw_wrap "$alt" ;;
+        vitest) printf '%s' "$ids" ;;
+    esac
 }
 
+# run-regex SUITE TEST: the pattern that selects that one test, for the
+# nightly run (go test -run, vitest -t with the file as the filter,
+# playwright --grep).
 run_regex() {
     local suite=$1 test=$2
     case $suite in
-        go) printf '^%s$\n' "$(one go "$test")" ;;
-        vitest) printf '^%s$\n' "$(one vitest "$test")" ;;
-        playwright) printf '(^| )%s( @|$)\n' "$(one playwright "$test")" ;;
+        go) printf '^%s$\n' "$(esc "$test")" ;;
+        vitest) printf '^%s$\n' "$(esc "$(name_of "$test")")" ;;
+        playwright) pw_wrap "$(pw_one "$test")" ;;
         *) usage ;;
     esac
 }
 
 case ${1:-} in
     entries) [[ $# -eq 1 ]] || usage; entries ;;
-    skip-regex) [[ $# -eq 2 ]] || usage; skip_regex "$2" ;;
+    skip) [[ $# -eq 2 ]] || usage; skip "$2" ;;
     run-regex) [[ $# -eq 3 ]] || usage; run_regex "$2" "$3" ;;
     *) usage ;;
 esac

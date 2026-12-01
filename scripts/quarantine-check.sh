@@ -9,10 +9,13 @@
 #   - an entry's issue is closed, or cannot be read: fix the test and drop its
 #     entry, or reopen the issue.
 #
-# The issue check needs gh, signed in. Without it (or with
-# QUARANTINE_OFFLINE=1) it is skipped, and the output says so; the rest still
-# runs. QUARANTINE_TODAY (YYYY-MM-DD) and QUARANTINE_ROOT (the tree the test
-# ids are looked up in) are for the tests.
+# The issue check needs gh, with GH_TOKEN (or GITHUB_TOKEN) set or signed in.
+# Under CI (CI set, as GitHub Actions sets it) it fails closed: with entries
+# on the list and no usable gh, the check fails, and QUARANTINE_OFFLINE is not
+# honoured. Elsewhere, without gh (or with QUARANTINE_OFFLINE=1) the issue
+# check is skipped with a warning on stderr and the rest still runs; the
+# release precondition needs it run. QUARANTINE_TODAY (YYYY-MM-DD) and
+# QUARANTINE_ROOT (the tree the test ids are looked up in) are for the tests.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -27,22 +30,24 @@ list=$("$here/quarantine.sh" entries) || { echo "quarantine-check: FAIL: ci/quar
 
 today_s=$(date -u -d "$today" +%s)
 
+# A token in the environment is used as it is (gh auth status can refuse a
+# workflow's token); any failure to read an issue is then a FAIL, not a skip.
 issues_online=1
 offline_why=''
-if [[ ${QUARANTINE_OFFLINE:-} == 1 ]]; then
+if [[ -z ${CI:-} && ${QUARANTINE_OFFLINE:-} == 1 ]]; then
     issues_online=0; offline_why='QUARANTINE_OFFLINE=1'
 elif ! command -v gh >/dev/null; then
     issues_online=0; offline_why='gh is not installed'
-elif ! gh auth status >/dev/null 2>&1; then
-    issues_online=0; offline_why='gh is not signed in or GitHub is unreachable'
+elif [[ -z ${GH_TOKEN:-}${GITHUB_TOKEN:-} ]] && ! gh auth status >/dev/null 2>&1 </dev/null; then
+    issues_online=0; offline_why='gh is not signed in, or GitHub is unreachable'
 fi
 
 # The Go test files, listed once: git knows them, so build output and
 # node_modules are never searched.
 go_tests=''
-go_test_files() {
-    [[ -n $go_tests ]] || go_tests=$(git -C "$root" ls-files -co --exclude-standard -- '*_test.go')
-    printf '%s\n' "$go_tests"
+go_listed=0
+list_go_tests() {
+    ((go_listed)) || { go_tests=$(git -C "$root" ls-files -co --exclude-standard -- '*_test.go'); go_listed=1; }
 }
 
 n=0
@@ -73,10 +78,10 @@ while IFS=$'\t' read -r suite test issue since waiver; do
         go)
             # xargs may run grep in several batches and fails when any batch
             # finds nothing, so the answer is grep's output, not its status.
-            files=$(go_test_files)
+            list_go_tests
             found=''
-            if [[ -n $files ]]; then
-                found=$(cd "$root" && { xargs -d '\n' grep -lE "^func $test\(" -- <<<"$files" || true; })
+            if [[ -n $go_tests ]]; then
+                found=$(cd "$root" && { xargs -d '\n' grep -lE "^func $test\(" -- <<<"$go_tests" || true; })
             fi
             [[ -n $found ]] || fail "$what: no Go test function $test in the tree"
             ;;
@@ -96,7 +101,17 @@ while IFS=$'\t' read -r suite test issue since waiver; do
 done <<<"$list"
 
 if ((n > 0 && !issues_online)); then
-    echo "quarantine-check: NOTE: issue states not checked ($offline_why); the release precondition needs them checked"
+    if [[ -n ${CI:-} ]]; then
+        fail "issue states not checked ($offline_why); under CI this check needs gh and GH_TOKEN"
+    else
+        {
+            echo "quarantine-check: WARNING: ======================================================"
+            echo "quarantine-check: WARNING: issue states NOT checked ($offline_why)."
+            echo "quarantine-check: WARNING: a closed issue would pass here; CI and the release"
+            echo "quarantine-check: WARNING: precondition check them. Sign in to gh to check them now."
+            echo "quarantine-check: WARNING: ======================================================"
+        } >&2
+    fi
 fi
 if ((fails)); then
     exit 1

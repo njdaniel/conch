@@ -100,15 +100,14 @@ jobs:
 
       # As in web-e2e: the traces hold this run's throwaway fixture
       # credentials, and the suite's teardown removed the world they open
-      # before this step.
+      # before this step. Each Playwright entry keeps its traces in its own
+      # quarantine-logs/N-playwright-results/.
       - name: logs and traces of the failed tests
         if: failure() || cancelled()
         uses: actions/upload-artifact@v4
         with:
           name: quarantine-results
-          path: |
-            quarantine-logs
-            web/test-results
+          path: quarantine-logs
           retention-days: 7
           if-no-files-found: ignore
 

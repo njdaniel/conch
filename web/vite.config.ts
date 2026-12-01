@@ -14,11 +14,11 @@ import { manifestLink } from './vite.pwa';
 // code. tsconfig.json's paths type-checks the browser's.
 //
 // The flake quarantine (issue #2367): the web CI job sets
-// CONCH_QUARANTINE_VITEST to the pattern scripts/quarantine.sh builds from
-// ci/quarantine.yml, which matches every test name but the quarantined ones,
-// so those are skipped there. Unset (locally, and in the nightly quarantined
-// run), every test runs.
-const quarantine = process.env['CONCH_QUARANTINE_VITEST'] ?? '';
+// CONCH_QUARANTINE_VITEST to the quarantined tests on ci/quarantine.yml, one
+// id (file and full name) per line, and src/testQuarantine.ts skips each.
+// Unset (locally, and in the nightly quarantined run), every test runs and
+// the setup file is not loaded.
+const quarantine = (process.env['CONCH_QUARANTINE_VITEST'] ?? '').split('\n').filter((id) => id !== '');
 
 export default defineConfig(({ mode }) => ({
   base: '/app/',
@@ -41,6 +41,6 @@ export default defineConfig(({ mode }) => ({
     // The e2e helpers' own analysis is unit-tested too (e2e/onset.test.ts);
     // Playwright runs only *.spec.ts.
     include: ['src/**/*.test.{ts,tsx}', 'e2e/**/*.test.ts'],
-    ...(quarantine === '' ? {} : { testNamePattern: new RegExp(quarantine) }),
+    ...(quarantine.length === 0 ? {} : { setupFiles: ['./src/testQuarantine.ts'], provide: { quarantine } }),
   },
 }));
