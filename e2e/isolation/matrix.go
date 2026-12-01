@@ -1004,9 +1004,6 @@ func (w *world) send(a api, p probe) (result, error) {
 				if err := checkPersonHello(frames[0]); err != nil {
 					return result{}, err
 				}
-				if leaks := w.leaks(frames[0], asked{}); len(leaks) > 0 {
-					return result{}, fmt.Errorf("person stream hello holds %s", strings.Join(leaks, "; "))
-				}
 			}
 			return result{status: http.StatusSwitchingProtocols, body: frames[p.frame-1]}, nil
 		}

@@ -293,7 +293,7 @@ func checkDMInbox(w *world, _ api, body []byte) error {
 	if err := page.Validate(); err != nil {
 		return err
 	}
-	return checkDMConversations(w, page.Conversations)
+	return checkDMConversations(w, page.Conversations, page.NextCursor != "")
 }
 
 func checkDMSnapshot(w *world, _ api, body []byte) error {
@@ -306,10 +306,15 @@ func checkDMSnapshot(w *world, _ api, body []byte) error {
 	if err := snapshot.Validate(); err != nil {
 		return err
 	}
-	return checkDMConversations(w, snapshot.Conversations)
+	return checkDMConversations(w, snapshot.Conversations, snapshot.More)
 }
 
-func checkDMConversations(w *world, rows []schema.DMConversationV1) error {
+func checkDMConversations(w *world, rows []schema.DMConversationV1, more bool) error {
+	// ADR-017 allows the operator's own pairs. At this point in the fixture
+	// only Ann and Abe, and Bea and Bob, have opened conversations.
+	if w.prober.api == w.op && (len(rows) != 0 || more) {
+		return fmt.Errorf("the operator has no DM pairs, but the inbox lists %d conversations (more: %t)", len(rows), more)
+	}
 	for _, c := range rows {
 		if c.ID == w.a.dmID || !slices.Contains(c.ParticipantIDs, w.prober.id) {
 			return fmt.Errorf("the inbox holds conversation %d of %v", c.ID, c.ParticipantIDs)
