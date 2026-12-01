@@ -3,8 +3,10 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -215,4 +217,100 @@ func TestUploadFilenameTransport(t *testing.T) {
 			})
 		}
 	}
+}
+
+// A refused channel upload places no bytes, whether the cap was reached before
+// the body was read or only by this upload at the insert, and a sweep leaves
+// no orphan.
+func TestChannelUploadRefusedByQuotaPlacesNoBytes(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxPendingUploadBytes = 10
+	f.srv.cfg.PendingUploadTTL = time.Hour
+	a := f.join(t)
+	dir := f.srv.cfg.DataDir
+
+	for _, tc := range []struct {
+		name, content string
+		status        int
+		blobs         int
+	}{
+		{"fits", "123456", http.StatusCreated, 1},
+		{"refused by the store at the insert", "ABCDEF", http.StatusTooManyRequests, 1},
+		{"fills it", "WXYZ", http.StatusCreated, 2},
+		{"refused before the body is read", "Q", http.StatusTooManyRequests, 2},
+	} {
+		rec := f.uploadChannel(t, a.tok, "x.png", tc.content)
+		if rec.Code != tc.status {
+			t.Fatalf("%s: %d %s, want %d", tc.name, rec.Code, rec.Body, tc.status)
+		}
+		if got := blobCount(t, dir); got != tc.blobs {
+			t.Errorf("%s: %d blobs, want %d", tc.name, got, tc.blobs)
+		}
+		if n := countTemps(t, filepath.Join(dir, filesDirName)); n != 0 {
+			t.Errorf("%s: %d temporary files left", tc.name, n)
+		}
+	}
+	f.srv.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+	f.srv.sweepUploads(t.Context())
+	if got := blobCount(t, dir); got != 0 {
+		t.Errorf("%d blobs after the sweep, want none: a refusal left an orphan", got)
+	}
+}
+
+// An upload whose body never ends holds no lock: another person's upload, a DM
+// upload, the sweep and a plain message post all finish while it stalls.
+func TestStalledUploadBodyBlocksNothing(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.PendingUploadTTL = time.Hour
+	a, b, c := f.join(t), f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	ts := httptest.NewServer(f.srv.Handler())
+	defer ts.Close()
+
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, ts.URL+"/v2/channels/general/files?filename=stall.png", pr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+c.tok)
+	req.Header.Set("Content-Type", "image/png")
+	stalled := make(chan struct{})
+	go func() {
+		defer close(stalled)
+		if resp, err := http.DefaultClient.Do(req); err == nil { // #nosec G107 -- a test-local listener
+			_ = resp.Body.Close()
+		}
+	}()
+	go func() { _, _ = pw.Write([]byte("PARTIAL")) }()
+	time.Sleep(300 * time.Millisecond) // let the handler start reading
+
+	done := make(chan string, 1)
+	go func() {
+		if rec := f.uploadChannel(t, a.tok, "ok.png", "OTHER"); rec.Code != http.StatusCreated {
+			done <- fmt.Sprintf("channel upload by another person: %d %s", rec.Code, rec.Body)
+			return
+		}
+		if rec := f.uploadDM(t, conv.ID, a.tok, "dm.png", "DMDATA"); rec.Code != http.StatusCreated {
+			done <- fmt.Sprintf("DM upload: %d %s", rec.Code, rec.Body)
+			return
+		}
+		f.srv.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
+		f.srv.sweepUploads(t.Context())
+		if rec := f.do(t, http.MethodPost, "/v2/channels/general/messages", a.tok, `{"body":"hello"}`); rec.Code != http.StatusCreated {
+			done <- fmt.Sprintf("message post: %d %s", rec.Code, rec.Body)
+			return
+		}
+		done <- ""
+	}()
+	select {
+	case msg := <-done:
+		if msg != "" {
+			t.Error(msg)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a stalled upload body blocked another upload, the sweep or a message post")
+	}
+	_ = pw.CloseWithError(io.ErrUnexpectedEOF)
+	<-stalled
 }

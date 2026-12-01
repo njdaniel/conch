@@ -363,9 +363,12 @@ type pendingUploads struct {
 	// placed says at least one file's bytes were put under their hash. From
 	// then on the budget stays spent, whatever becomes of the post.
 	placed bool
-	// locked says this call holds s.blobMu for reading, taken before its first
-	// blob is placed and held until finish, so the pending-upload sweep cannot
-	// remove bytes that a row about to be committed names (upload_quota.go).
+	// locked says this call holds s.blobMu for reading, taken at the end of
+	// prepareUploads, before the store's transaction begins, and held until
+	// finish, so the pending-upload sweep cannot remove bytes that a row about
+	// to be committed names. The lock order everywhere is blobMu, then the
+	// database: taking it inside the transaction would hold SQLite's write lock
+	// while waiting on a sweep that waits on the database (upload_quota.go).
 	locked bool
 }
 
@@ -381,10 +384,6 @@ func (p *pendingUploads) forStore(ctx context.Context) *store.MessageUploads {
 		// bytes for a transaction that is about to be abandoned.
 		if err := ctx.Err(); err != nil {
 			return err
-		}
-		if !p.locked && len(p.staged) > 0 {
-			p.s.blobMu.RLock()
-			p.locked = true
 		}
 		for _, b := range p.staged {
 			if err := b.place(); err != nil {
@@ -486,13 +485,17 @@ func (a *agentScope) prepareUploads(ctx context.Context, channelName string, ite
 	for i, data := range contents {
 		b, err := s.stageBlob(bytes.NewReader(data))
 		if err != nil {
-			slog.ErrorContext(ctx, "mcp: stage attachment failed", "principal", principalID, "error", err)
+			slog.ErrorContext(ctx, "mcp: stage attachment failed", "principal", principalID, "error", withoutPath(err))
 			p.finish()
 			return nil, errInternal
 		}
 		p.staged = append(p.staged, b)
 		p.files[i].SHA256 = b.sum
 	}
+	// Staged, and nothing more is read from the network: from here to finish
+	// the sweep waits.
+	s.blobMu.RLock()
+	p.locked = true
 	return p, nil
 }
 

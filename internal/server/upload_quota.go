@@ -27,6 +27,14 @@ import (
 //     Config.PendingUploadTTL, and with it any bytes no other row names.
 //
 // A file a message carries is never swept.
+//
+// Lock order, the one rule of blobMu: blobMu first, then the database, never
+// the other way. An upload stages its body (reads the network, writes a
+// temporary file) holding nothing, so a client that stalls blocks no one; it
+// then read-locks blobMu around placing its bytes and committing its row,
+// which the sweep, holding it for writing while it expires rows and removes
+// bytes, waits out. An agent's attachments take the read lock before the
+// store's transaction begins, never inside it.
 const (
 	// DefaultMaxPendingUploads is how many pending uploads one principal may
 	// hold when none is set. Twenty is a DM upload burst; fifty leaves room for
