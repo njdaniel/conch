@@ -477,11 +477,14 @@ func (s *Store) RedeemSignInLink(ctx context.Context, codeHash string, now time.
 				label = fmt.Sprintf("device link %d", id)
 			}
 		}
-		// Issued by the link, not by a principal: issued_by stays NULL, as
-		// the credential_created row's actor is the link (issue #1024). Its
-		// provenance is the link's (issue #2042): self-made only for the
+		// issued_by is the link's maker (issue #2296), so that revoke-issued
+		// and the issued-to-others list cover what an operator made through
+		// a sign-in link. A person's own link names themselves, which both
+		// readers already leave out (issued_by <> principal_id). The
+		// credential_created row's actor is still the link (issue #1024).
+		// Its provenance is the link's (issue #2042): self-made only for the
 		// person's own device link made on a self-made credential.
-		cred, err := insertCredentialTx(ctx, tx, p.ID, label, token, now, &exp, lifetime, 0, credentialMaker(l.selfMade))
+		cred, err := insertCredentialTx(ctx, tx, p.ID, label, token, now, &exp, lifetime, l.createdBy, credentialMaker(l.selfMade))
 		if err != nil {
 			return err
 		}

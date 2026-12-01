@@ -1192,6 +1192,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	dmSequenceMigration,
 	// 59: per-conversation direct message file IDs (#2023).
 	dmFileSequenceMigration,
+	// 60: reserved for #2295 (open when this was written). An empty step
+	// keeps 61 at its number; whichever PR merges second drops or fills this
+	// line, and 61 is idempotent either way.
+	{},
+	// 61: issued_by for credentials redeemed from a sign-in link (#2296).
+	signInLinkIssuerMigrationStatements,
 }
 
 // migrationSteps holds Go code that runs inside a migration's transaction

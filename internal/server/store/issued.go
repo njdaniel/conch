@@ -388,3 +388,17 @@ func (s *Store) RevokeIssued(ctx context.Context, actor string, actorID, issuerI
 	s.announceGuestsEnded(guests)
 	return out, nil
 }
+
+// signInLinkIssuerMigrationStatements is migration 61 (issue #2296): a
+// credential redeemed from a sign-in link takes the link's maker as its
+// issuer, as RedeemSignInLink now writes it. Existing link credentials are
+// filled from sign_in_links.created_by, only where issued_by is NULL and the
+// maker is still a principal. A link its person made for themselves names
+// themselves, which the list and the sweep leave out (issued_by <>
+// principal_id). Re-running it changes nothing.
+var signInLinkIssuerMigrationStatements = []string{
+	`UPDATE credentials SET issued_by = (SELECT l.created_by FROM sign_in_links l WHERE l.credential_id = credentials.id)
+	  WHERE issued_by IS NULL
+	    AND id IN (SELECT l.credential_id FROM sign_in_links l
+	                WHERE l.credential_id IS NOT NULL AND l.created_by IN (SELECT id FROM principals))`,
+}
