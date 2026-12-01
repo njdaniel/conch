@@ -1835,7 +1835,7 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       const rowOutOfView = row !== undefined && view > 0 && (row.bottom <= 0 || row.top >= navTop);
       // Close on entering the narrow layout, losing the anchor, or when
       // the open disclosure would turn into a modal.
-      if (rowOutOfView || (anchored !== null && narrow && !phone) || (anchored === true && sheet)) {
+      if (rowOutOfView || (anchored === true && (sheet || (narrow && !phone)))) {
         onShrink();
         return;
       }
