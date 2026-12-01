@@ -153,6 +153,13 @@ describe('the operation table', () => {
     }
   });
 
+  // The call grant is as the channel voice grant: the room's name and its token
+  // are credentials, and the renderer cannot reach the operation.
+  it('keeps the private call session grant out of the renderer, with its token and room named as credentials', () => {
+    expect(operations.privateCallSession.renderer).toBe(false);
+    expect(operations.privateCallSession.credentials).toEqual(expect.arrayContaining(['token', 'room']));
+  });
+
   it('marks the routes that take a secret with a working credential', () => {
     const secret = entries.filter(([, entry]) => entry.secret === true).map(([id]) => id).sort();
     expect(secret).toEqual(['changePassword', 'reauth', 'setPassword', 'totpConfirm']);

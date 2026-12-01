@@ -6,7 +6,7 @@ import {
 } from '../schema/generated';
 import type { CallAlert } from './alerts';
 import type {
-  CallAction, CallEvent, CallReply, CallScope, NativeCallTarget, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia,
+  CallAction, CallEvent, PrivateCallMediaHandle, CallReply, CallScope, NativeCallTarget, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia,
 } from './api';
 
 export function live(call: Pick<PrivateCallV1, 'state'>): boolean {
@@ -75,6 +75,7 @@ export class PrivateCalls {
   private nativeCapture: NativeCapture | undefined;
   private closeAlert: (() => void) | undefined;
   private connection = 0;
+  private handle: PrivateCallMediaHandle | undefined;
   private dismissedRing: PrivateCallV1 | undefined;
 
   constructor(
@@ -86,6 +87,8 @@ export class PrivateCalls {
 
   snapshot = (): View => this.view;
   audioBusy = (): boolean => this.capture !== undefined;
+  // The joined browser call's microphone switches, if its adapter gave any.
+  mediaHandle = (): PrivateCallMediaHandle | undefined => this.handle;
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -139,6 +142,7 @@ export class PrivateCalls {
     const native = this.nativeCapture;
     this.capture = undefined;
     this.nativeCapture = undefined;
+    this.handle = undefined;
     capture?.abort();
     native?.abort.abort();
   }
@@ -584,14 +588,17 @@ export class PrivateCalls {
       if (grant === undefined || privateCallSessionV1(grant).length !== 0 || grant.call_id !== call.id ||
         grant.revision !== call.revision || grant.identity !== `p${String(this.scope.account)}` ||
         Date.parse(grant.expires_at) <= Date.now()) throw new Error('Call session binding changed');
-      await media.connect(this.scope, grant, capture.signal, () => {
+      const handle = await media.connect(this.scope, grant, capture.signal, () => {
         if (this.capture !== capture) return;
         // The room only ends local media. The person stream owns call state.
         const problems = this.view.media === 'joining' ? this.problemsWith(call.id, joinProblem) : this.view.problems;
         this.stopCapture();
         this.update({ media: 'idle', problems });
       });
-      if (!capture.signal.aborted) this.update({ media: 'joined' });
+      if (!capture.signal.aborted) {
+        this.handle = handle;
+        this.update({ media: 'joined' });
+      }
     } catch {
       if (!capture.signal.aborted) this.update({ problems: this.problemsWith(call.id, joinProblem) });
     } finally {

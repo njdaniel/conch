@@ -239,6 +239,9 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/dms/{conversation}/messages", accessAuthenticated, hf(s.handlePostDMMessage)),
 		rt("PATCH /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleEditDMMessage)),
 		rt("DELETE /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleRemoveDMMessage)),
+		rt("POST /v1/dms/{conversation}/files", accessAuthenticated, hf(s.handleUploadDMFile)),
+		rt("GET /v1/dms/{conversation}/files/{file}", accessAuthenticated, hf(s.handleGetDMFileMeta)),
+		rt("GET /v1/dms/{conversation}/files/{file}/content", accessAuthenticated, hf(s.handleGetDMFile)),
 		// Personal blocks (issue #1832, docs/design/blocks.md): the caller's
 		// own list, for people with a full credential; see blocks.go.
 		rt("GET /v1/blocks", accessAuthenticated, s.membersOnly(hf(s.handleListBlocks))),

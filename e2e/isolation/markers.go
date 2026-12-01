@@ -226,7 +226,7 @@ func (m *markers) walk(v any, container, key string, conversationID int64, a ask
 	case map[string]any:
 		docSchema, _ := t["schema"].(string)
 		switch docSchema {
-		case schema.DMMessageSchemaV1, schema.DMReadStateSchemaV1:
+		case schema.DMMessageSchemaV1, schema.DMReadStateSchemaV1, schema.DMFileSchemaV1:
 			n, _ := t["conversation_id"].(json.Number)
 			conversationID, _ = n.Int64()
 			key = docSchema
@@ -267,6 +267,11 @@ func (m *markers) number(text, container, key string, conversationID int64, a as
 		}
 		kind = dmMessageKind(conversationID)
 	}
+	// A DM file's number is within its conversation, like a DM message's: in
+	// a DM document the file_ids and a file's own id are qualified by it.
+	if conversationID > 0 && (kind == "file" || container == schema.DMFileSchemaV1 && key == "id") && n > 0 {
+		kind = dmFileKind(conversationID)
+	}
 	if kind == "" {
 		if idLike(key) {
 			*out = append(*out, fmt.Sprintf("an id under %q that the scan cannot classify (give the key a kind in markers.go)", key))
@@ -294,7 +299,7 @@ var idKeys = map[string]string{
 	"channel_id": "channel", "channel_ids": "channel",
 	"principal_id": "principal", "principal_ids": "principal", "author_id": "principal", "created_by": "principal",
 	"requested_by": "principal", "requester_id": "principal", "invited_by": "principal", "sharer_id": "principal",
-	"decided_by": "principal", "resolved_by": "principal", "added_by": "principal", "hidden_by": "principal", "disabled_by": "principal",
+	"uploader_id": "principal", "decided_by": "principal", "resolved_by": "principal", "added_by": "principal", "hidden_by": "principal", "disabled_by": "principal",
 	"message_id": "message", "thread_root_id": "message", "root_id": "message", "last_read_id": "message", "reply_to": "message",
 	"file_id": "file", "file_ids": "file",
 	"session_id": "session", "run_id": "run", "intervention_id": "intervention",
@@ -339,6 +344,9 @@ func idKind(container, key string) string {
 	}
 	if k, ok := idKeys[key]; ok {
 		return k
+	}
+	if key == "id" && container == schema.DMFileSchemaV1 {
+		return "dm_file"
 	}
 	if key == "id" {
 		return holders[container]

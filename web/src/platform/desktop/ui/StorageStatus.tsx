@@ -3,11 +3,11 @@ import { useState } from 'react';
 
 import { bridge } from '../access';
 import type { ProfilesView } from '../bridge';
-import { storageLine } from './text';
+import { canRetryRestore, storageLine } from './text';
 
 export function StorageStatus({ view, onView }: { readonly view: ProfilesView; readonly onView: (view: ProfilesView) => void }) {
   const [busy, setBusy] = useState(false);
-  const kept = view.storage.kind === 'protected';
+  const canRetry = view.storage.kind !== 'protected' || view.notice === 'not-kept' || canRetryRestore(view.notice);
 
   async function retry(): Promise<void> {
     const b = bridge();
@@ -25,7 +25,7 @@ export function StorageStatus({ view, onView }: { readonly view: ProfilesView; r
   return (
     <p className="desktop-storage" role="status" aria-label="Sign-in storage">
       <span>{storageLine(view.storage, view.platform)}</span>
-      {kept ? null : (
+      {canRetry ? (
         <button
           type="button"
           disabled={busy}
@@ -35,7 +35,7 @@ export function StorageStatus({ view, onView }: { readonly view: ProfilesView; r
         >
           Retry
         </button>
-      )}
+      ) : null}
     </p>
   );
 }

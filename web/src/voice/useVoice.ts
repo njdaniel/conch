@@ -18,7 +18,8 @@ import { useChannelJoin } from './channelJoin';
 import { openAudio, VoiceClient, type Microphone, type ModeStore, type Output, type ProcessingStore, type VoiceState } from './connection';
 import { defaultTail, snapTail } from './gate';
 import { companionEnv } from './native/companionEnv';
-import { defaultTalkKey, isTyping, mouseButtonForTalkKey } from './keys';
+import { defaultTalkKey } from './keys';
+import { useTalkKeys } from './talkKeys';
 import { parsePresence } from './presence';
 import { canChooseOutput, newLiveKitRoom } from './sdk';
 import { browserFeatures, type ShareFeatures } from './share';
@@ -32,7 +33,7 @@ const realClock = {
 
 const keyStore = 'conch.web.voice.key';
 
-function readKey(): string {
+export function readKey(): string {
   try {
     return window.sessionStorage.getItem(keyStore) ?? defaultTalkKey;
   } catch {
@@ -97,7 +98,7 @@ function writeRelease(ms: number): void {
 const microphoneStore = 'conch.web.voice.microphone';
 const microphoneNameStore = 'conch.web.voice.microphone.name';
 
-function readMicrophone(): Microphone | null {
+export function readMicrophone(): Microphone | null {
   try {
     const id = window.sessionStorage.getItem(microphoneStore);
     if (id === null) return null;
@@ -653,59 +654,13 @@ export function useVoice({
     };
   }, [client]);
 
-  // The talk key, only while the tab has focus and focus is not in a field.
-  useEffect(() => {
-    if (!signedIn || capturing) return;
-    const mouseButton = mouseButtonForTalkKey(talkKey);
-    const down = (e: KeyboardEvent) => {
-      if (mouseButton !== null || e.code !== talkKey || e.repeat || e.ctrlKey || e.altKey || e.metaKey || isTyping(e.target)) return;
-      e.preventDefault();
-      client.press();
-    };
-    const up = (e: KeyboardEvent) => {
-      if (mouseButton === null && e.code === talkKey) client.release();
-    };
-    window.addEventListener('keydown', down);
-    window.addEventListener('keyup', up);
-    return () => {
-      // A key held while the key, capture or sign-in changes would never see
-      // its keyup here: let go of it.
-      client.release();
-      window.removeEventListener('keydown', down);
-      window.removeEventListener('keyup', up);
-    };
-  }, [signedIn, capturing, talkKey, client]);
-
-  // The side buttons are taken over only in a voice session: out of voice
-  // they are the browser's Back and Forward, everywhere in Conch.
+  // The talk key and the side buttons (shared with private calls). The side
+  // buttons are taken over only in a voice session: out of voice they are the
+  // browser's Back and Forward, everywhere in Conch.
   const inVoice = joined !== null;
-  useEffect(() => {
-    if (!signedIn || !inVoice || capturing) return;
-    const button = mouseButtonForTalkKey(talkKey);
-    if (button === null) return;
-    const down = (e: MouseEvent) => {
-      if (e.button !== button || isTyping(e.target)) return;
-      e.preventDefault();
-      client.press();
-    };
-    const up = (e: MouseEvent) => {
-      if (e.button !== button) return;
-      e.preventDefault();
-      client.release();
-    };
-    const auxiliary = (e: MouseEvent) => {
-      if (e.button === button) e.preventDefault();
-    };
-    window.addEventListener('mousedown', down);
-    window.addEventListener('mouseup', up);
-    window.addEventListener('auxclick', auxiliary);
-    return () => {
-      client.release();
-      window.removeEventListener('mousedown', down);
-      window.removeEventListener('mouseup', up);
-      window.removeEventListener('auxclick', auxiliary);
-    };
-  }, [signedIn, inVoice, capturing, talkKey, client]);
+  const press = useCallback(() => { client.press(); }, [client]);
+  const release = useCallback(() => { client.release(); }, [client]);
+  useTalkKeys({ keyboard: signedIn && !capturing, mouse: signedIn && inVoice && !capturing, talkKey, press, release });
 
   const setTalkKey = useCallback((code: string) => {
     writeKey(code);

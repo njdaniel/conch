@@ -1082,6 +1082,63 @@ it('an open anchored panel closes when it would become a sheet, with focus on it
   }
 });
 
+// Issue #2203: the resize event can precede the phone re-render, so the old
+// desktop geometry must not keep a browser panel open until a ResizeObserver
+// callback arrives. Unlike the native panel, the browser has no controls row.
+it('an anchored browser panel closes at the narrow breakpoint before its section moves', () => {
+  const voice = control(inVoice('connected', 'c'), [], { kind: 'presence', presence });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: 700, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 700, toJSON: () => ({}) });
+  const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(800);
+  const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1050);
+  try {
+    render(<VoicePanel voice={voice} viewer={7} people={new Map()} viewed="c" onOpen={() => undefined} />);
+    const button = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(button);
+    expect(document.querySelector('#voice-options')?.classList.contains('sheet')).toBe(false);
+    const slider = screen.getByRole('slider', { name: /Release delay/ });
+    slider.focus();
+    width.mockReturnValue(390);
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(button);
+  } finally {
+    rect.mockRestore();
+    height.mockRestore();
+    width.mockRestore();
+  }
+});
+
+// Issue #2203: an open browser sheet was never anchored, so narrowing into the
+// Voice view must leave it open and keep its modal focus.
+it('an open browser sheet stays open at the narrow breakpoint with focus on Close', () => {
+  const voice = control(inVoice('connected', 'c'), [], { kind: 'presence', presence });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: 100, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 100, toJSON: () => ({}) });
+  const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(800);
+  const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1050);
+  try {
+    render(<VoicePanel voice={voice} viewer={7} people={new Map()} viewed="c" onOpen={() => undefined} />);
+    const button = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(button);
+    const close = screen.getByRole('button', { name: 'Close' });
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('#voice-options')?.classList.contains('sheet')).toBe(true);
+    expect(document.activeElement).toBe(close);
+    width.mockReturnValue(390);
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('#voice-options')?.classList.contains('sheet')).toBe(true);
+    expect(document.activeElement).toBe(close);
+  } finally {
+    rect.mockRestore();
+    height.mockRestore();
+    width.mockRestore();
+  }
+});
+
 // Issue #2189: every way Voice options goes out of sight closes it, so that
 // coming back never reopens it: the phone's Chat and Channels views (the
 // strip), and leaving voice.

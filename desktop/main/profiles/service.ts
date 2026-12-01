@@ -9,16 +9,15 @@
 // order of sign-out.
 //
 // "Keep me signed in on this computer" (issue #2077) is the person's choice
-// for the activation in force, on by default; it is asked of the window, never
+// for the activation in force, on by default with protected storage. It is never
 // stored. Unchecked, a member's sign-in lasts until the app closes, and any
 // older entry of that profile is deleted. An operator's is never kept,
 // whatever the choice (ADR-012).
 //
-// The compatibility gate of #946 is in tokenFor(), the one place a stored
-// credential is turned into a session at activation: before the vault is read
-// or the server is asked about a credential, /healthz must name a release on
-// the allowlist (or the development flag must allow it). The same verdict
-// decides whether a sign-in may happen in the window at all.
+// The compatibility gate of #946 applies at activation and on a restore
+// retry: before the vault is read or the server is asked about a credential,
+// /healthz must name a release on the allowlist (or the development flag must
+// allow it). The same verdict decides whether a sign-in may happen at all.
 //
 // The sweep of issue #2217 runs once per start, in the background, after the
 // list loads and whatever any server's health: every vault entry an older
@@ -40,7 +39,7 @@ import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult
 import type { Classification, PutResult, SessionOnlyReason, Vault } from '../vault/vault.ts';
 import type { TeardownHooks } from './hooks.ts';
 import { MAX_PROFILES, type Principal, type Profile, type ProfileStore } from './store.ts';
-import { Switcher, type Account, type Activation, type OpenSpec, type SwitchReport } from './switch.ts';
+import { Switcher, type Account, type Activation, type OpenSpec, type RestoreTarget, type SwitchReport } from './switch.ts';
 
 // How long the vault may take to delete an entry, or the server to confirm a
 // revocation, before the person is told and the work goes on without it.
@@ -119,6 +118,9 @@ export interface ProfilesDeps {
   readonly now: () => number;
   // A fixed event and a profile id. Never a credential or a path.
   readonly log: MainLog;
+  // Refreshes the native tray when sign-in status changes, even if the
+  // renderer is hidden.
+  readonly onNoticeChange?: () => void;
   readonly stepBoundMs?: number;
   readonly vaultBoundMs?: number;
   readonly revokeBoundMs?: number;
@@ -176,9 +178,13 @@ export class ProfilesService {
   // Profiles whose credential in memory the person chose not to keep: Retry
   // never puts one of these in the vault.
   readonly #unkept = new Set<string>();
-  // The activation whose sign-in the person chose not to keep, if any. A new
-  // activation (a switch, a sign-out, a restart) starts with the default: kept.
+  // The person's explicit keep choice for the activation in force, if any.
+  // Otherwise a new sign-in defaults to keeping only with protected storage.
   #declined: Activation | null = null;
+  #requestedKeep: Activation | null = null;
+  #defaultKeep = false;
+  #restoring: Activation | null = null;
+  #activationGeneration = 0;
   #storage: Classification = { kind: 'temporarilyUnavailable' };
   #notice: ProfileNotice | null = null;
   // The verdict on the active profile's server, and the first required family
@@ -205,14 +211,19 @@ export class ProfilesService {
       now: deps.now,
       log: deps.log,
       ...(deps.stepBoundMs === undefined ? {} : { boundMs: deps.stepBoundMs }),
-      open: async (spec) =>
-        deps.createActivation({
+      open: async (spec) => {
+        const token = await this.#tokenFor(spec.profile, spec.generation);
+        // Fix the default when opening the window. A storage check elsewhere
+        // in the window must not turn an unchecked sign-in choice on.
+        this.#defaultKeep = token !== null || this.#storage.kind === 'protected';
+        return deps.createActivation({
           ...spec,
-          token: await this.tokenFor(spec.profile, spec.generation),
+          token,
           onInvalid: (op) => {
             this.#reportInvalid(op, spec.generation);
           },
-        }),
+        });
+      },
     });
   }
 
@@ -322,7 +333,7 @@ export class ProfilesService {
       outcome = ended.removed ? 'ended' : 'ended-not-deleted';
     } else {
       // A copy may still work at the server regardless of local deletion.
-      this.#unended.add(id);
+      this.#markUnended(id);
       if (ended === null) outcome = 'late';
       else if (ended.kind === 'not-legacy') outcome = 'replaced';
       else if (!ended.removed) outcome = 'not-deleted';
@@ -341,8 +352,14 @@ export class ProfilesService {
   }
 
   #refusedDirectory(id: string): void {
-    this.#unended.add(id);
+    this.#markUnended(id);
     this.#deps.log('conch-desktop: saved sign-in cleanup refused an unsafe vault directory', { ring: true });
+  }
+
+  #markUnended(id: string): void {
+    if (this.#unended.has(id)) return;
+    this.#unended.add(id);
+    if (this.#switcher.current?.profileId === id) this.#deps.onNoticeChange?.();
   }
 
   // start loads the list, starts the sweep of #2217 without waiting for it,
@@ -358,10 +375,14 @@ export class ProfilesService {
   }
 
   // tokenFor is the credential a profile starts with: main's memory first (a
-  // session-only credential of this run), then the vault. A stored credential
-  // that cannot be used is "sign in again" and nothing else.
-  async tokenFor(profile: Profile | null, generation: number): Promise<string | null> {
+  // session-only credential of this run), then the vault. If restore fails,
+  // the notice says what happened and Check again can retry a skipped read
+  // or offer to restart with an unlocked keyring.
+  async #tokenFor(profile: Profile | null, generation: number): Promise<string | null> {
     // Whatever was said of the last server is not said of this one.
+    this.#activationGeneration = generation;
+    this.#declined = null;
+    this.#requestedKeep = null;
     this.#verdict = null;
     this.#invalid = null;
     if (profile === null) return null;
@@ -382,11 +403,17 @@ export class ProfilesService {
       void this.#purge(profile.id);
       return null;
     }
+    return this.#readSaved(profile, () => this.#switcher.isCurrent(generation));
+  }
+
+  // Shared by activation and Check again after the compatibility gate. A
+  // retry also fences on the current signed-out identity inside that window.
+  async #readSaved(profile: Profile, stillCurrent: () => boolean, retrying = false): Promise<string | null> {
     // The sweep of #2217 began before this activation and its search is local;
     // an entry it is ending is never a sign-in, and is not read here (its turn
     // in the vault may be waiting on the server).
     await within(this.#listed, this.#deps.vaultBoundMs ?? VAULT_BOUND_MS);
-    if (!this.#switcher.isCurrent(generation)) return null;
+    if (!stillCurrent()) return null;
     if (this.#sweeping.has(profile.id)) {
       this.#deps.log('conch-desktop: a saved sign-in is being removed, so it was not used', { ring: true });
       return null;
@@ -396,10 +423,10 @@ export class ProfilesService {
         // Cleanup can finish after this activation has timed out or moved on.
         // Its outcome still belongs to the profile whose entry was handled.
         if (got.kind === 'legacyRemoved') {
-          if (!this.#endedLegacy.has(profile.id)) this.#unended.add(profile.id);
+          if (!this.#endedLegacy.has(profile.id)) this.#markUnended(profile.id);
           this.#deps.log('conch-desktop: a sign-in saved by an older build was deleted unread; sign in again', { ring: true });
         } else if (got.kind === 'exposed') {
-          this.#unended.add(profile.id);
+          this.#markUnended(profile.id);
           this.#legacyLog(got.removed ? 'deleted-loose-mode' : 'not-deleted', true);
         } else if (got.kind === 'unsafe-directory') {
           this.#refusedDirectory(profile.id);
@@ -409,9 +436,10 @@ export class ProfilesService {
       this.#deps.vaultBoundMs ?? VAULT_BOUND_MS,
     );
     // The identity this was asked for has been left: it gets nothing.
-    if (!this.#switcher.isCurrent(generation)) return null;
+    if (!stillCurrent()) return null;
     if (!read.done) {
       this.#storage = { kind: 'temporarilyUnavailable' };
+      this.#setNotice('could-not-verify');
       this.#deps.log('conch-desktop: the keyring did not answer in time, so no saved sign-in was read', { ring: true });
       return null;
     }
@@ -419,28 +447,35 @@ export class ProfilesService {
     switch (got.kind) {
       case 'found':
         this.#storage = { kind: 'protected' };
-        return this.#verified(profile, got.secret, generation);
+        return this.#verified(profile, got.secret, stillCurrent);
       case 'absent':
+        this.#setNotice(null);
         this.#deps.log('conch-desktop: no saved sign-in for this server', { ring: true });
         return null;
       case 'legacyRemoved':
-        if (this.#endedLegacy.has(profile.id)) this.#notice = 'sign-in-again';
+        if (this.#endedLegacy.has(profile.id)) this.#setNotice('sign-in-again');
         return null;
       case 'exposed':
         return null;
       case 'unsafe-directory':
         this.#storage = { kind: 'sessionOnly', reason: 'unsafe-root' };
+        this.#setNotice('could-not-verify');
         return null;
       case 'unusable':
-        this.#notice = 'sign-in-again';
+        this.#setNotice('sign-in-again');
         this.#deps.log('conch-desktop: a saved sign-in could not be read; sign in again', { ring: true });
         return null;
       case 'sessionOnly':
         this.#storage = got;
+        // On Linux, Electron chooses its safeStorage backend once per
+        // process. If the recheck still falls back to the built-in key, the
+        // saved sign-in stays sealed until a new process can use the keyring.
+        this.#setNotice(retrying && got.reason === 'no-keyring' ? 'restart-for-keyring' : 'could-not-verify');
         this.#deps.log(`conch-desktop: saved sign-ins are not available here (${got.reason})`, { ring: true });
         return null;
       case 'temporarilyUnavailable':
         this.#storage = got;
+        this.#setNotice('could-not-verify');
         this.#deps.log('conch-desktop: the keyring did not answer, so no saved sign-in was read', { ring: true });
         return null;
     }
@@ -484,18 +519,18 @@ export class ProfilesService {
   // a member's (only those are kept). Anything else is refused, forgotten and
   // revoked, as a sign-in as another account is. A server that cannot be asked
   // is not trusted with it: it is not adopted, and not deleted.
-  async #verified(profile: Profile, token: string, generation: number): Promise<string | null> {
+  async #verified(profile: Profile, token: string, stillCurrent: () => boolean): Promise<string | null> {
     const checked = await within(this.#deps.verifyStored(profile.origin, token), this.#deps.verifyBoundMs ?? VERIFY_BOUND_MS);
-    if (!this.#switcher.isCurrent(generation)) return null;
+    if (!stillCurrent()) return null;
     if (!checked.done || checked.value.kind === 'unreachable') {
-      this.#notice = 'could-not-verify';
+      this.#setNotice('could-not-verify');
       this.#deps.log('conch-desktop: a saved sign-in could not be checked with the server, so it was not used', { ring: true });
       return null;
     }
     if (checked.value.kind === 'rejected') {
       // Signed out elsewhere, revoked or expired: the server's answer is the
       // last word, and the person is told so in plain words.
-      this.#notice = 'sign-in-ended';
+      this.#setNotice('sign-in-ended');
       this.#deps.log('conch-desktop: the server ended a saved sign-in; it was deleted', { ring: true });
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
@@ -504,12 +539,13 @@ export class ProfilesService {
     const { account } = checked.value;
     const bound = profile.principal;
     if (bound !== null && account.id === bound.id && account.lasting && !account.guest) {
+      this.#setNotice(null);
       this.#deps.log('conch-desktop: a saved sign-in was restored', { ring: true });
       return token;
     }
     this.#deps.log('conch-desktop: a stored sign-in did not match the account it is bound to; refused', { ring: true });
     this.#deps.log(`conch-desktop: the stored sign-in of profile ${profile.id} is not the account it is bound to; refused`);
-    this.#notice = 'account-mismatch';
+    this.#setNotice('account-mismatch');
     this.#signedOut.add(profile.id);
     void within(this.#deps.revokeStored(profile.origin, token), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     void this.#purge(profile.id);
@@ -565,6 +601,49 @@ export class ProfilesService {
     return this.#declined === current || (current.profileId !== null && this.#unkept.has(current.profileId));
   }
 
+  #keepsSignIn(): boolean {
+    const current = this.#switcher.current;
+    return !this.#declinedNow() && (this.#defaultKeep || (current !== null && this.#requestedKeep === current));
+  }
+
+  #setNotice(notice: ProfileNotice | null): void {
+    if (this.#notice === notice) return;
+    this.#notice = notice;
+    this.#deps.onNoticeChange?.();
+  }
+
+  #noticeFor(active: string | null): ProfileNotice | null {
+    // The sweep's notice follows its own profile. If a timed-out read later
+    // reports an exposed or legacy credential, show that specific outcome.
+    if (active !== null && this.#unended.has(active) && (this.#notice === null || this.#notice === 'could-not-verify')) {
+      return 'legacy-not-ended';
+    }
+    return this.#notice;
+  }
+
+  // A short, fixed status for the tray menu. The window has the full notice.
+  traySignInStatus(): string | null {
+    const active = this.#switcher.current?.profileId ?? null;
+    if (active === null) return null;
+    if (this.#verdict?.state === 'unsupported') return 'Sign-in paused for this server version';
+    if (this.#verdict?.state === 'unreachable') return 'Sign-in paused while the server is unreachable';
+    switch (this.#noticeFor(active)) {
+      case 'not-kept':
+        return 'Sign-in could not be saved';
+      case 'sign-in-again':
+      case 'could-not-verify':
+      case 'restart-for-keyring':
+      case 'account-mismatch':
+        return 'Saved sign-in could not be restored';
+      case 'sign-in-ended':
+        return 'Saved sign-in ended';
+      case 'legacy-not-ended':
+        return 'Saved sign-in may still be active';
+      default:
+        return null;
+    }
+  }
+
   view(): ProfilesView {
     const { store, platform } = this.#deps;
     const active = this.#switcher.current?.profileId ?? null;
@@ -572,12 +651,10 @@ export class ProfilesService {
       profiles: store.list().map((p) => this.#profileView(p, active)),
       active,
       storage: storageOf(this.#storage),
-      keep: !this.#declinedNow(),
+      keep: this.#keepsSignIn(),
       keepHelp: keepHelpFor(platform),
       recovery: store.corrupt,
-      // The sweep's notice is the active profile's until the person removes
-      // or signs out of it; any other notice of the moment comes first.
-      notice: this.#notice ?? (active !== null && this.#unended.has(active) ? 'legacy-not-ended' : null),
+      notice: this.#noticeFor(active),
       compat: this.#compatView(),
       platform,
     };
@@ -650,7 +727,7 @@ export class ProfilesService {
     if (sweeping !== undefined) await within(sweeping, this.#legacyBound());
     const run = { ended: false };
     if (target !== null) {
-      this.#notice = null;
+      this.#setNotice(null);
       await this.#switcher.switchTo(null, {
         reason: 'switch',
         afterSockets: (old) => {
@@ -685,7 +762,7 @@ export class ProfilesService {
     if (store.corrupt) return false;
     const profile = id === null ? null : store.get(id);
     if (profile === undefined) return false;
-    this.#notice = null;
+    this.#setNotice(null);
     const report = await this.#switcher.switchTo(profile, { reason: 'switch' });
     this.#noteReport(report);
     await store.setActive(id).catch(() => undefined);
@@ -693,7 +770,7 @@ export class ProfilesService {
   }
 
   #noteReport(report: SwitchReport): void {
-    if (report.hung.length > 0 && this.#notice === null) this.#notice = 'teardown-slow';
+    if (report.hung.length > 0 && this.#notice === null) this.#setNotice('teardown-slow');
   }
 
   // signOut ends the active profile's sign-in: media first, then the sockets;
@@ -707,7 +784,7 @@ export class ProfilesService {
     const id = current.profileId;
     const profile = store.get(id) ?? null;
     let revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> = Promise.resolve('unsent');
-    this.#notice = null;
+    this.#setNotice(null);
     // The activation this was asked of and its credential now: the run may
     // wait its turn behind another switch, and then the activation it finds
     // current is not this one.
@@ -730,8 +807,8 @@ export class ProfilesService {
     this.#noteReport(report);
     const outcome = await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     const result = outcome.done ? outcome.value : 'unconfirmed';
-    if (result === 'unconfirmed') this.#notice = 'revocation-unconfirmed';
-    else if (result === 'unsent') this.#notice = 'revocation-unsent';
+    if (result === 'unconfirmed') this.#setNotice('revocation-unconfirmed');
+    else if (result === 'unsent') this.#setNotice('revocation-unsent');
     return result;
   }
 
@@ -764,7 +841,7 @@ export class ProfilesService {
       if (this.#switcher.current === current) {
         await current.signOut();
         // The client only sees a refusal it does not know; this says why.
-        this.#notice = 'account-mismatch';
+        this.#setNotice('account-mismatch');
       }
       return false;
     }
@@ -772,25 +849,24 @@ export class ProfilesService {
     // notice of the window now in force.
     if (this.#switcher.current !== current) return true;
     if (!account.lasting) {
-      this.#notice = 'operator-window-only';
+      this.#setNotice('operator-window-only');
       this.#deps.log('conch-desktop: an operator sign-in is kept for this window only', { ring: true });
       return true;
     }
-    if (this.#notice === 'operator-window-only') this.#notice = null;
     const token = current.token();
     // The window may have moved on while the store was written, or another
     // credential been put in force in it.
     if (token === null || token !== signedInWith || this.#switcher.current !== current) return true;
-    // Declined in this window, or earlier for this profile in this run (a
-    // later window of it, after a switch, shows no box: a password change
-    // there must not keep what the person chose not to keep).
-    if (this.#declined === current || this.#unkept.has(id)) {
+    this.#setNotice(null);
+    // Session-only by choice or by the storage default. Remember that
+    // decision for this sign-in, including a later password change.
+    if (!this.#keepsSignIn()) {
       this.#keepInMemory(id, token);
       this.#deps.log('conch-desktop: a sign-in is kept until the app closes, as chosen', { ring: true });
       return true;
     }
     const put = await this.#put(id, token);
-    if (this.#switcher.current !== current) return true;
+    if (this.#switcher.current !== current || current.token() !== token) return true;
     if (this.#declined === current) {
       // Declined while the write was on its way: what it wrote comes out.
       this.#keepInMemory(id, token);
@@ -806,9 +882,9 @@ export class ProfilesService {
       // Not kept: this run only, in memory, and said so.
       this.#held.set(id, token);
       if (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable') this.#storage = put;
-      // A write that failed or did not finish leaves the status as it was
-      // (the keyring answered a moment ago), so the notice says it instead.
-      if (put.kind === 'failed') this.#notice = 'not-kept';
+      // The storage classification alone cannot report whether this
+      // particular sign-in was saved, including when a write times out.
+      this.#setNotice('not-kept');
       const why: SessionOnlyReason | 'failed' | 'temporarilyUnavailable' = put.kind === 'sessionOnly' ? put.reason : put.kind;
       this.#deps.log(`conch-desktop: a sign-in is kept until the app closes (${why})`, { ring: true });
     }
@@ -840,6 +916,7 @@ export class ProfilesService {
     const id = current.profileId;
     if (keep) {
       if (this.#declined === current) this.#declined = null;
+      this.#requestedKeep = current;
       if (this.#unkept.has(id)) {
         this.#unkept.delete(id);
         const token = this.#held.get(id);
@@ -862,12 +939,17 @@ export class ProfilesService {
             this.#held.delete(id);
             this.#signedOut.delete(id);
             this.#storage = { kind: 'protected' };
-          } else if (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable') this.#storage = put;
+            if (this.#notice === 'not-kept') this.#setNotice(null);
+          } else if (this.#held.get(id) === token) {
+            if (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable') this.#storage = put;
+            this.#setNotice('not-kept');
+          }
         }
       }
       return this.view();
     }
     this.#declined = current;
+    if (this.#requestedKeep === current) this.#requestedKeep = null;
     // Already signed in and kept in the vault: the entry comes out. A
     // credential held in memory (session-only, a keep that failed, or already
     // unkept) stays held and is never put by Retry once unkept; its entry is
@@ -907,21 +989,76 @@ export class ProfilesService {
   // held in memory are put (not trusted to a get). Each is written only if it
   // is still the credential held for that profile at the moment of its turn: a
   // profile signed out or removed while an earlier write was pending is not
-  // written back.
+  // written back. Retry also rechecks compatibility when sign-in is paused
+  // and can restore a skipped sign-in in place or offer a restart.
   async retry(): Promise<ProfilesView> {
+    const current = this.#switcher.current;
+    const generation = this.#activationGeneration;
+    const restore = current?.beginRestore?.() ?? null;
     this.#storage = await this.#classify();
     if (this.#storage.kind === 'protected') {
       for (const [id, token] of [...this.#held]) {
         if (this.#held.get(id) !== token || this.#signedOut.has(id) || this.#unkept.has(id) || this.#deps.store.get(id) === undefined) continue;
         const put = await this.#put(id, token);
+        if (this.#held.get(id) !== token || this.#signedOut.has(id) || this.#unkept.has(id)) continue;
+        const active = this.#switcher.current?.profileId === id;
         if (put.kind === 'stored') {
           // Only if nothing has changed it meanwhile; a sign-out in the
           // meantime has queued its delete behind this write.
-          if (this.#held.get(id) === token) this.#held.delete(id);
-        } else if (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable') this.#storage = put;
+          this.#held.delete(id);
+          if (active && this.#notice === 'not-kept') this.#setNotice(null);
+        } else {
+          if (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable') this.#storage = put;
+          if (active) this.#setNotice('not-kept');
+        }
       }
     }
+    if (current !== null && restore !== null && this.#switcher.current === current && this.#switcher.isCurrent(generation)) {
+      await this.#retryRestore(current, generation, restore);
+    }
     return this.view();
+  }
+
+  // Recheck compatibility and retry the current profile's sign-in in place.
+  // A manual sign-in, sign-out, or profile switch takes precedence.
+  // An opt-out prevents reading or adopting a saved credential from the vault.
+  // A session-only credential already held in memory can still resume.
+  async #retryRestore(current: Activation, generation: number, restore: RestoreTarget): Promise<void> {
+    if (this.#restoring === current || !restore.stillSignedOut()) return;
+    const blocked = this.#verdict !== null && !permits(this.#verdict.state);
+    const skipped = this.#notice === 'could-not-verify' || this.#notice === 'sign-in-again' || this.#notice === 'restart-for-keyring';
+    const noKeyring = this.#storage.kind === 'sessionOnly' && this.#storage.reason === 'no-keyring';
+    if (!blocked && (!skipped || (this.#storage.kind !== 'protected' && !noKeyring))) return;
+    const id = current.profileId;
+    if (id === null) return;
+    const profile = this.#deps.store.get(id);
+    if (profile === undefined) return;
+    const stillCurrent = (): boolean => this.#switcher.isCurrent(generation) && restore.stillSignedOut();
+    const canReadSaved = (): boolean => stillCurrent() && !this.#declinedNow();
+    this.#restoring = current;
+    try {
+      const verdict = await this.#compatible(profile);
+      if (!stillCurrent()) return;
+      const stateChanged = this.#verdict?.state !== verdict.state;
+      this.#verdict = verdict;
+      if (stateChanged) this.#deps.onNoticeChange?.();
+      if (!permits(verdict.state)) {
+        this.#setNotice(null);
+        if (!blocked) restore.apply(null);
+        return;
+      }
+      let token = this.#held.get(id) ?? null;
+      if (token === null && !this.#signedOut.has(id) && canReadSaved()) {
+        const saved = await this.#readSaved(profile, canReadSaved, true);
+        if (canReadSaved()) token = saved;
+      }
+      if (stillCurrent() && (token !== null || blocked)) {
+        this.#defaultKeep = token !== null || this.#storage.kind === 'protected';
+        restore.apply(token);
+      }
+    } finally {
+      if (this.#restoring === current) this.#restoring = null;
+    }
   }
 
   async recover(): Promise<ProfilesView> {

@@ -41,13 +41,22 @@ export interface PrivateCallAPI {
   session?(scope: CallScope, call: string, signal: AbortSignal): Promise<PrivateCallSessionV1>;
 }
 
+// What a joined browser call lets the page do with its microphone. Both
+// switches act on the one published track: it sends only while it is neither
+// muted nor held back by push-to-talk. Closing is the abort signal's job too.
+export interface PrivateCallMediaHandle {
+  setMuted(muted: boolean): void;
+  setTransmitting(transmitting: boolean): void;
+  close(): Promise<void>;
+}
+
 export interface PrivateCallMedia {
   // Called only after an explicit Join and a final check of the grant against
   // the current attempt. The adapter observes the signal before starting
   // capture. On abort it stops local capture and playback immediately and
   // tears down the connection, including during startup. On room disconnect
   // it stops media and tells the controller to release the local reservation.
-  connect(scope: CallScope, grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void): Promise<void>;
+  connect(scope: CallScope, grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void): Promise<PrivateCallMediaHandle | undefined>;
 }
 
 export type NativeCallTarget =

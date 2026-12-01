@@ -67,20 +67,21 @@ type group struct {
 	openCode     string // its code
 	invites      []int64
 
-	msgIDs      []int64
-	root        int64 // a thread root
-	whisper     int64
-	netName     string
-	netID       int64
-	fileName    string
-	fileID      int64
-	sessionID   int64
-	runID       int64
-	interID     int64
-	dmID        int64  // Ann with Abe for A, Bea with Bob for B
-	dmMessageID int64  // the message Ann sent to Abe (A only)
-	callID      string // A's accepted attempt in that conversation
-	approval    int64
+	msgIDs                    []int64
+	root                      int64 // a thread root
+	whisper                   int64
+	netName                   string
+	netID                     int64
+	fileName                  string
+	fileID                    int64
+	sessionID                 int64
+	runID                     int64
+	interID                   int64
+	dmID                      int64  // Ann with Abe for A, Bea with Bob for B
+	dmMessageID               int64  // the message Ann sent to Abe (A only)
+	dmFileID, dmPendingFileID int64  // Ann's attached and pending DM files (A only)
+	callID                    string // A's accepted attempt in that conversation
+	approval                  int64
 	// agentSession is the group agent's own session (B only).
 	agentSession int64
 	reportID     int64

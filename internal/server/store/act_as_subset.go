@@ -215,9 +215,9 @@ func revokeForeignIssuedAccessTx(ctx context.Context, tx execer, actor string, a
 // agentAccessSweepMigration is the schema version whose step revokes, once,
 // the foreign-issued access of agents that hold admin Permissions. It adds no
 // table or column.
-const agentAccessSweepMigration = 59
+const agentAccessSweepMigration = 60
 
-// sweepForeignIssuedAgentAccess is migration 59's Go step (issue #2286, design
+// sweepForeignIssuedAgentAccess is migration 60's Go step (issue #2286, design
 // 03 section 3.6 point 3): for each agent whose manifest lists Permissions it
 // revokes the credentials and hooks an operator issued, each audited
 // (credential_revoked and hook_revoked, actor system) with a summary row

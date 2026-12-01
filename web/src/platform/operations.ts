@@ -477,9 +477,9 @@ export const operations = {
   markDmRead: op('PUT', '/v1/dms/{conversation}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(dmReadStateV1) }),
   setDmState: op('PUT', '/v1/dms/{conversation}/state', 'bearer', { request: check(setDMStateRequestV1), response: reply(dmConversationV1) }),
   searchDmMessages: op('GET', '/v1/dms/{conversation}/search', 'bearer', { awaitingServer: true, response: reply(searchDMMessagesResponseV1) }),
-  uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
-  dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
-  dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer', { awaitingServer: true }),
+  uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { response: reply(dmFileV1) }),
+  dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { response: reply(dmFileV1) }),
+  dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer'),
 
   invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
@@ -488,7 +488,9 @@ export const operations = {
   cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
   hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
   privateCallSession: op('POST', '/v1/calls/{call}/session', 'bearer', {
-    response: reply(privateCallSessionV1), renderer: false, credentials: ['token'],
+    // The grant names the room and carries its token: both are credentials,
+    // so the desktop renderer can never fetch a call grant through the bridge.
+    response: reply(privateCallSessionV1), renderer: false, credentials: ['token', 'room'],
   }),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks

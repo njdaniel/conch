@@ -256,11 +256,11 @@ func TestSweepForeignIssuedAgentAccess(t *testing.T) {
 	}
 }
 
-// TestSweepRunsOnUpgradeFromSchema58: a database at schema 58 holding an
+// TestSweepRunsOnUpgradeFromThePriorSchema: a database at the schema before the sweep holding an
 // operator-issued credential and hook of an agent with admin Permissions is
-// swept by migration 59 when this build opens it; an owner's and the host's
+// swept by migration 60 when this build opens it; an owner's and the host's
 // are left, and the sweep is audited without a secret.
-func TestSweepRunsOnUpgradeFromSchema58(t *testing.T) {
+func TestSweepRunsOnUpgradeFromThePriorSchema(t *testing.T) {
 	seed := []string{
 		`INSERT INTO principals (id, kind, name, name_key, name_skel, role, owner, voice_allowed, may_invite, created_at) VALUES
 			(1, 'human', 'owner', 'owner', 'owner', 'operator', 1, 1, 0, 1),

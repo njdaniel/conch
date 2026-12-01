@@ -1190,7 +1190,9 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	privateCallMediaWatchMigration,
 	// 58: per-conversation direct message IDs (#2236).
 	dmSequenceMigration,
-	// 59 (agentAccessSweepMigration): revokes, once, the credentials and
+	// 59: per-conversation direct message file IDs (#2023).
+	dmFileSequenceMigration,
+	// 60 (agentAccessSweepMigration): revokes, once, the credentials and
 	// hooks an operator issued to an agent that holds admin Permissions
 	// (issue #2286). No SQL: sweepForeignIssuedAgentAccess does it.
 	{},

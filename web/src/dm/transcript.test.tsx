@@ -531,10 +531,19 @@ describe('the transcript', () => {
     ['Attach a file', () => screen.queryByLabelText('Attach a file')],
     ['Download', () => screen.queryByRole('button', { name: 'Download draft.pdf' })],
   ] as const)('hides %s while its route is unserved', async (_label, query) => {
+    // The file routes are served (#2023); a server without them is simulated.
+    mockOperationAvailability({ uploadDmFile: false, dmFileMeta: false, dmFileBytes: false });
     mount(fake());
     await ready();
     expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBeDefined();
     expect(query()).toBeNull();
+  });
+
+  it('offers attaching and downloading once the file routes are served', async () => {
+    mount(fake());
+    await ready();
+    expect(screen.getByLabelText('Attach a file')).toBeDefined();
+    expect(await screen.findByRole('button', { name: 'Download draft.pdf' })).toBeDefined();
   });
 
   it('marks the newest message read, once', async () => {

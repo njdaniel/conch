@@ -1,4 +1,4 @@
-// Staying signed in across a restart, in the packaged app (issue #2077),
+// Staying signed in across a restart, in the packaged app (#2077, #2258),
 // against a disposable conchd and a REAL Secret Service: an isolated
 // gnome-keyring on a private session bus (./keyring.ts), never the
 // developer's own keyring or bus.
@@ -8,7 +8,9 @@
 // (v11) and nothing readable is left on disk; the app quits and starts again
 // signed in, with no password; sign-out deletes the entry, and the next start
 // asks again. With the choice off, or with no Secret Service at all, nothing is
-// written, the sign-in form says why, and the next start asks again.
+// written and the next start asks again. A sign-in skipped with a locked
+// keyring is restored after unlock and relaunch, and a failed save can be
+// seen from the tray.
 //
 // What it does not prove: Nick's desktop (COSMIC, his gnome-keyring, a .deb
 // install, a keyring unlocked by PAM at login, a prompt to unlock one that is
@@ -21,7 +23,10 @@
 // skipped and says so on a developer's machine. With CI set it fails instead:
 // CI's desktop-smoke job installs gnome-keyring and dbus, and a job that lost
 // one of them must not pass by skipping.
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
@@ -54,9 +59,8 @@ function vaultFiles(userData: string): string[] {
   return existsSync(vault) ? everyFile(vault) : [];
 }
 
-// No file under the data root holds the password. (The bearer itself never
-// reaches the test; that the one credential file is v11-sealed is checked
-// where it is written.)
+// No file under the data root holds the password. The test checks the v11
+// seal on the credential file without inspecting the bearer.
 function nothingReadable(userData: string, secrets: readonly string[]): void {
   for (const file of everyFile(userData)) {
     const bytes = readFileSync(file);
@@ -105,6 +109,93 @@ async function signOut(run: Run, page: Page): Promise<Page> {
     .click()
     .catch(() => undefined);
   return livePage(run.browser, page);
+}
+
+// Hold the login request until the packaged app has hidden its window. The
+// proxy forwards the request and response as streams and never logs either.
+async function holdLogin(origin: string) {
+  let release: () => void = () => undefined;
+  let seen: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  const login = new Promise<void>((resolve) => { seen = resolve; });
+  const target = new URL(origin);
+  const proxy = createServer((incoming, outgoing) => {
+    const forward = (): void => {
+      const upstream = request({ hostname: target.hostname, port: target.port, method: incoming.method, path: incoming.url, headers: incoming.headers }, (answer) => {
+        outgoing.writeHead(answer.statusCode ?? 502, answer.headers);
+        answer.pipe(outgoing);
+      });
+      upstream.on('error', () => { outgoing.writeHead(502).end(); });
+      incoming.pipe(upstream);
+    };
+    if (incoming.method === 'POST' && incoming.url === '/v1/login') {
+      seen();
+      void gate.then(forward);
+    } else forward();
+  });
+  await new Promise<void>((resolve, reject) => {
+    proxy.once('error', reject);
+    proxy.listen(0, '127.0.0.1', resolve);
+  });
+  const addr = proxy.address();
+  if (addr === null || typeof addr === 'string') throw new Error('no address for the login gate');
+  return {
+    origin: `http://127.0.0.1:${String(addr.port)}`,
+    login,
+    release,
+    stop: (): void => {
+      release();
+      proxy.close();
+      proxy.closeAllConnections();
+    },
+  };
+}
+
+// The watcher has no window or panel, but Electron exports the same tray menu
+// on this private bus that it would hand to a panel.
+// Asks the app's window to close the way a window manager does (WM_DELETE_WINDOW
+// over X11, ./close-window.py); returns how many windows were asked. Needs an X
+// display: CI's xvfb-run, or a local xvfb-run -a, not CONCH_SMOKE_HEADLESS.
+function closeWindow(pid: number | undefined): number {
+  return windowTool(pid);
+}
+
+// How many of the app's top-level windows are on screen (mapped).
+function shownWindows(pid: number | undefined): number {
+  return windowTool(pid, 'viewable');
+}
+
+function windowTool(pid: number | undefined, ...mode: string[]): number {
+  if (pid === undefined) throw new Error('the app has no pid');
+  const result = spawnSync('python3', ['-I', join(import.meta.dirname, 'close-window.py'), String(pid), ...mode], { encoding: 'utf8', timeout: 10_000 });
+  return result.status === 0 ? Number(result.stdout.trim()) : -1;
+}
+
+async function startTrayWatcher(bus: SecretBus) {
+  const watcher = spawn('python3', [join(import.meta.dirname, 'tray-watcher.py')], { env: bus.env, stdio: ['ignore', 'ignore', 'inherit'] });
+  const call = (args: readonly string[]): string => {
+    const result = spawnSync('busctl', ['--user', ...args], { env: bus.env, encoding: 'utf8', timeout: 3_000 });
+    return result.status === 0 ? result.stdout : '';
+  };
+  try {
+    await once(watcher, 'spawn');
+    await expect.poll(() => call(['get-property', 'org.kde.StatusNotifierWatcher', '/StatusNotifierWatcher', 'org.kde.StatusNotifierWatcher', 'IsStatusNotifierHostRegistered']).trim()).toBe('b true');
+  } catch (error) {
+    watcher.kill();
+    throw error;
+  }
+  return {
+    menu: (): string => {
+      // Chromium's item is the one name on the bus of this shape; the watcher's
+      // own record of registrations is not relied on.
+      const name = /^(org\.freedesktop\.StatusNotifierItem-\S+)/mu.exec(call(['list', '--no-legend']))?.[1];
+      if (name === undefined) return '';
+      const path = '/StatusNotifierItem';
+      const menu = /^o "([^"]+)"$/u.exec(call(['get-property', name, path, 'org.kde.StatusNotifierItem', 'Menu']).trim())?.[1];
+      return menu === undefined ? '' : call(['call', name, menu, 'com.canonical.dbusmenu', 'GetLayout', 'iias', '0', '100', '0']);
+    },
+    stop: (): void => { watcher.kill(); },
+  };
 }
 
 test.describe('staying signed in across a restart (issue #2077)', () => {
@@ -191,16 +282,15 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(keep(run.page)).toBeChecked();
   });
 
-  test('with no Secret Service: the sign-in form says no keyring is unlocked, nothing is written, and the relaunch asks again', async () => {
+  test('with no Secret Service: the reason appears after opt-in, nothing is written, and the relaunch asks again', async () => {
     test.setTimeout(180_000);
     bus = await startSecretBus({ keyring: 'none' });
     run = await start(userData, bus);
     const page = await addServer(run, server.origin);
+    await expect(keep(page)).not.toBeChecked();
+    await expect(staying(page)).not.toContainText('No system keyring is unlocked');
+    await keep(page).check();
     await expect(staying(page)).toContainText('No system keyring is unlocked, so you’ll be asked to sign in each time Conch starts.');
-    // The box shows main's choice (on); with no keyring by the time of the
-    // sign-in, nothing is kept all the same, as the line says.
-    await expect(keep(page)).toBeChecked();
-    await expect(keep(page)).toBeEnabled();
     await signIn(page, server.member.name, server.member.password);
     await expect(bar(page)).toContainText('until the app closes');
     // Not even a ciphertext sealed with Chromium's built-in key (v10), which
@@ -212,5 +302,104 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     run = await start(userData, bus);
     await expect(signInForm(run.page)).toBeVisible();
     await expect(run.page.getByRole('heading', { name: 'general' })).toHaveCount(0);
+  });
+
+  test('a keyring locked at launch can be unlocked and opening Conch again restores the saved sign-in', async () => {
+    test.setTimeout(180_000);
+    bus = await startSecretBus({ keyring: 'unlocked' });
+    run = await start(userData, bus);
+    const first = await addServer(run, server.origin);
+    await signIn(first, server.member.name, server.member.password);
+    expect(vaultFiles(userData)).toHaveLength(1);
+    await quit(run);
+    run = null;
+
+    await bus.lock();
+    run = await start(userData, bus);
+    const page = run.page;
+    await expect(signInForm(page)).toBeVisible();
+    await expect(keep(page)).not.toBeChecked();
+    await expect(bar(page)).toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
+    expect(vaultFiles(userData)).toHaveLength(1);
+
+    await page.getByRole('button', { name: 'Check again', exact: true }).click();
+    const quitButton = page.getByRole('button', { name: 'Quit Conch', exact: true });
+    await expect(quitButton).toBeVisible();
+    await expect(page.getByText('Unlock your keyring, then open Conch again.')).toBeVisible();
+    const previous = run.app;
+    // For debugging a quit that does not finish: what is left of the profile.
+    const evidence = (): string => {
+      const ps = spawnSync('ps', ['-eo', 'pid,ppid,etimes,stat,args'], { encoding: 'utf8' }).stdout.split('\n').filter((l) => l.includes(userData)).map((l) => l.slice(0, 200));
+      const lock = spawnSync('ls', ['-la', userData], { encoding: 'utf8' }).stdout;
+      return `quit evidence\nprocesses:\n${ps.join('\n')}\nlisting:\n${lock}\noutput:\n${previous.output().slice(-3000)}`;
+    };
+    // Conch does not relaunch itself (app.relaunch() starts nothing under a
+    // setuid chrome-sandbox): it quits, the person unlocks the keyring and
+    // opens Conch again, as this test does.
+    void quitButton.click().catch(() => undefined); // The clicked window closes.
+    await expect.poll(() => previous.child.exitCode, { timeout: 30_000, message: 'Quit Conch did not end the app' }).toBe(0).catch((error: unknown) => {
+      throw new Error(`${String(error)}\n${evidence()}`);
+    });
+    await run.browser.close().catch(() => undefined);
+    run = null;
+
+    await bus.unlock();
+    run = await start(userData, bus);
+    const restored = run.page;
+    await expect(restored.getByRole('heading', { name: 'general' })).toBeVisible();
+    await expect(bar(restored)).toContainText(server.member.name);
+    await expect(signInForm(restored)).toHaveCount(0);
+    await expect(bar(restored)).not.toContainText(/couldn’t restore your saved sign-in|saved sign-in for this server could not be read/);
+  });
+
+  test('a save that fails while closed to the tray appears in the menu and on the next show', async () => {
+    // The window is closed with an X11 close request (./close-window.py), which
+    // Chromium's headless platform has no equivalent of.
+    test.skip(process.env['CONCH_SMOKE_HEADLESS'] === '1' || process.env['DISPLAY'] === undefined, 'needs an X display: run under xvfb-run, not CONCH_SMOKE_HEADLESS');
+    test.setTimeout(180_000);
+    bus = await startSecretBus({ keyring: 'unlocked' });
+    const proxy = await holdLogin(server.origin);
+    let watcher: Awaited<ReturnType<typeof startTrayWatcher>> | undefined;
+    try {
+      watcher = await startTrayWatcher(bus);
+      run = await start(userData, bus);
+      const page = await addServer(run, proxy.origin);
+      await expect(keep(page)).toBeChecked();
+      await page.getByRole('button', { name: 'Desktop app', exact: true }).click();
+      const keepInTray = page.getByRole('radio', { name: 'Keep running in the tray' });
+      await keepInTray.click();
+      await page.getByRole('button', { name: 'Yes, I can see it' }).click();
+      await expect(keepInTray).toBeChecked();
+      await expect(page.getByRole('button', { name: 'Yes, I can see it' })).toHaveCount(0);
+
+      // Keep the keyring available and fail only the impending vault write.
+      mkdirSync(join(userData, 'vault'), { recursive: true, mode: 0o700 });
+      writeFileSync(join(userData, 'vault', 'profiles'), '', { flag: 'wx', mode: 0o600 });
+      await page.getByLabel('Name', { exact: true }).fill(server.member.name);
+      await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+      await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+      await proxy.login;
+      // Close the window as the window manager's close button does, so main's
+      // BrowserWindow 'close' handler (and close-to-tray) runs. Page.close or
+      // window.close() would destroy the page instead of hiding the window.
+      await expect.poll(watcher.menu, { timeout: 30_000 }).toContain('Show Conch');
+      expect(closeWindow(run.app.child.pid)).toBeGreaterThan(0);
+      await expect.poll(() => shownWindows(run?.app.child.pid)).toBe(0);
+      expect(run.app.child.exitCode).toBeNull();
+
+      proxy.release();
+      await expect.poll(watcher.menu).toContain('Sign-in could not be saved');
+      const second = launch({ userData, env: bus.env });
+      try {
+        await expect.poll(() => shownWindows(run?.app.child.pid)).toBeGreaterThan(0);
+        await expect(bar(page)).toContainText('Conch couldn’t save this sign-in to protected storage');
+      } finally {
+        await second.stop();
+      }
+      await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
+    } finally {
+      proxy.stop();
+      watcher?.stop();
+    }
   });
 });

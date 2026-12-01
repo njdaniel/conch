@@ -431,6 +431,10 @@ vi.mock('livekit-client', () => {
       this.stopped++;
       this.mediaStreamTrack.stop();
     };
+    unmute = () => {
+      state.calls.push('track-unmute');
+      return Promise.resolve();
+    };
     // The captured track's own mute, before it is published.
     mute = () => {
       state.calls.push('premute');
@@ -923,6 +927,68 @@ it('stops browser call capture and leaves the room before Hang up and its retry'
   } finally {
     stop();
   }
+});
+
+// A private call is voice only in v1 (#2034): joining, staying and leaving
+// never ask for a camera or a screen, and the one capture it makes is the
+// microphone, ended with the call.
+it('asks a private call for the microphone alone, never a camera or a display', async () => {
+  const grant = { ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() } as PrivateCallSessionV1;
+  const getDisplayMedia = vi.fn(() => Promise.reject(new Error('no display in a private call')));
+  const getUserMedia = vi.fn(() => Promise.reject(new Error('no direct capture in a private call')));
+  vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia, getUserMedia } });
+  const abort = new AbortController();
+  await connectPrivateCall(grant, abort.signal, () => undefined);
+  expect(state.calls).toEqual(['connect', 'capture', 'publish']);
+  expect(state.captureOptions).toEqual(expect.objectContaining({ echoCancellation: true }));
+  abort.abort();
+  expect(state.medias).toHaveLength(1);
+  expect(state.medias[0]?.readyState).toBe('ended');
+  expect(state.videoOptions).toEqual([]);
+  expect(state.screenOptions).toBeUndefined();
+  expect(state.screenTracks).toEqual([]);
+  expect(getDisplayMedia).not.toHaveBeenCalled();
+  expect(getUserMedia).not.toHaveBeenCalled();
+  vi.unstubAllGlobals();
+});
+
+// Mute and push-to-talk in a private call (#2034): the saved device is the
+// one captured, and the one track sends only while neither switch holds it.
+describe('a private call microphone', () => {
+  const grant = () => ({ ...callSession, identity: 'p5', expires_at: new Date(Date.now() + 15_000).toISOString() }) as PrivateCallSessionV1;
+
+  it('captures the saved device, and starts live in open mic', async () => {
+    const abort = new AbortController();
+    await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: 'usb-mic', transmit: true });
+    expect(state.captureOptions).toEqual(expect.objectContaining({ deviceId: { exact: 'usb-mic' } }));
+    expect(state.calls).toEqual(['connect', 'capture', 'publish']);
+    abort.abort();
+  });
+
+  it('starts muted before publishing in push-to-talk, and sends only while the key is held', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined, { microphone: null, transmit: false });
+    expect(state.calls).toEqual(['connect', 'capture', 'premute', 'publish']);
+    state.calls.length = 0;
+    handle.setTransmitting(true);
+    handle.setTransmitting(false);
+    expect(state.calls).toEqual(['track-unmute', 'premute']);
+    abort.abort();
+  });
+
+  it('mute holds the track silent even while transmitting is wanted, and unmute restores it', async () => {
+    const abort = new AbortController();
+    const handle = await connectPrivateCall(grant(), abort.signal, () => undefined);
+    state.calls.length = 0;
+    handle.setMuted(true);
+    handle.setTransmitting(true);
+    handle.setMuted(false);
+    expect(state.calls).toEqual(['premute', 'premute', 'track-unmute']);
+    abort.abort();
+    state.calls.length = 0;
+    handle.setMuted(true);
+    expect(state.calls).toEqual([]);
+  });
 });
 
 it.each(['joined', 'joining'] as const)('stops %s browser call capture and releases its permit when the room is deleted', async (phase) => {

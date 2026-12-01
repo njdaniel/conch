@@ -3,13 +3,13 @@ import { createPortal } from 'react-dom';
 import type { PrivateCallV1 } from '../schema/generated';
 import { dateTimeOf } from '../time';
 import { alertIncomingCall, type CallAlert } from './alerts';
-import type { CallScope, NativePrivateCallMedia, PrivateCallAPI, PrivateCallMedia } from './api';
+import type { CallScope, NativePrivateCallMedia, PrivateCallMediaHandle, PrivateCallAPI, PrivateCallMedia } from './api';
 import { incoming, PrivateCalls, type CallNotice } from './controller';
 
 export interface PrivateCallOptions {
   readonly api: PrivateCallAPI;
   readonly media?: PrivateCallMedia | NativePrivateCallMedia;
-  readonly MediaControls?: ComponentType<{ readonly call: string }>;
+  readonly MediaControls?: ComponentType<{ readonly call: string; readonly handle?: PrivateCallMediaHandle }>;
   readonly alert?: CallAlert;
 }
 
@@ -234,7 +234,7 @@ function AttemptControls({ context, call, invitation }: {
               </button>
             ) : null}
             <button type="button" disabled={pending} onClick={() => { void calls.act(call, 'hangup'); }}>Hang up</button>
-            {view.media === 'joined' && MediaControls !== undefined ? <MediaControls call={call.id} /> : null}
+            {view.media === 'joined' && MediaControls !== undefined ? <MediaControls call={call.id} handle={calls.mediaHandle()} /> : null}
           </>
         )}
       </div>
