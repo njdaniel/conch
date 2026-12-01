@@ -295,6 +295,158 @@ describe('sign-out', () => {
   });
 });
 
+describe('ending a window that held no credential revokes the saved one (#2279)', () => {
+  // A sign-in saved by a first run, then a second run that did not load it.
+  async function savedThenNotLoaded(options: Parameters<typeof setup>[0] = {}, classification?: FakeVault['classification']) {
+    const first = await setup();
+    const id = await addAndSwitch(first, ORIGIN_A);
+    first.active().held = 'tok-saved';
+    await first.service.signedIn(ADA);
+    if (classification !== undefined) first.vault.classification = classification;
+    const s = await setup({ vault: first.vault, files: first.files.text ?? undefined, ...options });
+    expect(s.active().token()).toBeNull();
+    expect(s.vault.secrets.get(id)).toBe('tok-saved');
+    return { s, id };
+  }
+  const noToken = (lines: readonly string[]): void => {
+    for (const line of lines) expect(line).not.toContain('tok-saved');
+  };
+
+  it('normal: a window that held the credential ends it itself, and nothing is read or revoked beside it', async () => {
+    const s = await setup();
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    const old = s.active();
+    const before = s.vault.calls.length;
+    expect(await s.service.signOut()).toBe('ended');
+    expect(old.signedOut).toBe(true);
+    expect(s.revoked).toEqual([]);
+    // Only the delete: nothing is read before it.
+    expect(s.vault.calls[before]).toBe(`remove ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+  });
+
+  it('whoami unreachable: the sealed entry is read and revoked before it is deleted', async () => {
+    const { s, id } = await savedThenNotLoaded({ verify: () => ({ kind: 'unreachable' }) });
+    expect(await s.service.signOut()).toBe('ended');
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.service.view().notice).toBeNull();
+    noToken(s.log);
+  });
+
+  it('whoami unreachable and the revocation cannot be sent: unsent, with the notice, and the entry still goes', async () => {
+    const { s, id } = await savedThenNotLoaded({ verify: () => ({ kind: 'unreachable' }), revoke: () => Promise.resolve('unsent') });
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log);
+  });
+
+  it('compatibility hold: the saved sign-in is never sent to the server, the outcome is unsent with the notice, and the entry is deleted', async () => {
+    const { s, id } = await savedThenNotLoaded({ health: () => Promise.resolve<HealthResult>({ kind: 'answered', version: 'v2.0.0' }) });
+    expect(s.service.signInPermitted()).toBe(false);
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    expect(s.revoked).toEqual([]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log);
+  });
+
+  it('compatibility hold: removing the server sends nothing either, a credential held in memory included, and still removes it', async () => {
+    const vault = fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' });
+    let compatible = true;
+    const s = await setup({ vault, health: () => Promise.resolve<HealthResult>({ kind: 'answered', version: compatible ? 'v1.0.0' : 'v2.0.0' }) });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-saved';
+    await s.service.signedIn(ADA);
+    await s.service.switchTo(null);
+    compatible = false;
+    await s.service.switchTo(id);
+    expect(s.active().token()).toBeNull();
+    expect(await s.service.remove(id)).toBe(true);
+    expect(s.revoked).toEqual([]);
+    expect(s.store.get(id)).toBeUndefined();
+    noToken(s.log);
+  });
+
+  it('a keyring that never answers does not keep the entry: it is deleted at sign-out, and the outcome is unsent', async () => {
+    const { s, id } = await savedThenNotLoaded({ vaultBoundMs: 30 }, { kind: 'temporarilyUnavailable' });
+    s.vault.get = () => new Promise(() => undefined);
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.vault.calls).toContain(`remove ${id}`);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    expect(s.revoked).toEqual([]);
+  });
+
+  it('two sign-outs over a locked keyring: the second does not clear the first\u2019s notice', async () => {
+    const { s } = await savedThenNotLoaded({}, { kind: 'temporarilyUnavailable' });
+    const first = s.service.signOut();
+    const second = s.service.signOut();
+    expect(await first).toBe('unsent');
+    await second;
+    expect(s.service.view().notice).toBe('revocation-unsent');
+  });
+
+  it('a get and the purge racing never lose the revocation, however they interleave', async () => {
+    for (let i = 0; i < 200; i += 1) {
+      const { s } = await savedThenNotLoaded({ verify: () => ({ kind: 'unreachable' }) });
+      // Jitter the vault's turns so that the delete is sometimes first in line.
+      const turns = i % 5;
+      for (let t = 0; t < turns; t += 1) await Promise.resolve();
+      expect(await s.service.signOut()).toBe('ended');
+      expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    }
+  });
+
+  it('a superseded removal of a held credential under a hold sends nothing', async () => {
+    const vault = fakeVault({ kind: 'sessionOnly', reason: 'insecure-backend' });
+    let compatible = true;
+    const s = await setup({ vault, health: () => Promise.resolve<HealthResult>({ kind: 'answered', version: compatible ? 'v1.0.0' : 'v2.0.0' }) });
+    const a = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-saved';
+    await s.service.signedIn(ADA);
+    await s.service.switchTo(null);
+    const b = await s.service.add(ORIGIN_B);
+    if (!b.ok) throw new Error('add failed');
+    compatible = false;
+    await s.service.switchTo(a);
+    expect(s.active().token()).toBeNull();
+    const removing = s.service.remove(a);
+    // The switch to B overtakes the removal.
+    const switching = s.service.switchTo(b.id);
+    await Promise.all([removing, switching]);
+    expect(s.revoked).toEqual([]);
+    noToken(s.log);
+  });
+
+  it('keyring locked at launch: the entry cannot be read, so nothing is sent, the outcome is unsent, and the notice says so', async () => {
+    const { s } = await savedThenNotLoaded({}, { kind: 'temporarilyUnavailable' });
+    expect(await s.service.signOut()).toBe('unsent');
+    expect(s.service.view().notice).toBe('revocation-unsent');
+    expect(s.revoked).toEqual([]);
+    noToken(s.log);
+  });
+
+  it('nothing was ever saved: nothing is revoked and there is no notice', async () => {
+    const s = await setup();
+    await addAndSwitch(s, ORIGIN_A);
+    expect(await s.service.signOut()).toBe('ended');
+    expect(s.revoked).toEqual([]);
+    expect(s.service.view().notice).toBeNull();
+  });
+
+  it('removing the server revokes the unloaded sealed entry too, then deletes it', async () => {
+    const { s, id } = await savedThenNotLoaded({ verify: () => ({ kind: 'unreachable' }) });
+    expect(await s.service.remove(id)).toBe(true);
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-saved']]);
+    expect(s.vault.secrets.has(id)).toBe(false);
+    noToken(s.log);
+  });
+});
+
 describe('sign-out cannot be undone by a vault that will not delete', () => {
   it('reopens without the credential when the entry could not be removed, and removes it when it can', async () => {
     const s = await setup();
