@@ -14,6 +14,7 @@ func TestAuditEventGoldenFixtures(t *testing.T) {
 	}{
 		{name: "event", file: "audit-event-v1.json"},
 		{name: "credential renewed", file: "audit-event-v1-credential-renewed.json"},
+		{name: "credential extended", file: "audit-event-v1-credential-extended.json"},
 		{name: "empty subject and detail stay present", file: "audit-event-v1-no-subject.json"},
 	}
 	for _, tt := range tests {

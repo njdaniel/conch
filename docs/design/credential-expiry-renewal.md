@@ -68,7 +68,8 @@ including the credential, audit, and error fixtures.
 | --- | --- |
 | `renew-credential-request-v1.json` | Required absolute `expires_at` at canonical UTC millisecond precision. |
 | `credential-v1-renewed.json` | Bare `CredentialV1` success response with the original ID, principal, label and creation time and the new expiry. |
-| `audit-event-v1-credential-renewed.json` | `conch.audit_event.v1` with action `credential_renewed`, the actor, principal subject and canonical old and new deadlines. |
+| `audit-event-v1-credential-renewed.json` | `conch.audit_event.v1` for a kept sign-in’s daily `credential_renewed`, with the same actor and principal subject and detail `credential=<id> label="kept operator sign-in"`. |
+| `audit-event-v1-credential-extended.json` | `conch.audit_event.v1` for explicit fixed-expiry `credential_extended`, with the actor, principal subject and canonical old and new deadlines. |
 
 Add the new request to `TSTypes` with family `renew-credential-request-v1`.
 Run `go generate ./pkg/schema` and include the regenerated
@@ -91,6 +92,10 @@ its merge target as `SCHEMA_COMPAT_BASE` and require both
 
 ## 2. Authorization and audit
 
+**Security-review correction (PR #2437, issue #2435):** renewal never changes
+`issued_by`. The earlier restamp decision was withdrawn because renewal keeps
+the bearer and must not re-base the original maker’s authority.
+
 - Use `accessPermission` with `schema.PermActAsMembers` and `reauthAlways`,
   like rotate. A browser operator session needs recent proof. A script
   credential follows the existing script exemption. `--auth off` follows the
@@ -98,14 +103,18 @@ its merge target as `SCHEMA_COMPAT_BASE` and require both
   access to this route.
 - Under the write lock, re-read the actor’s permission and owner standing
   via `requireActorPermissionTx` and `forbidOwnerTx`. Apply rotate’s owner
-  masking before inspecting target state. Apply `issuerCoversTargetTx` before
-  exposing the lifecycle of an agent credential. This prevents an operator
-  from extending access to agent permissions they do not hold. The original
-  issuer need not be the caller.
-- For a changed deadline, restamp `issued_by` to the renewing caller, exactly
-  as rotate does, and append one `credential_extended` audit row via
-  `appendAuditEventTx` in the same transaction. Actor is `auditActor(ctx)` and
-  subject is `principal:<target_id>`, as for rotate. Detail is
+  masking before inspecting target state. An owner or the system may renew any
+  eligible row. A non-owner may renew its own credential or a row whose
+  `issued_by` names that caller; another non-owner’s row and an owner-issued
+  row are refused with the existing permission-denied error inside the same
+  transaction. Apply `issuerCoversTargetTx` before exposing the lifecycle of
+  an agent credential. This prevents an operator from extending access to
+  agent permissions they do not hold. For an owner or system renewal, the
+  original issuer need not be the caller.
+- For a changed deadline, leave `issued_by` unchanged and append one
+  `credential_extended` audit row via `appendAuditEventTx` in the same
+  transaction. Actor is `auditActor(ctx)` and subject is
+  `principal:<target_id>`, as for rotate. Detail is
   `credential=<id> from=<old UTC timestamp> to=<new UTC timestamp>` with
   canonical milliseconds. The row contains no bearer, hash or room name.
   A refusal writes no credential change or renewal audit. Existing
@@ -115,16 +124,16 @@ its merge target as `SCHEMA_COMPAT_BASE` and require both
 ## 3. Store and voice enforcement
 
 `Store.RenewCredential` uses `withImmediateTx`. Recheck the actor before
-reading the target and its principal. Apply owner masking, agent grant
-coverage and eligibility checks in that transaction. Use `credentialNow()`
-at millisecond precision just before the update. Require an enabled
-principal and a current, full, unrevoked
+reading the target and its principal. Apply owner masking, issuer-or-self
+authorization, agent grant coverage and eligibility checks in that
+transaction. Use `credentialNow()` at millisecond precision just before the
+update. Require an enabled principal and a current, full, unrevoked
 credential with `expires_at > now`, `renew_ms IS NULL` and `idle_ms IS NULL`.
-Update `expires_at` and `issued_by` for that ID, guarding on the old expiry as
-read, `expires_at > now`, `revoked_at IS NULL`, fixed-expiry shape and an
-enabled, current principal. Require one affected row. Roll back on a failed
-guard or audit insert. A revoke that obtains the lock first makes renewal fail.
-A revoke that follows a successful renewal still ends the credential normally.
+Update only `expires_at` for that ID, guarding on the old expiry as read,
+`expires_at > now`, `revoked_at IS NULL`, fixed-expiry shape and an enabled,
+current principal. Require one affected row. Roll back on a failed guard or
+audit insert. A revoke that obtains the lock first makes renewal fail. A
+revoke that follows a successful renewal still ends the credential normally.
 
 The new deadline uses `credentials.expires_at` from migration `6 credentials`.
 The audit row uses the existing text columns from `1 baseline`. Both kinds of
@@ -136,12 +145,11 @@ the same PR and preserve reads of old rows. Append a uniquely named,
 lower-snake-case migration to `namedMigrations` and run
 `go generate ./internal/server/store` to append its
 `<number> <name> unreleased` lock entry in order.
-`issued_by` becomes the renewing caller; `self_made`, auth generation, token
-hash and credential ID stay intact. Holder rows, socket bindings and
-private-call endpoints still refer to that ID. The request does not invoke
-`credentialRevoked` or emit a voice or credential event. The DM and private-call
-authorization and expiry paths continue to use the current row and its
-self-made provenance.
+`issued_by`, `self_made`, auth generation, token hash and credential ID stay
+intact. Holder rows, socket bindings and private-call endpoints still refer
+to that ID. The request does not invoke `credentialRevoked` or emit a voice
+or credential event. The DM and private-call authorization and expiry paths
+continue to use the current row and its original provenance.
 
 The voice sweep’s first read can see the old deadline in SQLite while a
 renewal commits. For a `credential_expired` candidate, re-run the holder

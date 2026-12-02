@@ -55,11 +55,16 @@ func TestAuthorityWritesRequirePermissionInTx(t *testing.T) {
 				return err
 			}},
 		{"credential renew", schema.PermActAsMembers, []schema.Permission{schema.PermActAsMembers}, false,
-			func(t *testing.T, e env, actor string, _ int64) error {
+			func(t *testing.T, e env, actor string, actorID int64) error {
 				oldExpiry := time.Now().Add(time.Hour)
 				c, _, err := e.f.s.CreateCredential(e.f.ctx, "system", fresh(t, e).ID, "x", &oldExpiry)
 				if err != nil {
 					t.Fatal(err)
+				}
+				if actorID != 0 {
+					if _, err := e.f.s.db.ExecContext(e.f.ctx, "UPDATE credentials SET issued_by = ? WHERE id = ?", actorID, c.ID); err != nil {
+						t.Fatal(err)
+					}
 				}
 				_, err = e.f.s.RenewCredential(e.f.ctx, actor, c.ID, time.Now().Add(2*time.Hour))
 				return err
