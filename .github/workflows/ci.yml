@@ -1053,13 +1053,16 @@ jobs:
   # which report separately (docs/design/macos-desktop.md section 13, "never a
   # gate on Linux work"). It runs even when one of them failed, so the failure
   # is reported here rather than as a skipped check. changes itself is not
-  # judged: if it fails, code is unset and every job runs in full.
+  # judged: if it fails, code is unset and every code job runs in full (the
+  # spikes skip, which the verdict rejects: see b below).
   #
   # What each job may do other than succeed is in scripts/ci-gate-verdict.sh,
   # a table keyed by job name (tested by scripts/ci-gate-verdict-test.sh):
   #   a  every code change (if: code != 'false'): skipped only when docs-only.
-  #   b  ios-spike, android-spike: skipped only when their changes output
-  #      (ios, android) is not 'true'.
+  #   b  ios-spike, android-spike: skipped only when changes succeeded and its
+  #      output (ios, android) is not 'true'. If changes failed their outputs
+  #      are unset and they skip, so the verdict fails: changes itself is not
+  #      judged, but a skip that depends on it is.
   #   c  desktop-deb-touched: push only; skipped on a pull request.
   #   d  dogfood-check: push, or a pull request labelled approval-path.
   #   e  desktop-deb: a manual run, or a push whose touched job says build.
@@ -1412,8 +1415,9 @@ jobs:
   # its inputs (above): a development package (no tag), built and checked by
   # scripts/desktop-deb-test.sh in full mode. Not on pull requests, because of
   # the Rust build's cost (the lifecycle test below adds a container and an
-  # apt run to it: no reason to put either on every PR); not in `check`'s
-  # needs, because it is often skipped. A manual run (workflow_dispatch)
+  # apt run to it: no reason to put either on every PR). It is in `check`'s
+  # needs (#2369): skipped is accepted on a pull request and on a push whose
+  # touched job said build=false, never on a push that builds. A manual run (workflow_dispatch)
   # always builds, to test a branch. A passing run is a build check, not
   # acceptance (#1603).
   desktop-deb:
@@ -1784,6 +1788,7 @@ jobs:
     # dogfood-check.
     if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'approval-path')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

@@ -9,8 +9,9 @@
 #   APPROVAL_PATH  "true" when the pull request carries the approval-path
 #                  label (default false)
 # Output: one "job: result (why)" line per offender on stdout; exit 1 if any,
-# 0 if none. `changes` is not judged: when it fails, its outputs are unset and
-# every job runs in full (and is judged here).
+# 0 if none. `changes` is not judged itself: when it fails, its outputs are
+# unset, the code jobs run in full (and are judged here) and the spikes skip,
+# which is rejected (class b).
 #
 # Only `success` passes unless a skip is allowed for the job's class. A
 # cancelled, failed or timed-out job never passes. A job missing from the
@@ -21,7 +22,8 @@
 # Classes (docs-only = changes.outputs.code == "false"):
 #   a  runs on every non-docs run: skipped only when docs-only.
 #   b  runs only when a path filter output says its area changed
-#      (changes.outputs.<area>): skipped only when that output is not "true".
+#      (changes.outputs.<area>): skipped only when changes succeeded and that
+#      output is not "true" (a failed changes leaves it unset: fail).
 #   c  push (or manual run) only: skipped on a pull request, must succeed on
 #      a push.
 #   d  push, or a pull request labelled approval-path: skipped on a pull
@@ -71,7 +73,8 @@ bad=$(jq -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
        elif $class == "a" then (if $docs then empty else "\($job): skipped (runs on every code change)" end)
        elif $class == "b" then
          (($job | sub("-spike$"; "")) as $area
-          | if ($needs.changes.outputs[$area] // "") == "true" then "\($job): skipped (its area changed)" else empty end)
+          | if ($needs.changes.result // "") != "success" then "\($job): skipped (changes did not succeed, so its area is unknown)"
+            elif ($needs.changes.outputs[$area] // "") == "true" then "\($job): skipped (its area changed)" else empty end)
        elif $class == "c" then (if $event == "push" then "\($job): skipped (must run on a push)" else empty end)
        elif $class == "d" then (if $event == "push" or $label == "true" then "\($job): skipped (must run on a push or an approval-path PR)" else empty end)
        else
