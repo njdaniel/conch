@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -34,6 +35,75 @@ func TestAddDMFileQuota(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestUploadTotalQuotaConcurrent(t *testing.T) {
+	const (
+		uploads  = 12
+		size     = 4
+		maxTotal = 10
+	)
+	ctx := context.Background()
+	run := func(t *testing.T, s *Store, uploader int64, upload func(int) error) {
+		t.Helper()
+		start := make(chan struct{})
+		errs := make([]error, uploads)
+		var wg sync.WaitGroup
+		for i := range uploads {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[i] = upload(i)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		succeeded := 0
+		for i, err := range errs {
+			switch {
+			case err == nil:
+				succeeded++
+			case !errors.Is(err, ErrUploadQuota):
+				t.Errorf("upload %d = %v, want success or ErrUploadQuota", i, err)
+			}
+		}
+		if succeeded > maxTotal/size {
+			t.Errorf("%d uploads succeeded, want at most %d", succeeded, maxTotal/size)
+		}
+		total, err := s.TotalUploadBytes(ctx, uploader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total > maxTotal {
+			t.Errorf("stored total = %d, want at most %d", total, maxTotal)
+		}
+		if want := int64(succeeded) * size; total != want {
+			t.Errorf("stored total = %d, want %d for the successful uploads", total, want)
+		}
+	}
+
+	t.Run("channel", func(t *testing.T) {
+		f := newAudienceFixture(t)
+		run(t, f.s, f.alice.ID, func(i int) error {
+			_, err := f.s.InsertFile(ctx, NewFile{ChannelID: f.ch.ID, UploaderID: f.alice.ID,
+				Filename: fmt.Sprintf("%d.png", i), MediaType: "image/png", Size: size, SHA256: fmt.Sprintf("%064x", i+1),
+				Quota: UploadQuota{MaxTotalBytes: maxTotal}})
+			return err
+		})
+	})
+	t.Run("dm", func(t *testing.T) {
+		f := newDMFixture(t)
+		c := f.openPair(t, f.alice, f.bob)
+		now := f.now
+		run(t, f.s, f.alice.ID, func(i int) error {
+			_, err := f.s.AddDMFile(ctx, NewDMFile{ConversationID: c.ID, UploaderID: f.alice.ID,
+				Filename: fmt.Sprintf("%d.png", i), MediaType: "image/png", Size: size, SHA256: fmt.Sprintf("%064x", i+1),
+				Quota: UploadQuota{MaxTotalBytes: maxTotal}}, now)
+			return err
+		})
+	})
 }
 
 func TestPendingUploadsCountChannelAndDMFilesUntilAttached(t *testing.T) {

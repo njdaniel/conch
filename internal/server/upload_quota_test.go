@@ -379,3 +379,34 @@ func TestAgentAtQuotaIsRefusedBeforeTheBody(t *testing.T) {
 		t.Fatal("the refusal waited for the body")
 	}
 }
+
+func TestMCPPostMessageAttachmentsTotalQuota(t *testing.T) {
+	f := newAgentUploadFixture(t)
+	const size = 64
+	f.srv.cfg.MaxTotalUploadBytes = size
+	f.grant(t, "aria")
+	first := pngOfSize(size, 'a')
+	posted(t, f.mcpCall(t, f.p("aria").token, "post_message", postWith(
+		attachment("first.png", schema.MediaTypePNG, first))))
+	messages := f.messageCount(t)
+
+	out := f.mcpCall(t, f.p("aria").token, "post_message", postWith(
+		attachment("second.png", schema.MediaTypePNG, pngOfSize(size, 'b'))))
+	if out.status != http.StatusOK || !out.isError || out.code != quotaCode {
+		t.Fatalf("post_message over the total cap = %s, want the tool error %s (%s)", out.result(), quotaCode, out.body)
+	}
+
+	res := f.upload(t, "aria", "rest.png", schema.MediaTypePNG, pngOfSize(size, 'c'))
+	var restErr schema.Error
+	if res.status != http.StatusTooManyRequests || json.Unmarshal(res.body, &restErr) != nil ||
+		restErr.Code != out.code || restErr.Message != errUploadQuota.Message {
+		t.Errorf("REST upload over the same cap = %s, want 429 and the MCP tool error %s", res, out.code)
+	}
+	if got := f.messageCount(t); got != messages {
+		t.Errorf("the refused post stored %d message(s)", got-messages)
+	}
+	if got := f.countFiles(t); got != 1 {
+		t.Errorf("files after the refused post = %d, want only the first upload", got)
+	}
+	f.assertDisk(t, first)
+}
