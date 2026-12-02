@@ -2,12 +2,12 @@
 # docs/design/release-engineering/00-design.md §3.3). Neither gates anything:
 # no pull request or release waits on this workflow.
 #
-#   quarantined   nightly: every test on ci/quarantine.yml, which the gating
-#                 jobs in ci.yml skip, run on its own (scripts/quarantine-run.sh),
-#                 with a pass or fail per entry in the run's summary. Red when
-#                 any of them failed or is no longer found. Desktop e2e entries
-#                 are the exception: they need desktop-voice-check's LiveKit and
-#                 helper harness, so that regular job reports their skips instead.
+#   quarantined   nightly: the tests on ci/quarantine.yml, which the gating
+#                 jobs in ci.yml skip, run individually where supported (scripts/quarantine-run.sh),
+#                 with a result per entry in the run's summary. Red when any
+#                 test fails, cannot be found or did not run. Desktop e2e entries
+#                 are reported as not run because they need desktop-voice-check's
+#                 LiveKit and helper harness. That regular job reports their skips.
 #   flake-report  weekly (Mondays): the first-attempt failure rate of each
 #                 ci.yml job on main over the last 7 days
 #                 (scripts/flake-report.sh), in the run's summary.

@@ -3,8 +3,8 @@
 #
 # A re-run that passes means a `Flake:` issue the same day. A second sighting
 # of the same flake puts the test here: the gating CI jobs then skip it, and
-# the nightly workflow .github/workflows/quarantine.yml runs only the tests
-# listed here and reports each one's pass or fail. An entry older than 14
+# the nightly workflow .github/workflows/quarantine.yml reports each listed
+# test's result after attempting to run it. An entry older than 14
 # days blocks the next release unless it carries a waiver naming Nick, and an
 # entry whose issue is closed fails `make check`: fix the test, then remove
 # its entry in the same PR that closes the issue.
@@ -18,10 +18,12 @@
 #                         by " > ": web/src/chat/list.test.tsx > list > scrolls
 #                         (file and name must both match)
 #             desktop-vitest
-#                         the same form under desktop/tests:
+#                         the same form under desktop/tests/unit or desktop/tests/e2e:
 #                         desktop/tests/unit/list.test.ts > list > scrolls
-#                         (file and name must both match; the nightly run covers
-#                         unit entries, while desktop-voice-check reports e2e skips)
+#                         (file and name must both match a Vitest test. The nightly
+#                         run covers unit entries and fails if any e2e entry is
+#                         listed, reporting it as not run. Desktop-voice-check
+#                         reports e2e skips.)
 #             playwright  the spec file, then each describe title and the test
 #                         title, joined by " > ", as `playwright test --list`
 #                         shows them: web/e2e/chat.spec.ts > chat > sends a message

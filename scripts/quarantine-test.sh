@@ -4,7 +4,7 @@
 # quarantine-check.sh (expired, waived, bad entry, closed issue, and failing
 # closed under CI), quarantine-run.sh and flake-report.sh. The lists and the
 # tree their tests are looked up in are fixtures in a temporary directory; gh,
-# go and npx are local stubs, so this never contacts GitHub or runs a test.
+# go, Vitest and npx are local stubs, so this never contacts GitHub or runs a test.
 set -euo pipefail
 source_root=$(cd "$(dirname "$0")/.." && pwd)
 q="$source_root/scripts/quarantine.sh"
@@ -30,6 +30,34 @@ printf 'package pkg\n\nimport "testing"\n\nfunc TestStable(t *testing.T) {}\n\nf
 : >"$tree/desktop/tests/e2e/voice-live.test.ts"
 : >"$tree/web/e2e/chat.spec.ts"
 git -C "$tree" init -q
+
+mkdir -p "$tree/desktop/node_modules/.bin"
+cat >"$tree/desktop/tests/listQuarantineTests.ts" <<'STUB'
+import { realpathSync } from 'node:fs';
+
+if (process.env.CONCH_QUARANTINE_DESKTOP_VITEST || process.argv[2] !== 'tests/unit/list.test.ts') {
+  throw new Error('unexpected unit collection');
+}
+const file = realpathSync(process.argv[2]);
+console.log(JSON.stringify([
+  { file, name: 'list > scrolls' },
+  { file, name: 'list > scrolls on Windows' },
+  { file: `${file}.other`, name: 'list > scrolls slowly' },
+]));
+STUB
+cat >"$tree/desktop/node_modules/.bin/vitest" <<'STUB'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -z ${CONCH_QUARANTINE_DESKTOP_VITEST:-} && $1 == list && $3 == --config && $6 == --silent && $7 == --json && $# == 7 ]]
+case "$4 $5 $2" in
+    'vitest.e2e.config.ts --static-parse tests/e2e/voice-live.test.ts')
+        name='voice > nested > hangs up both helpers' ;;
+    *) echo "vitest stub: unexpected: $*" >&2; exit 1 ;;
+esac
+jq -n --arg file "$(pwd -P)/$2" --arg name "$name" \
+    '[{file: $file, name: $name}, {file: ($file + ".other"), name: "list > scrolls slowly"}]'
+STUB
+chmod +x "$tree/desktop/node_modules/.bin/vitest"
 
 # gh: issue states from $tmp/issues ("NUMBER STATE" per line); an issue not
 # listed fails as a missing one would; $tmp/signed-out makes auth status fail.
@@ -82,7 +110,25 @@ write entry go TestStable 10 2026-11-30
 expect_check 0 'OK (1 quarantined)' 'fresh go entry'
 
 write entry desktop-vitest 'desktop/tests/unit/list.test.ts > list > scrolls' 10 2026-11-30
-expect_check 0 'OK (1 quarantined)' 'fresh desktop-vitest entry'
+CONCH_QUARANTINE_DESKTOP_VITEST=x expect_check 0 'OK (1 quarantined)' 'fresh desktop-vitest entry'
+
+write entry desktop-vitest 'desktop/tests/unit/list.test.ts > list > scrolls on Windows' 10 2026-11-30
+expect_check 0 'OK (1 quarantined)' 'desktop Windows-only title exists in collected tests'
+
+write entry desktop-vitest 'desktop/tests/unit/list.test.ts > list > scrolls on Windows again' 10 2026-11-30
+expect_check 1 'no matching Vitest test' 'desktop Windows-only title does not exist'
+
+write entry desktop-vitest 'desktop/tests/unit/list.test.ts > list > scrolls slowly' 10 2026-11-30
+expect_check 1 'no matching Vitest test' 'desktop unit title exists in a different file'
+
+write entry desktop-vitest 'desktop/tests/e2e/voice-live.test.ts > voice > nested > hangs up both helpers' 10 2026-11-30
+expect_check 0 'OK (1 quarantined)' 'desktop e2e full title exists'
+
+write entry desktop-vitest 'desktop/tests/e2e/voice-live.test.ts > voice > nested > hangs up both callers' 10 2026-11-30
+expect_check 1 'no matching Vitest test' 'desktop e2e test title was misspelled'
+
+write entry desktop-vitest 'desktop/tests/e2e/voice-live.test.ts > voice > hangs up both helpers' 10 2026-11-30
+expect_check 1 'no matching Vitest test' 'desktop e2e title omits a describe'
 
 write entry go TestStable 10 2026-11-17
 expect_check 0 'OK (1 quarantined)' 'exactly 14 days'
@@ -156,7 +202,10 @@ bad 'issue not a number' 'issue "#10" is not an issue number' "$(printf 'quarant
 bad 'date format' 'since "1 Dec" is not a YYYY-MM-DD date' "$(printf 'quarantine:\n'; entry go TestStable 10 '1 Dec')"
 bad 'go subtest' 'is not a top-level test name' "$(printf 'quarantine:\n'; entry go TestStable/sub 10 2026-11-30)"
 bad 'vitest without a name' 'is not "web/<file>.test.ts > <name>"' "$(printf 'quarantine:\n'; entry vitest web/src/list.test.ts 10 2026-11-30)"
-bad 'desktop vitest without a name' 'is not "desktop/tests/<file>.test.ts > <name>"' "$(printf 'quarantine:\n'; entry desktop-vitest desktop/tests/unit/list.test.ts 10 2026-11-30)"
+desktop_id_error='must use "desktop/tests/unit/<file>.test.ts > <name>" or "desktop/tests/e2e/<file>.test.ts > <name>"'
+bad 'desktop vitest without a name' "$desktop_id_error" "$(printf 'quarantine:\n'; entry desktop-vitest desktop/tests/unit/list.test.ts 10 2026-11-30)"
+bad 'desktop vitest integration test' "$desktop_id_error" "$(printf 'quarantine:\n'; entry desktop-vitest 'desktop/tests/integration/voice.test.ts > joins' 10 2026-11-30)"
+bad 'desktop vitest path escapes unit' "$desktop_id_error" "$(printf 'quarantine:\n'; entry desktop-vitest 'desktop/tests/unit/../integration/voice.test.ts > joins' 10 2026-11-30)"
 bad 'playwright outside e2e' 'is not "web/e2e/<file>.spec.ts > <title>"' "$(printf 'quarantine:\n'; entry playwright 'web/src/a.spec.ts > x' 10 2026-11-30)"
 bad 'unknown field' 'unknown field "owner"' "$(printf 'quarantine:\n'; entry go TestStable 10 2026-11-30; printf '    owner: me\n')"
 bad 'field twice' 'field "issue" given twice' "$(printf 'quarantine:\n'; entry go TestStable 10 2026-11-30; printf '    issue: 11\n')"
@@ -208,6 +257,8 @@ expect_eq 'go skip pattern' "$go_skip" '^(TestStable|TestOther)$'
 expect_eq 'vitest skip ids' "$("$q" skip vitest)" 'src/list.test.ts > list (wide) > scrolls to $end
 src/list.test.ts > a.b+c?'
 expect_eq 'desktop-vitest skip ids' "$("$q" skip desktop-vitest)" 'tests/unit/list.test.ts > list > scrolls'
+sed 's/$/\r/' "$list" >"$tmp/quarantine-crlf.yml"
+expect_eq 'desktop-vitest skip ids from CRLF' "$(QUARANTINE_FILE="$tmp/quarantine-crlf.yml" bash "$q" skip desktop-vitest)" 'tests/unit/list.test.ts > list > scrolls'
 T='(?: @[^ ]+)*'
 expect_eq 'playwright skip pattern' "$pw_skip" "^ ?[^ ]+$T (?:chat\\.spec\\.ts$T chat$T sends \\[1\\/2\\]$T|sub\\/voice\\.spec\\.ts$T joins$T)\$"
 expect_eq 'go run pattern' "$("$q" run-regex go TestStable)" '^TestStable$'
@@ -318,6 +369,14 @@ done
 [[ -f $tmp/logs/4-vitest.json ]] || fail 'quarantine-run: the vitest report is not under the absolute QUARANTINE_LOGS'
 [[ -f $tmp/logs/5-desktop-vitest.json ]] || fail 'quarantine-run: the desktop vitest report is not under the absolute QUARANTINE_LOGS'
 expect_eq 'quarantine-run: playwright output directory' "$(cat "$tmp/pw-output" 2>/dev/null)" "$tmp/logs/7-playwright-results"
+
+# Run the same pipefail pipeline as the nightly workflow with only an unrun entry.
+write entry desktop-vitest 'desktop/tests/e2e/voice-live.test.ts > voice > joins' 10 2026-11-30
+rc=0
+QUARANTINE_LOGS="$tmp/e2e-logs" "$source_root/scripts/quarantine-run.sh" 2>"$tmp/e2e-stderr" | tee "$tmp/summary" >/dev/null || rc=$?
+expect_eq 'quarantine-run: nightly status with only an unrun desktop e2e entry' "$rc" 1
+grep -Fq 'voice > joins` | #10 | 2026-11-30 | not run |' "$tmp/summary" || fail 'quarantine-run: summary lacks the unrun desktop e2e entry'
+grep -Fq 'needs the live desktop-voice-check harness' "$tmp/e2e-logs/1-desktop-vitest.log" || fail 'quarantine-run: missing the reason the desktop e2e entry did not run'
 
 # --- the flake report, over a stubbed gh -------------------------------------
 

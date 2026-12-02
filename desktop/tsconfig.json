@@ -17,6 +17,6 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["main", "preload", "shared", "build", "tests/unit", "tests/fixtures", "tests/integration", "tests/testQuarantine.ts", "*.config.ts"],
+  "include": ["main", "preload", "shared", "build", "tests/unit", "tests/fixtures", "tests/integration", "tests/*.ts", "*.config.ts"],
   "exclude": ["out", "dist", "node_modules"]
 }

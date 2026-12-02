@@ -2,7 +2,7 @@
 # The nightly quarantined run (issue #2367): runs each supported test on the
 # flake quarantine list, ci/quarantine.yml, on its own, and prints a markdown
 # table of results. .github/workflows/quarantine.yml runs it; it gates nothing.
-# Exit status 1 when any listed test failed or was not found.
+# Exit status 1 when any listed test failed, was not found or did not run.
 #
 #   quarantine-run.sh [SUITE...]   only these suites (go, vitest, desktop-vitest,
 #                                  playwright); all of them by default
@@ -11,7 +11,8 @@
 # web/node_modules for vitest and playwright; desktop/node_modules for
 # desktop-vitest; and for playwright the pinned Chromium and what `make web-e2e`
 # needs. Only desktop/tests/unit entries run here: desktop e2e needs the live
-# desktop-voice-check harness, which reports those quarantine skips instead.
+# desktop-voice-check harness. Those entries are reported as not run and fail
+# this job. The regular desktop-voice-check job reports its quarantine skips.
 # The gating jobs' skip variables (CONCH_QUARANTINE_VITEST,
 # CONCH_QUARANTINE_DESKTOP_VITEST, CONCH_QUARANTINE_PLAYWRIGHT) must not be set
 # here: they would skip the very tests this runs, so this unsets them.
@@ -94,7 +95,7 @@ while IFS=$'\t' read -r suite test issue since _; do
             fi
             ;;
     esac
-    [[ $result == pass || $result == 'not run' ]] || failed=1
+    [[ $result == pass ]] || failed=1
     echo "quarantine-run: $suite $test: $result (log $log)" >&2
     rows+="| $suite | \`${test//|/\\|}\` | #$issue | $since | $result |"$'\n'
 done <<<"$list"
@@ -105,7 +106,7 @@ if ((n == 0)); then
     echo "Nothing is quarantined (ci/quarantine.yml)."
     exit 0
 fi
-echo "Each test on ci/quarantine.yml, run on its own, except desktop e2e: its live desktop-voice-check reports that quarantine skip instead. A test that passes here night after night is a candidate to leave the list; one that fails is still flaky or broken (see its issue)."
+echo 'Each test on ci/quarantine.yml runs on its own. Desktop e2e entries need the live desktop-voice-check harness and make this run fail with a “not run” result. The regular desktop-voice-check job reports its quarantine skips. A test that passes here night after night is a candidate to leave the list. A test that fails is still flaky or broken (see its issue).'
 echo
 echo "| Suite | Test | Issue | Since | Result |"
 echo "|---|---|---|---|---|"

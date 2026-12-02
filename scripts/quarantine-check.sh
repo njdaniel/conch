@@ -3,7 +3,8 @@
 # docs/design/release-engineering/00-design.md §3.3), in `make check` and in
 # the release skill's preconditions. It fails when:
 #   - an entry of ci/quarantine.yml is malformed (scripts/quarantine.sh), or
-#     names a test that is not there (no such Go test function, no such file);
+#     names a test that is not there (no such Go test function, no such file,
+#     or no matching full test name in the desktop Vitest list);
 #   - an entry is older than 14 days and has no waiver naming Nick
 #     ("waiver: Nick: <why>");
 #   - an entry's issue is closed, or cannot be read: fix the test and drop its
@@ -16,6 +17,7 @@
 # check is skipped with a warning on stderr and the rest still runs; the
 # release precondition needs it run. QUARANTINE_TODAY (YYYY-MM-DD) and
 # QUARANTINE_ROOT (the tree the test ids are looked up in) are for the tests.
+# Desktop Vitest entries need jq and the dependencies from npm ci in desktop/.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -48,6 +50,33 @@ go_tests=''
 go_listed=0
 list_go_tests() {
     ((go_listed)) || { go_tests=$(git -C "$root" ls-files -co --exclude-standard -- '*_test.go'); go_listed=1; }
+}
+
+check_desktop_test() {
+    local file=${1%% > *} name=${1#* > } what=$2 desktop tests
+    local -a collect
+    if [[ ! -f $root/$file ]]; then
+        fail "$what: no file $file"
+        return
+    fi
+    desktop=$(cd "$root/desktop" && pwd -P)
+    if [[ ! -x $desktop/node_modules/.bin/vitest ]]; then
+        fail "$what: run npm ci in desktop/ before checking desktop Vitest entries"
+        return
+    fi
+    # Collect unit tests to resolve parameterized and skipped titles. Live tests use
+    # Vitest's static parser because their imports require the voice harness.
+    if [[ $file == desktop/tests/e2e/* ]]; then
+        collect=(node_modules/.bin/vitest list "${file#desktop/}" --config vitest.e2e.config.ts --static-parse --silent --json)
+    else
+        collect=(node tests/listQuarantineTests.ts "${file#desktop/}")
+    fi
+    if ! tests=$(cd "$desktop" && unset CONCH_QUARANTINE_DESKTOP_VITEST && "${collect[@]}") || [[ -z $tests ]]; then
+        fail "$what: could not list tests in $file"
+    elif ! jq -e --arg file "$desktop/${file#desktop/}" --arg name "$name" \
+        'any(.[]; .file == $file and .name == $name)' <<<"$tests" >/dev/null; then
+        fail "$what: no matching Vitest test in $file"
+    fi
 }
 
 n=0
@@ -85,7 +114,8 @@ while IFS=$'\t' read -r suite test issue since waiver; do
             fi
             [[ -n $found ]] || fail "$what: no Go test function $test in the tree"
             ;;
-        vitest | desktop-vitest | playwright)
+        desktop-vitest) check_desktop_test "$test" "$what" ;;
+        vitest | playwright)
             f=${test%% > *}
             [[ -f $root/$f ]] || fail "$what: no file $f"
             ;;

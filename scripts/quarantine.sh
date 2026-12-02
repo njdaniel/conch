@@ -50,7 +50,7 @@ entries() {
             if (v ~ /"/) err(line, "a value with a double quote must be wrapped in double quotes, and hold no other")
             return v
         }
-        function finish(   t, s, k) {
+        function finish(   t, s, k, path) {
             if (!open) return
             open = 0
             for (k in req) if (!(k in f)) err(start, "entry has no " k)
@@ -61,7 +61,11 @@ entries() {
             if ("waiver" in f && f["waiver"] !~ /^[^:]+: *[^ ]/) err(start, "waiver \"" f["waiver"] "\" is not \"who: why\"")
             if (s == "go" && t !~ /^(Test|Fuzz)[A-Za-z0-9_]*$/) err(start, "go test \"" t "\" is not a top-level test name (TestName)")
             if (s == "vitest" && t !~ /^web\/[^ ]+\.test\.tsx? > ./) err(start, "vitest test \"" t "\" is not \"web/<file>.test.ts > <name>\"")
-            if (s == "desktop-vitest" && t !~ /^desktop\/tests\/[^ ]+\.test\.ts > ./) err(start, "desktop-vitest test \"" t "\" is not \"desktop/tests/<file>.test.ts > <name>\"")
+            if (s == "desktop-vitest") {
+                path = t; sub(/ > .*/, "", path)
+                if (t !~ /^desktop\/tests\/(unit|e2e)\/([^ /]+\/)*[^ /]+\.test\.ts > ./ || path ~ /\/\.\.?\//)
+                    err(start, "desktop-vitest test \"" t "\" must use \"desktop/tests/unit/<file>.test.ts > <name>\" or \"desktop/tests/e2e/<file>.test.ts > <name>\"")
+            }
             if (s == "playwright" && t !~ /^web\/e2e\/[^ ]+\.spec\.ts > ./) err(start, "playwright test \"" t "\" is not \"web/e2e/<file>.spec.ts > <title>\"")
             if ((s, t) in seen) err(start, "test \"" t "\" is listed twice (also line " seen[s, t] ")")
             seen[s, t] = start
@@ -69,6 +73,7 @@ entries() {
             delete f
         }
         BEGIN { req["test"]; req["suite"]; req["issue"]; req["since"]; known["waiver"]; for (k in req) known[k] }
+        { sub(/\r$/, "") }
         /\t/ { err(FNR, "tab character"); next }
         /^[ ]*(#.*)?$/ { next }
         !header {

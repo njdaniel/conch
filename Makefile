@@ -36,13 +36,15 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check actions-pinned release-no-cache go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check quarantine-check merge-queue-test web-check desktop-check
+check: fmt-check invisible-check actions-pinned release-no-cache go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check merge-queue-test web-check desktop-check
+	$(MAKE) quarantine-check
 
 # The flake quarantine (issue #2367): ci/quarantine.yml's entries are well
 # formed, name tests that exist, are at most 14 days old unless Nick waived
 # them, and name open issues (checked with gh when it is signed in; without it
 # that part is skipped and says so). The scripts' own tests run first, with a
 # stubbed gh. The release skill runs the check as a precondition too.
+# Desktop Vitest entries need desktop/node_modules from npm ci in desktop-check.
 quarantine-check:
 	./scripts/quarantine-test.sh
 	./scripts/quarantine-check.sh
@@ -169,7 +171,7 @@ web-e2e-heavy:
 # without it this fails and names that version, it does not skip.
 DESKTOP_NODE = $(shell cat desktop/.nvmrc)
 DESKTOP_NODE_BIN = $(HOME)/.nvm/versions/node/v$(DESKTOP_NODE)/bin
-desktop-node desktop-check desktop-build desktop-deb desktop-smoke desktop-voice-it desktop-voice-e2e: export PATH := $(if $(wildcard $(DESKTOP_NODE_BIN)/node),$(DESKTOP_NODE_BIN):)$(PATH)
+desktop-node desktop-check desktop-build desktop-deb desktop-smoke desktop-voice-it desktop-voice-e2e quarantine-check: export PATH := $(if $(wildcard $(DESKTOP_NODE_BIN)/node),$(DESKTOP_NODE_BIN):)$(PATH)
 
 desktop-node:
 	@v=$$(node --version 2>/dev/null) || { echo "desktop: FAIL: Node.js is not installed; install Node $(DESKTOP_NODE) (desktop/.nvmrc)"; exit 1; }; \
