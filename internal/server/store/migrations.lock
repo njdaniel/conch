@@ -60,3 +60,4 @@
 60 agent_access_sweep v0.1.0-alpha.24
 61 dm_file_expiry unreleased
 62 channel_file_autoincrement unreleased
+63 kept_operator_sign_in unreleased

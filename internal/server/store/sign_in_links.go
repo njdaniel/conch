@@ -111,8 +111,9 @@ var (
 	// not a member who may be given a link: an agent, an operator, a guest,
 	// a hidden or a disabled principal.
 	ErrDeviceLinkNotAllowed = errors.New("store: only a member makes a device link")
-	// ErrReauthRequired is a device link asked for on a credential that
-	// holds no recent-password proof, or one that is not the caller's.
+	// ErrReauthRequired means the caller's credential must hold a standing
+	// proof of recent authentication for this write. A device link asked for
+	// on a credential that is not the caller's also returns this error.
 	ErrReauthRequired = errors.New("store: a recent password proof is required")
 	// ErrTooManyDeviceLinks is a device link asked for by a member who
 	// already holds schema.MaxOpenDeviceLinks open ones.
@@ -666,7 +667,7 @@ func (s *Store) CreateDeviceLink(ctx context.Context, actor string, principalID,
 		case err != nil:
 			return err
 		}
-		owner, stands, err := recentAuthTx(ctx, tx, credentialID, now)
+		owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
 		if err != nil {
 			return err
 		}

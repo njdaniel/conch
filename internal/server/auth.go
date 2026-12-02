@@ -366,7 +366,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		// guest's, an operator's browser session); opening a socket does
 		// not, and nothing on an open socket does (issue #705, review F5),
 		// so a stolen token kept alive by a ping loop still runs out.
-		if cred.IdleBounded && !isSocketRoute(pattern) {
+		if cred.IdleBounded && !cred.Kept && !isSocketRoute(pattern) {
 			s.store.NoteGuestUse(r.Context(), cred.ID)
 		}
 		ctx := withRequestCredential(withCredentialID(withCaller(r.Context(), principal), cred.ID), cred)
