@@ -304,8 +304,8 @@ func (s *Store) RenamePrincipal(ctx context.Context, actor string, id int64, nam
 // renames only itself, within selfLim, and renaming someone else is
 // ErrManageMembersRequired, decided before the target is read, so a refused
 // caller learns nothing of it. actorID 0 is RenamePrincipal with no limits.
-func (s *Store) RenamePrincipalAs(ctx context.Context, actor string, actorID, id int64, name string, selfLim RenameLimits, now time.Time, forbidOwner bool) (RenameResult, error) {
-	return s.renamePrincipal(ctx, actor, actorID, id, name, selfLim, false, now, forbidOwner)
+func (s *Store) RenamePrincipalAs(ctx context.Context, actor string, actorID, id int64, name string, selfLim RenameLimits, now time.Time, forbidOwner ...bool) (RenameResult, error) {
+	return s.renamePrincipal(ctx, actor, actorID, id, name, selfLim, false, now, len(forbidOwner) > 0 && forbidOwner[0])
 }
 
 // renamePrincipal is both: with limitsAlways the limits bind whoever
@@ -327,7 +327,11 @@ func (s *Store) renamePrincipal(ctx context.Context, actor string, actorID, id i
 		if err != nil {
 			return err
 		}
-		if err := ownerProtectedTx(ctx, tx, id, forbidOwner); err != nil {
+		forbid, err := forbidOwnerTx(ctx, tx, actor, forbidOwner)
+		if err != nil {
+			return err
+		}
+		if err := ownerProtectedTx(ctx, tx, id, forbid); err != nil {
 			return err
 		}
 		out.From = p.Name
