@@ -28,8 +28,8 @@
 #      a push.
 #   d  push, or a pull request labelled approval-path: skipped on a pull
 #      request without the label, must succeed on a push or with the label.
-#   e  desktop-deb: runs on a manual run and on a push whose touched-paths
-#      job said build=true; skipped on a pull request, and on a push when
+#   e  desktop-deb: runs on a manual run and on a push when desktop inputs
+#      changed or are unknown; skipped on a pull request, and on a push when
 #      desktop-deb-touched.outputs.build is "false".
 #
 #   job                  class  reason
