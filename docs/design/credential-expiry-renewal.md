@@ -1,6 +1,6 @@
 # Credential expiry renewal
 
-**Status** — Proposed for Nick’s schema sign-off on [issue #2385](https://github.com/njdaniel/conch/issues/2385).
+**Status** — Accepted by Nick on 2026-12-02 ("merge 2411 and 2412 with your recommendations"), [issue #2385](https://github.com/njdaniel/conch/issues/2385). The decisions are in §7.
 **Baseline** — `69d04295`, 2026-12-02. Credential REST bodies use V1, audit
 exports use `conch.audit_event.v1`, and the SQLite migration lock ends at 61.
 
@@ -208,7 +208,15 @@ applies.
 | Isolation | Register the POST in `e2e/isolation/matrix.go` `matrixRows` and verify a B member cannot renew A’s credential by ID. `restricted.go` `restrictedPhase` covers lack of `act_as_members`. Extend `aiadmin.go` `actAsCannotEscalateRow` with an owner-issued fixed-expiry agent credential. Assert refusals leave expiry intact. Use `dmrows.go` and `callrows.go` to verify the same access with a renewed self-made credential and the same refusals with a renewed act-as credential. |
 | Real LiveKit | Add `credentialRenewed` in `e2e/voice/scenarios.go` and register it in `e2e/voice/main.go`’s `live.run`. Connect two members to one room, renew one holder mid-call, then span the original expiry and at least one sweep. Assert both original connections still work in the same room and no rotation audit. Revoke before the new expiry and assert both disconnect and the old room is deleted with `credential_revoked`. Run `go run ./e2e/voice`. |
 
-## 7. Questions for Nick
+## 7. Decisions (Nick, 2026-12-02: the recommendations adopted)
+
+- **Q1:** a V1 request and a bare `CredentialV1` response, additive, with no version bump.
+- **Q2:** renewing to the identical deadline returns 200 and writes no renewal audit.
+- **Q3:** renewing an agent credential requires rotate's grant-subset check (coverage of its current grants).
+- **Q4:** an expired target is `409 credential_expired`; a requested deadline in the past is `400 invalid_request`.
+
+### The questions as asked
+
 
 1. Approve a V1 request and a bare `CredentialV1` response? Recommend this
    additive contract so existing clients and fixtures stay compatible.
