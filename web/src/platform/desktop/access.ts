@@ -24,3 +24,8 @@ export function voiceDiagnosticBridge(): Partial<Pick<DesktopVoiceBridge, 'repor
 export function diagnosticsBridge(): Partial<DesktopDiagnosticsBridge> | undefined {
   return window.conchDesktop;
 }
+
+
+export function privateCallBridge(): DesktopVoiceBridge['privateCall'] | undefined {
+  return window.conchDesktop?.privateCall;
+}

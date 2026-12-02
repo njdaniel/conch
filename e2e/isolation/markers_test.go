@@ -24,6 +24,7 @@ func TestMarkerScan(t *testing.T) {
 	m := testMarkers()
 	m.id("message", "A's channel message", 8)
 	m.id(dmMessageKind(41), "A's direct message", 9)
+	m.id(dmFileKind(41), "A's direct message file", 6)
 	for _, tc := range []struct {
 		name  string
 		body  string
@@ -37,6 +38,10 @@ func TestMarkerScan(t *testing.T) {
 			asked{}, []string{"A's channel name"}},
 		{"A's message in a list", `{"messages":[{"id":9,"body":"hello alpha-3fa2c1-07aa51e0"}]}`, asked{}, []string{"A's message"}},
 		{"A's direct message in a list", `{"messages":[{"schema":"conch.dm_message.v1","conversation_id":41,"id":9}]}`, asked{}, []string{"A's direct message"}},
+		{"A's direct message file in a message", `{"message":{"schema":"conch.dm_message.v1","conversation_id":41,"id":1,"file_ids":[6]}}`, asked{}, []string{"A's direct message file"}},
+		{"B's direct message file sharing A's number", `{"message":{"schema":"conch.dm_message.v1","conversation_id":42,"id":1,"file_ids":[6]}}`, asked{}, nil},
+		{"A's direct message file by metadata", `{"schema":"conch.dm_file.v1","id":6,"conversation_id":41}`, asked{}, []string{"A's direct message file"}},
+		{"B's direct message file sharing A's channel file number", `{"schema":"conch.dm_file.v1","id":4,"conversation_id":42}`, asked{}, nil},
 		{"B's direct message sharing A's local id", `{"message":{"schema":"conch.dm_message.v1","conversation_id":42,"id":9}}`, asked{}, nil},
 		{"a direct message sharing a channel message's id", `{"message":{"schema":"conch.dm_message.v1","conversation_id":41,"id":8}}`, asked{}, nil},
 		{"A's last message in an inbox", `{"conversations":[{"schema":"conch.dm_conversation.v1","id":41,"last_message_id":9}]}`, asked{}, []string{"A's direct message"}},

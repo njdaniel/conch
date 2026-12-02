@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/approvals"
@@ -53,6 +54,23 @@ type Config struct {
 	// disables uploads (fetching existing files still works). conchd defaults
 	// it to DefaultMaxUploadBytes; the zero value here is off.
 	MaxUploadBytes int64
+	// MaxPendingUploads and MaxPendingUploadBytes cap what one principal may
+	// hold in pending uploads: files uploaded, to a channel or a
+	// conversation, and not yet sent in a message (issue #2292). Zero or less
+	// is no cap on that count; conchd defaults them to
+	// DefaultMaxPendingUploads and DefaultMaxPendingUploadBytes.
+	MaxPendingUploads     int64
+	MaxPendingUploadBytes int64
+	// MaxTotalUploadBytes caps all the bytes one principal has uploaded,
+	// attached and pending, in channels and conversations together (issue
+	// #2323). Zero or less is no total cap; conchd defaults it to
+	// DefaultMaxTotalUploadBytes.
+	MaxTotalUploadBytes int64
+	// PendingUploadTTL is how long a pending upload is kept before the sweep
+	// deletes it, row and bytes. Zero or less keeps them for good, which
+	// leaves only the cap to bound them; conchd defaults it to
+	// DefaultPendingUploadTTL.
+	PendingUploadTTL time.Duration
 	// AgentUploadsPerHour is how many files an hour each agent may upload,
 	// under the grant of issue #1798 (agent_uploads.go). Zero or less means
 	// agents upload nothing, whatever their manifests grant. conchd defaults
@@ -215,6 +233,11 @@ type Server struct {
 	// sessionSweepInterval is how often the session sweeper runs. Unexported
 	// so tests can shorten it before serving.
 	sessionSweepInterval time.Duration
+	// uploadSweepInterval is how often the pending-upload sweep runs; zero
+	// means defaultUploadSweepInterval. blobMu keeps that sweep from removing
+	// bytes an upload in flight is about to name (upload_quota.go).
+	uploadSweepInterval time.Duration
+	blobMu              sync.RWMutex
 	// guestSweepInterval is the guest deadline sweeper's fallback poll
 	// (guests.go); zero means defaultGuestSweepInterval.
 	guestSweepInterval time.Duration
@@ -294,6 +317,7 @@ type Server struct {
 	// (dm_limits.go), in memory only; tests replace it with setDMNewLimit.
 	dmNewLimits    *dmWriteLimiter
 	dmSendLimits   *dmWriteLimiter
+	dmUploadLimits *dmWriteLimiter
 	dmEditLimits   *dmWriteLimiter
 	dmRemoveLimits *dmWriteLimiter
 	dmReadLimits   *dmWriteLimiter
@@ -340,6 +364,18 @@ type Server struct {
 	// (join.go, conversion.go): it runs after a password was verified or
 	// hashed and before the transaction that writes. Nil in conchd.
 	beforePasswordWrite func()
+	// beforeAuthorityWrite is the same seam for authority routes the route
+	// guard lets through: it runs after the guard and before the store's
+	// write transaction, so a test can remove the caller's permission or
+	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
+	beforeAuthorityWrite func()
+}
+
+// authorityWriteGap runs beforeAuthorityWrite, when a test set it.
+func (s *Server) authorityWriteGap() {
+	if s.beforeAuthorityWrite != nil {
+		s.beforeAuthorityWrite()
+	}
 }
 
 // New builds a Server for cfg backed by st. It does not bind a socket; call
@@ -372,6 +408,7 @@ func New(cfg Config, st *store.Store) *Server {
 	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots),
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
+		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),
 		dmEditLimits:   newDMWriteLimiter(defaultMessageEditLimit()),
 		dmRemoveLimits: newDMWriteLimiter(inviteLimit{"dm_removals_per_principal", 10, time.Minute}),
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
@@ -400,6 +437,12 @@ func New(cfg Config, st *store.Store) *Server {
 	// revoke, a disable); the store reports each after its commit (issue
 	// #705), and what follows is the same whichever it was.
 	st.OnGuestsEnded(s.guestsEnded)
+	// Decision-time authority (issue #2287): a decision on an approval that
+	// gates a catalog action needs that action's permission.
+	st.OnAdminActionPermission(func(action string) (schema.Permission, bool) {
+		e, ok := adminCatalogByAction[schema.AdminAction(action)]
+		return e.permission, ok
+	})
 	// A restore run on a store this server holds moves every principal's
 	// authentication generation on (issue #716); what they have open closes
 	// as after any other bump.
@@ -596,6 +639,10 @@ func (s *Server) Serve(ctx context.Context) error {
 	// Sessions: the sweeper marks silent sessions stale and then offline. It
 	// stops with ctx and Serve waits for it, so no goroutine outlives Serve.
 	defer s.startSessionSweeper(ctx)()
+
+	// Pending uploads: the sweeper deletes those older than the TTL, with
+	// their bytes. It stops with ctx, waited for like the rest.
+	defer s.startUploadSweeper(ctx)()
 
 	// Guest visits: the sweeper ends each at its deadline (access is refused
 	// at the deadline already) and stops with ctx, waited for like the rest.

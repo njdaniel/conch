@@ -78,7 +78,11 @@ After sign-in, an answer of a required family (`REQUIRED_FAMILIES` in
 an incompatibility, not a network error.
 
 `build/compat.json` is the development list: checked in, hand-kept, and what a
-build without a release tag copies into the app (the build says so). A release
+build without a release tag copies into the app (the build says so). Each
+release is added once the app has been run against it, and only then;
+`scripts/release-version-check.sh` (`make check`, #2344) fails when an entry
+has no CHANGELOG release or when a release from alpha.18 to the one before the
+newest is missing. A release
 build (`CONCH_RELEASE_VERSION=v0.1.0-alpha.18 make desktop-build`; the release
 tag is the version, #1595) generates `out/compat.json` instead: that tag plus
 the patch releases in `build/compat-extra.json` (hand-kept, may be empty), by

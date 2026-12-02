@@ -101,7 +101,7 @@ enum Item {
 
 /// The handle on the report queue.
 pub struct Reports {
-    queue: mpsc::UnboundedSender<Item>,
+    queue: Option<mpsc::UnboundedSender<Item>>,
     /// Reports that did not go through at once.
     pub events: mpsc::UnboundedReceiver<ReportEvent>,
     /// Reports `conchd` answered 204.
@@ -130,31 +130,48 @@ impl Reports {
         };
         tokio::spawn(task.run());
         Self {
-            queue,
+            queue: Some(queue),
             events,
             delivered,
             dropped,
         }
     }
 
+    /// Private calls have no channel transmit reports.
+    pub(crate) fn disabled() -> Self {
+        Self {
+            queue: None,
+            events: mpsc::unbounded_channel().1,
+            delivered: Arc::new(AtomicU64::new(0)),
+            dropped: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
     /// Queues a report. Never waits.
     pub fn push(&self, state: VoiceTransmitState) {
         // The task ends only when this handle is dropped.
-        let _ = self.queue.send(Item::Report(state, None));
+        if let Some(queue) = &self.queue {
+            let _ = queue.send(Item::Report(state, None));
+        }
     }
 
     /// Queues a report, as [`Reports::push`], and tells `answered` what `conchd` made of it
     /// once that is known. A report that is still being tried says nothing until it is
     /// settled: whoever waits on it bounds the wait.
     pub fn push_answered(&self, state: VoiceTransmitState, answered: oneshot::Sender<Answer>) {
-        let _ = self.queue.send(Item::Report(state, Some(answered)));
+        if let Some(queue) = &self.queue {
+            let _ = queue.send(Item::Report(state, Some(answered)));
+        }
     }
 
     /// Waits until every report queued so far has been delivered or dropped, or `limit`
     /// has passed. True if the queue was emptied in time.
     pub async fn flush(&self, limit: Duration) -> bool {
+        let Some(queue) = &self.queue else {
+            return true;
+        };
         let (done, flushed) = oneshot::channel();
-        if self.queue.send(Item::Flush(done)).is_err() {
+        if queue.send(Item::Flush(done)).is_err() {
             return false;
         }
         matches!(tokio::time::timeout(limit, flushed).await, Ok(Ok(())))

@@ -1619,10 +1619,10 @@ fn fixture_v2(name: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// A golden of `pkg/schema/testdata/voice-control-v3`, read in place.
-fn fixture_v3(name: &str) -> Value {
+/// A golden of `pkg/schema/testdata/voice-control-v4`, read in place.
+fn fixture_v4(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pkg/schema/testdata/voice-control-v3")
+        .join("../../pkg/schema/testdata/voice-control-v4")
         .join(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
@@ -1661,6 +1661,7 @@ fn helper_values(rig: &ManagedRig, version: Option<Version>) -> Vec<Value> {
                 (0, _) | (_, None | Some(Version::V1)) => parse_event(line.as_bytes()).map(|_| ()),
                 (_, Some(Version::V2)) => parse_event_v2(line.as_bytes()).map(|_| ()),
                 (_, Some(Version::V3)) => parse_event_v3(line.as_bytes()).map(|_| ()),
+                (_, Some(Version::V4)) => panic!("unexpected v4 transcript"),
             };
             read.unwrap_or_else(|refusal| panic!("the owner refuses {line}: {refusal}"));
             serde_json::from_str(line).unwrap()
@@ -1932,7 +1933,9 @@ fn read_owner_line(line: &str, version: Option<Version>) -> Read {
         Some(Version::V2) => v2(line),
         // The v3 transcripts have their own driver (`tests/share_audio.rs`): no v2
         // transcript starts a v3 session.
-        Some(Version::V3) => panic!("a v2 transcript started a v3 session: {line}"),
+        Some(Version::V3 | Version::V4) => {
+            panic!("a v2 transcript started a newer session: {line}")
+        }
         None => match v2(line) {
             Read {
                 refusal: Some(VoiceControlErrorCode::UnknownSchema),
@@ -2045,15 +2048,15 @@ fn check_rules_v2(log: &[Step], exit: i32) {
                         .iter()
                         .map(|v| v.as_str().unwrap())
                         .collect();
-                    // The production hello offers v3 as well since #1586
-                    // (`event-hello-v1-v2-and-v3.json`); the v2 transcripts' own hello line
+                    // The production hello offers all four versions. The v2 transcripts' hello line
                     // is matched by kind alone, and a v2 owner picks v2 from it all the same.
                     assert_eq!(
                         offers,
                         [
                             "conch.voice_control.v1",
                             "conch.voice_control.v2",
-                            "conch.voice_control.v3"
+                            "conch.voice_control.v3",
+                            "conch.voice_control.v4"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -2367,17 +2370,15 @@ async fn a_dropped_rig_leaves_no_thread_of_its_pipe_behind() {
     }
 }
 
-/// The hello is v1's frozen shape, offering exactly v1, v2 and v3 since #1586 (the signed v3
-/// golden, `event-hello-v1-v2-and-v3.json`; it offered v1 and v2 before), whichever the owner
-/// then chooses; the start fixes the version, and every event after it is in it. A v1 or v2
-/// owner's session never carries a share field.
+/// The v1 hello offers all supported versions. The start fixes the version
+/// of every following event, so v1 and v2 sessions have no share fields.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_hello_offers_both_and_the_start_chooses_the_version_of_every_event_after_it() {
+async fn the_start_chooses_the_version_of_every_event_after_the_hello() {
     for v2 in [false, true] {
         let mut rig = ManagedRig::start().await;
         rig.until("the hello", |rig| !rig.lines().is_empty()).await;
         let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
-        let mut golden = fixture_v3("event-hello-v1-v2-and-v3.json");
+        let mut golden = fixture_v4("event-hello-v1-v2-v3-and-v4.json");
         golden["helper_version"] = hello["helper_version"].clone();
         assert_eq!(hello, golden, "the frozen shape, offering every version");
         if v2 {
@@ -3135,4 +3136,89 @@ async fn the_mute_key_mutes_unless_the_owner_started_the_helper_with_no_mute_key
     );
     rig.close();
     assert_eq!(rig.exit_code().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_calls_use_the_call_route_and_close_on_leave_ending_or_revocation() {
+    for disconnect in [
+        None,
+        Some(DisconnectReason::RoomDeleted),
+        Some(DisconnectReason::ParticipantRemoved),
+    ] {
+        let mut rig = ManagedRig::start().await;
+        let schema = "conch.voice_control.v4";
+        let call = "k3Jx9dQ0mT7vB2nYw5LcRg";
+        let mut start = rig.start_command();
+        start.as_object_mut().unwrap().remove("channel");
+        start["schema"] = json!(schema);
+        start["call"] = json!(call);
+        rig.conchd.next_session(Reply::Json(200, json!({
+            "schema": "conch.private_call_session.v1", "call_id": call, "revision": 2,
+            "livekit_url": "ws://127.0.0.1:7880", "identity": "p7",
+            "room": "private-room", "token": "fake-private-grant", "expires_at": "2035-01-01T00:00:00Z"
+        }).to_string()));
+        rig.send(&start);
+        rig.until("connected in the private call", |rig| {
+            rig.lines().iter().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .is_ok_and(|event| event["schema"] == schema && event["phase"] == "connected")
+            })
+        })
+        .await;
+        assert_eq!(rig.sdk.tokens(), ["fake-private-grant"]);
+        assert!(
+            rig.lines().iter().any(
+                |line| serde_json::from_str::<Value>(line).is_ok_and(|event| {
+                    event["phase"] == "connected"
+                        && event["processing"]
+                            == json!({"echo_cancellation": false, "noise_suppression": false})
+                })
+            )
+        );
+        if let Some(reason) = disconnect {
+            rig.sdk.disconnect(reason);
+        } else {
+            rig.send(&json!({"schema": schema, "kind": "leave", "id": 2}));
+        }
+        assert_eq!(
+            rig.exit_code().await,
+            i32::from(disconnect == Some(DisconnectReason::ParticipantRemoved))
+        );
+        assert_eq!(rig.sdk.closed(), 1);
+        assert_eq!(
+            rig.conchd
+                .requests()
+                .iter()
+                .map(|request| request.target.as_str())
+                .collect::<Vec<_>>(),
+            ["/v1/whoami", "/v1/calls/k3Jx9dQ0mT7vB2nYw5LcRg/session"]
+        );
+        assert!(
+            !rig.lines()
+                .iter()
+                .any(|line| line.contains("fake-private-grant"))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_private_call_opens_no_livekit_room() {
+    let mut rig = ManagedRig::start().await;
+    let mut start = rig.start_command();
+    start.as_object_mut().unwrap().remove("channel");
+    start["schema"] = json!("conch.voice_control.v4");
+    start["call"] = json!("k3Jx9dQ0mT7vB2nYw5LcRg");
+    rig.conchd
+        .next_session(Reply::error(409, "call_state_changed"));
+    rig.send(&start);
+    assert_eq!(rig.exit_code().await, 1);
+    assert!(rig.sdk.tokens().is_empty());
+    assert_eq!(rig.mic_opened(), 0);
+    assert_eq!(
+        rig.conchd
+            .requests()
+            .last()
+            .map(|request| request.target.as_str()),
+        Some("/v1/calls/k3Jx9dQ0mT7vB2nYw5LcRg/session")
+    );
 }

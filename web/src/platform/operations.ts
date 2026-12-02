@@ -9,14 +9,20 @@ import {
   dmSnapshotV1,
   editDMMessageRequestV1,
   editDMMessageResponseV1,
+  invitePrivateCallRequestV1,
   listChannelBansResponseV1,
   listDMChangesResponseV1,
   listDMConversationsResponseV1,
   listDMMessagesResponseV1,
+  listPrivateCallsResponseV1,
   openDMRequestV1,
   openDMResponseV1,
   postDMMessageRequestV1,
   postDMMessageResponseV1,
+  privateCallActionRequestV1,
+  privateCallConflictV1,
+  privateCallResponseV1,
+  privateCallSessionV1,
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
@@ -187,6 +193,8 @@ export interface Operation {
   // type; the response body's, when the answer is a document.
   readonly request?: Validator<never>;
   readonly response?: Validator<never>;
+  // A 409 may carry a typed document with the current state.
+  readonly conflict?: Validator<never>;
   // A secret route takes a password or a code with a working credential, and
   // answers a wrong one 401 auth_failed: that 401 does not end the sign-in.
   readonly secret?: true;
@@ -244,6 +252,14 @@ const presenceReply: Validator<never> = check((value: unknown, path?: string) =>
   const asV3 = fromServer(voicePresenceV3)(value, path);
   return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
 });
+
+// Both renderers use the same signaling operations. The desktop helper gets
+// its media session separately, under main's person-feed selection check.
+const privateCallAction = {
+  request: check(privateCallActionRequestV1),
+  response: reply(privateCallResponseV1),
+  conflict: reply(privateCallConflictV1),
+};
 
 export const operations = {
   health: op('GET', '/healthz', 'none', { response: reply(health) }),
@@ -461,9 +477,21 @@ export const operations = {
   markDmRead: op('PUT', '/v1/dms/{conversation}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(dmReadStateV1) }),
   setDmState: op('PUT', '/v1/dms/{conversation}/state', 'bearer', { request: check(setDMStateRequestV1), response: reply(dmConversationV1) }),
   searchDmMessages: op('GET', '/v1/dms/{conversation}/search', 'bearer', { awaitingServer: true, response: reply(searchDMMessagesResponseV1) }),
-  uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
-  dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
-  dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer', { awaitingServer: true }),
+  uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { response: reply(dmFileV1) }),
+  dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { response: reply(dmFileV1) }),
+  dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer'),
+
+  invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
+  listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
+  acceptPrivateCall: op('POST', '/v1/calls/{call}/accept', 'bearer', privateCallAction),
+  declinePrivateCall: op('POST', '/v1/calls/{call}/decline', 'bearer', privateCallAction),
+  cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
+  hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
+  privateCallSession: op('POST', '/v1/calls/{call}/session', 'bearer', {
+    // The grant names the room and carries its token: both are credentials,
+    // so the desktop renderer can never fetch a call grant through the bridge.
+    response: reply(privateCallSessionV1), renderer: false, credentials: ['token', 'room'],
+  }),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
   // for it and opens the socket itself, so the renderer never holds one.
@@ -559,6 +587,38 @@ export function queryOf(values: Readonly<Record<string, string>>): string {
 // component (a space is %20).
 export function fileQuery(name: string): string {
   return `filename=${encodeURIComponent(name)}`;
+}
+
+// fileNameHeader carries an upload's file name to conchd. A name in the query
+// string is written into a reverse proxy's access log with the rest of the
+// request line (#2292); a header is not. conchd still reads the query, for
+// clients older than this one.
+export const fileNameHeader = 'X-Conch-Filename';
+
+// fileNameHeaderValue is a file name as the header takes it: a URI component,
+// so a name with any character, a space or a non-ASCII one included, travels
+// as ASCII and conchd decodes it back.
+export function fileNameHeaderValue(name: string): string {
+  return encodeURIComponent(name);
+}
+
+// withFileNameHeader splits an upload call into the call to send, with the
+// file name taken out of its query, and the header that carries the name
+// instead. A call whose query names no file is returned as it is, with no
+// header; the server refuses it.
+export function withFileNameHeader(c: Call): { readonly call: Call; readonly headers: Readonly<Record<string, string>> } {
+  const query = new URLSearchParams(c.query ?? '');
+  const name = query.get('filename');
+  if (name === null) return { call: c, headers: {} };
+  query.delete('filename');
+  const rest = query.toString();
+  const sent: Call = {
+    op: c.op,
+    ...(c.params === undefined ? {} : { params: c.params }),
+    ...(rest === '' ? {} : { query: rest }),
+    ...(c.previewAs === undefined ? {} : { previewAs: c.previewAs }),
+  };
+  return { call: sent, headers: { [fileNameHeader]: fileNameHeaderValue(name) } };
 }
 
 // pathOf is the request target of a call: the path template with each {name}

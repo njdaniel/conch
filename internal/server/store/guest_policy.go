@@ -507,6 +507,14 @@ func (s *Store) PutJoinSettings(ctx context.Context, actor string, actorID int64
 	}
 	var out JoinState
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked change_server_settings; ask again under the
+		// write lock, so a permission removed since is seen (G04). Actor 0,
+		// the system, writes as before.
+		if actorID != 0 {
+			if err := requirePermissionTx(ctx, tx, actorID, schema.PermChangeServerSettings); err != nil {
+				return err
+			}
+		}
 		now := credentialNow().Truncate(time.Millisecond)
 		cur, err := s.joinStateTx(ctx, tx, now)
 		if err != nil {
@@ -1270,6 +1278,11 @@ func (s *Store) EndGuests(ctx context.Context, actor string, sel GuestSelector, 
 	)
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		ended, runs = nil, nil
+		// The route guard asked manage_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		now := credentialNow().Truncate(time.Millisecond)
 		var err error
 		if refs, remaining, err = guestTargetsTx(ctx, tx, sel, limit); err != nil {

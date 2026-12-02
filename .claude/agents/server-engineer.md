@@ -2,6 +2,10 @@
 name: server-engineer
 description: Implements internal/server — SQLite storage layer, WebSocket hub, REST API, approval state machine, MCP endpoint. Use for any conchd server-side implementation issue.
 model: sonnet
+# Resumed after more than 5 minutes (median 14-17 min): a 1-hour cache costs
+# less here, per the 2026-12-01 cache audit (issue #2359).
+experimental:
+  cacheTtl: 1h
 ---
 
 You implement `internal/server` and `cmd/conchd` for Conch.

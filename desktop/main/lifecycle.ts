@@ -53,6 +53,8 @@ export interface LifecycleDeps {
     // until they unmute or leave.
     setLockMuted(on: boolean): void;
   };
+  // The desktop app also ends private calls on the server when voice leaves.
+  readonly leaveVoice?: () => Promise<unknown>;
   readonly companion: { end(reason: LifecycleEnd): Promise<unknown> };
   readonly notifications: { setLocked(locked: boolean): void };
   readonly log: MainLog;
@@ -149,7 +151,7 @@ export class Lifecycle {
     this.#suspended = true;
     // Queue the mute behind any in-flight unmute before starting teardown.
     if (this.#canMute()) void this.#deps.voice.setMute(true).catch(() => undefined);
-    return Promise.all([this.#deps.voice.leave(), this.#deps.companion.end('suspend')]).then(
+    return Promise.all([this.#leaveVoice(), this.#deps.companion.end('suspend')]).then(
       () => {
         this.#suspended = false;
       },
@@ -183,6 +185,10 @@ export class Lifecycle {
     return status === 'running' || status === 'starting' || status === 'stopping';
   }
 
+  #leaveVoice(): Promise<unknown> {
+    return this.#deps.leaveVoice?.() ?? this.#deps.voice.leave();
+  }
+
   // #mute mutes a running session, and leaves when the helper does not
   // acknowledge the mute, or the view does not show it, within the bound
   // (fail closed). With no helper to mute (idle, ended, failed, lost: a join
@@ -191,7 +197,7 @@ export class Lifecycle {
   async #mute(): Promise<void> {
     const voice = this.#deps.voice;
     if (!this.#canMute()) {
-      await voice.leave();
+      await this.#leaveVoice();
       return;
     }
     let timer: NodeJS.Timeout | undefined;
@@ -227,6 +233,6 @@ export class Lifecycle {
       return;
     }
     this.#deps.log('lifecycle: the mute at lock was not confirmed; leaving voice');
-    await voice.leave();
+    await this.#leaveVoice();
   }
 }

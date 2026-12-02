@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
-import { conversation, snapshot } from './dm/testkit';
+import { PrivateCalls } from './calls/controller';
+import { conversation, fixture, snapshot } from './dm/testkit';
+import { privateCallActionRequestV1, type PrivateCallResponseV1, type PrivateCallRingingV1, type PrivateCallSnapshotV1, type PrivateCallV1 } from './schema/generated';
 import { windowOf } from './fakewindow';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 import { attachmentNames, forgetFileNames, rememberFileName } from './spoilerFiles';
@@ -37,6 +39,7 @@ function serve(routes: Record<string, Handler>) {
 }
 
 const ticketValue = 'conch_wst_TICKETTICKETTICKETTICKETTICKETTICKETTICKET';
+const socketTicket = () => json({ ticket: ticketValue, expires_at: created_at }, 201);
 
 // A WebSocket that connects nowhere: the test opens it and sends its frames.
 class FakeSocket {
@@ -95,6 +98,12 @@ function signIn(token = secret) {
   fireEvent.click(screen.getByRole('button', { name: 'Use credential' }));
 }
 
+// Each of these tests mounts the whole app and waits on several renders in
+// turn; under full-suite load (CI, one core) Testing Library's 1 s default for
+// findBy and waitFor is shorter than that chain, though the UI is deterministic.
+// Wait on the real condition, with room.
+configure({ asyncUtilTimeout: 5000 });
+
 beforeEach(() => {
   window.sessionStorage.clear();
   window.localStorage.clear();
@@ -112,13 +121,209 @@ describe('DM credential capability', () => {
   });
 
   it.each([{}, { capabilities: { dm: false } }])('skips DM routes with whoami options %j', async (options) => {
-    const requests = serve({ ...asMember, '/v1/whoami': () => json({ ...member, ...options }) });
+    const sockets = socketsOf();
+    const requests = serve({ ...asMember, '/v1/whoami': () => json({ ...member, ...options }), '/v1/ws-tickets': socketTicket });
     render(<App origin={origin} />);
     signIn();
     await screen.findByRole('button', { name: 'Settings' });
     await refocus();
     expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toEqual([]);
     expect(screen.queryByRole('navigation', { name: 'Direct messages' })).toBeNull();
+    expect(sockets.some((socket) => socket.url.includes('/v1/events/person/ws'))).toBe(false);
+  });
+
+  it('uses the person stream and real call commands from the signed-in DM view', async () => {
+    const sockets = socketsOf();
+    const ring = fixture<PrivateCallRingingV1>('private-call-ringing-v1');
+    const accepted = fixture<PrivateCallResponseV1>('private-call-response-v1-accepted');
+    const nextRing = {
+      ...ring,
+      call: { ...ring.call, id: 'second-attempt', created_at: '2026-11-19T10:08:00.000Z', ring_deadline: '2026-11-19T10:08:40.000Z' },
+    };
+    const idle = { ...fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle'), taken_at: ring.call.created_at };
+    const nextSnapshot = { ...idle, taken_at: nextRing.call.created_at, call: nextRing.call };
+    const ended = { ...fixture<PrivateCallV1>('private-call-v1-ended'), role: 'callee' as const };
+    const checkCommand = (init: RequestInit | undefined, revision: number) => {
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      expect(init?.method).toBe('POST');
+      expect(privateCallActionRequestV1(body)).toEqual([]);
+      expect(body).toMatchObject({ revision });
+    };
+    const answer: Handler = (_auth, init) => {
+      checkCommand(init, ring.call.revision);
+      return json(accepted);
+    };
+    const hangup: Handler = (_auth, init) => {
+      checkCommand(init, accepted.call.revision);
+      return json({ call: ended });
+    };
+    const acceptRequest = vi.fn(answer);
+    const hangupRequest = vi.fn(hangup);
+    const requests = serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, id: ring.call.callee_id, capabilities: { dm: true } }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
+      '/v1/dms/12/calls': () => json({ calls: [] }),
+      [`/v1/calls/${ring.call.id}/accept`]: acceptRequest,
+      [`/v1/calls/${ring.call.id}/hangup`]: hangupRequest,
+    });
+    render(<App origin={origin} />);
+    signIn();
+    const row = await screen.findByRole('button', { name: /^Grace/ });
+    const person = await waitFor(() => {
+      const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
+      expect(socket).toBeDefined();
+      return socket;
+    });
+    const frame = (doc: unknown) => { act(() => { person?.onmessage?.({ data: JSON.stringify(doc) }); }); };
+    fireEvent.click(row);
+    act(() => { person?.onopen?.(); });
+    const callControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Call' });
+    expect(callControl.disabled).toBe(true);
+    fireEvent.click(callControl);
+    expect(requests.mock.calls.some(([input, init]) => requestPath(input) === '/v1/dms/12/calls' && init?.method === 'POST')).toBe(false);
+    frame(idle);
+    expect(callControl.disabled).toBe(false);
+    frame(ring);
+    const answerControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Answer' });
+    fireEvent.click(answerControl);
+    await waitFor(() => { expect(answerControl.disabled).toBe(false); });
+    expect(screen.queryByRole('button', { name: 'Hang up' })).toBeNull();
+    frame({ schema: 'conch.private_call_state.v1', call: accepted.call });
+    const hangupControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Hang up' });
+    fireEvent.click(hangupControl);
+    await waitFor(() => { expect(hangupControl.disabled).toBe(false); });
+    frame({ schema: 'conch.private_call_state.v1', call: ended });
+    expect(await screen.findByText('Call ended')).toBeDefined();
+    expect(acceptRequest).toHaveBeenCalledTimes(1);
+    expect(hangupRequest).toHaveBeenCalledTimes(1);
+    expect(requests.mock.calls.some(([input]) => requestPath(input).endsWith('/session'))).toBe(false);
+
+    frame(nextRing);
+    const nextAnswer = await screen.findByRole<HTMLButtonElement>('button', { name: 'Answer' });
+    act(() => { person?.onclose?.({ code: 1006 }); });
+    expect(nextAnswer.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Decline' }).disabled).toBe(false);
+    expect(screen.getByText('Reconnecting…').getAttribute('role')).toBe('status');
+    const reconnected = await waitFor(() => {
+      const socket = sockets.find((candidate) => candidate !== person && candidate.url.includes('/v1/events/person/ws'));
+      expect(socket).toBeDefined();
+      return socket;
+    }, { timeout: 2500 });
+    expect(screen.getByRole('button', { name: 'Answer' })).toBe(nextAnswer);
+    act(() => { reconnected?.onmessage?.({ data: JSON.stringify(nextSnapshot) }); });
+    expect(screen.getByRole('button', { name: 'Answer' })).toBe(nextAnswer);
+    expect(screen.queryByText('Reconnecting…')).toBeNull();
+    expect(requests.mock.calls.some(([input]) => requestPath(input) === '/v1/calls/current')).toBe(false);
+    act(() => { reconnected?.onclose?.({ code: 1008 }); });
+    expect(screen.queryByRole('button', { name: 'Answer' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Call' })).toBeNull();
+  });
+
+  it('keeps an outgoing ring and sends Cancel over HTTP while the person socket is down', async () => {
+    const sockets = socketsOf();
+    const { call } = fixture<PrivateCallResponseV1>('private-call-response-v1');
+    const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+    const cancelled = { ...fixture<PrivateCallV1>('private-call-v1-cancelled'), role: 'caller' as const };
+    const cancel = vi.fn<Handler>((_auth, init) => {
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : null;
+      expect(init?.method).toBe('POST');
+      expect(privateCallActionRequestV1(body)).toEqual([]);
+      expect(body).toMatchObject({ revision: call.revision });
+      return json({ call: cancelled });
+    });
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, id: call.caller_id, capabilities: { dm: true } }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
+      '/v1/dms/12/calls': () => json({ calls: [] }),
+      [`/v1/calls/${call.id}/cancel`]: cancel,
+    });
+    render(<App origin={origin} />);
+    signIn();
+    const row = await screen.findByRole('button', { name: /^Grace/ });
+    const person = await waitFor(() => {
+      const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
+      if (socket === undefined) throw new Error('Waiting for the person socket');
+      return socket;
+    });
+    fireEvent.click(row);
+    const dm = within(await screen.findByRole('region', { name: 'Private call controls' }));
+    act(() => { person.onmessage?.({ data: JSON.stringify({ ...idle, call }) }); });
+    // The ring is applied once the DM view has taken the snapshot; wait for it
+    // rather than read the button in the same tick as the socket message.
+    const control = await waitFor(() => dm.getByRole<HTMLButtonElement>('button', { name: 'Cancel' }));
+    control.focus();
+    act(() => { person.onclose?.({ code: 1006 }); });
+    expect(dm.getByText('Reconnecting…').getAttribute('role')).toBe('status');
+    expect(dm.getByRole('button', { name: 'Cancel' })).toBe(control);
+    expect(document.activeElement).toBe(control);
+    expect(control.disabled).toBe(false);
+    fireEvent.click(control);
+    expect(control.disabled).toBe(true);
+    await waitFor(() => { expect(control.disabled).toBe(false); });
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(dm.queryByRole('alert')).toBeNull();
+    expect(dm.getByRole('button', { name: 'Cancel' })).toBe(control);
+  });
+
+  it('shows one unavailable result for the server call outcome and DM switch refusal', async () => {
+    const sockets = socketsOf();
+    vi.stubGlobal('crypto', { getRandomValues: globalThis.crypto.getRandomValues.bind(globalThis.crypto) });
+    const unavailable = fixture<PrivateCallResponseV1>('private-call-response-v1-unavailable');
+    const invite = vi.fn<() => Response>()
+      .mockReturnValueOnce(json(unavailable))
+      .mockReturnValueOnce(json({ code: 'dms_off', message: 'Direct messages are disabled' }, 403));
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, id: unavailable.call.caller_id, capabilities: { dm: true } }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/dms/snapshot': () => json({ ...snapshot(), conversations: [conversation()] }),
+      '/v1/dms/12/calls': (_auth, init) => init?.method === 'POST' ? invite() : json({ calls: [] }),
+    });
+    render(<App origin={origin} />);
+    // Flush the mocked sign-in and person-stream setup before opening the DM.
+    await act(() => {
+      signIn();
+      return Promise.resolve();
+    });
+    const person = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
+    const { onopen, onmessage } = person ?? {};
+    if (!onopen || !onmessage) throw new Error('Person socket is not ready');
+    await act(() => {
+      onopen();
+      fireEvent.click(screen.getByRole('button', { name: /^Grace/ }));
+      return Promise.resolve();
+    });
+    const controls = within(screen.getByRole('region', { name: 'Private call controls' }));
+    const call = controls.getByRole<HTMLButtonElement>('button', { name: 'Call' });
+    const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+    expect(call.disabled).toBe(true);
+    act(() => { onmessage({ data: JSON.stringify(idle) }); });
+    expect(call.disabled).toBe(false);
+
+    // Keep the real HTTP path, including the refusal's cloned body reads, but
+    // await the action and its final render together.
+    const inviteAction = vi.spyOn(PrivateCalls.prototype, 'invite');
+    try {
+      for (const count of [1, 2]) {
+        await act(async () => {
+          fireEvent.click(call);
+          const action = inviteAction.mock.results[count - 1];
+          if (action?.type !== 'return') throw new Error('Call click did not start an invite');
+          await action.value;
+        });
+        expect(invite).toHaveBeenCalledTimes(count);
+        expect(call.disabled).toBe(false);
+        expect(controls.getByRole('status').textContent).toBe('Call unavailable');
+        expect(screen.getAllByText('Call unavailable')).toHaveLength(1);
+        expect(screen.queryByText(/disabled|complete the call action/i)).toBeNull();
+      }
+    } finally {
+      inviteAction.mockRestore();
+    }
   });
 
   it('stops DM requests when a DM action returns a credential refusal', async () => {

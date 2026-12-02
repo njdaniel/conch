@@ -10,6 +10,9 @@ import type { AppSettings } from '../../main/settings.ts';
 import { Switcher } from '../../main/profiles/switch.ts';
 import { TeardownHooks } from '../../main/profiles/hooks.ts';
 import { iconFile, trayModel, TrayController, unblankSoon, type TrayDeps, type TrayIcon, type TrayLike, type TrayMenuItem } from '../../main/tray.ts';
+import { PrivateCalls } from '../../main/voice/private-calls.ts';
+import type { Send } from '../../main/api/client.ts';
+import type { PrivateCallV1 } from '../../../web/src/schema/generated.ts';
 
 const helper = (over: Partial<NativeVoiceHelper> = {}): NativeVoiceHelper => ({
   version: 1,
@@ -139,10 +142,10 @@ function rig(closeToTray = true): Rig {
         r.commands.push(`deafen ${String(d)}`);
         return Promise.resolve(r.next);
       },
-      leave: () => {
-        r.commands.push('leave');
-        return Promise.resolve(IDLE);
-      },
+    },
+    leaveVoice: () => {
+      r.commands.push('leave');
+      return Promise.resolve(IDLE);
     },
     sharing: () => r.state.sharing,
     endCompanion: () => {
@@ -292,6 +295,24 @@ describe('the menu', () => {
     expect(r.shown).toBe(2);
   });
 
+  it('refreshes sign-in status while hidden and clears it while switching', async () => {
+    const r = rig();
+    let status: string | null = null;
+    const controller = new TrayController({ ...r.deps, signInStatus: () => status });
+    await controller.sync();
+    const tray = r.trays[0] as FakeTray;
+    r.state.hidden = true;
+    status = 'Sign-in could not be saved';
+    controller.refresh();
+    expect(item(tray, status).enabled).toBe(false);
+    expect(r.shown).toBe(0);
+    controller.blank();
+    expect(labels(tray)).not.toContain(status);
+    status = null;
+    controller.activated();
+    expect(labels(tray)).not.toContain('Sign-in could not be saved');
+  });
+
   it('Quit asks the app to quit', async () => {
     const r = rig();
     await new TrayController(r.deps).sync();
@@ -368,6 +389,52 @@ describe('menu commands', () => {
     item(t, 'Leave voice').click?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(r.commands).toEqual(['deafen true', 'leave']);
+  });
+
+  it('shows a private call and Leave voice hangs it up as it stops the helper', async () => {
+    const r = rig();
+    const call: PrivateCallV1 = {
+      schema: 'conch.private_call.v1', id: 'c4Kq9ZxT2mWb7LpR1vNs3A', conversation_id: 12,
+      caller_id: 3, callee_id: 5, role: 'caller', state: 'active', revision: 3,
+      created_at: '2026-11-19T10:00:00.000Z', selected_here: true,
+    };
+    const client = {
+      send: (request: Send) => {
+        expect(request).toMatchObject({ op: 'hangupPrivateCall', params: { call: call.id }, body: { revision: 3 } });
+        r.commands.push('hangup');
+        return Promise.resolve({
+          kind: 'answer' as const, status: 200, ok: true,
+          body: { call: { ...call, state: 'ended', reason: 'hangup', revision: 4, selected_here: false, ended_at: '2026-11-19T10:01:00.000Z' } },
+        });
+      },
+    };
+    const calls = new PrivateCalls({
+      voice: {
+        joinCall: () => Promise.resolve(true),
+        leaveCall: () => Promise.resolve(),
+        leave: () => {
+          r.commands.push('leave');
+          r.state.view = IDLE;
+          emit(r);
+          return Promise.resolve(IDLE);
+        },
+      },
+      client: () => client,
+      confirmSwitch: () => Promise.resolve(true),
+      endCompanion: () => Promise.resolve(),
+    });
+    calls.observe({ kind: 'call', frame: { schema: 'conch.private_call_snapshot.v1', call, taken_at: call.created_at } });
+    r.state.view = { ...running({ transmitting: true }, null), call: call.id };
+    await new TrayController({ ...r.deps, leaveVoice: () => calls.leaveVoice() }).sync();
+    const t = r.trays[0] as FakeTray;
+    expect(labels(t)).toContain('In a private call');
+    expect(labels(t)).toContain('Transmitting');
+    expect(item(t, 'Leave voice').enabled).toBe(true);
+    item(t, 'Leave voice').click?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(r.commands).toEqual(['hangup', 'leave']);
+    expect(labels(t)).toContain('Not in voice');
+    expect(r.logs).toEqual([]);
   });
 });
 

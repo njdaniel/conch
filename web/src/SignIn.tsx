@@ -295,11 +295,9 @@ export function SignIn({
             <button type="submit" aria-busy={checking}>
               {checking ? 'Checking…' : 'Sign in'}
             </button>
-            <p className="hint">
-              {platform.name === 'desktop'
-                ? 'You can paste a saved password from your password manager.'
-                : 'Your browser’s password manager can save and fill this sign-in.'}
-            </p>
+            {platform.name === 'desktop' ? null : (
+              <p className="hint">Your browser’s password manager can save and fill this sign-in.</p>
+            )}
             <p className="hint">
               Forgot your password? There is no reset here: ask an operator for a link to choose a new one. Without a
               password yet, ask an operator for a sign-in link.

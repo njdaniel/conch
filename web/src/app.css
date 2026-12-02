@@ -7128,6 +7128,10 @@ button.link {
 .dm-row.selected .dm-open { font-weight: 700; }
 .dm-route, .dm-view, .dm-transcript { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
 .dm-back { align-self: start; margin: var(--s2) var(--s3); }
+.dm-call-controls { padding: 0 var(--s3) var(--s2); }
+.dm-call-controls > p:empty { margin: 0; }
+.dm-call-controls ul { max-height: 7rem; overflow-y: auto; }
+.private-call-actions[hidden] { display: none; }
 .dm-header { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; padding-inline: var(--s3); }
 .dm-log { flex: 1; overflow-y: auto; padding-inline: var(--s3); }
 .dm-log ol { list-style: none; margin: 0; padding: 0; }

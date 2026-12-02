@@ -31,9 +31,11 @@ import { watchMuteKey } from './voice/mute-key.ts';
 import { OneShot } from './voice/oneshot.ts';
 import { OWNER_VERSIONS_SHARE_AUDIO } from './voice/protocol.ts';
 import { linuxShareAudioEnabled, registeredApplicationName, ShareSound } from './voice/share-audio.ts';
+import { PrivateCalls } from './voice/private-calls.ts';
 import { VoiceService } from './voice/service.ts';
 import { createVoiceIdentity } from './voice/identity.ts';
 import { Supervisor } from './voice/supervisor.ts';
+import { quitter } from './quit-action.ts';
 import { trayHostPresent } from './tray-detect.ts';
 import { TrayController, unblankSoon } from './tray.ts';
 import { createNodeConnect } from './api/socket.ts';
@@ -359,6 +361,11 @@ export async function start(): Promise<void> {
     {
       packaged: app.isPackaged, appPath, manifest, readUi: (path) => readFile(join(ui, ...path.split('/').slice(1))),
       connect: createNodeConnect(log), guard, feedSamples: samples.feeds, makeFiles, now: Date.now, log,
+      personFrame: (frame) => { privateCalls.observe(frame); },
+      personClosed: (code, reason) => {
+        privateCalls.disconnect();
+        if (code === 1008 && reason !== 'subscriber too slow') void privateCalls.reset();
+      },
       ...(maximized === undefined ? {} : { maximized }),
     },
     live,
@@ -381,6 +388,13 @@ export async function start(): Promise<void> {
     probe: prober(log),
     revokeStored: revoker(log),
     verifyStored: verifier(log),
+    onNoticeChange: () => {
+      try {
+        tray?.refresh();
+      } catch {
+        log('tray: sign-in status could not be refreshed');
+      }
+    },
     platform: process.platform,
     now: Date.now,
     log,
@@ -424,6 +438,13 @@ export async function start(): Promise<void> {
   // Whether a call is running, said in the notice and the dialog; set once the
   // voice service exists.
   let callActive = (): boolean => false;
+  // The keyring's Quit Conch uses the normal quit, which also bypasses close-to-tray.
+  const quitForKeyring = quitter({
+    quitting: () => quitting,
+    quit: () => {
+      app.quit();
+    },
+  });
   const installed = new Installed({
     read: () => readFile(join(process.resourcesPath, 'version'), 'utf8'),
     running: app.getVersion(),
@@ -435,6 +456,8 @@ export async function start(): Promise<void> {
       };
     },
     relaunch: () => {
+      // Never schedule a relaunch once a quit is under way.
+      if (quitting) return;
       app.relaunch();
       app.quit();
     },
@@ -477,9 +500,8 @@ export async function start(): Promise<void> {
 
   // The Linux screen share's sound (issue #1854): one experimental switch,
   // CONCH_LINUX_SHARE_AUDIO=1 in main's own environment, on Linux, read here
-  // once. Off (the default and every release's): the helper is offered the
-  // versions it always was, no sound object exists, the view says nothing of
-  // sound and no share-sound IPC function answers. Neither the renderer nor a
+  // once. The default channel voice negotiation omits v3, and share sound
+  // has no service, view or IPC handler with the switch off. Neither the renderer nor a
   // profile can turn it on; the default becomes on only in a later change that
   // cites a passed L-S6 receipt.
   const shareAudio = linuxShareAudioEnabled(process.env, process.platform);
@@ -577,6 +599,25 @@ export async function start(): Promise<void> {
     soundEnded: (held, reason) => sound?.ended(held, reason) ?? Promise.resolve(),
     log,
   });
+  const privateCalls = new PrivateCalls({
+    voice,
+    client: () => activeClient,
+    confirmSwitch: async () => {
+      const window = parent();
+      if (window === null) return false;
+      const answer = await dialog.showMessageBox(window, {
+        type: 'question',
+        title: 'Leave channel voice?',
+        message: 'Leave channel voice and join the private call?',
+        buttons: ['Leave and join', 'Stay in channel voice'],
+        defaultId: 1,
+        cancelId: 1,
+      });
+      return answer.response === 0;
+    },
+    endCompanion: () => companion.end('leave'),
+  });
+  const leaveVoice = () => privateCalls.leaveVoice();
   liveOrigin = () => companion.liveOrigin();
   if (shareAudio) {
     const made = new ShareSound({
@@ -597,6 +638,8 @@ export async function start(): Promise<void> {
     };
     voice.attachShareSound(made);
   }
+  // End calls while the ending activation can still send their cleanup.
+  teardownHooks.media('private calls', () => privateCalls.reset());
   teardownHooks.media(
     'share',
     shareTeardown({
@@ -608,11 +651,17 @@ export async function start(): Promise<void> {
     }),
   );
   app.on('render-process-gone', (_event, contents) => {
-    if (contents === live.owned()) void companion.end('crash');
+    if (contents === live.owned()) {
+      void privateCalls.reset();
+      void companion.end('crash');
+    }
   });
   app.on('web-contents-created', (_event, contents) => {
     contents.on('did-start-navigation', (details) => {
-      if (details.isMainFrame && !details.isSameDocument && contents === live.owned()) void companion.end('reload');
+      if (details.isMainFrame && !details.isSameDocument && contents === live.owned()) {
+        void privateCalls.reset();
+        void companion.end('reload');
+      }
     });
   });
   teardownHooks.media('voice', () => voice.teardown());
@@ -626,6 +675,7 @@ export async function start(): Promise<void> {
   // with reason 'lock' and suspend with 'suspend'.
   const lifecycle = new Lifecycle({
     voice,
+    leaveVoice,
     companion,
     notifications,
     log,
@@ -642,6 +692,7 @@ export async function start(): Promise<void> {
   }
   // Every change of the helper's confirmed state goes to the owned window.
   voice.subscribe((view) => {
+    privateCalls.helperState(view);
     deliverVoice({ contents: () => (live.owned() === null ? null : (live.window?.webContents ?? null)), gate: () => live.gate }, view);
   });
 
@@ -688,7 +739,11 @@ export async function start(): Promise<void> {
     gestures,
     share,
     profiles,
+    keyringQuit: () => {
+      if (profiles.active?.token() === null && profiles.view().notice === 'restart-for-keyring') quitForKeyring();
+    },
     voice,
+    privateCalls,
     installed,
     invites,
     notifications,
@@ -731,8 +786,8 @@ export async function start(): Promise<void> {
   ipc.registerNotificationSupport(ipcMain);
 
   // The tray (issue #1589, D5-03). Its Quit is app.quit(): the same
-  // before-quit teardown as the window's own (helper reaped, the companion's
-  // DELETE sent by the media hooks).
+  // before-quit teardown as the window's own (the call ended, helper reaped
+  // and the companion's DELETE sent by the media hooks).
   const settingsService = settings;
   const trayController = new TrayController({
     createTray: (icon) => new Tray(icon),
@@ -741,12 +796,14 @@ export async function start(): Promise<void> {
     // The filled app icon is legible on both light and dark Windows taskbars.
     ...(process.platform === 'win32' ? { idleIcon: join(appPath, 'build', 'icons', '48.png') } : {}),
     voice,
+    leaveVoice,
     sharing: () => companion.liveOrigin() !== null,
     endCompanion: () => companion.end('lock'),
     profile: () => {
       const id = profiles.active?.profileId ?? null;
       return id === null ? null : (store.get(id)?.label ?? null);
     },
+    signInStatus: () => profiles.traySignInStatus(),
     show: () => {
       const window = live.window;
       if (window === null || window.isDestroyed()) return;

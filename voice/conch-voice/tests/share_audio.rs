@@ -431,6 +431,11 @@ fn matches_step(event: &Value, want: &Value) -> bool {
             if fields.get("kind") == Some(&json!("hello")) {
                 // This binary's version is its own.
                 fields.remove("helper_version");
+                // These transcripts negotiate v3 or earlier. The current
+                // hello's full version list is checked against the v4 golden.
+                if let Some(Value::Array(versions)) = fields.get_mut("versions") {
+                    versions.retain(|version| version != "conch.voice_control.v4");
+                }
             }
         }
         value
@@ -699,7 +704,8 @@ fn check_rules_v3(log: &[Step], exit: i32) {
                         [
                             "conch.voice_control.v1",
                             "conch.voice_control.v2",
-                            "conch.voice_control.v3"
+                            "conch.voice_control.v3",
+                            "conch.voice_control.v4"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -973,14 +979,17 @@ fn every_v3_transcript_is_driven_here() {
     }
 }
 
-/// The hello is the signed v3 golden, whichever version the owner then picks.
+/// The v4 hello still offers v3 to share-audio owners.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_hello_is_the_v3_golden() {
+async fn the_hello_matches_the_v4_golden() {
     let world = ShareWorld::default();
     let mut rig = share_rig(&world, true).await;
     rig.until("the hello", |rig| !rig.lines().is_empty()).await;
     let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
-    let mut golden = fixture_v3("event-hello-v1-v2-and-v3.json");
+    let mut golden: Value = serde_json::from_str(include_str!(
+        "../../../pkg/schema/testdata/voice-control-v4/event-hello-v1-v2-v3-and-v4.json"
+    ))
+    .unwrap();
     golden["helper_version"] = hello["helper_version"].clone();
     assert_eq!(hello, golden);
     rig.close();

@@ -77,6 +77,7 @@ import {
   SCHEMA_V1,
   SCHEMA_V2,
   SCHEMA_V3,
+  SCHEMA_V4,
   Tracker,
   command,
   encodeCommand,
@@ -86,6 +87,7 @@ import {
   parseEventV2,
   parseEventV3,
   startCommand,
+  startCallCommand,
   validApplicationName,
   validChannel,
   validNonce,
@@ -832,4 +834,30 @@ describe('the Tracker in v3', () => {
     const acked = t.read(Buffer.from(JSON.stringify({ ...readFixture<object>('voice-control-v3/event-ack.json'), seq: 3, id: 2 })));
     expect(acked).toMatchObject({ ok: true, acked: 'set_share_audio' });
   });
+});
+
+it('uses the v4 call destination and the same ordered control exchange', () => {
+  const v4 = 'voice-control-v4/';
+  const tracker = new Tracker();
+  const hello = readFixture(`${v4}event-hello-v1-v2-v3-and-v4.json`);
+  expect(tracker.read(Buffer.from(JSON.stringify(hello))).ok).toBe(true);
+  tracker.version = SCHEMA_V4;
+  const start = startCallCommand(1, {
+    server: 'https://conch.example.org', call: 'k3Jx9dQ0mT7vB2nYw5LcRg',
+    principalId: 7, muted: false, deafened: false,
+  });
+  expect(voiceControlStartV4(start)).toEqual([]);
+  expect(start).not.toHaveProperty('channel');
+  tracker.written(start);
+  expect(tracker.read(Buffer.from(JSON.stringify({ schema: SCHEMA_V4, kind: 'ack', seq: 2, id: 1, ok: true }))))
+    .toMatchObject({ ok: true, acked: 'start' });
+  const connected = readFixture(`${v4}event-state-connected.json`);
+  expect(tracker.read(Buffer.from(JSON.stringify(connected)))).toMatchObject({ ok: true, event: { kind: 'state' } });
+  const leave = command(SCHEMA_V4, 2, { kind: 'leave' });
+  expect(leave).not.toBeNull();
+  if (leave === null) throw new Error('v4 leave unavailable');
+  expect(voiceControlLeaveV4(leave)).toEqual([]);
+  tracker.written(leave);
+  expect(tracker.read(Buffer.from(JSON.stringify({ schema: SCHEMA_V4, kind: 'ack', seq: 99, id: 2, ok: true }))))
+    .toMatchObject({ ok: true, acked: 'leave' });
 });

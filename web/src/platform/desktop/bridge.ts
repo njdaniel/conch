@@ -94,6 +94,7 @@ export type ProfileNotice =
   | 'sign-in-ended'
   | 'not-kept'
   | 'could-not-verify'
+  | 'restart-for-keyring'
   | 'account-mismatch'
   | 'revocation-unconfirmed'
   | 'revocation-unsent'
@@ -224,7 +225,7 @@ export type SignOutOutcome = 'ended' | 'unconfirmed' | 'unsent';
 // The parameters each kind takes, and no others (main refuses anything else):
 // messages a channel and the cursor after; events a channel and the
 // renderer's session; voice a channel; occupancy none.
-export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy';
+export type FeedKind = 'messages' | 'events' | 'voice' | 'occupancy' | 'person';
 
 export interface FeedRequest {
   readonly kind: FeedKind;
@@ -366,8 +367,11 @@ export interface ConchDesktopBridge {
   // page is replaced; the returned promise may never settle for the page that
   // asked.
   profileSwitch(id: string | null): Promise<boolean>;
-  // Re-checks whether credentials can be kept, and keeps those held in memory.
+  // Rechecks storage and retries a skipped saved sign-in.
   storageRetry(): Promise<ProfilesView>;
+  // Quits Conch cleanly (even in close-to-tray mode) so the person can unlock
+  // the keyring and open Conch again; storage is chosen once per process.
+  keyringQuit(): Promise<void>;
   // The "Keep me signed in on this computer" choice for the window in force
   // (issue #2077). Off keeps a member's sign-in in main's memory only.
   profileKeep(keep: boolean): Promise<ProfilesView>;
@@ -398,7 +402,7 @@ export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' 
 // The helper's confirmed state, from VoiceControlStateV1 or V2: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
-  readonly version: 1 | 2 | 3;
+  readonly version: 1 | 2 | 3 | 4;
   readonly phase: VoiceControlPhase;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
@@ -452,8 +456,9 @@ export interface ShareSoundView {
 export interface NativeVoiceView {
   readonly status: NativeVoiceStatus;
   readonly generation: number;
-  // The destination: set only by voiceJoin, never by browsing.
+  // The voice destination, set by a channel join or a private call.
   readonly channel: ChannelName | null;
+  readonly call?: string;
   // A supervisor refusal, failure or loss kind, or a helper's reason: a
   // fixed vocabulary, never free text.
   readonly problem?: string;
@@ -576,7 +581,17 @@ export type VoiceTalkBindingResult =
 // The desktop log accepts only these fixed renderer diagnostics.
 export type VoiceDiagnostic = 'capture-stalled' | 'encoder-cpu' | 'sdp-retry' | 'sdp-rejected' | 'sdp-bundle-collision' | 'sdk-warning' | 'sdk-error';
 
+export type PrivateCallIntent = { readonly permit: string } & (
+  | { readonly action: 'arm-invite'; readonly conversation: number }
+  | { readonly action: 'arm-answer' | 'arm-join'; readonly call: string; readonly leaveChannel: boolean }
+  | { readonly action: 'start'; readonly call: string }
+  | { readonly action: 'stop' }
+);
+
+export type PrivateCallResult = { readonly ok: boolean };
+
 export interface DesktopVoiceBridge {
+  privateCall?(request: PrivateCallIntent): Promise<PrivateCallResult>;
   voiceState(): Promise<NativeVoiceView>;
   voiceJoin(request: { readonly channel: ChannelName; readonly muted: boolean; readonly deafened: boolean }): Promise<NativeVoiceView>;
   voiceLeave(): Promise<NativeVoiceView>;

@@ -36,6 +36,23 @@ describe('bytes in and out (attachments, issue #947)', () => {
     expect(seen?.headers['cookie']).toBeUndefined();
   });
 
+  it('sends an upload’s file name in a header, as a URI component, and not in the address', async () => {
+    const fake = await serve((_r, res) => {
+      sendJson(res, 201, { schema: 'conch.dm_file.v1', id: 1 });
+    });
+    const { session, client } = stack();
+    session.setOrigin(fake.origin);
+    session.adopt('bearer-canary-2');
+    await client.send({
+      op: 'uploadDmFile',
+      params: { conversation: 12 },
+      upload: { mediaType: 'image/png', bytes: new Uint8Array([1]), filename: 'caf\u00e9 menu&x.png' },
+    });
+    const [seen] = fake.seen;
+    expect(seen?.url).toBe('/v1/dms/12/files');
+    expect(seen?.headers['x-conch-filename']).toBe('caf%C3%A9%20menu%26x.png');
+  });
+
   it('returns a download’s bytes, untouched, on a 2xx answer', async () => {
     const fake = await serve((_r, res) => {
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });

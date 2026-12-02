@@ -147,7 +147,10 @@ bash ops/issue-claim.sh release 123 --agent 'codex-session-20261026-01' \
   moves to Review. The reservation and busy label remain through review.
 - `complete` requires a merged PR on that branch, moves to Ready to test and
   removes the busy label/reservation. It does not close acceptance issues or
-  mark Done: deployed acceptance evidence is still required.
+  mark Done: deployed acceptance evidence is still required. With
+  `--remove-worktree` it then removes the branch's worktree through
+  `ops/worktree-gc.sh` (below), which keeps and reports one that is not safe
+  to remove.
 - `release` requires an explicit reason, no linked/open PR, and that the worker
   has stopped. It returns to Backlog, clears the busy label and removes only
   the matching remote reservation. Working files and branches are preserved.
@@ -158,6 +161,27 @@ no implementation may start. Repair the named error and resume. A crashed or
 timed-out runner retains its claim and worktree until the dispatcher inspects
 the session and explicitly resumes or releases it. Never launch a duplicate
 because an old comment looks stale.
+
+Finished worktrees are deleted: each holds a `voice/target` of 10–34 GB plus
+`node_modules`, and 298 of them once filled 1.4 TB (issue #2355).
+`bash ops/worktree-gc.sh` lists every worktree with its PR state, modified
+tracked files, commits ahead of its remote, whether a process is inside, and a
+verdict; `--apply` removes the removable ones (copying untracked `*.md` and
+`*.patch` notes to `--save-dir` first) and reports the space freed. A worktree
+is removable only when its PR is merged or closed or its HEAD is in
+`origin/main`, it has no modified tracked file and nothing unpushed, no
+process has its cwd inside, its untracked files are scratch only (`.tmp/`,
+`*.log`, `*REVIEW*`, `*.patch`, `.gocache/`, `node_modules/.vite/`), no local
+claim receipt names its branch, and it was not checked out or committed to in
+the last hour (`--min-age`). A detached checkout, often a hand-made dev or
+release setup, also needs a week (`--detached-min-age`) without a checkout,
+commit or changed file outside build directories. The main checkout, locked
+worktrees, `agent-claims/*`, open-PR branches, branches whose PR state gh
+could not report, and detached checkouts not in `origin/main` are never
+touched. Nor is a worktree whose path `.claude/settings.json` or
+`.claude/settings.local.json` names (the production deploy checkout), or one
+with a `.worktree-keep` file at its root: put the reason in it, and the dry
+run shows it. The file is ignored by Git.
 
 Receipts live under the checkout's Git common directory, in
 `conch-claims/issue-N.json`, shared by that clone's linked worktrees. A failed
@@ -287,3 +311,15 @@ the next review posts its own report. `conchd` knows nothing of the timer
 | stale-lease push failure | #32, #37 | someone moved the branch — fetch and inspect, never retry blind |
 | ungated external-automation merges | #59 (reopened a real panic + broken lint config), #61 (verified post-merge only), #63 (MCP-only parity regression caught at gate) | externally-originated PRs get the five-gate review + `gate:reviewed` label before merge, enforced by `process-checks.yml` |
 | concurrent automation clobbering a shared branch | #60 (overwritten mid-fix three times, one non-compiling push) | never push to a branch whose automation may still be running |
+
+## Merge queue
+
+`ops/merge-queue.sh` (issue #2368, ADR-019 Decision 2) replaces the hand loop "watch the checks, merge if none failed". Its header comment is the reference; in short:
+
+- **Approved** means the PR carries the label `merge-queue`. Every PR is authored by the owner's account, so GitHub cannot record an approving review; the principal adds the label after an independent review. The label must already exist in the repository: the script creates none and stops if it is missing.
+- **Order:** oldest `merge-queue` label event first (from the issue timeline), PR number as the fallback.
+- **An approval is bound to a head.** A PR whose newest commit or force-push is later than its `merge-queue` label event is refused, unlabeled and must be re-reviewed. The check also needs the head's earliest check suite to have been created before the label, since GitHub sets that time when it receives the push and the pusher cannot. Check-run start times are not used: a queued runner can start after an honest push was labeled. A head with no check suite is refused. Committer dates alone can be set by the pusher; the merge itself is pinned with `--match-head-commit`. An update-branch head is accepted only as a verified `web-flow` merge of the old head and main's tip. After a run is interrupted mid-update, the PR's head is GitHub's update merge; the queue refuses it as pushed after the label. The principal checks the head is a verified `web-flow` merge of the reviewed head and main, then removes and re-adds the label. An older red run on the same head blocks the PR until a new commit: the script never re-runs it, and a re-run's pass does not hide it.
+- **Each PR:** update from main if behind (GitHub update-branch, a merge, never a force-push; the new head must be a merge commit of the old head and main's tip), wait for every required check to pass and every other check run to finish without failure on that SHA (every same-named run counts, a skipped required check is not a pass), re-read the PR and main right before merging (open, base main, still labeled, head unchanged, not behind main), then `gh pr merge --merge --match-head-commit <sha>`. The only exception is non-required `voice-macos` and `desktop-macos` runs, bad or still running, which are logged and neither judged nor waited on to match the CI gate's documented exclusions; if either name is required, it is judged normally. On a red check, conflict, moved head or timeout it comments why, removes the label and moves on. It never re-runs a job.
+- **Approval-path PRs** are only reported as ready for Nick. `--authorized <n>@<sha>` (repeatable, full head SHA) records his explicit authorization of that one head; it covers that head and its update-branch merge commit, nothing else, and the merge comment names it. Immediately before merging, the exact head must also have a `dogfood-check` run from GitHub Actions (app id 15368) with conclusion `success`; a same-named run from another app does not count. If it is missing, skipped or otherwise unsuccessful, the script comments that Nick must push a commit or re-run CI so `dogfood-check` runs with the `approval-path` label present, removes `merge-queue`, and moves on.
+- `--dry-run` prints the plan and changes nothing; `--once` handles one PR; `--timeout` is per PR. Read-only `gh` calls make up to three attempts with `MQ_READ_BACKOFF` delays (default `2 5` seconds); update-branch, merge, comment and label writes are never retried. Any read error remaining after those attempts or any jq error stops the run without merging; a PR merges only on an explicit ok verdict.
+- `strict: true` branch protection is applied by the principal after this script's review; it is not set by the script. Tests: `make merge-queue-test` (part of `make check`).

@@ -14,7 +14,7 @@
 // observer on loopback (guarded by a bearer secret):
 //
 //	GET    /heard?speaker=p<id>&since=<unix ms>  what B's stats lines counted of that speaker
-//	GET    /participants                         LiveKit's own list of the room
+//	GET    /participants                         LiveKit's own list of rooms and participants
 //	POST   /second-session                       a standalone `conch-voice join` as A
 //	GET    /second-session                       whether it is still running
 //	DELETE /second-session                       stops it
@@ -357,7 +357,7 @@ func run(ctx context.Context, h *harness) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	a, err := d.newPrincipal("desk-a")
+	a, err := d.newCallPrincipal("desk-a")
 	if err != nil {
 		return "", err
 	}
@@ -365,7 +365,7 @@ func run(ctx context.Context, h *harness) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	c, err := d.newPrincipal("desk-c")
+	c, err := d.newCallPrincipal("desk-c")
 	if err != nil {
 		return "", err
 	}
@@ -406,7 +406,7 @@ func run(ctx context.Context, h *harness) (string, error) {
 		"CONCH_E2E_TONE_C="+strconv.Itoa(toneC),
 		"CONCH_E2E_CHANNEL="+channel,
 	)
-	h.say("== the owner side: desktop/tests/e2e (voice-live.test.ts, companion-live.test.ts) ==")
+	h.say("== the owner side: desktop/tests/e2e ==")
 	if err := h.runOwnerSide(ctx, env); err != nil {
 		return "", err
 	}
@@ -692,6 +692,28 @@ func (d *conchdProc) newPrincipal(name string) (*principal, error) {
 	return &principal{name: name, id: created.Principal.ID, token: cred.Token}, nil
 }
 
+// newCallPrincipal uses an account's own sign-in because private call routes
+// refuse credentials issued for a person by an operator.
+func (d *conchdProc) newCallPrincipal(name string) (*principal, error) {
+	var link schema.CreateInviteResponseV2
+	if err := d.call(d.operator, http.MethodPost, "/v2/invites", schema.CreateInviteRequestV2{
+		Kind: schema.InviteKindMember, LandingChannels: []string{channel},
+	}, &link); err != nil {
+		return nil, fmt.Errorf("member link for %s: %w", name, err)
+	}
+	d.h.secret(name+"'s invite code", link.Code)
+	password := randHex(16)
+	d.h.secret(name+"'s password", password)
+	var joined schema.RedeemInviteResponseV1
+	if err := d.call("", http.MethodPost, "/v2/invites/redeem", schema.RedeemInviteRequestV2{
+		Code: link.Code, Name: name, Password: password,
+	}, &joined); err != nil {
+		return nil, fmt.Errorf("join %s: %w", name, err)
+	}
+	d.h.secret(name+"'s conch credential", joined.Token)
+	return &principal{name: name, id: joined.Principal.ID, token: joined.Token}, nil
+}
+
 // ---------------------------------------------------------- conch-voice join
 
 // voiceJoin is one standalone `conch-voice join squad --json`: B, the
@@ -850,6 +872,7 @@ type heardAnswer struct {
 type participant struct {
 	Identity string   `json:"identity"`
 	Sources  []string `json:"sources"`
+	Room     string   `json:"room"`
 }
 
 func num(v any) float64 { f, _ := v.(float64); return f }
@@ -896,8 +919,9 @@ func (h *harness) startObserver(adm *lkit.Admin, ears *voiceJoin, bin string, d 
 		}
 		out := struct {
 			Rooms        int           `json:"rooms"`
+			RoomNames    []string      `json:"room_names"`
 			Participants []participant `json:"participants"`
-		}{Rooms: len(rooms), Participants: []participant{}}
+		}{Rooms: len(rooms), RoomNames: append([]string{}, rooms...), Participants: []participant{}}
 		for _, room := range rooms {
 			h.room(room)
 			ps, err := adm.ListParticipants(ctx, room)
@@ -906,7 +930,7 @@ func (h *harness) startObserver(adm *lkit.Admin, ears *voiceJoin, bin string, d 
 				return
 			}
 			for _, p := range ps {
-				out.Participants = append(out.Participants, participant{Identity: p.Identity, Sources: append([]string{}, p.Sources()...)})
+				out.Participants = append(out.Participants, participant{Identity: p.Identity, Sources: append([]string{}, p.Sources()...), Room: room})
 			}
 		}
 		reply(w, out)

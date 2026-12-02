@@ -3,11 +3,11 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -442,22 +442,20 @@ func TestAgentRESTUploadIsDecidedAgainBeforeItsRow(t *testing.T) {
 			f.srv.setAgentUploadsPerHour(1)
 			f.grant(t, "aria")
 			// The grant is taken away while the upload is under way: after
-			// it was decided, as the bytes are put in place, before the row.
+			// it was decided, as the last of the body arrives, before the bytes
+			// are placed and the row made (#2292: bytes are placed in the
+			// insert, after the grant is decided again).
 			revoked := make(chan error, 1)
-			f.srv.renameFile = func(from, to string) error {
-				revoked <- tt.revoke(f)
-				return os.Rename(from, to)
-			}
 			data := pngOfSize(64, 'r')
-			res := f.upload(t, "aria", "shot.png", schema.MediaTypePNG, data)
-			f.srv.renameFile = os.Rename
+			res := f.do(t, "POST", uploadPath("ops", "shot.png"), "aria", schema.MediaTypePNG,
+				&revokeAtEOF{r: bytes.NewReader(data), revoke: func() { revoked <- tt.revoke(f) }})
 			select {
 			case err := <-revoked:
 				if err != nil {
 					t.Fatal(err)
 				}
 			default:
-				t.Fatal("the upload never put its bytes in place, so the grant was never taken away")
+				t.Fatal("the upload body was never read to its end, so the grant was never taken away")
 			}
 			var e schema.Error
 			if res.status != http.StatusForbidden || json.Unmarshal(res.body, &e) != nil || e.Code != errForbidden.Code || e.Message != agentFilesRefusal {
@@ -473,16 +471,17 @@ func TestAgentRESTUploadIsDecidedAgainBeforeItsRow(t *testing.T) {
 			if len(d) != 1 || d[0].Subject != "POST /v2/channels/{channel}/files" || d[0].Detail != uploadDenial(f, tt.reason) {
 				t.Errorf("denials = %+v, want one with reason %s", d, tt.reason)
 			}
-			// The bytes are where they were put, and no row names them.
-			f.assertDisk(t, data)
-			// And they were counted: with the grant back (and the agent in
-			// the channel again), the one file of the budget is gone.
+			// The bytes were staged and never placed: nothing is on disk, and
+			// the refused upload is not counted, so with the grant back (and
+			// the agent in the channel again) the one file of the budget is
+			// still there.
+			f.assertDisk(t)
 			if tt.rejoin {
 				f.join(t, "aria")
 			}
 			f.grant(t, "aria")
-			if res := f.upload(t, "aria", "shot.png", schema.MediaTypePNG, pngOfSize(64, 'n')); res.status != http.StatusTooManyRequests {
-				t.Errorf("the next upload = %s, want 429: the refused one, whose bytes are stored, must stay counted", res)
+			if res := f.upload(t, "aria", "shot.png", schema.MediaTypePNG, pngOfSize(64, 'n')); res.status != http.StatusCreated {
+				t.Errorf("the next upload = %s, want 201: nothing of the refused one was placed", res)
 			}
 		})
 	}
@@ -533,10 +532,12 @@ func TestAgentUploadsToAnArchivedChannel(t *testing.T) {
 	if n := f.countFiles(t); n != 0 {
 		t.Errorf("%d file row(s) in an archived channel", n)
 	}
-	f.assertDisk(t, data)
+	// Its bytes are staged, not placed: the archived guard refuses before
+	// anything reaches the disk (#2292).
+	f.assertDisk(t)
 
 	// Restored, the channel takes them again. The three refused calls cost
-	// nothing; the REST upload, whose bytes are stored, cost one.
+	// nothing, and neither did the REST upload, whose bytes were never placed.
 	settings(`{"archived":false}`)
 	item := func(tag byte) map[string]any {
 		return attachment("shot.png", schema.MediaTypePNG, pngOfSize(32, tag))
@@ -544,8 +545,11 @@ func TestAgentUploadsToAnArchivedChannel(t *testing.T) {
 	if _, ids := posted(t, f.mcpCall(t, f.p("aria").token, "post_message", postWith(item('1'), item('2'), item('3'), item('4')))); len(ids) != schema.MaxAgentAttachments {
 		t.Errorf("the call after the channel was restored attaches %v", ids)
 	}
-	if out := f.mcpCall(t, f.p("aria").token, "post_message", postWith(item('5'))); !out.isError || out.code != schema.ErrorCodeRateLimited {
-		t.Errorf("a sixth file in the hour = %s, want %s: the REST upload to the archived channel must stay counted", out.result(), schema.ErrorCodeRateLimited)
+	if out := f.mcpCall(t, f.p("aria").token, "post_message", postWith(item('5'))); out.isError {
+		t.Errorf("a fifth file in the hour = %s: the REST upload to the archived channel placed nothing and costs nothing", out.result())
+	}
+	if out := f.mcpCall(t, f.p("aria").token, "post_message", postWith(item('6'))); !out.isError || out.code != schema.ErrorCodeRateLimited {
+		t.Errorf("a sixth file in the hour = %s, want %s", out.result(), schema.ErrorCodeRateLimited)
 	}
 }
 
@@ -1005,4 +1009,21 @@ func FuzzMCPAttachmentProbe(f *testing.F) {
 			t.Fatalf("accepted over-budget attachments: decoded=%d rest=%d", decoded, rest)
 		}
 	})
+}
+
+// revokeAtEOF is a request body that calls revoke, once, as its last byte has
+// been read: the grant goes after the upload was decided and before the row.
+type revokeAtEOF struct {
+	r      io.Reader
+	revoke func()
+	done   bool
+}
+
+func (b *revokeAtEOF) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if errors.Is(err, io.EOF) && !b.done {
+		b.done = true
+		b.revoke()
+	}
+	return n, err
 }

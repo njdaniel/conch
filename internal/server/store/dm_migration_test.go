@@ -223,7 +223,7 @@ func TestDMMigrationRenumbersMessageIDs(t *testing.T) {
 		t.Errorf("conversation 41 changes = %+v, %v", changes, err)
 	}
 	changes, err = s.ListDMChanges(ctx, carol, 42, 0, 10)
-	if err != nil || len(changes) != 2 || changes[0].ID != 2 || !slices.Equal(changes[0].FileIDs, []int64{2}) ||
+	if err != nil || len(changes) != 2 || changes[0].ID != 2 || !slices.Equal(changes[0].FileIDs, []int64{1}) ||
 		changes[1].ID != 1 || !changes[1].Removed || changes[1].Body != schema.MessageRemovedByAuthorBody {
 		t.Errorf("conversation 42 changes = %+v, %v", changes, err)
 	}

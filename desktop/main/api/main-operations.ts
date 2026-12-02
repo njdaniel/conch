@@ -1,11 +1,5 @@
-// The two routes only main calls (issue #1854; linux-share-audio.md §5.3, §8):
-// the share's sound consent, PUT and DELETE …/voice/companion/audio. They sit
-// beside the shared table of web/src/platform/operations.ts rather than in it:
-// no page invokes either (the renderer has no bridge function that names an
-// operation here, and isOperationId, which parses every renderer request,
-// reads the shared table alone), so the browser's table and its tests are
-// unchanged. Both are bearer operations sent by Client.send with the identity
-// in force, like any other; the bodies are types of web/src/schema.
+// Main-only writes use the activation's Client. The renderer invokes
+// dedicated IPC methods with validated arguments.
 import { voiceCompanionAudioRequestV1, voiceCompanionAudioV1 } from '../../../web/src/schema/generated.ts';
 import { fromServer, type Validator } from '../../../web/src/schema/validate.ts';
 import { operations, type Operation, type OperationId } from '../../../web/src/platform/operations.ts';

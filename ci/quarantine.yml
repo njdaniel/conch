@@ -1,0 +1,45 @@
+# The flake quarantine list (issue #2367; flake policy in
+# docs/design/release-engineering/00-design.md §3.3).
+#
+# A re-run that passes means a `Flake:` issue the same day. A second sighting
+# of the same flake puts the test here: the gating CI jobs then skip it, and
+# the nightly workflow .github/workflows/quarantine.yml runs only the tests
+# listed here and reports each one's pass or fail. An entry older than 14
+# days blocks the next release unless it carries a waiver naming Nick, and an
+# entry whose issue is closed fails `make check`: fix the test, then remove
+# its entry in the same PR that closes the issue.
+# scripts/quarantine-check.sh enforces both (in `make check`).
+#
+# Fields, one entry per test:
+#   test    the test's stable id:
+#             go          the top-level test name: TestHubFanout
+#                         (every package's test of that name is skipped)
+#             vitest      the file, then the describe and test names, joined
+#                         by " > ": web/src/chat/list.test.tsx > list > scrolls
+#                         (file and name must both match)
+#             playwright  the spec file, then each describe title and the test
+#                         title, joined by " > ", as `playwright test --list`
+#                         shows them: web/e2e/chat.spec.ts > chat > sends a message
+#                         (each title matched whole; option tags are allowed
+#                         around them, so a title must not differ from a listed
+#                         one only by trailing @words written into it)
+#   suite   go, vitest or playwright
+#   issue   the open issue tracking the flake (a number)
+#   since   the day it was quarantined, YYYY-MM-DD (UTC)
+#   waiver  optional, "who: why"; only "Nick: <reason>" lifts the 14-day limit
+#
+# Only this subset of YAML is read (scripts/quarantine.sh): the line
+# `quarantine:`, then for each entry a line `  - test: ...` and indented
+# `key: value` lines. A value may be wrapped in double quotes, and holds no
+# tab and no double quote of its own. An empty list is `quarantine: []`.
+#
+# Example (commented out):
+#
+# quarantine:
+#   - test: "web/e2e/voice.spec.ts > voice > reconnects after a drop"
+#     suite: playwright
+#     issue: 2400
+#     since: 2026-12-01
+#     waiver: "Nick: LiveKit upstream fix lands in 1.9; review 2026-12-20"
+
+quarantine: []

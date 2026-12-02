@@ -103,11 +103,20 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 	)
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		out, runs = HideResult{}, nil
+		// manage_members again, under the write lock; a bulk hide hides each
+		// target here, so each is checked (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		p, err := principalByIDTx(ctx, tx, id)
 		if err != nil {
 			return err
 		}
-		if err := ownerProtectedTx(ctx, tx, id, opts.ForbidOwner); err != nil {
+		forbidOwner, err := forbidOwnerTx(ctx, tx, actor, opts.ForbidOwner)
+		if err != nil {
+			return err
+		}
+		if err := ownerProtectedTx(ctx, tx, id, forbidOwner); err != nil {
 			return err
 		}
 		// A guest's name is its handle and is never replaced (issue #705,
@@ -127,7 +136,7 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 		if out.KnowersEveryone, out.Knowers, err = directoryKnowersTx(ctx, tx, id); err != nil {
 			return err
 		}
-		if _, err := disablePrincipalTx(ctx, tx, actor, id, now, &runs, opts.ForbidOwner); err != nil {
+		if _, err := disablePrincipalTx(ctx, tx, actor, id, now, &runs, forbidOwner); err != nil {
 			return err
 		}
 		if err := removeAllMembershipsTx(ctx, tx, actor, id, now); err != nil {
@@ -205,12 +214,22 @@ func removeAllMembershipsTx(ctx context.Context, tx execer, actor string, princi
 // owner mark (issue #788), must stay dead, as its credentials do. The token is
 // never read.
 func revokePrincipalHooksTx(ctx context.Context, tx execer, actor string, principalID int64, reason string, now time.Time) (int, error) {
+	return revokePrincipalHooksWhereTx(ctx, tx, actor, principalID, "", reason, now)
+}
+
+// revokePrincipalHooksWhereTx is revokePrincipalHooksTx narrowed by where, a
+// constant SQL condition over the hooks table, or "" for none
+// (foreignIssuedHookSQL, issue #2286).
+func revokePrincipalHooksWhereTx(ctx context.Context, tx execer, actor string, principalID int64, where, reason string, now time.Time) (int, error) {
+	if where != "" {
+		where = " AND (" + where + ")"
+	}
 	type hook struct {
 		id, channelID int64
 		label         string
 	}
 	rows, err := tx.QueryContext(ctx,
-		"SELECT id, channel_id, label FROM hooks WHERE principal_id = ? AND revoked_at IS NULL ORDER BY id", principalID)
+		"SELECT id, channel_id, label FROM hooks WHERE principal_id = ? AND revoked_at IS NULL"+where+" ORDER BY id", principalID)
 	if err != nil {
 		return 0, fmt.Errorf("store: list hooks of principal %d: %w", principalID, err)
 	}

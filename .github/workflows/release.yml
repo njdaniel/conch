@@ -1,17 +1,19 @@
 name: Release
 
+# No release job may restore a GitHub Actions cache, including through an
+# action's built-in caching. Cache extraction can write outside its path (#2356).
 # Only Nick pushes v* tags (releases are Tier-H, ADR-000), so the tag push
 # is the release sign-off act. Procedure: .claude/skills/release/.
 # Re-runs the full gate plus the three canaries, dogfood-check (P1),
 # p2-hardening-check (P2) and p3-local-check (P3); a release does not ship
 # when any fails. Builds both binaries, the Linux desktop .deb (issue #1598),
 # and the unsigned Windows installer (issue #1991), both with the bundled
-# voice helper. A plain tag (v1.2.3) creates a DRAFT
+# voice helper, and the signed Android APK (issue #2348). A plain tag (v1.2.3) creates a DRAFT
 # release that Nick publishes; a tag with a pre-release suffix
 # (v0.1.0-alpha.1) is published at once as a GitHub pre-release, since
 # pushing that tag is itself Nick's sign-off for a test build.
 #
-# Five jobs, so that nothing is released unless everything built:
+# Eight jobs, so that nothing is released unless everything built:
 #   release      the gates and the Go binaries (unchanged), uploaded as an
 #                artifact. It no longer writes checksums or the release.
 #   desktop-deb  the guard (the tag is HEAD, the tree is clean, the helper's
@@ -19,13 +21,35 @@ name: Release
 #                the .deb and its package test, uploaded as an artifact.
 #   desktop-windows  the same guard, conch-voice.exe, and the unsigned preview
 #                    installer, uploaded after checking the installed files.
+#   android-release-guard  no secrets: fails unless the `release`
+#                environment admits only v* tags and has a required reviewer,
+#                and the release certificate is pinned (#2348).
+#   android      the APK, built unsigned, with no environment or secrets.
+#   android-sign after the guard and android, in the `release` environment,
+#                the only job that reads the Android signing key: on a fresh
+#                runner with its own hash-checked apksigner, it signs the
+#                unsigned APK, checks it against the pinned certificate and
+#                uploads it as an artifact.
 #   attest       the only job with id-token and attestations: write. It
-#                collects the three artifacts, writes the one checksums.txt over
+#                collects the four release artifacts (the signed APK among
+#                them), writes the one checksums.txt over
 #                all of them and attests every file (GitHub artifact
 #                attestations). Before attesting it asserts the exact file
-#                set: the six Go binaries, one .deb and the installer for the tag.
+#                set: the six Go binaries, one .deb, the installer and the APK
+#                for the tag.
 #   publish      verifies the attestation of every file, then creates the
 #                release from them.
+# The ancestry guard, scripts/release-ancestry-guard.sh (#2371), runs in
+# every job that builds or signs a release artifact: release, android and
+# android-sign directly, desktop-deb and desktop-windows through
+# scripts/desktop-release-guard.sh. The tag's commit must be on main, or be
+# reached from main only through pull requests merged into one protected
+# release/** branch: it and every commit under it on its first-parent chain
+# down to main is such a pull request's merge or squash commit (the hotfix
+# flow in the release skill). The guard asks the API with
+# the job's read-only GITHUB_TOKEN (contents and pull-requests: read) and
+# fails closed.
+# attest and publish run no repository code: they need the guarded jobs.
 # A failure before publish creates no release. A release is never
 # re-run: a re-run would build again under the same tag. Tag a new version.
 #
@@ -47,21 +71,37 @@ on:
 
 # Least privilege: every job reads. Only publish writes contents, and only
 # attest gets the two attestation write permissions (#1598); publish reads
-# attestations, to verify them before it creates the release.
+# attestations, to verify them before it creates the release. Only
+# android-sign runs in the `release` environment and so sees its secrets
+# (#2348). pull-requests: read is for the ancestry guard, which asks which
+# pull request merged a hotfix commit (#2371); jobs with their own
+# permissions that run the guard grant it too.
 permissions:
   contents: read
+  pull-requests: read
 
 jobs:
   release:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     steps:
+      # Full history: the guard checks that the tagged commit is on main, or
+      # reached from it only through pull requests merged into a protected
+      # release/** branch.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
 
-      # cache: false, as in the desktop-deb job: a release is built from
-      # nothing a cache could have supplied unverified (a poisoned cache from
-      # another ref would otherwise reach the released binaries).
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.5.0
+      # First, so a tag on an unreviewed commit fails before the gates.
+      - name: guard the tag's ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release-ancestry-guard.sh HEAD
+
+      # Release rule (#2356): build from nothing a cache could have supplied
+      # unverified; a poisoned cache from another ref would otherwise reach
+      # the released binaries.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false
@@ -74,18 +114,20 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      # Same pinned linter and settings as ci.yml; see the comments there.
+      # Same pinned linter and configuration as ci.yml, with caching disabled.
       - name: golangci-lint version
         id: lint-version
         run: |
           v=$(tr -d '[:space:]' < .golangci-lint-version)
           echo "version=v${v#v}" >> "$GITHUB_OUTPUT"
 
+      # The golangci-lint action and version must match ci.yml and move together (issue #2365).
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@1e7e51e771db61008b38414a730f564565cf7c20 # v8.0.0
+        uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8.0.0
         with:
           version: ${{ steps.lint-version.outputs.version }}
           verify: false # network-dependent; see ci.yml
+          skip-cache: true
 
       - name: go test
         # internal/server alone takes 7–10 minutes under -race on a runner,
@@ -114,8 +156,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: web/.nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: p3-local-check
         run: go run ./e2e/p3-local
@@ -145,7 +185,7 @@ jobs:
           done
 
       # The attest job writes one checksums file covering the binaries and
-      # both desktop installers. This job hands over the binaries only.
+      # both desktop installers and the APK. This job hands over the binaries only.
       - name: Keep the binaries for the later jobs
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -175,16 +215,24 @@ jobs:
       CONCH_RELEASE_VERSION: ${{ github.ref_name }}
       DESKTOP_REQUIRE_VOICE: "1"
     steps:
-      # Full history: the guard checks that the tagged commit is on main.
+      # Full history: the guard checks that the tagged commit is on main, or
+      # reached from it only through pull requests merged into a protected
+      # release/** branch.
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           fetch-depth: 0
 
       # First, so a bad tag fails in seconds and not after the Rust build:
-      # the tag must be this commit, the tree clean, the commit on main, and
-      # voice/Cargo.toml's version the tag's. (`git describe` needs the tag, which a tag-push
-      # checkout fetches.)
+      # the tag must be this commit, the tree clean, the commit on main or
+      # reached from it only through pull requests merged into a protected
+      # release/** branch (scripts/release-ancestry-guard.sh asks the API,
+      # with this read-only
+      # token), and voice/Cargo.toml's version
+      # the tag's. (`git describe` needs the tag, which a tag-push checkout
+      # fetches.)
       - name: guard the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/desktop-release-guard.sh "$GITHUB_REF_NAME"
 
       # As the rust job in ci.yml: the hosted image ships tool trees this job
@@ -200,30 +248,22 @@ jobs:
           docker image prune -af >/dev/null 2>&1 || true
           df -h /
 
-      # cache: false, as in the desktop-deb job: a release is built from
+      # cache: false, as in the release job: the .deb is built from
       # nothing a cache could have supplied unverified (a poisoned cache from
       # another ref would otherwise reach the released binaries).
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.5.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: false
 
-      - name: runner image
-        id: image
-        run: |
-          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
-          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
-
-      - name: rust system packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/conch-apt
-          key: voice-apt-${{ runner.os }}-${{ hashFiles('scripts/ci-voice-apt.sh') }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
-          restore-keys: |
-            voice-apt-${{ runner.os }}-${{ hashFiles('scripts/ci-voice-apt.sh') }}-${{ steps.image.outputs.os }}-
-
       # GLib, PipeWire and libclang for the helper's build (ci.yml's rust job).
+      # Packages are fetched into a runner-local apt cache. The script checks
+      # any cached .deb against the signed index's SHA-256 before installing
+      # and deletes mismatches (#2342). With CI_APT_STRICT, a mismatch fails
+      # the release after deletion and before anything is installed.
       - name: rust system packages
+        env:
+          CI_APT_STRICT: "1"
         run: ./scripts/ci-voice-apt.sh ~/.cache/conch-apt
 
       # The pinned clang and libwebrtc. There is deliberately no cache of
@@ -237,26 +277,20 @@ jobs:
 
       # dpkg-shlibdeps (dpkg-dev) computes the package's Depends;
       # desktop-file-validate (desktop-file-utils) is checked by the package
-      # test when present. Both come from the runner's own apt sources.
+      # test when present. Both come from the runner's own apt sources, through
+      # scripts/ci-apt.sh, which retries a fetch error (#2342). Like the
+      # system packages, these .debs are fetched into a runner-local cache.
+      # ci-apt.sh checks any cached .deb against the signed index's SHA-256
+      # before installing, deletes a mismatch, and with CI_APT_STRICT fails.
       - name: packaging tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends dpkg-dev desktop-file-utils
+        env:
+          CI_APT_STRICT: "1"
+        run: ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/packaging install --no-install-recommends dpkg-dev desktop-file-utils
 
       # desktop/.nvmrc is the desktop's Node; web/.nvmrc names the same one.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: desktop/.nvmrc
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            desktop/package-lock.json
-
-      - name: electron cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/conch/electron
-          key: desktop-electron-${{ runner.os }}-${{ hashFiles('scripts/desktop-pins.sh') }}
 
       # bin/conch-voice, built with --release --locked. Its version is
       # voice/Cargo.toml's, which the guard has made the tag's.
@@ -312,6 +346,8 @@ jobs:
 
       - name: guard the tag
         if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: ./scripts/desktop-release-guard.sh "$GITHUB_REF_NAME"
 
       - name: validate dry-run tag
@@ -444,12 +480,281 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  android-release-guard:
+    # Before android-sign may start (#2348), without secrets: the `release`
+    # environment exists, admits only the tag rule v* and has a required
+    # reviewer, and the release certificate is pinned. android-sign needs
+    # this job, so it never runs in an unprotected environment, and GitHub
+    # never creates the environment unprotected by first use. Until key
+    # custody is finished this fails, naming every missing piece, and so does
+    # the release: attest needs android-sign. Fail-closed on purpose.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read # the checkout: the pin and the check scripts
+      actions: read # GET environments/release and its deployment-branch-policies
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: check the release environment and the pinned certificate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d "$RUNNER_TEMP/release-env.XXXXXX")
+          # get <path> <file>: the API's answer into <file>; a 404 leaves no
+          # file. Any other failure (a 403 would mean this token cannot read
+          # environments) stops here, fail-closed.
+          get() {
+            if ! gh api "repos/$GITHUB_REPOSITORY/$1" >"$2" 2>"$dir/err"; then
+              rm -f "$2"
+              if ! grep -q 'HTTP 404' "$dir/err"; then
+                cat "$dir/err" >&2
+                echo "::error title=Android release guard::could not read $1 from the GitHub API"
+                exit 1
+              fi
+            fi
+          }
+          get environments/release "$dir/environment.json"
+          if [ -f "$dir/environment.json" ]; then
+            get environments/release/deployment-branch-policies "$dir/policies.json"
+          fi
+          ./scripts/android-release-env-check.sh "$dir/environment.json" "$dir/policies.json" mobile/android-release-cert.sha256
+
+  android:
+    # The Android APK (#2348), built unsigned: the spike app
+    # (spikes/mobile/android), application ID com.gankbears.conch, version
+    # from the tag. No environment and no secrets: the build runs code from
+    # npm and Gradle, so it never sees the key. android-sign signs its output
+    # in a job of its own.
+    #
+    # No cache, as in desktop-deb: the toolchain is fetched cold (JDK and
+    # command-line tools digest-checked by toolchain.sh) and npm ci checks the
+    # lockfile's hashes.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: read # the ancestry guard: the pull request of a hotfix commit
+    outputs:
+      sha256: ${{ steps.stage.outputs.sha256 }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: spikes/mobile/android
+    env:
+      CONCH_CACHE: ${{ github.workspace }}/.tmp/android-toolchain
+      # The tag: build.gradle derives versionName and versionCode from it.
+      CONCH_RELEASE_VERSION: ${{ github.ref_name }}
+    steps:
+      # Full history for the ancestry guard. Without persisted credentials the
+      # guard's fetch is anonymous, which works because the repository is
+      # public; were it private, the guard would fail, closed.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: guard the tag's ancestry
+        working-directory: ${{ github.workspace }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release-ancestry-guard.sh HEAD
+
+      - name: prepare build environment
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/.tmp/android-release"
+          echo "TMPDIR=$GITHUB_WORKSPACE/.tmp/android-release" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: spikes/mobile/android/.nvmrc
+
+      - name: install pinned Android toolchain
+        env:
+          CONCH_ACCEPT_ANDROID_LICENCES: '1'
+          CONCH_ANDROID_NO_EMULATOR: '1'
+        run: |
+          install_home=$(mktemp -d "$TMPDIR/home.XXXXXX")
+          HOME="$install_home" ./toolchain.sh
+          test ! -e "$install_home/.android"
+
+      # npm ci --ignore-scripts, the types, the unit tests and the Gradle
+      # lockfile checks, as the CI spike job runs them.
+      - name: install npm dependencies and check licences, types and unit tests
+        run: ./check.sh
+
+      # Unsigned: -PconchReleaseUnsigned=true. build.gradle refuses this build
+      # if a CONCH_ANDROID_* signing variable is set.
+      - name: build the unsigned release APK
+        run: |
+          set -euo pipefail
+          fail() { echo "android: $*" >&2; exit 1; }
+          source "$CONCH_CACHE/android-env.sh"
+          # As in ci.yml's android-spike job: build with the pinned SDK, NDK
+          # and JDK only, not the runner image's.
+          unset ANDROID_NDK_HOME ANDROID_NDK_ROOT ANDROID_NDK ANDROID_NDK_LATEST_HOME
+          jdk_version=$(sed -n 's/^JDK_VERSION="\(.*\)"$/\1/p' toolchain.sh)
+          [ -n "$jdk_version" ] || fail "no JDK_VERSION in toolchain.sh"
+          case "$ANDROID_HOME" in
+            "$CONCH_CACHE"/*) ;;
+            *) fail "ANDROID_HOME=$ANDROID_HOME is not under $CONCH_CACHE" ;;
+          esac
+          [ "$JAVA_HOME" = "$CONCH_CACHE/jdk-$jdk_version" ] || fail "JAVA_HOME=$JAVA_HOME is not the pinned JDK"
+          [ "$(command -v java)" = "$JAVA_HOME/bin/java" ] || fail "java on PATH is $(command -v java), not the pinned JDK"
+          (cd android && ./gradlew --no-daemon assembleRelease -PconchReleaseUnsigned=true -Pandroid.builder.sdkDownload=false)
+
+      # The bundle is in, and the APK is the app and version this tag names.
+      # Its SHA-256 goes to android-sign twice: as a job output and beside
+      # the file in the artifact.
+      - name: check and stage the unsigned APK
+        id: stage
+        run: |
+          set -euo pipefail
+          source "$CONCH_CACHE/android-env.sh"
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          unzip -Z1 "$apk" | grep -Fx 'assets/index.android.bundle'
+          badging=$("$ANDROID_HOME/build-tools/36.0.0/aapt2" dump badging "$apk" | head -n1)
+          echo "$badging"
+          case "$badging" in
+            "package: name='com.gankbears.conch' versionCode='"*"' versionName='$GITHUB_REF_NAME' "*) ;;
+            *) echo "android: the APK is not com.gankbears.conch at version $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          name="conch-android-$GITHUB_REF_NAME-unsigned.apk"
+          mkdir -p "$GITHUB_WORKSPACE/android-unsigned"
+          cp "$apk" "$GITHUB_WORKSPACE/android-unsigned/$name"
+          cd "$GITHUB_WORKSPACE/android-unsigned"
+          sha256sum "$name" > "$name.sha256"
+          echo "sha256=$(cut -d' ' -f1 "$name.sha256")" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the unsigned APK for android-sign
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-unsigned
+          path: android-unsigned
+          if-no-files-found: error
+          retention-days: 7
+
+  android-sign:
+    # Signs the android job's APK with the release key (#2348). The only job
+    # that reads the key, and a job of its own so that nothing the build ran
+    # (npm, Gradle, Metro) can reach the key or the tools that use it: a fresh
+    # runner, a fresh checkout of the tag, and its own apksigner, zipalign,
+    # aapt2 and JDK, fetched cold and hash-checked
+    # (scripts/android-sign-tools.sh). From the build it takes only the
+    # unsigned APK, checked against the SHA-256 the build reported.
+    #
+    # It runs in the `release` environment, whose deployment rule admits
+    # only v* tags, which needs a reviewer's approval, and which holds the
+    # secrets (never repository secrets, so no pull request or branch workflow
+    # can read them); android-release-guard checks those settings first.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [android, android-release-guard]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: read # the checkout of the tag
+      actions: read # gh run download, of this run's unsigned APK
+      pull-requests: read # the ancestry guard: the pull request of a hotfix commit
+    steps:
+      # Full history for the ancestry guard, as in the android job.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Before anything touches the key. No secret is in this step's env.
+      - name: guard the tag's ancestry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/release-ancestry-guard.sh HEAD
+
+      - name: fetch the signing tools
+        run: |
+          set -euo pipefail
+          ./scripts/android-sign-tools.sh "$RUNNER_TEMP/sign-tools"
+
+      - name: collect and check the unsigned APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          WANT_SHA256: ${{ needs.android.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name android-unsigned --dir "$RUNNER_TEMP/unsigned"
+          name="conch-android-$GITHUB_REF_NAME-unsigned.apk"
+          have=$(find "$RUNNER_TEMP/unsigned" -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          [ "$have" = "$(printf '%s\n%s\n' "$name" "$name.sha256")" ] || { echo "unexpected artifact contents:"; echo "$have"; exit 1; }
+          [[ $WANT_SHA256 =~ ^[0-9a-f]{64}$ ]] || { echo "the android job reported no SHA-256"; exit 1; }
+          (cd "$RUNNER_TEMP/unsigned" && sha256sum -c "$name.sha256")
+          got=$(sha256sum < "$RUNNER_TEMP/unsigned/$name" | cut -d' ' -f1)
+          [ "$got" = "$WANT_SHA256" ] || { echo "the APK's SHA-256 is $got, but the android job reported $WANT_SHA256"; exit 1; }
+
+      # The only step that receives the keystore and its passwords. The
+      # script decodes the keystore into a private temporary directory
+      # (umask 077), shreds it on exit whatever the result, and passes the
+      # passwords to apksigner as env:NAME, never on a command line. GitHub
+      # masks the secrets in the log; nothing derived from them is printed.
+      - name: sign the APK
+        env:
+          CONCH_ANDROID_KEYSTORE_BASE64: ${{ secrets.CONCH_ANDROID_KEYSTORE_BASE64 }}
+          CONCH_ANDROID_KEYSTORE_PASSWORD: ${{ secrets.CONCH_ANDROID_KEYSTORE_PASSWORD }}
+          CONCH_ANDROID_KEY_PASSWORD: ${{ secrets.CONCH_ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sign-tools"
+          PATH="$tools/jdk/bin:$PATH" ANDROID_BUILD_TOOLS="$tools/build-tools" ./scripts/android-release-sign.sh \
+            "$RUNNER_TEMP/unsigned/conch-android-$GITHUB_REF_NAME-unsigned.apk" "$RUNNER_TEMP/conch-android-signed.apk"
+
+      # Before upload: the APK verifies, its one signer is the pinned release
+      # certificate, and it is still the app and version this tag names.
+      - name: verify and stage the signed APK
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sign-tools"
+          apk="$RUNNER_TEMP/conch-android-signed.apk"
+          PATH="$tools/jdk/bin:$PATH" APKSIGNER="$tools/build-tools/apksigner" \
+            ./scripts/android-release-cert-check.sh "$apk" mobile/android-release-cert.sha256
+          badging=$("$tools/build-tools/aapt2" dump badging "$apk" | head -n1)
+          echo "$badging"
+          case "$badging" in
+            "package: name='com.gankbears.conch' versionCode='"*"' versionName='$GITHUB_REF_NAME' "*) ;;
+            *) echo "android-sign: the APK is not com.gankbears.conch at version $GITHUB_REF_NAME"; exit 1 ;;
+          esac
+          mkdir -p android-dist
+          cp "$apk" "android-dist/conch-android-$GITHUB_REF_NAME.apk"
+
+      - name: Keep the signed APK for attest and publish
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: android-apk
+          path: android-dist/conch-android-${{ github.ref_name }}.apk
+          if-no-files-found: error
+          retention-days: 7
+
+      # The signing script shreds the keystore when it exits; this covers a
+      # cancelled run, which may kill it before its trap runs.
+      - name: remove signing material
+        if: always()
+        run: |
+          for dir in "$RUNNER_TEMP"/android-signing.*; do
+            [ -d "$dir" ] || continue
+            find "$dir" -type f -exec shred -u {} +
+            rm -rf "$dir"
+          done
+
   attest:
     # Collects every artifact, writes the one checksums.txt over all of them
     # and attests them (Q-D6-4). The only job with the two attestation
     # permissions; it needs nothing else but to read this run's artifacts.
     if: github.event_name == 'push'
-    needs: [release, desktop-deb, desktop-windows]
+    needs: [release, desktop-deb, desktop-windows, android-sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -467,10 +772,12 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name go-dist --dir dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name desktop-deb --dir dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name desktop-windows --dir dist
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name android-apk --dir dist
           # The exact set, before anything is checksummed or attested: the
           # six Go binaries named for this tag (the release job's matrix:
           # conchd and conch, each for linux/amd64, linux/arm64 and
-          # darwin/arm64), one .deb, and the installer named for this tag.
+          # darwin/arm64), one .deb, and the installer and the APK named for
+          # this tag.
           # find also lists directories and nested files, which are refused.
           debs=$(find dist -mindepth 1 -maxdepth 1 -type f -name 'conch-desktop_*_amd64.deb' -printf '%f\n')
           if [ "$(printf '%s\n' "$debs" | grep -c .)" != 1 ]; then
@@ -485,6 +792,7 @@ jobs:
               done
               echo "$debs"
               echo "Conch-${GITHUB_REF_NAME#v}-unsigned-preview-setup.exe"
+              echo "conch-android-${GITHUB_REF_NAME}.apk"
             } | LC_ALL=C sort
           )
           have=$(find dist -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
@@ -493,7 +801,7 @@ jobs:
             echo "have:"; echo "$have"; exit 1
           fi
           if [ -n "$(find dist -mindepth 1 ! -type f)" ]; then echo "dist holds a non-file"; find dist; exit 1; fi
-          # One checksums.txt, over the binaries and both installers, in the form
+          # One checksums.txt, over the binaries, both installers and the APK, in the form
           # `sha256sum -c` takes from the directory the files are in.
           (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt checksums.txt && sha256sum -c checksums.txt)
           cat dist/checksums.txt
@@ -567,6 +875,7 @@ jobs:
           checks="dogfood-check, p2-hardening-check and p3-local-check run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           web="The web client is served at /app/ by default (built into conchd; --web-dir serves a directory instead, --no-web turns it off)."
           deb="The Linux desktop app is conch-desktop_*_amd64.deb: a technical preview until real-device acceptance is recorded (#1603), not a supported release. Verify it with: sha256sum -c --ignore-missing checksums.txt, and gh attestation verify <file> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref refs/tags/$GITHUB_REF_NAME."
+          android="The Android app is conch-android-$GITHUB_REF_NAME.apk, signed with Conch's release key, for testers: it installs over the previous release's APK. [Verify the download, its signing certificate and install it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/mobile/android-install.md)."
           windows="The Windows x64 installer, Conch-${GITHUB_REF_NAME#v}-unsigned-preview-setup.exe, is an unsigned preview for testers. Windows SmartScreen may warn. [Verify the download and follow the Windows install steps]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/desktop/windows.md)."
           # A tag with a semver pre-release suffix (v0.1.0-alpha.1) is
           # published at once, marked a pre-release, with generated notes; a
@@ -581,7 +890,9 @@ jobs:
 
           $deb
 
-          $windows"
+          $windows
+
+          $android"
               ;;
             *)
               gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
@@ -592,6 +903,8 @@ jobs:
 
           $deb
 
-          $windows"
+          $windows
+
+          $android"
               ;;
           esac

@@ -660,6 +660,8 @@ func (s *Server) scopedPostRefusal(ctx context.Context, err error, channelID, au
 	case errors.Is(err, store.ErrChannelArchived):
 		// The store's archived guard (issue #844): nothing was stored.
 		return errChannelArchived
+	case errors.Is(err, store.ErrUploadQuota):
+		return errUploadQuota
 	default:
 		slog.ErrorContext(ctx, "messages: insert scoped failed", "error", err)
 		return errInternal
@@ -810,6 +812,8 @@ func scopedPostStatus(code string) int {
 		return http.StatusForbidden
 	case errChannelArchived.Code:
 		return http.StatusConflict
+	case errUploadQuota.Code:
+		return http.StatusTooManyRequests
 	case "invalid_audience", errInvalidFileAttachment.Code, errReservedPayload.Code:
 		return http.StatusBadRequest
 	default:

@@ -119,6 +119,12 @@ func TestAIAdminDecisionNeverCountsFullChain(t *testing.T) {
 		return string(b)
 	}
 	manifestPath := fmt.Sprintf("/v1/principals/%d/manifest", agent.ID)
+	// Deciders of an AI administrator's approval channel must hold
+	// manage_members (issue #2307): alice and carol decide here, so they are
+	// operators.
+	if _, err := db.ExecContext(ctx, "UPDATE principals SET role = 'operator' WHERE id IN (?, ?)", f.alice.ID, carol.ID); err != nil {
+		t.Fatal(err)
+	}
 
 	// Grant: an operator without the owner mark is refused, the owner is not.
 	assertErrorBody(t, f.do(t, "PUT", manifestPath, opalTok, manifest(schema.PermManageMembers)), http.StatusForbidden, "forbidden")
@@ -286,6 +292,7 @@ func TestGrantedAgentDirectRESTUnchanged(t *testing.T) {
 		}
 		return tok
 	}
+	onlyOperatorsDecide(t, f.srv.store, general.ID)
 	grantedTok := agentWith("granted", grantable)
 	plainTok := agentWith("plain", nil)
 

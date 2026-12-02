@@ -3,7 +3,8 @@ name: Process checks
 # Enforces the dev-process rules that CI proper can't see (CLAUDE.md rules 3
 # and 5, dispatch skill): every PR references an issue, approval-path PRs
 # carry their label, and externally-produced PRs don't merge before the
-# five-gate dispatch review (docs/design/agent-dispatch.md).
+# five-gate dispatch review (docs/design/agent-dispatch.md). One job only
+# warns: a user-facing PR without a CHANGELOG fragment (changelog.d/README.md).
 
 on:
   pull_request:
@@ -100,4 +101,47 @@ jobs:
           else
             echo "::error::PR from external automation ($AUTHOR, branch $BRANCH). It needs the full five-gate dispatch review; the reviewer applies 'gate:reviewed' when it passes (docs/design/agent-dispatch.md)."
             exit 1
+          fi
+
+  changelog-fragment:
+    runs-on: ubuntu-latest
+    steps:
+      # A warning, never a failure (#2376): a PR labelled bug or enhancement
+      # that changes product code usually wants a changelog.d/ fragment, which
+      # scripts/release-prep.sh assembles into the release's CHANGELOG section.
+      # Not every such PR is user-facing, so the author decides.
+      - name: User-facing PRs add a changelog.d fragment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          USER_FACING: ${{ contains(github.event.pull_request.labels.*.name, 'bug') || contains(github.event.pull_request.labels.*.name, 'enhancement') }}
+        run: |
+          if [ "$USER_FACING" != "true" ]; then
+            echo "ok: not labelled bug or enhancement, so no fragment is expected"
+            exit 0
+          fi
+          # Tab-separated, so a filename with spaces stays one field.
+          if ! files=$(gh api "repos/$REPO/pulls/$PR/files" --paginate --jq '.[] | "\(.status)\t\(.filename)"'); then
+            echo "::warning::Could not list this PR's files, so the changelog.d fragment check did not run."
+            exit 0
+          fi
+          product=$(awk -F'\t' '$2 ~ /^(cmd|internal|desktop|voice)\// || $2 ~ /^web\/src\// { print $2 }' <<<"$files")
+          # New files directly in changelog.d/, less README.md and dotfiles,
+          # which scripts/release-prep.sh skips.
+          added=$(awk -F'\t' '($1 == "added" || $1 == "renamed") && $2 ~ /^changelog\.d\/[^\/]+$/ && $2 != "changelog.d/README.md" && $2 !~ /^changelog\.d\/\./ { print $2 }' <<<"$files")
+          valid=$(grep -E '^changelog\.d/[0-9]+\.(added|changed|fixed|security)\.md$' <<<"$added" || true)
+          misnamed=$(grep -vE '^changelog\.d/[0-9]+\.(added|changed|fixed|security)\.md$' <<<"$added" || true)
+          if [ -n "$misnamed" ]; then
+            echo "::warning::changelog.d/ fragments are named <issue-or-PR number>.<added|changed|fixed|security>.md, and scripts/release-prep.sh refuses others: $(tr '\n' ' ' <<<"$misnamed")"
+          fi
+          if [ -z "$product" ]; then
+            echo "ok: no product code changed (cmd/, internal/, web/src/, desktop/, voice/)"
+          elif [ -n "$valid" ]; then
+            echo "ok: fragment added:"
+            echo "$valid"
+          else
+            echo "::warning::This PR is labelled bug or enhancement and changes product code, but adds no well-named changelog.d/ fragment. If users will notice the change, add changelog.d/<issue-or-PR number>.<added|changed|fixed|security>.md holding one bullet (changelog.d/README.md). This check only warns."
+            echo "product files changed:"
+            echo "$product"
           fi

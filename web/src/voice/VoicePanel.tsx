@@ -683,12 +683,12 @@ export function VoicePanel({
               </>
             ) : (
               <>
-                <button ref={joinButton} type="button" className="primary" onClick={() => { voice.join(); }} disabled={!canJoin}>
+                <button ref={joinButton} type="button" className="primary" onClick={() => { voice.join(); }} disabled={!canJoin || voice.privateAudioBusy}>
                   <Glyph name="headphones" />
                   {/* One flex item, so the words and the channel read as one line of text (F17). */}
                   <span className="btn-text">Join voice {dest}</span>
                 </button>
-                <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin} aria-describedby={canJoin ? 'voice-watch-hint' : undefined}>
+                <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin || voice.privateAudioBusy} aria-describedby={canJoin ? 'voice-watch-hint' : undefined}>
                   <span className="btn-text">Watch only {dest}</span>
                 </button>
               </>
@@ -1835,7 +1835,7 @@ export function Options({ panel, onClose, onShrink, sheet, onSheet, open, anchor
       const rowOutOfView = row !== undefined && view > 0 && (row.bottom <= 0 || row.top >= navTop);
       // Close on entering the narrow layout, losing the anchor, or when
       // the open disclosure would turn into a modal.
-      if (rowOutOfView || (anchored !== null && row !== undefined && narrow && !phone) || (anchored === true && sheet)) {
+      if (rowOutOfView || (anchored === true && (sheet || (narrow && !phone)))) {
         onShrink();
         return;
       }

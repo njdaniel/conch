@@ -1,7 +1,7 @@
 // The strip over the client in the desktop app: the active server's host and
 // the account signed in, always (issue #945), and the way to the server list.
-// It asks main for the view now and then, because the account is bound when a
-// sign-in completes inside the client, which does not tell this strip.
+// It asks main for the view periodically and when the window comes back from
+// the tray, so a sign-in notice appears even if the window was hidden.
 import { useEffect, useState } from 'react';
 
 import { usePageModal } from '../../../pageModal';
@@ -51,17 +51,31 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
     const b = bridge();
     if (b === undefined) return;
     let live = true;
-    const timer = setInterval(() => {
+    let requested = 0;
+    let applied = 0;
+    const refresh = (): void => {
+      const request = ++requested;
       void b.profiles().then(
         (next) => {
-          if (live) setView(next);
+          if (live && request > applied) {
+            applied = request;
+            setView(next);
+          }
         },
         () => undefined,
       );
-    }, POLL_MS);
+    };
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const timer = setInterval(refresh, POLL_MS);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       live = false;
       clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 

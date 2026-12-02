@@ -186,7 +186,7 @@ func TestCreateChannelAsCreatorMembership(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ch, err := s.CreateChannelAs(ctx, auditActorFor(tt.creator), tt.name, tt.creator)
+			ch, err := s.CreateChannelAs(ctx, "system", tt.name, tt.creator)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -210,13 +210,6 @@ func TestCreateChannelAsCreatorMembership(t *testing.T) {
 	if n := auditCount(t, s, AuditMemberAdded); n != 1 {
 		t.Errorf("duplicate create wrote an audit event: %d", n)
 	}
-}
-
-func auditActorFor(id int64) string {
-	if id == 0 {
-		return "system"
-	}
-	return principalActor(id)
 }
 
 // TestMembershipMigrationFromSchema7 builds a version 7 database with

@@ -354,16 +354,17 @@ func (s *Store) insertDMMessage(ctx context.Context, post DMPost, credential *in
 			return err
 		}
 		seen := make(map[int64]struct{}, len(post.FileIDs))
-		for _, fid := range post.FileIDs {
+		fileRows := make([]int64, len(post.FileIDs))
+		for i, fid := range post.FileIDs {
 			if _, dup := seen[fid]; dup {
 				return ErrDMFileNotAttachable
 			}
 			seen[fid] = struct{}{}
-			ok, err := dmAttachableTx(ctx, tx, post.ConversationID, post.AuthorID, fid)
+			fileRows[i], err = dmAttachableTx(ctx, tx, post.ConversationID, post.AuthorID, fid)
 			if err != nil {
 				return err
 			}
-			if !ok {
+			if fileRows[i] == 0 {
 				return ErrDMFileNotAttachable
 			}
 		}
@@ -392,7 +393,7 @@ func (s *Store) insertDMMessage(ctx context.Context, post DMPost, credential *in
 			return fmt.Errorf("store: write message in conversation %d: %w", post.ConversationID, err)
 		}
 		for i, fid := range post.FileIDs {
-			if _, err := tx.ExecContext(ctx, `UPDATE dm_files SET position = ?, message_id = ? WHERE id = ?`, i, rowID, fid); err != nil {
+			if _, err := tx.ExecContext(ctx, `UPDATE dm_files SET position = ?, message_id = ? WHERE id = ?`, i, rowID, fileRows[i]); err != nil {
 				return fmt.Errorf("store: attach file %d to message %d: %w", fid, id, err)
 			}
 		}
@@ -678,7 +679,8 @@ func (s *Store) markDMRead(ctx context.Context, reader, convID, lastReadID int64
 }
 
 // NewDMFile is a file to record in a conversation. The caller has already
-// written the bytes to the blob store and computed Size and SHA256.
+// staged the bytes (they are placed by Place, below) and computed Size and
+// SHA256.
 type NewDMFile struct {
 	ConversationID int64
 	UploaderID     int64
@@ -686,32 +688,90 @@ type NewDMFile struct {
 	MediaType      string
 	Size           int64
 	SHA256         string
+	// Quota, when set, refuses the upload (ErrUploadQuota) that would leave
+	// the uploader holding more pending uploads or total bytes than it allows
+	// (#2292, #2323).
+	Quota UploadQuota
+	// Place, when set, puts the staged bytes under their hash. It runs last,
+	// inside the transaction, so an upload that is refused or rolled back
+	// leaves no bytes behind; an error from it rolls the row back too.
+	Place func() error
 }
 
 // AddDMFile records an uploaded file of a conversation, attached to nothing
-// yet: the uploader must see the conversation (ErrDMNotFound). It becomes
-// part of a message when the uploader sends it (DMPost.FileIDs), once, and
-// until then only the uploader can read it. Both participants may upload; a
-// file is never shared across conversations or with channels, and has its own
-// id space.
+// yet. One IMMEDIATE transaction, the checks in the order of a send:
+//
+//  0. the server's switch and the uploader's own are on (dmWriteGateTx,
+//     ErrDMsOff), asked before the conversation is looked up as a send's is,
+//     so an operator's switch stops blobs going into storage no operator can
+//     see (design §3.1, Decision 9);
+//
+//  1. the uploader may see the conversation (ErrDMNotFound);
+//
+//  2. the uploader may contact the peer now (dmContactTx,
+//     ErrDMContactUnavailable): a block, the peer's preference or a switched
+//     off peer refuses an upload as it refuses the send it prepares.
+//
+//  3. the uploader is under the pending and total upload quotas (Quota,
+//     ErrUploadQuota).
+//
+// The file takes the next sequence number of its conversation, and that
+// sequence is shared by both participants: a gap in the numbers the other
+// side sees tells it that its peer has staged an upload not yet sent. That is
+// accepted, and says nothing of the file, only that one exists; see
+// docs/design/direct-messages.md. The file becomes part of a message when the
+// uploader sends it (DMPost.FileIDs), once, and until then only the uploader
+// can read it. Both participants may upload; a file is never shared across
+// conversations or with channels. A pending upload expires: the server's
+// sweep deletes it, row and bytes, after its TTL (ExpirePendingUploads).
+//
+// The bytes are placed last, inside the transaction, so a refused upload
+// places none. A commit that fails after Place has run is not undone, though:
+// its blob is left under its hash, named by no row, until a later upload of
+// the same bytes names it or an expiry sweep of the same bytes frees it.
 func (s *Store) AddDMFile(ctx context.Context, f NewDMFile, now time.Time) (DMFile, error) {
+	return s.addDMFile(ctx, f, nil, func() time.Time { return now })
+}
+
+// AddDMFileFromCredential is AddDMFile after rechecking the request's
+// credential under the write lock, so a revocation cannot race the upload.
+func (s *Store) AddDMFileFromCredential(ctx context.Context, f NewDMFile, credential int64, clock func() time.Time) (DMFile, error) {
+	return s.addDMFile(ctx, f, &credential, clock)
+}
+
+func (s *Store) addDMFile(ctx context.Context, f NewDMFile, credential *int64, clock func() time.Time) (DMFile, error) {
 	var out DMFile
-	err := s.withImmediateTx(ctx, func(tx execer) error {
-		if _, err := dmViewTx(ctx, tx, f.UploaderID, f.ConversationID); err != nil {
+	err := s.withDMCredentialWrite(ctx, f.UploaderID, credential, clock, func(tx execer, now time.Time) error {
+		if err := dmWriteGateTx(ctx, tx, f.UploaderID); err != nil {
 			return err
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO dm_files (conversation_id, uploader_id, filename, media_type, size, sha256, created_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			f.ConversationID, f.UploaderID, f.Filename, f.MediaType, f.Size, f.SHA256, now.Truncate(time.Millisecond).UnixMilli())
+		row, err := dmViewTx(ctx, tx, f.UploaderID, f.ConversationID)
 		if err != nil {
+			return err
+		}
+		if err := dmContactTx(ctx, tx, f.UploaderID, row.peer(f.UploaderID), dmActSend); err != nil {
+			return err
+		}
+		if err := checkUploadQuotaTx(ctx, tx, f.UploaderID, f.Size, f.Quota); err != nil {
+			return err
+		}
+		newest, err := dmNewestFileIDTx(ctx, tx, f.ConversationID)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO dm_files (conversation_id, sequence, uploader_id, filename, media_type, size, sha256, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			f.ConversationID, newest+1, f.UploaderID, f.Filename, f.MediaType, f.Size, f.SHA256, now.Truncate(time.Millisecond).UnixMilli()); err != nil {
 			return fmt.Errorf("store: record file in conversation %d: %w", f.ConversationID, err)
 		}
-		id, err := res.LastInsertId()
+		out, err = dmFileTx(ctx, tx, f.UploaderID, f.ConversationID, newest+1)
 		if err != nil {
-			return fmt.Errorf("store: record file in conversation %d: %w", f.ConversationID, err)
+			return err
 		}
-		out, err = dmFileTx(ctx, tx, f.UploaderID, id)
-		return err
+		if f.Place != nil {
+			return f.Place()
+		}
+		return nil
 	})
 	if err != nil {
 		return DMFile{}, err

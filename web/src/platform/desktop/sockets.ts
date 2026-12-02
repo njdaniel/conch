@@ -20,6 +20,7 @@ const kinds: Partial<Record<OperationId, FeedKind>> = {
   eventsSocket: 'events',
   voiceSocket: 'voice',
   occupancySocket: 'occupancy',
+  personSocket: 'person',
 };
 
 function count(value: string | undefined): number | undefined {

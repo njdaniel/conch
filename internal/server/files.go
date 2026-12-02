@@ -1,11 +1,13 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"mime"
 	"net/http"
@@ -118,8 +120,9 @@ func fileToWire(f store.File) schema.FileV1 {
 	}
 }
 
-// handleUploadFile serves POST /v2/channels/{channel}/files?filename=<name>:
-// the request body is the file. It is for people, and for an agent that holds
+// handleUploadFile serves POST /v2/channels/{channel}/files: the request body
+// is the file, and its name is the X-Conch-Filename header (or, from older
+// clients, the filename query parameter). It is for people, and for an agent that holds
 // the grant of issue #1798 (agent_uploads.go): files.upload, attach in the
 // channel, and membership of it. An agent without the grant is refused here,
 // first, with the 403 it always got on this route.
@@ -156,13 +159,19 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errUploadsDisabled.Code, errUploadsDisabled.Message)
 		return
 	}
-	names := r.URL.Query()["filename"]
-	if len(names) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_filename", "exactly one filename is required")
+	filename, ok := uploadFilename(w, r)
+	if !ok {
 		return
 	}
-	if err := schema.ValidateFileName(names[0]); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filename", err.Error())
+	// An agent that uploads over REST holds pending uploads like a person
+	// (only an MCP post carries its attachments with it and holds none), so
+	// the cap applies to it too, and before its body is read.
+	if reached, err := s.uploadQuotaReached(ctx, caller.ID); err != nil {
+		slog.ErrorContext(ctx, "files: read upload quota failed", "error", err)
+		writeInternalError(w)
+		return
+	} else if reached {
+		writeUploadQuota(w)
 		return
 	}
 	tooLarge := func() {
@@ -188,6 +197,10 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	// its own length, and the bytes are hashed as they are written.
 	var body io.Reader = http.MaxBytesReader(w, r.Body, limit)
 	var over *http.MaxBytesError
+	// placed says the bytes are under their hash. Once they are, an agent's
+	// upload stays counted against its budget, whatever becomes of its row: the
+	// budget is what bounds the disk an agent can fill.
+	placed := false
 	if agent {
 		checked, refusal, err := checkAgentUploadHead(body, mediaType)
 		switch {
@@ -208,13 +221,20 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body = checked
+		// Whatever becomes of the upload, a budget unit whose bytes were never
+		// placed under their hash is given back: nothing reached the disk.
+		defer func() {
+			if !placed {
+				s.refundAgentUploads(caller.ID, 1)
+			}
+		}()
 	}
-	sum, size, err := s.storeBlob(body)
-	if err != nil && agent {
-		// Nothing was stored, so nothing is counted. Once the bytes are in
-		// place the upload stays counted, whatever becomes of its row: the
-		// budget is what bounds the disk an agent can fill.
-		s.refundAgentUploads(caller.ID, 1)
+	// The body is read and staged outside every lock: a client may take as
+	// long as it likes, and nothing here may wait on it. Only placing the
+	// bytes and recording the row, below, hold blobMu.
+	staged, err := s.stageBlob(body)
+	if err == nil {
+		defer staged.discard()
 	}
 	switch {
 	case errors.As(err, &over):
@@ -225,7 +245,7 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "upload_interrupted", "the upload was not received in full")
 		return
 	case err != nil:
-		slog.ErrorContext(ctx, "files: store blob failed", "error", err)
+		slog.ErrorContext(ctx, "files: stage upload failed", "error", withoutPath(err))
 		writeInternalError(w)
 		return
 	}
@@ -233,10 +253,9 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	// An agent's grant is decided again, now that the body has arrived: the
 	// first decision was made before a byte was read, and an upload can take
 	// as long as its sender likes. An agent whose grant was taken away in the
-	// meantime gets the 403 of an agent without one, and no row. The bytes are
-	// already under their hash; they stay there, referenced by nothing, as
-	// for every upload whose row is refused (the archived channel below), and
-	// the upload stays counted against the agent's budget.
+	// meantime gets the 403 of an agent without one, and no row. Its bytes
+	// are only staged, and are discarded; nothing was placed, so the upload is
+	// given back to the agent's budget.
 	if agent {
 		_, reason, err := s.agentUploadGrantIn(ctx, caller.ID, routeSubject(r), channel)
 		if err != nil {
@@ -250,21 +269,35 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The row is recorded only after the bytes are in place, so a row never
-	// points at nothing.
+	// The bytes are placed last, inside the store's transaction, after the
+	// quota and membership checks, as a DM file's are: a refused upload places
+	// none. blobMu is read-locked from here to the commit so the pending
+	// upload sweep cannot remove bytes that are placed and not yet named. The
+	// lock order everywhere is blobMu, then the database.
+	s.blobMu.RLock()
+	defer s.blobMu.RUnlock()
 	stored, err := s.store.InsertFile(ctx, store.NewFile{
-		ChannelID: channel.ID, UploaderID: caller.ID, Filename: names[0],
-		MediaType: mediaType, Size: size, SHA256: sum,
+		ChannelID: channel.ID, UploaderID: caller.ID, Filename: filename,
+		MediaType: mediaType, Size: staged.size, SHA256: staged.sum, Quota: s.uploadQuota(),
+		Place: func() error {
+			if err := staged.place(); err != nil {
+				return err
+			}
+			placed = true
+			return nil
+		},
 	})
 	switch {
+	case errors.Is(err, store.ErrUploadQuota):
+		writeUploadQuota(w)
+		return
 	case errors.Is(err, store.ErrNotChannelMember):
 		// Removed from the channel while the body was arriving.
 		writeChannelNotFound(w)
 		return
 	case errors.Is(err, store.ErrChannelArchived):
 		// The store's archived guard (issue #844): the archived channel
-		// refuses the upload. The blob was stored by hash, before the row,
-		// and stays unreferenced like any other orphan.
+		// refuses the upload; its bytes were never placed.
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
 		return
 	case err != nil:
@@ -279,31 +312,15 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 // writing to our own disk.
 var errUploadRead = errors.New("server: read upload")
 
-// storeBlob copies body into the files directory and returns the SHA-256 and
-// size of what it read. The bytes go to a temporary file in the files directory
-// (the same filesystem as the destination, which is what makes the rename
-// atomic; the destination directory is not known until the hash is), are synced
-// and then renamed to <sha256[:2]>/<sha256>. A crash at any point leaves at
-// worst a ".upload-" file, which the next start removes, and never a partial
-// file under a hash name. Identical content is stored once.
-//
-// On any error nothing is left behind.
-//
-// It is stageBlob and then place, at once. An agent's post with attachments
-// (agent_uploads.go) takes the two steps apart, with the store's transaction
-// between them; both ways the bytes go through the same code to the same
-// place.
-func (s *Server) storeBlob(body io.Reader) (sum string, size int64, err error) {
-	b, err := s.stageBlob(body)
-	if err != nil {
-		return "", 0, err
-	}
-	defer b.discard()
-	if err := b.place(); err != nil {
-		return "", 0, err
-	}
-	return b.sum, b.size, nil
-}
+// How bytes are stored: stageBlob copies the body into a temporary file in the
+// files directory (the same filesystem as the destination, which is what makes
+// the rename atomic; the destination directory is not known until the hash is),
+// syncing and hashing it as it goes, and place renames it to
+// <sha256[:2]>/<sha256>. A crash at any point leaves at worst a ".upload-"
+// file, which the next start removes, and never a partial file under a hash
+// name. Identical content is stored once. Every upload route stages first, with
+// no lock held, and places last, inside the store's transaction, after its
+// checks (the quota among them), so a refused upload places no bytes.
 
 // stagedBlob is an upload whose bytes are written, synced and hashed, in a
 // temporary file of the files directory, and not yet under their hash. It ends
@@ -458,26 +475,36 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.serveFileBytes(w, r, "channel file", f.ID, f.SHA256, f.Filename, f.Size)
+}
+
+// serveFileBytes writes the bytes of a file the caller has already been shown
+// to may read, by the one path for channel files and DM files alike: opened
+// from the stored hash alone, checked against the recorded size, and sent as
+// a download that is never rendered. kind ("channel file" or "dm file") only
+// labels the log lines, whose ids are numbered apart; they never carry the
+// blob's path, which is its content hash.
+func (s *Server) serveFileBytes(w http.ResponseWriter, r *http.Request, kind string, id int64, sum, filename string, size int64) {
 	ctx := r.Context()
-	path, err := s.blobPath(f.SHA256)
+	path, err := s.blobPath(sum)
 	if err != nil {
-		slog.ErrorContext(ctx, "files: stored hash is unusable", "file", f.ID)
+		slog.ErrorContext(ctx, "files: stored hash is unusable", "kind", kind, "file", id)
 		writeInternalError(w)
 		return
 	}
 	blob, err := os.Open(path) // #nosec G304 -- derived from the stored hash alone
 	if err != nil {
-		slog.ErrorContext(ctx, "files: open stored file failed", "file", f.ID, "error", err)
+		slog.ErrorContext(ctx, "files: open stored file failed", "kind", kind, "file", id, "error", withoutPath(err))
 		writeInternalError(w)
 		return
 	}
 	defer func() { _ = blob.Close() }()
-	if st, err := blob.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() != f.Size {
-		slog.ErrorContext(ctx, "files: stored file does not match its record", "file", f.ID)
+	if st, err := blob.Stat(); err != nil || !st.Mode().IsRegular() || st.Size() != size {
+		slog.ErrorContext(ctx, "files: stored file does not match its record", "kind", kind, "file", id)
 		writeInternalError(w)
 		return
 	}
-	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": f.Filename})
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": filename})
 	if disposition == "" {
 		disposition = "attachment"
 	}
@@ -486,9 +513,45 @@ func (s *Server) handleGetFile(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Disposition", disposition)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Cache-Control", "private, no-store")
-	h.Set("Content-Length", strconv.FormatInt(f.Size, 10))
+	h.Set("Content-Length", strconv.FormatInt(size, 10))
 	w.WriteHeader(http.StatusOK)
-	if _, err := io.CopyN(w, blob, f.Size); err != nil {
-		slog.WarnContext(ctx, "files: download interrupted", "file", f.ID, "error", err)
+	if _, err := io.CopyN(w, blob, size); err != nil {
+		slog.WarnContext(ctx, "files: download interrupted", "kind", kind, "file", id, "error", withoutPath(err))
 	}
+}
+
+// withoutPath is err without the file path an *fs.PathError or *os.LinkError names: the path of
+// a blob is its content hash, which a log must not carry.
+func withoutPath(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return fmt.Errorf("%s: %w", pe.Op, pe.Err)
+	}
+	var le *os.LinkError // a rename names both paths
+	if errors.As(err, &le) {
+		return fmt.Errorf("%s: %w", le.Op, le.Err)
+	}
+	return err
+}
+
+// removeBlobs deletes the bytes with these hashes, which the caller has found
+// no row names, and returns how many it removed. It is here with every other
+// derivation of a path from a hash. The pending-upload sweep calls it with
+// blobMu held for writing.
+func (s *Server) removeBlobs(ctx context.Context, sums []string) int {
+	removed := 0
+	for _, sum := range sums {
+		path, err := s.blobPath(sum)
+		if err != nil {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				slog.ErrorContext(ctx, "files: remove expired bytes failed", "error", withoutPath(err))
+			}
+			continue
+		}
+		removed++
+	}
+	return removed
 }
