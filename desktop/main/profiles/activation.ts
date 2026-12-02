@@ -77,10 +77,12 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
     samples: new GeometricSampler(),
   };
   return (spec) => {
-    const { profile, token } = spec;
+    const { profile, token, onRevokeAll } = spec;
     const identity = new Session();
     const client = new Client({ fetch: globalThis.fetch, session: identity });
-    const service = new Service({ client, session: identity, now: env.now, log: env.log, onInvalid: spec.onInvalid });
+    const service = new Service({ client, session: identity, now: env.now, log: env.log, onInvalid: spec.onInvalid,
+      ...(onRevokeAll === undefined ? {} : { onRevokeAll }),
+    });
     if (profile !== null) {
       identity.setOrigin(profile.origin);
       if (token !== null) identity.adopt(token);

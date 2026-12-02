@@ -13,7 +13,7 @@ import { checkCaller, Ipc, parseRequest, plain, type CompanionApi, type Diagnost
 import { COMPANION_FUNCTIONS, INVOKED_FUNCTIONS, TAG_MAX, VOICE_EVENTS, VOICE_FUNCTIONS } from '../../shared/bridge-names.ts';
 import { ShareAllowance } from '../../main/share-allowance.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
-import type { NativeVoiceView } from '../../../web/src/platform/desktop/bridge.ts';
+import type { NativeVoiceView, SignInOutcome } from '../../../web/src/platform/desktop/bridge.ts';
 import { VOICE_CONTROL_MAX_CHANNEL_BYTES, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
 
 function frame(token = 'frame-1', over: Partial<FrameLike> = {}): FrameLike {
@@ -32,6 +32,7 @@ interface Fixture {
   // Whether main's compatibility verdict lets a sign-in happen (issue #946).
   readonly permit: { value: boolean };
   readonly protectedStorage: { value: boolean };
+  readonly signIn: { outcome?: SignInOutcome; binding: Awaited<ReturnType<ProfilesApi['signedIn']>> };
   readonly input: { recent: boolean };
   readonly share: ShareAllowance;
   readonly activation: object;
@@ -50,7 +51,16 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
     calls.push([name, args]);
     return Promise.resolve({ ran: name });
   };
-  const service = new Proxy({} as Service, { get: (_t, name: string) => record(name) });
+  const signIn: Fixture['signIn'] = { binding: true };
+  const service = new Proxy({} as Service, { get: (_t, name: string) => {
+    if (name === 'signIn' && signIn.outcome !== undefined) {
+      return (...args: unknown[]) => {
+        calls.push([name, args]);
+        return Promise.resolve(signIn.outcome);
+      };
+    }
+    return record(name);
+  } });
   const feeds = new Proxy({} as Feeds, { get: (_t, name: string) => record(`feeds.${name}`) });
   const permit = { value: true };
   const protectedStorage = { value: true };
@@ -58,6 +68,10 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const profiles = new Proxy({} as ProfilesApi, { get: (_t, name: string) => {
     if (name === 'active') return activation;
     if (name === 'operatorKeepAvailable') return () => Promise.resolve(protectedStorage.value);
+    if (name === 'signedIn') return (...args: unknown[]) => {
+      calls.push(['profiles.signedIn', args]);
+      return Promise.resolve(signIn.binding);
+    };
     return name === 'signInPermitted' ? () => permit.value : record(`profiles.${name}`);
   } });
   const logs: string[] = [];
@@ -85,7 +99,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
   const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
-    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, input, share, activation,
+    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, signIn, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
     replaceWindow: () => {
       const replacement = frame('replacement');
@@ -701,6 +715,33 @@ describe('kept operator sign-in requests', () => {
     const password = { name: 'op', password: 'password' };
     await f.ipc.invoke(f.event(), 'signInWithPassword', [{ ...password, keep: true, client: 'desktop', device_name: 'test' }]);
     expect(f.calls).toEqual([['signIn', ['login', password]]]);
+  });
+
+  it.each([
+    ['signInWithPassword', { name: 'op', password: 'password' }, true, 'password', 'password'],
+    ['signInWithCode', { challenge: 'challenge', code: '123456', keep: true }, true, 'kept', 'requested'],
+    ['signInWithCode', { challenge: 'challenge', code: '123456', keep: true }, false, 'totp', 'unavailable'],
+    ['signInWithCode', { challenge: 'challenge', code: '123456' }, true, 'totp', undefined],
+  ] as const)('binds %s with the main process’s keep intent (%s, storage %s, %s, %s)', async (channel, body, storage, operator, intent) => {
+    const f = fixture();
+    f.protectedStorage.value = storage;
+    f.signIn.outcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator',
+      auth: { scope: 'full', password_set: true, setup_complete: true, kept: operator === 'kept', totp_enrolled: operator !== 'password' },
+    }, answer: {} };
+    expect(await f.ipc.invoke(f.event(), channel, [body])).toEqual({ ok: true, value: f.signIn.outcome });
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent]]);
+  });
+
+  it.each([
+    ['ended', 'operator_keep_save_failed'],
+    ['unsent', 'operator_keep_save_unconfirmed'],
+    ['unconfirmed', 'operator_keep_save_unconfirmed'],
+  ] as const)('reports a failed operator seal when revocation is %s', async (keepFailure, code) => {
+    const f = fixture();
+    f.signIn.outcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator' }, answer: {} };
+    f.signIn.binding = { keepFailure };
+    expect(await f.ipc.invoke(f.event(), 'signInWithCode', [{ challenge: 'challenge', code: '123456', keep: true }]))
+      .toEqual({ ok: true, value: { ok: false, kind: 'invalid', status: 409, code } });
   });
 });
 

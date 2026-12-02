@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
+import { Client } from '../../main/api/client.ts';
+import { Service } from '../../main/api/service.ts';
+import { Session } from '../../main/api/session.ts';
 import { TeardownHooks } from '../../main/profiles/hooks.ts';
 import type { HealthResult } from '../../main/compat.ts';
 import { keepHelpFor, ProfilesService, type ProbeResult, type StoredCheck } from '../../main/profiles/service.ts';
@@ -72,6 +75,17 @@ async function setup(options: { vault?: FakeVault; probe?: ProbeResult; stepBoun
 const ADA = { id: 7, name: 'ada', lasting: true, guest: false };
 const GRACE = { id: 8, name: 'grace', lasting: true, guest: false };
 const KEPT_OPERATOR = { id: 1, name: 'op', lasting: false, guest: false, operator: 'kept' } satisfies Account;
+
+function restoredApi(activation: FakeActivation, fetch: typeof globalThis.fetch): Service {
+  const { spec } = activation;
+  if (spec.profile === null || spec.token === null) throw new Error('expected a restored credential');
+  const session = new Session();
+  session.setOrigin(spec.profile.origin);
+  session.adopt(spec.token);
+  return new Service({ client: new Client({ fetch, session }), session, now: Date.now, log: () => undefined,
+    ...(spec.onRevokeAll === undefined ? {} : { onRevokeAll: spec.onRevokeAll }),
+  });
+}
 
 async function addAndSwitch(s: Awaited<ReturnType<typeof setup>>, origin: string): Promise<string> {
   const added = await s.service.add(origin);
@@ -1492,11 +1506,68 @@ describe('keeping a sign-in across restarts', () => {
     expect(again.service.view().notice).toBeNull();
   });
 
+  it('signs out a restored kept operator, revokes the live sign-in and removes its vault entry', async () => {
+    const s = await setup();
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested')).toBe(true);
+    const again = await restart(s, { verify: () => ({ kind: 'account', account: KEPT_OPERATOR }) });
+    const active = again.active();
+    expect(active.token()).toBe('tok-op');
+    expect(await again.service.signOut()).toBe('ended');
+    expect(active.signedOut).toBe(true);
+    expect(again.active().token()).toBeNull();
+    expect(await s.vault.get(id)).toEqual({ kind: 'absent' });
+  });
+
+  it('reauthenticates with the restored kept operator credential without resealing it', async () => {
+    const s = await setup();
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested');
+    const again = await restart(s, { verify: () => ({ kind: 'account', account: KEPT_OPERATOR }) });
+    const until = '2099-10-23T12:00:00Z';
+    const api = restoredApi(again.active(), (input, init) => {
+      expect(input).toBe(`${ORIGIN_A}/v1/reauth`);
+      expect(init?.method).toBe('POST');
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer tok-op');
+      expect(init?.body).toBe(JSON.stringify({ password: 'operator-password', code: '123456' }));
+      return Promise.resolve(Response.json({ until }));
+    });
+    const calls = [...s.vault.calls];
+    expect(await api.replaceCredential('reauth', { password: 'operator-password', code: '123456' }))
+      .toEqual({ ok: true, who: null, answer: { until } });
+    expect(s.vault.calls).toEqual(calls);
+    expect(s.vault.secrets.get(id)).toBe('tok-op');
+  });
+
   it.each([
-    ['no opt-in', KEPT_OPERATOR, undefined, 'operator-window-only'],
+    ['self', KEPT_OPERATOR.id, 200, { revoked: 2 }, false],
+    ['self with an unreadable count', KEPT_OPERATOR.id, 200, undefined, false],
+    ['another account', ADA.id, 200, { revoked: 2 }, true],
+    ['a server refusal', KEPT_OPERATOR.id, 409, { code: 'last_operator', message: 'refused' }, true],
+  ] as const)('handles revoke-all for %s without waiting for a relaunch', async (_name, principal, status, body, sealed) => {
+    const s = await setup();
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested');
+    const again = await restart(s, { verify: () => ({ kind: 'account', account: KEPT_OPERATOR }) });
+    const api = restoredApi(again.active(), (input, init) => {
+      expect(input).toBe(`${ORIGIN_A}/v1/principals/${String(principal)}/credentials/revoke-all`);
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer tok-op');
+      return Promise.resolve(Response.json(body ?? {}, { status }));
+    });
+    expect(await api.request({ operation: 'revokeAll', params: { principal } })).toEqual({
+      kind: 'reply', status, ...(body === undefined ? {} : { body }),
+    });
+    expect(s.vault.secrets.has(id)).toBe(sealed);
+  });
+
+  it.each([
+    ['no opt-in', { ...KEPT_OPERATOR, operator: 'totp' }, undefined, 'operator-window-only'],
     ['no authenticator', { ...KEPT_OPERATOR, operator: 'password' }, 'password', 'operator-keep-needs-totp'],
     ['server policy off', { ...KEPT_OPERATOR, operator: 'totp' }, 'requested', 'operator-keep-disabled'],
-    ['protection unavailable at submission', KEPT_OPERATOR, 'unavailable', 'operator-keep-unavailable'],
+    ['protection unavailable at submission', { ...KEPT_OPERATOR, operator: 'totp' }, 'unavailable', 'operator-keep-unavailable'],
   ] as const)('keeps the operator window-only with %s', async (_name, account, choice, notice) => {
     const s = await setup();
     const id = await addAndSwitch(s, ORIGIN_A);
@@ -1509,19 +1580,62 @@ describe('keeping a sign-in across restarts', () => {
     expect(s.active().token()).toBe('tok-op');
   });
 
-  it('leaves a kept operator in the window when protection is lost before sealing', async () => {
+  it('revokes the kept operator when protection is lost before sealing', async () => {
     const s = await setup();
     const id = await addAndSwitch(s, ORIGIN_A);
     expect(await s.service.operatorKeepAvailable()).toBe(true);
     s.vault.classification = { kind: 'temporarilyUnavailable' };
     s.active().held = 'tok-op';
-    await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested');
+    expect(await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested')).toEqual({ keepFailure: 'ended' });
+    expect(s.active().signedOut).toBe(true);
+    expect(s.active().token()).toBeNull();
     expect(s.vault.secrets.has(id)).toBe(false);
-    expect(s.service.view().notice).toBe('operator-keep-unavailable');
+    expect(s.service.view().notice).toBeNull();
     expect(await s.service.operatorKeepAvailable()).toBe(false);
     s.vault.classification = { kind: 'protected' };
     await s.service.retry();
     expect(s.vault.secrets.has(id)).toBe(false);
+  });
+
+  it('revokes a kept operator after a seal times out and removes a late write', async () => {
+    const vault = fakeVault();
+    let finishPut = (): void => undefined;
+    vault.putGate = new Promise<void>((resolve) => { finishPut = resolve; });
+    const s = await setup({ vault, vaultBoundMs: 10 });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested')).toEqual({ keepFailure: 'ended' });
+    expect(s.active().signedOut).toBe(true);
+    finishPut();
+    expect(await vault.get(id)).toEqual({ kind: 'absent' });
+  });
+
+  it('revokes the failed operator seal after switching to another profile', async () => {
+    const vault = fakeVault();
+    let failPut = (): void => undefined;
+    vault.putGate = new Promise<void>((_resolve, reject) => {
+      failPut = () => { reject(new Error('seal failed')); };
+    });
+    const put = vault.put.bind(vault);
+    let started = (): void => undefined;
+    const putting = new Promise<void>((resolve) => { started = resolve; });
+    vault.put = (id, secret) => {
+      started();
+      return put(id, secret);
+    };
+    const s = await setup({ vault });
+    const id = await addAndSwitch(s, ORIGIN_A);
+    const other = await s.service.add(ORIGIN_B);
+    if (!other.ok) throw new Error('add failed');
+    s.active().held = 'tok-op';
+    const signingIn = s.service.signedIn(KEPT_OPERATOR, undefined, 'requested');
+    await putting;
+    expect(await s.service.switchTo(other.id)).toBe(true);
+    failPut();
+    expect(await signingIn).toEqual({ keepFailure: 'ended' });
+    expect(s.revoked).toEqual([[ORIGIN_A, 'tok-op']]);
+    expect(s.active().signedOut).toBe(false);
+    expect(await vault.get(id)).toEqual({ kind: 'absent' });
   });
 
   it.each<[string, StoredCheck]>([
@@ -1534,10 +1648,23 @@ describe('keeping a sign-in across restarts', () => {
     await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested');
     const again = await restart(s, { verify: () => answer });
     expect(again.verified).toEqual([[ORIGIN_A, 'tok-op']]);
+    expect(again.revoked).toEqual(answer.kind === 'account' ? [[ORIGIN_A, 'tok-op']] : []);
     expect(again.active().spec.token).toBeNull();
     expect(again.service.view().notice).toBe('sign-in-ended');
     await s.vault.get(id);
     expect(s.vault.secrets.has(id)).toBe(false);
+  });
+
+  it('revokes the sealed member credential when the account is promoted to operator', async () => {
+    const s = await setup();
+    const id = await addAndSwitch(s, ORIGIN_A);
+    s.active().held = 'tok-ada';
+    await s.service.signedIn(ADA);
+    expect(s.vault.secrets.get(id)).toBe('tok-ada');
+    const again = await restart(s, { verify: () => ({ kind: 'account', account: { ...ADA, lasting: false, operator: 'totp' } }) });
+    expect(again.revoked).toEqual([[ORIGIN_A, 'tok-ada']]);
+    expect(again.active().token()).toBeNull();
+    expect(await s.vault.get(id)).toEqual({ kind: 'absent' });
   });
 
   it('leaves an operator credential sealed if whoami cannot be reached', async () => {

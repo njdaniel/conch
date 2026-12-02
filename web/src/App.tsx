@@ -1541,7 +1541,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   // An operator's code, the second step (issue #714). A code that is not
   // right leaves the step open for the next; a step out of time or of tries
-  // goes back to the password.
+  // goes back to the password, as does a kept sign-in that could not be saved.
   const submitCode = useCallback((code: string, keep?: boolean) => {
     dispatchAuth({ type: 'codeSent' });
     void api.signInWithCode(code, keep).then((result) => {
@@ -1566,6 +1566,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           dispatchAuth({ type: 'refused', line: 'This browser will not let the page keep your sign-in. Allow this site to keep data, then sign in again.' });
           return;
         default:
+          if (platform.name === 'desktop' && result.code === 'operator_keep_save_failed') {
+            dispatchAuth({ type: 'refused', line: 'Conch couldn’t save this sign-in to protected storage and ended it. Sign in again. To continue without saving, leave “Keep me signed in on this computer” unchecked on the code step.' });
+            return;
+          }
+          if (platform.name === 'desktop' && result.code === 'operator_keep_save_unconfirmed') {
+            dispatchAuth({ type: 'refused', line: 'Conch couldn’t save this sign-in to protected storage. You’re signed out here. The sign-in may still be active on the server. Sign in again, then open Settings and choose Your sign-ins to end it.' });
+            return;
+          }
           dispatchAuth({ type: 'codeRefused', line: codeRefusal(result) });
       }
     });

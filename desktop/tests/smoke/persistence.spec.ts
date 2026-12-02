@@ -36,7 +36,7 @@ import { listOwnCredentialsResponseV1, type ListOwnCredentialsResponseV1 } from 
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { startConchd, type Disposable } from './conchd.ts';
 import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
-import { launch, livePage, type Launched } from './launch.ts';
+import { launch, livePage, openOperatorSection, type Launched } from './launch.ts';
 
 const missing = secretBusMissing();
 
@@ -56,11 +56,16 @@ function authenticator(key: string): () => Promise<string> {
     bits += value.toString(2).padStart(5, '0');
   }
   const secret = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => Number.parseInt(byte, 2)));
+  expect(secret).toHaveLength(20);
   let last = -1;
   return async () => {
     const now = () => Math.floor(Date.now() / 30_000);
-    while (now() < last) await new Promise((resolve) => setTimeout(resolve, 250));
-    last = Math.max(now(), last + 1);
+    let step = Math.max(now(), last + 1);
+    while (step > now() + 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      step = Math.max(now(), last + 1);
+    }
+    last = step;
     const counter = Buffer.alloc(8);
     counter.writeBigUInt64BE(BigInt(last));
     const mac = createHmac('sha1', secret).update(counter).digest();
@@ -234,7 +239,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   test.beforeAll(async () => {
     test.setTimeout(240_000);
     if (missing !== null) throw new Error(`CI must run this spec: ${missing}`);
-    server = await startConchd();
+    server = await startConchd({ totp: true });
   });
 
   test.afterAll(async () => {
@@ -309,23 +314,30 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
 
   test('an operator opts in at the code step, relaunches signed in and loses the saved sign-in after revocation', async () => {
     test.setTimeout(180_000);
-    const password = 'smoke-operator-password-9412';
+    const password = 'the operator passphrase of the desktop suite';
     bus = await startSecretBus({ keyring: 'unlocked' });
     run = await start(userData, bus);
     let page = await addServer(run, server.origin);
 
-    await page.getByText('Operator or script?', { exact: true }).click();
+    await openOperatorSection(page);
     await page.getByRole('button', { name: 'Set up an operator account' }).click();
     await page.getByLabel('Setup token').fill(await server.operatorSetupToken());
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
     await page.getByLabel('Choose a password').fill(password);
     await page.getByLabel('Type it again').fill(password);
     await page.getByRole('button', { name: 'Set password' }).click();
+    await expect(page.getByRole('heading', { name: 'Your authenticator app' })).toBeVisible();
+    await expect(page.getByLabel('Authenticator key')).toHaveCount(0);
     await page.getByRole('button', { name: 'Show the key' }).click();
-    const code = authenticator((await page.getByLabel('Authenticator key').locator('dd code').textContent()) ?? '');
+    const key = page.getByLabel('Authenticator key');
+    await expect(key).toBeVisible();
+    const code = authenticator((await key.locator('dd code').textContent()) ?? '');
+    await expect(key).toContainText('6 digits, every 30 seconds');
     await page.getByLabel('Code the app shows now').fill(await code());
     await page.getByRole('button', { name: 'Finish setup' }).click();
+    await expect(page.getByRole('heading', { name: 'Setup is complete' })).toBeVisible();
     await page.getByRole('button', { name: 'Go to sign-in' }).click();
+    await expect(page.getByText('Setup is complete. Sign in with your name, your password and a code')).toBeVisible();
 
     await page.getByLabel('Name', { exact: true }).fill('smoke-operator');
     await page.getByLabel('Password', { exact: true }).fill(password);

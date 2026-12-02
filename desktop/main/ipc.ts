@@ -350,11 +350,17 @@ function displayFor(step: DisplayStep): Spec {
 
 // The account a sign-in gave is bound to the active profile and its credential
 // kept (or held in memory only); one that belongs to another account is
-// refused, and its credential has been forgotten.
+// refused, and its credential has been forgotten. A failed operator seal
+// also ends the local sign-in and says whether revocation was confirmed.
 async function bound(profiles: ProfilesApi, outcome: SignInOutcome, operatorKeep?: OperatorKeep): Promise<SignInOutcome> {
   if (!outcome.ok || outcome.who === null) return outcome;
   const { who } = outcome;
   const kept = await profiles.signedIn(accountFromWhoami(who), undefined, operatorKeep);
+  if (typeof kept === 'object') {
+    return { ok: false, kind: 'invalid', status: 409,
+      code: kept.keepFailure === 'ended' ? 'operator_keep_save_failed' : 'operator_keep_save_unconfirmed',
+    };
+  }
   return kept
     ? outcome
     : {

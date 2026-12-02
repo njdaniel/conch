@@ -32,7 +32,7 @@
 // The profile shows a notice when a sign-in covered by this cleanup cannot
 // be confirmed ended at the server. Each outcome is one fixed log line.
 import type { MainLog } from '../diagnostics.ts';
-import type { CompatView, ProfileAddResult, ProfileNotice, ProfilesView, ProfileView, ShareSoundChoice, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
+import type { CompatView, ProfileAddResult, ProfileNotice, ProfilesView, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
 import type { OperationId } from '../../../web/src/platform/operations.ts';
 import { parseServerAddress } from '../api/origin.ts';
 import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult, type Verdict } from '../compat.ts';
@@ -84,6 +84,7 @@ export type LegacyOutcome =
 export interface ActivationSpec extends OpenSpec {
   readonly token: string | null;
   readonly onInvalid: (op: OperationId) => void;
+  readonly onRevokeAll?: (principal: number) => Promise<void>;
 }
 
 export type ProbeResult = 'ok' | 'certificate' | 'unreachable' | 'not-conch';
@@ -130,6 +131,7 @@ export interface ProfilesDeps {
 
 export const MISMATCH = 'profile_account_mismatch';
 export type OperatorKeep = 'password' | 'requested' | 'unavailable';
+type SignedInResult = boolean | { readonly keepFailure: SignOutOutcome };
 
 // The help for staying signed in, by main's platform (issue #2077): the page
 // shows it as a link beside the keep choice, and a click on it leaves through
@@ -213,7 +215,8 @@ export class ProfilesService {
       log: deps.log,
       ...(deps.stepBoundMs === undefined ? {} : { boundMs: deps.stepBoundMs }),
       open: async (spec) => {
-        const token = await this.#tokenFor(spec.profile, spec.generation);
+        const { profile, generation } = spec;
+        const token = await this.#tokenFor(profile, generation);
         // Fix the default when opening the window. A storage check elsewhere
         // in the window must not turn an unchecked sign-in choice on.
         this.#defaultKeep = token !== null || this.#storage.kind === 'protected';
@@ -223,6 +226,9 @@ export class ProfilesService {
           onInvalid: (op) => {
             this.#reportInvalid(op, spec.generation);
           },
+          ...(profile === null ? {} : {
+            onRevokeAll: (principal: number) => this.#purgeRevoked(profile.id, principal, generation),
+          }),
         });
       },
     });
@@ -541,13 +547,25 @@ export class ProfilesService {
     const account = checked.value.kind === 'account' ? checked.value.account : null;
     const bound = profile.principal;
     const matches = bound !== null && account?.id === bound.id;
-    if (account === null || (matches && account.operator !== undefined && account.operator !== 'kept')) {
+    if (account === null) {
       // Signed out elsewhere, revoked or expired: the server's answer is the
       // last word, and the person is told so in plain words.
       this.#setNotice('sign-in-ended');
       this.#deps.log('conch-desktop: the server ended a saved sign-in; it was deleted', { ring: true });
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
+      return null;
+    }
+    if (matches && account.operator !== undefined && account.operator !== 'kept') {
+      // A promoted member's bearer can still work at the server. End it
+      // before treating this profile as signed out.
+      this.#signedOut.add(profile.id);
+      void this.#purge(profile.id);
+      const revoked = await within(this.#deps.revokeStored(profile.origin, token), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+      if (stillCurrent()) {
+        this.#setNotice(!revoked.done || revoked.value === 'unconfirmed' ? 'revocation-unconfirmed'
+          : revoked.value === 'unsent' ? 'revocation-unsent' : 'sign-in-ended');
+      }
       return null;
     }
     if (matches && !account.guest && (account.lasting || account.operator === 'kept')) {
@@ -580,6 +598,16 @@ export class ProfilesService {
     this.#deps.log('conch-desktop: could not delete a profile vault entry', { ring: true });
     this.#deps.log(`conch-desktop: could not delete the vault entry of profile ${id}`);
     return false;
+  }
+
+  // Revoke-all also serves operator actions on other accounts. Remove the
+  // local copies only when the active profile's account was revoked.
+  async #purgeRevoked(id: string, principal: number, generation: number): Promise<void> {
+    if (!this.#switcher.isCurrent(generation) || this.#deps.store.get(id)?.principal?.id !== principal) return;
+    this.#held.delete(id);
+    this.#unkept.delete(id);
+    this.#signedOut.add(id);
+    await this.#purge(id);
   }
 
   #profileView(p: Profile, active: string | null): ProfileView {
@@ -887,7 +915,8 @@ export class ProfilesService {
   // when storage is protected, in memory otherwise. An operator's stays in the
   // window unless the person requested keeping and the server confirmed it,
   // with a notice explaining why it couldn't be saved. false when the profile belongs
-  // to another account: the credential is then forgotten and revoked.
+  // to another account: the credential is then forgotten and revoked. A
+  // failed operator seal also forgets and revokes its long-lived credential.
   //
   // expected is the credential that sign-in put in force, read before
   // anything was awaited (keptCredential passes the one it asked whoami
@@ -895,7 +924,7 @@ export class ProfilesService {
   // credential is kept: if another is in force once the binding is written (a
   // second sign-in or a rotation overtook this one), this keeps nothing and
   // the later sign-in's own call decides.
-  async signedIn(account: Account, expected?: string | null, operatorKeep?: OperatorKeep): Promise<boolean> {
+  async signedIn(account: Account, expected?: string | null, operatorKeep?: OperatorKeep): Promise<SignedInResult> {
     const { store } = this.#deps;
     const current = this.#switcher.current;
     if (current === null || current.profileId === null) return false;
@@ -924,8 +953,8 @@ export class ProfilesService {
     // credential been put in force in it.
     if (token === null || token !== signedInWith || this.#switcher.current !== current) return true;
     if (!account.lasting) {
-      await this.#saveOperator(current, id, token, account, operatorKeep);
-      return true;
+      const profile = store.get(id);
+      return profile === undefined ? false : this.#saveOperator(current, profile, token, account, operatorKeep);
     }
     this.#setNotice(null);
     // Session-only by choice or by the storage default. Remember that
@@ -961,10 +990,12 @@ export class ProfilesService {
     return true;
   }
 
-  async #saveOperator(current: Activation, id: string, token: string, account: Account, keep: OperatorKeep | undefined): Promise<void> {
+  async #saveOperator(current: Activation, profile: Profile, token: string, account: Account, keep: OperatorKeep | undefined): Promise<SignedInResult> {
+    const { id, origin } = profile;
     this.#held.delete(id);
     this.#unkept.delete(id);
     let notice: ProfileNotice = 'operator-window-only';
+    let sealFailed = false;
     if (keep === 'password' && account.operator === 'password') {
       notice = 'operator-keep-needs-totp';
     } else if (keep === 'unavailable') {
@@ -980,11 +1011,11 @@ export class ProfilesService {
             this.#setNotice(null);
           }
           this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
-          return;
+          return true;
         }
         if (this.#switcher.current === current && current.token() === token &&
             (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable')) this.#storage = put;
-        notice = 'operator-keep-unavailable';
+        sealFailed = true;
       }
     }
     // A timed-out write can still finish. Delete in the vault's queue unless
@@ -992,12 +1023,21 @@ export class ProfilesService {
     // operator credential for a later retry.
     const active = this.#switcher.current;
     const activeToken = active?.token() ?? null;
-    if (active?.profileId === id && activeToken !== null && activeToken !== token) return;
-    this.#signedOut.add(id);
-    void this.#purge(id);
-    if (active !== current || activeToken !== token) return;
+    if (active?.profileId !== id || activeToken === null || activeToken === token) {
+      this.#signedOut.add(id);
+      void this.#purge(id);
+    }
+    if (sealFailed) {
+      const sameSignIn = active?.profileId === id && activeToken === token;
+      const revoke = sameSignIn ? active.signOut() : this.#deps.revokeStored(origin, token);
+      if (sameSignIn) this.#setNotice(null);
+      const revoked = await within(revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+      return { keepFailure: revoked.done ? revoked.value : 'unconfirmed' };
+    }
+    if (active !== current || activeToken !== token) return true;
     this.#setNotice(notice);
     this.#deps.log('conch-desktop: an operator sign-in is kept for this window only', { ring: true });
+    return true;
   }
 
   // keepInMemory holds a member's credential for this run only, never to be
@@ -1082,7 +1122,7 @@ export class ProfilesService {
     // The credential whoami is asked about is the one that may be kept.
     const asked = current?.token() ?? null;
     const account = current === null ? null : await current.whoami();
-    if (account !== null) return this.signedIn(account, asked);
+    if (account !== null) return (await this.signedIn(account, asked)) === true;
     // Who it is could not be checked (a timeout, a 5xx): it is not left in
     // force unbound. As a refused sign-in, it is forgotten and revoked.
     if (current !== null && this.#switcher.current === current) await current.signOut();
