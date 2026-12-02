@@ -1,12 +1,15 @@
 // The members panel, agent detail, run detail and interventions as the person
 // sees them, against a fake conchd (fetch) and a fake WebSocket that sends the
 // frames. No network, no browser.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import type { BoundFunctions, queries } from '@testing-library/dom';
+import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as api from '../api';
 import { App } from '../App';
-import { conversation, snapshot } from '../dm/testkit';
+import { conversation, later, snapshot } from '../dm/testkit';
 import type { SessionStatus } from '../schema/session';
+import { useAgents } from './useAgents';
 
 const origin = 'http://127.0.0.1:8080';
 const secret = 'conch_secret_token_value';
@@ -298,6 +301,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -1210,6 +1214,7 @@ describe('the Runs view', () => {
   });
 
   it('catches up after reconnect while the original first page is still in flight', async () => {
+    const list = vi.spyOn(api, 'listChannelRuns');
     server.holdBefore = '';
     const socket = await openRuns([run({ id: 41, state: 'starting' })]);
     await waitFor(() => {
@@ -1226,11 +1231,67 @@ describe('the Runs view', () => {
     await showRoster(lastEvents(), [session(100, 2)]);
     await panel().findByRole('button', { name: '#41 · running' });
 
-    await act(() => {
+    const firstPage = list.mock.results[0];
+    expect(firstPage?.type).toBe('return');
+    await act(async () => {
       server.held[0]?.();
-      return Promise.resolve();
+      await firstPage?.value;
     });
+    expect(panel().queryByRole('button', { name: '#41 · starting' })).toBeNull();
     expect(panel().getByRole('button', { name: '#41 · running' })).toBeDefined();
+  });
+
+  it.each(['succeeds', 'fails'] as const)('leaves loading false when the original read settles before the reconnect effect and its catch-up %s', async (outcome) => {
+    window.sessionStorage.setItem('conch.web.token', secret);
+    expect(await api.restore()).toMatchObject({ ok: true });
+    type Page = Awaited<ReturnType<typeof api.listChannelRuns>>;
+    const first = later<Page>();
+    const catchUp = later<Page>();
+    const list = vi.spyOn(api, 'listChannelRuns').mockReturnValueOnce(first.promise).mockReturnValueOnce(catchUp.promise);
+    const ignore = () => undefined;
+    const nameOf = () => 'general';
+    const { result } = renderHook(() => {
+      const agents = useAgents({
+        signedIn: true, channel: 'general', channelId: 7, viewer: 2, nameOf,
+        onUnauthorized: ignore, onChannel: ignore, onManages: ignore, onMissing: ignore, onReadState: ignore, onMessage: ignore,
+      });
+      const { liveGen, runs } = agents.state;
+      useLayoutEffect(() => {
+        if (liveGen !== 2 || runs.loaded) return;
+        expect(runs).toMatchObject({ loaded: false, loading: true });
+        expect(list).toHaveBeenCalledTimes(1);
+        first.resolve({ ok: true, value: [] });
+      }, [liveGen, runs]);
+      return agents;
+    });
+    await waitFor(() => {
+      expect(events()).toHaveLength(1);
+    });
+    const socket = lastEvents();
+    socket.open();
+    const rosterFrame = roster([session(100, 2)]);
+    socket.send(rosterFrame);
+    expect(result.current.state).toMatchObject({ liveGen: 1, runs: { loaded: false, loading: true } });
+
+    socket.drop(1006);
+    await waitFor(() => {
+      expect(events()).toHaveLength(2);
+    }, { timeout: 3000 });
+    lastEvents().open();
+    // Let React yield after the layout commit so the resolved promise can queue
+    // the first page before the reconnect passive effect queues its request.
+    lastEvents().onmessage?.({ data: JSON.stringify(rosterFrame) });
+    await waitFor(() => {
+      expect(list).toHaveBeenCalledTimes(2);
+      expect(result.current.state.runs.loaded).toBe(true);
+    });
+    expect(result.current.state.runs.loading).toBe(false);
+
+    await act(async () => {
+      catchUp.resolve(outcome === 'succeeds' ? { ok: true, value: [] } : { ok: false, failure: 'network' });
+      await catchUp.promise;
+    });
+    expect(result.current.state.runs).toMatchObject({ loading: false, note: null });
   });
 
   it('pages: a full page offers older runs, read below the smallest id, until a short page', async () => {
@@ -1255,6 +1316,29 @@ describe('the Runs view', () => {
     socket.send(run({ id: 101 }));
     await panel().findByRole('button', { name: '#101 · running' });
     expect(within(list).queryByRole('button', { name: '#10 · running' })).toBeNull();
+  });
+
+  it.each(['snapshot', 'buffered frame'] as const)('keeps an ended run from a %s when an older page also sees a running frame', async (source) => {
+    const completed = run({ id: 40, state: 'completed', ended_at: at, outcome: 'finished the job' });
+    const socket = await openRuns([
+      ...Array.from({ length: 50 }, (_, i) => run({ id: 100 - i })),
+      source === 'snapshot' ? completed : run({ id: 40, state: 'starting' }),
+    ]);
+    const list = await runsList();
+    server.holdBefore = '51';
+    fireEvent.click(panel().getByRole('button', { name: 'Show older runs' }));
+    await waitFor(() => {
+      expect(server.held).toHaveLength(1);
+    });
+
+    if (source === 'buffered frame') socket.send(completed);
+    socket.send(run({ id: 40 }));
+    expect(within(list).queryByRole('button', { name: /^#40 · / })).toBeNull();
+    server.held[0]?.();
+    await within(list).findByRole('button', { name: '#40 · completed' });
+    const row = rowOf(list, '#40 · completed');
+    expect(row.textContent).toContain('ended');
+    expect(row.textContent).toContain('finished the job');
   });
 
   it('drops a page read for a channel that was left and came back to, and one for a channel no longer on screen', async () => {

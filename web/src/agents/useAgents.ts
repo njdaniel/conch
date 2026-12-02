@@ -12,7 +12,7 @@ import type { ReadStateV1 } from '../schema/readstate';
 import type { RunV1 } from '../schema/run';
 import { Feed, firstDelay, maxDelay, type FeedStatus } from '../state/feed';
 import { parseEventFrame } from './frames';
-import { agentsReducer, initialAgents, maxRunPages, recentRuns, runsPageSize, type AgentsState, type RunFilter } from './state';
+import { agentsReducer, initialAgents, maxRunPages, mergeRun, recentRuns, runsPageSize, type AgentsState, type RunFilter } from './state';
 
 // The name the browser gives its own session: what a roster reader sees as the
 // program behind it.
@@ -507,11 +507,13 @@ export function useAgents({
             setMembersFor(id);
             onManages(id, frame.members.members.some((member) => member.principal_id === viewer && member.manages === true));
             break;
-          case 'run':
-            if (frame.run.channel_id !== id) return;
-            for (const frames of pendingRunPages.current.values()) frames.set(frame.run.id, frame.run);
-            dispatch({ type: 'run', run: frame.run });
+          case 'run': {
+            const { run } = frame;
+            if (run.channel_id !== id) return;
+            for (const frames of pendingRunPages.current.values()) frames.set(run.id, mergeRun(frames.get(run.id), run));
+            dispatch({ type: 'run', run });
             break;
+          }
           case 'activity':
             dispatch({ type: 'activity', entry: frame.entry });
             break;
@@ -590,7 +592,7 @@ export function useAgents({
       const refresh = before === 0 && now.current.runs.loaded;
       if (!refresh) {
         if ((!catchUp && now.current.runs.loading) || now.current.runs.pages >= maxRunPages) return;
-        dispatch({ type: 'runsAsk' });
+        dispatch({ type: 'runsAsk', before });
       }
       // A new read of this page supersedes the last one. Keep the frames
       // received during the read so a late snapshot cannot take a row back.
@@ -602,7 +604,7 @@ export function useAgents({
         if (pending.get(before) !== frames) return;
         pending.delete(before);
         if (result.ok) {
-          const runs = result.value.map((run) => frames.get(run.id) ?? run);
+          const runs = result.value.map((run) => mergeRun(run, frames.get(run.id) ?? run));
           dispatch({ type: 'runsPage', before, runs });
         } else if (result.failure === 'unauthorized') {
           onUnauthorized();
