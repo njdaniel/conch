@@ -260,3 +260,12 @@ func transportCause(err error) error {
 		return errors.New("request failed")
 	}
 }
+
+// RecoveryRequested alerts operators to the protected recovery queue. The
+// topic receives only a generic prompt, without a name, address or link.
+func (n *NtfyNotifier) RecoveryRequested(ctx context.Context) error {
+	if n == nil || n.approvalsTopic == "" {
+		return nil
+	}
+	return n.post(ctx, n.approvalsTopic, "Password recovery requested", "default", "Open the Conch recovery requests queue.")
+}

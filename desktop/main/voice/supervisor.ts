@@ -30,11 +30,12 @@
 //     version both sides implement, or nothing written at all;
 //   - every command acknowledged within VoiceControlAckTimeoutMS, at most
 //     VoiceControlMaxInFlight unanswered;
-//   - stop is leave, close standard input and the events endpoint, SIGTERM at
+//   - stop is leave, close standard input, SIGTERM at
 //     VoiceControlStopTermAfterMS and SIGKILL at VoiceControlStopKillAfterMS
 //     from the start of the stop, through the ChildProcess object only, then
-//     wait for its exit; no new helper is spawned until the old one is
-//     reaped;
+//     wait for its exit and close the events connection. Without a Leave to
+//     deliver, close events at once. No new helper is spawned until the old
+//     one is reaped;
 //   - helper loss (the process exits, the events connection ends, or a line
 //     breaks the protocol) is one typed state, and only that: the rest of the
 //     app goes on;
@@ -931,12 +932,16 @@ export class Supervisor {
         return;
       }
       // leave, unless nothing was started or the session is already over.
+      let leaveQueued = false;
       if (leave && run.started && run.version !== null && !finalPhase(run.view?.phase ?? 'starting') && child.stdin.writable) {
         const c = command(run.version, run.nextId++, { kind: 'leave' });
         if (c !== null) {
           try {
             run.tracker.written(c);
-            child.stdin.write(encodeCommand(c));
+            child.stdin.write(encodeCommand(c), (error) => {
+              if (error != null) run.socket?.destroy();
+            });
+            leaveQueued = true;
           } catch {
             // The stop goes on whatever the write did.
           }
@@ -944,7 +949,10 @@ export class Supervisor {
       }
       child.stdin.end();
       run.listening?.close();
-      run.socket?.destroy();
+      // stdin EOF follows Leave on the same pipe. Closing events now can
+      // overtake it and start the helper's one-second owner-loss cutoff
+      // before it reads Leave (#2424). exitedRun closes the attached socket.
+      if (!leaveQueued) run.socket?.destroy();
       // Windows has no graceful signal: kill() there ends the process
       // forcibly, so the SIGTERM step is skipped and the one escalation is
       // the kill (windows-desktop.md §3.6). Still through the ChildProcess

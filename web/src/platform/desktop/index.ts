@@ -21,6 +21,7 @@ import { http } from './http';
 import { privateCallMedia } from './call-media';
 import { DesktopShell } from './Shell';
 import { KeepSignIn } from './ui/KeepSignIn';
+import { operatorKeepCompletion } from './ui/text';
 import { sockets } from './sockets';
 import { DesktopSoundSink } from './sounds';
 import { nativeVoice } from './voice';
@@ -110,6 +111,10 @@ export const platform: Platform = {
   },
   Shell: DesktopShell,
   SignInKeep: KeepSignIn,
+  async signInCompletion() {
+    const view = await bridge()?.profiles().catch(() => undefined);
+    return operatorKeepCompletion(view?.notice ?? null);
+  },
   privateCallMedia,
   nativeVoice,
 };

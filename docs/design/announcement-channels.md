@@ -189,14 +189,14 @@ if the action ships.
   `namedMigrations` in `internal/server/store/store.go` and run
   `go generate ./internal/server/store` to update
   `internal/server/store/migrations.lock`. On the
-  baseline, the generated line is `62 channel_posting unreleased`, after
-  `61 dm_file_expiry unreleased`. If another migration lands first, regenerate
+  baseline, the generated line is `65 channel_posting unreleased`, after
+  `64 password_recovery_requests unreleased`. If another migration lands first, regenerate
   against the new order and keep the existing entries. Add SQLite column
   `posting TEXT NOT NULL DEFAULT 'everyone' CHECK (posting IN ('everyone', 'managers'))`
   to `channels`. The migration advances SQLite `user_version` and keeps old
   rows readable. Existing and newly created rows default to `everyone`.
   The old binary refuses a migrated database with
-  `store: database schema version 62 is newer than this binary (max 61)` on
+  `store: database schema version 65 is newer than this binary (max 64)` on
   the stated baseline.
 - Add `Posting` to `store.Channel` and `ChannelSettingsChange`. Update
   `channelColumns`, `scanChannel`, the explicit projections in

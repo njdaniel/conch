@@ -880,6 +880,29 @@ func coreMatrixRows() []row {
 			return put("/v1/invites/settings", schema.InviteSettingsV1{Paused: true})
 		}),
 
+		// Recovery submissions give the same acknowledgment for an A member
+		// and an unknown name. Only an operator can reach the queue.
+		{route: "POST /v1/password/recovery/requests", what: "requests password recovery for an A member", pick: aMemberName,
+			own: true,
+			probe: func(_ *world, s subject) probe {
+				return post("/v1/password/recovery/requests", schema.RequestPasswordRecoveryV1{Name: s.name})
+			}},
+		own("GET /v1/password/recovery/instructions", "reads the public recovery instructions", func(*world, subject) probe {
+			return get("/v1/password/recovery/instructions")
+		}),
+		operator("GET /v1/password/recovery/requests", "lists pending recovery requests", nil, func(*world, subject) probe {
+			return get("/v1/password/recovery/requests")
+		}),
+		operator("POST /v1/password/recovery/requests/{id}/issue", "tries to issue a recovery reset link", nil, func(*world, subject) probe {
+			return post("/v1/password/recovery/requests/1/issue", nil)
+		}),
+		operator("DELETE /v1/password/recovery/requests/{id}", "tries to dismiss a recovery request", nil, func(*world, subject) probe {
+			return del("/v1/password/recovery/requests/1")
+		}),
+		operator("PUT /v1/password/recovery/instructions", "tries to set the public recovery instructions", nil, func(*world, subject) probe {
+			return put("/v1/password/recovery/instructions", schema.PutRecoveryInstructionsRequestV1{})
+		}),
+
 		// Sign-in links (issue #493): an operator's.
 		operator("POST /v1/principals/{id}/sign-in-links", "makes a sign-in link for an A member", aMember, func(_ *world, s subject) probe {
 			return post("/v1/principals/"+id(s.id)+"/sign-in-links", schema.CreateSignInLinkRequestV1{})

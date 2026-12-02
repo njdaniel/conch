@@ -428,6 +428,9 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 	if errors.Is(err, errArchivedRefused) {
 		return schema.PostMessageResponseV2{}, errChannelArchived
 	}
+	if errors.Is(err, errUploadQuotaRefused) {
+		return schema.PostMessageResponseV2{}, errUploadQuota
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "mcp: insert failed", "error", err)
 		return schema.PostMessageResponseV2{}, &schema.Error{Code: "internal_error", Message: "internal server error"}
@@ -704,7 +707,7 @@ type mcpAckInterventionInput struct {
 // mcpAdminTargetInput is schema.AdminTargetV1 as a tool argument: kind and
 // id. The server reads the entity's name itself; none is taken here.
 type mcpAdminTargetInput struct {
-	Kind string `json:"kind" jsonschema:"what id names: principal, channel, credential, hook, invite or report"`
+	Kind string `json:"kind" jsonschema:"what id names: principal, channel, credential, hook, invite, report or recovery_request"`
 	ID   int64  `json:"id" jsonschema:"the entity's id"`
 }
 
@@ -733,7 +736,7 @@ func (s *Server) addAdminTools(server *mcp.Server, identity mcpIdentity) {
 			}
 			return mcpText("%d admin actions", len(out.Actions)), out, nil
 		})
-	addAgentTool(s, server, identity, &mcp.Tool{Name: "submit_admin_action", Description: "Submit one admin action through the admin door as the authenticated agent: an action describe_admin_actions lists, its target (kind and id) where it takes one, the route's parameters, and a reason. An action the agent holds the permission for and that is not gated is run at once: the answer is status ran, with the route's http_status and its result verbatim. A gated action is not run: the server raises an approval in the agent's approval channel, composed by the server out of the stored action, with the reason shown to the decider as the agent's words, and answers status pending_approval with approval_id and the approval. Watch it with await_decision or check_decision (which need approvals.await or approvals.check, and read in the approval channel), and when it is approved, run it with run_approved_action; it is run once, within the run window after the decision, and never by itself. Nothing is retried: a refused or failed action is reported, not repeated. An action naming the agent itself or its approval channel is refused, as is one the agent holds no permission for."},
+	addAgentTool(s, server, identity, &mcp.Tool{Name: "submit_admin_action", Description: "Submit one admin action through the admin door as the authenticated agent: an action describe_admin_actions lists, its target (kind and id) where it takes one, the route's parameters, and a reason. An action the agent holds the permission for and that is not gated is run at once: the answer is status ran, with the route's http_status and its result verbatim. Use list_recovery_requests for the pending recovery queue and issue_recovery_reset_link with a recovery_request target to request operator issuance. Both always need approval from a decider holding act_as_members. A gated action is not run: the server raises an approval in the agent's approval channel, composed by the server out of the stored action, with the reason shown to the decider as the agent's words, and answers status pending_approval with approval_id and the approval. Watch it with await_decision or check_decision (which need approvals.await or approvals.check, and read in the approval channel), and when it is approved, run it with run_approved_action; it is run once, within the run window after the decision, and never by itself. Nothing is retried: a refused or failed action is reported, not repeated. An action naming the agent itself or its approval channel is refused, as is one the agent holds no permission for."},
 		func(ctx context.Context, scope *agentScope, in mcpSubmitAdminActionInput) (*mcp.CallToolResult, any, error) {
 			req := schema.SubmitAdminActionRequestV1{Action: schema.AdminAction(in.Action), Reason: in.Reason}
 			if in.Target != nil {
@@ -755,7 +758,7 @@ func (s *Server) addAdminTools(server *mcp.Server, identity mcpIdentity) {
 			}
 			return mcpText("%s ran: %d", in.Action, out.HTTPStatus), out, nil
 		})
-	addAgentTool(s, server, identity, &mcp.Tool{Name: "run_approved_action", Description: "Run an admin action a person approved: the approval submit_admin_action returned as pending_approval, once its state is resolved and approved. The server performs exactly the stored action, once, as the agent, and answers status ran with the route's http_status and result. It is refused when the approval is not the agent's, not approved (pending, rejected or expired), older than the run window, already run, or its target has changed since the decider saw it; then submit the action again, if it is still wanted. Nothing is retried."},
+	addAgentTool(s, server, identity, &mcp.Tool{Name: "run_approved_action", Description: "Run an admin action a person approved: the approval submit_admin_action returned as pending_approval, once its state is resolved and approved. The server performs exactly the stored action, once, as the agent, and answers status ran with the route's http_status and result. It is refused when the approval is not the agent's, not approved (pending, rejected or expired), older than the run window, already run, or its target has changed since the decider saw it; then submit the action again, if it is still wanted. An approved issue_recovery_reset_link returns a RecoveryResetHandoffV1 with the request and approval IDs. An operator with act_as_members and recent authentication uses those IDs to issue the reset link. Nothing is retried."},
 		func(ctx context.Context, scope *agentScope, in mcpRunApprovedActionInput) (*mcp.CallToolResult, any, error) {
 			if in.ApprovalID <= 0 {
 				// As the REST route's path check answers.

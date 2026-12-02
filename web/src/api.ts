@@ -1694,7 +1694,7 @@ export type CodeSignInResult = RedeemResult | { readonly ok: false; readonly fai
 // alone (keepRedeemed). A code that is not right, a replayed one included,
 // is the server's one answer, auth_failed, and the challenge stays for the
 // next try until its tries are spent; any other refusal ends it.
-export async function signInWithCode(code: string): Promise<CodeSignInResult> {
+export async function signInWithCode(code: string, keep?: boolean): Promise<CodeSignInResult> {
   const login = pendingLogin;
   if (login === null || Date.now() >= login.expiresAt) {
     pendingLogin = null;
@@ -1705,7 +1705,7 @@ export async function signInWithCode(code: string): Promise<CodeSignInResult> {
     return { ok: false, failure: 'held' };
   }
   login.tries++;
-  const request: TOTPLoginRequestV1 = { challenge: login.challenge, code };
+  const request: TOTPLoginRequestV1 = { challenge: login.challenge, code, ...(platform.name === 'desktop' && keep === true && { keep }) };
   const res = await sendOpen(call('loginTotp'), request);
   if (res === null) {
     // No answer: the code may or may not have been looked at. The next try

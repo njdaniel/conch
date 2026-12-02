@@ -41,12 +41,20 @@ var wantDMTables = []string{
 	"dm_contact_preferences", "dm_conversations", "dm_files", "dm_read_marks", "dm_viewer_state",
 }
 
-// dmDropStatements removes the DM and call objects, children before parents,
-// and the later channel posting column,
+// dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
-	"ALTER TABLE channels DROP COLUMN posting", // migration 62 (#2427)
-	"DROP TABLE call_room_holders",             // migration 56 (issue #2032)
+	"ALTER TABLE channels DROP COLUMN posting", // migration 65 (#2427)
+	"DROP INDEX account_notices_open_recovery_request",
+	"ALTER TABLE account_notices DROP COLUMN recovery_request_id",
+	"DROP TABLE password_recovery_requests",    // migration 64 (issue #2263)
+	"ALTER TABLE credentials DROP COLUMN kept", // migration 63 (issue #2261)
+	"ALTER TABLE credentials DROP COLUMN device_name",
+	"ALTER TABLE credentials DROP COLUMN kept_renewal_audited_at",
+	"ALTER TABLE pending_logins DROP COLUMN keep_device_name",
+	"ALTER TABLE account_notices DROP COLUMN device_name",
+	"ALTER TABLE server_mode DROP COLUMN keep_operator_signin",
+	"DROP TABLE call_room_holders", // migration 56 (issue #2032)
 	"DROP TABLE call_rooms",
 	"DROP TABLE private_call_actions", // migration 55 (issue #2030)
 	"DROP TABLE private_call_holders",

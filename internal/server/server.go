@@ -39,7 +39,7 @@ type Config struct {
 	Broadcaster Broadcaster
 	// MCPBearerTokens maps bearer tokens to agent principal IDs for the MCP endpoint.
 	MCPBearerTokens map[string]int64
-	// Ntfy configures optional approval lifecycle push notifications. When
+	// Ntfy configures optional approval and recovery push notifications. When
 	// unconfigured, notification hooks are silent and append no audit rows.
 	Ntfy approvals.NtfyConfig
 	// AuthMode selects REST/WebSocket authentication. Unset means
@@ -61,6 +61,11 @@ type Config struct {
 	// DefaultMaxPendingUploads and DefaultMaxPendingUploadBytes.
 	MaxPendingUploads     int64
 	MaxPendingUploadBytes int64
+	// MaxTotalUploadBytes caps all the bytes one principal has uploaded,
+	// attached and pending, in channels and conversations together (issue
+	// #2323). Zero or less is no total cap; conchd defaults it to
+	// DefaultMaxTotalUploadBytes.
+	MaxTotalUploadBytes int64
 	// PendingUploadTTL is how long a pending upload is kept before the sweep
 	// deletes it, row and bytes. Zero or less keeps them for good, which
 	// leaves only the cap to bound them; conchd defaults it to
@@ -138,6 +143,9 @@ type Config struct {
 	// was recorded, so a Config that allows password-only over a store that
 	// does not still asks for the code.
 	OperatorTOTP store.OperatorTOTP
+	// DisableOperatorKeepSignIn turns off the ADR-012 desktop opt-in.
+	// conchd also records the policy in the store before serving traffic.
+	DisableOperatorKeepSignIn bool
 	// Push configures phone push (issue #1714). The zero value is push off:
 	// the routes answer as the design says and nothing is sent. conchd loads
 	// the VAPID key and records it with the store before New (see
@@ -292,6 +300,10 @@ type Server struct {
 	// memory only; its clock is now. Tests replace it with setInviteLimits
 	// before serving.
 	inviteLimits *inviteLimiter
+	// Recovery submissions have their own budgets. They share the anonymous
+	// hashing pool with sign-in and use the ordinary operator ntfy topic.
+	recoveryLimits recoveryRequestLimiter
+	recoveryNtfy   *approvals.NtfyNotifier
 	// diag is each principal's recent request ids and socket closes, and
 	// connLogs thins the connection log (issue #446). Both are in memory
 	// only.
@@ -409,6 +421,9 @@ func New(cfg Config, st *store.Store) *Server {
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
 		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		setupLimits: newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
+	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
+		s.recoveryNtfy = ntfy
+	}
 	// The server's name is a permanent name nobody may take (issue #760):
 	// the store refuses it on every write of a name from here on.
 	st.SetServerName(s.serverName())
@@ -436,7 +451,7 @@ func New(cfg Config, st *store.Store) *Server {
 	// gates a catalog action needs that action's permission.
 	st.OnAdminActionPermission(func(action string) (schema.Permission, bool) {
 		e, ok := adminCatalogByAction[schema.AdminAction(action)]
-		return e.permission, ok
+		return e.operatorPermission(), ok
 	})
 	// A restore run on a store this server holds moves every principal's
 	// authentication generation on (issue #716); what they have open closes

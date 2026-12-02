@@ -323,10 +323,14 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 	caller, authed := callerFrom(ctx)
 	if authed {
 		decide = s.approvals.DecideAsMember
-		// The deciding transaction refuses an act-as credential (issue #2287).
-		if credID, ok := credentialIDFrom(ctx); ok {
-			ctx = store.WithDecidingCredential(ctx, credID)
+		// The deciding transaction checks the credential's provenance (issue
+		// #2287) and any recent-auth proof needed for a gated action.
+		credID, ok := credentialIDFrom(ctx)
+		if !ok {
+			writeUnauthenticated(w)
+			return
 		}
+		ctx = store.WithDecidingCredential(ctx, credID, s.now)
 	}
 	decision, resolution, err := decide(ctx, approvalID, req.PrincipalID, req.OptionID, req.Reason)
 	switch {
@@ -338,6 +342,9 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, store.ErrDecisionNeedsPermission):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "this approval gates an action you may not take yourself; only someone who holds its permission can decide it")
+		return
+	case errors.Is(err, store.ErrReauthRequired):
+		s.denyRecentAuth(w, r, caller)
 		return
 	case errors.Is(err, store.ErrSelfDecision):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "you requested this approval, so someone else must decide it")

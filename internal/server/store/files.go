@@ -25,6 +25,11 @@ const (
 	// message, for each file the message attaches. Its subject is "file:<id>"
 	// and the detail names the message.
 	AuditFileAttached = "file_attached"
+	// AuditFileExpired is written, in the transaction that deletes a pending
+	// upload, for every expired file. A channel file's subject is "file:<id>";
+	// a DM file's is "dm_file:<conversation>:<id>". The detail names the
+	// channel or conversation, the size and the hash, never the filename.
+	AuditFileExpired = "file_expired"
 )
 
 // ErrFileAttachment is returned by the message inserts when a message's
@@ -62,8 +67,9 @@ type NewFile struct {
 	Size       int64
 	SHA256     string
 	// Quota, when set, refuses the upload (ErrUploadQuota) that would leave
-	// the uploader holding more pending uploads than it allows (#2292). Left
-	// zero for an upload a message brings with it, which is never pending.
+	// the uploader holding more pending uploads or total bytes than it allows
+	// (#2292, #2323). Left zero for an upload a message brings with it when no
+	// total cap applies; its pending caps do not, since it is never pending.
 	Quota UploadQuota
 	// Place, when set, puts the staged bytes under their hash. InsertFile
 	// runs it last, inside the transaction, after every check, so a refused

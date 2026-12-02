@@ -652,7 +652,7 @@ func (s *Server) handleReauth(w http.ResponseWriter, r *http.Request) {
 // reads the flag and the enrolment again in the transaction that writes, and
 // asks for the code if either says so.
 func (s *Server) passwordOnlyOperator(caller store.Principal, subj store.PasswordSubject) bool {
-	return isOperator(caller) && s.passwordOnlyAllowedFor(subj) && !subj.TOTPEnrolled
+	return isOperator(caller) && s.passwordOnlyAllowedFor(subj) && !subj.TOTPEnrolled && !subj.Kept
 }
 
 // passwordOnlyAllowedFor reports whether password-only is allowed for what a
@@ -684,6 +684,7 @@ func (s *Server) authWhoAmI(ctx context.Context, caller store.Principal, credID 
 	auth := schema.AuthStateV1{
 		Scope:       subj.Scope,
 		PasswordSet: subj.Record != "",
+		Kept:        subj.Kept,
 		ExpiresAt:   timestampPtr(subj.ExpiresAt),
 		// The idle bound is the earlier of the two, so it is never later
 		// than the absolute one.

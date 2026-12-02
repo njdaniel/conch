@@ -171,7 +171,7 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	// (only an MCP post carries its attachments with it and holds none), so
 	// the cap applies to it too, and before its body is read.
 	if reached, err := s.uploadQuotaReached(ctx, caller.ID); err != nil {
-		slog.ErrorContext(ctx, "files: read pending uploads failed", "error", err)
+		slog.ErrorContext(ctx, "files: read upload quota failed", "error", err)
 		writeInternalError(w)
 		return
 	} else if reached {

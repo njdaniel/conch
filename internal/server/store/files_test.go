@@ -269,7 +269,7 @@ func TestOnlyAudienceGoTouchesTheFileMessageLink(t *testing.T) {
 	}
 	for _, e := range files {
 		name := e.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "audience.go" || name == "store.go" {
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") || name == "audience.go" || name == "store.go" || name == "channel_file_autoincrement_migration.go" {
 			continue
 		}
 		data, err := os.ReadFile(name) // #nosec G304 -- a source file of this package, from the listing above

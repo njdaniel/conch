@@ -11,7 +11,7 @@ package schema
 // constants, its Valid() switch or its …Names() string disagree with the list
 // here, so a value added to Go and not here fails go test.
 var Vocabularies = map[string][]string{
-	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink),
+	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
 		ActivityKindReplyPosted, ActivityKindApprovalRequested, ActivityKindApprovalResolved,
@@ -241,12 +241,13 @@ var Vocabularies = map[string][]string{
 		AdminActionListReports, AdminActionGetReport, AdminActionUpdateReport,
 		AdminActionExportAudit,
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
-		AdminActionSetChannelTopic, AdminActionRemoveMessage, AdminActionSetChannelPosting,
+		AdminActionSetChannelTopic, AdminActionRemoveMessage,
+		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting,
 	),
 	"AdminGate": values(AdminGateDirect, AdminGateApproval),
 	"AdminTargetKind": values(
 		AdminTargetPrincipal, AdminTargetChannel, AdminTargetCredential,
-		AdminTargetHook, AdminTargetInvite, AdminTargetReport,
+		AdminTargetHook, AdminTargetInvite, AdminTargetReport, AdminTargetRecoveryRequest,
 	),
 	"AdminActionStatus": values(AdminActionRan, AdminActionPendingApproval),
 

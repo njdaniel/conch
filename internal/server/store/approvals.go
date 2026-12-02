@@ -47,16 +47,22 @@ var (
 	ErrActAsDecision = errors.New("store: a credential issued by someone else may not decide approvals")
 )
 
-// decidingCredentialKey carries the id of the credential a decision was made
-// with, so the deciding transaction can refuse an act-as credential.
+// decidingCredentialKey carries the credential a decision was made with and
+// the server's clock, so the deciding transaction can check provenance and
+// recent authentication.
 type decidingCredentialKey struct{}
+
+type decidingCredential struct {
+	id  int64
+	now func() time.Time
+}
 
 // WithDecidingCredential returns ctx carrying the id of the credential the
 // caller authenticated with, for CastMemberDecision (issue #2287). Without it
 // the credential check is skipped, as for a decision made by the system or
 // under --auth off.
-func WithDecidingCredential(ctx context.Context, credentialID int64) context.Context {
-	return context.WithValue(ctx, decidingCredentialKey{}, credentialID)
+func WithDecidingCredential(ctx context.Context, credentialID int64, now func() time.Time) context.Context {
+	return context.WithValue(ctx, decidingCredentialKey{}, decidingCredential{id: credentialID, now: now})
 }
 
 // OnAdminActionPermission tells the store which permission each
@@ -607,6 +613,8 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 //     explicit issuer other than the holder counts as act-as, so
 //     credentials that predate provenance (migration 52 marked them "not
 //     self-made" without an issuer) keep working.
+//   - A kept sign-in must also hold a standing recent-auth proof to decide
+//     any gated action.
 //   - An ordinary approval, which grants nothing its requester could not
 //     do, keeps today's rule: any member with the decide right, the
 //     requester included, with any of their credentials (operators issue
@@ -619,8 +627,9 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 	if gated {
 		// The HTTP handler names the deciding credential on every
 		// authenticated decision (store callers in tests may not).
-		if credID, ok := ctx.Value(decidingCredentialKey{}).(int64); ok {
-			issuer, foreign, err := credentialIssuerTx(ctx, tx, credID, principalID)
+		cred, hasCred := ctx.Value(decidingCredentialKey{}).(decidingCredential)
+		if hasCred {
+			issuer, foreign, err := credentialIssuerTx(ctx, tx, cred.id, principalID)
 			if err != nil {
 				return fmt.Errorf("store: decide approval %d: %w", a.ID, err)
 			}
@@ -655,6 +664,11 @@ func (s *Store) checkDeciderAuthorityTx(ctx context.Context, tx execer, a Approv
 		}
 		if !held {
 			return fmt.Errorf("store: decide approval %d without %s: %w", a.ID, perm, ErrDecisionNeedsPermission)
+		}
+		if hasCred {
+			if err := requireKeptRecentAuthTx(ctx, tx, principalID, cred.id, cred.now()); err != nil {
+				return fmt.Errorf("store: decide approval %d: %w", a.ID, err)
+			}
 		}
 	}
 	return nil

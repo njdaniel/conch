@@ -789,6 +789,8 @@ func TestAdminCatalogParity(t *testing.T) {
 		schema.AdminActionUnbanChannelMember:     {target: gen, params: aliceIs(`{"principal_id":%d}`)},
 		schema.AdminActionSetChannelTopic:        {target: side, params: fixed(`{"topic":"plans"}`)},
 		schema.AdminActionRemoveMessage:          {target: gen, params: fixed(`{"message_id":999}`)},
+		schema.AdminActionListRecoveryRequests:   {},
+		schema.AdminActionIssueRecoveryResetLink: {target: missing(schema.AdminTargetRecoveryRequest)},
 		schema.AdminActionSetChannelPosting:      {target: side, params: fixed(`{"posting":"managers"}`)},
 	}
 	answer := func(status int, body []byte) string {
