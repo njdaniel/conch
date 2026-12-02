@@ -447,11 +447,20 @@ func (s *Server) guard(rt route) http.Handler {
 			// door dispatched this very route (ai-administrators §3.4 point 2);
 			// a dispatched agent is then judged by can() like anyone, its grant
 			// read as authority.
-			if _, dispatched := dispatchedHere(r); caller.Kind == store.PrincipalAgent && !dispatched {
-				s.denyForbidden(w, r, caller, "forbidden", memberRefusal)
-				return
+			required := perm
+			if caller.Kind == store.PrincipalAgent {
+				d, dispatched := dispatchedHere(r)
+				if !dispatched {
+					s.denyForbidden(w, r, caller, "forbidden", memberRefusal)
+					return
+				}
+				// Recovery actions may use an agent's narrower grant only
+				// after an operator holding the route's permission approves.
+				if e := adminCatalogByAction[d.action]; e.pattern == r.Pattern && e.decisionPermission == perm && d.permission == e.permission && d.approvalID > 0 {
+					required = e.permission
+				}
 			}
-			allowed, ok := s.canOrFail(w, r, caller, perm)
+			allowed, ok := s.canOrFail(w, r, caller, required)
 			if !ok {
 				return
 			}

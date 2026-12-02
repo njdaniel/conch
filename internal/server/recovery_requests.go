@@ -1,0 +1,261 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"net/netip"
+	"strconv"
+	"sync"
+	"time"
+
+	"github.com/njdaniel/conch/internal/server/names"
+	"github.com/njdaniel/conch/internal/server/store"
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+var (
+	recoveryPerAddress = inviteLimit{"recovery_per_address", 10, 10 * time.Minute}
+	recoveryPerName    = inviteLimit{"recovery_per_name", 3, time.Hour}
+	recoveryPerServer  = inviteLimit{"recovery_per_server", 20, time.Minute}
+)
+
+// The same dummy Argon2id check runs for every admitted submission. The
+// minimum response time also covers the extra local writes for eligible names.
+// Network delivery happens after the public response.
+const recoveryResponseMinimum = 200 * time.Millisecond
+
+type recoveryRequestLimiter struct {
+	mu        sync.Mutex
+	addresses bucketSet
+	names     bucketSet
+	server    tokenBucket
+}
+
+func (l *recoveryRequestLimiter) takeAddress(addr netip.Addr, now time.Time) (bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.addresses.bucket(recoveryPerAddress, limitKey(addr), overflowKey(addr), now).take(recoveryPerAddress, now)
+}
+
+func (l *recoveryRequestLimiter) takeNameAndServer(name string, now time.Time) (inviteLimit, bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.names.bucket(recoveryPerName, name, inviteOverflowKey, now)
+	if ok, retry := b.take(recoveryPerName, now); !ok {
+		return recoveryPerName, false, retry
+	}
+	ok, retry := l.server.take(recoveryPerServer, now)
+	if !ok {
+		b.refund(recoveryPerName, now)
+	}
+	return recoveryPerServer, ok, retry
+}
+
+func (s *Server) handleRequestPasswordRecovery(w http.ResponseWriter, r *http.Request) {
+	if !s.passwordRoute(w, r) {
+		return
+	}
+	ctx := r.Context()
+	addr := clientAddr(r, s.cfg.TrustedProxies)
+	if ok, retry := s.recoveryLimits.takeAddress(addr, s.now()); !ok {
+		s.refuseRecoveryRateLimited(w, r, recoveryPerAddress, retry)
+		return
+	}
+	var req schema.RequestPasswordRecoveryV1
+	if !decodeInviteBody(w, r, &req) {
+		s.auditCodeRefused(r, "recovery_request_refused", "invalid_body")
+		return
+	}
+	if err := req.Validate(); err != nil {
+		s.auditCodeRefused(r, "recovery_request_refused", "invalid_name")
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if limit, ok, retry := s.recoveryLimits.takeNameAndServer(names.KeysOf(req.Name).Folded, s.now()); !ok {
+		s.refuseRecoveryRateLimited(w, r, limit, retry)
+		return
+	}
+	wait := time.NewTimer(recoveryResponseMinimum)
+	defer wait.Stop()
+	if _, err := s.passwords.verifyIn(ctx, s.passwords.anonymous, "", "password recovery request"); err != nil {
+		s.refuseRecoveryRateLimited(w, r, inviteLimit{name: "recovery_hash_pool"}, hashPoolRetryAfter)
+		return
+	}
+	queued, err := s.store.RecordRecoveryRequest(ctx, req.Name, addr.String(), s.now())
+	if err != nil {
+		// Even a storage failure must answer generically: only the eligible
+		// path can fail on the extra writes to the queue and notices.
+		slog.ErrorContext(ctx, "recovery requests: record failed", "error", err)
+		s.auditCodeRefused(r, "recovery_request_refused", "store_failed")
+	}
+	select {
+	case <-wait.C:
+		writeSecretJSON(w, http.StatusAccepted, schema.RequestPasswordRecoveryResponseV1{
+			Message: schema.RecoveryRequestAcknowledgment,
+		})
+	case <-ctx.Done():
+	}
+	if queued && s.recoveryNtfy != nil {
+		go s.notifyRecoveryRequest(context.WithoutCancel(ctx))
+	}
+}
+
+func (s *Server) refuseRecoveryRateLimited(w http.ResponseWriter, r *http.Request, limit inviteLimit, retry time.Duration) {
+	s.auditCodeRefused(r, "recovery_request_rate_limited", limit.name)
+	writeRateLimited(w, &rateLimitedError{retryAfter: retry})
+}
+
+func (s *Server) notifyRecoveryRequest(ctx context.Context) {
+	if err := s.recoveryNtfy.RecoveryRequested(ctx); err != nil {
+		slog.WarnContext(ctx, "recovery requests: ntfy delivery failed", "error", err)
+		s.auditDoor(ctx, "system", "recovery_request_notify_failed", "recovery_requests", err.Error())
+		return
+	}
+	s.auditDoor(ctx, "system", "recovery_request_notify_sent", "recovery_requests", "")
+}
+
+func (s *Server) handleGetRecoveryInstructions(w http.ResponseWriter, r *http.Request) {
+	instructions, err := s.store.RecoveryInstructions(r.Context())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "recovery instructions: read failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, schema.RecoveryInstructionsV1{
+		Instructions: instructions, OperatorHelp: schema.OperatorRecoveryInstructions,
+	})
+}
+
+func (s *Server) handlePutRecoveryInstructions(w http.ResponseWriter, r *http.Request) {
+	caller, credID, ok := recoveryCaller(w, r)
+	if !ok {
+		return
+	}
+	var req schema.PutRecoveryInstructionsRequestV1
+	if !decodeInviteBody(w, r, &req) {
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	err := s.store.PutRecoveryInstructions(r.Context(), auditActor(r.Context()), caller.ID, credID, req, s.now())
+	if err != nil {
+		s.writeRecoveryRequestError(w, r, caller, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleListRecoveryRequests(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, credID, ok := recoveryCaller(w, r)
+	if !ok {
+		return
+	}
+	var approvalID int64
+	if caller.Kind == store.PrincipalAgent {
+		d, dispatched := dispatchedHere(r)
+		if !dispatched || d.action != schema.AdminActionListRecoveryRequests || d.approvalID <= 0 {
+			s.denyForbidden(w, r, caller, "forbidden", "the recovery queue needs operator approval")
+			return
+		}
+		approvalID = d.approvalID
+	}
+	requests, err := s.store.ListRecoveryRequests(ctx, auditActor(ctx), caller.ID, credID, approvalID, s.now())
+	if err != nil {
+		s.writeRecoveryRequestError(w, r, caller, err)
+		return
+	}
+	writeSecretJSON(w, http.StatusOK, schema.ListRecoveryRequestsResponseV1{Requests: requests})
+}
+
+func (s *Server) handleDismissRecoveryRequest(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, credID, ok := recoveryCaller(w, r)
+	if !ok {
+		return
+	}
+	id, ok := pathID(w, r, "id", "recovery request")
+	if !ok {
+		return
+	}
+	if err := s.store.DismissRecoveryRequest(ctx, auditActor(ctx), caller.ID, credID, id, s.now()); err != nil {
+		s.writeRecoveryRequestError(w, r, caller, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) handleIssueRecoveryResetLink(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := pathID(w, r, "id", "recovery request")
+	if !ok {
+		return
+	}
+	caller, credID, ok := recoveryCaller(w, r)
+	if !ok {
+		return
+	}
+	if caller.Kind == store.PrincipalAgent {
+		d, dispatched := dispatchedHere(r)
+		if !dispatched || d.action != schema.AdminActionIssueRecoveryResetLink || d.approvalID <= 0 {
+			s.denyForbidden(w, r, caller, "forbidden", "a recovery reset link needs an operator")
+			return
+		}
+		if err := s.store.PrepareRecoveryResetHandoff(ctx, auditActor(ctx), caller.ID, credID, d.approvalID, id, s.now()); err != nil {
+			s.writeRecoveryRequestError(w, r, caller, err)
+			return
+		}
+		writeSecretJSON(w, http.StatusAccepted, schema.RecoveryResetHandoffV1{RequestID: id, ApprovalID: d.approvalID})
+		return
+	}
+	var approvalID int64
+	if query := r.URL.Query(); query.Has("approval_id") {
+		var err error
+		approvalID, err = strconv.ParseInt(query.Get("approval_id"), 10, 64)
+		if err != nil || approvalID <= 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "approval id must be a positive integer")
+			return
+		}
+	}
+	if limit, ok, retry := s.inviteLimits.takeCreate(caller.ID, s.now()); !ok {
+		s.refuseInviteRateLimited(w, r, limit, retry, caller.ID, clientAddr(r, s.cfg.TrustedProxies))
+		return
+	}
+	resp, err := s.store.IssueRecoveryResetLink(ctx, auditActor(ctx), caller.ID, credID, id, approvalID, s.now())
+	if err != nil {
+		s.writeRecoveryRequestError(w, r, caller, err)
+		return
+	}
+	writeSecretJSON(w, http.StatusCreated, resp)
+}
+
+func recoveryCaller(w http.ResponseWriter, r *http.Request) (store.Principal, int64, bool) {
+	caller, ok := callerFrom(r.Context())
+	credID, hasCred := credentialIDFrom(r.Context())
+	if !ok || !hasCred {
+		writeUnauthenticated(w)
+		return store.Principal{}, 0, false
+	}
+	return caller, credID, true
+}
+
+func (s *Server) writeRecoveryRequestError(w http.ResponseWriter, r *http.Request, caller store.Principal, err error) {
+	switch {
+	case s.refuseLostPermission(w, r, caller, err):
+	case errors.Is(err, store.ErrNotFound):
+		s.auditDenied(r.Context(), caller, r.Pattern, schema.ErrorCodeRecoveryRequestNotFound)
+		writeError(w, http.StatusNotFound, schema.ErrorCodeRecoveryRequestNotFound, "recovery request not found")
+	case errors.Is(err, store.ErrLoginStale):
+		writeUnauthenticated(w)
+	case errors.Is(err, store.ErrReauthRequired):
+		s.auditDenied(r.Context(), caller, r.Pattern, schema.ErrorCodeReauthRequired)
+		writeReauthRequired(w)
+	default:
+		slog.ErrorContext(r.Context(), "recovery requests: operator action failed", "route", r.Pattern, "error", err)
+		writeInternalError(w)
+	}
+}

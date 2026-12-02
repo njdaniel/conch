@@ -41,10 +41,11 @@ var wantDMTables = []string{
 	"dm_contact_preferences", "dm_conversations", "dm_files", "dm_read_marks", "dm_viewer_state",
 }
 
-// dmDropStatements removes the DM and call objects, children before parents,
-// for tests that exercise migrations from a database older than version 53.
+// dmDropStatements removes objects added since the DM migration, children
+// before parents, so tests can exercise upgrades from older databases.
 var dmDropStatements = []string{
-	"DROP TABLE call_room_holders", // migration 56 (issue #2032)
+	"DROP TABLE password_recovery_requests", // migration 62 (issue #2263)
+	"DROP TABLE call_room_holders",          // migration 56 (issue #2032)
 	"DROP TABLE call_rooms",
 	"DROP TABLE private_call_actions", // migration 55 (issue #2030)
 	"DROP TABLE private_call_holders",

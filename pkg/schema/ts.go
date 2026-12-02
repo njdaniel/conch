@@ -61,6 +61,7 @@ type TSConstant struct {
 // another version than the server validates against without
 // scripts/schema-ts-check.sh noticing.
 var TSConstants = []TSConstant{
+	{Name: "MAX_RECOVERY_INSTRUCTIONS_BYTES", Value: MaxRecoveryInstructionsBytes},
 	{Name: "EMOJI_VERSION", Value: EmojiVersion},
 	{Name: "MAX_REACTION_KEY_BYTES", Value: MaxReactionKeyBytes},
 	{Name: "MAX_REACTION_KEY_CODE_POINTS", Value: MaxReactionKeyCodePoints},
@@ -471,6 +472,13 @@ var TSTypes = []TSType{
 	// Account notices (issue #2042): the member's own, dismissible.
 	{Value: AccountNoticeV1{}, Family: "account-notice-v1"},
 	{Value: ListAccountNoticesResponseV1{}, Family: "list-account-notices-response-v1"},
+	{Value: RequestPasswordRecoveryV1{}, Family: "request-password-recovery-v1"},
+	{Value: RequestPasswordRecoveryResponseV1{}, Family: "request-password-recovery-response-v1"},
+	{Value: RecoveryInstructionsV1{}, Family: "recovery-instructions-v1"},
+	{Value: PutRecoveryInstructionsRequestV1{}, Family: "put-recovery-instructions-request-v1"},
+	{Value: RecoveryRequestV1{}, Family: "recovery-request-v1"},
+	{Value: RecoveryResetHandoffV1{}, Family: "recovery-reset-handoff-v1"},
+	{Value: ListRecoveryRequestsResponseV1{}, Family: "list-recovery-requests-response-v1"},
 
 	// The server's health, which carries its version (the sign-in page shows
 	// it). Not a versioned payload, so it has no fixture family.

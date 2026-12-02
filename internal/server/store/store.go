@@ -1378,6 +1378,21 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	{name: "agent_access_sweep", step: sweepForeignIssuedAgentAccess},
 	// 61: pending DM uploads may expire (#2292).
 	{name: "dm_file_expiry", stmts: dmFileExpiryMigration},
+	// 62: operator-assisted password recovery (issue #2263, ADR-018).
+	{
+		name: "password_recovery_requests",
+		stmts: []string{
+			`CREATE TABLE password_recovery_requests (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	principal_id INTEGER NOT NULL REFERENCES principals (id),
+	address      TEXT    NOT NULL,
+	created_at   INTEGER NOT NULL,
+	closed_at    INTEGER
+)`,
+			`CREATE INDEX password_recovery_requests_open
+			 ON password_recovery_requests (id) WHERE closed_at IS NULL`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

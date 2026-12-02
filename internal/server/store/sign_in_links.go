@@ -201,53 +201,64 @@ func (s *Store) CreateSignInLink(ctx context.Context, actor string, creatorID, p
 	if err := req.Validate(now); err != nil {
 		return schema.CreateSignInLinkResponseV1{}, fmt.Errorf("%w: %w", ErrSignInLinkRequestInvalid, err)
 	}
-	expires := req.EffectiveExpiry(now).Truncate(time.Millisecond)
+	var out schema.CreateSignInLinkResponseV1
+	err := s.withImmediateTx(ctx, func(tx execer) error {
+		var err error
+		out, err = createSignInLinkTx(ctx, tx, actor, creatorID, principalID, req, now, len(forbidOwner) > 0 && forbidOwner[0])
+		return err
+	})
+	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
+	return out, nil
+}
+
+// createSignInLinkTx is shared by direct issuance and issuance from a queued
+// recovery request, which must close that request in the same transaction.
+func createSignInLinkTx(ctx context.Context, tx execer, actor string, creatorID, principalID int64, req schema.CreateSignInLinkRequestV1, now time.Time, protectOwner bool) (schema.CreateSignInLinkResponseV1, error) {
+	switch ok, err := makerMayActAsTx(ctx, tx, creatorID); {
+	case err != nil:
+		return schema.CreateSignInLinkResponseV1{}, err
+	case !ok:
+		return schema.CreateSignInLinkResponseV1{}, ErrSignInLinkNotAllowed
+	}
+	forbid, err := forbidOwnerTx(ctx, tx, actor, protectOwner)
+	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
+	if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
+	if _, err := signInLinkTargetTx(ctx, tx, principalID); err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
 	code, err := NewSignInLinkCode()
 	if err != nil {
 		return schema.CreateSignInLinkResponseV1{}, err
 	}
-	var out schema.SignInLinkV1
-	err = s.withImmediateTx(ctx, func(tx execer) error {
-		switch ok, err := makerMayActAsTx(ctx, tx, creatorID); {
-		case err != nil:
-			return err
-		case !ok:
-			return ErrSignInLinkNotAllowed
-		}
-		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
-		if err != nil {
-			return err
-		}
-		if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
-			return err
-		}
-		if _, err := signInLinkTargetTx(ctx, tx, principalID); err != nil {
-			return err
-		}
-		purpose := req.EffectivePurpose()
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation)
-			 SELECT ?, ?, ?, ?, ?, ?, auth_generation FROM principals WHERE id = ?`,
-			HashSignInLinkCode(code), principalID, creatorID, now.UnixMilli(), expires.UnixMilli(), string(purpose), principalID)
-		if err != nil {
-			return fmt.Errorf("store: create sign-in link: insert: %w", err)
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("store: create sign-in link: id: %w", err)
-		}
-		out = schema.SignInLinkV1{
-			ID:          id,
-			PrincipalID: principalID,
-			CreatedBy:   creatorID,
-			CreatedAt:   schema.NewTimestamp(now),
-			ExpiresAt:   schema.NewTimestamp(expires),
-			Purpose:     purpose,
-		}
-		return appendAuditEventTx(ctx, tx, actor, signInLinkCreatedAction(purpose), principalActor(principalID),
-			fmt.Sprintf("sign_in_link=%d expires=%s", id, out.ExpiresAt.Time().Format(time.RFC3339)), now)
-	})
+	expires := req.EffectiveExpiry(now).Truncate(time.Millisecond)
+	purpose := req.EffectivePurpose()
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation)
+		 SELECT ?, ?, ?, ?, ?, ?, auth_generation FROM principals WHERE id = ?`,
+		HashSignInLinkCode(code), principalID, creatorID, now.UnixMilli(), expires.UnixMilli(), string(purpose), principalID)
 	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, fmt.Errorf("store: create sign-in link: insert: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, fmt.Errorf("store: create sign-in link: id: %w", err)
+	}
+	out := schema.SignInLinkV1{
+		ID:          id,
+		PrincipalID: principalID,
+		CreatedBy:   creatorID,
+		CreatedAt:   schema.NewTimestamp(now),
+		ExpiresAt:   schema.NewTimestamp(expires),
+		Purpose:     purpose,
+	}
+	if err := appendAuditEventTx(ctx, tx, actor, signInLinkCreatedAction(purpose), principalActor(principalID),
+		fmt.Sprintf("sign_in_link=%d expires=%s", id, out.ExpiresAt.Time().Format(time.RFC3339)), now); err != nil {
 		return schema.CreateSignInLinkResponseV1{}, err
 	}
 	return schema.CreateSignInLinkResponseV1{SignInLink: out, Code: code}, nil

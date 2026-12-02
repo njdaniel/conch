@@ -526,6 +526,10 @@ type reauthDecision struct {
 // decision that disagrees, and on a class entry for a route that is not in
 // the table or is not an operator route.
 var reauthDecisions = map[string]reauthDecision{
+	"GET /v1/password/recovery/requests":                              {reauthNone, "reads the recovery queue"},
+	"POST /v1/password/recovery/requests/{id}/issue":                  {reauthAlways, "creates a reset link"},
+	"DELETE /v1/password/recovery/requests/{id}":                      {reauthNone, "closes a request without changing the account"},
+	"PUT /v1/password/recovery/instructions":                          {reauthAlways, "changes public recovery guidance"},
 	"POST /v0/channels":                                               {reauthNone, "makes a channel: no principal, credential, link, permit or hook, no grant"},
 	"PUT /v1/channels/{id}/settings":                                  {reauthNone, "changes a channel's visibility and default mark: no principal, credential, link, permit or hook, no grant"},
 	"POST /v0/principals":                                             {reauthAlways, "creates a principal"},

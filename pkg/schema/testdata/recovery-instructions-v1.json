@@ -1,0 +1,4 @@
+{
+  "instructions": "Message the operator on Signal.",
+  "operator_help": "Operators can recover on the server host with conchd operator recover."
+}

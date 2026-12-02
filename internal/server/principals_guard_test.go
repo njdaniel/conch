@@ -192,7 +192,7 @@ var principalReads = []principalRead{
 	// sets it; the member reads their own notice, which carries only that
 	// name, and no list of principals.
 	{"store/account_notices.go", "noticePasswordSetByLinkTx", 1, readOwnOrInternal},
-	{"store/passwords.go", "Store.LoginCandidate", 1, readOwnOrInternal},
+	{"store/passwords.go", "loginCandidate", 1, readOwnOrInternal},
 	// #1361: migration 44 asks only whether any principal exists.
 	{"store/camera_default.go", "pinCameraOff", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
@@ -207,6 +207,8 @@ var principalReads = []principalRead{
 	{"store/reactions.go", "reactionReaderTx", 1, readGated},
 	{"store/rename.go", "Store.serverNameHoldersTx", 1, readOwnOrInternal},
 	{"store/rename.go", "fillNameKeys", 1, readOwnOrInternal},
+	{"store/recovery_requests.go", "Store.ListRecoveryRequests", 1, readGated},
+	{"store/recovery_requests.go", "noticeRecoveryRequestTx", 1, readOwnOrInternal},
 	{"store/reports.go", "Store.ProblemReportRedaction", 1, readOperatorOrMaker},
 	{"store/resolve.go", "Store.CredentialLive", 1, readOwnOrInternal},
 	{"store/resolve.go", "Store.resolveCredential", 1, readOwnOrInternal},
@@ -222,7 +224,7 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "Store.CloseSignInLink", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "Store.CreateConversionPermit", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "Store.CreateDeviceLink", 1, readOwnOrInternal},
-	{"store/sign_in_links.go", "Store.CreateSignInLink", 1, readOwnOrInternal},
+	{"store/sign_in_links.go", "createSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "liveSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},

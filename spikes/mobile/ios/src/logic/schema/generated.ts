@@ -8,6 +8,7 @@
 import { array, bool, int, intBetween, json, object, optional, str, tagged, timestamp, tolerant, vocab } from './validate';
 
 // Constants of pkg/schema the client must agree with the server on.
+export const MAX_RECOVERY_INSTRUCTIONS_BYTES = 2048;
 export const EMOJI_VERSION = '18.0';
 export const MAX_REACTION_KEY_BYTES = 64;
 export const MAX_REACTION_KEY_CODE_POINTS = 16;
@@ -4408,10 +4409,13 @@ export const listOwnSignInLinksResponseV1 = object<ListOwnSignInLinksResponseV1>
 
 // schema.AccountNoticeKind: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownAccountNoticeKind is the known ones.
-export type KnownAccountNoticeKind = 'password_set_by_link';
+export type KnownAccountNoticeKind = 'password_set_by_link' | 'recovery_requested';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
-export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({ password_set_by_link: true });
+export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
+  password_set_by_link: true,
+  recovery_requested: true,
+});
 
 // schema.AccountNoticeV1
 export interface AccountNoticeV1 {
@@ -4435,6 +4439,79 @@ export interface ListAccountNoticesResponseV1 {
 
 export const listAccountNoticesResponseV1 = object<ListAccountNoticesResponseV1>({
   notices: array(accountNoticeV1),
+});
+
+// schema.RequestPasswordRecoveryV1
+export interface RequestPasswordRecoveryV1 {
+  name: string;
+}
+
+export const requestPasswordRecoveryV1 = object<RequestPasswordRecoveryV1>({
+  name: str,
+});
+
+// schema.RequestPasswordRecoveryResponseV1
+export interface RequestPasswordRecoveryResponseV1 {
+  message: string;
+}
+
+export const requestPasswordRecoveryResponseV1 = object<RequestPasswordRecoveryResponseV1>({
+  message: str,
+});
+
+// schema.RecoveryInstructionsV1
+export interface RecoveryInstructionsV1 {
+  instructions: string;
+  operator_help: string;
+}
+
+export const recoveryInstructionsV1 = object<RecoveryInstructionsV1>({
+  instructions: str,
+  operator_help: str,
+});
+
+// schema.PutRecoveryInstructionsRequestV1
+export interface PutRecoveryInstructionsRequestV1 {
+  instructions: string;
+}
+
+export const putRecoveryInstructionsRequestV1 = object<PutRecoveryInstructionsRequestV1>({
+  instructions: str,
+});
+
+// schema.RecoveryRequestV1
+export interface RecoveryRequestV1 {
+  id: number;
+  name: string;
+  at: string;
+  address: string;
+}
+
+export const recoveryRequestV1 = object<RecoveryRequestV1>({
+  id: int,
+  name: str,
+  at: timestamp,
+  address: str,
+});
+
+// schema.RecoveryResetHandoffV1
+export interface RecoveryResetHandoffV1 {
+  request_id: number;
+  approval_id: number;
+}
+
+export const recoveryResetHandoffV1 = object<RecoveryResetHandoffV1>({
+  request_id: int,
+  approval_id: int,
+});
+
+// schema.ListRecoveryRequestsResponseV1
+export interface ListRecoveryRequestsResponseV1 {
+  requests: RecoveryRequestV1[];
+}
+
+export const listRecoveryRequestsResponseV1 = object<ListRecoveryRequestsResponseV1>({
+  requests: array(recoveryRequestV1),
 });
 
 // schema.HealthVoice
@@ -5340,7 +5417,9 @@ export type KnownAdminAction =
   | 'ban_channel_member'
   | 'unban_channel_member'
   | 'set_channel_topic'
-  | 'remove_message';
+  | 'remove_message'
+  | 'list_recovery_requests'
+  | 'issue_recovery_reset_link';
 export type AdminAction = KnownAdminAction | (string & {});
 
 export const adminAction = tolerant<KnownAdminAction>({
@@ -5389,6 +5468,8 @@ export const adminAction = tolerant<KnownAdminAction>({
   unban_channel_member: true,
   set_channel_topic: true,
   remove_message: true,
+  list_recovery_requests: true,
+  issue_recovery_reset_link: true,
 });
 
 // schema.AgentAdminV1
@@ -5455,7 +5536,8 @@ export type KnownAdminTargetKind =
   | 'credential'
   | 'hook'
   | 'invite'
-  | 'report';
+  | 'report'
+  | 'recovery_request';
 export type AdminTargetKind = KnownAdminTargetKind | (string & {});
 
 export const adminTargetKind = tolerant<KnownAdminTargetKind>({
@@ -5465,6 +5547,7 @@ export const adminTargetKind = tolerant<KnownAdminTargetKind>({
   hook: true,
   invite: true,
   report: true,
+  recovery_request: true,
 });
 
 // schema.AdminTargetV1
