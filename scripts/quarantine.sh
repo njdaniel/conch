@@ -11,6 +11,9 @@
 #                                      go          go test -skip PATTERN
 #                                      vitest      CONCH_QUARANTINE_VITEST, the
 #                                                  ids, read by web/vite.config.ts
+#                                      desktop-vitest
+#                                                  CONCH_QUARANTINE_DESKTOP_VITEST,
+#                                                  ids read by desktop/vitest configs
 #                                      playwright  CONCH_QUARANTINE_PLAYWRIGHT, read
 #                                                  by web/playwright.config.ts as
 #                                                  grepInvert
@@ -28,7 +31,7 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 file=${QUARANTINE_FILE:-$root/ci/quarantine.yml}
 
 usage() {
-    echo "usage: quarantine.sh entries | skip go|vitest|playwright | run-regex SUITE TEST" >&2
+    echo "usage: quarantine.sh entries | skip go|vitest|desktop-vitest|playwright | run-regex SUITE TEST" >&2
     exit 2
 }
 
@@ -52,12 +55,13 @@ entries() {
             open = 0
             for (k in req) if (!(k in f)) err(start, "entry has no " k)
             t = f["test"]; s = f["suite"]
-            if ("suite" in f && s !~ /^(go|vitest|playwright)$/) err(start, "suite \"" s "\" is not go, vitest or playwright")
+            if ("suite" in f && s !~ /^(go|vitest|desktop-vitest|playwright)$/) err(start, "suite \"" s "\" is not go, vitest, desktop-vitest or playwright")
             if ("issue" in f && f["issue"] !~ /^[1-9][0-9]*$/) err(start, "issue \"" f["issue"] "\" is not an issue number")
             if ("since" in f && f["since"] !~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/) err(start, "since \"" f["since"] "\" is not a YYYY-MM-DD date")
             if ("waiver" in f && f["waiver"] !~ /^[^:]+: *[^ ]/) err(start, "waiver \"" f["waiver"] "\" is not \"who: why\"")
             if (s == "go" && t !~ /^(Test|Fuzz)[A-Za-z0-9_]*$/) err(start, "go test \"" t "\" is not a top-level test name (TestName)")
             if (s == "vitest" && t !~ /^web\/[^ ]+\.test\.tsx? > ./) err(start, "vitest test \"" t "\" is not \"web/<file>.test.ts > <name>\"")
+            if (s == "desktop-vitest" && t !~ /^desktop\/tests\/[^ ]+\.test\.ts > ./) err(start, "desktop-vitest test \"" t "\" is not \"desktop/tests/<file>.test.ts > <name>\"")
             if (s == "playwright" && t !~ /^web\/e2e\/[^ ]+\.spec\.ts > ./) err(start, "playwright test \"" t "\" is not \"web/e2e/<file>.spec.ts > <title>\"")
             if ((s, t) in seen) err(start, "test \"" t "\" is listed twice (also line " seen[s, t] ")")
             seen[s, t] = start
@@ -146,9 +150,11 @@ pw_wrap() { printf '^ ?[^ ]+%s (?:%s)$\n' "$pw_tags" "$1"; }
 #               test name pattern cannot name a file, so the setup file
 #               web/src/testQuarantine.ts compares the file and the full test
 #               name ("describe > test") of each test with these
+#   desktop-vitest
+#               the same, relative to desktop/, read by tests/testQuarantine.ts
 skip() {
     local suite=$1 list s t alt='' ids=''
-    case $suite in go | vitest | playwright) ;; *) usage ;; esac
+    case $suite in go | vitest | desktop-vitest | playwright) ;; *) usage ;; esac
     list=$(entries)
     while IFS=$'\t' read -r s t _; do
         [[ $s == "$suite" ]] || continue
@@ -156,12 +162,13 @@ skip() {
             go) alt+=${alt:+|}$(esc "$t") ;;
             playwright) alt+=${alt:+|}$(pw_one "$t") ;;
             vitest) ids+="${t#web/}"$'\n' ;;
+            desktop-vitest) ids+="${t#desktop/}"$'\n' ;;
         esac
     done <<<"$list"
     case $suite in
         go) [[ -z $alt ]] || printf '^(%s)$\n' "$alt" ;;
         playwright) [[ -z $alt ]] || pw_wrap "$alt" ;;
-        vitest) printf '%s' "$ids" ;;
+        vitest | desktop-vitest) printf '%s' "$ids" ;;
     esac
 }
 
@@ -172,7 +179,7 @@ run_regex() {
     local suite=$1 test=$2
     case $suite in
         go) printf '^%s$\n' "$(esc "$test")" ;;
-        vitest) printf '^%s$\n' "$(esc "$(name_of "$test")")" ;;
+        vitest | desktop-vitest) printf '^%s$\n' "$(esc "$(name_of "$test")")" ;;
         playwright) pw_wrap "$(pw_one "$test")" ;;
         *) usage ;;
     esac

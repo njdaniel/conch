@@ -17,13 +17,18 @@
 #             vitest      the file, then the describe and test names, joined
 #                         by " > ": web/src/chat/list.test.tsx > list > scrolls
 #                         (file and name must both match)
+#             desktop-vitest
+#                         the same form under desktop/tests:
+#                         desktop/tests/unit/list.test.ts > list > scrolls
+#                         (file and name must both match; the nightly run covers
+#                         unit entries, while desktop-voice-check reports e2e skips)
 #             playwright  the spec file, then each describe title and the test
 #                         title, joined by " > ", as `playwright test --list`
 #                         shows them: web/e2e/chat.spec.ts > chat > sends a message
 #                         (each title matched whole; option tags are allowed
 #                         around them, so a title must not differ from a listed
 #                         one only by trailing @words written into it)
-#   suite   go, vitest or playwright
+#   suite   go, vitest, desktop-vitest or playwright
 #   issue   the open issue tracking the flake (a number)
 #   since   the day it was quarantined, YYYY-MM-DD (UTC)
 #   waiver  optional, "who: why"; only "Nick: <reason>" lifts the 14-day limit

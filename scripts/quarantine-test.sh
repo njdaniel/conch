@@ -20,11 +20,14 @@ else
     fail 'shellcheck is not installed'
 fi
 
-# The fixture tree: one Go test, one vitest file, one Playwright spec.
+# The fixture tree: one Go test, one web vitest file, one desktop vitest file,
+# one desktop e2e file and one Playwright spec.
 tree="$tmp/tree"
-mkdir -p "$tree/pkg" "$tree/web/src" "$tree/web/e2e"
+mkdir -p "$tree/pkg" "$tree/web/src" "$tree/web/e2e" "$tree/desktop/tests/unit" "$tree/desktop/tests/e2e"
 printf 'package pkg\n\nimport "testing"\n\nfunc TestStable(t *testing.T) {}\n\nfunc TestOther(t *testing.T) {}\n' >"$tree/pkg/a_test.go"
 : >"$tree/web/src/list.test.ts"
+: >"$tree/desktop/tests/unit/list.test.ts"
+: >"$tree/desktop/tests/e2e/voice-live.test.ts"
 : >"$tree/web/e2e/chat.spec.ts"
 git -C "$tree" init -q
 
@@ -78,6 +81,9 @@ expect_check 0 'OK (0 quarantined)' 'empty list'
 write entry go TestStable 10 2026-11-30
 expect_check 0 'OK (1 quarantined)' 'fresh go entry'
 
+write entry desktop-vitest 'desktop/tests/unit/list.test.ts > list > scrolls' 10 2026-11-30
+expect_check 0 'OK (1 quarantined)' 'fresh desktop-vitest entry'
+
 write entry go TestStable 10 2026-11-17
 expect_check 0 'OK (1 quarantined)' 'exactly 14 days'
 
@@ -115,6 +121,9 @@ rm "$tmp/signed-out"
 write entry go TestGone 10 2026-11-30
 expect_check 1 'no Go test function TestGone' 'go test not in the tree'
 
+write entry desktop-vitest 'desktop/tests/unit/gone.test.ts > list > scrolls' 10 2026-11-30
+expect_check 1 'no file desktop/tests/unit/gone.test.ts' 'desktop vitest file not in the tree'
+
 write entry playwright 'web/e2e/gone.spec.ts > x' 10 2026-11-30
 expect_check 1 'no file web/e2e/gone.spec.ts' 'spec file not in the tree'
 
@@ -141,12 +150,13 @@ bad() {
         fail "bad entry, $name: output lacks \"$text\":"$'\n'"$out"
     fi
 }
-bad 'unknown suite' 'suite "jest" is not go, vitest or playwright' "$(printf 'quarantine:\n'; entry jest TestStable 10 2026-11-30)"
+bad 'unknown suite' 'suite "jest" is not go, vitest, desktop-vitest or playwright' "$(printf 'quarantine:\n'; entry jest TestStable 10 2026-11-30)"
 bad 'no issue' 'entry has no issue' "$(printf 'quarantine:\n  - test: TestStable\n    suite: go\n    since: 2026-11-30\n')"
 bad 'issue not a number' 'issue "#10" is not an issue number' "$(printf 'quarantine:\n'; entry go TestStable '"#10"' 2026-11-30)"
 bad 'date format' 'since "1 Dec" is not a YYYY-MM-DD date' "$(printf 'quarantine:\n'; entry go TestStable 10 '1 Dec')"
 bad 'go subtest' 'is not a top-level test name' "$(printf 'quarantine:\n'; entry go TestStable/sub 10 2026-11-30)"
 bad 'vitest without a name' 'is not "web/<file>.test.ts > <name>"' "$(printf 'quarantine:\n'; entry vitest web/src/list.test.ts 10 2026-11-30)"
+bad 'desktop vitest without a name' 'is not "desktop/tests/<file>.test.ts > <name>"' "$(printf 'quarantine:\n'; entry desktop-vitest desktop/tests/unit/list.test.ts 10 2026-11-30)"
 bad 'playwright outside e2e' 'is not "web/e2e/<file>.spec.ts > <title>"' "$(printf 'quarantine:\n'; entry playwright 'web/src/a.spec.ts > x' 10 2026-11-30)"
 bad 'unknown field' 'unknown field "owner"' "$(printf 'quarantine:\n'; entry go TestStable 10 2026-11-30; printf '    owner: me\n')"
 bad 'field twice' 'field "issue" given twice' "$(printf 'quarantine:\n'; entry go TestStable 10 2026-11-30; printf '    issue: 11\n')"
@@ -165,7 +175,7 @@ QUARANTINE_FILE="$source_root/ci/quarantine.yml" "$q" entries >/dev/null || fail
 # A malformed list fails the gating jobs' step too: skip exits non-zero and
 # prints nothing, for every suite.
 printf 'quarantine:\n  - test: TestStable\n    suite: jest\n' >"$list"
-for s in go vitest playwright; do
+for s in go vitest desktop-vitest playwright; do
     rc=0
     out=$("$q" skip "$s" 2>/dev/null) || rc=$?
     [[ $rc != 0 && -z $out ]] || fail "malformed list, skip $s: exit $rc, output [$out]"
@@ -177,7 +187,7 @@ done
 expect_eq() { [[ $2 == "$3" ]] || fail "$1: got [$2], want [$3]"; }
 
 echo 'quarantine: []' >"$list"
-for s in go vitest playwright; do
+for s in go vitest desktop-vitest playwright; do
     expect_eq "empty list, skip $s" "$("$q" skip "$s")" ''
 done
 
@@ -187,6 +197,7 @@ write eval '
     entry go TestOther 10 2026-11-30
     entry vitest "web/src/list.test.ts > list (wide) > scrolls to \$end" 10 2026-11-30
     entry vitest "web/src/list.test.ts > a.b+c?" 10 2026-11-30
+    entry desktop-vitest "desktop/tests/unit/list.test.ts > list > scrolls" 10 2026-11-30
     entry playwright "web/e2e/chat.spec.ts > chat > sends [1/2]" 10 2026-11-30
     entry playwright "web/e2e/sub/voice.spec.ts > joins" 10 2026-11-30'
 go_skip=$("$q" skip go)
@@ -196,10 +207,12 @@ expect_eq 'go skip pattern' "$go_skip" '^(TestStable|TestOther)$'
 # shellcheck disable=SC2016 # a literal dollar in a test name
 expect_eq 'vitest skip ids' "$("$q" skip vitest)" 'src/list.test.ts > list (wide) > scrolls to $end
 src/list.test.ts > a.b+c?'
+expect_eq 'desktop-vitest skip ids' "$("$q" skip desktop-vitest)" 'tests/unit/list.test.ts > list > scrolls'
 T='(?: @[^ ]+)*'
 expect_eq 'playwright skip pattern' "$pw_skip" "^ ?[^ ]+$T (?:chat\\.spec\\.ts$T chat$T sends \\[1\\/2\\]$T|sub\\/voice\\.spec\\.ts$T joins$T)\$"
 expect_eq 'go run pattern' "$("$q" run-regex go TestStable)" '^TestStable$'
 expect_eq 'vitest run pattern' "$("$q" run-regex vitest 'web/src/list.test.ts > a.b+c?')" '^a\.b\+c\?$'
+expect_eq 'desktop-vitest run pattern' "$("$q" run-regex desktop-vitest 'desktop/tests/unit/list.test.ts > list > scrolls')" '^list > scrolls$'
 expect_eq 'playwright run pattern' "$pw_run" "^ ?[^ ]+$T (?:chat\\.spec\\.ts$T chat$T sends \\[1\\/2\\]$T)\$"
 
 # Go's -skip is RE2; for this pattern (an anchored alternation of names)
@@ -251,15 +264,16 @@ fi
 
 # --- the nightly run, over stubbed go and npx --------------------------------
 
-# Five entries: a Go test that passes, one that fails, one no package
-# declares, a vitest test that passes and a Playwright test that fails. The
-# stubs refuse to run with the gating jobs' skip variables set, and record
-# where Playwright was told to write. QUARANTINE_LOGS is relative, from $tmp.
+# Seven entries: a Go test that passes, one that fails, one no package
+# declares, web and desktop unit tests that pass, a desktop e2e entry the
+# nightly does not run, and a Playwright test that fails. The stubs refuse to
+# run with the gating jobs' skip variables set, and record where Playwright was
+# told to write. QUARANTINE_LOGS is relative, from $tmp.
 rb="$tmp/runbin"
 mkdir -p "$rb"
 cat >"$rb/go" <<'STUB'
 #!/usr/bin/env bash
-[[ -z ${CONCH_QUARANTINE_VITEST:-}${CONCH_QUARANTINE_PLAYWRIGHT:-} ]] || exit 3
+[[ -z ${CONCH_QUARANTINE_VITEST:-}${CONCH_QUARANTINE_DESKTOP_VITEST:-}${CONCH_QUARANTINE_PLAYWRIGHT:-} ]] || exit 3
 while [[ $# -gt 0 && $1 != -run ]]; do shift; done
 case $2 in
     '^TestStable$') echo '--- PASS: TestStable (0.00s)' ;;
@@ -268,7 +282,7 @@ esac
 STUB
 cat >"$rb/npx" <<'STUB'
 #!/usr/bin/env bash
-[[ -z ${CONCH_QUARANTINE_VITEST:-}${CONCH_QUARANTINE_PLAYWRIGHT:-} ]] || exit 3
+[[ -z ${CONCH_QUARANTINE_VITEST:-}${CONCH_QUARANTINE_DESKTOP_VITEST:-}${CONCH_QUARANTINE_PLAYWRIGHT:-} ]] || exit 3
 case $1 in
     vitest)
         for a in "$@"; do [[ $a != --outputFile.json=* ]] || echo '{"numPassedTests":1,"numFailedTests":0}' >"${a#*=}"; done ;;
@@ -284,9 +298,11 @@ write eval '
     entry go TestOther 10 2026-11-30
     entry go TestGone 10 2026-11-30
     entry vitest "web/src/list.test.ts > list > scrolls" 10 2026-11-30
+    entry desktop-vitest "desktop/tests/unit/list.test.ts > list > scrolls" 10 2026-11-30
+    entry desktop-vitest "desktop/tests/e2e/voice-live.test.ts > voice > joins" 10 2026-11-30
     entry playwright "web/e2e/chat.spec.ts > chat > sends" 11 2026-11-29'
 rc=0
-run_out=$(cd "$tmp" && RUN_STUB=$tmp PATH="$rb:$PATH" CONCH_QUARANTINE_VITEST=x CONCH_QUARANTINE_PLAYWRIGHT=y \
+run_out=$(cd "$tmp" && RUN_STUB=$tmp PATH="$rb:$PATH" CONCH_QUARANTINE_VITEST=x CONCH_QUARANTINE_DESKTOP_VITEST=x CONCH_QUARANTINE_PLAYWRIGHT=y \
     QUARANTINE_LOGS=logs "$source_root/scripts/quarantine-run.sh" 2>/dev/null) || rc=$?
 [[ $rc == 1 ]] || fail "quarantine-run: exit $rc, want 1"
 # shellcheck disable=SC2016 # markdown backquotes, not command substitution
@@ -294,11 +310,14 @@ for row in '| go | `TestStable` | #10 | 2026-11-30 | pass |' \
     '| go | `TestOther` | #10 | 2026-11-30 | fail |' \
     '| go | `TestGone` | #10 | 2026-11-30 | not found |' \
     '| vitest | `web/src/list.test.ts > list > scrolls` | #10 | 2026-11-30 | pass |' \
+    '| desktop-vitest | `desktop/tests/unit/list.test.ts > list > scrolls` | #10 | 2026-11-30 | pass |' \
+    '| desktop-vitest | `desktop/tests/e2e/voice-live.test.ts > voice > joins` | #10 | 2026-11-30 | not run |' \
     '| playwright | `web/e2e/chat.spec.ts > chat > sends` | #11 | 2026-11-29 | fail |'; do
     [[ $run_out == *"$row"* ]] || fail "quarantine-run: no row [$row] in:"$'\n'"$run_out"
 done
 [[ -f $tmp/logs/4-vitest.json ]] || fail 'quarantine-run: the vitest report is not under the absolute QUARANTINE_LOGS'
-expect_eq 'quarantine-run: playwright output directory' "$(cat "$tmp/pw-output" 2>/dev/null)" "$tmp/logs/5-playwright-results"
+[[ -f $tmp/logs/5-desktop-vitest.json ]] || fail 'quarantine-run: the desktop vitest report is not under the absolute QUARANTINE_LOGS'
+expect_eq 'quarantine-run: playwright output directory' "$(cat "$tmp/pw-output" 2>/dev/null)" "$tmp/logs/7-playwright-results"
 
 # --- the flake report, over a stubbed gh -------------------------------------
 

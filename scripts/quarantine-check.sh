@@ -85,7 +85,7 @@ while IFS=$'\t' read -r suite test issue since waiver; do
             fi
             [[ -n $found ]] || fail "$what: no Go test function $test in the tree"
             ;;
-        vitest | playwright)
+        vitest | desktop-vitest | playwright)
             f=${test%% > *}
             [[ -f $root/$f ]] || fail "$what: no file $f"
             ;;

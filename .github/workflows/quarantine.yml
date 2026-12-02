@@ -5,7 +5,9 @@
 #   quarantined   nightly: every test on ci/quarantine.yml, which the gating
 #                 jobs in ci.yml skip, run on its own (scripts/quarantine-run.sh),
 #                 with a pass or fail per entry in the run's summary. Red when
-#                 any of them failed or is no longer found.
+#                 any of them failed or is no longer found. Desktop e2e entries
+#                 are the exception: they need desktop-voice-check's LiveKit and
+#                 helper harness, so that regular job reports their skips instead.
 #   flake-report  weekly (Mondays): the first-attempt failure rate of each
 #                 ci.yml job on main over the last 7 days
 #                 (scripts/flake-report.sh), in the run's summary.
@@ -57,7 +59,7 @@ jobs:
         id: list
         run: |
           entries=$(./scripts/quarantine.sh entries)
-          for s in go vitest playwright; do
+          for s in go vitest desktop-vitest playwright; do
             echo "$s=$(awk -F'\t' -v s="$s" '$1 == s' <<<"$entries" | wc -l)" >> "$GITHUB_OUTPUT"
           done
 
@@ -73,9 +75,21 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: install
+      - name: install web
         if: steps.list.outputs.vitest != '0' || steps.list.outputs.playwright != '0'
         working-directory: web
+        run: npm ci --no-audit
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.list.outputs['desktop-vitest'] != '0'
+        with:
+          node-version-file: desktop/.nvmrc
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: install desktop
+        if: steps.list.outputs['desktop-vitest'] != '0'
+        working-directory: desktop
         run: npm ci --no-audit
 
       # As in ci.yml's web-e2e: the system libraries Chromium needs, with

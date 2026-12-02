@@ -664,7 +664,10 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
 
       - name: desktop check
-        run: make desktop-check
+        run: |
+          CONCH_QUARANTINE_DESKTOP_VITEST=$(./scripts/quarantine.sh skip desktop-vitest)
+          export CONCH_QUARANTINE_DESKTOP_VITEST
+          make desktop-check
 
   # The desktop shell's Windows leg (#1785, docs/design/windows-desktop.md
   # section 3): the owner of conch-voice on a named pipe. typecheck, lint and
@@ -2275,7 +2278,10 @@ jobs:
           npx playwright install chromium
 
       - name: desktop voice live test
-        run: make desktop-voice-e2e
+        run: |
+          CONCH_QUARANTINE_DESKTOP_VITEST=$(./scripts/quarantine.sh skip desktop-vitest)
+          export CONCH_QUARANTINE_DESKTOP_VITEST
+          make desktop-voice-e2e
 
       # The program removes its own container on every path; this is for the
       # case where the runner killed it. Only the container of this run.
