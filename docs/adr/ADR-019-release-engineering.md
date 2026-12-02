@@ -1,4 +1,4 @@
-# ADR-018: Release engineering: trunk and immutable tags, tested-head merging, one gate, an agent identity
+# ADR-019: Release engineering: trunk and immutable tags, tested-head merging, one gate, an agent identity
 
 - **Status:** Proposed. It is accepted when Nick merges the PR that adds it. Nick adopted every decision below as recommended on 2026-12-01, in session ("go with your recommendations, start phase 0"), recorded on [#2331](https://github.com/njdaniel/conch/issues/2331); this text is still his to accept.
 - **Date:** 2026-12-01
