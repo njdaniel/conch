@@ -228,6 +228,13 @@ export class Client {
       const sent = capture.token;
       const next = resendToken === null && request.detached !== true && sent !== null && !carriesPassword(request.op) ? session.successor(capture, sent) : null;
       if (next !== null) return this.#send(request, next);
+      // The credential this request used was replaced by a rotation (more
+      // than one, or one whose re-send is spent) and is not the one in force:
+      // the 401 is for the old credential only. Answer stale, keep the
+      // sign-in, and send nothing under another credential (#2321). A write that
+      // carries a password keeps its old answer.
+      const used = resendToken ?? capture.token;
+      if (used !== null && !carriesPassword(request.op) && session.superseded(capture, used)) return none('stale');
       session.forget();
       return { kind: 'unauthorized' };
     }

@@ -664,6 +664,13 @@ func (s *Server) finishBulkDisable(w http.ResponseWriter, r *http.Request, disab
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
 		return
 	}
+	if auditErr == nil {
+		// manage_members was removed after the guard (G04).
+		caller, _ := callerFrom(ctx)
+		if s.refuseLostPermission(w, r, caller, disableErr) {
+			return
+		}
+	}
 	if disableErr != nil || auditErr != nil {
 		slog.ErrorContext(ctx, "invites: bulk disable failed", "action", action, "subject", subject, "disabled", len(done),
 			"error", errors.Join(disableErr, auditErr))
@@ -698,6 +705,9 @@ func (s *Server) handleInvitePermission(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	changed, err := s.store.SetMayInvite(ctx, auditActor(ctx), id, req.MayInvite, !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
@@ -742,7 +752,8 @@ func (s *Server) handleGetInviteSettings(w http.ResponseWriter, r *http.Request)
 // value it already has changes and audits nothing.
 func (s *Server) handlePutInviteSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if _, ok := s.inviteCaller(w, r); !ok {
+	caller, ok := s.inviteCaller(w, r)
+	if !ok {
 		return
 	}
 	var req schema.InviteSettingsV1
@@ -750,6 +761,9 @@ func (s *Server) handlePutInviteSettings(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if _, err := s.store.SetInvitesPaused(ctx, auditActor(ctx), req.Paused); err != nil {
+		if s.refuseLostPermission(w, r, caller, err) {
+			return
+		}
 		slog.ErrorContext(ctx, "invites: write settings failed", "error", err)
 		writeInternalError(w)
 		return

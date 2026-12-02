@@ -168,12 +168,12 @@ func TestEndingASessionEndsItsRuns(t *testing.T) {
 			}
 		}, true, false, false},
 		{"revoke", func(t *testing.T, w world) {
-			if err := w.f.s.RevokeCredential(ctx, "op", w.f.agtCred); err != nil {
+			if err := w.f.s.RevokeCredential(ctx, "system", w.f.agtCred); err != nil {
 				t.Fatal(err)
 			}
 		}, true, false, false},
 		{"disable", func(t *testing.T, w world) {
-			if _, err := w.f.s.DisablePrincipal(ctx, "op", w.f.agt.ID); err != nil {
+			if _, err := w.f.s.DisablePrincipal(ctx, "system", w.f.agt.ID); err != nil {
 				t.Fatal(err)
 			}
 		}, true, true, true},

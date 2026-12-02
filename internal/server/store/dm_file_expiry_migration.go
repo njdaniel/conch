@@ -1,6 +1,6 @@
 package store
 
-// dmFileExpiryMigration is migration 60 (#2292). A DM file that was uploaded
+// dmFileExpiryMigration is migration 61 (#2292). A DM file that was uploaded
 // and never sent in a message (a pending upload) may now be deleted, so the
 // expiry sweep can free its row and, with it, its bytes. A file a message
 // carries is still never deleted: the trigger is replaced, not dropped, and

@@ -625,6 +625,7 @@ func (s *Server) handlePutJoinSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	// Guests are removed for now (issue #1005): the store refuses
 	// guests_enabled true and the guest modes as a conflict, 409.
+	s.authorityWriteGap()
 	st, err := s.store.PutJoinSettings(ctx, auditActor(ctx), caller.ID, req)
 	var refused *store.JoinSettingsError
 	var denied *store.PermissionError

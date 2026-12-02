@@ -31,6 +31,9 @@ func newAIAdminFixture(t *testing.T) *aiAdminFixture {
 	t.Helper()
 	ctx := context.Background()
 	f := &aiAdminFixture{s: openTestStore(t)}
+	// Decision-time authority (issue #2287): the server registers its catalog;
+	// these tests register the one action they raise.
+	f.s.OnAdminActionPermission(testAdminActionPermission)
 	var err error
 	if f.owner, _, _, err = f.s.BootstrapOperator(ctx, "root"); err != nil {
 		t.Fatal(err)
@@ -569,4 +572,92 @@ func mustAudit(t *testing.T, f *aiAdminFixture) []AuditEvent {
 		t.Fatal(err)
 	}
 	return all
+}
+
+// TestManifestRefusesDecidersWithoutManageMembers (issue #2307, G06): a
+// manifest naming an approval channel is refused, with the names, while any
+// member who may decide there lacks manage_members. Owners and operators
+// pass, a member without can_decide, an agent and a disabled person do not
+// count, and the refusal writes nothing.
+func TestManifestRefusesDecidersWithoutManageMembers(t *testing.T) {
+	ctx := context.Background()
+	no := false
+	for _, tc := range []struct {
+		name    string
+		setup   func(t *testing.T, f *aiAdminFixture)
+		refused []string
+	}{
+		{"owner only", func(*testing.T, *aiAdminFixture) {}, nil},
+		{"an operator decides", func(t *testing.T, f *aiAdminFixture) {
+			if _, err := f.s.AddChannelMember(ctx, "system", f.admin.ID, f.op.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+		{"a member decides", func(t *testing.T, f *aiAdminFixture) {
+			if _, err := f.s.AddChannelMember(ctx, "system", f.admin.ID, f.alice.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"alice"}},
+		{"a member without can_decide", func(t *testing.T, f *aiAdminFixture) {
+			if _, err := f.s.PutChannelMember(ctx, "system", f.admin.ID, f.alice.ID, 0, &no); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+		{"a disabled member does not count", func(t *testing.T, f *aiAdminFixture) {
+			if _, err := f.s.AddChannelMember(ctx, "system", f.admin.ID, f.alice.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.db.Exec("UPDATE principals SET disabled_at = 1 WHERE id = ?", f.alice.ID); err != nil {
+				t.Fatal(err)
+			}
+		}, nil},
+		{"two members are both named", func(t *testing.T, f *aiAdminFixture) {
+			bob, err := f.s.CreatePrincipal(ctx, PrincipalHuman, "bob")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, id := range []int64{f.alice.ID, bob.ID} {
+				if _, err := f.s.AddChannelMember(ctx, "system", f.admin.ID, id, 0); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, []string{"alice", "bob"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAIAdminFixture(t)
+			tc.setup(t, f)
+			_, _, err := f.s.PutAgentManifest(ctx, "system", f.agent.ID, f.manifest(schema.PermManageChannels))
+			var lacking *DeciderLacksManageMembersError
+			if tc.refused == nil {
+				if err != nil {
+					t.Fatalf("err = %v, want none", err)
+				}
+				return
+			}
+			if !errors.As(err, &lacking) || lacking.ChannelID != f.admin.ID {
+				t.Fatalf("err = %v, want *DeciderLacksManageMembersError for the approval channel", err)
+			}
+			var names []string
+			for _, p := range lacking.Principals {
+				names = append(names, p.Name)
+			}
+			if strings.Join(names, ",") != strings.Join(tc.refused, ",") {
+				t.Errorf("named %v, want %v", names, tc.refused)
+			}
+			if _, err := f.s.AgentManifestByPrincipal(ctx, f.agent.ID); !errors.Is(err, ErrNotFound) {
+				t.Errorf("manifest after the refusal: err = %v, want ErrNotFound (nothing written)", err)
+			}
+		})
+	}
+}
+
+// testAdminActionPermission maps the catalog actions store tests raise to
+// the permission the server's catalog gives them (internal/server
+// admin_actions.go). An action not listed fails closed, as in production.
+func testAdminActionPermission(action string) (schema.Permission, bool) {
+	switch schema.AdminAction(action) {
+	case schema.AdminActionDisableMember:
+		return schema.PermManageMembers, true
+	}
+	return "", false
 }

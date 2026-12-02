@@ -890,7 +890,7 @@ func dmAttachableTx(ctx context.Context, q execer, convID, author, fileID int64)
 
 // dmNewestFileIDTx returns the largest file id convID has issued, 0 for none.
 // Attached files are never deleted; a pending upload is, when it expires
-// (migration 60), so the next id is this plus one and repeats only the id of
+// (migration 61), so the next id is this plus one and repeats only the id of
 // an upload that expired unattached and was never sent to anyone.
 func dmNewestFileIDTx(ctx context.Context, q execer, convID int64) (int64, error) {
 	var newest int64

@@ -76,6 +76,11 @@ describe('the transcript', () => {
     const log = await ready();
     const scrollTo = vi.fn();
     Object.defineProperty(log, 'scrollTo', { value: scrollTo });
+    // The first render's scroll to the newest message runs in an effect that may
+    // not have flushed when the log appeared. Flush it, then count only what
+    // loading earlier history adds.
+    await act(async () => {});
+    scrollTo.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
     await screen.findByText('Earlier');
     expect(scrollTo).not.toHaveBeenCalled();
@@ -101,16 +106,14 @@ describe('the transcript', () => {
     const f = fake({ markRead });
     mount(f);
     await ready();
-    expect(markRead.mock.calls).toEqual([[12, 4310]]);
-    await act(async () => {
-      f.frames({ type: 'poll' });
-      await Promise.resolve();
-    });
-    expect(markRead.mock.calls).toEqual([[12, 4310], [12, 4310]]);
-    await act(async () => {
-      f.frames({ type: 'poll' });
-      await Promise.resolve();
-    });
+    // The mark is sent by an effect after the log first renders; wait for it
+    // rather than read the mock in the tick the log appears.
+    await waitFor(() => { expect(markRead.mock.calls).toEqual([[12, 4310]]); });
+    act(() => { f.frames({ type: 'poll' }); });
+    await waitFor(() => { expect(markRead.mock.calls).toEqual([[12, 4310], [12, 4310]]); });
+    act(() => { f.frames({ type: 'poll' }); });
+    // A mark already acknowledged is not sent again: let the poll settle, then count.
+    await act(async () => { await new Promise<void>((resolve) => { setTimeout(resolve, 0); }); });
     expect(markRead).toHaveBeenCalledTimes(2);
   });
 
@@ -358,7 +361,7 @@ describe('the transcript', () => {
       f.frames({ type: 'poll' });
       await Promise.resolve();
     });
-    expect(screen.queryByText('Direct messages are off.', { selector: '.banner' })).toBeNull();
+    await waitFor(() => { expect(screen.queryByText('Direct messages are off.', { selector: '.banner' })).toBeNull(); });
     expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBeDefined();
     expect(screen.getByRole('log', { name: 'Messages' })).toBe(log);
   });
@@ -499,7 +502,7 @@ describe('the transcript', () => {
       await Promise.resolve();
     });
     expect(screen.getByRole('log', { name: 'Messages' })).toBe(log);
-    expect(bodies()).toEqual([removedBody, edited.body]);
+    await waitFor(() => { expect(bodies()).toEqual([removedBody, edited.body]); });
     expect(changes).toHaveBeenCalledExactlyOnceWith(12, 6);
     expect(history).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
@@ -533,7 +536,7 @@ describe('the transcript', () => {
       await Promise.resolve();
     });
     const caughtUp = [...initialBodies, ...replies.map((reply) => reply.body)];
-    expect(bodies()).toEqual(caughtUp);
+    await waitFor(() => { expect(bodies()).toEqual(caughtUp); });
     expect(changes.mock.calls).toEqual([[12, 6], [12, 56]]);
     expect(history).toHaveBeenCalledExactlyOnceWith(12, { order: 'desc' });
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));

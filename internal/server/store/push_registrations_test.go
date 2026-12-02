@@ -246,9 +246,9 @@ func TestRevocationEntryPointsEndPushRegistrations(t *testing.T) {
 		{"end a sign-in by id", func(t *testing.T, w world) error {
 			return w.s.RevokeCredentialOf(ctx, "principal:test", w.human.ID, w.cred)
 		}, false},
-		{"operator revoke", func(t *testing.T, w world) error { return w.s.RevokeCredential(ctx, "principal:test", w.cred) }, false},
+		{"operator revoke", func(t *testing.T, w world) error { return w.s.RevokeCredential(ctx, "system", w.cred) }, false},
 		{"rotate", func(t *testing.T, w world) error {
-			_, _, err := w.s.RotateCredential(ctx, "principal:test", w.cred)
+			_, _, err := w.s.RotateCredential(ctx, "system", w.cred)
 			return err
 		}, false},
 		{"revoke all", func(t *testing.T, w world) error {
@@ -256,7 +256,7 @@ func TestRevocationEntryPointsEndPushRegistrations(t *testing.T) {
 			return err
 		}, true},
 		{"disable", func(t *testing.T, w world) error {
-			_, err := w.s.DisablePrincipal(ctx, "principal:test", w.human.ID)
+			_, err := w.s.DisablePrincipal(ctx, "system", w.human.ID)
 			return err
 		}, true},
 		{"bootstrap revokes every live credential", func(t *testing.T, w world) error {

@@ -18,6 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/njdaniel/conch/internal/server/names"
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
 // migrations is the ordered list of schema migrations. Each migration is a
@@ -1192,7 +1193,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	dmSequenceMigration,
 	// 59: per-conversation direct message file IDs (#2023).
 	dmFileSequenceMigration,
-	// 60: pending DM uploads may expire (#2292).
+	// 60 (agentAccessSweepMigration): revokes, once, the credentials and
+	// hooks an operator issued to an agent that holds admin Permissions
+	// (issue #2286). No SQL: sweepForeignIssuedAgentAccess does it.
+	{},
+	// 61: pending DM uploads may expire (#2292).
 	dmFileExpiryMigration,
 }
 
@@ -1221,6 +1226,9 @@ var migrationSteps = map[int]func(ctx context.Context, tx *sql.Tx) error{
 	// Cameras stay off on a server that existed before they became a default
 	// (issue #1361).
 	cameraDefaultMigration: pinCameraOff,
+
+	// Agent access issued by an operator ends (issue #2286).
+	agentAccessSweepMigration: sweepForeignIssuedAgentAccess,
 }
 
 // Store is the embedded SQLite database. It is safe for concurrent use.
@@ -1230,6 +1238,10 @@ type Store struct {
 	// it to a statement that fails, to exercise the path where a transaction
 	// cannot be ended and the connection must be discarded.
 	rollbackSQL string
+	// adminActionPermission, when set, maps an administrative catalog action
+	// to the permission it needs, for decision-time authority (issue #2287;
+	// OnAdminActionPermission).
+	adminActionPermission func(action string) (schema.Permission, bool)
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)

@@ -213,7 +213,7 @@ test.describe('private calls over real LiveKit', () => {
   }
 
   // joinCall waits until d's page shows the joined call. A page that goes back
-  // to "Join call" (its join was abandoned: see the fixme below) is clicked
+  // to "Join call" (its join was abandoned) is clicked
   // again, as a person would; the retries are counted and recorded.
   async function joinCall(d: Device, started: Promise<void>): Promise<number> {
     await started;
@@ -245,7 +245,7 @@ test.describe('private calls over real LiveKit', () => {
     const clicks = [button(caller.page, 'Join call').click(), button(answerer.page, 'Join call').click()];
     const retries = await Promise.all([joinCall(caller, clicks[0] ?? Promise.resolve()), joinCall(answerer, clicks[1] ?? Promise.resolve())]);
     const total = retries[0] + retries[1];
-    if (total > 0) test.info().annotations.push({ type: 'join retries', description: `${String(total)} (see the fixme about a join dropped when the call turns active)` });
+    if (total > 0) test.info().annotations.push({ type: 'join retries', description: `${String(total)} (a join dropped; see #2302)` });
     const both = [`p${String(caller.human.id)}`, `p${String(answerer.human.id)}`].sort();
     await expect.poll(() => answered(vw.participants()), { timeout: 20_000, message: 'LiveKit lists both people' }).toEqual(both);
   }
@@ -589,17 +589,11 @@ test.describe('private calls over real LiveKit', () => {
     }
   });
 
-  // A product bug found by this suite (#2036). When the second person's room
-  // entry turns the call active (revision 2 to 3) before that page's own
-  // Join has resolved, controller.ts setCurrent (the revisionChanged &&
-  // media === 'joining' branch, web/src/calls/controller.ts:203) aborts the
-  // join in progress: the page leaves the room, shows "Join call" again with
-  // no message, and the call ends after the 20 s grace unless the person
-  // clicks again. Two simultaneous Join clicks trigger it about 1 run in 10
-  // (3 of 30 in the full suite, every time after a restart test in the same
-  // world). Remove the fixme when a join in progress survives the call
-  // becoming active.
-  test.fixme('both people clicking Join together are both joined without a second click (#2302)', async ({ browser }) => {
+  // Regression for #2302, found by this suite (#2036): when the second
+  // person's room entry turned the call active before this page's own Join had
+  // resolved, the join in progress was aborted. Two simultaneous Join clicks
+  // hit it about 1 run in 10.
+  test('both people clicking Join together are both joined without a second click (#2302)', async ({ browser }) => {
     test.setTimeout(90_000);
     const [alice, bob] = await people('race', 2);
     if (alice === undefined || bob === undefined) throw new Error('no people');

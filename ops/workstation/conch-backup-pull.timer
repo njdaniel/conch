@@ -1,0 +1,18 @@
+# Nightly at about 04:30 local time, after the droplet's backups (03:15 UTC,
+# conch-backup@.timer). Where 04:30 local falls before 03:15 UTC, the run
+# pulls the night before's, which is still inside the 36-hour freshness check.
+# Persistent=true: a night the workstation was off runs at the next boot or
+# login. Installed DISABLED; see conch-backup-pull.service for the steps.
+# A user timer runs while your user manager does; for nights you are logged
+# out, `loginctl enable-linger` keeps it running.
+
+[Unit]
+Description=Pull Conch backups from the droplet nightly
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+RandomizedDelaySec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

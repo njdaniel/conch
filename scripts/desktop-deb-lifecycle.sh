@@ -84,9 +84,20 @@
 #
 # It needs Docker and network: `docker pull` of the image, then apt inside
 # the container fetches the package index and every Depends (the packages are
-# installed from Ubuntu's archive). Without Docker it prints SKIPPED and why;
-# with CI set it fails instead. The container runs as root inside, which is
-# fine; the host needs no root beyond Docker access. The image is pinned by
+# installed from Ubuntu's archive). Each apt fetch runs with
+# -o Acquire::Retries=5 and a 30 s timeout, and `apt-get update` (with
+# APT::Update::Error-Mode=any, as by default it exits 0 when an index fails to
+# download) and every install that fetches are tried up to three times (5 s,
+# then 15 s apart) when apt's log shows a fetch or network error (Failed to
+# fetch, Unable to connect, Temporary failure resolving, Could not resolve,
+# Could not connect, Hash Sum mismatch, Some index files failed to download);
+# a retried install runs `apt-get update` first, in case the archive moved on.
+# Any other apt failure (a Depends problem, a maintainer script: dpkg returned
+# an error code) fails at once, with the tail of apt's log (issue #2325). The
+# retries are scripts/ci-apt.sh's, shared with every CI apt-get (issue #2342).
+# Without Docker it prints SKIPPED and why; with CI set it fails instead. The
+# container runs as root inside, which is fine; the host needs no root beyond
+# Docker access. The image is pinned by
 # digest (CONCH_LIFECYCLE_IMAGE overrides it).
 #
 # The fixture packages use the host's own `curl` as the ELF stand-in for the
@@ -119,10 +130,15 @@ cfg=/home/tester/.config/$data_dir
 label="~/.config/$data_dir"
 seeded=
 
+# apt_retry, apt_update and apt_get_install, with their retry settings, come
+# from scripts/ci-apt.sh (issue #2342), which the host mounts at /ci-apt.sh
+# and --inside sources: every CI apt-get retries by the same rules.
+
 # apt_install <deb>: installs a package file with apt (Depends from the
-# archive); on failure shows the tail of apt's output.
+# archive), retrying fetch errors (apt_retry); on failure shows the tail of
+# apt's output.
 apt_install() {
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$1" >/var/tmp/apt.log 2>&1 || {
+    apt_retry /var/tmp/apt.log apt_get_install "$1" || {
         tail -n 15 /var/tmp/apt.log
         die "apt install $1 failed"
     }
@@ -284,7 +300,7 @@ inside() {
     chmod 755 /var/tmp/pkg
     cp "/debs/$old" "/debs/$new" /var/tmp/pkg/
     chmod 644 /var/tmp/pkg/*.deb
-    apt-get update -q >/var/tmp/apt-update.log 2>&1 || { tail -n 10 /var/tmp/apt-update.log; die "apt-get update failed (apt needs network)"; }
+    apt_retry /var/tmp/apt-update.log apt_update || { tail -n 10 /var/tmp/apt-update.log; die "apt-get update failed (apt needs network)"; }
     oldv=$(dpkg-deb -f "/var/tmp/pkg/$old" Version)
     newv=$(dpkg-deb -f "/var/tmp/pkg/$new" Version)
     dpkg --compare-versions "$newv" gt "$oldv" || die "$new has version $newv, not higher than $old's $oldv"
@@ -303,7 +319,7 @@ inside() {
     list_old=$(dpkg -L conch-desktop | sort)
     echo "  installed $oldv"
     step="1 install $oldv (desktop database)"
-    apt-get install -y -q xdg-utils desktop-file-utils >/var/tmp/apt-tools.log 2>&1 || { tail -n 10 /var/tmp/apt-tools.log; die "apt install xdg-utils failed"; }
+    apt_retry /var/tmp/apt-tools.log apt_get_install xdg-utils desktop-file-utils || { tail -n 10 /var/tmp/apt-tools.log; die "apt install xdg-utils failed"; }
     update-desktop-database -q /usr/share/applications
     command -v xdg-mime >/dev/null 2>&1 || die "xdg-mime is missing after xdg-utils was installed"
     got=$(su tester -c 'xdg-mime query default x-scheme-handler/conch' 2>/dev/null || true)
@@ -390,6 +406,8 @@ if [ "${1:-}" = --inside ]; then
         echo "desktop-deb-lifecycle: --inside runs only in the container that this script starts (it adds a user and purges packages)" >&2
         exit 1
     fi
+    # shellcheck source=scripts/ci-apt.sh disable=SC1091 # shellcheck -x from the root follows it
+    . /ci-apt.sh
     inside "$2" "$3"
     exit 0
 fi
@@ -595,6 +613,7 @@ set +e
 docker run --rm --name "$cname" -e CONCH_LIFECYCLE_INSIDE=1 -e "CONCH_LIFECYCLE_REAL=$real_env" \
     -e "CONCH_LIFECYCLE_DATA_DIR=$data_dir" \
     -v "$work/debs:/debs:ro" -v "$root/scripts/desktop-deb-lifecycle.sh:/lifecycle.sh:ro" \
+    -v "$root/scripts/ci-apt.sh:/ci-apt.sh:ro" \
     "$image" bash /lifecycle.sh --inside old.deb new.deb >"$work/out" 2>&1
 status=$?
 set -e

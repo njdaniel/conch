@@ -38,9 +38,15 @@ func (w *world) aiAdminPhase() (direct, door int, err error) {
 			grant = append(grant, p)
 		}
 	}
+	// The approval channel is the owner's own: its deciders must hold
+	// manage_members (issue #2307), which B's members do not.
+	var approvals schema.CreateChannelResponse
+	if err := w.op.call(http.MethodPost, "/v0/channels", schema.CreateChannelRequest{Name: w.bName("ai-approvals")}, &approvals); err != nil {
+		return 0, 0, fmt.Errorf("the approval channel: %w", err)
+	}
 	req := schema.PutAgentManifestRequestV1{DisplayName: admin.name, Tier: schema.AgentTierA, Capabilities: schema.Capabilities(),
-		Channels:    []schema.ChannelGrant{{ChannelID: w.b.chanIDs[0], Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}},
-		Permissions: grant, Admin: &schema.AgentAdminV1{ApprovalChannelID: w.b.chanIDs[0]}}
+		Channels:    []schema.ChannelGrant{{ChannelID: approvals.Channel.ID, Permissions: []schema.ChannelPermission{schema.ChannelPermissionRead, schema.ChannelPermissionPost}}},
+		Permissions: grant, Admin: &schema.AgentAdminV1{ApprovalChannelID: approvals.Channel.ID}}
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/manifest", admin.id), req, nil); err != nil {
 		return 0, 0, fmt.Errorf("the owner's grant: %w", err)
 	}
@@ -96,7 +102,51 @@ func (w *world) aiAdminPhase() (direct, door int, err error) {
 		}
 		door++
 	}
+	if err := w.actAsCannotEscalateRow(admin); err != nil {
+		return direct, door, err
+	}
 	return direct, door, nil
+}
+
+// actAsCannotEscalateRow is issue #2286: an operator who holds act_as_members
+// but not the agent's grant (read_audit_log, change_server_settings) is
+// refused a credential for the granted agent, mint and rotation alike, and
+// the agent's own credential, the owner's, keeps working through the door.
+func (w *world) actAsCannotEscalateRow(admin *member) error {
+	op, err := w.newPerson(w.bName("actas-operator"), w.b.main())
+	if err != nil {
+		return err
+	}
+	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(op.id)+"/role", schema.RoleChangeRequestV1{Role: schema.RoleOperator}, nil); err != nil {
+		return err
+	}
+	for _, c := range []struct{ what, method, path string }{
+		{"minting", http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", admin.id)},
+		{"rotating", http.MethodPost, fmt.Sprintf("/v1/credentials/%d/rotate", admin.credID)},
+	} {
+		var body any
+		if c.what == "minting" {
+			body = schema.CreateCredentialRequestV1{Label: "escalation"}
+		}
+		status, raw, err := op.api.do(c.method, c.path, body)
+		if err != nil {
+			return err
+		}
+		var e schema.Error
+		_ = json.Unmarshal(raw, &e)
+		if status != http.StatusForbidden || e.Code != schema.ErrorCodePermissionDenied {
+			return fmt.Errorf("an operator without the agent's grant, %s its credential: %d %s, want 403 %s", c.what, status, e.Code, schema.ErrorCodePermissionDenied)
+		}
+	}
+	var res schema.AdminActionResultV1
+	if err := admin.api.call(http.MethodPost, "/v1/admin/actions", schema.SubmitAdminActionRequestV1{Action: schema.AdminActionExportAudit}, &res); err != nil {
+		return fmt.Errorf("the owner-issued agent credential after the refusals: %w", err)
+	}
+	if res.Status != schema.AdminActionRan {
+		return fmt.Errorf("the owner-issued agent credential after the refusals: export_audit %s", res.Status)
+	}
+	w.h.say("ok   act-as: an operator holding act_as_members but not the agent's grant was refused a credential for it, minting and rotating; the owner-issued credential still reaches export_audit through the door")
+	return nil
 }
 
 // fillGhost fills a pattern's parameters with a channel name and an id

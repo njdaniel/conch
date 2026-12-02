@@ -359,6 +359,19 @@ type Server struct {
 	// (join.go, conversion.go): it runs after a password was verified or
 	// hashed and before the transaction that writes. Nil in conchd.
 	beforePasswordWrite func()
+	// beforeAuthorityWrite is the same seam for the authority routes the
+	// route guard lets through (credentials, hooks, disable, join settings):
+	// it runs after the guard and before the store's write transaction, so a
+	// test can remove the caller's permission in that gap (issue #2306,
+	// G04). Nil in conchd.
+	beforeAuthorityWrite func()
+}
+
+// authorityWriteGap runs beforeAuthorityWrite, when a test set it.
+func (s *Server) authorityWriteGap() {
+	if s.beforeAuthorityWrite != nil {
+		s.beforeAuthorityWrite()
+	}
 }
 
 // New builds a Server for cfg backed by st. It does not bind a socket; call
@@ -420,6 +433,12 @@ func New(cfg Config, st *store.Store) *Server {
 	// revoke, a disable); the store reports each after its commit (issue
 	// #705), and what follows is the same whichever it was.
 	st.OnGuestsEnded(s.guestsEnded)
+	// Decision-time authority (issue #2287): a decision on an approval that
+	// gates a catalog action needs that action's permission.
+	st.OnAdminActionPermission(func(action string) (schema.Permission, bool) {
+		e, ok := adminCatalogByAction[schema.AdminAction(action)]
+		return e.permission, ok
+	})
 	// A restore run on a store this server holds moves every principal's
 	// authentication generation on (issue #716); what they have open closes
 	// as after any other bump.
