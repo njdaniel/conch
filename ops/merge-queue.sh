@@ -50,9 +50,10 @@
 # (ADR-019 Decision 5): it holds for that head and for the update-branch merge
 # commit built on it, and for no other; the merge comment names it. Run the
 # script with --authorized only when he has said so. Immediately before such a
-# merge, the exact head must have a successful dogfood-check; missing, skipped
-# or any other outcome refuses and unlabels the PR, with a comment asking Nick
-# to push a commit or re-run CI with the approval-path label present.
+# merge, the exact head must have a successful GitHub Actions dogfood-check;
+# missing, skipped, from another app or any other outcome refuses and unlabels
+# the PR, with a comment asking Nick to push a commit or re-run CI with the
+# approval-path label present.
 #
 # Options:
 #   --dry-run          print the plan; make no change (read-only gh calls only)
@@ -224,18 +225,18 @@ verdict="skip" reason=""
 
 dogfood_reason() { # dogfood_reason SHA
     local sha=$1
-    reason="Approval-path head ${sha:0:12} has no dogfood-check run with conclusion success (missing, skipped, or otherwise unsuccessful). Nick: push a commit or re-run CI so dogfood-check runs with the $AP_LABEL label present."
+    reason="Approval-path head ${sha:0:12} has no GitHub Actions dogfood-check run with conclusion success (missing, from another app, skipped, or otherwise unsuccessful). Nick: push a commit or re-run CI so dogfood-check runs with the $AP_LABEL label present."
 }
 
 # dogfood_verdict SHA: an authorized approval-path merge needs positive proof
-# that dogfood-check succeeded on the exact head being merged.
+# that GitHub Actions dogfood-check succeeded on the exact head being merged.
 dogfood_verdict() {
     local sha=$1 runs result
     runs=$(gh api --paginate "repos/$repo/commits/$sha/check-runs") || die "cannot read dogfood-check at ${sha:0:12}"
     result=$(jq -er -rs '
         [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
-        | if any($runs[]; .name == "dogfood-check" and .status == "completed" and .conclusion == "success")
+        | if any($runs[]; .name == "dogfood-check" and .status == "completed" and .conclusion == "success" and .app.id == 15368)
           then "ok" else "fail" end' <<<"$runs") || die "cannot evaluate dogfood-check at ${sha:0:12}"
     [[ $result == ok || $result == fail ]] || die "bad dogfood-check verdict: $result"
     if [[ $result == ok ]]; then
@@ -351,7 +352,7 @@ update_branch() {
 
 # fresh N SHA: the label is newer than every push, so the review saw this head.
 fresh() {
-    local n=$1 sha=$2 commit cd newest runs started
+    local n=$1 sha=$2 commit cd newest suites created
     verdict=ok
     if [[ -z ${label_time[$n]} ]]; then
         verdict=fail
@@ -364,19 +365,19 @@ fresh() {
     newest=${push_time[$n]}
     [[ $cd > $newest ]] && newest=$cd
     # A commit made before the label but pushed after it: the earliest check
-    # run on the head started when GitHub saw the push, which the pusher
-    # cannot set.
-    runs=$(gh api --paginate "repos/$repo/commits/$sha/check-runs") || die "cannot read the checks at ${sha:0:12}"
-    started=$(jq -rs '[.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end) | .started_at | select(. != null)] | min // ""' <<<"$runs") || die "cannot read check run start times of #$n"
-    if [[ -z $started ]]; then
+    # suite on the head was created when GitHub saw the push, which the pusher
+    # cannot set. Runner start times are not push times.
+    suites=$(gh api --paginate "repos/$repo/commits/$sha/check-suites") || die "cannot read the check suites at ${sha:0:12}"
+    created=$(jq -rs '[.[] | (.check_suites | if type == "array" then .[] else error("check_suites") end) | .created_at | select(. != null)] | min // ""' <<<"$suites") || die "cannot read check suite creation times of #$n"
+    if [[ -z $created ]]; then
         verdict=fail
-        reason="No check run has started on ${sha:0:12}, so the time it was pushed cannot be shown to precede the label. Re-add the label once CI has started."
+        reason="No check suite exists on ${sha:0:12}, so the time it was pushed cannot be shown to precede the label. Re-add the label once CI has created a check suite."
         return 0
     fi
-    is_time "$started" || die "unexpected check run start time for #$n: $started"
-    if [[ $started > ${label_time[$n]} ]]; then
+    is_time "$created" || die "unexpected check suite creation time for #$n: $created"
+    if [[ $created > ${label_time[$n]} ]]; then
         verdict=fail
-        reason="The head's first check run started (${started}) after the label was added (${label_time[$n]}), so it was pushed after the review. Re-review, then re-add the label."
+        reason="The head's first check suite was created (${created}) after the label was added (${label_time[$n]}), so it was pushed after the review. Re-review, then re-add the label."
         return 0
     fi
     if [[ $newest > ${label_time[$n]} ]]; then
