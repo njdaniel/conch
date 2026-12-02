@@ -22,11 +22,17 @@ mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 # Stub gh. State files live in $GH_STUB. FAIL_MATCH makes any call whose
-# arguments contain it fail.
+# arguments contain it fail. FAIL_TIMES limits how many matching calls fail.
 d=$GH_STUB
 echo "$*" >>"$d/calls.log"
 [[ -e $d/fail-all ]] && { echo "gh: boom" >&2; exit 1; }
-[[ -n ${FAIL_MATCH:-} && " $* " == *"$FAIL_MATCH"* ]] && { echo "gh: injected failure" >&2; exit 1; }
+if [[ -n ${FAIL_MATCH:-} && " $* " == *"$FAIL_MATCH"* ]]; then
+    failures=0; [[ -e $d/fail-match-count ]] && failures=$(cat "$d/fail-match-count")
+    failures=$((failures + 1)); echo "$failures" >"$d/fail-match-count"
+    if [[ -z ${FAIL_TIMES:-} || $failures -le $FAIL_TIMES ]]; then
+        echo "gh: injected failure" >&2; exit 1
+    fi
+fi
 args=" $* "
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"o/r"}' ;;
@@ -113,7 +119,7 @@ green() { checks "$1" check:completed:success gate:completed:success; }
 ap_green() { checks "$1" check:completed:success gate:completed:success dogfood-check:completed:success; }
 suites() { jq -n --arg created "$2" '{check_suites:[{id:1,created_at:$created}]}' >"$GH_STUB/suites-$1.json"; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
-run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
+run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
 log() { cat "$GH_STUB/calls.log"; }
 expect() { # expect DESCRIPTION CONDITION...
     local desc=$1
@@ -282,6 +288,33 @@ run
 expect "skipped and neutral non-required: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 expect "no re-run" no_rerun
 
+# 11c. Only the gate's macOS exclusions are ignored, and never when required.
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success voice-macos:completed:cancelled; labeled 10 2026-12-01T10:00:00Z
+run
+expect "excluded cancelled voice-macos: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success desktop-macos:completed:failure; labeled 10 2026-12-01T10:00:00Z
+run
+expect "excluded failed desktop-macos: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "excluded failed desktop-macos: logged" grep -q "ignoring excluded non-required check runs: desktop-macos (failure)" <<<"$out"
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success voice-macos:in_progress:; labeled 10 2026-12-01T10:00:00Z
+run
+expect "excluded running voice-macos: merged without waiting" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "excluded running voice-macos: logged" grep -q "not waiting for voice-macos (excluded from the gate)" <<<"$out"
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success web-e2e:completed:cancelled; labeled 10 2026-12-01T10:00:00Z
+run
+expect "cancelled web-e2e: not merged" not_called "pr merge"
+expect "cancelled web-e2e: named" called "web-e2e (cancelled)"
+new_world; pr 10 $S1 ""; echo '{"contexts":["check","voice-macos"],"checks":[{"context":"gate"}]}' >"$GH_STUB/required.json"
+checks $S1 check:completed:success gate:completed:success voice-macos:completed:failure; labeled 10 2026-12-01T10:00:00Z
+run
+expect "required failed voice-macos: not merged" not_called "pr merge"
+expect "required failed voice-macos: named" called "voice-macos (failure)"
+new_world; pr 10 $S1 ""; echo '{"contexts":["check","voice-macos"],"checks":[{"context":"gate"}]}' >"$GH_STUB/required.json"
+checks $S1 check:completed:success gate:completed:success voice-macos:in_progress:; labeled 10 2026-12-01T10:00:00Z
+run --timeout 0
+expect "required running voice-macos: waited for" called "Timed out after 0s"
+expect "required running voice-macos: not merged" not_called "pr merge"
+
 # 12. Merge refused (a head that moved after the last look): failed, not fatal.
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z; : >"$GH_STUB/merge-fails"
 run
@@ -427,11 +460,11 @@ expect "garbage timeline: exit 1 and not merged" bash -c "[ $rc = 1 ] && ! grep 
 new_world; pr 10 $S1 ""; checks $S1 check:completed:failure gate:in_progress:; labeled 10 2026-12-01T10:00:00Z
 mkdir -p "$tmp/bad"
 for t in awk paste cut sort; do printf '#!/bin/sh\nexit 1\n' >"$tmp/bad/$t"; chmod +x "$tmp/bad/$t"; done
-rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
+rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
 expect "broken helper tools: nothing merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bad/jq"; chmod +x "$tmp/bad/jq"
-rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
+rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
 expect "broken jq: exit 1, nothing merged" bash -c "[ $rc != 0 ] && ! grep -q 'pr merge' '$GH_STUB/calls.log'"
 rm -f "$tmp/bad/jq"
 
@@ -529,6 +562,23 @@ view 10 3 OPEN $S1 '[{"name":"merge-queue"},{"name":"approval-path"}]'
 run
 expect "approval-path mid-wait: a clear line" grep -q "#10 left alone: the PR carries approval-path" <<<"$out"
 expect "approval-path mid-wait: not merged" not_called "pr merge"
+
+# 24. Reads retry three times; writes never retry.
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+FAIL_MATCH="pr view" FAIL_TIMES=1 run
+expect "transient read: exit 0" test "$rc" = 0
+expect "transient read: retried and merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "transient read: one extra pr view" bash -c "[ \$(grep -c '^pr view 10 ' '$GH_STUB/calls.log') = 4 ]"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+FAIL_MATCH="pr view" FAIL_TIMES=3 run
+expect "read fails three times: exit 1" test "$rc" = 1
+expect "read fails three times: nothing merged" not_called "pr merge"
+expect "read fails three times: exactly three attempts" bash -c "[ \$(grep -c '^pr view 10 ' '$GH_STUB/calls.log') = 3 ]"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+FAIL_MATCH="pr merge" FAIL_TIMES=1 run
+expect "merge write fails: exit 0" test "$rc" = 0
+expect "merge write fails: PR failed and unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
+expect "merge write fails: not retried" bash -c "[ \$(grep -c '^pr merge 10 ' '$GH_STUB/calls.log') = 1 ]"
 
 # 14. Bad usage.
 new_world

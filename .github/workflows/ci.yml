@@ -1119,6 +1119,11 @@ jobs:
           ./scripts/actions-pinned-check-test.sh
           ./scripts/actions-pinned-check.sh
 
+      - name: release workflow cache check
+        run: |
+          ./scripts/release-no-cache-check-test.sh
+          ./scripts/release-no-cache-check.sh
+
       # The issue-claim helper's lifecycle (#831): real local Git remotes,
       # mocked GitHub and model calls, no network.
       - name: agent claims

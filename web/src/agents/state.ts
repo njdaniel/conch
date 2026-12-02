@@ -60,16 +60,16 @@ export interface RunsView {
 
 export const initialRuns: RunsView = { list: [], loaded: false, loading: false, more: false, before: 0, pages: 0, filter: 'all', note: null };
 
+export function mergeRun(held: RunV1 | undefined, incoming: RunV1): RunV1 {
+  return held !== undefined && runEnded(held.state) && !runEnded(incoming.state) ? held : incoming;
+}
+
 // mergeRuns puts incoming into list by id, newest first. A run does not leave
 // a terminal state, so a document that would take it back is an older one.
 export function mergeRuns(list: readonly RunV1[], incoming: readonly RunV1[]): RunV1[] {
   const byId = new Map<number, RunV1>();
   for (const r of list) byId.set(r.id, r);
-  for (const r of incoming) {
-    const old = byId.get(r.id);
-    if (old !== undefined && runEnded(old.state) && !runEnded(r.state)) continue;
-    byId.set(r.id, r);
-  }
+  for (const r of incoming) byId.set(r.id, mergeRun(byId.get(r.id), r));
   return [...byId.values()].sort((a, b) => b.id - a.id);
 }
 
@@ -88,6 +88,13 @@ function runsFrame(view: RunsView, run: RunV1): RunsView {
   return { ...view, list: mergeRuns(view.list, [run]) };
 }
 
+// A refresh can finish while an older page is loading. Only the answer for
+// the loading page clears its flag.
+function settleRuns(view: RunsView, before: number): RunsView {
+  const loadingBefore = view.loaded ? view.before : 0;
+  return view.loading && before === loadingBefore ? { ...view, loading: false } : view;
+}
+
 // runsPage takes a page. before is the page it was asked for, 0 for the
 // newest. The first page read again (the socket came back, so frames may have
 // been missed) is merged in and leaves the paging alone.
@@ -95,11 +102,12 @@ function runsPage(view: RunsView, before: number, runs: readonly RunV1[]): RunsV
   // A page that a channel switch has since reset is not the first page of the
   // new view.
   if (before !== 0 && before !== view.before) return view;
+  const settled = settleRuns(view, before);
   const list = mergeRuns(view.list, runs);
-  if (before === 0 && view.loaded) return { ...view, list, note: null };
+  if (before === 0 && view.loaded) return { ...settled, list, note: null };
   let next = view.before;
   for (const r of runs) if (next === 0 || r.id < next) next = r.id;
-  return { ...view, list, loaded: true, loading: false, more: runs.length >= runsPageSize, before: next, pages: view.pages + 1, note: null };
+  return { ...settled, list, loaded: true, more: runs.length >= runsPageSize, before: next, pages: view.pages + 1, note: null };
 }
 
 export interface RunDetail {
@@ -154,7 +162,7 @@ export type AgentsAction =
   | { readonly type: 'activity'; readonly entry: AgentActivityV1 }
   | { readonly type: 'intervention'; readonly intervention: InterventionV1 }
   | { readonly type: 'sessionRuns'; readonly session: number; readonly runs: readonly RunV1[] }
-  | { readonly type: 'runsAsk' }
+  | { readonly type: 'runsAsk'; readonly before: number }
   | { readonly type: 'runsPage'; readonly before: number; readonly runs: readonly RunV1[] }
   | { readonly type: 'runsFailed'; readonly before: number; readonly line: string }
   | { readonly type: 'runsFilter'; readonly filter: RunFilter }
@@ -255,14 +263,16 @@ export function agentsReducer(state: AgentsState, action: AgentsAction): AgentsS
     case 'sessionRuns':
       return { ...state, sessionRuns: { ...state.sessionRuns, [action.session]: action.runs.slice(0, recentRuns) } };
     case 'runsAsk':
+      if (action.before === 0 && state.runs.loaded) return state;
       return { ...state, runs: { ...state.runs, loading: true, note: null } };
     case 'runsPage':
       return { ...state, runs: runsPage(state.runs, action.before, action.runs) };
     case 'runsFailed': {
       if (action.before !== 0 && action.before !== state.runs.before) return state;
+      const runs = settleRuns(state.runs, action.before);
       // The refresh of a held first page is best effort: the list stands.
-      if (action.before === 0 && state.runs.loaded) return state;
-      return { ...state, runs: { ...state.runs, loading: false, note: action.line } };
+      if (action.before === 0 && runs.loaded) return runs === state.runs ? state : { ...state, runs };
+      return { ...state, runs: { ...runs, note: action.line } };
     }
     case 'runsFilter':
       return { ...state, runs: { ...state.runs, filter: action.filter } };
