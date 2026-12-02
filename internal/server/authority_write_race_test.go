@@ -157,6 +157,151 @@ func TestAuthorityWriteRechecksPermissionInTx(t *testing.T) {
 			},
 		},
 		{
+			name: "legacy channel create", method: http.MethodPost, perm: schema.PermManageChannels, off: []schema.Permission{schema.PermManageChannels},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				count := func() int {
+					channels, err := f.srv.store.ListChannels(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					return len(channels)
+				}
+				before := count()
+				return "/v0/channels", `{"name":"raced-channel"}`, func() bool { return count() != before }
+			},
+		},
+		{
+			name: "legacy principal create", method: http.MethodPost, perm: schema.PermManageMembers, off: []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				return "/v0/principals", `{"kind":"human","name":"raced-person"}`, func() bool {
+					principals, err := f.srv.store.ListPrincipals(ctx, store.PrincipalFilter{NamePrefix: "raced-person", Limit: 1}, time.Now())
+					return err == nil && len(principals) != 0
+				}
+			},
+		},
+		{
+			name: "net create", method: http.MethodPost, perm: schema.PermManageChannels, off: []schema.Permission{schema.PermManageChannels},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				return "/v1/channels/general/nets", `{"name":"raced"}`, func() bool {
+					nets, err := f.srv.store.ListNets(ctx, f.general.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, n := range nets {
+						if n.Name == "raced" {
+							return true
+						}
+					}
+					return false
+				}
+			},
+		},
+		{
+			name: "net archive", method: http.MethodDelete, perm: schema.PermManageChannels, off: []schema.Permission{schema.PermManageChannels},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				if _, err := f.srv.store.CreateNet(ctx, "system", f.general.ID, "raced", f.root.ID); err != nil {
+					t.Fatal(err)
+				}
+				return "/v1/channels/general/nets/raced", "", func() bool {
+					nets, err := f.srv.store.ListNets(ctx, f.general.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, n := range nets {
+						if n.Name == "raced" {
+							return false
+						}
+					}
+					return true
+				}
+			},
+		},
+		{
+			name: "net member put", method: http.MethodPut, perm: schema.PermManageChannels, off: []schema.Permission{schema.PermManageChannels},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				n, err := f.srv.store.CreateNet(ctx, "system", f.general.ID, "raced", f.root.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprintf("/v1/channels/general/nets/raced/members/%d", f.alice.ID), `{"role":"monitor"}`, func() bool {
+					members, err := f.srv.store.ListNetMembers(ctx, n.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, m := range members {
+						if m.PrincipalID == f.alice.ID {
+							return true
+						}
+					}
+					return false
+				}
+			},
+		},
+		{
+			name: "net member remove", method: http.MethodDelete, perm: schema.PermManageChannels, off: []schema.Permission{schema.PermManageChannels},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				n, err := f.srv.store.CreateNet(ctx, "system", f.general.ID, "raced", f.root.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.srv.store.PutNetMember(ctx, "system", f.general.ID, n.Name, f.alice.ID, schema.NetRoleMember, f.root.ID); err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprintf("/v1/channels/general/nets/raced/members/%d", f.alice.ID), "", func() bool {
+					members, err := f.srv.store.ListNetMembers(ctx, n.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, m := range members {
+						if m.PrincipalID == f.alice.ID {
+							return false
+						}
+					}
+					return true
+				}
+			},
+		},
+		{
+			name: "guest end", method: http.MethodPost, perm: schema.PermManageMembers, off: []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				return fmt.Sprintf("/v1/guests/%d/end", f.guest.ID), "", func() bool {
+					visit, err := f.srv.store.GuestVisitOf(ctx, f.guest.ID)
+					return err == nil && visit.State != schema.GuestStateActive
+				}
+			},
+		},
+		{
+			name: "guests end", method: http.MethodPost, perm: schema.PermManageMembers, off: []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				return "/v1/guests/end", `{"dry_run":false}`, func() bool {
+					visit, err := f.srv.store.GuestVisitOf(ctx, f.guest.ID)
+					return err == nil && visit.State != schema.GuestStateActive
+				}
+			},
+		},
+		{
+			name: "conversion permit", method: http.MethodPost, perm: schema.PermManageMembers, off: []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				return fmt.Sprintf("/v1/guests/%d/conversion-permit", f.guest.ID), `{}`, func() bool {
+					_, err := f.srv.store.LastAuditEvent(ctx, store.AuditConversionPermitIssued)
+					return err == nil
+				}
+			},
+		},
+		{
+			name: "sign-in link close", method: http.MethodDelete, perm: schema.PermManageMembers, off: []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
+				link, err := f.srv.store.CreateSignInLink(ctx, "system", f.root.ID, f.alice.ID, schema.CreateSignInLinkRequestV1{}, time.Now())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return fmt.Sprintf("/v1/sign-in-links/%d", link.SignInLink.ID), "", func() bool {
+					event, err := f.srv.store.LastAuditEvent(ctx, store.AuditSignInLinkClosed)
+					return err == nil && strings.Contains(event.Detail, fmt.Sprintf("sign_in_link=%d", link.SignInLink.ID))
+				}
+			},
+		},
+		{
 			name: "join settings", method: http.MethodPut, perm: schema.PermChangeServerSettings, off: []schema.Permission{schema.PermChangeServerSettings}, grantFirst: true,
 			setup: func(t *testing.T, f *adminFixture) (string, string, func() bool) {
 				paused := func() bool {
@@ -289,6 +434,80 @@ func TestOwnerMarkReadInTxForAuthorityWrites(t *testing.T) {
 				}
 			}
 			rec := f.doRacing(t, tt.method, tt.path(f), f.own2Tok, body, demote)
+			assertErrorBody(t, rec, http.StatusForbidden, "forbidden")
+			if tt.wrote(t, f) {
+				t.Errorf("%s wrote on an owner after the actor lost the owner mark", tt.name)
+			}
+		})
+	}
+}
+
+// TestOwnerMarkReadInTxForRenameAndNetMember covers the two remaining owner
+// snapshots from the route guard (issue #2316). The actor is an owner when the
+// request enters, but not when its body has been read and the write begins.
+func TestOwnerMarkReadInTxForRenameAndNetMember(t *testing.T) {
+	ctx := context.Background()
+	tests := []struct {
+		name, method, body string
+		path               func(*adminFixture) string
+		setup              func(*testing.T, *adminFixture)
+		wrote              func(*testing.T, *adminFixture) bool
+	}{
+		{
+			name: "rename principal", method: http.MethodPut, body: `{"name":"stolen-root"}`,
+			path: func(f *adminFixture) string { return fmt.Sprintf("/v1/principals/%d/name", f.root.ID) },
+			wrote: func(t *testing.T, f *adminFixture) bool {
+				p, err := f.srv.store.PrincipalByID(ctx, f.root.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return p.Name != f.root.Name
+			},
+		},
+		{
+			name: "remove net member", method: http.MethodDelete,
+			path: func(f *adminFixture) string {
+				return fmt.Sprintf("/v1/channels/general/nets/raced/members/%d", f.root.ID)
+			},
+			setup: func(t *testing.T, f *adminFixture) {
+				if _, err := f.srv.store.CreateNet(ctx, "system", f.general.ID, "raced", f.root.ID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.srv.store.PutNetMember(ctx, "system", f.general.ID, "raced", f.root.ID, schema.NetRoleMember, f.root.ID); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wrote: func(t *testing.T, f *adminFixture) bool {
+				n, err := f.srv.store.NetByName(ctx, f.general.ID, "raced")
+				if err != nil {
+					t.Fatal(err)
+				}
+				members, err := f.srv.store.ListNetMembers(ctx, n.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, m := range members {
+					if m.PrincipalID == f.root.ID {
+						return false
+					}
+				}
+				return true
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAdminFixture(t)
+			if tt.setup != nil {
+				tt.setup(t, f)
+			}
+			demote := func() {
+				no := false
+				if _, err := f.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", f.root.ID), f.root.ID, f.own2.ID, store.RoleOperator, &no); err != nil {
+					t.Errorf("demote own2: %v", err)
+				}
+			}
+			rec := f.doRacing(t, tt.method, tt.path(f), f.own2Tok, tt.body, demote)
 			assertErrorBody(t, rec, http.StatusForbidden, "forbidden")
 			if tt.wrote(t, f) {
 				t.Errorf("%s wrote on an owner after the actor lost the owner mark", tt.name)
