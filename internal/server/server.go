@@ -364,11 +364,10 @@ type Server struct {
 	// (join.go, conversion.go): it runs after a password was verified or
 	// hashed and before the transaction that writes. Nil in conchd.
 	beforePasswordWrite func()
-	// beforeAuthorityWrite is the same seam for the authority routes the
-	// route guard lets through (credentials, hooks, disable, join settings):
-	// it runs after the guard and before the store's write transaction, so a
-	// test can remove the caller's permission in that gap (issue #2306,
-	// G04). Nil in conchd.
+	// beforeAuthorityWrite is the same seam for authority routes the route
+	// guard lets through: it runs after the guard and before the store's
+	// write transaction, so a test can remove the caller's permission or
+	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
 	beforeAuthorityWrite func()
 }
 

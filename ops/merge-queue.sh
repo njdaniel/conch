@@ -29,15 +29,18 @@
 #   2. Wait for every REQUIRED check of main's branch protection on that head
 #      SHA to pass, and for every OTHER check run on that SHA to finish
 #      without failure, cancellation, timeout, action_required or
-#      startup_failure (skipped and neutral are fine). Non-required jobs such
-#      as web-e2e are outside the gate until P1.3 (#2369). Runs for other SHAs
-#      are never looked at.
+#      startup_failure (skipped and neutral are fine). Non-required voice-macos
+#      and desktop-macos runs are not waited on; their bad conclusions are
+#      logged and ignored, matching the P1.3 gate exclusions. Either name is
+#      still judged and waited on normally if required. Non-required jobs such
+#      as web-e2e are outside the gate until
+#      P1.3 (#2369). Runs for other SHAs are never looked at.
 #   3. Right before merging, re-read the PR (open, base main, still labeled,
 #      no new approval-path label, head unchanged) and main's tip (the head
 #      must still contain it; if main moved, update and wait again, at most 3
 #      rounds). Only then run `gh pr merge --merge --match-head-commit SHA`.
-#      A PR merges only on an explicit "ok" verdict; every gh or jq error
-#      stops the run.
+#      A PR merges only on an explicit "ok" verdict; an exhausted gh read
+#      or jq error stops the run.
 #   4. On any failure (a red check, a conflict, a moved head, a timeout, a
 #      refused merge) the script comments why (naming the failing check),
 #      removes the label and moves on to the next PR.
@@ -49,7 +52,11 @@
 # commit Nick reviewed. That records his explicit authorization of that head
 # (ADR-019 Decision 5): it holds for that head and for the update-branch merge
 # commit built on it, and for no other; the merge comment names it. Run the
-# script with --authorized only when he has said so.
+# script with --authorized only when he has said so. Immediately before such a
+# merge, the exact head must have a successful GitHub Actions dogfood-check;
+# missing, skipped, from another app or any other outcome refuses and unlabels
+# the PR, with a comment asking Nick to push a commit or re-run CI with the
+# approval-path label present.
 #
 # Options:
 #   --dry-run          print the plan; make no change (read-only gh calls only)
@@ -59,19 +66,23 @@
 #   --timeout SECONDS  per-PR wait for checks (default 5400)
 #   CONCH_REPO         OWNER/REPO; default from `gh repo view`
 #   MQ_POLL            seconds between polls (default 30)
+#   MQ_READ_BACKOFF    delays between the 3 read attempts (default "2 5")
 #
-# Fails closed: an error from gh or jq stops the run with a message, and never
-# merges. Exit 0 when the queue was processed (PRs that failed are reported,
-# not an error), 1 on an error, 2 on bad usage.
+# Fails closed: a gh read that fails all three attempts or a jq error stops the
+# run with a message, and never merges. Exit 0 when the queue was processed (PRs
+# that failed are reported, not an error), 1 on an error, 2 on bad usage.
 set -euo pipefail
 
 LABEL=merge-queue
 AP_LABEL=approval-path
+# Keep GATE_EXCLUDED in sync with the constant in scripts/ci-gate-verdict-test.sh.
+GATE_EXCLUDED="voice-macos desktop-macos"
 BASE=main
 dry=0
 once=0
 timeout=5400
 poll=${MQ_POLL:-30}
+read_backoff=${MQ_READ_BACKOFF:-"2 5"}
 declare -A auth_sha=()
 
 die() { echo "merge-queue: error: $*" >&2; exit 1; }
@@ -99,12 +110,28 @@ while (($#)); do
     shift
 done
 num "$poll"
+read -r -a read_delays <<<"$read_backoff"
+((${#read_delays[@]} > 0)) || die "MQ_READ_BACKOFF has no delays"
+for delay in "${read_delays[@]}"; do num "$delay"; done
 command -v gh >/dev/null || die "gh is not installed"
 command -v jq >/dev/null || die "jq is not installed"
 
+# Read-only gh calls get three attempts; writes deliberately never use this.
+gh_read() {
+    local attempt out
+    for attempt in 1 2 3; do
+        if out=$(gh "$@"); then
+            printf '%s\n' "$out"
+            return 0
+        fi
+        if ((attempt == 3)); then return 1; fi
+        sleep "${read_delays[$((attempt - 1))]:-${read_delays[0]}}"
+    done
+}
+
 repo=${CONCH_REPO:-}
 if [[ -z $repo ]]; then
-    repo=$(gh repo view --json nameWithOwner | jq -er .nameWithOwner) || die "cannot determine the repository (set CONCH_REPO)"
+    repo=$(gh_read repo view --json nameWithOwner | jq -er .nameWithOwner) || die "cannot determine the repository (set CONCH_REPO)"
 fi
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "bad repository name: $repo"
 
@@ -112,14 +139,14 @@ fi
 is_authorized() { [[ ${auth_sha[$1]:-} == "$2" ]]; }
 
 # The label must exist: a missing label would make an empty queue look healthy.
-gh api "repos/$repo/labels/$LABEL" >/dev/null 2>&1 || die "label '$LABEL' does not exist in $repo (create it; this script never does)"
+gh_read api "repos/$repo/labels/$LABEL" >/dev/null 2>&1 || die "label '$LABEL' does not exist in $repo (create it; this script never does)"
 
 # The required checks of main's protection. An empty set would let anything pass.
-protection=$(gh api "repos/$repo/branches/$BASE/protection/required_status_checks") || die "cannot read the required checks of $BASE"
+protection=$(gh_read api "repos/$repo/branches/$BASE/protection/required_status_checks") || die "cannot read the required checks of $BASE"
 required=$(jq -ce '[(.contexts // [])[], ((.checks // [])[] | .context)] | unique | if all(type == "string") then . else error("bad context") end' <<<"$protection") || die "cannot parse the required checks"
 [[ $(jq length <<<"$required") -gt 0 ]] || die "$BASE has no required checks; refusing to merge anything"
 
-prs=$(gh pr list --repo "$repo" --base "$BASE" --label "$LABEL" --state open --limit 200 --json number,headRefOid) || die "cannot list the queue"
+prs=$(gh_read pr list --repo "$repo" --base "$BASE" --label "$LABEL" --state open --limit 200 --json number,headRefOid) || die "cannot list the queue"
 jq -e 'type == "array" and all(.[]; (.number | type == "number") and (.headRefOid | type == "string"))' <<<"$prs" >/dev/null || die "unexpected pr list output"
 
 # Per PR: when the label was last added and when the newest push happened (the
@@ -131,7 +158,7 @@ for n in $(jq -r '.[].number' <<<"$prs"); do
     h=$(jq -er --argjson n "$n" '.[] | select(.number == $n) | .headRefOid' <<<"$prs") || die "cannot read the head of #$n"
     is_sha "$h" || die "no usable head SHA for #$n"
     list_head[$n]=$h
-    tl=$(gh api --paginate "repos/$repo/issues/$n/timeline") || die "cannot read the timeline of #$n"
+    tl=$(gh_read api --paginate "repos/$repo/issues/$n/timeline") || die "cannot read the timeline of #$n"
     line=$(jq -rs --arg l "$LABEL" '
         [.[] | if type == "array" then .[] else error("bad timeline page") end] as $ev
         | ([$ev[] | select(.event == "labeled" and .label.name == $l) | .created_at] | max // "") as $lt
@@ -157,7 +184,7 @@ fi
 v_state="" v_base="" v_head="" v_mq="" v_ap=""
 view_pr() {
     local raw line
-    raw=$(gh pr view "$1" --repo "$repo" --json state,baseRefName,headRefOid,labels) || die "cannot read #$1"
+    raw=$(gh_read pr view "$1" --repo "$repo" --json state,baseRefName,headRefOid,labels) || die "cannot read #$1"
     line=$(jq -er --arg m "$LABEL" --arg a "$AP_LABEL" '
         (.labels | if type == "array" then map(.name) else error("labels") end) as $l
         | [.state, .baseRefName, .headRefOid, ($l | index($m) != null), ($l | index($a) != null)] | map(tostring) | join(" ")' <<<"$raw") || die "unexpected pr view output for #$1"
@@ -172,13 +199,13 @@ view_pr() {
 # behind_by N SHA: how far SHA is behind main, validated as a number.
 behind=""
 get_behind() {
-    behind=$(gh api "repos/$repo/compare/$BASE...$2" | jq -er '.behind_by | if type == "number" then tostring else error("behind_by") end') || die "cannot compare #$1 with $BASE"
+    behind=$(gh_read api "repos/$repo/compare/$BASE...$2" | jq -er '.behind_by | if type == "number" then tostring else error("behind_by") end') || die "cannot compare #$1 with $BASE"
     is_num "$behind" || die "bad behind_by for #$1: $behind"
 }
 
 main_tip=""
 get_main_tip() {
-    main_tip=$(gh api "repos/$repo/branches/$BASE" | jq -er .commit.sha) || die "cannot read the tip of $BASE"
+    main_tip=$(gh_read api "repos/$repo/branches/$BASE" | jq -er .commit.sha) || die "cannot read the tip of $BASE"
     is_sha "$main_tip" || die "bad tip of $BASE: $main_tip"
 }
 
@@ -186,31 +213,50 @@ get_main_tip() {
 # Every run on SHA counts, with every same-named run: a required check needs
 # all its runs to be success (skipped is not a pass); any other check needs all
 # its runs finished and none failed, cancelled, timed out and so on (skipped
-# and neutral are fine). A required name with no run is pending.
-cv="" cv_detail=""
+# and neutral are fine). Non-required GATE_EXCLUDED runs are never waited on;
+# completed bad conclusions are logged and ignored.
+# A required name with no run is pending.
+cv="" cv_detail="" cv_ignored="" cv_waiting=""
 check_verdict() {
-    local runs line
-    runs=$(gh api --paginate "repos/$repo/commits/$1/check-runs") || die "cannot read the checks at ${1:0:12}"
-    line=$(jq -rs --argjson req "$required" '
+    local runs line rest waiting
+    runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs") || die "cannot read the checks at ${1:0:12}"
+    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" '
         def clean: gsub("[`@\n\r\t|]"; " ") | .[0:120];
-        [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
+        ($excluded | split(" ")) as $excluded_names
+        | [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
         | ($req + [$runs[].name] | unique) as $names
         | [$names[] as $n
             | ([$runs[] | select(.name == $n)]) as $rs
             | ($req | index($n) != null) as $isreq
-            | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)"}
-              elif ([$rs[] | select(.status != "completed")] | length) > 0 then {s: "pending", d: ($n | clean)}
+            | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)", i: "", w: ""}
+              elif ([$rs[] | select(.status != "completed")] | length) > 0 then
+                if $isreq or ($excluded_names | index($n) == null) then {s: "pending", d: ($n | clean), i: "", w: ""}
+                else {s: "ok", d: "", i: "", w: ($n | clean)} end
               else
                 ([$rs[] | .conclusion // "none" | select(if $isreq then . != "success" else (. | IN("success", "neutral", "skipped") | not) end)] | first) as $bad
-                | if $bad != null then {s: "fail", d: "\($n | clean) (\($bad | clean))"} else {s: "ok", d: ""} end
+                | if $bad != null and ($isreq or ($excluded_names | index($n) == null)) then {s: "fail", d: "\($n | clean) (\($bad | clean))", i: "", w: ""}
+                  else {s: "ok", d: "", i: (if $bad != null then "\($n | clean) (\($bad | clean))" else "" end), w: ""} end
               end] as $r
-        | if ([$r[] | select(.s == "fail")] | length) > 0 then "fail|" + ([$r[] | select(.s == "fail") | .d] | join(", "))
-          elif ([$r[] | select(.s == "pending")] | length) > 0 then "pending|" + ([$r[] | select(.s == "pending") | .d] | join(", "))
-          else "ok|" end' <<<"$runs") || die "cannot evaluate the checks at ${1:0:12}"
+        | (if ([$r[] | select(.s == "fail")] | length) > 0 then "fail|" + ([$r[] | select(.s == "fail") | .d] | join(", "))
+           elif ([$r[] | select(.s == "pending")] | length) > 0 then "pending|" + ([$r[] | select(.s == "pending") | .d] | join(", "))
+           else "ok|" end) as $verdict
+        | $verdict + "|" + ([$r[].i | select(. != "")] | join(", ")) + "|" + ([$r[].w | select(. != "")] | join("\n"))' <<<"$runs") || die "cannot evaluate the checks at ${1:0:12}"
     cv=${line%%|*}
-    cv_detail=${line#*|}
+    rest=${line#*|}
+    cv_detail=${rest%%|*}
+    rest=${rest#*|}
+    cv_ignored=${rest%%|*}
+    cv_waiting=${rest#*|}
     [[ $cv == ok || $cv == pending || $cv == fail ]] || die "bad check verdict: $line"
+    if [[ -n $cv_ignored ]]; then
+        say "ignoring excluded non-required check runs: $cv_ignored"
+    fi
+    if [[ -n $cv_waiting ]]; then
+        while IFS= read -r waiting; do
+            say "not waiting for $waiting (excluded from the gate)"
+        done <<<"$cv_waiting"
+    fi
 }
 
 # The verdict of a step: ok (go on), skip (leave the PR alone, quietly), fail
@@ -218,6 +264,31 @@ check_verdict() {
 # below only ever set it; none returns a status the caller must remember to
 # test, so errexit stays on everywhere and a PR merges only when it is "ok".
 verdict="skip" reason=""
+
+dogfood_reason() { # dogfood_reason SHA
+    local sha=$1
+    reason="Approval-path head ${sha:0:12} has no GitHub Actions dogfood-check run with conclusion success (missing, from another app, skipped, or otherwise unsuccessful). Nick: push a commit or re-run CI so dogfood-check runs with the $AP_LABEL label present."
+}
+
+# dogfood_verdict SHA: an authorized approval-path merge needs positive proof
+# that GitHub Actions dogfood-check succeeded on the exact head being merged.
+dogfood_verdict() {
+    local sha=$1 runs result
+    runs=$(gh_read api --paginate "repos/$repo/commits/$sha/check-runs") || die "cannot read dogfood-check at ${sha:0:12}"
+    result=$(jq -er -rs '
+        [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
+             | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
+        | if any($runs[]; .name == "dogfood-check" and .status == "completed" and .conclusion == "success" and .app.id == 15368)
+          then "ok" else "fail" end' <<<"$runs") || die "cannot evaluate dogfood-check at ${sha:0:12}"
+    [[ $result == ok || $result == fail ]] || die "bad dogfood-check verdict: $result"
+    if [[ $result == ok ]]; then
+        verdict=ok
+        reason=""
+    else
+        verdict=fail
+        dogfood_reason "$sha"
+    fi
+}
 
 fail_pr() {
     say "#$1 not merged: $reason"
@@ -264,6 +335,9 @@ wait_checks() {
         if [[ $cv == fail ]]; then
             verdict=fail
             reason="Check failed on ${sha:0:12}: $cv_detail."
+            if [[ $v_ap == true && ( $cv_detail == dogfood-check || $cv_detail == dogfood-check\ \(* || $cv_detail == *", dogfood-check"* ) ]]; then
+                dogfood_reason "$sha"
+            fi
             return 0
         fi
         if [[ $cv == ok ]]; then
@@ -273,6 +347,9 @@ wait_checks() {
         if ((SECONDS >= deadline)); then
             verdict=fail
             reason="Timed out after ${timeout}s waiting for checks on ${sha:0:12}: $cv_detail."
+            if [[ $v_ap == true && ( $cv_detail == dogfood-check || $cv_detail == dogfood-check\ \(* || $cv_detail == *", dogfood-check"* ) ]]; then
+                dogfood_reason "$sha"
+            fi
             return 0
         fi
         sleep "$poll"
@@ -304,7 +381,7 @@ update_branch() {
     new_sha=$v_head
     get_main_tip
     tip2=$main_tip
-    commit=$(gh api "repos/$repo/commits/$new_sha") || die "cannot read the new head ${new_sha:0:12} of #$n"
+    commit=$(gh_read api "repos/$repo/commits/$new_sha") || die "cannot read the new head ${new_sha:0:12} of #$n"
     if jq -e --arg old "$sha" --arg t1 "$tip1" --arg t2 "$tip2" '
         (.parents | map(.sha)) as $p
         | .committer.login == "web-flow" and .commit.verification.verified == true
@@ -317,32 +394,32 @@ update_branch() {
 
 # fresh N SHA: the label is newer than every push, so the review saw this head.
 fresh() {
-    local n=$1 sha=$2 commit cd newest runs started
+    local n=$1 sha=$2 commit cd newest suites created
     verdict=ok
     if [[ -z ${label_time[$n]} ]]; then
         verdict=fail
         reason="No $LABEL label event found in the timeline, so the approval cannot be tied to a head."
         return 0
     fi
-    commit=$(gh api "repos/$repo/commits/$sha") || die "cannot read the head commit of #$n"
+    commit=$(gh_read api "repos/$repo/commits/$sha") || die "cannot read the head commit of #$n"
     cd=$(jq -er '.commit.committer.date' <<<"$commit") || die "cannot read the head commit date of #$n"
     is_time "$cd" || die "unexpected commit date for #$n: $cd"
     newest=${push_time[$n]}
     [[ $cd > $newest ]] && newest=$cd
     # A commit made before the label but pushed after it: the earliest check
-    # run on the head started when GitHub saw the push, which the pusher
-    # cannot set.
-    runs=$(gh api --paginate "repos/$repo/commits/$sha/check-runs") || die "cannot read the checks at ${sha:0:12}"
-    started=$(jq -rs '[.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end) | .started_at | select(. != null)] | min // ""' <<<"$runs") || die "cannot read check run start times of #$n"
-    if [[ -z $started ]]; then
+    # suite on the head was created when GitHub saw the push, which the pusher
+    # cannot set. Runner start times are not push times.
+    suites=$(gh_read api --paginate "repos/$repo/commits/$sha/check-suites") || die "cannot read the check suites at ${sha:0:12}"
+    created=$(jq -rs '[.[] | (.check_suites | if type == "array" then .[] else error("check_suites") end) | .created_at | select(. != null)] | min // ""' <<<"$suites") || die "cannot read check suite creation times of #$n"
+    if [[ -z $created ]]; then
         verdict=fail
-        reason="No check run has started on ${sha:0:12}, so the time it was pushed cannot be shown to precede the label. Re-add the label once CI has started."
+        reason="No check suite exists on ${sha:0:12}, so the time it was pushed cannot be shown to precede the label. Re-add the label once CI has created a check suite."
         return 0
     fi
-    is_time "$started" || die "unexpected check run start time for #$n: $started"
-    if [[ $started > ${label_time[$n]} ]]; then
+    is_time "$created" || die "unexpected check suite creation time for #$n: $created"
+    if [[ $created > ${label_time[$n]} ]]; then
         verdict=fail
-        reason="The head's first check run started (${started}) after the label was added (${label_time[$n]}), so it was pushed after the review. Re-review, then re-add the label."
+        reason="The head's first check suite was created (${created}) after the label was added (${label_time[$n]}), so it was pushed after the review. Re-review, then re-add the label."
         return 0
     fi
     if [[ $newest > ${label_time[$n]} ]]; then
@@ -419,6 +496,10 @@ process() {
         reason="Main kept moving: $BASE advanced through 3 update rounds."
     done
     if [[ $verdict != ok ]]; then conclude "$n"; outcome=failed; return 0; fi
+    if ((authorized_here)); then
+        dogfood_verdict "$sha"
+        if [[ $verdict != ok ]]; then conclude "$n"; outcome=failed; return 0; fi
+    fi
     [[ $verdict == ok ]] || die "internal: merging without an ok verdict"
 
     local out

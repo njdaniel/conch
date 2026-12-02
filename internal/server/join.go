@@ -717,7 +717,8 @@ func (s *Server) handleListGuests(w http.ResponseWriter, r *http.Request) {
 // guest_ended.
 func (s *Server) handleEndGuest(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if _, ok := s.operatorGuestCaller(w, r); !ok {
+	caller, ok := s.operatorGuestCaller(w, r)
+	if !ok {
 		return
 	}
 	id, ok := pathID(w, r, "id", "principal")
@@ -725,7 +726,11 @@ func (s *Server) handleEndGuest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The operator's client may go; the end must still finish.
+	s.authorityWriteGap()
 	v, err := s.store.EndGuestVisit(context.WithoutCancel(ctx), auditActor(ctx), id, schema.GuestEndOperator)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotAGuest):
 		writeError(w, http.StatusNotFound, schema.ErrorCodeNotAGuest, "no guest visit has that id")
@@ -745,7 +750,8 @@ func (s *Server) handleEndGuest(w http.ResponseWriter, r *http.Request) {
 // many more there are. Converted members are never selected.
 func (s *Server) handleEndGuests(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	if _, ok := s.operatorGuestCaller(w, r); !ok {
+	caller, ok := s.operatorGuestCaller(w, r)
+	if !ok {
 		return
 	}
 	var req schema.EndGuestsRequestV1
@@ -761,6 +767,9 @@ func (s *Server) handleEndGuests(w http.ResponseWriter, r *http.Request) {
 	// Not cut short by a dropped connection: half of the visits ended, unseen,
 	// is the outcome this route exists to avoid.
 	refs, remaining, err := s.store.EndGuests(context.WithoutCancel(ctx), auditActor(ctx), sel, schema.MaxEndGuests, dry)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "join: end guests failed", "dry_run", dry, "error", err)
 		writeInternalError(w)
