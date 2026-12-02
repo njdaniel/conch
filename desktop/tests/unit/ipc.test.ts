@@ -31,6 +31,7 @@ interface Fixture {
   readonly clock: { now: number };
   // Whether main's compatibility verdict lets a sign-in happen (issue #946).
   readonly permit: { value: boolean };
+  readonly protectedStorage: { value: boolean };
   readonly input: { recent: boolean };
   readonly share: ShareAllowance;
   readonly activation: object;
@@ -52,9 +53,11 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const service = new Proxy({} as Service, { get: (_t, name: string) => record(name) });
   const feeds = new Proxy({} as Feeds, { get: (_t, name: string) => record(`feeds.${name}`) });
   const permit = { value: true };
+  const protectedStorage = { value: true };
   const activation = {};
   const profiles = new Proxy({} as ProfilesApi, { get: (_t, name: string) => {
     if (name === 'active') return activation;
+    if (name === 'operatorKeepAvailable') return () => Promise.resolve(protectedStorage.value);
     return name === 'signInPermitted' ? () => permit.value : record(`profiles.${name}`);
   } });
   const logs: string[] = [];
@@ -82,7 +85,7 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
   const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
-    ipc, gate, contents, main, calls, logs, ring, clock, permit, input, share, activation,
+    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
     replaceWindow: () => {
       const replacement = frame('replacement');
@@ -673,6 +676,31 @@ describe('the credential-replacing writes (issue #1422)', () => {
     expect(answer).toEqual({ ok: true, value: { ok: true, who, answer: { revoked: 1 } } });
     expect(JSON.stringify(answer)).not.toContain('token');
     expect(bound).toEqual([{ id: 7, name: 'ada', lasting: true, guest: false }]);
+  });
+});
+
+describe('kept operator sign-in requests', () => {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+  ])('requires protected storage (%s) and opt-in (%s) before sending keep', async (protectedStorage, keep) => {
+    const f = fixture();
+    f.protectedStorage.value = protectedStorage;
+    const code = { challenge: 'challenge', code: '123456' };
+    await f.ipc.invoke(f.event(), 'signInWithCode', [{ ...code, client: 'desktop', keep, device_name: 'renderer-name' }]);
+    const request = protectedStorage && keep
+      ? { ...code, client: 'desktop', keep: true, device_name: expect.stringMatching(/^[a-zA-Z0-9.-]{1,100}$/) as unknown }
+      : code;
+    expect(f.calls).toEqual([['signIn', ['loginTotp', request]]]);
+    expect(JSON.stringify(f.calls)).not.toContain('renderer-name');
+  });
+
+  it('leaves the password challenge free of operator keep fields', async () => {
+    const f = fixture();
+    const password = { name: 'op', password: 'password' };
+    await f.ipc.invoke(f.event(), 'signInWithPassword', [{ ...password, keep: true, client: 'desktop', device_name: 'test' }]);
+    expect(f.calls).toEqual([['signIn', ['login', password]]]);
   });
 });
 

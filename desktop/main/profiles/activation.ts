@@ -26,7 +26,7 @@ import { handle, SCHEME, type Manifest, type SchemeDeps } from '../scheme.ts';
 import { createWindow, partitionFor, type WindowMaximized } from '../window.ts';
 import type { HealthResult } from '../compat.ts';
 import type { ActivationSpec, ProbeResult, StoredCheck } from './service.ts';
-import type { Account, Activation } from './switch.ts';
+import { accountFromWhoami, type Account, type Activation } from './switch.ts';
 
 export interface ActivationEnv {
   readonly packaged: boolean;
@@ -149,7 +149,7 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
         const outcome = await service.restore();
         if (!outcome.ok || outcome.who === null || fromServer(whoAmIResponseV1)(outcome.who).length > 0) return null;
         const who = outcome.who;
-        return { id: who.id, name: who.name, lasting: who.role === 'member' && who.guest === undefined, guest: who.guest !== undefined };
+        return accountFromWhoami(who);
       },
       signOut: () => service.signOut(),
       endSockets: () => {
@@ -255,7 +255,7 @@ export function verifier(log: MainLog): (origin: string, token: string) => Promi
       const outcome = await service.restore();
       if (outcome.ok && outcome.who !== null && fromServer(whoAmIResponseV1)(outcome.who).length === 0) {
         const who = outcome.who;
-        return { kind: 'account', account: { id: who.id, name: who.name, lasting: who.role === 'member' && who.guest === undefined, guest: who.guest !== undefined } };
+        return { kind: 'account', account: accountFromWhoami(who) };
       }
       return !outcome.ok && outcome.kind === 'unauthorized' ? { kind: 'rejected' } : { kind: 'unreachable' };
     } catch {

@@ -11,8 +11,8 @@
 // "Keep me signed in on this computer" (issue #2077) is the person's choice
 // for the activation in force, on by default with protected storage. It is never
 // stored. Unchecked, a member's sign-in lasts until the app closes, and any
-// older entry of that profile is deleted. An operator's is never kept,
-// whatever the choice (ADR-012).
+// older entry of that profile is deleted. An operator's is kept only with an
+// explicit choice, protected storage and server confirmation (ADR-012).
 //
 // The compatibility gate of #946 applies at activation and on a restore
 // retry: before the vault is read or the server is asked about a credential,
@@ -129,6 +129,7 @@ export interface ProfilesDeps {
 }
 
 export const MISMATCH = 'profile_account_mismatch';
+export type OperatorKeep = 'password' | 'requested' | 'unavailable';
 
 // The help for staying signed in, by main's platform (issue #2077): the page
 // shows it as a link beside the keep choice, and a click on it leaves through
@@ -505,6 +506,15 @@ export class ProfilesService {
     return this.#verdict !== null && permits(this.#verdict.state);
   }
 
+  async operatorKeepAvailable(): Promise<boolean> {
+    const current = this.#switcher.current;
+    if (current?.profileId == null || this.#storage.kind !== 'protected') return false;
+    const storage = await this.#classify();
+    if (this.#switcher.current !== current) return false;
+    this.#storage = storage;
+    return storage.kind === 'protected';
+  }
+
   #compatView(): CompatView {
     return {
       state: this.#verdict?.state ?? 'none',
@@ -517,9 +527,9 @@ export class ProfilesService {
 
   // verified checks, before any window holds a stored credential, that the
   // server still says it is the account the profile is bound to and that it is
-  // a member's (only those are kept). Anything else is refused, forgotten and
-  // revoked, as a sign-in as another account is. A server that cannot be asked
-  // is not trusted with it: it is not adopted, and not deleted.
+  // a member's or an operator's kept credential. Anything else is refused and
+  // forgotten; a sign-in as another account is also revoked. A server that
+  // cannot be asked is not trusted with it: it is not adopted, and not deleted.
   async #verified(profile: Profile, token: string, stillCurrent: () => boolean): Promise<string | null> {
     const checked = await within(this.#deps.verifyStored(profile.origin, token), this.#deps.verifyBoundMs ?? VERIFY_BOUND_MS);
     if (!stillCurrent()) return null;
@@ -528,7 +538,10 @@ export class ProfilesService {
       this.#deps.log('conch-desktop: a saved sign-in could not be checked with the server, so it was not used', { ring: true });
       return null;
     }
-    if (checked.value.kind === 'rejected') {
+    const account = checked.value.kind === 'account' ? checked.value.account : null;
+    const bound = profile.principal;
+    const matches = bound !== null && account?.id === bound.id;
+    if (account === null || (matches && account.operator !== undefined && account.operator !== 'kept')) {
       // Signed out elsewhere, revoked or expired: the server's answer is the
       // last word, and the person is told so in plain words.
       this.#setNotice('sign-in-ended');
@@ -537,9 +550,7 @@ export class ProfilesService {
       void this.#purge(profile.id);
       return null;
     }
-    const { account } = checked.value;
-    const bound = profile.principal;
-    if (bound !== null && account.id === bound.id && account.lasting && !account.guest) {
+    if (matches && !account.guest && (account.lasting || account.operator === 'kept')) {
       this.#setNotice(null);
       this.#deps.log('conch-desktop: a saved sign-in was restored', { ring: true });
       return token;
@@ -874,7 +885,8 @@ export class ProfilesService {
   // signedIn is called after a sign-in the active window just completed. It
   // applies the binding rule and then keeps a member's credential: in the vault
   // when storage is protected, in memory otherwise. An operator's stays in the
-  // window, with a notice explaining why. false when the profile belongs
+  // window unless the person requested keeping and the server confirmed it,
+  // with a notice explaining why it couldn't be saved. false when the profile belongs
   // to another account: the credential is then forgotten and revoked.
   //
   // expected is the credential that sign-in put in force, read before
@@ -883,7 +895,7 @@ export class ProfilesService {
   // credential is kept: if another is in force once the binding is written (a
   // second sign-in or a rotation overtook this one), this keeps nothing and
   // the later sign-in's own call decides.
-  async signedIn(account: Account, expected?: string | null): Promise<boolean> {
+  async signedIn(account: Account, expected?: string | null, operatorKeep?: OperatorKeep): Promise<boolean> {
     const { store } = this.#deps;
     const current = this.#switcher.current;
     if (current === null || current.profileId === null) return false;
@@ -907,15 +919,14 @@ export class ProfilesService {
     // A completed sign-in from a window already left must not change the
     // notice of the window now in force.
     if (this.#switcher.current !== current) return true;
-    if (!account.lasting) {
-      this.#setNotice('operator-window-only');
-      this.#deps.log('conch-desktop: an operator sign-in is kept for this window only', { ring: true });
-      return true;
-    }
     const token = current.token();
     // The window may have moved on while the store was written, or another
     // credential been put in force in it.
     if (token === null || token !== signedInWith || this.#switcher.current !== current) return true;
+    if (!account.lasting) {
+      await this.#saveOperator(current, id, token, account, operatorKeep);
+      return true;
+    }
     this.#setNotice(null);
     // Session-only by choice or by the storage default. Remember that
     // decision for this sign-in, including a later password change.
@@ -948,6 +959,45 @@ export class ProfilesService {
       this.#deps.log(`conch-desktop: a sign-in is kept until the app closes (${why})`, { ring: true });
     }
     return true;
+  }
+
+  async #saveOperator(current: Activation, id: string, token: string, account: Account, keep: OperatorKeep | undefined): Promise<void> {
+    this.#held.delete(id);
+    this.#unkept.delete(id);
+    let notice: ProfileNotice = 'operator-window-only';
+    if (keep === 'password' && account.operator === 'password') {
+      notice = 'operator-keep-needs-totp';
+    } else if (keep === 'unavailable') {
+      notice = 'operator-keep-unavailable';
+    } else if (keep === 'requested') {
+      if (account.operator !== 'kept') {
+        notice = 'operator-keep-disabled';
+      } else {
+        const put = this.#storage.kind === 'protected' ? await this.#put(id, token) : this.#storage;
+        if (put.kind === 'stored') {
+          if (this.#switcher.current === current && current.token() === token) {
+            this.#signedOut.delete(id);
+            this.#setNotice(null);
+          }
+          this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
+          return;
+        }
+        if (this.#switcher.current === current && current.token() === token &&
+            (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable')) this.#storage = put;
+        notice = 'operator-keep-unavailable';
+      }
+    }
+    // A timed-out write can still finish. Delete in the vault's queue unless
+    // a newer sign-in on this profile now owns the entry. Never hold an
+    // operator credential for a later retry.
+    const active = this.#switcher.current;
+    const activeToken = active?.token() ?? null;
+    if (active?.profileId === id && activeToken !== null && activeToken !== token) return;
+    this.#signedOut.add(id);
+    void this.#purge(id);
+    if (active !== current || activeToken !== token) return;
+    this.#setNotice(notice);
+    this.#deps.log('conch-desktop: an operator sign-in is kept for this window only', { ring: true });
   }
 
   // keepInMemory holds a member's credential for this run only, never to be

@@ -9,6 +9,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { whoAmIResponseV1, type WhoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
+import { fromServer } from '../../../web/src/schema/validate.ts';
 
 const repo = resolve(import.meta.dirname, '../../..');
 
@@ -24,6 +26,7 @@ export interface Disposable {
   readonly member: Member;
   // A second member, another principal, for the browser beside the app.
   readonly other: Member;
+  operatorSetupToken(): Promise<string>;
   api(token: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }>;
   stop(): Promise<void>;
 }
@@ -124,6 +127,12 @@ export async function startConchd(options: {
     operatorToken,
     member,
     other,
+    operatorSetupToken: async () => {
+      const who = await api(operatorToken, 'GET', '/v1/whoami');
+      if (who.status !== 200 || fromServer(whoAmIResponseV1)(who.body).length > 0) throw new Error('could not identify the smoke operator');
+      const { id } = who.body as WhoAmIResponseV1;
+      return execFileSync(binary, ['operator', 'setup', '--data', data, String(id)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    },
     api,
     stop: async () => {
       child.kill('SIGTERM');
