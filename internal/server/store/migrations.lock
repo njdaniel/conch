@@ -59,3 +59,4 @@
 59 dm_file_sequence v0.1.0-alpha.24
 60 agent_access_sweep v0.1.0-alpha.24
 61 dm_file_expiry unreleased
+62 channel_file_autoincrement unreleased

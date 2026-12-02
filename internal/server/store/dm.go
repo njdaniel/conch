@@ -689,7 +689,8 @@ type NewDMFile struct {
 	Size           int64
 	SHA256         string
 	// Quota, when set, refuses the upload (ErrUploadQuota) that would leave
-	// the uploader holding more pending uploads than it allows (#2292).
+	// the uploader holding more pending uploads or total bytes than it allows
+	// (#2292, #2323).
 	Quota UploadQuota
 	// Place, when set, puts the staged bytes under their hash. It runs last,
 	// inside the transaction, so an upload that is refused or rolled back
@@ -711,7 +712,8 @@ type NewDMFile struct {
 //     ErrDMContactUnavailable): a block, the peer's preference or a switched
 //     off peer refuses an upload as it refuses the send it prepares.
 //
-//  3. the uploader is under the pending-upload quota (Quota, ErrUploadQuota).
+//  3. the uploader is under the pending and total upload quotas (Quota,
+//     ErrUploadQuota).
 //
 // The file takes the next sequence number of its conversation, and that
 // sequence is shared by both participants: a gap in the numbers the other

@@ -108,6 +108,45 @@ func TestUploadQuotaBytes(t *testing.T) {
 	}
 }
 
+func TestUploadTotalQuotaReachedByAttachedFiles(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxTotalUploadBytes = 6
+	a := f.join(t)
+
+	rec := f.uploadChannel(t, a.tok, "attached.png", "123456")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	var file schema.FileV1
+	dmDecode(t, rec, &file)
+	if rec := f.do(t, http.MethodPost, "/v2/channels/general/messages", a.tok, attachBody("pic", "", file.ID)); rec.Code != http.StatusCreated {
+		t.Fatalf("attach: %d %s", rec.Code, rec.Body)
+	}
+
+	// Attaching the file does not release its bytes from the total allowance.
+	f.wantError(t, f.uploadChannel(t, a.tok, "next.png", "7"), http.StatusTooManyRequests, quotaCode)
+}
+
+func TestUploadTotalQuotaSharedByDMAndChannel(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxTotalUploadBytes = 10
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+
+	if rec := f.uploadChannel(t, a.tok, "channel.png", "1234"); rec.Code != http.StatusCreated {
+		t.Fatalf("channel upload: %d %s", rec.Code, rec.Body)
+	}
+	f.mustUploadDM(t, conv.ID, a.tok, "dm.png", "567")
+	// Seven bytes are already held. Four more fit under neither route, and the
+	// store's transactional check catches the first preflight cannot reject.
+	f.wantError(t, f.uploadChannel(t, a.tok, "channel-too-big.png", "8901"), http.StatusTooManyRequests, quotaCode)
+	f.wantError(t, f.uploadDM(t, conv.ID, a.tok, "dm-too-big.png", "8901"), http.StatusTooManyRequests, quotaCode)
+	if rec := f.uploadChannel(t, a.tok, "fills.png", "890"); rec.Code != http.StatusCreated {
+		t.Fatalf("upload filling the cap: %d %s", rec.Code, rec.Body)
+	}
+	f.wantError(t, f.uploadDM(t, conv.ID, a.tok, "past.png", "1"), http.StatusTooManyRequests, quotaCode)
+}
+
 func TestSweepUploadsExpiresPendingAndFreesBytes(t *testing.T) {
 	f := newDMFileFixture(t)
 	f.srv.cfg.MaxPendingUploads = 2

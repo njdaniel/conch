@@ -61,6 +61,11 @@ type Config struct {
 	// DefaultMaxPendingUploads and DefaultMaxPendingUploadBytes.
 	MaxPendingUploads     int64
 	MaxPendingUploadBytes int64
+	// MaxTotalUploadBytes caps all the bytes one principal has uploaded,
+	// attached and pending, in channels and conversations together (issue
+	// #2323). Zero or less is no total cap; conchd defaults it to
+	// DefaultMaxTotalUploadBytes.
+	MaxTotalUploadBytes int64
 	// PendingUploadTTL is how long a pending upload is kept before the sweep
 	// deletes it, row and bytes. Zero or less keeps them for good, which
 	// leaves only the cap to bound them; conchd defaults it to
