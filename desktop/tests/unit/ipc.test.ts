@@ -383,11 +383,11 @@ describe('arguments', () => {
 
   it('refuses every operation the renderer may not invoke, and a socket, and logout', async () => {
     const f = fixture();
-    for (const operation of ['login', 'loginTotp', 'redeemInvite', 'resetPassword', 'setupRedeem', 'wsTicket', 'voiceSession', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'createPrincipalCredential', 'createHook', 'reauth', 'changePassword', 'messagesSocket', 'eventsSocket', 'logout']) {
+    for (const operation of ['login', 'loginTotp', 'redeemInvite', 'resetPassword', 'setupRedeem', 'wsTicket', 'voiceSession', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'issueRecoveryResetLink', 'createPrincipalCredential', 'createHook', 'reauth', 'changePassword', 'messagesSocket', 'eventsSocket', 'logout']) {
       expect(await f.ipc.invoke(f.event(), 'request', [{ operation, params: operation === 'voiceSession' ? { channel: 'a' } : undefined }]), operation).toEqual({ ok: false, kind: 'refused' });
     }
     expect(f.calls).toEqual([]);
-    expect(f.ipc.refusals).toBe(18);
+    expect(f.ipc.refusals).toBe(19);
   });
 
   it('passes a good request to the service, and the sign-in family to signIn with the operation fixed by the function', async () => {
@@ -439,6 +439,7 @@ describe('arguments', () => {
     ['createSignInLink', [{ label: 'phone' }], ['display', ['createSignInLink', undefined, { label: 'phone' }]]],
     ['totpEnroll', [], ['display', ['totpEnroll', undefined, undefined]]],
     ['createPrincipalSignInLink', [{ id: 12, body: { purpose: 'sign_in' } }], ['display', ['createPrincipalSignInLink', { id: 12 }, { purpose: 'sign_in' }]]],
+    ['issueRecoveryResetLink', [12], ['display', ['issueRecoveryResetLink', { id: 12 }, undefined]]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }], ['display', ['createPrincipalCredential', { id: 12 }, { label: 'ci' }]]],
     ['createHook', [{ channel: 'general', principal: 12 }], ['display', ['createHook', undefined, { channel: 'general', principal: 12 }]]],
   ] as const)('runs %s as its own operation and nothing else, right after the person’s own click', async (name, args, call) => {
@@ -468,6 +469,9 @@ describe('arguments', () => {
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci', token: 'x' } }]],
     ['createPrincipalCredential', [{ id: 2 ** 53, body: { label: 'ci' } }]],
     ['createPrincipalSignInLink', [{ id: 2 ** 53, body: { purpose: 'sign_in' } }]],
+    ['issueRecoveryResetLink', ['12']],
+    ['issueRecoveryResetLink', [0]],
+    ['issueRecoveryResetLink', [12, { approval_id: 1 }]],
   ] as const)('refuses a bad shape: %s %j', async (name, args) => {
     const f = fixture();
     expect(await f.ipc.invoke(f.event(), name, args)).toEqual({ ok: false, kind: 'refused' });
@@ -479,6 +483,7 @@ describe('arguments', () => {
     ['createSignInLink', [{}]],
     ['totpEnroll', []],
     ['createPrincipalSignInLink', [{ id: 12, body: {} }]],
+    ['issueRecoveryResetLink', [12]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }]],
     ['createHook', [{ channel: 'general', principal: 12 }]],
   ] as const)('refuses %s from a script with no click or key just before it, and sends nothing (issue #1768)', async (name, args) => {

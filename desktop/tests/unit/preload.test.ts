@@ -71,6 +71,7 @@ const named: Record<
   createSignInLink: true,
   totpEnroll: true,
   createPrincipalSignInLink: true,
+  issueRecoveryResetLink: true,
   createPrincipalCredential: true,
   createHook: true,
   profiles: true,
@@ -165,7 +166,7 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:profileKeep', false);
     await bridge.keyringQuit();
     expect(invoke).toHaveBeenLastCalledWith('conch:keyringQuit');
-    expect(INVOKED_FUNCTIONS).toHaveLength(73);
+    expect(INVOKED_FUNCTIONS).toHaveLength(74);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {

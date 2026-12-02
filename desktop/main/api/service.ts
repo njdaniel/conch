@@ -66,7 +66,7 @@ export type ReplaceStep = 'changePassword' | 'setPassword' | 'convertGuest' | 'r
 // credential, a hook's secret), by the bridge function that sends each (issue
 // #1768). The person has to read or copy it, so unlike a bearer it goes back
 // to the page once, in that call's result (Service.display).
-export type DisplayStep = 'createMemberLink' | 'createSignInLink' | 'totpEnroll' | 'createPrincipalSignInLink' | 'createPrincipalCredential' | 'createHook';
+export type DisplayStep = 'createMemberLink' | 'createSignInLink' | 'totpEnroll' | 'createPrincipalSignInLink' | 'createPrincipalCredential' | 'createHook' | 'issueRecoveryResetLink';
 
 // Operations the renderer may invoke that still have their own bridge
 // function, so the generic request refuses them.
@@ -170,13 +170,13 @@ export class Service {
     return replyOf(exchange);
   }
 
-  // One of the six operations whose answer holds a secret for someone else
+  // One of the operations whose answer holds a secret for someone else
   // (DisplayStep). Main makes the request with its bearer, exactly as the page
   // would, and the answer goes back to the page once, for display and copy
   // only. The request is already validated against the operation's request
   // validator. The answer lives in this call's locals alone: it is not logged
   // (a line names the operation and a reason, never a body), not stored and not
-  // kept after it returns. The generic request still refuses all six
+  // kept after it returns. The generic request still refuses them all
   // (invocable is unchanged): this is one function per operation, never a
   // pass-through, and it takes no URL, header or method.
   async display(step: DisplayStep, params: Readonly<Record<string, number>> | undefined, body: unknown): Promise<BridgeReply> {

@@ -47,6 +47,7 @@ function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge>): 
     createSignInLink: never,
     totpEnroll: never,
     createPrincipalSignInLink: never,
+    issueRecoveryResetLink: never,
     createPrincipalCredential: never,
     createHook: never,
     profiles: () => Promise.resolve(view()),

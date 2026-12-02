@@ -405,6 +405,7 @@ export function createBridge(
     createSignInLink: call('createSignInLink'),
     totpEnroll: call('totpEnroll'),
     createPrincipalSignInLink: call('createPrincipalSignInLink'),
+    issueRecoveryResetLink: call('issueRecoveryResetLink'),
     createPrincipalCredential: call('createPrincipalCredential'),
     createHook: call('createHook'),
     uploadFile: call('uploadFile'),

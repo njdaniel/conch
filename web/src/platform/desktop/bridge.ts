@@ -340,6 +340,7 @@ export interface ConchDesktopBridge {
   createSignInLink(request: CreateDeviceLinkRequestV1): Promise<BridgeReply>;
   totpEnroll(): Promise<BridgeReply>;
   createPrincipalSignInLink(request: { readonly id: number; readonly body: CreateSignInLinkRequestV1 }): Promise<BridgeReply>;
+  issueRecoveryResetLink(requestId: number): Promise<BridgeReply>;
   createPrincipalCredential(request: { readonly id: number; readonly body: CreateCredentialRequestV1 }): Promise<BridgeReply>;
   createHook(request: CreateHookRequest): Promise<BridgeReply>;
 

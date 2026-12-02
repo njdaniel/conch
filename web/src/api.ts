@@ -1,5 +1,14 @@
 import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
+import {
+  listRecoveryRequestsResponseV1,
+  recoveryInstructionsV1,
+  requestPasswordRecoveryResponseV1,
+  type PutRecoveryInstructionsRequestV1,
+  type RecoveryInstructionsV1,
+  type RecoveryRequestV1,
+  type RequestPasswordRecoveryV1,
+} from './schema/generated';
 import { defaultShareQuality, type SettledQuality, type ShareQuality } from './voice/share';
 // The only module that holds the credential in use, and the only one that
 // asks conchd anything. Where the token lives depends on whose it is (issue
@@ -162,6 +171,7 @@ import {
   type AccountNoticeV1,
   type CreateDeviceLinkRequestV1,
   type CreateSignInLinkRequestV1,
+  type CreateSignInLinkResponseV1,
   type RedeemSignInLinkRequestV1,
   type SignInLinkPreviewRequestV1,
   type SignInLinkPreviewV1,
@@ -1319,12 +1329,53 @@ export async function enablePrincipal(id: number): Promise<InviteResult<null>> {
 // makeLinkFor makes a one-use link that signs in as another person, or resets
 // their password or enrols them (POST /v1/principals/{id}/sign-in-links;
 // act_as_members). The code is in the answer alone, to be shown once.
-export async function makeLinkFor(id: number, purpose: SignInLinkPurpose): Promise<InviteResult<{ readonly secret: string; readonly expiresAt: string }>> {
+export async function makeLinkFor(id: number, purpose: SignInLinkPurpose): Promise<InviteResult<IssuedSignInLink>> {
   const request: CreateSignInLinkRequestV1 = { purpose };
-  const made = await readSent(await authedSend(call('createPrincipalSignInLink', { id }), request), createSignInLinkResponseV1);
+  return issuedSignInLink(await readSent(await authedSend(call('createPrincipalSignInLink', { id }), request), createSignInLinkResponseV1));
+}
+
+export interface IssuedSignInLink {
+  readonly secret: string;
+  readonly expiresAt: string;
+}
+
+function issuedSignInLink(made: InviteResult<CreateSignInLinkResponseV1>): InviteResult<IssuedSignInLink> {
   if (!made.ok) return made;
-  const { sign_in_link: link, ...rest } = made.value;
-  return { ok: true, value: { secret: rest.code, expiresAt: link.expires_at } };
+  const { sign_in_link: link, code } = made.value;
+  return { ok: true, value: { secret: code, expiresAt: link.expires_at } };
+}
+
+export async function recoveryInstructions(): Promise<InviteResult<RecoveryInstructionsV1>> {
+  const res = await sendOpen(call('recoveryInstructions'));
+  if (res === null) return { ok: false, failure: 'network' };
+  return res.ok ? readBody(res, recoveryInstructionsV1) : inviteRefused(res);
+}
+
+export async function requestPasswordRecovery(name: string): Promise<'sent' | 'rate_limited' | 'failed'> {
+  const request: RequestPasswordRecoveryV1 = { name };
+  const res = await sendOpen(call('requestPasswordRecovery'), request);
+  if (res?.status === 429) return 'rate_limited';
+  if (res?.status !== 202) return 'failed';
+  const result = await readBody(res, requestPasswordRecoveryResponseV1);
+  return result.ok ? 'sent' : 'failed';
+}
+
+export async function listRecoveryRequests(signal?: AbortSignal): Promise<ApiResult<RecoveryRequestV1[]>> {
+  const result = await authed(call('listRecoveryRequests'), listRecoveryRequestsResponseV1, false, signal);
+  return result.ok ? { ok: true, value: result.value.requests } : result;
+}
+
+export async function issueRecoveryResetLink(id: number, signal: AbortSignal): Promise<InviteResult<IssuedSignInLink>> {
+  return issuedSignInLink(await readSent(await authedSend(call('issueRecoveryResetLink', { id }), undefined, false, signal), createSignInLinkResponseV1));
+}
+
+export async function dismissRecoveryRequest(id: number, signal: AbortSignal): Promise<InviteResult<null>> {
+  return readDone(await authedSend(call('dismissRecoveryRequest', { id }), undefined, false, signal));
+}
+
+export async function putRecoveryInstructions(instructions: string, signal: AbortSignal): Promise<InviteResult<null>> {
+  const request: PutRecoveryInstructionsRequestV1 = { instructions };
+  return readDone(await authedSend(call('putRecoveryInstructions'), request, false, signal));
 }
 
 // issueCredentialFor issues a credential that acts as another person (POST
