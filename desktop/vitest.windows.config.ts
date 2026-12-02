@@ -1,5 +1,7 @@
 import { defineConfig } from 'vitest/config';
 
+import unitConfig from './vitest.config.ts';
+
 // The unit tests the desktop-windows job runs (issue #1785): the ones written
 // to hold on Windows as on Linux. The rest of tests/unit checks POSIX file
 // modes, uids and Unix sockets in a private runtime directory, which have no
@@ -10,7 +12,7 @@ import { defineConfig } from 'vitest/config';
 // #1979 covers the installer staging hook with a Windows junction.
 export default defineConfig({
   test: {
-    environment: 'node',
+    ...unitConfig.test,
     include: [
       'tests/unit/voice-windows.test.ts',
       'tests/unit/voice-protocol.test.ts',

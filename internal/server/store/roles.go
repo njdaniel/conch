@@ -429,7 +429,7 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	// Any role change drops every recent-auth proof the principal holds: a
 	// proof earned under one role's rules (a member's password alone) must
 	// not satisfy the other's (an operator's password and code), and a
-	// demoted operator's proof ends with the role. The sessions themselves
+	// demoted operator's proof ends with the role. Ordinary sessions
 	// stand: they carry no role, which is read live on every request, and
 	// an operator route needing a fresh proof now answers reauth_required
 	// (issue #1054; ADR-012). Same transaction as the role write.
@@ -462,6 +462,12 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	}
 
 	if target.Role == RoleOperator && role == RoleMember {
+		ids, err := revokeCredentialsWhereTx(ctx, tx, actor, targetID, 0, "kept = 1",
+			"operator demoted", SessionEndedByRevocation, now, runs)
+		if err != nil {
+			return RoleChangeResult{}, err
+		}
+		credsRevoked += len(ids)
 		var kind schema.InviteKind
 		if target.MayInvite {
 			kind = schema.InviteKindOpen

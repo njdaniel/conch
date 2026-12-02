@@ -360,6 +360,9 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 		// themselves (issue #240).
 		return store.Message{}, errAttachmentRefused
 	}
+	if errors.Is(err, store.ErrUploadQuota) {
+		return store.Message{}, errUploadQuotaRefused
+	}
 	if errors.Is(err, store.ErrReservedPayload) {
 		return store.Message{}, errReservedPayloadRefused
 	}
@@ -398,6 +401,10 @@ var errReservedPayloadRefused = errors.New("server: reserved payload schema")
 // uploaded itself to this channel (which takes the grant of issue #1798) and
 // has not yet attached. Nothing was stored.
 var errAttachmentRefused = errors.New("server: file attachment refused")
+
+// errUploadQuotaRefused is insertMessage's error for uploads that would pass
+// the agent's total storage cap (#2323). Nothing was stored.
+var errUploadQuotaRefused = errors.New("server: upload quota exceeded")
 
 // errMembershipRefused is insertMessage's error for an agent that stopped
 // being a member of the channel between the scope's lookup and the insert.

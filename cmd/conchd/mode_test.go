@@ -242,3 +242,29 @@ func TestOperatorSetupLinkRefusals(t *testing.T) {
 		t.Errorf("the operator's credential after the refusals = %+v, %v; want it live", creds, err)
 	}
 }
+
+func TestParseServeArgsOperatorKeepSignIn(t *testing.T) {
+	for _, tt := range []struct {
+		value string
+		want  bool
+		valid bool
+	}{
+		{"", true, true},
+		{"on", true, true},
+		{"off", false, true},
+		{"ON", false, false},
+		{"true", false, false},
+	} {
+		t.Run(tt.value, func(t *testing.T) {
+			t.Setenv("CONCHD_OPERATOR_KEEP_SIGNIN", tt.value)
+			opts, err := parseServeArgs([]string{"--data", t.TempDir()})
+			if tt.valid {
+				if err != nil || opts.operatorKeepSignIn != tt.want {
+					t.Errorf("keep sign-in = %t, %v, want %t", opts.operatorKeepSignIn, err, tt.want)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "CONCHD_OPERATOR_KEEP_SIGNIN") {
+				t.Errorf("invalid keep sign-in setting = %v, want policy error", err)
+			}
+		})
+	}
+}

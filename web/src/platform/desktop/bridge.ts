@@ -90,6 +90,9 @@ export type StorageStatus =
 // ended at the server (issues #2217 and #2227); the line names that server.
 export type ProfileNotice =
   | 'operator-window-only'
+  | 'operator-keep-needs-totp'
+  | 'operator-keep-disabled'
+  | 'operator-keep-unavailable'
   | 'sign-in-again'
   | 'sign-in-ended'
   | 'not-kept'

@@ -25,6 +25,8 @@ var (
 	ErrCredentialNotFound = errors.New("store: credential not found")
 	// ErrCredentialRevoked is returned when rotating a revoked credential.
 	ErrCredentialRevoked = errors.New("store: credential revoked")
+	// ErrKeptCredentialRotation is returned when trying to rotate a kept sign-in.
+	ErrKeptCredentialRotation = errors.New("store: kept operator sign-in cannot be rotated")
 	// ErrCredentialExpired is returned when rotating a credential whose expiry
 	// has passed: its expiry cannot be carried over and silently dropping it
 	// would turn a time-limited credential into a permanent one.
@@ -256,7 +258,7 @@ func (s *Store) ListCredentials(ctx context.Context, principalID int64) ([]schem
 		return nil, fmt.Errorf("store: list credentials: find principal: %w", err)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`
+		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`, kept, device_name
 		 FROM credentials WHERE principal_id = ? ORDER BY created_at DESC, id DESC`, principalID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list credentials: %w", err)
@@ -274,7 +276,7 @@ func (s *Store) ListLiveCredentials(ctx context.Context, principalID int64) ([]s
 		// The generation and scope are checked through a subquery, not a
 		// join, so idleExpirySQL's bare column names stay unambiguous; the
 		// condition is currentAuthSQL's (issue #707).
-		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`
+		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`, kept, device_name
 		 FROM credentials
 		 WHERE principal_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
 		   AND (idle_ms IS NULL OR COALESCE(last_used_at, created_at) + idle_ms > ?)
@@ -296,14 +298,18 @@ func scanCredentials(rows *sql.Rows) ([]schema.CredentialV1, error) {
 			c                          schema.CredentialV1
 			createdAt                  int64
 			expiresAt, revokedAt, idle sql.NullInt64
+			kept                       bool
 		)
-		if err := rows.Scan(&c.ID, &c.PrincipalID, &c.Label, &createdAt, &expiresAt, &revokedAt, &c.Renews, &idle); err != nil {
+		if err := rows.Scan(&c.ID, &c.PrincipalID, &c.Label, &createdAt, &expiresAt, &revokedAt, &c.Renews, &idle, &kept, &c.DeviceName); err != nil {
 			return nil, fmt.Errorf("store: list credentials: scan: %w", err)
 		}
 		c.CreatedAt = schema.NewTimestamp(time.UnixMilli(createdAt))
 		c.ExpiresAt = msToTimestampPtr(expiresAt)
 		c.RevokedAt = msToTimestampPtr(revokedAt)
 		c.IdleExpiresAt = msToTimestampPtr(idle)
+		if kept {
+			c.Kept = &kept
+		}
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -345,7 +351,7 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 		var (
 			principalID                   int64
 			label, role                   string
-			targetOwner                   bool
+			targetOwner, kept             bool
 			expiresAt, revokedAt, renewMs sql.NullInt64
 			idleMs                        sql.NullInt64
 			// current is currentAuthSQL (issue #707): a credential that
@@ -354,9 +360,9 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 			current bool
 		)
 		switch err := tx.QueryRowContext(ctx,
-			`SELECT c.principal_id, c.label, p.role, p.owner, c.expires_at, c.revoked_at, c.renew_ms, c.idle_ms, `+currentAuthSQL+`
+			`SELECT c.principal_id, c.label, p.role, p.owner, c.expires_at, c.revoked_at, c.renew_ms, c.idle_ms, c.kept, `+currentAuthSQL+`
 			 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`, credentialID,
-		).Scan(&principalID, &label, &role, &targetOwner, &expiresAt, &revokedAt, &renewMs, &idleMs, &current); {
+		).Scan(&principalID, &label, &role, &targetOwner, &expiresAt, &revokedAt, &renewMs, &idleMs, &kept, &current); {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrCredentialNotFound
 		case err != nil:
@@ -382,6 +388,9 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 		}
 		if revokedAt.Valid || !current {
 			return ErrCredentialRevoked
+		}
+		if kept {
+			return ErrKeptCredentialRotation
 		}
 		// Rotation hands the rotator a fresh token, so it needs the same
 		// standing as an issue (issue #2286): an operator cannot rotate an

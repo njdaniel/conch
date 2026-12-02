@@ -157,6 +157,9 @@ Flags for serve:
                          is refused with 429 upload_quota_exceeded.
   --max-pending-upload-bytes  most bytes of such uploads one account may hold; 0 is no cap
                          (env CONCHD_MAX_PENDING_UPLOAD_BYTES, default 104857600)
+  --max-total-upload-bytes  most bytes one account may hold in all uploads, attached and
+                         pending, DM files and channel files together; 0 is no cap
+                         (env CONCHD_MAX_TOTAL_UPLOAD_BYTES, default 1073741824)
   --pending-upload-ttl   how long an upload not yet sent is kept before it is deleted, with
                          its bytes; 0 keeps it for good (env CONCHD_PENDING_UPLOAD_TTL,
                          default 24h)
@@ -279,6 +282,10 @@ sign-in no longer allowed signs out every operator's browser session and ends
 every recent re-authentication, pending sign-in and unfinished setup; script
 credentials keep working.
 
+CONCHD_OPERATOR_KEEP_SIGNIN defaults to on. Set it to off to disable kept
+desktop operator sign-ins and revoke any already issued. Changing the operator
+TOTP policy also revokes kept operator sign-ins.
+
 Voice (LiveKit) is all or nothing: set none of the LiveKit settings and voice is
 off; set some but not all and serve refuses to start. The signing key pair is
 read only from the environment, never a flag: CONCHD_LIVEKIT_API_KEY and
@@ -299,9 +306,11 @@ type serveOptions struct {
 	livekit           livekit.Config
 	livekitRoomPrefix string
 	maxUploadBytes    int64
-	// The pending-upload cap and expiry (issue #2292); 0 is no cap, no expiry.
+	// The upload caps and pending-upload expiry (issues #2292 and #2323); 0 is
+	// no cap, no expiry.
 	maxPendingUploads     int64
 	maxPendingUploadBytes int64
+	maxTotalUploadBytes   int64
 	pendingUploadTTL      time.Duration
 	agentUploads          int
 	webDir                string
@@ -323,6 +332,7 @@ type serveOptions struct {
 	serverName            string
 	mode                  store.Mode
 	operatorTOTP          store.OperatorTOTP
+	operatorKeepSignIn    bool
 }
 
 // parseServeArgs resolves the serve flags and their environment fallbacks.
@@ -425,11 +435,12 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	}
 	pendingCount := fs.Int64("max-pending-uploads", server.DefaultMaxPendingUploads, "most uploads one account may hold that are not yet sent in a message; 0 is no cap")
 	pendingBytes := fs.Int64("max-pending-upload-bytes", server.DefaultMaxPendingUploadBytes, "most bytes of such uploads one account may hold; 0 is no cap")
+	totalBytes := fs.Int64("max-total-upload-bytes", server.DefaultMaxTotalUploadBytes, "most bytes one account may hold in all uploads, attached and pending; 0 is no cap")
 	pendingTTL := fs.Duration("pending-upload-ttl", server.DefaultPendingUploadTTL, "how long an upload not yet sent is kept before it is deleted; 0 keeps it for good")
 	for _, e := range []struct {
 		name string
 		dst  *int64
-	}{{"CONCHD_MAX_PENDING_UPLOADS", pendingCount}, {"CONCHD_MAX_PENDING_UPLOAD_BYTES", pendingBytes}} {
+	}{{"CONCHD_MAX_PENDING_UPLOADS", pendingCount}, {"CONCHD_MAX_PENDING_UPLOAD_BYTES", pendingBytes}, {"CONCHD_MAX_TOTAL_UPLOAD_BYTES", totalBytes}} {
 		if raw := os.Getenv(e.name); raw != "" {
 			v, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil {
@@ -463,8 +474,8 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if *maxUpload < 0 {
 		return serveOptions{}, errors.New("serve: --max-upload-bytes must not be negative (0 disables uploads)")
 	}
-	if *pendingCount < 0 || *pendingBytes < 0 || *pendingTTL < 0 {
-		return serveOptions{}, errors.New("serve: --max-pending-uploads, --max-pending-upload-bytes and --pending-upload-ttl must not be negative (0 is no cap, no expiry)")
+	if *pendingCount < 0 || *pendingBytes < 0 || *totalBytes < 0 || *pendingTTL < 0 {
+		return serveOptions{}, errors.New("serve: --max-pending-uploads, --max-pending-upload-bytes, --max-total-upload-bytes and --pending-upload-ttl must not be negative (0 is no cap, no expiry)")
 	}
 	if *agentUploads < 0 {
 		return serveOptions{}, errors.New("serve: --agent-uploads-per-hour must not be negative (0 lets no agent upload)")
@@ -519,6 +530,10 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if err != nil {
 		return serveOptions{}, fmt.Errorf("serve: CONCHD_OPERATOR_TOTP: %w", err)
 	}
+	operatorKeepSignIn, err := store.ParseOperatorKeepSignIn(os.Getenv("CONCHD_OPERATOR_KEEP_SIGNIN"))
+	if err != nil {
+		return serveOptions{}, fmt.Errorf("serve: CONCHD_OPERATOR_KEEP_SIGNIN: %w", err)
+	}
 	if err := store.ValidateVoiceRoomPrefix(*livekitRoomPrefix); err != nil {
 		return serveOptions{}, fmt.Errorf("serve: --livekit-room-prefix: %w", err)
 	}
@@ -556,13 +571,13 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	return serveOptions{
 		webDir: *webDir, webFS: webFS, webSource: webSource, allowedOrigins: origins,
 		livekit: lk, livekitRoomPrefix: *livekitRoomPrefix, maxUploadBytes: *maxUpload,
-		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
+		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, maxTotalUploadBytes: *totalBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
 		sessionStale: *sessionStale, sessionOffline: *sessionOffline,
 		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance,
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
-		serverName: *serverName, mode: mode, operatorTOTP: operatorTOTP,
+		serverName: *serverName, mode: mode, operatorTOTP: operatorTOTP, operatorKeepSignIn: operatorKeepSignIn,
 		dataDir: *dataDir, listen: *listen, authMode: authMode, mcpTokens: mcpTokens,
 		ntfyServer: *ntfyServer, ntfyTopic: *ntfyTopic, ntfyUrgentTopic: *ntfyUrgentTopic,
 	}, nil
@@ -681,13 +696,15 @@ func runServe(args []string) error {
 	// The mode is recorded before anything is served: a switch back to
 	// normal ends, in the same transaction, what temporary mode made
 	// (ADR-011 item 5).
-	started, err := st.StartMode(ctx, opts.mode, store.PasswordOnlyAllowed(opts.mode, opts.operatorTOTP), time.Now())
+	started, err := st.StartModeWithKeepSignIn(ctx, opts.mode, store.PasswordOnlyAllowed(opts.mode, opts.operatorTOTP), opts.operatorKeepSignIn, time.Now())
 	if err != nil {
 		return err
 	}
 	logServerMode(opts.mode, opts.operatorTOTP, started)
 
 	srv := server.New(server.Config{
+		DisableOperatorKeepSignIn: !opts.operatorKeepSignIn,
+
 		DataDir:               opts.dataDir,
 		Listen:                opts.listen,
 		Version:               buildVersion(),
@@ -697,6 +714,7 @@ func runServe(args []string) error {
 		MaxUploadBytes:        opts.maxUploadBytes,
 		MaxPendingUploads:     opts.maxPendingUploads,
 		MaxPendingUploadBytes: opts.maxPendingUploadBytes,
+		MaxTotalUploadBytes:   opts.maxTotalUploadBytes,
 		PendingUploadTTL:      opts.pendingUploadTTL,
 		AgentUploadsPerHour:   opts.agentUploads,
 		WebDir:                opts.webDir,

@@ -23,6 +23,14 @@ func TestAccountNotices(t *testing.T) {
 		return p
 	}
 	maker, member, other := mk("opal"), mk("wren"), mk("kit")
+	memberCred, _, err := s.CreateCredential(ctx, "system", member.ID, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherCred, _, err := s.CreateCredential(ctx, "system", other.ID, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 11, 19, 12, 0, 0, 0, time.UTC)
 	record := func(principal, by int64) {
 		t.Helper()
@@ -57,19 +65,19 @@ func TestAccountNotices(t *testing.T) {
 	}
 
 	// Another member cannot dismiss it, nor tell whether it exists.
-	if err := s.DismissAccountNotice(ctx, other.ID, got[0].ID, now); !errors.Is(err, ErrNotFound) {
+	if err := s.DismissAccountNotice(ctx, other.ID, otherCred.ID, got[0].ID, now); !errors.Is(err, ErrNotFound) {
 		t.Errorf("dismiss by another member = %v, want ErrNotFound", err)
 	}
 	if len(list(member)) != 1 {
 		t.Fatal("another member's dismissal cleared the notice")
 	}
-	if err := s.DismissAccountNotice(ctx, member.ID, got[0].ID, now); err != nil {
+	if err := s.DismissAccountNotice(ctx, member.ID, memberCred.ID, got[0].ID, now); err != nil {
 		t.Fatalf("dismiss = %v", err)
 	}
-	if err := s.DismissAccountNotice(ctx, member.ID, got[0].ID, now); err != nil {
+	if err := s.DismissAccountNotice(ctx, member.ID, memberCred.ID, got[0].ID, now); err != nil {
 		t.Errorf("dismiss again = %v, want nil", err)
 	}
-	if err := s.DismissAccountNotice(ctx, member.ID, got[0].ID+99, now); !errors.Is(err, ErrNotFound) {
+	if err := s.DismissAccountNotice(ctx, member.ID, memberCred.ID, got[0].ID+99, now); !errors.Is(err, ErrNotFound) {
 		t.Errorf("dismiss an id never issued = %v, want ErrNotFound", err)
 	}
 	if got := list(member); len(got) != 0 || got == nil {

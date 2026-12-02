@@ -74,6 +74,13 @@ const (
 	// and an hour without a REST request carrying it.
 	OperatorSessionAbsoluteSeconds = 12 * 60 * 60
 	OperatorSessionIdleSeconds     = 60 * 60
+	// KeptOperatorSignInHardSeconds and KeptOperatorSignInIdleSeconds bound
+	// an explicitly kept desktop operator sign-in (ADR-012 amendment).
+	KeptOperatorSignInHardSeconds = 30 * 24 * 60 * 60
+	KeptOperatorSignInIdleSeconds = 14 * 24 * 60 * 60
+	// SignInClientDesktop is the desktop client's declaration. The client
+	// checks its OS vault before requesting keeping.
+	SignInClientDesktop = "desktop"
 	// RecentAuthLifetimeSeconds is how long a proof of the password (and,
 	// for an operator, the TOTP code) stands: ten minutes. It is bound to
 	// the credential that proved it, and any credential or authentication
@@ -317,6 +324,10 @@ func validateLoginName(name string) error {
 type LoginRequestV1 struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
+	// Keep and DeviceName apply only to an operator's desktop sign-in.
+	Client     string `json:"client,omitempty"`
+	Keep       bool   `json:"keep,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
 }
 
 // Validate reports whether the name and password have the shapes of a name
@@ -325,7 +336,10 @@ func (r LoginRequestV1) Validate() error {
 	if err := validateLoginName(r.Name); err != nil {
 		return err
 	}
-	return validatePasswordBounds("password", r.Password)
+	if err := validatePasswordBounds("password", r.Password); err != nil {
+		return err
+	}
+	return validateKeepDeviceName(r.Client, r.Keep, r.DeviceName)
 }
 
 // LoginResponseV1 is the response to POST /v1/login and POST /v1/login/totp,
@@ -333,6 +347,7 @@ func (r LoginRequestV1) Validate() error {
 // principal, the new credential and its plaintext token, shown only here;
 // a member's credential lives as an invite credential does, an operator's
 // for OperatorSessionAbsoluteSeconds with OperatorSessionIdleSeconds idle.
+// A kept desktop operator sign-in has its own bounds and metadata (ADR-012).
 // With LoginNextTOTP it carries a challenge, which is the one thing a
 // correct operator password yields: no credential, no principal. The
 // challenge is bound to the account, the client address it was issued to
@@ -379,6 +394,10 @@ func (r LoginResponseV1) Validate() error {
 type TOTPLoginRequestV1 struct {
 	Challenge string `json:"challenge"`
 	Code      string `json:"code"`
+	// The desktop can request keeping here or in the password step.
+	Client     string `json:"client,omitempty"`
+	Keep       bool   `json:"keep,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
 }
 
 // Validate reports whether the challenge and code are well-formed.
@@ -386,7 +405,17 @@ func (r TOTPLoginRequestV1) Validate() error {
 	if err := ValidatePendingLoginChallenge(r.Challenge); err != nil {
 		return err
 	}
-	return ValidateTOTPCode(r.Code)
+	if err := ValidateTOTPCode(r.Code); err != nil {
+		return err
+	}
+	return validateKeepDeviceName(r.Client, r.Keep, r.DeviceName)
+}
+
+func validateKeepDeviceName(client string, keep bool, name string) error {
+	if client == SignInClientDesktop && keep && name != "" {
+		return ValidateDisplayName("device name", name, MaxCredentialLabelLength)
+	}
+	return nil
 }
 
 // SetPasswordRequestV1 is the body of POST /v1/password/mine: the caller's
@@ -525,13 +554,15 @@ type ReauthResponseV1 struct {
 // stands. Absent from a server that predates passwords, and from a server
 // running with authentication off.
 type AuthStateV1 struct {
-	Scope           CredentialScope `json:"scope"`
-	PasswordSet     bool            `json:"password_set"`
-	TOTPEnrolled    bool            `json:"totp_enrolled,omitempty"`
-	SetupComplete   bool            `json:"setup_complete"`
-	ExpiresAt       *Timestamp      `json:"expires_at,omitempty"`
-	IdleExpiresAt   *Timestamp      `json:"idle_expires_at,omitempty"`
-	RecentAuthUntil *Timestamp      `json:"recent_auth_until,omitempty"`
+	Scope        CredentialScope `json:"scope"`
+	PasswordSet  bool            `json:"password_set"`
+	TOTPEnrolled bool            `json:"totp_enrolled,omitempty"`
+	// Kept identifies the credential class when a desktop restores a sign-in.
+	Kept            bool       `json:"kept,omitempty"`
+	SetupComplete   bool       `json:"setup_complete"`
+	ExpiresAt       *Timestamp `json:"expires_at,omitempty"`
+	IdleExpiresAt   *Timestamp `json:"idle_expires_at,omitempty"`
+	RecentAuthUntil *Timestamp `json:"recent_auth_until,omitempty"`
 }
 
 // Validate reports whether the scope is known and the idle bound, when

@@ -199,20 +199,24 @@ export class Client {
       return none('redirect');
     }
 
+    const ok = response.status >= 200 && response.status < 300;
+    const retryAfter = retryAfterOf(response);
+    const requestId = requestIdOf(response);
+    const extras = { ...(retryAfter === undefined ? {} : { retryAfter }), ...(requestId === undefined ? {} : { requestId }) };
+    const withoutBody = { kind: 'answer' as const, status: response.status, ok, ...extras };
+    // A successful revoke-all ends the credentials even if the count is unreadable.
+    const countOptional = ok && request.op === 'revokeAll';
     let bytes: Uint8Array | null;
     try {
       bytes = await readCapped(response, request.download?.maxBytes ?? this.#deps.maxResponseBytes ?? MAX_RESPONSE_BYTES);
     } catch {
-      return none(stale() ? 'stale' : undefined);
+      if (stale()) return none('stale');
+      return countOptional ? withoutBody : none();
     }
     // The identity that asked has ended: whatever came back is not for the
     // identity in force.
     if (stale()) return none('stale');
-    if (bytes === null) return none('oversize');
-
-    const retryAfter = retryAfterOf(response);
-    const requestId = requestIdOf(response);
-    const extras = { ...(retryAfter === undefined ? {} : { retryAfter }), ...(requestId === undefined ? {} : { requestId }) };
+    if (bytes === null) return countOptional ? withoutBody : none('oversize');
 
     // A 401 on a bearer operation ends the sign-in, as the client has always
     // done, unless the operation takes a secret with a working credential
@@ -239,18 +243,17 @@ export class Client {
       return { kind: 'unauthorized' };
     }
 
-    const ok = response.status >= 200 && response.status < 300;
     if (ok && request.download !== undefined) return { kind: 'answer', status: response.status, ok, bytes, ...extras };
     if (bytes.byteLength === 0) {
       // No document: fine for an answer that is its status alone, not for one
       // that promises a body.
-      if (ok && op.response !== undefined && response.status !== 204) return none('invalid');
-      return { kind: 'answer', status: response.status, ok, ...extras };
+      if (ok && op.response !== undefined && response.status !== 204 && !countOptional) return none('invalid');
+      return withoutBody;
     }
     const parsed = parseJson(bytes);
     if (ok) {
       if (op.response === undefined) return { kind: 'answer', status: response.status, ok, ...extras };
-      if (!parsed.ok || op.response(parsed.value).length > 0) return none('invalid');
+      if (!parsed.ok || op.response(parsed.value).length > 0) return countOptional ? withoutBody : none('invalid');
       return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
     }
     // An operation's typed conflict can give the caller the current state.

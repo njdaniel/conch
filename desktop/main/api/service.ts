@@ -40,6 +40,7 @@ export interface ServiceDeps {
   // Told when an answer of an operation was not the document the table
   // promises (issue #946: shown as an incompatibility, not a network error).
   readonly onInvalid?: (op: OperationId) => void;
+  readonly onRevokeAll?: (principal: number) => Promise<void>;
 }
 
 // The operations that give a credential, by the bridge function that sends
@@ -154,13 +155,19 @@ export class Service {
     if (!invocable(id)) return { kind: 'none', reason: 'unsupported' };
     if (NOT_JSON.has(id)) return { kind: 'none', reason: 'unsupported' };
     if (request.previewAs !== undefined && !previewable(id)) return { kind: 'none', reason: 'unsupported' };
+    const capture = this.#deps.session.capture();
     const exchange = await this.#deps.client.send({
       op: id,
+      capture,
       ...(request.params === undefined ? {} : { params: request.params }),
       ...(request.query === undefined ? {} : { query: request.query }),
       ...(request.body === undefined ? {} : { body: request.body }),
       ...(request.previewAs === undefined ? {} : { previewAs: request.previewAs }),
     });
+    const principal = request.params?.['principal'];
+    if (id === 'revokeAll' && typeof principal === 'number' && exchange.kind === 'answer' && exchange.ok && this.#deps.session.current(capture)) {
+      await this.#deps.onRevokeAll?.(principal);
+    }
     if (exchange.kind === 'none') {
       this.#note(id, exchange.reason);
       // An answer of a required family that is not the document this app was

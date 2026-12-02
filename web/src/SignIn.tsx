@@ -67,7 +67,7 @@ export function SignIn({
   readonly code?: CodeStep;
   readonly onSubmit: (credential: string) => void;
   readonly onPassword: (name: string, password: string) => void;
-  readonly onCode?: (code: string) => void;
+  readonly onCode?: (code: string, keep?: boolean) => void;
   // The code's step given up, by the person or by its time running out
   // (over): the password comes first again.
   readonly onCodeOver?: (over: boolean) => void;
@@ -426,7 +426,7 @@ function CodeSignIn({
   readonly origin: string;
   readonly step: CodeStep;
   readonly insecure: boolean;
-  readonly onCode: ((code: string) => void) | undefined;
+  readonly onCode: ((code: string, keep?: boolean) => void) | undefined;
   readonly onCodeOver: ((over: boolean) => void) | undefined;
 }) {
   const field = useRef<HTMLInputElement>(null);
@@ -446,7 +446,7 @@ function CodeSignIn({
     };
   }, [step.until, onCodeOver]);
 
-  function send(event: SyntheticEvent) {
+  function send(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     const input = field.current;
     if (input === null || step.checking) return;
@@ -458,7 +458,8 @@ function CodeSignIn({
       return;
     }
     setLocal(null);
-    onCode?.(code);
+    if (platform.name === 'desktop' && new FormData(event.currentTarget).has('keep-signed-in')) onCode?.(code, true);
+    else onCode?.(code);
   }
 
   const until = new Date(step.until);
@@ -494,6 +495,7 @@ function CodeSignIn({
               This step ends at <time dateTime={step.until}>{timeWithSeconds(until)}</time>; after that, sign in with
               your password again. Lost your authenticator? Recovery happens on the server’s host: conchd operator recover.
             </p>
+            {platform.SignInKeep === undefined ? null : <platform.SignInKeep operator checking={step.checking} />}
             <button type="submit" aria-busy={step.checking}>
               {step.checking ? 'Checking…' : 'Sign in'}
             </button>
@@ -510,6 +512,25 @@ function CodeSignIn({
         <p role="alert" className="notice">
           {local ?? step.line ?? ''}
         </p>
+      </section>
+      <ServerVersion className="hint" />
+    </main>
+  );
+}
+
+export function SignInComplete({ origin, line, onContinue }: { readonly origin: string; readonly line: string; readonly onContinue: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    button.current?.focus();
+  }, []);
+  return (
+    <main className="signin">
+      <h1>Conch</h1>
+      <p>Server: <code>{origin}</code></p>
+      <section aria-labelledby="sign-in-complete">
+        <h2 id="sign-in-complete">Signed in</h2>
+        <p id="sign-in-complete-status" role="status" className="notice">{line}</p>
+        <button ref={button} type="button" aria-describedby="sign-in-complete-status" onClick={onContinue}>Continue</button>
       </section>
       <ServerVersion className="hint" />
     </main>

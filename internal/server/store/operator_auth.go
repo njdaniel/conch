@@ -169,6 +169,10 @@ type TOTPLogin struct {
 	ChallengeHash  string
 	AddressMatches bool
 	Check          TOTPCheck
+	// KeepDeviceName is set only for an explicit desktop opt-in. It can
+	// supply or override the opt-in recorded with the pending login.
+	KeepDeviceName    string
+	DisableKeepSignIn bool
 }
 
 // CompleteTOTPLogin completes an operator's sign-in, in one IMMEDIATE
@@ -186,6 +190,9 @@ type TOTPLogin struct {
 // after now, cleared as a re-authentication's is. login and
 // credential_created are audited; the proof is part of the login, not a
 // reauth.
+//
+// If the desktop opted in and the startup policy permits it, the operator
+// gets a kept sign-in instead, with no recent-auth proof.
 //
 // A wrong address or code counts as one of the challenge's attempts and is
 // committed as such (the challenge is spent at the last one), then answered
@@ -209,10 +216,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 			id, principalID, generation, expiresAt int64
 			attempts                               int
 			spent                                  sql.NullInt64
+			keepDevice                             string
 		)
 		switch err := tx.QueryRowContext(ctx,
-			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at FROM pending_logins WHERE challenge_hash = ?",
-			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent); {
+			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at, keep_device_name FROM pending_logins WHERE challenge_hash = ?",
+			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent, &keepDevice); {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrChallengeInvalid
 		case err != nil:
@@ -265,13 +273,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 		} else if n != 1 {
 			return ErrChallengeInvalid
 		}
-		cred, err := insertOperatorSessionTx(ctx, tx, principalID, token, now)
-		if err != nil {
-			return err
+		if in.KeepDeviceName != "" {
+			keepDevice = in.KeepDeviceName
 		}
-		// The password and the code just verified are the recent proof
-		// (design §5.3, issue #1033), on this session alone.
-		if err := setRecentAuthTx(ctx, tx, cred.ID, now.Add(schema.RecentAuthLifetimeSeconds*time.Second)); err != nil {
+		cred, err := completeOperatorSessionTx(ctx, tx, principalID, token, keepDevice, in.DisableKeepSignIn, now)
+		if err != nil {
 			return err
 		}
 		out.Principal, out.Credential = p, cred

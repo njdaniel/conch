@@ -12,9 +12,9 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// Pending uploads (issue #2292). An upload is pending from the moment its bytes
-// are stored until its uploader sends it in a message. Two things bound what a
-// pending upload costs, so a handful of sign-ups cannot fill the disk:
+// Upload storage (issues #2292 and #2323). An upload is pending from the moment
+// its bytes are stored until its uploader sends it in a message. Three things
+// bound what uploads cost, so a handful of sign-ups cannot fill the disk:
 //
 //   - a per-principal cap on pending uploads, by count and by bytes, shared by
 //     DM files and channel files (Config.MaxPendingUploads,
@@ -23,6 +23,9 @@ import (
 //     already reached, and again, under the store's write lock, when the
 //     upload would pass it. Sending a file in a message, or the expiry below, gives the
 //     allowance back;
+//   - a per-principal cap on all uploaded bytes, attached and pending, again
+//     shared by DM files and channel files (Config.MaxTotalUploadBytes).
+//     Sending a file does not give this allowance back; pending expiry does;
 //   - an expiry: the sweep deletes a pending upload older than
 //     Config.PendingUploadTTL, and with it any bytes no other row names.
 //
@@ -43,6 +46,11 @@ const (
 	// DefaultMaxPendingUploadBytes is how many bytes of pending uploads one
 	// principal may hold when none is set: ten files of the default size.
 	DefaultMaxPendingUploadBytes = 100 << 20
+	// DefaultMaxTotalUploadBytes is how many uploaded bytes one principal may
+	// hold when none is set: one hundred files of the default size. Attached
+	// files are kept, so this leaves room for ordinary history while bounding
+	// what an open sign-up can accumulate.
+	DefaultMaxTotalUploadBytes = 1 << 30
 	// DefaultPendingUploadTTL is how long a pending upload is kept when none is
 	// set. A day outlasts any draft a person comes back to.
 	DefaultPendingUploadTTL = 24 * time.Hour
@@ -57,12 +65,12 @@ const (
 	fileNameHeader = "X-Conch-Filename"
 )
 
-// errUploadQuota is the refusal of an upload past the pending-upload cap.
-var errUploadQuota = &schema.Error{Code: "upload_quota_exceeded", Message: "too many files are waiting to be sent: send or wait for them to expire before uploading more"}
+// errUploadQuota is the refusal of an upload past a pending or total cap.
+var errUploadQuota = &schema.Error{Code: "upload_quota_exceeded", Message: "the account has reached its upload storage limit"}
 
 // uploadQuota is the configured cap, as the store takes it.
 func (s *Server) uploadQuota() store.UploadQuota {
-	return store.UploadQuota{MaxCount: s.cfg.MaxPendingUploads, MaxBytes: s.cfg.MaxPendingUploadBytes}
+	return store.UploadQuota{MaxCount: s.cfg.MaxPendingUploads, MaxBytes: s.cfg.MaxPendingUploadBytes, MaxTotalBytes: s.cfg.MaxTotalUploadBytes}
 }
 
 func writeUploadQuota(w http.ResponseWriter) {
@@ -77,6 +85,15 @@ func writeUploadQuota(w http.ResponseWriter) {
 // is read. A true is final; a false is rechecked by the store at the insert.
 func (s *Server) uploadQuotaReached(ctx context.Context, uploader int64) (bool, error) {
 	q := s.uploadQuota()
+	if q.MaxTotalBytes > 0 {
+		bytes, err := s.store.TotalUploadBytes(ctx, uploader)
+		if err != nil {
+			return false, err
+		}
+		if bytes >= q.MaxTotalBytes {
+			return true, nil
+		}
+	}
 	if q.MaxCount <= 0 && q.MaxBytes <= 0 {
 		return false, nil
 	}

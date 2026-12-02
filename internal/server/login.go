@@ -405,8 +405,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Validate() != nil {
 		// A fixed message: the schema's names the rule, but nothing here
-		// needs to say which half was malformed.
-		writeError(w, http.StatusBadRequest, "invalid_request", "the name or password is malformed")
+		// needs to say which value was malformed.
+		writeError(w, http.StatusBadRequest, "invalid_request", "the name, password or device name is malformed")
 		return
 	}
 	key := names.KeysOf(req.Name).Folded
@@ -482,7 +482,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	issue := store.LoginIssue{PrincipalID: p.ID, AuthGeneration: cand.AuthGeneration, Record: cand.Record, Rehash: res.rehash}
 	if p.Role == store.RoleOperator && cand.TOTPEnrolled {
-		pending, err := s.store.CreatePendingLogin(ctx, issue, s.pendingAddressKey(addr), s.now())
+		device := s.keepSignInDevice(req.Client, req.Keep, req.DeviceName)
+		pending, err := s.store.CreatePendingLogin(ctx, issue, s.pendingAddressKey(addr), s.now(), device)
 		switch {
 		case errors.Is(err, store.ErrLoginStale):
 			s.loginFailed(w, r, key, true, loginReasonStale)
@@ -523,10 +524,25 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		s.logins.refundAddress(addr, s.now())
 		slog.InfoContext(ctx, "login: signed in", "principal", issued.Principal.ID, "credential", issued.Credential.ID)
 		principal := principalFromStore(issued.Principal)
+		if p.Role == store.RoleOperator {
+			kept := false
+			issued.Credential.Kept = &kept
+		}
 		writeSecretJSON(w, http.StatusOK, schema.LoginResponseV1{
 			Next: schema.LoginNextSignedIn, Principal: &principal, Credential: &issued.Credential, Token: issued.Token,
 		})
 	}
+}
+
+// keepSignInDevice returns a device name only for an explicit desktop opt-in.
+func (s *Server) keepSignInDevice(client string, keep bool, device string) string {
+	if s.cfg.DisableOperatorKeepSignIn || client != schema.SignInClientDesktop || !keep {
+		return ""
+	}
+	if device == "" {
+		return "Desktop"
+	}
+	return device
 }
 
 // loginFailed settles a failed sign-in: the failure stands in the name's
