@@ -140,7 +140,7 @@ func TestAdminActionV1Validate(t *testing.T) {
 		{name: "route with a lower-case method", mutate: func(a *AdminActionV1) { a.Route = "post /v1/principals/7/disable" }, wantErr: `is not "METHOD /path"`},
 		{name: "route with no leading slash", mutate: func(a *AdminActionV1) { a.Route = "POST v1/principals/7/disable" }, wantErr: `is not "METHOD /path"`},
 		{name: "route with a space in the path", mutate: func(a *AdminActionV1) { a.Route = "POST /v1/principals/7 /disable" }, wantErr: `is not "METHOD /path"`},
-		{name: "unknown target kind", mutate: func(a *AdminActionV1) { a.Target.Kind = "net" }, wantErr: "admin target kind must be one of: principal, channel, credential, hook, invite, report"},
+		{name: "unknown target kind", mutate: func(a *AdminActionV1) { a.Target.Kind = "net" }, wantErr: "admin target kind must be one of: principal, channel, credential, hook, invite, report, recovery_request"},
 		{name: "zero target id", mutate: func(a *AdminActionV1) { a.Target.ID = 0 }, wantErr: "admin target id must be positive, got 0"},
 		{name: "negative target id", mutate: func(a *AdminActionV1) { a.Target.ID = -7 }, wantErr: "admin target id must be positive, got -7"},
 		{name: "params not JSON", mutate: func(a *AdminActionV1) { a.Params = json.RawMessage(`{`) }, wantErr: "params is not valid JSON"},
@@ -377,7 +377,7 @@ func TestAdminTargetV1Validate(t *testing.T) {
 		target  AdminTargetV1
 		wantErr string
 	}{
-		{name: "zero value", target: AdminTargetV1{}, wantErr: "admin target kind must be one of: principal, channel, credential, hook, invite, report"},
+		{name: "zero value", target: AdminTargetV1{}, wantErr: "admin target kind must be one of: principal, channel, credential, hook, invite, report, recovery_request"},
 		{name: "unknown kind", target: AdminTargetV1{Kind: "net", ID: 1}, wantErr: "admin target kind must be one of"},
 		{name: "upper-case kind", target: AdminTargetV1{Kind: "Principal", ID: 1}, wantErr: "admin target kind must be one of"},
 		{name: "zero id", target: AdminTargetV1{Kind: AdminTargetChannel}, wantErr: "admin target id must be positive, got 0"},
@@ -390,11 +390,11 @@ func TestAdminTargetV1Validate(t *testing.T) {
 	}
 }
 
-// The catalog has forty-five actions, in wire order, each valid, none
+// The catalog has forty-seven actions, in wire order, each valid, none
 // twice, and nothing else is valid; the vocabulary table lists the same.
 func TestAdminActionsCatalog(t *testing.T) {
-	if len(AdminActions) != 45 {
-		t.Errorf("AdminActions has %d actions, want 45", len(AdminActions))
+	if len(AdminActions) != 47 {
+		t.Errorf("AdminActions has %d actions, want 47", len(AdminActions))
 	}
 	seen := map[AdminAction]bool{}
 	for _, a := range AdminActions {
@@ -406,8 +406,8 @@ func TestAdminActionsCatalog(t *testing.T) {
 		}
 		seen[a] = true
 	}
-	if first, last := AdminActions[0], AdminActions[len(AdminActions)-1]; first != AdminActionListMembers || last != AdminActionRemoveMessage {
-		t.Errorf("AdminActions runs from %s to %s, want list_members to remove_message", first, last)
+	if first, last := AdminActions[0], AdminActions[len(AdminActions)-1]; first != AdminActionListMembers || last != AdminActionIssueRecoveryResetLink {
+		t.Errorf("AdminActions runs from %s to %s, want list_members to issue_recovery_reset_link", first, last)
 	}
 	if got := values(AdminActions...); !reflect.DeepEqual(got, Vocabularies["AdminAction"]) {
 		t.Errorf("AdminActions = %v,\nVocabularies[AdminAction] = %v", got, Vocabularies["AdminAction"])

@@ -177,7 +177,11 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	// grant is authority. Refused before anything is built, so a refused
 	// action costs nothing and raises nothing (design §3.4 point 3).
 	dctx := store.WithAdminDispatch(ctx)
-	allowed, err := s.can(dctx, p, entry.permission)
+	required := entry.operatorPermission()
+	if c.agent {
+		required = entry.permission
+	}
+	allowed, err := s.can(dctx, p, required)
 	if err != nil {
 		slog.ErrorContext(ctx, "admin door: permission check failed", "principal", p.ID, "error", err)
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
@@ -187,9 +191,9 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 		// an owner may grant it (design §3.6). A member is never told of an
 		// operator permission (ADR-014 design §7.4): it gets the answer an
 		// operator route gives it.
-		named := refusedPermission(p, entry.permission)
+		named := refusedPermission(p, required)
 		if c.agent {
-			named = entry.permission
+			named = required
 		}
 		if named == "" {
 			r := doorRefuse(http.StatusForbidden, "forbidden", "operator role required")
@@ -266,7 +270,11 @@ func (s *Server) buildAdminRequest(ctx context.Context, c adminCaller, entry adm
 		return builtAdminRequest{}, doorRefuse(http.StatusBadRequest, "invalid_request", fmt.Sprintf("%s takes a target of kind %s", entry.action, entry.target))
 	}
 	var b builtAdminRequest
-	if target != nil {
+	if target != nil && target.Kind == schema.AdminTargetRecoveryRequest {
+		// The approval may name the immutable request ID. Its existence and
+		// member identity belong to the protected queue.
+		b.target = &schema.AdminTargetV1{Kind: target.Kind, ID: target.ID}
+	} else if target != nil {
 		name, err := s.store.AdminTargetName(ctx, *target)
 		if errors.Is(err, store.ErrNotFound) {
 			code := adminNotFoundCodes[target.Kind]
@@ -474,7 +482,11 @@ func adminApprovalBody(agent store.Principal, action schema.AdminAction, b built
 	if reason != "" {
 		fmt.Fprintf(&sb, "The agent's stated reason: %q\n", reason)
 	}
-	fmt.Fprintf(&sb, "If approved, conchd runs exactly this action once, as agent #%d, within %s of the decision. Nothing else runs.", agent.ID, window)
+	if action == schema.AdminActionIssueRecoveryResetLink {
+		fmt.Fprintf(&sb, "If approved, the agent has %s to request the handoff. An operator with recent authentication must then issue and deliver the reset link.", window)
+	} else {
+		fmt.Fprintf(&sb, "If approved, conchd runs exactly this action once, as agent #%d, within %s of the decision. Nothing else runs.", agent.ID, window)
+	}
 	return sb.String()
 }
 
@@ -581,17 +593,21 @@ func (s *Server) adminCatalogFor(ctx context.Context, p store.Principal, subject
 	out := schema.AdminCatalogResponseV1{Actions: make([]schema.AdminCatalogEntryV1, 0, len(adminCatalog))}
 	holds := map[schema.Permission]bool{}
 	for _, e := range adminCatalog {
-		held, asked := holds[e.permission]
+		required := e.operatorPermission()
+		if c.agent {
+			required = e.permission
+		}
+		held, asked := holds[required]
 		if !asked {
 			var err error
-			if held, err = s.can(dctx, p, e.permission); err != nil {
+			if held, err = s.can(dctx, p, required); err != nil {
 				slog.ErrorContext(ctx, "admin door: permission check failed", "error", err)
 				return schema.AdminCatalogResponseV1{}, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
 			}
-			holds[e.permission] = held
+			holds[required] = held
 		}
 		out.Actions = append(out.Actions, schema.AdminCatalogEntryV1{
-			Action: e.action, Route: e.pattern, Permission: e.permission, Gate: e.listedGate(),
+			Action: e.action, Route: e.pattern, Permission: required, Gate: e.listedGate(),
 			Held: held, Gated: e.listedGate() == schema.AdminGateApproval || c.gated(e, nil),
 		})
 	}
@@ -658,7 +674,7 @@ func (s *Server) handleSubmitAdminAction(w http.ResponseWriter, r *http.Request)
 		writeAdminRefusal(w, refusal)
 		return
 	}
-	writeJSON(w, status, out)
+	writeSecretJSON(w, status, out)
 }
 
 func (s *Server) handleRunAdminAction(w http.ResponseWriter, r *http.Request) {
@@ -676,7 +692,7 @@ func (s *Server) handleRunAdminAction(w http.ResponseWriter, r *http.Request) {
 		writeAdminRefusal(w, refusal)
 		return
 	}
-	writeJSON(w, status, out)
+	writeSecretJSON(w, status, out)
 }
 
 // The three MCP tools (issue #1331, design §3.6) are fronts on the same core

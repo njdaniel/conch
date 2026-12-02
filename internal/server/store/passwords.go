@@ -100,11 +100,15 @@ func (c LoginCandidate) IsGuestTarget() bool { return c.Principal.guestTarget() 
 // neither signs in as nobody. found is false, with no error, when no
 // principal answers to name. Nothing is written.
 func (s *Store) LoginCandidate(ctx context.Context, name string) (LoginCandidate, bool, error) {
+	return loginCandidate(ctx, s.db, name)
+}
+
+func loginCandidate(ctx context.Context, q execer, name string) (LoginCandidate, bool, error) {
 	key := names.KeysOf(name).Folded
 	if key == "" {
 		return LoginCandidate{}, false, nil
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.disabled_at, p.hidden_at, p.invited_by, p.invite_id,
 		        p.may_invite, p.voice_allowed, p.auth_generation, COALESCE(pw.hash, ''),
 		        t.enrolled_at IS NOT NULL AND t.secret IS NOT NULL,
