@@ -33,6 +33,10 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 
 	// principal_created is written with the principal (issue #445).
 	principal, err := s.store.CreatePrincipalAs(ctx, auditActor(ctx), store.PrincipalKind(req.Kind), req.Name)
+	caller, _ := callerFrom(ctx)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	if errors.Is(err, store.ErrNameReserved) {
 		writeError(w, http.StatusConflict, schema.ErrorCodePrincipalExists, nameReservedMessageFor(err))
 		return
@@ -137,7 +141,7 @@ func (s *Server) handleRenamePrincipal(w http.ResponseWriter, r *http.Request) {
 		actorID = caller.ID
 		lim = store.RenameLimits{Renames: renamesPerDay, Attempts: renameAttemptsPerDay}
 	}
-	res, err := s.store.RenamePrincipalAs(ctx, auditActor(ctx), actorID, id, req.Name, lim, s.now(), authed && !isOwner(caller))
+	res, err := s.store.RenamePrincipalAs(ctx, auditActor(ctx), actorID, id, req.Name, lim, s.now())
 	var limited *store.RenameLimitedError
 	switch {
 	case errors.Is(err, store.ErrManageMembersRequired):

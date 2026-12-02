@@ -279,7 +279,7 @@ func TestNetArchiveFreesName(t *testing.T) {
 	first := f.mustNet(t, "alpha")
 	f.put(t, "alpha", f.alice, schema.NetRoleMember)
 
-	archived, err := f.s.ArchiveNet(ctx, "principal:1", f.ch.ID, "alpha")
+	archived, err := f.s.ArchiveNet(ctx, "system", f.ch.ID, "alpha")
 	if err != nil || archived.ID != first.ID || archived.ArchivedAt == nil {
 		t.Fatalf("ArchiveNet = %+v, %v", archived, err)
 	}

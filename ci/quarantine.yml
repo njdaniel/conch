@@ -42,8 +42,4 @@
 #     since: 2026-12-01
 #     waiver: "Nick: LiveKit upstream fix lands in 1.9; review 2026-12-20"
 
-quarantine:
-  - test: "web/src/App.test.tsx > DM credential capability > shows one unavailable result for the server call outcome and DM switch refusal"
-    suite: vitest
-    issue: 2328
-    since: 2026-12-02
+quarantine: []

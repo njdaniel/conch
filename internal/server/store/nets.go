@@ -111,6 +111,11 @@ func (s *Store) CreateNet(ctx context.Context, actor string, channelID int64, na
 	now := time.Now().Truncate(time.Millisecond)
 	var n Net
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_channels; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageChannels); err != nil {
+			return err
+		}
 		var one int
 		switch err := tx.QueryRowContext(ctx, "SELECT 1 FROM channels WHERE id = ?", channelID).Scan(&one); {
 		case errors.Is(err, sql.ErrNoRows):
@@ -147,6 +152,11 @@ func (s *Store) ArchiveNet(ctx context.Context, actor string, channelID int64, n
 	now := time.Now().Truncate(time.Millisecond)
 	var n Net
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_channels; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageChannels); err != nil {
+			return err
+		}
 		var err error
 		if n, err = liveNetTx(ctx, tx, channelID, name); err != nil {
 			return err
@@ -271,6 +281,11 @@ func (s *Store) PutNetMember(ctx context.Context, actor string, channelID int64,
 	now := time.Now().Truncate(time.Millisecond)
 	change := NetMemberUnchanged
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_channels; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageChannels); err != nil {
+			return err
+		}
 		n, err := liveNetTx(ctx, tx, channelID, netName)
 		if err != nil {
 			return err
@@ -322,11 +337,20 @@ func (s *Store) PutNetMember(ctx context.Context, actor string, channelID int64,
 func (s *Store) RemoveNetMember(ctx context.Context, actor string, channelID int64, netName string, principalID int64, forbidOwner ...bool) (removed bool, err error) {
 	now := time.Now().Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_channels; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageChannels); err != nil {
+			return err
+		}
 		n, err := liveNetTx(ctx, tx, channelID, netName)
 		if err != nil {
 			return err
 		}
-		if err := ownerProtectedTx(ctx, tx, principalID, len(forbidOwner) > 0 && forbidOwner[0]); err != nil {
+		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
+		if err != nil {
+			return err
+		}
+		if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
 			return err
 		}
 		var role schema.NetRole
