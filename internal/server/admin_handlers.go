@@ -372,6 +372,7 @@ func (s *Server) requestAdminAction(ctx context.Context, c adminCaller, entry ad
 		Deadline:   now.Add(ttl),
 		Quorum:     quorum,
 		Escalation: c.admin.EscalationTarget,
+		Origin:     store.PostingAuthenticated,
 		AdminAction: &store.AdminActionRequest{
 			Action:     action,
 			MaxPending: maxPending,
@@ -388,6 +389,8 @@ func (s *Server) requestAdminAction(ctx context.Context, c adminCaller, entry ad
 			fmt.Sprintf("%d admin actions already await a decision; one must resolve first", maxPending))
 	case errors.Is(err, store.ErrChannelArchived):
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusConflict, "channel_archived", "the approval channel is archived")
+	case errors.Is(err, store.ErrNotChannelMember), errors.Is(err, store.ErrChannelAnnouncementOnly):
+		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 	case errors.Is(err, approvals.ErrInvalid):
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusBadRequest, "invalid_request", err.Error())
 	case err != nil:

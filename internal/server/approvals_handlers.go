@@ -32,7 +32,8 @@ func writeApprovalNotFound(w http.ResponseWriter) {
 // With an authenticated caller (issue #92) the requester is the caller — a
 // requester_id naming anyone else is refused — and the caller must be a member
 // of the target channel. The audit actor is therefore the authenticated
-// principal. With no caller (AuthOff) the body is trusted as before.
+// principal. With no caller (AuthOff) the body supplies the requester ID.
+// Announcement channels require a requester with posting rights.
 func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req schema.CreateApprovalRequestV1
@@ -100,6 +101,7 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		Deadline:    req.Deadline.Time(),
 		Quorum:      quorum,
 		Escalation:  req.EscalationTarget,
+		Origin:      requestPostingOrigin(r),
 	})
 	if errors.Is(err, approvals.ErrInvalid) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -108,6 +110,14 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrChannelArchived) {
 		// Nothing was written and nobody was told (issue #1296).
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
+		return
+	}
+	if errors.Is(err, store.ErrNotChannelMember) {
+		writeApprovalChannelNotFound(w)
+		return
+	}
+	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
+		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 		return
 	}
 	if err != nil {

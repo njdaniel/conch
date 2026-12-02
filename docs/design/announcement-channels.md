@@ -123,11 +123,13 @@ Apply the following rule after existing authentication and membership checks.
 | Webhook or unauthenticated author | No. A hook is a delegated credential and an auth-off body supplies its own `author_id`. Both still work under their existing rules in `everyone` mode. |
 
 Apply this rule to channel-wide, net and whisper posts, thread replies, body
-edits and channel uploads. A member who loses posting access can still read
-threads and react or remove their own reactions under existing rules. Replies
-default to restricted, and reactions default to allowed. Eligible editors
-still need to own the message and meet the edit window. Moderation, approvals
-and direct messages use their existing rules.
+edits, channel uploads, new runs, intervention requests and approval requests.
+An agent must also meet the existing requirements for its run's audience or
+its approval request. A member who loses posting access can still read threads
+and react or remove their own reactions under existing rules. Replies default
+to restricted, and reactions default to allowed. Eligible editors still need
+to own the message and meet the edit window. Moderation, decisions on existing
+approvals and direct messages use their existing rules.
 
 Changing `posting` uses the existing channel settings gate, `manage_channels`.
 Channel managers get posting standing in their channel. A settings write still
@@ -157,6 +159,8 @@ Spend an agent's existing post budget at most once per attempt.
 | `ws.go` — `handleWS`, `handleWSV1`, `handleWSV2`, `handleWSVersion`; `events_ws.go` — `handleEventsWS`; `keepalive.go` — `keepAlive` | These sockets deliver server events. `CloseRead` handles the client side of the connection. There is no inbound chat send handler. The web composer uses REST. |
 | `store/queries.go` — `InsertMessageV1`, `insertChannelWideTx`; `store/audience.go` — `InsertScopedMessage`, `InsertReplyMessage`, `insertScopedTx` | These transactions cover both channel message INSERTs. Apply the rule before inserting and before `recordUploadsTx` on paths with inline files. Keep `attachFilesTx` in the authorized message transaction. |
 | `store/audience.go` — `EditOwnMessage`; `store/files.go` — `InsertFile`, `insertFileTx`, `InsertMessageWithUploads`, `recordUploadsTx` | Recheck the edit after the caller and target visibility checks and before updating body or revisions. Recheck uploads before any file row, audit or placement. A refused inline upload rolls back with its message. |
+| `store/runs.go` — `CreateRun`; `store/interventions.go` — `CreateIntervention` | Check posting rights after visibility checks and before storing the run or intervention. |
+| `store/approvals.go` — `CreateApproval` | Check posting rights in the approval's channel before storing a request from REST, MCP or the admin action flow. The approvals manager notifies only after the write succeeds. |
 
 Sync the MCP tool definitions in `internal/server` and the REST and WS handler
 docs in the same PR as the schema changes. Document the settings request,
@@ -233,7 +237,7 @@ failed send. Offer retry when posting is available again.
 | Layer | Cases |
 | --- | --- |
 | Schema | Golden round trips and compatibility checks in §1, including both client/server directions. Test omitted and `null` posting, both modes, a bad enum and an empty request. |
-| Store tables | Upgrade a v61 database with existing channels, create a channel, set and restore, combine settings, repeat a no-op and verify the actor, subject and old/new values. Table-test person, manager, operator, guest, agent with/without `post`, hook and auth-off across the write paths. Order a settings or grant revocation before an attempted write to verify the transaction rechecks it. Assert unchanged message, revision and attachment state after refusal. |
+| Store tables | Upgrade a database from immediately before the `channel_posting` migration with existing channels, create a channel, set and restore, combine settings, repeat a no-op and verify the actor, subject and old/new values. Table-test person, manager, operator, guest, agent with/without `post`, hook and auth-off across the write paths. Order a settings or grant revocation before an attempted write to verify the transaction rechecks it. Assert unchanged message, revision and attachment state after refusal. |
 | Handler tables | Cover v0/v1/v2 POSTs, scoped posts, replies to wide and scoped roots, edits, raw uploads, pending files, hooks and MCP inline uploads. Exercise settings writes preserving the mode and switching it in both directions. Assert status and code, no success audit or delivery on refusal, unchanged archive and invisibility errors, reactions by a member, and delivery on success. |
 | Isolation | Add a row in `e2e/isolation/matrix.go` in which a member of B tries the same valid post to A's private announcement channel and to a nonexistent name. Both return the same 404, with no posting-mode disclosure or write. Add a joined non-manager in A who gets the explicit 403, and verify no channel event leaks to B. |
 | Web Playwright | An operator switches a channel to `managers` while a member has it open. Both composers disappear for the member, who can still read and react. The operator and a channel manager can still post. An in-flight denied send keeps its text and shows the explanation. Switching back restores the composers without reload. |
@@ -242,7 +246,8 @@ The process checks require the implementation PR to carry `approval-path`
 because it touches `internal/server/mcp.go`, including if the admin action is
 deferred. Nick merges it personally. Exercise the full approval chain against
 a real `conchd` and verify request → ntfy notify (including degraded delivery)
-→ human resolution → audit. Keep the existing approval rules in both posting
+→ human resolution → audit. Verify that requests in `managers` mode require
+posting rights and that decisions follow the existing approval rules in both
 modes. If the admin action ships, extend the AI-administrator scenario to
 submit, notify, approve, run the stored change once, and verify the audit and
 stored mode in both directions. Also reject a request and verify that the mode
@@ -258,6 +263,8 @@ canary as its last step. A failing dogfood check blocks merge and release.
 - **Q3:** a joined operator may post even with `manage_channels` disabled; changing the setting still needs `manage_channels`.
 - **Q4:** a webhook does not inherit announcement rights; posting needs an authenticated user or agent.
 - **Q5:** AI administrators switch modes only through the existing approval flow, in both directions.
+
+> approval requests restricted like posts, principal's decision on review, 2026-12-02; Nick may overrule
 
 ### The questions as asked
 

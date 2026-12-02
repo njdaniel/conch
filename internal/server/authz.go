@@ -403,8 +403,8 @@ var errReservedPayloadRefused = errors.New("server: reserved payload schema")
 // has not yet attached. Nothing was stored.
 var errAttachmentRefused = errors.New("server: file attachment refused")
 
-// errMembershipRefused is insertMessage's error for an agent that stopped
-// being a member of the channel between the scope's lookup and the insert.
+// errMembershipRefused is returned when an agent stops being a member of
+// the channel between the scope's lookup and the insert.
 // Nothing was stored.
 var errMembershipRefused = errors.New("server: no longer a channel member")
 
@@ -455,11 +455,18 @@ func (g *grantedChannel) createApproval(ctx context.Context, req schema.CreateAp
 		Deadline:    deadline,
 		Quorum:      quorum,
 		Escalation:  req.EscalationTarget,
+		Origin:      store.PostingAuthenticated,
 	})
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The channel was archived (issue #1296): nothing was written and
 		// nobody was told.
 		return store.Approval{}, errArchivedRefused
+	}
+	if errors.Is(err, store.ErrNotChannelMember) {
+		return store.Approval{}, errMembershipRefused
+	}
+	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
+		return store.Approval{}, errAnnouncementRefused
 	}
 	return a, err
 }

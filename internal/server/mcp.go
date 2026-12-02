@@ -208,7 +208,7 @@ func (s *Server) mcpServerFor(identity mcpIdentity) *mcp.Server {
 			}
 			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf("read %d messages", len(out.Messages))}}}, mcpListMessagesOutput{Messages: messages, NextAfter: out.NextAfter, Topic: channel.Topic, Posting: channel.Posting}, nil
 		})
-	addAgentTool(s, server, identity, &mcp.Tool{Name: "request_approval", Description: "Raise an approval as the authenticated agent."},
+	addAgentTool(s, server, identity, &mcp.Tool{Name: "request_approval", Description: "Raise an approval as the authenticated agent. Announcement channels also require messages.post and the channel's post grant."},
 		func(ctx context.Context, scope *agentScope, in mcpRequestApprovalInput) (*mcp.CallToolResult, mcpRequestApprovalOutput, error) {
 			out, serr := s.requestApprovalMCP(ctx, scope, in)
 			if serr != nil {
@@ -540,6 +540,12 @@ func (s *Server) requestApprovalMCP(ctx context.Context, scope *agentScope, in m
 	}
 	if errors.Is(err, errArchivedRefused) {
 		return schema.RequestApprovalOutput{}, errChannelArchived
+	}
+	if errors.Is(err, errMembershipRefused) {
+		return schema.RequestApprovalOutput{}, errChannelNotFound
+	}
+	if errors.Is(err, errAnnouncementRefused) {
+		return schema.RequestApprovalOutput{}, errChannelAnnouncementOnly
 	}
 	if err != nil {
 		slog.ErrorContext(ctx, "mcp: create approval failed", "error", err)

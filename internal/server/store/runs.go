@@ -155,6 +155,7 @@ func storedTime(t time.Time) time.Time { return time.UnixMilli(t.UnixMilli()) }
 //     (ErrNotChannelMember);
 //   - a message the run answers must be in the channel and visible to reader
 //     by the message rule (ErrRunAnchorNotFound);
+//   - the agent must be allowed to post in the channel;
 //   - the session must hold fewer than MaxOpenRunsPerSession runs that have
 //     not ended (ErrTooManyRuns). The count and the insert share this
 //     transaction, so concurrent creates cannot pass the bound together;
@@ -191,17 +192,17 @@ func (s *Store) CreateRun(ctx context.Context, actor string, p RunParams, reader
 		if !usable {
 			return ErrNotChannelMember
 		}
-		// An archived channel takes no new runs (issue #1296). A run already
-		// going there can still change state and report activity.
-		if err := channelNotArchivedTx(ctx, tx, p.ChannelID); err != nil {
-			return err
-		}
 		var message any
 		if p.MessageID > 0 {
 			if err := runAnchorVisibleTx(ctx, tx, p.ChannelID, p.MessageID, reader); err != nil {
 				return err
 			}
 			message = p.MessageID
+		}
+		// An archived channel takes no new runs (issue #1296). A run already
+		// going there can still change state and report activity.
+		if err := channelPostingTx(ctx, tx, p.ChannelID, principalID, PostingAuthenticated); err != nil {
+			return err
 		}
 		open, err := countOpenRunsTx(ctx, tx, p.SessionID)
 		if err != nil {

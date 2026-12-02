@@ -40,6 +40,14 @@ func TestChannelPostingREST(t *testing.T) {
 	if _, err := f.srv.store.CreateHook(ctx, "system", hookToken, f.ops.ID, f.p("ann").ID); err != nil {
 		t.Fatal(err)
 	}
+	const agentHookToken = "announcement-agent-hook-token"
+	if _, err := f.srv.store.CreateHook(ctx, "system", agentHookToken, f.ops.ID, f.p("aria").ID); err != nil {
+		t.Fatal(err)
+	}
+	agentHookPath := "/v1/hooks/" + agentHookToken
+	if rec := f.authFixture.do(t, "POST", agentHookPath, "", `{"body":"from agent hook"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("agent hook in everyone mode = %d %s", rec.Code, rec.Body)
+	}
 	settingsPath := fmt.Sprintf("/v1/channels/%d/settings", f.ops.ID)
 	rec := f.authFixture.do(t, "PUT", settingsPath, f.rootTok, `{"posting":"managers"}`)
 	if rec.Code != http.StatusOK || decodeBody[schema.ChannelSettingsResponseV1](t, rec).Channel.Posting != schema.ChannelPostingManagers {
@@ -89,6 +97,7 @@ func TestChannelPostingREST(t *testing.T) {
 		{"member reaction", "wes", "PUT", rpath("ops", root, thumbsUp), "", 200, ""},
 		{"remove reaction", "wes", "DELETE", rpath("ops", root, thumbsUp), "", 200, ""},
 		{"hook with manager attribution", "", "POST", "/v1/hooks/" + hookToken, `{"body":"from hook"}`, 403, announcement},
+		{"hook with agent attribution", "", "POST", agentHookPath, `{"body":"from agent hook"}`, 403, announcement},
 		{"invalid hook", "", "POST", "/v1/hooks/unknown", `{"body":"from hook"}`, 404, "hook_not_found"},
 		{"nonmember", "nora", "POST", postPath, `{"body":"v2"}`, 404, "channel_not_found"},
 	}
@@ -134,15 +143,47 @@ func TestChannelPostingREST(t *testing.T) {
 			}
 		})
 	}
+	t.Run("demoted manager", func(t *testing.T) {
+		if _, err := f.srv.store.SetChannelMemberManages(ctx, "system", f.ops.ID, f.p("ann").ID, false); err != nil {
+			t.Fatal(err)
+		}
+		assertErrorBody(t, f.authFixture.do(t, "POST", postPath, f.p("ann").token, reply(root)), 403, announcement)
+	})
+	t.Run("demoted operator", func(t *testing.T) {
+		if _, err := f.srv.store.SetRole(ctx, "system", f.root.ID, f.p("nina").ID, store.RoleMember, nil); err != nil {
+			t.Fatal(err)
+		}
+		assertErrorBody(t, f.authFixture.do(t, "POST", postPath, f.p("nina").token, `{"body":"after demotion"}`), 403, announcement)
+	})
 }
 
 func TestChannelPostingAuthOff(t *testing.T) {
+	ctx := context.Background()
 	srv := newTestServer(t)
-	channel, author := createTestChannelAndPrincipal(t, srv)
+	channel, _ := createTestChannelAndPrincipal(t, srv)
+	author, err := srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "manager")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manages := true
+	if _, err := srv.store.PutChannelMember(ctx, "system", channel.ID, author.ID, 0, &manages); err != nil {
+		t.Fatal(err)
+	}
+	root, err := srv.store.InsertMessageV1(ctx, channel.ID, author.ID, "root", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	f := &authFixture{srv: srv}
 	path := fmt.Sprintf("/v1/channels/%d/settings", channel.ID)
 	postPath := "/v2/channels/" + channel.Name + "/messages"
 	body := fmt.Sprintf(`{"author_id":%d,"body":"auth off"}`, author.ID)
+	reply := fmt.Sprintf(`{"author_id":%d,"body":"auth off reply","thread_root_id":%d}`, author.ID, root.ID)
+	args := approvalMCPArguments(channel.ID, time.Now().Add(time.Hour))
+	args["requester_id"] = author.ID
+	approval, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, step := range []struct {
 		body       string
 		mode       schema.ChannelPosting
@@ -156,12 +197,106 @@ func TestChannelPostingAuthOff(t *testing.T) {
 		if rec.Code != http.StatusOK || decodeBody[schema.ChannelSettingsResponseV1](t, rec).Channel.Posting != step.mode {
 			t.Fatalf("auth-off settings %s = %d %s", step.body, rec.Code, rec.Body)
 		}
-		posted := f.do(t, http.MethodPost, postPath, "", body)
-		if step.postStatus == http.StatusForbidden {
-			assertErrorBody(t, posted, step.postStatus, schema.ErrorCodeChannelAnnouncementOnly)
-		} else if posted.Code != step.postStatus {
-			t.Fatalf("auth-off post = %d %s", posted.Code, posted.Body)
+		for _, attempt := range []struct{ url, body string }{
+			{postPath, body}, {postPath, reply}, {"/v1/approvals", string(approval)},
+		} {
+			posted := f.do(t, http.MethodPost, attempt.url, "", attempt.body)
+			if step.postStatus == http.StatusForbidden {
+				assertErrorBody(t, posted, step.postStatus, schema.ErrorCodeChannelAnnouncementOnly)
+			} else if posted.Code != step.postStatus {
+				t.Fatalf("auth-off POST to %s = %d %s", attempt.url, posted.Code, posted.Body)
+			}
 		}
+	}
+}
+
+func TestChannelPostingIntervention(t *testing.T) {
+	f := newInterventionFixture(t)
+	run := f.start(t, f.botTok, f.sess, "general", 0, "channel-wide task")
+	settings := fmt.Sprintf("/v1/channels/%d/settings", f.general.ID)
+	if rec := f.do(t, "PUT", settings, f.rootTok, `{"posting":"managers"}`); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	}
+	auditBefore := len(f.audit(t))
+	assertErrorBody(t, f.ask(t, f.aliceTok, run.ID, schema.InterventionKindMessage, "please also run the linter"),
+		http.StatusForbidden, schema.ErrorCodeChannelAnnouncementOnly)
+	list := f.do(t, "GET", runInterventionsPath(run.ID), f.aliceTok, "")
+	if list.Code != http.StatusOK || len(validInterventionList(t, list).Interventions) != 0 || len(f.audit(t)) != auditBefore {
+		t.Fatalf("refused intervention left a write: list = %d %s", list.Code, list.Body)
+	}
+	f.mustAsk(t, f.rootTok, run.ID, schema.InterventionKindMessage)
+}
+
+func TestChannelPostingWhisperRun(t *testing.T) {
+	f := newRunFixture(t)
+	session := f.session(t, f.botTok)
+	requestPath := sessionPath(session, "/runs")
+	request := runBody("general", f.whisper, "answer the whisper")
+	setGrants := func(permissions ...schema.ChannelPermission) {
+		f.grant(t, f.bot.ID, schema.Capabilities(), nil, map[int64][]schema.ChannelPermission{f.general.ID: permissions})
+	}
+	setGrants(schema.ChannelPermissionRead, schema.ChannelPermissionWhisper)
+	f.start(t, f.botTok, session, "general", f.whisper, "allowed in everyone mode")
+	settings := fmt.Sprintf("/v1/channels/%d/settings", f.general.ID)
+	if rec := f.do(t, "PUT", settings, f.rootTok, `{"posting":"managers"}`); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	}
+	auditBefore := len(f.audit(t))
+	assertErrorBody(t, f.do(t, "POST", requestPath, f.botTok, request), http.StatusForbidden, schema.ErrorCodeChannelAnnouncementOnly)
+	if len(f.audit(t)) != auditBefore {
+		t.Fatal("refused run wrote to the audit log")
+	}
+	setGrants(schema.ChannelPermissionRead, schema.ChannelPermissionWhisper, schema.ChannelPermissionPost)
+	f.start(t, f.botTok, session, "general", f.whisper, "allowed with the post grant")
+}
+
+func TestChannelPostingApprovalRequests(t *testing.T) {
+	f := newScopedFixture(t)
+	ctx := context.Background()
+	if _, err := f.srv.store.SetChannelMemberManages(ctx, "system", f.ops.ID, f.p("ann").ID, true); err != nil {
+		t.Fatal(err)
+	}
+	f.manifest(t, "arlo", []schema.Capability{schema.CapabilityApprovalsRequest}, schema.ChannelPermissionPost)
+	settings := fmt.Sprintf("/v1/channels/%d/settings", f.ops.ID)
+	if rec := f.do(t, "PUT", settings, f.rootTok, `{"posting":"managers"}`); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	}
+	args := approvalMCPArguments(f.ops.ID, time.Now().Add(time.Hour))
+	body, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	auditBefore := len(f.audit(t))
+	assertErrorBody(t, f.do(t, "POST", "/v1/approvals", f.p("wes").token, string(body)), http.StatusForbidden, schema.ErrorCodeChannelAnnouncementOnly)
+	if out := mcpTool(t, f.srv, f.p("arlo").token, "request_approval", args); out.code != schema.ErrorCodeChannelAnnouncementOnly {
+		t.Fatalf("request_approval without messages.post = %s %s", out.code, out.out)
+	}
+	if open, err := f.srv.store.ListOpenApprovals(ctx); err != nil || len(open) != 0 || len(f.audit(t)) != auditBefore {
+		t.Fatalf("refused approvals left a write: approvals = %v, err = %v", open, err)
+	}
+	if rec := f.do(t, "POST", "/v1/approvals", f.p("ann").token, string(body)); rec.Code != http.StatusCreated {
+		t.Fatalf("manager approval = %d %s", rec.Code, rec.Body)
+	}
+	if out := mcpTool(t, f.srv, f.p("aria").token, "request_approval", args); out.code != "ok" {
+		t.Fatalf("request_approval with messages.post and post grant = %s %s", out.code, out.out)
+	}
+}
+
+func TestChannelPostingGatedApprovalRequest(t *testing.T) {
+	d := newDoorFixture(t, schema.PermManageMembers)
+	settings := fmt.Sprintf("/v1/channels/%d/settings", d.approvalCh.ID)
+	if rec := d.do(t, "PUT", settings, d.rootTok, `{"posting":"managers"}`); rec.Code != http.StatusOK {
+		t.Fatal(rec.Body)
+	}
+	body := submitBody(schema.AdminActionDisableMember, principalTarget(d.alice.ID), "", "member requested it")
+	assertErrorBody(t, d.do(t, "POST", "/v1/admin/actions", d.agentTok, body), http.StatusForbidden, schema.ErrorCodeChannelAnnouncementOnly)
+	if open, err := d.srv.store.ListOpenApprovals(context.Background()); err != nil || len(open) != 0 {
+		t.Fatalf("refused admin request left an approval: %v, %v", open, err)
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if len(d.notified) != 0 {
+		t.Fatalf("refused admin request notified %v", d.notified)
 	}
 }
 

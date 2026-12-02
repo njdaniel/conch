@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,7 +13,10 @@ import (
 )
 
 func TestChannelPostingMigration(t *testing.T) {
-	const previousVersion = 61
+	previousVersion := slices.Index(MigrationNames(), "channel_posting")
+	if previousVersion < 0 {
+		t.Fatal("channel_posting migration is missing")
+	}
 	ctx := context.Background()
 	s, _ := migrateTo(t, previousVersion, []string{
 		`INSERT INTO channels (name, name_key, name_skel, created_at) VALUES ('old', 'old', 'old', 1)`,
