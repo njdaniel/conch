@@ -24,11 +24,20 @@ const (
 
 func recoveryRequestSubject(id int64) string { return fmt.Sprintf("recovery_request:%d", id) }
 
+// RecoveryRequestResult is the outcome of an admitted submission.
+type RecoveryRequestResult int
+
+const (
+	RecoveryRequestIgnored RecoveryRequestResult = iota
+	RecoveryRequestAlreadyOpen
+	RecoveryRequestQueued
+)
+
 // RecordRecoveryRequest uses the sign-in name lookup, including its legacy
 // spelling rules. A request, its audit row, and the operator notices commit
 // together. The anonymous audit decision carries no submitted name or address.
-func (s *Store) RecordRecoveryRequest(ctx context.Context, name, address string, now time.Time) (bool, error) {
-	queued := false
+func (s *Store) RecordRecoveryRequest(ctx context.Context, name, address string, now time.Time) (RecoveryRequestResult, error) {
+	result := RecoveryRequestIgnored
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		candidate, found, err := loginCandidate(ctx, tx, name)
 		if err != nil {
@@ -36,28 +45,33 @@ func (s *Store) RecordRecoveryRequest(ctx context.Context, name, address string,
 		}
 		p := candidate.Principal
 		if !found || p.Kind != PrincipalHuman || p.Role != RoleMember || p.guestTarget() || p.DisabledAt != nil || p.HiddenAt != nil {
-			return appendAuditEventTx(ctx, tx, "anonymous", AuditRecoveryRequestReceived, "recovery_requests", "decision=ignored", now)
+			return nil
 		}
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO password_recovery_requests (principal_id, address, created_at) VALUES (?, ?, ?)`,
-			p.ID, address, now.UnixMilli())
-		if err != nil {
+		var id int64
+		switch err := tx.QueryRowContext(ctx,
+			`INSERT INTO password_recovery_requests (principal_id, address, created_at)
+			 SELECT ?, ?, ? WHERE NOT EXISTS (
+			    SELECT 1 FROM password_recovery_requests WHERE principal_id = ? AND closed_at IS NULL
+			 ) RETURNING id`, p.ID, address, now.UnixMilli(), p.ID).Scan(&id); {
+		case errors.Is(err, sql.ErrNoRows):
+			result = RecoveryRequestAlreadyOpen
+			return nil
+		case err != nil:
 			return fmt.Errorf("store: record recovery request: %w", err)
 		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("store: recovery request id: %w", err)
-		}
-		if err := noticeRecoveryRequestTx(ctx, tx, now); err != nil {
+		if err := noticeRecoveryRequestTx(ctx, tx, id, now); err != nil {
 			return err
 		}
-		queued = true
+		result = RecoveryRequestQueued
 		return appendAuditEventTx(ctx, tx, "anonymous", AuditRecoveryRequestReceived, recoveryRequestSubject(id), "decision=queued", now)
 	})
-	return queued && err == nil, err
+	if err != nil {
+		return RecoveryRequestIgnored, err
+	}
+	return result, nil
 }
 
-func noticeRecoveryRequestTx(ctx context.Context, tx execer, now time.Time) error {
+func noticeRecoveryRequestTx(ctx context.Context, tx execer, requestID int64, now time.Time) error {
 	d, err := readPermissionDocTx(ctx, tx)
 	if err != nil {
 		return err
@@ -66,13 +80,13 @@ func noticeRecoveryRequestTx(ctx context.Context, tx execer, now time.Time) erro
 	// holding every permission. Use the same role and dependency checks.
 	opHolds := principalHolds(Principal{Kind: PrincipalHuman, Role: RoleOperator}, d, schema.PermActAsMembers)
 	_, err = tx.ExecContext(ctx,
-		`INSERT INTO account_notices (principal_id, kind, by_name, at)
-		 SELECT id, ?, '', ? FROM principals
+		`INSERT INTO account_notices (principal_id, kind, by_name, at, recovery_request_id)
+		 SELECT id, ?, '', ?, ? FROM principals
 		 WHERE kind = 'human' AND role = 'operator' AND disabled_at IS NULL AND hidden_at IS NULL
 		   AND (owner = 1 OR ?) AND NOT EXISTS (
 		      SELECT 1 FROM guest_visits g WHERE g.principal_id = principals.id AND g.state IN ('active', 'ended')
 		   )`,
-		string(schema.AccountNoticeKindRecoveryRequested), now.UnixMilli(), opHolds)
+		string(schema.AccountNoticeKindRecoveryRequested), now.UnixMilli(), requestID, opHolds)
 	if err != nil {
 		return fmt.Errorf("store: notify operators of recovery request: %w", err)
 	}
@@ -272,6 +286,11 @@ func closeRecoveryRequestTx(ctx context.Context, tx execer, actor string, id int
 	}
 	if n == 0 {
 		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE account_notices SET dismissed_at = ? WHERE recovery_request_id = ? AND dismissed_at IS NULL`,
+		now.UnixMilli(), id); err != nil {
+		return fmt.Errorf("store: resolve recovery request notices: %w", err)
 	}
 	return appendAuditEventTx(ctx, tx, actor, action, recoveryRequestSubject(id), detail, now)
 }

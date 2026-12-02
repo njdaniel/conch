@@ -58,6 +58,7 @@ func TestRecoveryRequestEligibility(t *testing.T) {
 	for _, tt := range []struct{ label, name string }{
 		{"unknown", "unknown-recovery-target"},
 		{"known", "ALICE"},
+		{"already pending", f.alice.Name},
 		{"operator", f.root.Name},
 		{"agent", f.bot.Name},
 		{"guest", guest.Principal.Name},
@@ -108,6 +109,70 @@ func TestRecoveryRequestEligibility(t *testing.T) {
 	if rec := f.do(t, http.MethodGet, recoveryHelpPath, "", ""); rec.Code != http.StatusOK ||
 		!strings.Contains(decodeBody[schema.RecoveryInstructionsV1](t, rec).OperatorHelp, "conchd operator recover") {
 		t.Errorf("public host recovery instructions = %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestRecoveryRequestThinsUnknownNameAudit(t *testing.T) {
+	f := newLoginFixture(t, Config{})
+	want := inviteJSON(t, schema.RequestPasswordRecoveryResponseV1{Message: schema.RecoveryRequestAcknowledgment}) + "\n"
+	for i := range 17 {
+		name := fmt.Sprintf("unknown-recovery-%d", i)
+		address := fmt.Sprintf("192.0.2.%d:2314", i%2+1)
+		if rec := submitRecovery(t, f.inviteFixture, name, address); rec.Code != http.StatusAccepted || rec.Body.String() != want {
+			t.Fatalf("request %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	var initial, thinned int
+	for _, event := range f.audit(t) {
+		if event.Action != store.AuditRecoveryRequestReceived {
+			continue
+		}
+		if event.Actor != "anonymous" || event.Subject != "recovery_requests" {
+			t.Errorf("unexpected recovery audit actor or subject: %+v", event)
+		}
+		switch event.Detail {
+		case "decision=ignored":
+			initial++
+		case "decision=ignored count=16":
+			thinned++
+		default:
+			t.Errorf("unexpected recovery audit detail: %q", event.Detail)
+		}
+	}
+	if initial != 8 || thinned != 1 {
+		t.Errorf("ignored recovery audit = %d initial rows and %d thinned rows, want 8 and 1", initial, thinned)
+	}
+}
+
+func TestRecoveryRequestPadsAfterHashPoolWait(t *testing.T) {
+	f := newLoginFixture(t, Config{})
+	pool := newHashPool("anonymous", 1, 1, hashPoolMaxWait)
+	f.srv.passwords.anonymous = pool
+	pool.slots <- struct{}{}
+	var release sync.Once
+	releaseSlot := func() { release.Do(func() { <-pool.slots }) }
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	defer releaseSlot()
+	done := make(chan time.Time, 1)
+	var rec *httptest.ResponseRecorder
+	wg.Go(func() {
+		rec = submitRecovery(t, f.inviteFixture, f.alice.Name, "")
+		done <- time.Now()
+	})
+	waitFor(t, "recovery request to queue for hashing", func() bool {
+		pool.mu.Lock()
+		defer pool.mu.Unlock()
+		return pool.waiting == 1
+	})
+	time.Sleep(recoveryResponseMinimum)
+	releasedAt := time.Now()
+	releaseSlot()
+	if elapsed := (<-done).Sub(releasedAt); elapsed < recoveryResponseMinimum {
+		t.Errorf("response followed release of hash slot by %s, want at least %s", elapsed, recoveryResponseMinimum)
+	}
+	if rec.Code != http.StatusAccepted {
+		t.Errorf("request = %d %s", rec.Code, rec.Body)
 	}
 }
 
@@ -247,7 +312,7 @@ func TestRecoveryOperatorAuthority(t *testing.T) {
 		t.Fatalf("submit recovery = %d %s", rec.Code, rec.Body)
 	}
 	delegateNotices, err := f.srv.store.ListAccountNotices(ctx, delegate.ID)
-	if err != nil || len(delegateNotices) != 1 || delegateNotices[0].Kind != schema.AccountNoticeKindRecoveryRequested {
+	if err != nil || len(delegateNotices) != 0 {
 		t.Errorf("delegate notices after permission cut = %+v, %v", delegateNotices, err)
 	}
 	if pending = pendingRecovery(t, f.inviteFixture); len(pending) != 1 {
@@ -288,6 +353,13 @@ func TestRecoveryRequestIssuesOneOrdinaryResetLink(t *testing.T) {
 	if len(pending) != 1 {
 		t.Fatalf("pending = %+v", pending)
 	}
+	if rec := submitRecovery(t, f.inviteFixture, f.wren.Name, ""); rec.Code != http.StatusAccepted {
+		t.Fatalf("other request = %d %s", rec.Code, rec.Body)
+	}
+	operatorNotices, err := f.srv.store.ListAccountNotices(ctx, f.root.ID)
+	if err != nil || len(operatorNotices) != 2 {
+		t.Fatalf("operator notices before issue = %+v, %v", operatorNotices, err)
+	}
 	path := fmt.Sprintf("%s/%d/issue", recoveryQueuePath, pending[0].ID)
 	var wg sync.WaitGroup
 	var replies [2]*httptest.ResponseRecorder
@@ -318,6 +390,10 @@ func TestRecoveryRequestIssuesOneOrdinaryResetLink(t *testing.T) {
 		link.ExpiresAt.Time().Sub(link.CreatedAt.Time()) != 10*time.Minute {
 		t.Fatalf("issue outcomes: created=%d missing=%d link=%+v", created, missing, link)
 	}
+	remaining, err := f.srv.store.ListAccountNotices(ctx, f.root.ID)
+	if err != nil || len(remaining) != 1 || remaining[0].ID != operatorNotices[0].ID {
+		t.Errorf("operator notices after issue = %+v, %v, want the newer request's notice", remaining, err)
+	}
 	if rec := f.reset(t, issued.Code, newAlicePassword); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "token") {
 		t.Fatalf("reset = %d %s", rec.Code, rec.Body)
 	}
@@ -340,6 +416,29 @@ func TestRecoveryRequestIssuesOneOrdinaryResetLink(t *testing.T) {
 		if err != nil || strings.Contains(event.Detail, issued.Code) || strings.Contains(event.Detail, store.HashSignInLinkCode(issued.Code)) {
 			t.Errorf("unsafe or missing %s audit: %v", action, err)
 		}
+	}
+}
+
+func TestRecoveryIssueRefusesPromotedOperator(t *testing.T) {
+	f := newRecoveryFixture(t)
+	ctx := context.Background()
+	if rec := submitRecovery(t, f.inviteFixture, f.alice.Name, ""); rec.Code != http.StatusAccepted {
+		t.Fatalf("request = %d %s", rec.Code, rec.Body)
+	}
+	pending := pendingRecovery(t, f.inviteFixture)
+	if len(pending) != 1 {
+		t.Fatalf("pending = %+v", pending)
+	}
+	if _, err := f.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", f.root.ID), f.root.ID, f.alice.ID, store.RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("%s/%d/issue", recoveryQueuePath, pending[0].ID)
+	assertErrorBody(t, f.do(t, http.MethodPost, path, f.rootTok, ""), http.StatusNotFound, schema.ErrorCodeRecoveryRequestNotFound)
+	if got := f.queryString(t, "SELECT COUNT(*) FROM sign_in_links WHERE purpose = 'reset'"); got != "0" {
+		t.Errorf("reset links for promoted operator = %s", got)
+	}
+	if rows := pendingRecovery(t, f.inviteFixture); len(rows) != 1 || rows[0].ID != pending[0].ID {
+		t.Errorf("pending after refusal = %+v", rows)
 	}
 }
 
@@ -383,7 +482,7 @@ func TestRecoveryRequestNotifications(t *testing.T) {
 	} {
 		t.Run(tt.label, func(t *testing.T) {
 			var cfg Config
-			push := make(chan string, 1)
+			push := make(chan string, 3)
 			respond := make(chan struct{})
 			var release sync.Once
 			if tt.status != 0 {
@@ -401,42 +500,74 @@ func TestRecoveryRequestNotifications(t *testing.T) {
 				cfg.Ntfy.Server = "http://127.0.0.1:1"
 			}
 			f := newLoginFixture(t, cfg)
+			ctx := context.Background()
+			delegate, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "recovery-delegate")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", f.root.ID), f.root.ID, delegate.ID, store.RoleOperator, nil); err != nil {
+				t.Fatal(err)
+			}
 			rootID, rootTok := mustCredential(t, f.authFixture, f.root.ID, nil)
 			f.exec(t, "UPDATE credentials SET self_made = 1 WHERE id = ?", rootID.ID)
 			if tt.status == 0 && f.srv.recoveryNtfy != nil {
 				t.Fatal("configured a recovery notifier without ntfy")
 			}
-			if rec := submitRecovery(t, f.inviteFixture, f.alice.Name, ""); rec.Code != http.StatusAccepted {
-				t.Fatalf("request = %d %s", rec.Code, rec.Body)
+			var wg sync.WaitGroup
+			var replies [2]*httptest.ResponseRecorder
+			for i, name := range []string{f.alice.Name, strings.ToUpper(f.alice.Name)} {
+				wg.Go(func() {
+					replies[i] = submitRecovery(t, f.inviteFixture, name, fmt.Sprintf("192.0.2.%d:2314", i+1))
+				})
+			}
+			wg.Wait()
+			want := inviteJSON(t, schema.RequestPasswordRecoveryResponseV1{Message: schema.RecoveryRequestAcknowledgment}) + "\n"
+			for _, rec := range replies {
+				if rec.Code != http.StatusAccepted || rec.Body.String() != want {
+					t.Fatalf("request = %d %s", rec.Code, rec.Body)
+				}
 			}
 			if rec := submitRecovery(t, f.inviteFixture, "unknown-person", ""); rec.Code != http.StatusAccepted {
 				t.Fatalf("unknown request = %d %s", rec.Code, rec.Body)
+			}
+			if got := f.queryString(t, "SELECT COUNT(*) FROM password_recovery_requests"); got != "1" {
+				t.Errorf("total recorded requests = %s, want 1", got)
 			}
 			rec := f.do(t, http.MethodGet, "/v1/notices/mine", rootTok, "")
 			items := decodeBody[schema.ListAccountNoticesResponseV1](t, rec).Notices
 			if len(items) != 1 || items[0].Kind != schema.AccountNoticeKindRecoveryRequested || items[0].ByName != "" {
 				t.Errorf("operator notices = %+v", items)
 			}
-			member, err := f.srv.store.ListAccountNotices(context.Background(), f.alice.ID)
+			delegateNotices, err := f.srv.store.ListAccountNotices(ctx, delegate.ID)
+			if err != nil || len(delegateNotices) != 1 || delegateNotices[0].Kind != schema.AccountNoticeKindRecoveryRequested {
+				t.Errorf("delegate notices = %+v, %v", delegateNotices, err)
+			}
+			member, err := f.srv.store.ListAccountNotices(ctx, f.alice.ID)
 			if err != nil || len(member) != 0 {
 				t.Errorf("member notices = %+v, %v", member, err)
 			}
 			if tt.status == 0 {
 				return
 			}
-			select {
-			case payload := <-push:
-				if payload != "/ops Password recovery requested Open the Conch recovery requests queue." {
-					t.Errorf("ntfy payload = %q", payload)
+			expectPush := func() {
+				t.Helper()
+				select {
+				case payload := <-push:
+					if payload != "/ops Password recovery requested Open the Conch recovery requests queue." {
+						t.Errorf("ntfy payload = %q", payload)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("ntfy received no notification")
 				}
-			case <-time.After(2 * time.Second):
-				t.Fatal("ntfy received no notification")
 			}
+			expectPush()
 			release.Do(func() { close(respond) })
 			deadline := time.Now().Add(2 * time.Second)
+			var firstPushAuditID int64
 			for {
-				_, err := f.srv.store.LastAuditEvent(context.Background(), tt.audit)
+				event, err := f.srv.store.LastAuditEvent(ctx, tt.audit)
 				if err == nil {
+					firstPushAuditID = event.ID
 					break
 				}
 				if time.Now().After(deadline) {
@@ -447,8 +578,45 @@ func TestRecoveryRequestNotifications(t *testing.T) {
 			select {
 			case payload := <-push:
 				t.Errorf("extra notification: %q", payload)
-			default:
+			case <-time.After(100 * time.Millisecond):
 			}
+			if tt.label != "healthy" {
+				return
+			}
+			pending := pendingRecovery(t, f.inviteFixture)
+			if len(pending) != 1 {
+				t.Fatalf("pending before dismissal = %+v", pending)
+			}
+			path := fmt.Sprintf("%s/%d", recoveryQueuePath, pending[0].ID)
+			if rec := f.do(t, http.MethodDelete, path, f.rootTok, ""); rec.Code != http.StatusNoContent {
+				t.Fatalf("dismiss = %d %s", rec.Code, rec.Body)
+			}
+			for _, operatorID := range []int64{f.root.ID, delegate.ID} {
+				notices, err := f.srv.store.ListAccountNotices(ctx, operatorID)
+				if err != nil || len(notices) != 0 {
+					t.Errorf("operator %d notices after dismissal = %+v, %v", operatorID, notices, err)
+				}
+			}
+			if rec := submitRecovery(t, f.inviteFixture, f.alice.Name, ""); rec.Code != http.StatusAccepted || rec.Body.String() != want {
+				t.Fatalf("request after dismissal = %d %s", rec.Code, rec.Body)
+			}
+			if rows := pendingRecovery(t, f.inviteFixture); len(rows) != 1 || rows[0].ID == pending[0].ID {
+				t.Errorf("pending after resubmission = %+v, want a new request", rows)
+			}
+			if got := f.queryString(t, "SELECT COUNT(*) FROM password_recovery_requests"); got != "2" {
+				t.Errorf("total recorded requests after resubmission = %s, want 2", got)
+			}
+			for _, operatorID := range []int64{f.root.ID, delegate.ID} {
+				notices, err := f.srv.store.ListAccountNotices(ctx, operatorID)
+				if err != nil || len(notices) != 1 || notices[0].Kind != schema.AccountNoticeKindRecoveryRequested {
+					t.Errorf("operator %d notices after resubmission = %+v, %v", operatorID, notices, err)
+				}
+			}
+			expectPush()
+			waitFor(t, "resubmission's ntfy audit", func() bool {
+				event, err := f.srv.store.LastAuditEvent(ctx, tt.audit)
+				return err == nil && event.ID > firstPushAuditID
+			})
 		})
 	}
 }
