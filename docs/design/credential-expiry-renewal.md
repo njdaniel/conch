@@ -44,15 +44,50 @@ separate credential type.
 The existing authentication, permission and recent-auth gates supply their
 usual 401 and 403 responses. Unexpected store errors use `500 internal_error`.
 
-This is an additive V1 operation. Keep `CredentialV1`, the audit envelope and
-all published fixtures as-is. Add a request fixture, a direct `CredentialV1`
-response fixture and an audit fixture for the new action. Older clients can
-continue reading credentials and audit rows using the existing shapes. Clients
-can check `/healthz` `version` against the first release that ships renewal.
-For unknown builds, a route-level 404 means the operation is unavailable. A
-structured `credential_not_found` means the operation exists and refused that
-target. An older server supports its usual issue and rotate operations. A
-client must never fall back to either automatically on a renew request.
+### Schema version and golden fixtures
+
+The schema-change skill treats a new schema type, an optional field or a
+documentation change as compatible, with no version bump. Renewal adds
+`RenewCredentialRequestV1` on a new route. Its required field belongs only to
+that new type. The response reuses `CredentialV1`, and `credential_renewed`
+and the new refusal codes are values of existing open string fields in
+`AuditEventV1` and `schema.Error`. Confirm that #2385 covers the change before
+editing `pkg/schema`.
+
+Removing, renaming or retyping a field, changing published semantics, or
+adding a required field to a published type would require Nick’s sign-off
+recorded on #2385 before writing code. Add the next version alongside the
+published type and update any version registry or type dispatch for that
+shape. Published types and golden files are immutable.
+
+Regenerate the golden fixtures under `pkg/schema/testdata/`. This proposal
+adds the following files and keeps every existing fixture byte-identical,
+including the credential, audit, and error fixtures.
+
+| New file | Coverage |
+| --- | --- |
+| `renew-credential-request-v1.json` | Required absolute `expires_at` at canonical UTC millisecond precision. |
+| `credential-v1-renewed.json` | Bare `CredentialV1` success response with the original ID, principal, label and creation time and the new expiry. |
+| `audit-event-v1-credential-renewed.json` | `conch.audit_event.v1` with action `credential_renewed`, the actor, principal subject and canonical old and new deadlines. |
+
+Add the new request to `TSTypes` with family `renew-credential-request-v1`.
+Run `go generate ./pkg/schema` and include the regenerated
+`web/src/schema/generated.ts` and `web/src/schema/generated.families.ts` in
+the implementation PR. The existing `credential-v1` family covers the
+renewed response. Generate TypeScript from Go and use the web schema fixture
+tests to verify both families.
+
+### Compatibility diff
+
+Use `69d04295` as the old side and test both directions with a valid,
+full-scope credential. For the fixture diff in the implementation PR, use
+its merge target as `SCHEMA_COMPAT_BASE` and require both
+`./scripts/schema-compat.sh` and `go test ./pkg/schema/...` to pass.
+
+| Pairing | Expected wire behavior |
+| --- | --- |
+| Old client → new server | Existing issue, list, rotate and revoke requests keep their status and body shapes. An old reader decodes the renewed expiry through the existing `expires_at` field. It accepts the new audit row as `conch.audit_event.v1` because `action` accepts any nonempty string. `conch audit export` passes the line through verbatim. A consumer filtering for known actions skips the unmatched action and continues reading. Existing calls receive none of the renewal-only refusal codes. |
+| New client → old server | Existing operations and audit rows decode with their existing schemas. Use `/healthz` `version` to recognize releases predating renewal. On an unknown build, an authenticated `POST /v1/credentials/{credential_id}/renew` to the baseline gets the router’s HTTP 404 with `Content-Type: text/plain; charset=utf-8` and body `404 page not found\n`. Treat that as renewal unavailable and stop without issuing or rotating a credential. On the new server, the structured HTTP 404 `{"code":"credential_not_found","message":"credential not found"}` means the route exists and refused the target. With auth enabled, a missing or invalid bearer returns `401 unauthenticated` on either server and gives no indication of renewal support. |
 
 ## 2. Authorization and audit
 
@@ -90,8 +125,16 @@ current principal. Require one affected row. Roll back on a failed guard or
 audit insert. A revoke that obtains the lock first makes renewal fail. A
 revoke that follows a successful renewal still ends the credential normally.
 
-The existing `credentials.expires_at` stores the value. No migration is
-needed, so append no entry to `internal/server/store/migrations.lock`.
+The new deadline uses `credentials.expires_at` from migration `6 credentials`.
+The audit row uses the existing text columns from `1 baseline`. Both kinds of
+rows keep their current encoding, so existing rows stay readable without a
+backfill and this design needs no migration. The baseline’s final entry in
+`internal/server/store/migrations.lock` is `61 dm_file_expiry unreleased`.
+If implementation changes the persisted shape, ship a SQLite migration in
+the same PR and preserve reads of old rows. Append a uniquely named,
+lower-snake-case migration to `namedMigrations` and run
+`go generate ./internal/server/store` to append its
+`<number> <name> unreleased` lock entry in order.
 `issued_by`, `self_made`, auth generation, token hash and credential ID stay
 intact. Holder rows, socket bindings and private-call endpoints still refer
 to that ID. The request does not invoke `credentialRevoked` or emit a voice
@@ -127,7 +170,34 @@ Renewal follows rotate as a REST administration operation. The MCP tools and
 the catalog and add the route to the exclusions pinned by
 `TestAdminCatalogMatchesRouteTable` in `internal/server/admin_catalog_test.go`.
 
+Review the MCP input and output definitions in `internal/server/mcp.go` in
+the same PR as the schema. `describe_admin_actions` continues to return
+`AdminCatalogResponseV1`. `submit_admin_action` wraps direct
+`list_credentials` and `export_audit` results in `AdminActionResultV1`.
+`run_approved_action` uses the same envelope for gated actions. A renewed
+timestamp and a new open-string audit action require no MCP definition edits.
+Verify that `describe_admin_actions` omits renewal and that an authenticated
+AI administrator submitting `renew_credential` gets an MCP tool error with
+`schema.Error.code` `admin_action_unknown` (HTTP 400 at the REST admin door).
+Sync any affected MCP definitions and REST/WS handler docs in the
+implementation PR. The REST additions are listed in §4. The voice WS
+contract continues to use its existing events.
+
 ## 6. Verification
+
+Reference #2385 and label the implementation PR `area/schema`. The changes
+planned for `pkg/schema/audit_test.go`, `pkg/schema/testdata/audit-event-v1-credential-renewed.json`
+and `internal/server/admin_catalog_test.go` match the `approval-path` gate in
+`.github/workflows/process-checks.yml`. Add `approval-path` and have Nick
+merge the PR. The approval wire objects are unaffected by this contract. If
+they change during implementation, sync `docs/design/approval-object.md` in
+that same PR and apply the version rule in §1.
+
+Exercise the full MCP request → ntfy notification (including degraded mode)
+→ human resolution → audit chain with `go run ./e2e/dogfood` per the
+dogfood-check skill. Record the passing run in the PR, require the canary to
+pass before merge, and rerun it after merge. The normal release canary also
+applies.
 
 | Layer | Cases |
 | --- | --- |
