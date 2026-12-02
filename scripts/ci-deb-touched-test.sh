@@ -80,14 +80,14 @@ expect_log desktop 'comparison includes a desktop .deb input'
 # Make the path list larger than a pipe buffer while staying below 300 files.
 compares=$(jq -cn '{"base...after":{status:"ahead",files:[
     {filename:"desktop/main/main.ts"},
-    (range(298) | {filename:("docs/" + ("archive/" * 40) + "file-\(.).md")})
+    (range(298) | {filename:("notes/" + ("archive/" * 40) + "file-\(.).md")})
 ]}}')
 check 299-files true '{"workflow_runs":[{"head_sha":"base"}]}' "$compares"
 expect_log 299-files 'comparison includes a desktop .deb input'
 
 check renamed-out true \
     '{"workflow_runs":[{"head_sha":"base"}]}' \
-    '{"base...after":{"status":"ahead","files":[{"status":"renamed","filename":"docs/main.ts","previous_filename":"desktop/main/main.ts"}]}}'
+    '{"base...after":{"status":"ahead","files":[{"status":"renamed","filename":"notes/main.ts","previous_filename":"desktop/main/main.ts"}]}}'
 expect_log renamed-out 'comparison includes a desktop .deb input'
 
 check nonancestor false \
