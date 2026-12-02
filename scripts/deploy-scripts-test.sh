@@ -11,7 +11,8 @@
 #                     an exact env-file line, no secrets exposed); a backup.env
 #                     that is not 0600 is refused; retention by age for nightly archives
 #                     and by count for pre-upgrade ones; CONCH_BACKUP_OFFSITE=pulled
-#                     exits 0 and says so (ops/backup-pull.sh has its own test,
+#                     exits 0 with a recent pull login and 3 without one or when
+#                     the journal fails (ops/backup-pull.sh has its own test,
 #                     scripts/backup-pull-test.sh)
 #   conch-restore.sh  the drill: the message and the file are back and /healthz
 #                     answers ok; the backup's operator token is refused by
@@ -326,22 +327,38 @@ case "$out" in *"make it 0600"*) ;; *) fail "loose backup.env: wrong reason: $ou
 ok "a backup.env that is not 0600 is refused"
 
 # CONCH_BACKUP_OFFSITE=pulled (issue #2366): the archive is written, the log
-# says a workstation pulls the copies and checks their freshness, exit 0. Any
-# other value is refused before anything is written; unset is still exit 3.
+# says a workstation pulls the copies and checks their freshness, exit 0 when
+# sshd's journal holds a recent pull login. Any other value is refused before
+# anything is written; unset is still exit 3.
+cat >"$work/journalctl" <<'STANDIN'
+#!/bin/sh
+# stand-in for journalctl: record the query and answer as the test asks
+printf '%s\n' "$*" >"${JOURNAL_ARGS:?}"
+case "${JOURNAL_MODE:-match}" in
+    match) printf 'Accepted publickey for %s from 192.0.2.1 port 12345 ssh2\n' "${JOURNAL_USER:-conch-pull}" ;;
+    none) ;;
+    fail) echo 'journalctl: stand-in failure' >&2; exit 1 ;;
+    *) exit 2 ;;
+esac
+STANDIN
+chmod +x "$work/journalctl"
 for offsite in pulled unset bogus; do
     if [ "$offsite" = unset ]; then
         printf 'CONCH_BACKUP_KEEP_DAYS=14\n' >"$work/offsite.env"
     else
         printf 'CONCH_BACKUP_OFFSITE=%s\n' "$offsite" >"$work/offsite.env"
+        [ "$offsite" != pulled ] || printf 'CONCH_JOURNALCTL=%s\n' "$work/journalctl" >>"$work/offsite.env"
     fi
     chmod 0600 "$work/offsite.env"
     status=0
-    out=$(CONCH_BACKUP_DIR=$work/offsite-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
+    out=$(JOURNAL_MODE=match JOURNAL_ARGS=$work/journal.args CONCH_BACKUP_DIR=$work/offsite-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
     case "$offsite" in
         pulled)
             [ "$status" -eq 0 ] || fail "CONCH_BACKUP_OFFSITE=pulled exited $status, want 0: $out"
             case "$out" in *"off-site copies are pulled by a workstation"*"freshness is checked there"*) ;; *) fail "pulled mode did not say so: $out" ;; esac
             case "$out" in *'NO OFF-SITE COPY'*) fail "pulled mode still warned: $out" ;; esac
+            [ "$(cat "$work/journal.args")" = '--since -48h -q -o cat -t sshd -t sshd-session _COMM=sshd _COMM=sshd-session _UID=0 -g ^Accepted publickey for conch-pull ' ] ||
+                fail "pulled mode made the wrong journal query: $(cat "$work/journal.args")"
             ls "$work/offsite-backups/alpha"/conch-alpha-*.tar.gz.sha256 >/dev/null 2>&1 || fail "pulled mode wrote no archive" ;;
         unset)
             [ "$status" -eq 3 ] || fail "CONCH_BACKUP_OFFSITE unset exited $status, want 3: $out"
@@ -352,7 +369,40 @@ for offsite in pulled unset bogus; do
     esac
     rm -rf "$work/offsite-backups"
 done
-ok "CONCH_BACKUP_OFFSITE=pulled exits 0 and says the workstation pulls; unset exits 3; another value is refused"
+ok "CONCH_BACKUP_OFFSITE=pulled exits 0 with a recent login and the right journal query; unset exits 3; another value is refused"
+
+for journal_case in none fail; do
+    printf 'CONCH_BACKUP_OFFSITE=pulled\nCONCH_JOURNALCTL=%s\nCONCH_BACKUP_PULL_USER=workstation_pull\nCONCH_BACKUP_PULL_MAX_AGE_HOURS=12\n' \
+        "$work/journalctl" >"$work/offsite.env"
+    chmod 0600 "$work/offsite.env"
+    status=0
+    out=$(JOURNAL_MODE=$journal_case JOURNAL_ARGS=$work/journal.args CONCH_BACKUP_DIR=$work/offsite-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
+    [ "$status" -eq 3 ] || fail "pulled mode with journal $journal_case exited $status, want 3: $out"
+    case "$out" in *'NO WORKSTATION PULL in the last 12 hours'*) ;; *) fail "journal $journal_case: wrong reason: $out" ;; esac
+    [ "$(cat "$work/journal.args")" = '--since -12h -q -o cat -t sshd -t sshd-session _COMM=sshd _COMM=sshd-session _UID=0 -g ^Accepted publickey for workstation_pull ' ] ||
+        fail "journal $journal_case: wrong custom query: $(cat "$work/journal.args")"
+    ls "$work/offsite-backups/alpha"/conch-alpha-*.tar.gz.sha256 >/dev/null 2>&1 || fail "journal $journal_case: no local archive was written"
+    rm -rf "$work/offsite-backups"
+done
+ok "pulled mode: no matching login or a journal failure exits 3 and says NO WORKSTATION PULL; the local archive is still written"
+
+for bad_hours in 0 00 -1 nope 1.5; do
+    printf 'CONCH_BACKUP_OFFSITE=pulled\nCONCH_BACKUP_PULL_MAX_AGE_HOURS=%s\n' "$bad_hours" >"$work/offsite.env"
+    chmod 0600 "$work/offsite.env"
+    status=0
+    out=$(CONCH_BACKUP_DIR=$work/offsite-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
+    [ "$status" -eq 2 ] && [ ! -e "$work/offsite-backups" ] || fail "bad pull hours '$bad_hours' were accepted (exit $status): $out"
+    case "$out" in *'CONCH_BACKUP_PULL_MAX_AGE_HOURS must be a positive integer'*) ;; *) fail "bad pull hours '$bad_hours': wrong reason: $out" ;; esac
+done
+for bad_user in 'bad.user' 'bad user' 'conch-pull;id' '-pull'; do
+    printf 'CONCH_BACKUP_OFFSITE=pulled\nCONCH_BACKUP_PULL_USER=%q\n' "$bad_user" >"$work/offsite.env"
+    chmod 0600 "$work/offsite.env"
+    status=0
+    out=$(CONCH_BACKUP_DIR=$work/offsite-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
+    [ "$status" -eq 2 ] && [ ! -e "$work/offsite-backups" ] || fail "bad pull user '$bad_user' was accepted (exit $status): $out"
+    case "$out" in *'CONCH_BACKUP_PULL_USER must be a plain username'*) ;; *) fail "bad pull user '$bad_user': wrong reason: $out" ;; esac
+done
+ok "pulled mode refuses non-positive or non-numeric hours and usernames that are not plain, before writing"
 
 mkdir "$work/fakebin" "$work/offsite"
 cat >"$work/fakebin/rclone" <<EOF
@@ -367,6 +417,16 @@ PATH=$work/fakebin:$PATH CONCH_BACKUP_RCLONE_DEST=$work/offsite "$deploy/conch-b
     { cat "$work/b3.out" >&2; fail "backup with an off-site destination exited non-zero"; }
 [ "$(ls "$work/offsite/alpha" | wc -l)" -eq 2 ] || fail "off-site copy did not receive the archive and its checksum"
 ok "off-site destination: archive and checksum copied, exit 0"
+
+printf 'CONCH_BACKUP_OFFSITE=pulled\nCONCH_BACKUP_RCLONE_DEST=%s\nCONCH_JOURNALCTL=%s\n' \
+    "$work/offsite-both" "$work/journalctl" >"$work/offsite.env"
+chmod 0600 "$work/offsite.env"
+status=0
+out=$(PATH=$work/fakebin:$PATH JOURNAL_MODE=fail JOURNAL_ARGS=$work/journal.args CONCH_BACKUP_DIR=$work/offsite-both-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
+[ "$status" -eq 3 ] || fail "pulled mode with a push destination skipped a journal failure (exit $status): $out"
+case "$out" in *'copied off-site with rclone'*'NO WORKSTATION PULL in the last 48 hours'*) ;; *) fail "push plus pulled mode: wrong result: $out" ;; esac
+[ "$(ls "$work/offsite-both/alpha" | wc -l)" -eq 2 ] || fail "push plus pulled mode did not push the archive and checksum"
+ok "a push destination does not bypass the pulled-mode journal check"
 
 # Local-only must skip even configured destinations, including the shared
 # backup.env used by normal instances. Neither off-site tool may be called.
