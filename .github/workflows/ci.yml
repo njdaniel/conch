@@ -664,7 +664,10 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
 
       - name: desktop check
-        run: make desktop-check
+        run: |
+          CONCH_QUARANTINE_DESKTOP_VITEST=$(./scripts/quarantine.sh skip desktop-vitest)
+          export CONCH_QUARANTINE_DESKTOP_VITEST
+          make desktop-check
 
   # The desktop shell's Windows leg (#1785, docs/design/windows-desktop.md
   # section 3): the owner of conch-voice on a named pipe. typecheck, lint and
@@ -714,8 +717,11 @@ jobs:
         run: npm run lint
 
       - name: unit tests on Windows
-        working-directory: desktop
-        run: npm run test:windows
+        run: |
+          CONCH_QUARANTINE_DESKTOP_VITEST=$(bash scripts/quarantine.sh skip desktop-vitest)
+          export CONCH_QUARANTINE_DESKTOP_VITEST
+          cd desktop
+          npm run test:windows
 
       # The verified libwebrtc zip, as voice-windows keeps it (same key).
       - name: rust toolchain cache
@@ -1133,6 +1139,25 @@ jobs:
       # pull requests too, the ones that edit CHANGELOG.md.
       - name: release versions
         run: ./scripts/release-version-check.sh
+
+      - name: check for desktop Vitest quarantine entries
+        id: quarantine-list
+        run: |
+          entries=$(./scripts/quarantine.sh entries)
+          awk -F '\t' '$1 == "desktop-vitest" { found = 1 } END { print "desktop=" (found ? "true" : "false") }' \
+            <<<"$entries" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        if: steps.quarantine-list.outputs.desktop == 'true'
+        with:
+          node-version-file: desktop/.nvmrc
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: install desktop for quarantine validation
+        if: steps.quarantine-list.outputs.desktop == 'true'
+        working-directory: desktop
+        run: npm ci --no-audit
 
       # The flake quarantine (#2367): ci/quarantine.yml is well formed, names
       # tests that exist, holds nothing over 14 days without Nick's waiver,
@@ -2275,7 +2300,10 @@ jobs:
           npx playwright install chromium
 
       - name: desktop voice live test
-        run: make desktop-voice-e2e
+        run: |
+          CONCH_QUARANTINE_DESKTOP_VITEST=$(./scripts/quarantine.sh skip desktop-vitest)
+          export CONCH_QUARANTINE_DESKTOP_VITEST
+          make desktop-voice-e2e
 
       # The program removes its own container on every path; this is for the
       # case where the runner killed it. Only the container of this run.

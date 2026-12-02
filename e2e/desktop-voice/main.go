@@ -388,6 +388,7 @@ func run(ctx context.Context, h *harness) (string, error) {
 	env := append(cleanEnvKeepingPath(),
 		"CI="+os.Getenv("CI"),
 		"CONCH_VOICE_BIN="+voiceBin,
+		"CONCH_QUARANTINE_DESKTOP_VITEST="+os.Getenv("CONCH_QUARANTINE_DESKTOP_VITEST"),
 		"CONCH_E2E_ORIGIN="+d.baseURL,
 		"CONCH_E2E_OBSERVER="+obs.url,
 		"CONCH_E2E_OBSERVER_TOKEN="+obs.token,
