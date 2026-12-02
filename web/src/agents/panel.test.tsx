@@ -225,16 +225,16 @@ function install() {
       if (path === '/v1/runs') {
         if (!url.searchParams.has('session')) {
           server.channelRunUrls.push(url.search);
-          const answer = () => json({ runs: server.channelRuns.filter(beforeOf(url)).slice(0, Number(url.searchParams.get('limit'))) });
+          const answer = json({ runs: server.channelRuns.filter(beforeOf(url)).slice(0, Number(url.searchParams.get('limit'))) });
           // The first page has no `before`: holdBefore '' holds it.
           if (server.holdBefore !== null && (url.searchParams.get('before') ?? '') === server.holdBefore) {
             return new Promise<Response>((done) => {
               server.held.push(() => {
-                done(answer());
+                done(answer);
               });
             });
           }
-          return Promise.resolve(json({ runs: server.channelRuns.filter(beforeOf(url)).slice(0, Number(url.searchParams.get('limit'))) }));
+          return Promise.resolve(answer);
         }
         server.runListUrls.push(url.search);
         return Promise.resolve(json({ runs: server.runList }));
@@ -1193,6 +1193,44 @@ describe('the Runs view', () => {
     await panel().findByRole('button', { name: '#45 · running' });
     expect(within(list).queryByRole('button', { name: '#44 · running' })).toBeNull();
     expect(within(list).getByRole('button', { name: '#41 · completed' })).toBeDefined();
+  });
+
+  it('keeps a running frame when the first page still has starting', async () => {
+    server.holdBefore = '';
+    const socket = await openRuns([run({ id: 41, state: 'starting' }), run({ id: 40 })]);
+    await waitFor(() => {
+      expect(server.held).toHaveLength(1);
+    });
+
+    socket.send(run({ id: 41 }));
+    await panel().findByRole('button', { name: '#41 · running' });
+    server.held[0]?.();
+    await panel().findByRole('button', { name: '#40 · running' });
+    expect(panel().getByRole('button', { name: '#41 · running' })).toBeDefined();
+  });
+
+  it('catches up after reconnect while the original first page is still in flight', async () => {
+    server.holdBefore = '';
+    const socket = await openRuns([run({ id: 41, state: 'starting' })]);
+    await waitFor(() => {
+      expect(server.held).toHaveLength(1);
+    });
+
+    socket.drop(1006);
+    server.channelRuns = [run({ id: 41 })];
+    server.holdBefore = null;
+    await waitFor(() => {
+      expect(events()).toHaveLength(2);
+    }, { timeout: 3000 });
+    lastEvents().open();
+    await showRoster(lastEvents(), [session(100, 2)]);
+    await panel().findByRole('button', { name: '#41 · running' });
+
+    await act(() => {
+      server.held[0]?.();
+      return Promise.resolve();
+    });
+    expect(panel().getByRole('button', { name: '#41 · running' })).toBeDefined();
   });
 
   it('pages: a full page offers older runs, read below the smallest id, until a short page', async () => {

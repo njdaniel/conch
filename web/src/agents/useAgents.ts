@@ -345,10 +345,10 @@ export function useAgents({
   const now = useRef(state);
   now.current = state;
 
-  // Counts the resets of the view; an answer asked before the latest one is
+  // A reset clears pending pages; an answer asked before the latest reset is
   // not for the view on screen, even when it is for a channel of the same name
   // (general, then ops, then general again).
-  const epoch = useRef(0);
+  const pendingRunPages = useRef(new Map<number, Map<number, RunV1>>());
 
   // The members list: where each principal comes from. It is read again when
   // the socket comes back and when the roster names someone it does not hold.
@@ -405,7 +405,7 @@ export function useAgents({
   // the session changes. Nothing is replayed, so every reconnect takes the next
   // roster as the state.
   useEffect(() => {
-    epoch.current++;
+    pendingRunPages.current.clear();
     dispatch({ type: 'reset', channelId });
     askedFor.current = '';
   }, [channelId]);
@@ -508,6 +508,8 @@ export function useAgents({
             onManages(id, frame.members.members.some((member) => member.principal_id === viewer && member.manages === true));
             break;
           case 'run':
+            if (frame.run.channel_id !== id) return;
+            for (const frames of pendingRunPages.current.values()) frames.set(frame.run.id, frame.run);
             dispatch({ type: 'run', run: frame.run });
             break;
           case 'activity':
@@ -582,20 +584,26 @@ export function useAgents({
   // each time it comes back (frames were missed), older pages on request.
   // An answer for a channel no longer on screen is dropped.
   const askRuns = useCallback(
-    (before: number) => {
+    (before: number, catchUp = false) => {
       if (channel === null) return;
       const asked = channel;
-      const mine = epoch.current;
       const refresh = before === 0 && now.current.runs.loaded;
       if (!refresh) {
-        if (now.current.runs.loading || now.current.runs.pages >= maxRunPages) return;
+        if ((!catchUp && now.current.runs.loading) || now.current.runs.pages >= maxRunPages) return;
         dispatch({ type: 'runsAsk' });
       }
+      // A new read of this page supersedes the last one. Keep the frames
+      // received during the read so a late snapshot cannot take a row back.
+      const frames = new Map<number, RunV1>();
+      const pending = pendingRunPages.current;
+      pending.set(before, frames);
       const id = channelId;
       void api.listChannelRuns(asked, runsPageSize, before).then((result) => {
-        if (epoch.current !== mine) return;
+        if (pending.get(before) !== frames) return;
+        pending.delete(before);
         if (result.ok) {
-          dispatch({ type: 'runsPage', before, runs: result.value });
+          const runs = result.value.map((run) => frames.get(run.id) ?? run);
+          dispatch({ type: 'runsPage', before, runs });
         } else if (result.failure === 'unauthorized') {
           onUnauthorized();
         } else {
@@ -611,7 +619,7 @@ export function useAgents({
   const askRunsNow = useRef(askRuns);
   askRunsNow.current = askRuns;
   useEffect(() => {
-    if (state.liveGen > 0) askRunsNow.current(0);
+    if (state.liveGen > 0) askRunsNow.current(0, true);
   }, [state.liveGen]);
   const moreRuns = useCallback(() => {
     const view = now.current.runs;
