@@ -196,6 +196,9 @@ test('a spoiler in a whisper, a net and a private channel reaches only its audie
   const alice = await person(world, secrets, unique('alice'), [channel]);
   const bob = await person(world, secrets, unique('bob'), [channel]);
   const carol = await person(world, secrets, unique('carol'), [channel]);
+  // The outsider opens an empty channel so every file request belongs to this test.
+  const lobby = await privateChannel(world, 'outsider-lobby');
+  const outsider = await person(world, secrets, unique('outsider'), [lobby]);
   await done(world, 'POST', `/v1/channels/${encodeURIComponent(channel)}/nets`, { name: 'blue' });
   const nets = await ok(world, world.tokens.operator, 'GET', `/v1/channels/${encodeURIComponent(channel)}/nets`, listNetsResponseV1);
   const net = nets.nets.find((candidate) => candidate.name === 'blue');
@@ -219,10 +222,11 @@ test('a spoiler in a whisper, a net and a private channel reaches only its audie
   await Promise.all([
     signIn(bobPage, world, bob.token, bob.name),
     signIn(carolPage, world, carol.token, carol.name),
-    signIn(outsiderPage, world, world.tokens.browser, 'browser-test'),
+    signIn(outsiderPage, world, outsider.token, outsider.name),
   ]);
   await channelButton(bobPage, channel).click();
   await channelButton(carolPage, channel).click();
+  await expect(channelButton(outsiderPage, lobby)).toBeVisible();
   await expect(channelButton(outsiderPage, channel)).toHaveCount(0);
 
   await expect(reveal(bobPage, whisperName)).toBeVisible();
@@ -238,7 +242,7 @@ test('a spoiler in a whisper, a net and a private channel reaches only its audie
   await expect(carolPage.locator('figure.attachment')).toHaveCount(0);
   expect([...carolReads.meta, ...carolReads.bytes, ...outsiderReads.meta, ...outsiderReads.bytes]).toEqual([]);
   for (const id of ids) {
-    for (const token of [carol.token, world.tokens.browser]) {
+    for (const token of [carol.token, outsider.token]) {
       expect((await call(world, token, 'GET', `/v2/files/${String(id)}/meta`)).status).toBe(404);
       expect((await call(world, token, 'GET', `/v2/files/${String(id)}`)).status).toBe(404);
     }

@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-check quarantine-check check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-no-cache release-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -36,7 +36,7 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check actions-pinned go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check quarantine-check web-check desktop-check
+check: fmt-check invisible-check actions-pinned release-no-cache go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check quarantine-check merge-queue-test web-check desktop-check
 
 # The flake quarantine (issue #2367): ci/quarantine.yml's entries are well
 # formed, name tests that exist, are at most 14 days old unless Nick waived
@@ -46,6 +46,11 @@ check: fmt-check invisible-check actions-pinned go-scope vet lint test schema-co
 quarantine-check:
 	./scripts/quarantine-test.sh
 	./scripts/quarantine-check.sh
+
+# ops/merge-queue.sh (issue #2368) against a stubbed gh: merges only a tested
+# head, never re-runs a job, reports approval-path PRs without merging them.
+merge-queue-test:
+	bash ./ops/merge-queue-test.sh
 
 # The release versions kept by hand agree (issue #2344): voice/Cargo.toml's
 # workspace version is the newest CHANGELOG release, and desktop/build/compat.json
@@ -66,6 +71,12 @@ actions-pinned:
 	./scripts/actions-pinned-check-test.sh
 	./scripts/actions-pinned-check.sh
 
+# Release jobs cannot restore Actions caches (#2356). CI runs these same
+# scripts in its check job.
+release-no-cache:
+	./scripts/release-no-cache-check-test.sh
+	./scripts/release-no-cache-check.sh
+
 # Real local Git remotes and mocked gh/model calls; no network or AI account.
 # ops/worktree-gc.sh (issue #2355) is tested the same way, with a stubbed gh.
 agent-claim-test:
@@ -78,10 +89,12 @@ agent-claim-test:
 # The Android device run sheet's row IDs are checked against the mobile
 # capability matrix here too (issue #2008), the same way. So is the CI apt
 # helper's retry logic, with stubs (issue #2342).
+# The required check's verdict table is tested here too (issue #2369).
 invisible-check:
 	./scripts/invisible-chars-test.sh
 	./scripts/invisible-chars.sh
 	./scripts/ci-docs-only-test.sh
+	./scripts/ci-gate-verdict-test.sh
 	./scripts/ci-apt-test.sh
 	./scripts/mobile-rows-check-test.sh
 	./scripts/mobile-rows-check.sh

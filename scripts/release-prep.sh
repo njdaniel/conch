@@ -25,14 +25,17 @@
 #      are checked against (scripts/desktop-release-guard.sh);
 #   4. runs `cargo update --workspace --offline` in voice/, which moves the
 #      workspace members' entries in voice/Cargo.lock (four today) and nothing
-#      else. Steps 2 to 4 happen together or not at all: if cargo fails,
-#      CHANGELOG.md and both voice/ files are put back as they were, and no
-#      fragment is deleted;
-#   5. deletes the fragments it assembled, runs scripts/release-version-check.sh,
+#      else. Steps 2 to 5 happen together or not at all: if cargo fails,
+#      CHANGELOG.md, both voice/ files and the migration lock are put back as
+#      they were, and no fragment is deleted;
+#   5. stamps the `unreleased` lines of internal/server/store/migrations.lock
+#      with the tag (issue #2370): the migrations this release ships. Part of
+#      the all-or-nothing group above, and a second run finds none left;
+#   6. deletes the fragments it assembled, runs scripts/release-version-check.sh,
 #      the check `make check` makes, and prints a summary.
 #
-# It edits only CHANGELOG.md, changelog.d/ and voice/Cargo.{toml,lock}; it does
-# not commit. --dry-run prints the section and what would change, and changes
+# It edits only CHANGELOG.md, changelog.d/, voice/Cargo.{toml,lock} and the
+# migration lock; it does not commit. --dry-run prints the section and what would change, and changes
 # nothing (it does not run cargo).
 # usage: release-prep.sh [--dry-run] <tag>          for example v0.1.0-alpha.25
 # RELEASE_CHECK_ROOT moves the repository root, for the script's test.
@@ -68,7 +71,8 @@ cargo=voice/Cargo.toml
 lock=voice/Cargo.lock
 changelog=CHANGELOG.md
 fragdir=changelog.d
-for f in "$cargo" "$lock" "$changelog"; do
+miglock=internal/server/store/migrations.lock
+for f in "$cargo" "$lock" "$changelog" "$miglock"; do
     [ -f "$f" ] || fail "$f is missing"
 done
 
@@ -81,6 +85,7 @@ finish() {
         cp -p "$backup/Cargo.toml" "$cargo"
         cp -p "$backup/Cargo.lock" "$lock"
         cp -p "$backup/CHANGELOG.md" "$changelog"
+        cp -p "$backup/migrations.lock" "$miglock"
     fi
     rm -rf "$work"
     [ -z "$backup" ] || rm -rf "$backup"
@@ -349,6 +354,8 @@ read_voice() {
         }
     ' "$cargo"
 }
+# Each migration the lock still marks unreleased ships in this tag.
+nmig=$(grep -c ' unreleased$' "$miglock" || true)
 was=$(read_voice)
 [ -n "$was" ] || fail "no version in the [workspace.package] table of $cargo"
 
@@ -360,6 +367,7 @@ if [ "$dry_run" = true ]; then
     else
         echo "  $cargo: would move $was -> $app, and $lock with it (cargo update --workspace --offline)"
     fi
+    [ "$nmig" -eq 0 ] || echo "  $miglock: would stamp $nmig unreleased migration(s) with v$app"
     for f in "${frags[@]}"; do
         echo "  would delete $f"
     done
@@ -379,9 +387,9 @@ fi
 # backup is set only once the copies are all made, so finish() never
 # restores from a partial backup.
 copies=$(mktemp -d)
-cp -p "$cargo" "$lock" "$changelog" "$copies/" || {
+cp -p "$cargo" "$lock" "$changelog" "$miglock" "$copies/" || {
     rm -rf "$copies"
-    fail "could not back up $cargo, $lock and $changelog; nothing was changed"
+    fail "could not back up $cargo, $lock, $changelog and $miglock; nothing was changed"
 }
 backup=$copies
 
@@ -410,6 +418,10 @@ fi
 lock_before=$(cksum <"$lock")
 (cd voice && cargo update --workspace --offline --quiet) ||
     fail "cargo update --workspace --offline failed in voice/; $changelog, $cargo and $lock are as they were and no fragment was deleted (fetch the dependencies once with: cd voice && cargo fetch --locked, then run release-prep.sh $tag again)"
+# The same text with ` unreleased` replaced by the tag, through a temporary
+# file so an interrupted write cannot leave half a lock; cat keeps the mode.
+sed "s/ unreleased\$/ v$app/" "$miglock" >"$work/migrations.lock"
+cat "$work/migrations.lock" >"$miglock"
 applied=true
 if [ "$(cksum <"$lock")" = "$lock_before" ]; then
     lock_line="$lock: unchanged"
@@ -424,6 +436,7 @@ echo "release-prep: $tag"
 echo "  $voice_line"
 echo "  $lock_line"
 echo "  $changelog_line"
+[ "$nmig" -eq 0 ] || echo "  $miglock: stamped $nmig migration(s) with v$app"
 [ "$nfrags" -eq 0 ] || echo "  $fragdir/: deleted the $nfrags assembled fragment(s)"
 RELEASE_CHECK_ROOT=$root "$here/release-version-check.sh" || fail "the version check failed; fix what it names, then run release-prep.sh $tag again"
 echo "release-prep: OK: commit $cargo, $lock, $changelog${frags[0]:+ and the deleted $fragdir/ fragments} in the release PR"

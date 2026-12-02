@@ -155,6 +155,7 @@ jobs:
           v=$(tr -d '[:space:]' < .golangci-lint-version)
           echo "version=v${v#v}" >> "$GITHUB_OUTPUT"
 
+      # The golangci-lint action and version must match release.yml and move together (issue #2365).
       - name: golangci-lint
         uses: golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 # v8.0.0
         with:
@@ -1046,21 +1047,37 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
-  # The required status check. It runs the text checks every pull request
-  # gets, docs-only ones included, then passes only if every job it needs
-  # that should have run succeeded: skipped is accepted only for a docs-only
-  # change (changes said code=false). It runs even when one of them failed,
-  # so the failure is reported here rather than as a skipped check. changes
-  # itself is not judged: if it fails, code is unset and every job runs in
-  # full. voice-macos and desktop-macos report separately
-  # (docs/design/macos-desktop.md section 13, "never a gate on Linux work").
-  # web-e2e, desktop-smoke and desktop-voice-check are gated too (#2343,
-  # release-engineering P0.4): web-e2e alone caused 14 of the 37 red main runs
-  # in the two weeks to 2026-12-01 while this check stayed green. Each skips
-  # only on a docs-only change, which the rule above already accepts.
+  # The required status check, the one gate (#2369, release-engineering P1.3).
+  # It runs the text checks every pull request gets, docs-only ones included,
+  # then passes only if every job it needs that should have run succeeded. It
+  # needs every job of this workflow except voice-macos and desktop-macos,
+  # which report separately (docs/design/macos-desktop.md section 13, "never a
+  # gate on Linux work"). It runs even when one of them failed, so the failure
+  # is reported here rather than as a skipped check. changes itself is not
+  # judged: if it fails, code is unset and every code job runs in full (the
+  # spikes skip, which the verdict rejects: see b below).
+  #
+  # What each job may do other than succeed is in scripts/ci-gate-verdict.sh,
+  # a table keyed by job name (tested by scripts/ci-gate-verdict-test.sh):
+  #   a  every code change (if: code != 'false'): skipped only when docs-only.
+  #   b  ios-spike, android-spike: skipped only when changes succeeded and its
+  #      output (ios, android) is not 'true'. If changes failed their outputs
+  #      are unset and they skip, so the verdict fails: changes itself is not
+  #      judged, but a skip that depends on it is.
+  #   c  desktop-deb-touched: push only; skipped on a pull request.
+  #   d  dogfood-check: push, or a pull request labelled approval-path.
+  #   e  desktop-deb: a manual run, or a push whose touched job says build.
+  # A cancelled job fails the verdict, and so does a job not in the table: a
+  # new job must be added to the table and to this needs list, so it cannot
+  # escape the gate. web-e2e, desktop-smoke and desktop-voice-check were gated
+  # first (#2343): web-e2e alone caused 14 of the 37 red main runs in the two
+  # weeks to 2026-12-01 while this check stayed green.
   check:
     needs: [changes, go, go-test-server, go-test, rust, voice-windows, web, desktop, desktop-windows,
-            web-e2e, desktop-smoke, desktop-voice-check]
+            web-e2e, desktop-smoke, desktop-voice-check, ios-spike, android-spike,
+            desktop-deb-touched, desktop-deb, web-embedded, rust-advisories, web-advisories,
+            dogfood-check, nets-check, conch-bot-check, p2-hardening-check, p3-local-check,
+            voice-check, isolation-check, community-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1080,6 +1097,7 @@ jobs:
           ./scripts/invisible-chars-test.sh
           ./scripts/invisible-chars.sh
           ./scripts/ci-docs-only-test.sh
+          ./scripts/ci-gate-verdict-test.sh
           ./scripts/ci-apt-test.sh
 
       # The Android device run sheet and its receipt name only rows of the
@@ -1098,6 +1116,11 @@ jobs:
         run: |
           ./scripts/actions-pinned-check-test.sh
           ./scripts/actions-pinned-check.sh
+
+      - name: release workflow cache check
+        run: |
+          ./scripts/release-no-cache-check-test.sh
+          ./scripts/release-no-cache-check.sh
 
       # The issue-claim helper's lifecycle (#831): real local Git remotes,
       # mocked GitHub and model calls, no network.
@@ -1125,13 +1148,9 @@ jobs:
       - name: every check passed
         env:
           NEEDS: ${{ toJSON(needs) }}
-          DOCS_ONLY: ${{ needs.changes.outputs.code == 'false' }}
-        run: |
-          bad=$(jq -r --arg docs "$DOCS_ONLY" 'to_entries[] | select(.key != "changes")
-            | select(.value.result != "success" and ($docs != "true" or .value.result != "skipped"))
-            | "\(.key): \(.value.result)"' <<<"$NEEDS")
-          if [ -n "$bad" ]; then echo "not every check passed:"; echo "$bad"; exit 1; fi
-          echo "every check passed (docs only: $DOCS_ONLY)"
+          EVENT: ${{ github.event_name }}
+          APPROVAL_PATH: ${{ contains(github.event.pull_request.labels.*.name, 'approval-path') }}
+        run: ./scripts/ci-gate-verdict.sh
 
   ios-spike:
     needs: changes
@@ -1402,8 +1421,9 @@ jobs:
   # its inputs (above): a development package (no tag), built and checked by
   # scripts/desktop-deb-test.sh in full mode. Not on pull requests, because of
   # the Rust build's cost (the lifecycle test below adds a container and an
-  # apt run to it: no reason to put either on every PR); not in `check`'s
-  # needs, because it is often skipped. A manual run (workflow_dispatch)
+  # apt run to it: no reason to put either on every PR). It is in `check`'s
+  # needs (#2369): skipped is accepted on a pull request and on a push whose
+  # touched job said build=false, never on a push that builds. A manual run (workflow_dispatch)
   # always builds, to test a branch. A passing run is a build check, not
   # acceptance (#1603).
   desktop-deb:
@@ -1774,6 +1794,7 @@ jobs:
     # dogfood-check.
     if: github.event_name == 'push' || contains(github.event.pull_request.labels.*.name, 'approval-path')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

@@ -39,10 +39,6 @@ import (
 // The entry routes and their policy are issue #710's (guest_policy.go);
 // conversion is #711's (ConvertGuest).
 
-// guestMigration is the number of the migration that adds guest visits: its
-// Go step is reportReservedGuestNames.
-const guestMigration = 31
-
 // Audit actions written by guest visits (design §7.3). None carries a client
 // address, a token or a code.
 const (
@@ -694,6 +690,13 @@ func (s *Store) EndGuestVisit(ctx context.Context, actor string, principalID int
 	)
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		runs = nil
+		if reason == schema.GuestEndOperator {
+			// The operator route guard asked manage_members; ask again under
+			// the write lock (G04). A guest ending its own visit does not.
+			if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+				return err
+			}
+		}
 		var err error
 		if ended, err = endGuestVisitTx(ctx, tx, actor, principalID, reason, now, &runs); err != nil {
 			return err

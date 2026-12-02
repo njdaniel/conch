@@ -614,31 +614,36 @@ func TestListPrincipals(t *testing.T) {
 func TestCreationAudit(t *testing.T) {
 	ctx := context.Background()
 	s := openTestStore(t)
-	p, err := s.CreatePrincipalAs(ctx, "principal:1", PrincipalAgent, "bot")
+	root, _, _, err := s.BootstrapOperator(ctx, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := principalActor(root.ID)
+	p, err := s.CreatePrincipalAs(ctx, actor, PrincipalAgent, "bot")
 	if err != nil {
 		t.Fatal(err)
 	}
 	e, err := s.LastAuditEvent(ctx, AuditPrincipalCreated)
-	if err != nil || e.Actor != "principal:1" || e.Subject != principalActor(p.ID) || e.Detail != "kind=agent" {
+	if err != nil || e.Actor != actor || e.Subject != principalActor(p.ID) || e.Detail != "kind=agent" {
 		t.Errorf("principal_created = %+v, %v", e, err)
 	}
 	if _, err := s.CreatePrincipalAs(ctx, "", PrincipalAgent, "nobody"); err == nil {
 		t.Error("a create with no actor was accepted")
 	}
-	ch, err := s.CreateChannelAs(ctx, "principal:1", "ops room", p.ID)
+	ch, err := s.CreateChannelAs(ctx, actor, "ops room", p.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e, err = s.LastAuditEvent(ctx, AuditChannelCreated)
-	if err != nil || e.Actor != "principal:1" || e.Subject != channelSubject(ch.ID) || e.Detail != `name="ops room"` {
+	if err != nil || e.Actor != actor || e.Subject != channelSubject(ch.ID) || e.Detail != `name="ops room"` {
 		t.Errorf("channel_created = %+v, %v", e, err)
 	}
 	// A refused create writes nothing.
 	rows := countRows(t, s, "audit_events")
-	if _, err := s.CreatePrincipalAs(ctx, "principal:1", PrincipalAgent, "BOT"); !errors.Is(err, ErrDuplicate) {
+	if _, err := s.CreatePrincipalAs(ctx, actor, PrincipalAgent, "BOT"); !errors.Is(err, ErrDuplicate) {
 		t.Errorf("duplicate = %v", err)
 	}
-	if _, err := s.CreateChannelAs(ctx, "principal:1", "ops room", p.ID); !errors.Is(err, ErrDuplicate) {
+	if _, err := s.CreateChannelAs(ctx, actor, "ops room", p.ID); !errors.Is(err, ErrDuplicate) {
 		t.Errorf("duplicate channel = %v", err)
 	}
 	if countRows(t, s, "audit_events") != rows {

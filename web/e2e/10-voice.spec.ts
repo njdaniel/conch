@@ -1931,13 +1931,21 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
   // the exact shape of each of Chromium's lines, with the join fallback
   // allowance in effect.
   test('a token LiveKit refreshes after the join is watched for, and the page logging it fails expectClean', async ({ browser }) => {
-    const a = await person(browser, 'alice');
+    // CreateRoom reuses an existing LiveKit room without resetting its
+    // departure timeout. Give this join a fresh channel so an earlier test's
+    // empty room cannot expire between the session answer and the handshake.
+    const channel = 'voice-token-refresh';
+    const made = await vw.api(vw.operator, 'POST', '/v0/channels', { name: channel });
+    expect(made.status).toBe(201);
+    const added = await vw.api(vw.operator, 'PUT', `/v1/channels/${channel}/members/${String(vw.alice.id)}`);
+    expect(added.status).toBe(204);
+    const a = await enter(browser, { ...vw, channel }, vw.alice);
     try {
       await a.watch.settled();
       const readJoin = await watchLiveKitJoin(a.page, vw);
       const voice = voiceRegion(a.page);
       await voice.getByRole('button', { name: 'Join voice' }).click();
-      await expect(voice).toContainText('Connected in', { timeout: 60_000 });
+      await expect(voice).toContainText(`Connected in #${channel}`, { timeout: 60_000 });
       await expect.poll(() => livekitTokens(a).length, { timeout: 30_000, message: 'a token LiveKit gave the page after the join' }).toBeGreaterThan(0);
       await a.watch.settled();
       // Only a successful /rtc fallback in this join can excuse the network
