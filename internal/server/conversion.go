@@ -303,6 +303,9 @@ func (s *Server) handleCreateConversionPermit(w http.ResponseWriter, r *http.Req
 		return
 	}
 	resp, err := s.store.CreateConversionPermit(ctx, auditActor(ctx), caller.ID, id, req, now)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrSignInLinkRequestInvalid):
 		// Validated above; the clock moved past a just-valid expiry.

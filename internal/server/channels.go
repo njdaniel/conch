@@ -39,6 +39,10 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		creatorID = caller.ID
 	}
 	channel, err := s.store.CreateChannelAs(ctx, auditActor(ctx), req.Name, creatorID)
+	caller, _ := callerFrom(ctx)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	if errors.Is(err, store.ErrDuplicate) {
 		writeError(w, http.StatusConflict, "channel_exists", channelExistsMessage)
 		return
