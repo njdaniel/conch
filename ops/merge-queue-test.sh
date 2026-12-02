@@ -21,19 +21,26 @@ fi
 mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
-# Stub gh. State files live in $GH_STUB.
+# Stub gh. State files live in $GH_STUB. FAIL_MATCH makes any call whose
+# arguments contain it fail.
 d=$GH_STUB
 echo "$*" >>"$d/calls.log"
 [[ -e $d/fail-all ]] && { echo "gh: boom" >&2; exit 1; }
+[[ -n ${FAIL_MATCH:-} && " $* " == *"$FAIL_MATCH"* ]] && { echo "gh: injected failure" >&2; exit 1; }
 args=" $* "
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"o/r"}' ;;
     "pr list") [[ -e $d/fail-list ]] && exit 1; cat "$d/prs.json" ;;
     "pr view")
-        if [[ -e $d/head-$3 ]]; then h=$(cat "$d/head-$3"); else h=$(jq -r --argjson n "$3" '.[]|select(.number==$n)|.headRefOid' "$d/prs.json"); fi
+        n=$3
+        c=0; [[ -e $d/viewc-$n ]] && c=$(cat "$d/viewc-$n"); c=$((c + 1)); echo $c >"$d/viewc-$n"
+        if [[ -e $d/view-$n-$c.json ]]; then cat "$d/view-$n-$c.json"; exit 0; fi
+        if [[ -e $d/head-$n ]]; then h=$(cat "$d/head-$n"); else h=$(jq -r --argjson n "$n" '.[]|select(.number==$n)|.headRefOid' "$d/prs.json"); fi
+        labels=$(jq -c --argjson n "$n" '.[]|select(.number==$n)|.labels' "$d/prs.json")
+        st=OPEN; [[ -e $d/state-$n ]] && st=$(cat "$d/state-$n")
         # A head that moves on its own after the first look.
-        if [[ -e $d/move-$3 ]]; then cat "$d/move-$3" >"$d/head-$3"; rm "$d/move-$3"; fi
-        echo "{\"headRefOid\":\"$h\"}" ;;
+        if [[ -e $d/move-$n ]]; then cat "$d/move-$n" >"$d/head-$n"; rm "$d/move-$n"; fi
+        echo "{\"state\":\"$st\",\"baseRefName\":\"main\",\"headRefOid\":\"$h\",\"labels\":$labels}" ;;
     "pr merge") [[ -e $d/merge-fails ]] && { echo "head branch was modified" >&2; exit 1; }; exit 0 ;;
     "pr comment" | "pr edit") exit 0 ;;
     "api "*)
@@ -42,14 +49,25 @@ case "$1 $2" in
         case $path in
             repos/o/r/labels/merge-queue) [[ -e $d/no-label ]] && exit 1; echo '{}' ;;
             */branches/main/protection/required_status_checks) cat "$d/required.json" ;;
+            repos/o/r/branches/main) t=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; [[ -e $d/main-tip ]] && t=$(cat "$d/main-tip"); echo "{\"commit\":{\"sha\":\"$t\"}}" ;;
             */issues/*/timeline) f="$d/timeline-$(basename "$(dirname "$path")")"; [[ -e $f ]] && cat "$f" || echo '[]' ;;
-            */compare/main...*) sha=${path##*...}; b=0; [[ -e $d/behind-$sha ]] && b=$(cat "$d/behind-$sha"); echo "{\"behind_by\":$b}" ;;
+            */compare/main...*)
+                sha=${path##*...}; b=0
+                if [[ -e $d/behind-$sha ]]; then
+                    b=$(head -1 "$d/behind-$sha")
+                    [[ $(wc -l <"$d/behind-$sha") -gt 1 ]] && sed -i 1d "$d/behind-$sha"
+                fi
+                echo "{\"behind_by\":$b}" ;;
             */pulls/*/update-branch)
                 [[ $args == *" -X PUT "* ]] || exit 1
                 n=$(basename "$(dirname "$path")")
                 [[ -e $d/update-fails ]] && { echo "merge conflict" >&2; exit 1; }
                 cp "$d/after-update-$n" "$d/head-$n"; echo '{}' ;;
             */commits/*/check-runs) sha=$(basename "$(dirname "$path")"); cat "$d/checks-$sha.json" ;;
+            */commits/*)
+                sha=${path##*/}
+                if [[ -e $d/commit-$sha.json ]]; then cat "$d/commit-$sha.json"
+                else echo '{"commit":{"committer":{"date":"2026-12-01T09:00:00Z"}},"parents":[]}'; fi ;;
             *) echo "stub gh: unhandled api $path" >&2; exit 1 ;;
         esac ;;
     *) echo "stub gh: unhandled: $*" >&2; exit 1 ;;
@@ -71,7 +89,7 @@ new_world() {
 }
 # pr N SHA [labels...]: add a PR to the queue.
 pr() {
-    local n=$1 sha=$2 labels=$3
+    local n=$1 sha=$2 labels=merge-queue${3:+,$3}
     local cur='[]'
     [[ -e $GH_STUB/prs.json ]] && cur=$(cat "$GH_STUB/prs.json")
     jq --argjson n "$n" --arg s "$sha" --arg l "$labels" '. + [{number:$n, headRefOid:$s, labels:([$l|split(",")[]|select(.!="")|{name:.}])}]' <<<"$cur" >"$GH_STUB/prs.json"
@@ -89,7 +107,7 @@ checks() {
 }
 green() { checks "$1" check:completed:success gate:completed:success; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
-run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r "$mq" "$@" 2>&1) || rc=$?; }
+run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
 log() { cat "$GH_STUB/calls.log"; }
 expect() { # expect DESCRIPTION CONDITION...
     local desc=$1
@@ -99,6 +117,11 @@ expect() { # expect DESCRIPTION CONDITION...
 called() { log | grep -qF -- "$1"; }
 not_called() { ! log | grep -qF -- "$1"; }
 no_rerun() { ! log | grep -Eqi 'rerun|run rerun|workflow run|actions/runs|check-suites'; }
+
+child() { # child SHA PARENT1 PARENT2
+    echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"}},\"parents\":[{\"sha\":\"$2\"},{\"sha\":\"$3\"}]}" >"$GH_STUB/commit-$1.json"
+}
+MT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
 # 1. Green: merge with the head pinned, no re-run.
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
@@ -140,17 +163,17 @@ expect "ap: exit 0" test "$rc" = 0
 
 # 5. Approval-path with --authorized: merged, comment names the authorization.
 new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
-run --authorized 20
+run --authorized "20@$S1"
 expect "ap authorized: merged pinned" called "pr merge 20 --repo o/r --merge --match-head-commit $S1"
-expect "ap authorized: comment names it" called "--authorized 20"
+expect "ap authorized: comment names it" called "--authorized 20@$S1"
 # 5b. --authorized for another PR does not authorize this one.
 new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
-run --authorized 21
+run --authorized "21@$S1"
 expect "ap other authorized: not merged" not_called "pr merge"
 
 # 6. Behind branch: updated from main first, then merged on the new head.
 new_world; pr 10 $S1 ""; echo 3 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"
-green $S2; labeled 10 2026-12-01T10:00:00Z
+green $S2; labeled 10 2026-12-01T10:00:00Z; child $S2 $S1 $MT
 run
 expect "behind: update-branch called" called "api -X PUT repos/o/r/pulls/10/update-branch -f expected_head_sha=$S1"
 expect "behind: merged on the new head" called "pr merge 10 --repo o/r --merge --match-head-commit $S2"
@@ -236,8 +259,195 @@ run
 expect "no required checks: refuses" test "$rc" = 1
 expect "no required checks: nothing merged" not_called "pr merge"
 
+# 15. Stale labels: re-read right before waiting and right before merging.
+# pr view call numbers per PR: 1 start, 2 first poll, 3 pre-merge recheck.
+view() { # view N CALL STATE HEAD LABELS-JSON
+    printf '{"state":"%s","baseRefName":"main","headRefOid":"%s","labels":%s}' "$3" "$4" "$5" >"$GH_STUB/view-$1-$2.json"
+}
+new_world; pr 10 $S1 "merge-queue"; green $S1; labeled 10 2026-12-01T10:00:00Z
+view 10 3 OPEN $S1 '[{"name":"merge-queue"},{"name":"approval-path"}]'
+run
+expect "approval-path added before merge: not merged" not_called "pr merge"
+expect "approval-path added before merge: not unlabeled" not_called "pr edit"
+new_world; pr 10 $S1 "merge-queue"; green $S1; labeled 10 2026-12-01T10:00:00Z
+view 10 3 OPEN $S1 '[]'
+run
+expect "label removed before merge: not merged" not_called "pr merge"
+new_world; pr 10 $S1 "merge-queue"; checks $S1 check:in_progress: gate:completed:success; labeled 10 2026-12-01T10:00:00Z
+view 10 2 OPEN $S1 '[{"name":"approval-path"},{"name":"merge-queue"}]'
+run
+expect "approval-path added while waiting: not merged" not_called "pr merge"
+new_world; pr 10 $S1 "merge-queue"; green $S1; labeled 10 2026-12-01T10:00:00Z
+view 10 3 CLOSED $S1 '[{"name":"merge-queue"}]'
+run
+expect "closed before merge: not merged" not_called "pr merge"
+new_world; pr 10 $S1 "merge-queue"; green $S1; labeled 10 2026-12-01T10:00:00Z
+echo '{"state":"OPEN","baseRefName":"develop","headRefOid":"'$S1'","labels":[{"name":"merge-queue"}]}' >"$GH_STUB/view-10-3.json"
+run
+expect "base changed before merge: not merged" not_called "pr merge"
+new_world; pr 10 $S1 "merge-queue"; green $S1; labeled 10 2026-12-01T10:00:00Z
+view 10 3 OPEN $S3 '[{"name":"merge-queue"}]'
+run
+expect "head moved right before merge: not merged" not_called "pr merge"
+expect "head moved right before merge: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
+
+# 16. Approval bound to a head: a push after the label refuses the PR.
+new_world; pr 10 $S1 ""; green $S1
+echo '[{"event":"labeled","label":{"name":"merge-queue"},"created_at":"2026-12-01T10:00:00Z"},{"event":"committed","committer":{"date":"2026-12-01T10:30:00Z"}}]' >"$GH_STUB/timeline-10"
+run
+expect "commit after label: not merged" not_called "pr merge"
+expect "commit after label: says why and unlabels" called "the review approved an older head"
+expect "commit after label: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
+new_world; pr 10 $S1 ""; green $S1
+echo '[{"event":"labeled","label":{"name":"merge-queue"},"created_at":"2026-12-01T10:00:00Z"},{"event":"head_ref_force_pushed","created_at":"2026-12-01T10:30:00Z"}]' >"$GH_STUB/timeline-10"
+run
+expect "force-push after label: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+echo '{"commit":{"committer":{"date":"2026-12-01T11:00:00Z"}},"parents":[]}' >"$GH_STUB/commit-$S1.json"
+run
+expect "head commit dated after label: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; green $S1; echo '[]' >"$GH_STUB/timeline-10"
+run
+expect "no label event: not merged" not_called "pr merge"
+# A label re-added after a later push is fresh again.
+new_world; pr 10 $S1 ""; green $S1
+echo '[{"event":"committed","committer":{"date":"2026-12-01T10:30:00Z"}},{"event":"labeled","label":{"name":"merge-queue"},"created_at":"2026-12-01T09:00:00Z"},{"event":"labeled","label":{"name":"merge-queue"},"created_at":"2026-12-01T11:00:00Z"}]' >"$GH_STUB/timeline-10"
+run
+expect "label re-added after the push: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+
+# 17. Authorization names a head.
+new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S3"
+expect "authorized other head: not merged" not_called "pr merge"
+expect "authorized other head: reported" grep -q "needs Nick" <<<"$out"
+# An authorized head that is behind main is updated; the child is covered.
+new_world; pr 20 $S1 "approval-path"; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"; green $S2
+echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"}},\"parents\":[{\"sha\":\"$S1\"},{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}" >"$GH_STUB/commit-$S2.json"
+labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "authorized head updated: child merged" called "pr merge 20 --repo o/r --merge --match-head-commit $S2"
+
+# 18. update-branch result must be a merge of the old head and main's tip.
+new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+child $S2 $S1 $MT
+run
+expect "good merge commit: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S2"
+new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+child $S2 $S1 $S4
+run
+expect "second parent is not main's tip: not merged" not_called "pr merge"
+expect "second parent is not main's tip: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
+new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+child $S2 $S4 $MT
+run
+expect "first parent is not the old head: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+echo '{"commit":{"committer":{"date":"2026-12-01T12:00:00Z"}},"parents":[{"sha":"'$S1'"}]}' >"$GH_STUB/commit-$S2.json"
+run
+expect "single-parent head after update: not merged" not_called "pr merge"
+
+# 19. Fail closed: an error at any stage merges nothing.
+inject() { # inject MATCH DESCRIPTION
+    new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+    FAIL_MATCH=$1 run
+    expect "gh error at $2: nothing merged" not_called "pr merge"
+    expect "gh error at $2: exit 1" test "$rc" = 1
+}
+inject "pr view" "pr view"
+inject "/compare/" "compare"
+inject "/check-runs" "check-runs"
+inject "/timeline" "timeline"
+inject "required_status_checks" "protection"
+inject "/commits/$S1" "head commit"
+inject "labels/merge-queue" "label lookup"
+# Malformed output at each stage.
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z; echo 'not json' >"$GH_STUB/view-10-1.json"
+run
+expect "garbage pr view: nothing merged, exit 1" bash -c "[ $rc = 1 ]"
+expect "garbage pr view: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; echo '{"check_runs":"x"}' >"$GH_STUB/checks-$S1.json"
+run
+expect "garbage check-runs: exit 1" test "$rc" = 1
+expect "garbage check-runs: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; echo '{"message":"odd"}' >"$GH_STUB/checks-$S1.json"
+run
+expect "check-runs without check_runs: exit 1" test "$rc" = 1
+new_world; pr 10 $S1 ""; green $S1; echo '{"labels":[]}' >"$GH_STUB/timeline-10"
+run
+expect "garbage timeline: exit 1 and not merged" bash -c "[ $rc = 1 ] && ! grep -q 'pr merge' '$GH_STUB/calls.log'"
+# An error in a helper that the old code ran with errexit off: a broken awk, cut, sort or paste.
+new_world; pr 10 $S1 ""; checks $S1 check:completed:failure gate:in_progress:; labeled 10 2026-12-01T10:00:00Z
+mkdir -p "$tmp/bad"
+for t in awk paste cut sort; do printf '#!/bin/sh\nexit 1\n' >"$tmp/bad/$t"; chmod +x "$tmp/bad/$t"; done
+rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
+expect "broken helper tools: nothing merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+printf '#!/bin/sh\nexit 1\n' >"$tmp/bad/jq"; chmod +x "$tmp/bad/jq"
+rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
+expect "broken jq: exit 1, nothing merged" bash -c "[ $rc != 0 ] && ! grep -q 'pr merge' '$GH_STUB/calls.log'"
+rm -f "$tmp/bad/jq"
+
+# 20. Same-named runs and skipped required checks.
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:failure check:completed:success gate:completed:success
+run
+expect "older red same-named required run: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success web-e2e:completed:failure web-e2e:completed:success
+run
+expect "older red same-named other run: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:skipped gate:completed:success
+run
+expect "skipped required check: not merged" not_called "pr merge"
+expect "skipped required check: named" called "check (skipped)"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed: gate:completed:success
+run
+expect "completed run with no conclusion: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+{ echo '{"check_runs":[{"id":1,"name":"check","status":"completed","conclusion":"success"},{"id":2,"name":"gate","status":"completed","conclusion":"success"}]}'; echo '{"check_runs":[{"id":3,"name":"web-e2e","status":"completed","conclusion":"failure"}]}'; } >"$GH_STUB/checks-$S1.json"
+run
+expect "failure on page 2: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+jq -n '{check_runs:[{id:1,name:"check",status:"completed",conclusion:"success"},{id:2,name:"gate",status:"completed",conclusion:"success"},{id:3,name:"x\nok\t@njdaniel `y`",status:"completed",conclusion:"failure"}]}' >"$GH_STUB/checks-$S1.json"
+run
+expect "odd check name: not merged" not_called "pr merge"
+expect "odd check name: no mention or backtick in the comment" bash -c "! grep 'pr comment' '$GH_STUB/calls.log' | grep -q '@njdaniel'"
+
+# 21. Main moves mid-wait: update again and re-wait, or skip.
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; green $S1; green $S2
+printf '0\n2\n2\n' >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; child $S2 $S1 $MT
+run
+expect "main moved mid-wait: updated again" called "update-branch -f expected_head_sha=$S1"
+expect "main moved mid-wait: merged the new head" called "pr merge 10 --repo o/r --merge --match-head-commit $S2"
+expect "main moved mid-wait: never merged the old head" not_called "--match-head-commit $S1"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; green $S1
+printf '0\n2\n2\n' >"$GH_STUB/behind-$S1"; : >"$GH_STUB/update-fails"
+run
+expect "main moved mid-wait, conflict: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; green $S1
+printf '0\n2\n2\n' >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; child $S2 $S1 $MT; green $S2
+printf '3\n3\n3\n3\n' >"$GH_STUB/behind-$S2"
+run
+expect "main never settles: not merged" not_called "pr merge"
+
+# 22. behind_by is validated before arithmetic.
+# shellcheck disable=SC2016  # the literal $( is the point
+for bad in '"a[$(touch '"$tmp"'/pwned)]"' -1 1.5 '"x"' null; do
+    new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+    printf '%s' "$bad" >"$GH_STUB/behind-$S1"
+    run --dry-run
+    expect "bad behind_by $bad (dry-run): exit 1" test "$rc" = 1
+    run
+    expect "bad behind_by $bad: not merged" not_called "pr merge"
+    expect "bad behind_by $bad: nothing executed" test ! -e "$tmp/pwned"
+done
+
 # 14. Bad usage.
 new_world
+run --authorized 20
+expect "bad --authorized (no SHA): exit 2" test "$rc" = 2
 run --authorized x
 expect "bad --authorized: exit 2" test "$rc" = 2
 
