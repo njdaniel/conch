@@ -311,3 +311,14 @@ the next review posts its own report. `conchd` knows nothing of the timer
 | stale-lease push failure | #32, #37 | someone moved the branch — fetch and inspect, never retry blind |
 | ungated external-automation merges | #59 (reopened a real panic + broken lint config), #61 (verified post-merge only), #63 (MCP-only parity regression caught at gate) | externally-originated PRs get the five-gate review + `gate:reviewed` label before merge, enforced by `process-checks.yml` |
 | concurrent automation clobbering a shared branch | #60 (overwritten mid-fix three times, one non-compiling push) | never push to a branch whose automation may still be running |
+
+## Merge queue
+
+`ops/merge-queue.sh` (issue #2368, ADR-019 Decision 2) replaces the hand loop "watch the checks, merge if none failed". Its header comment is the reference; in short:
+
+- **Approved** means the PR carries the label `merge-queue`. Every PR is authored by the owner's account, so GitHub cannot record an approving review; the principal adds the label after an independent review. The label must already exist in the repository: the script creates none and stops if it is missing.
+- **Order:** oldest `merge-queue` label event first (from the issue timeline), PR number as the fallback.
+- **Each PR:** update from main if behind (GitHub update-branch, a merge, never a force-push), wait for every required check to pass and every other check run to finish without failure on the new head SHA, then `gh pr merge --merge --match-head-commit <sha>`. On a red check, conflict, moved head or timeout it comments why, removes the label and moves on. It never re-runs a job.
+- **Approval-path PRs** are only reported as ready for Nick. `--authorized <n>` (repeatable) records his explicit authorization of that one PR; the merge comment names it.
+- `--dry-run` prints the plan and changes nothing; `--once` handles one PR; `--timeout` is per PR. Any gh or jq error stops the run without merging.
+- `strict: true` branch protection is applied by the principal after this script's review; it is not set by the script. Tests: `make merge-queue-test` (part of `make check`).
