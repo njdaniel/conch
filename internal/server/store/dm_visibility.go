@@ -962,11 +962,11 @@ func (s *Store) DMFileVisibleTo(ctx context.Context, viewer, convID, fileID int6
 	return out, err
 }
 
-// The three functions below are the system and owner-only reads of dm_files
-// that the pending-upload quota and expiry need (#2292). None returns a file
-// to anyone: they count an uploader's own pending rows, delete pending rows
-// no message carries, and say whether a blob is still named. They live here
-// because this is the only file that reads DM rows.
+// The functions below are the system and owner-only reads of dm_files that
+// the upload quotas and expiry need (#2292, #2323). None returns a file to
+// anyone: they count an uploader's own rows, delete pending rows no message
+// carries, and say whether a blob is still named. They live here because this
+// is the only file that reads DM rows.
 
 // dmPendingUploadsTx is how many DM files uploader holds that no message
 // carries, and their bytes.
@@ -978,20 +978,35 @@ func dmPendingUploadsTx(ctx context.Context, q execer, uploader int64) (count, b
 	return count, bytes, nil
 }
 
+// dmTotalUploadBytesTx is how many bytes uploader holds in DM files, attached
+// and pending.
+func dmTotalUploadBytesTx(ctx context.Context, q execer, uploader int64) (bytes int64, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(size), 0) FROM dm_files WHERE uploader_id = ?`, uploader).Scan(&bytes); err != nil {
+		return 0, fmt.Errorf("store: count DM upload bytes of principal %d: %w", uploader, err)
+	}
+	return bytes, nil
+}
+
 // dmExpirePendingTx deletes the DM files created before cutoffMs that no
-// message carries, and returns the hashes of their bytes and how many went.
-func dmExpirePendingTx(ctx context.Context, q execer, cutoffMs int64) (hashes []string, rows int64, err error) {
-	found, err := q.QueryContext(ctx, `SELECT DISTINCT sha256 FROM dm_files WHERE message_id IS NULL AND created_at < ?`, cutoffMs)
+// message carries, audits each one at now, and returns the hashes of their
+// bytes and how many went.
+func dmExpirePendingTx(ctx context.Context, q execer, cutoffMs int64, now time.Time) (hashes []string, rows int64, err error) {
+	type expiredFile struct {
+		conversation, id, size int64
+		sha256                 string
+	}
+	var expired []expiredFile
+	found, err := q.QueryContext(ctx, `SELECT conversation_id, sequence, size, sha256 FROM dm_files WHERE message_id IS NULL AND created_at < ? ORDER BY id`, cutoffMs)
 	if err != nil {
 		return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
 	}
 	for found.Next() {
-		var h string
-		if err := found.Scan(&h); err != nil {
+		var f expiredFile
+		if err := found.Scan(&f.conversation, &f.id, &f.size, &f.sha256); err != nil {
 			_ = found.Close()
 			return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
 		}
-		hashes = append(hashes, h)
+		expired = append(expired, f)
 	}
 	if err := found.Close(); err != nil {
 		return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
@@ -1002,6 +1017,17 @@ func dmExpirePendingTx(ctx context.Context, q execer, cutoffMs int64) (hashes []
 	}
 	if rows, err = res.RowsAffected(); err != nil {
 		return nil, 0, fmt.Errorf("store: delete expired DM uploads: %w", err)
+	}
+	seen := make(map[string]bool, len(expired))
+	for _, f := range expired {
+		if !seen[f.sha256] {
+			hashes = append(hashes, f.sha256)
+			seen[f.sha256] = true
+		}
+		if err := appendAuditEventTx(ctx, q, hostActor, AuditFileExpired, fmt.Sprintf("dm_file:%d:%d", f.conversation, f.id),
+			fmt.Sprintf("conversation=%d size=%d sha256=%s", f.conversation, f.size, f.sha256), now); err != nil {
+			return nil, 0, err
+		}
 	}
 	return hashes, rows, nil
 }

@@ -106,3 +106,34 @@ func TestParseServeArgsPendingUploads(t *testing.T) {
 		})
 	}
 }
+
+func TestParseServeArgsMaxTotalUploadBytes(t *testing.T) {
+	tests := []struct {
+		name    string
+		args    []string
+		env     string
+		want    int64
+		wantErr bool
+	}{
+		{"default", nil, "", server.DefaultMaxTotalUploadBytes, false},
+		{"flag", []string{"--max-total-upload-bytes", "1000"}, "", 1000, false},
+		{"env", nil, "2048", 2048, false},
+		{"flag beats env", []string{"--max-total-upload-bytes=5"}, "2048", 5, false},
+		{"zero is no cap", []string{"--max-total-upload-bytes=0"}, "", 0, false},
+		{"negative flag", []string{"--max-total-upload-bytes=-1"}, "", 0, true},
+		{"negative env", nil, "-1", 0, true},
+		{"garbage env", nil, "lots", 0, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("CONCHD_MAX_TOTAL_UPLOAD_BYTES", tt.env)
+			opts, err := parseServeArgs(append([]string{"--data", t.TempDir()}, tt.args...))
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err == nil && opts.maxTotalUploadBytes != tt.want {
+				t.Errorf("maxTotalUploadBytes = %d, want %d", opts.maxTotalUploadBytes, tt.want)
+			}
+		})
+	}
+}
