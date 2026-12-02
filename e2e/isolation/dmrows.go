@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -337,20 +338,51 @@ func (w *world) checkDMParticipantRefused(m *member, want answer) error {
 
 // liveDMSignIn checks a self-issued sign-in can read Ann's fixture before it
 // is revoked. The act-as credential cannot read even on that same account.
+// The self-made credential keeps the fixture and Ann's call history after renewal.
 func (w *world) liveDMSignIn(ann *member) (*member, error) {
 	session, err := w.signIn(w.newcomer("Ann's DM sign-in"), ann.name, ann.id, joinPassword)
 	if err != nil {
 		return nil, err
 	}
 	w.registerMember(session)
-	var history schema.ListDMMessagesResponseV1
-	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID)+"?order=asc&limit=1", nil, &history); err != nil {
+	if err := w.checkDMFixture(session); err != nil {
 		return nil, err
 	}
-	if len(history.Messages) != 1 || history.Messages[0].ID != w.a.dmMessageID || history.Messages[0].Body != w.aName("word-dm") {
-		return nil, fmt.Errorf("the live sign-in of Ann did not read the fixture message in her conversation")
+	callsBefore, err := w.ownCallHistory(session)
+	if err != nil {
+		return nil, fmt.Errorf("the self-made sign-in before renewal: %w", err)
+	}
+	// Password sign-ins are renewable, and public issuance cannot make a
+	// self-made fixed-expiry credential. Clear only renew_ms on this real
+	// sign-in, leaving its bearer, id, expiry and self-made provenance intact.
+	if err := w.underDB("UPDATE credentials SET renew_ms = NULL WHERE id = ?", session.credID); err != nil {
+		return nil, fmt.Errorf("make Ann's self-made sign-in fixed-expiry: %w", err)
+	}
+	if err := w.renewCredential(session, session.expiresAt.Time().Add(time.Hour)); err != nil {
+		return nil, fmt.Errorf("renew Ann's self-made sign-in: %w", err)
+	}
+	if err := w.checkDMFixture(session); err != nil {
+		return nil, fmt.Errorf("the renewed self-made sign-in: %w", err)
+	}
+	callsAfter, err := w.ownCallHistory(session)
+	if err != nil {
+		return nil, fmt.Errorf("the renewed self-made sign-in: %w", err)
+	}
+	if !bytes.Equal(callsAfter, callsBefore) {
+		return nil, fmt.Errorf("the call history changed when Ann's self-made credential was renewed")
 	}
 	return session, nil
+}
+
+func (w *world) checkDMFixture(session *member) error {
+	var history schema.ListDMMessagesResponseV1
+	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID)+"?order=asc&limit=1", nil, &history); err != nil {
+		return err
+	}
+	if len(history.Messages) != 1 || history.Messages[0].ID != w.a.dmMessageID || history.Messages[0].Body != w.aName("word-dm") {
+		return fmt.Errorf("the live sign-in of Ann did not read the fixture message in her conversation")
+	}
+	return nil
 }
 
 // checkDMOpen is the open row's own check: the answer is a valid response, the

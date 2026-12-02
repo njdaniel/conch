@@ -32,11 +32,12 @@ import (
 
 // member is a person or agent with a credential.
 type member struct {
-	name   string
-	id     int64
-	token  string
-	credID int64
-	api    api
+	name      string
+	id        int64
+	token     string
+	credID    int64
+	expiresAt *schema.Timestamp
+	api       api
 	// mayInvite is whether an operator let them invite.
 	mayInvite bool
 	// password is whether they chose one: everyone who joined through an
@@ -57,6 +58,9 @@ type group struct {
 	chanIDs  []int64
 	people   []*member // humans, in the order they joined
 	agent    *member
+	// fixedCredential is Ann's fixed-expiry act-as credential (A only), the
+	// matrix's renewal target.
+	fixedCredential *member
 	// hidden is a principal the operator made and hid (A only): the
 	// community directory lists it to no one, and a manager's add of it is
 	// the one 404 of a principal never issued. Its id and the name it was
@@ -243,6 +247,11 @@ func (w *world) buildGroups() error {
 		}
 		w.a.people = append(w.a.people, m)
 	}
+	fixed, err := w.secondCredential(w.a.people[0])
+	if err != nil {
+		return fmt.Errorf("issue Ann's fixed-expiry credential: %w", err)
+	}
+	w.a.fixedCredential = fixed
 
 	// B: the operator's member link landing in B's channels brings bea, who
 	// may invite, as every member may; bea's own member link brings bob. A

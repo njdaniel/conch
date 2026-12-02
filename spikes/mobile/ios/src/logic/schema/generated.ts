@@ -3703,6 +3703,15 @@ export const createCredentialRequestV1 = object<CreateCredentialRequestV1>({
   renew_lifetime_seconds: optional(int),
 });
 
+// schema.RenewCredentialRequestV1
+export interface RenewCredentialRequestV1 {
+  expires_at: string;
+}
+
+export const renewCredentialRequestV1 = object<RenewCredentialRequestV1>({
+  expires_at: timestamp,
+});
+
 // schema.CreateCredentialResponseV1
 export interface CreateCredentialResponseV1 {
   credential: CredentialV1;

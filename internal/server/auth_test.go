@@ -153,6 +153,7 @@ var routePermissions = map[string]schema.Permission{
 	"DELETE /v1/sign-in-links/{id}":                                   schema.PermManageMembers,
 	"POST /v1/principals/{id}/credentials":                            schema.PermActAsMembers,
 	"POST /v1/credentials/{credential_id}/rotate":                     schema.PermActAsMembers,
+	"POST /v1/credentials/{credential_id}/renew":                      schema.PermActAsMembers,
 	"POST /v1/hooks":                                                  schema.PermActAsMembers,
 	"POST /v1/principals/{id}/sign-in-links":                          schema.PermActAsMembers,
 	"POST /v0/channels":                                               schema.PermManageChannels,
@@ -421,6 +422,7 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/principals/{id}/credentials":                                                 {classPerm, "/v1/principals/1/credentials", `{}`, 400},
 	"GET /v1/principals/{id}/credentials":                                                  {classPerm, "/v1/principals/1/credentials", "", 200},
 	"POST /v1/credentials/{credential_id}/rotate":                                          {classPerm, "/v1/credentials/9999/rotate", "", 404},
+	"POST /v1/credentials/{credential_id}/renew":                                           {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
 	"DELETE /v1/credentials/{credential_id}":                                               {classPerm, "/v1/credentials/9999", "", 404},
 	// Signing out (issue #439) revokes the caller's own credential, so the
 	// role matrix sends it from a fixture of its own (special-cased below).

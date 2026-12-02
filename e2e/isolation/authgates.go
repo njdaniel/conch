@@ -146,7 +146,7 @@ func (w *world) signIn(a api, name string, id int64, password string) (*member, 
 	if login.Next != schema.LoginNextSignedIn || login.Principal == nil || login.Principal.ID != id || login.Credential == nil {
 		return nil, fmt.Errorf("%s signing in answered %s", name, login.Next)
 	}
-	m := &member{name: name, id: id, token: login.Token, credID: login.Credential.ID, password: true, addr: a.addr}
+	m := &member{name: name, id: id, token: login.Token, credID: login.Credential.ID, expiresAt: login.Credential.ExpiresAt, password: true, addr: a.addr}
 	m.api = w.as(m)
 	return m, nil
 }

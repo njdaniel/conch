@@ -62,6 +62,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		"GET /v1/principals/{id}/manifest",
 		"POST /v1/principals/{id}/credentials",
 		"POST /v1/credentials/{credential_id}/rotate",
+		"POST /v1/credentials/{credential_id}/renew",
 		"POST /v1/hooks",
 		"POST /v1/principals/{id}/sign-in-links",
 		"POST /v1/principals/hide",

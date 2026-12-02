@@ -144,9 +144,12 @@ func (r row) wantFor(prober *member) answer {
 func aChannel(w *world) subject {
 	return subject{kind: "channel", name: w.a.channels[0], id: w.a.chanIDs[0]}
 }
-func aMember(w *world) subject       { return subject{kind: "principal", id: w.a.people[0].id} }
-func aAgent(w *world) subject        { return subject{kind: "principal", id: w.a.agent.id} }
-func aCredential(w *world) subject   { return subject{kind: "credential", id: w.a.people[0].credID} }
+func aMember(w *world) subject     { return subject{kind: "principal", id: w.a.people[0].id} }
+func aAgent(w *world) subject      { return subject{kind: "principal", id: w.a.agent.id} }
+func aCredential(w *world) subject { return subject{kind: "credential", id: w.a.people[0].credID} }
+func aFixedCredential(w *world) subject {
+	return subject{kind: "credential", id: w.a.fixedCredential.credID}
+}
 func aMessage(w *world) subject      { return subject{kind: "message", id: w.a.root} }
 func aFile(w *world) subject         { return subject{kind: "file", id: w.a.fileID} }
 func aNet(w *world) subject          { return subject{kind: "net", name: w.a.netName, id: w.a.netID} }
@@ -723,6 +726,11 @@ func coreMatrixRows() []row {
 		operator("POST /v1/credentials/{credential_id}/rotate", "rotates an A member's credential", aCredential, func(_ *world, s subject) probe {
 			return post("/v1/credentials/"+id(s.id)+"/rotate", nil)
 		}),
+		{route: "POST /v1/credentials/{credential_id}/renew", what: "renews an A member's fixed-expiry credential", pick: aFixedCredential, want: operatorOnly,
+			after: func(w *world, _ api) error { return w.checkCredentialExpiry(w.a.fixedCredential) },
+			probe: func(_ *world, s subject) probe {
+				return post("/v1/credentials/"+id(s.id)+"/renew", schema.RenewCredentialRequestV1{ExpiresAt: schema.NewTimestamp(time.Now().Add(3 * time.Hour))})
+			}},
 		operator("DELETE /v1/credentials/{credential_id}", "revokes an A member's credential", aCredential, func(_ *world, s subject) probe {
 			return del("/v1/credentials/" + id(s.id))
 		}),

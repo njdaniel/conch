@@ -200,6 +200,7 @@ func TestAdministrationRouteMatrix(t *testing.T) {
 		{"issue a credential", "POST", fmt.Sprintf("/v1/principals/%d/credentials", f.cand.ID), `{}`, "", operatorRoute(bad)},
 		{"list credentials", "GET", fmt.Sprintf("/v1/principals/%d/credentials", f.cand.ID), "", "", operatorRoute(ok)},
 		{"rotate a credential", "POST", "/v1/credentials/999999/rotate", "", "", operatorRoute(want{http.StatusNotFound, "credential_not_found", false})},
+		{"renew a credential", "POST", "/v1/credentials/999999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, "", operatorRoute(want{http.StatusNotFound, "credential_not_found", false})},
 		{"revoke a credential", "DELETE", "/v1/credentials/999999", "", "", operatorRoute(want{http.StatusNotFound, "credential_not_found", false})},
 		{"disable a principal", "POST", "/v1/principals/999999/disable", "", "", operatorRoute(want{http.StatusNotFound, "principal_not_found", false})},
 		{"enable a principal", "POST", "/v1/principals/999999/enable", "", "", operatorRoute(want{http.StatusNotFound, "principal_not_found", false})},
@@ -289,6 +290,11 @@ func TestOwnerProtection(t *testing.T) {
 	if _, err := f.srv.store.SetRole(ctx, "system", f.root.ID, linkHolder.ID, store.RoleOperator, &yes); err != nil {
 		t.Fatal(err)
 	}
+	fixedExpiry := time.Now().Add(time.Hour)
+	fixed, _, err := f.srv.store.CreateCredential(ctx, "system", target.ID, "fixed", &fixedExpiry)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	id := target.ID
 	t.Run("store rechecks the owner mark in credential and hook transactions", func(t *testing.T) {
@@ -314,6 +320,7 @@ func TestOwnerProtection(t *testing.T) {
 		{"issue a credential", "POST", fmt.Sprintf("/v1/principals/%d/credentials", id), `{"label":"made by a test"}`, ""},
 		{"list credentials", "GET", fmt.Sprintf("/v1/principals/%d/credentials", id), "", ""},
 		{"rotate a credential", "POST", fmt.Sprintf("/v1/credentials/%d/rotate", f.own2CredID), "", "credential_not_found"},
+		{"renew a credential", "POST", fmt.Sprintf("/v1/credentials/%d/renew", fixed.ID), `{"expires_at":"2100-01-01T00:00:00.000Z"}`, "credential_not_found"},
 		{"create a hook", "POST", "/v1/hooks", fmt.Sprintf(`{"channel":"general","principal":%d}`, id), ""},
 		{"revoke a hook", "DELETE", fmt.Sprintf("/v1/hooks/%d", hookID), "", "hook_not_found"},
 		{"disable invitees", "POST", fmt.Sprintf("/v1/principals/%d/disable-invitees", id), `{"dry_run":true}`, ""},
