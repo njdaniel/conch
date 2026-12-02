@@ -1260,30 +1260,48 @@ func setRecentAuthTx(ctx context.Context, tx execer, credentialID int64, until t
 // enabled, of the present generation and full scope) and its proof has not
 // run out. It is what a route of the re-authentication class asks; making a
 // device link (#712) asks it again inside its transaction (recentAuthTx).
+// The same transactional check applies when a kept sign-in decides a gated
+// approval or dismisses a kept sign-in notice.
 // An unknown credential is false, with no error.
 func (s *Store) RecentAuthStands(ctx context.Context, credentialID int64, now time.Time) (bool, error) {
-	_, stands, err := recentAuthTx(ctx, s.db, credentialID, now)
+	_, _, stands, err := recentAuthTx(ctx, s.db, credentialID, now)
 	return stands, err
 }
 
-// recentAuthTx is RecentAuthStands on tx, and also says whose the credential
-// is (0 for an unknown one), so a write that needs the proof
-// (CreateDeviceLink) checks it, and that it is the caller's, inside its own
-// transaction.
-func recentAuthTx(ctx context.Context, tx execer, credentialID int64, now time.Time) (owner int64, stands bool, err error) {
+// recentAuthTx is RecentAuthStands on tx, and also says whether the credential
+// is kept and whose it is (0 for an unknown one), so a write that needs the
+// proof (CreateDeviceLink) checks it, and that it is the caller's, inside its
+// own transaction.
+func recentAuthTx(ctx context.Context, tx execer, credentialID int64, now time.Time) (owner int64, kept, stands bool, err error) {
 	err = tx.QueryRowContext(ctx,
-		`SELECT c.principal_id, c.recent_auth_until IS NOT NULL AND c.recent_auth_until > ?
+		`SELECT c.principal_id, c.kept, c.recent_auth_until IS NOT NULL AND c.recent_auth_until > ?
 		        AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)
+		        AND (c.idle_ms IS NULL OR COALESCE(c.last_used_at, c.created_at) + c.idle_ms > ?)
 		        AND p.disabled_at IS NULL AND `+currentAuthSQL+`
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`,
-		now.UnixMilli(), now.UnixMilli(), credentialID).Scan(&owner, &stands)
+		now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), credentialID).Scan(&owner, &kept, &stands)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, false, nil
+		return 0, false, false, nil
 	case err != nil:
-		return 0, false, fmt.Errorf("store: recent auth: %w", err)
+		return 0, false, false, fmt.Errorf("store: recent auth: %w", err)
 	}
-	return owner, stands, nil
+	return owner, kept, stands, nil
+}
+
+// requireKeptRecentAuthTx requires a standing proof when credentialID is kept.
+func requireKeptRecentAuthTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) error {
+	owner, kept, stands, err := recentAuthTx(ctx, tx, credentialID, now)
+	switch {
+	case err != nil:
+		return err
+	case owner != principalID:
+		return ErrCredentialNotFound
+	case kept && !stands:
+		return ErrReauthRequired
+	default:
+		return nil
+	}
 }
 
 // newOpaqueSecret returns prefix followed by n bytes from crypto/rand in

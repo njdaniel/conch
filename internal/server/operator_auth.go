@@ -519,9 +519,13 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 			next.ServeHTTP(w, r)
 			return
 		}
-		s.denyForbidden(w, r, caller, schema.ErrorCodeReauthRequired,
-			"this action needs a recent proof of your password and code: re-authenticate with POST /v1/reauth and try again")
+		s.denyRecentAuth(w, r, caller)
 	})
+}
+
+func (s *Server) denyRecentAuth(w http.ResponseWriter, r *http.Request, caller store.Principal) {
+	s.denyForbidden(w, r, caller, schema.ErrorCodeReauthRequired,
+		"this action needs a recent proof of your password and code: re-authenticate with POST /v1/reauth and try again")
 }
 
 // pendingLoginSweepInterval is how often spent and expired challenges are

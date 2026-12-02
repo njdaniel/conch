@@ -22,6 +22,9 @@ import (
 // that principal and no other, so one member's notices are never visible to
 // anyone else and carry only the name of whoever made the link.
 
+// AuditAccountNoticeDismissed records dismissal of a kept sign-in notice.
+const AuditAccountNoticeDismissed = "account_notice_dismissed"
+
 // noticePasswordSetByLinkTx records, in the transaction that stores the
 // password, that principalID's password was set through a link made by
 // makerID. A link the person made themselves (makerID is theirs) or one with
@@ -71,28 +74,35 @@ func (s *Store) ListAccountNotices(ctx context.Context, principalID int64) ([]sc
 // DismissAccountNotice dismisses notice id for principalID, who must own it:
 // another's id, and an id never issued, are ErrNotFound and write nothing,
 // so the answer says nothing of whether it exists. One already dismissed is
-// a no-op success.
-func (s *Store) DismissAccountNotice(ctx context.Context, principalID, id int64, now time.Time) error {
-	res, err := s.db.ExecContext(ctx,
-		`UPDATE account_notices SET dismissed_at = ? WHERE id = ? AND principal_id = ? AND dismissed_at IS NULL`,
-		now.UnixMilli(), id, principalID)
-	if err != nil {
-		return fmt.Errorf("store: dismiss account notice: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("store: dismiss account notice: %w", err)
-	}
-	if n == 1 {
+// a no-op success. For a kept sign-in notice, the dismissal and its audit
+// event commit together, and a kept credential needs a standing proof.
+func (s *Store) DismissAccountNotice(ctx context.Context, principalID, credentialID, id int64, now time.Time) error {
+	return s.withImmediateTx(ctx, func(tx execer) error {
+		var kind schema.AccountNoticeKind
+		var dismissed bool
+		switch err := tx.QueryRowContext(ctx,
+			"SELECT kind, dismissed_at IS NOT NULL FROM account_notices WHERE id = ? AND principal_id = ?", id, principalID).
+			Scan(&kind, &dismissed); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrNotFound
+		case err != nil:
+			return fmt.Errorf("store: read account notice for dismissal: %w", err)
+		case dismissed:
+			return nil
+		}
+		if kind == schema.AccountNoticeKindOperatorSignInKept {
+			if err := requireKeptRecentAuthTx(ctx, tx, principalID, credentialID, now); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE account_notices SET dismissed_at = ? WHERE id = ? AND principal_id = ?",
+			now.UnixMilli(), id, principalID); err != nil {
+			return fmt.Errorf("store: dismiss account notice: %w", err)
+		}
+		if kind == schema.AccountNoticeKindOperatorSignInKept {
+			return appendAuditEventTx(ctx, tx, principalActor(principalID), AuditAccountNoticeDismissed,
+				fmt.Sprintf("account_notice:%d", id), "kind="+string(kind), now)
+		}
 		return nil
-	}
-	var one int
-	switch err := s.db.QueryRowContext(ctx,
-		"SELECT 1 FROM account_notices WHERE id = ? AND principal_id = ?", id, principalID).Scan(&one); {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrNotFound
-	case err != nil:
-		return fmt.Errorf("store: dismiss account notice: %w", err)
-	}
-	return nil
+	})
 }
