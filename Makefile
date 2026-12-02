@@ -92,10 +92,12 @@ agent-claim-test:
 # capability matrix here too (issue #2008), the same way. So is the CI apt
 # helper's retry logic, with stubs (issue #2342).
 # The required check's verdict table is tested here too (issue #2369).
+# The desktop .deb comparison-base test uses a stubbed gh too (issue #2392).
 invisible-check:
 	./scripts/invisible-chars-test.sh
 	./scripts/invisible-chars.sh
 	./scripts/ci-docs-only-test.sh
+	./scripts/ci-deb-touched-test.sh
 	./scripts/ci-gate-verdict-test.sh
 	./scripts/ci-apt-test.sh
 	./scripts/mobile-rows-check-test.sh
