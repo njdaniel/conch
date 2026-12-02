@@ -11,8 +11,9 @@ workflow=${1:-"$(dirname "$0")/../.github/workflows/release.yml"}
 
 yq_version=$(yq --version)
 if [[ $yq_version == *mikefarah/yq* ]]; then
-    workflow_json=$(yq -o=json '.' <"$workflow")
+    workflow_json=$(yq -o=json 'explode(.)' <"$workflow")
 else
+    # The jq-based yq/PyYAML conversion already expands YAML merge keys.
     workflow_json=$(yq '.' <"$workflow")
 fi
 

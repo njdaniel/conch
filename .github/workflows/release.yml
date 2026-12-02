@@ -98,9 +98,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/release-ancestry-guard.sh HEAD
 
-      # cache: false, as in the desktop-deb job: a release is built from
-      # nothing a cache could have supplied unverified (a poisoned cache from
-      # another ref would otherwise reach the released binaries).
+      # Release rule (#2356): build from nothing a cache could have supplied
+      # unverified; a poisoned cache from another ref would otherwise reach
+      # the released binaries.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod

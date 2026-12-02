@@ -47,5 +47,39 @@ expect_failure Swatinem/rust-cache@v2 'cache restore action is forbidden' </dev/
 expect_failure actions/setup-node@v5 'set package-manager-cache: false' </dev/null
 expect_failure golangci/golangci-lint-action@4afd733a84b1f43292c63897423277bb7f4313a9 'set skip-cache: true' </dev/null
 
+cat >"$tmp/merge-cache.yml" <<'EOF'
+name: Merge-key cache fixture
+on: push
+x-defaults: &node
+  node-version: '22'
+  cache: npm
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {<<: *node}
+EOF
+status=0
+output=$("$check" "$tmp/merge-cache.yml" 2>&1) || status=$?
+if [[ $status != 1 || $output != *"test: actions/setup-node@$node_sha: remove the cache input"* ]]; then
+    printf 'release-no-cache-check-test: merge-key cache returned %s: %s\n' "$status" "$output" >&2
+    exit 1
+fi
+
+cat >"$tmp/merge-no-cache.yml" <<'EOF'
+name: Merge-key cache-free fixture
+on: push
+x-defaults: &node
+  node-version: '22'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: {<<: *node}
+EOF
+"$check" "$tmp/merge-no-cache.yml"
+
 "$check"
 echo 'release-no-cache-check-test: all fixtures passed'
