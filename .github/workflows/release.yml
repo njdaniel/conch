@@ -21,37 +21,33 @@ name: Release
 #                    installer, uploaded after checking the installed files.
 #   android-release-guard  no secrets: fails unless the `release`
 #                environment admits only v* tags and has a required reviewer,
-#                and the release certificate is pinned (#2348). android-sign,
-#                attest and publish, the three jobs in that environment, all
-#                need it (#2372).
+#                and the release certificate is pinned (#2348). android-sign
+#                and publish, the two jobs in that environment, need it.
 #   android      the APK, built unsigned, with no environment or secrets.
 #   android-sign after the guard and android, in the `release` environment,
 #                the only job that reads the Android signing key: on a fresh
 #                runner with its own hash-checked apksigner, it signs the
 #                unsigned APK, checks it against the pinned certificate and
 #                uploads it as an artifact.
-#   attest       in the `release` environment, the only job with id-token
-#                and attestations: write. It collects the four release
-#                artifacts (the signed APK among them), writes the one
-#                checksums.txt over all of them and attests every file (GitHub artifact
+#   attest       the only job with id-token and attestations: write. It
+#                collects the four release artifacts (the signed APK among
+#                them), writes the one checksums.txt over
+#                all of them and attests every file (GitHub artifact
 #                attestations). Before attesting it asserts the exact file
 #                set: the six Go binaries, one .deb, the installer and the APK
 #                for the tag.
-#   publish      in the `release` environment, the only job with contents:
-#                write: verifies the attestation of every file, then creates
-#                the release from them.
+#   publish      in the `release` environment (#2372), the only job with
+#                contents: write: verifies the attestation of every file, then
+#                creates the release from them.
 #
-# Approvals (#2372). Every job in the `release` environment waits for Nick,
-# its required reviewer, to approve it in the Actions UI (the run's "Review
-# deployments" button, or the e-mail GitHub sends): its token, its OIDC
-# identity and the environment's secrets exist only once it is approved. An
-# approval is given per environment and covers every job waiting on it in the
-# run at that moment, but these three never wait together: android-sign
-# waits once android has built (about 15 minutes in), attest once every
-# build and android-sign are done, and publish once attest is done, since
-# each needs the one before. So a release takes three approvals. attest and
-# publish stay two jobs so that no job holds both the attestation identity
-# and contents: write. Approve within 7 days: the artifacts are kept that
+# Approvals (#2372). A job in the `release` environment waits for Nick, its
+# required reviewer, to approve it in the Actions UI (the run's "Review
+# deployments" button, or GitHub's e-mail); its token and the environment's
+# secrets exist only once approved. Two jobs wait there, one after the other:
+# android-sign (once android has built) and publish (once attest is done), so
+# a release asks for two approvals. Only publishing is gated beyond signing,
+# by Nick's choice: attest, with id-token and attestations: write, runs
+# without an approval. Approve within 7 days: the artifacts are kept that
 # long (retention-days), and a later approval fails on a missing artifact.
 # The ancestry guard, scripts/release-ancestry-guard.sh (#2371), runs in
 # every job that builds or signs a release artifact: release, android and
@@ -64,8 +60,6 @@ name: Release
 # the job's read-only GITHUB_TOKEN (contents and pull-requests: read) and
 # fails closed.
 # attest and publish run no repository code: they need the guarded jobs.
-# They name no secret, so the environment's Android signing secrets, though
-# visible to every job in it, reach only android-sign's signing step.
 # A failure before publish creates no release. A release is never
 # re-run: a re-run would build again under the same tag. Tag a new version.
 #
@@ -87,11 +81,11 @@ on:
 
 # Least privilege: every job reads. Only publish writes contents, and only
 # attest gets the two attestation write permissions (#1598); publish reads
-# attestations, to verify them before it creates the release. Both run in the
-# `release` environment (#2372), so those write and OIDC permissions exist
-# only in a job Nick approved. android-sign runs there too and is the only
-# job that names its secrets (#2348). pull-requests: read is for the ancestry
-# guard, which asks which pull request merged a hotfix commit (#2371); jobs with their own
+# attestations, to verify them before it creates the release, and runs in the
+# `release` environment (#2372), so contents: write exists only in a job Nick
+# approved. android-sign runs there too and is the only job that names its secrets
+# (#2348). pull-requests: read is for the ancestry guard, which asks which
+# pull request merged a hotfix commit (#2371); jobs with their own
 # permissions that run the guard grant it too.
 permissions:
   contents: read
@@ -532,14 +526,14 @@ jobs:
           retention-days: 7
 
   android-release-guard:
-    # Before android-sign, attest or publish may start (#2348, #2372),
-    # without secrets: the `release` environment exists, admits only the tag
-    # rule v* and has a required reviewer, and the release certificate is
-    # pinned. All three jobs in the environment need this job, so none runs
-    # in an unprotected environment, and GitHub never creates the environment
-    # unprotected by first use. Until key custody is
-    # finished this fails, naming every missing piece, and so does the
-    # release: attest needs android-sign. Fail-closed on purpose.
+    # Before android-sign or publish may start (#2348, #2372), without
+    # secrets: the `release` environment exists, admits only the tag rule v*
+    # and has a required reviewer, and the release certificate is pinned.
+    # Both jobs in the environment need this job, so neither runs in an
+    # unprotected environment, and GitHub
+    # never creates the environment unprotected by first use. Until key
+    # custody is finished this fails, naming every missing piece, and so does
+    # the release: attest needs android-sign. Fail-closed on purpose.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -805,19 +799,10 @@ jobs:
     # Collects every artifact, writes the one checksums.txt over all of them
     # and attests them (Q-D6-4). The only job with the two attestation
     # permissions; it needs nothing else but to read this run's artifacts.
-    #
-    # In the `release` environment (#2372): it waits for Nick's approval
-    # once every build and android-sign are done, and its OIDC token and
-    # attestations: write exist only after it. It needs
-    # android-release-guard directly, so it never runs in an environment the
-    # guard has not checked. It names no secret. The OIDC token's subject
-    # becomes the environment, but the attestation's signer workflow and
-    # source ref, which `gh attestation verify` pins, do not change.
     if: github.event_name == 'push'
-    needs: [release, desktop-deb, desktop-windows, android-sign, android-release-guard]
+    needs: [release, desktop-deb, desktop-windows, android-sign]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: release
     permissions:
       contents: read
       actions: read # gh run download, of this run's artifacts
@@ -885,11 +870,12 @@ jobs:
           retention-days: 7
 
   publish:
-    # In the `release` environment (#2372): it waits for its own approval,
-    # the release's third, once attest is done (it needs attest's files and attestations, so the
-    # two cannot wait together), and its contents: write token exists only
-    # after it. It needs android-release-guard directly, as attest does, and
-    # names no secret.
+    # In the `release` environment (#2372): it waits for Nick's approval once
+    # attest is done, and its contents: write exists only after it. It needs
+    # android-release-guard directly, so it never runs in an environment the
+    # guard has not checked. It names no secret, so the Android signing
+    # secrets, though visible to every job in the environment, reach only
+    # android-sign's signing step.
     if: github.event_name == 'push'
     needs: [attest, android-release-guard]
     runs-on: ubuntu-latest
