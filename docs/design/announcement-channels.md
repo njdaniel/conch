@@ -1,6 +1,6 @@
 # Announcement channels
 
-**Status** — Proposed for Nick’s schema sign-off on [issue #2363](https://github.com/njdaniel/conch/issues/2363).
+**Status** — Accepted by Nick on 2026-12-02 ("merge 2405 with your recommendations"), [issue #2363](https://github.com/njdaniel/conch/issues/2363). The decisions are in §7.
 **Baseline** — `e54bb2a2`, 2026-12-02. The proposal follows the channel settings
 and live update paths described in [channel topic](channel-topic.md).
 
@@ -251,7 +251,16 @@ with `go run ./e2e/dogfood` for the implementation PR and after merge, and
 report the result. Before release, `go run ./e2e/p2-hardening` runs the same
 canary as its last step. A failing dogfood check blocks merge and release.
 
-## 7. Questions for Nick
+## 7. Decisions (Nick, 2026-12-02: the recommendations adopted)
+
+- **Q1 and Q6:** settings stay at v1. `posting` is an optional field on `ChannelSettingsRequestV1` and `ChannelSettingsResponseV1` and on `PUT /v1/channels/{id}/settings`, with no schema version bump (Q6 supersedes Q1's v2).
+- **Q2:** in `managers` mode, replies and edits are restricted like posts; reactions stay allowed.
+- **Q3:** a joined operator may post even with `manage_channels` disabled; changing the setting still needs `manage_channels`.
+- **Q4:** a webhook does not inherit announcement rights; posting needs an authenticated user or agent.
+- **Q5:** AI administrators switch modes only through the existing approval flow, in both directions.
+
+### The questions as asked
+
 
 1. **Settings version.** Approve `ChannelSettingsRequestV2` and
    `ChannelSettingsResponseV2` at `/v2`, with additive channel views and the
