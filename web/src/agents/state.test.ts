@@ -196,7 +196,7 @@ describe('parseEventFrame', () => {
 
 describe('the Runs view', () => {
   const page = (from: number, count: number): RunV1[] => Array.from({ length: count }, (_, i) => run({ id: from - i }));
-  const loaded = (): AgentsState => play([{ type: 'reset', channelId: 7 }, { type: 'runsAsk' }, { type: 'runsPage', before: 0, runs: page(100, runsPageSize) }]);
+  const loaded = (): AgentsState => play([{ type: 'reset', channelId: 7 }, { type: 'runsAsk', before: 0 }, { type: 'runsPage', before: 0, runs: page(100, runsPageSize) }]);
 
   it('keeps the paging of the first page: the smallest id, more below', () => {
     const s = loaded();
@@ -204,7 +204,7 @@ describe('the Runs view', () => {
   });
 
   it('drops a page asked before a reset, which is not the first page of the new view', () => {
-    const s = play([{ type: 'runsAsk' }, { type: 'reset', channelId: 7 }, { type: 'runsPage', before: 51, runs: page(50, 50) }], loaded());
+    const s = play([{ type: 'runsAsk', before: 51 }, { type: 'reset', channelId: 7 }, { type: 'runsPage', before: 51, runs: page(50, 50) }], loaded());
     expect(s.runs).toEqual(initialRuns);
   });
 
@@ -226,7 +226,17 @@ describe('the Runs view', () => {
     const s = loaded();
     expect(play([{ type: 'runsFailed', before: 0, line: 'x' }], s)).toBe(s);
     expect(play([{ type: 'runsFailed', before: 7, line: 'x' }], s)).toBe(s);
-    const first = play([{ type: 'reset', channelId: 7 }, { type: 'runsAsk' }, { type: 'runsFailed', before: 0, line: 'x' }]);
+    const first = play([{ type: 'reset', channelId: 7 }, { type: 'runsAsk', before: 0 }, { type: 'runsFailed', before: 0, line: 'x' }]);
     expect(first.runs).toMatchObject({ loading: false, note: 'x', loaded: false });
+  });
+
+  it('keeps an older page loading until its own answer even if the first page refresh settles', () => {
+    const paging = play([{ type: 'runsAsk', before: 51 }], loaded());
+    const refreshed = play([{ type: 'runsPage', before: 0, runs: page(100, runsPageSize) }], paging);
+    const failed = play([{ type: 'runsFailed', before: 0, line: 'x' }], paging);
+    expect(refreshed.runs.loading).toBe(true);
+    expect(failed.runs.loading).toBe(true);
+    expect(play([{ type: 'runsPage', before: 51, runs: page(50, 1) }], refreshed).runs.loading).toBe(false);
+    expect(play([{ type: 'runsFailed', before: 51, line: 'x' }], failed).runs.loading).toBe(false);
   });
 });
