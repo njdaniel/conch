@@ -123,6 +123,8 @@ import {
   type VideoCaptureOptions,
 } from 'livekit-client';
 import { platform } from '../platform';
+import type { PrivateCallSessionV1 } from '../schema/generated';
+import type { PrivateCallMediaHandle } from '../calls/api';
 import type { DisconnectCause } from './disconnect';
 import type { Camera, CameraProfile, KeptCamera } from './camera';
 import type { CameraTrack, Microphone, Output, Processing, Room, RoomEvents, ShareSink, ShareSurface } from './connection';
@@ -179,6 +181,82 @@ export function quietSdk(): void {
 }
 
 quietSdk();
+
+// A call room carries microphone audio only. Stop local tracks immediately
+// on abort or room disconnect, even if the SDK is still negotiating a room
+// or a publication. The person stream decides what happens to the call.
+//
+// The microphone is the person's saved device, and it is published muted when
+// the call starts in push-to-talk: nothing is heard before the key is held.
+export interface PrivateCallStart {
+  readonly microphone: string | null;
+  readonly transmit: boolean;
+}
+
+export async function connectPrivateCall(
+  grant: PrivateCallSessionV1, signal: AbortSignal, onDisconnected: () => void, start: PrivateCallStart = { microphone: null, transmit: true },
+): Promise<PrivateCallMediaHandle> {
+  signal.throwIfAborted();
+  const room = new LiveKitRoom();
+  const lifetime = new AbortController();
+  const remote = new Set<RemoteTrack>();
+  let microphone: LocalAudioTrack | undefined;
+  redactor.hold(room, grant.room, grant.token);
+  const detach = (track: RemoteTrack) => {
+    if (!remote.delete(track)) return;
+    for (const element of track.detach()) element.remove();
+  };
+  room.on(RoomEvent.TrackSubscribed, (track) => {
+    if (track.kind !== Track.Kind.Audio || track.source !== Track.Source.Microphone || lifetime.signal.aborted) return;
+    remote.add(track);
+    track.attach();
+  });
+  room.on(RoomEvent.TrackUnsubscribed, detach);
+  const close = (roomDisconnected: boolean) => {
+    const alreadyClosed = lifetime.signal.aborted;
+    lifetime.abort();
+    // Also stop a capture that resolved after the room closed.
+    microphone?.stop();
+    microphone = undefined;
+    if (alreadyClosed) return;
+    signal.removeEventListener('abort', stop);
+    for (const track of remote) detach(track);
+    if (roomDisconnected) {
+      redactor.release(room);
+      onDisconnected();
+    } else {
+      void room.disconnect().catch(() => undefined).finally(() => { redactor.release(room); });
+    }
+  };
+  const stop = () => { close(false); };
+  room.on(RoomEvent.Disconnected, () => { close(true); });
+  signal.addEventListener('abort', stop, { once: true });
+  try {
+    await room.connect(grant.livekit_url, grant.token);
+    lifetime.signal.throwIfAborted();
+    microphone = await captureMicrophone(start.microphone);
+    lifetime.signal.throwIfAborted();
+    if (!start.transmit) await microphone.mute();
+    await room.localParticipant.publishTrack(microphone, { source: Track.Source.Microphone });
+    lifetime.signal.throwIfAborted();
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  // The track sends only while it is neither muted nor held back.
+  let muted = false;
+  let transmitting = start.transmit;
+  const apply = () => {
+    const track = microphone;
+    if (track === undefined || lifetime.signal.aborted) return;
+    void (muted || !transmitting ? track.mute() : track.unmute()).catch(() => undefined);
+  };
+  return {
+    setMuted: (value) => { muted = value; apply(); },
+    setTransmitting: (value) => { transmitting = value; apply(); },
+    close: () => { stop(); return Promise.resolve(); },
+  };
+}
 
 // How the page joins a room: adaptive stream and dynacast on, nothing
 // subscribed but by choice (wanted), and no track stopped by the SDK when it

@@ -341,6 +341,9 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/dms/{conversation}/messages":             {classAuth, "/v1/dms/1/messages", `{"body":"hello","client_nonce":"test"}`, 404},
 	"PATCH /v1/dms/{conversation}/messages/{message}":  {classAuth, "/v1/dms/1/messages/1", `{"body":"changed"}`, 404},
 	"DELETE /v1/dms/{conversation}/messages/{message}": {classAuth, "/v1/dms/1/messages/1", "", 404},
+	"POST /v1/dms/{conversation}/files":                {classAuth, "/v1/dms/1/files?filename=a.png", "bytes", 404},
+	"GET /v1/dms/{conversation}/files/{file}":          {classAuth, "/v1/dms/1/files/1", "", 404},
+	"GET /v1/dms/{conversation}/files/{file}/content":  {classAuth, "/v1/dms/1/files/1/content", "", 404},
 	// Sessions (issue #265). Chosen to change and audit nothing: an empty
 	// create is a 400 (a client is required), the session routes use an id
 	// that does not exist, and the list reads a channel every fixture caller

@@ -1,6 +1,6 @@
 // The opt-in tray (issue #1589, D5-03 of #773; linux-desktop.md §9).
 // Input: the app's settings, the voice service's confirmed view, the screen
-// companion's state, and a detector for the session's tray host. Output: a
+// companion's state, sign-in status, and a detector for the tray host. Output: a
 // tray icon and menu while (and only while) closeToTray is on, the answer to
 // "is a tray working?" for the close rule, and the window shown again if the
 // tray stops working while the window is hidden.
@@ -72,11 +72,21 @@ export interface TrayModel {
 // only when the helper's state says transmitting.
 export function trayModel(input: TrayInput): TrayModel {
   const { voice, sharing, pending } = input;
-  // Only a running helper's own report counts.
+  // Use the running helper's own report for connection and audio flags.
   const helper = voice.status === 'running' ? voice.helper : undefined;
   const running = helper !== undefined;
   const channel = running ? voice.channel : null;
-  const inVoice = channel !== null && helper?.phase === 'connected';
+  const call = voice.call !== undefined;
+  const inVoice = (channel !== null || call) && helper?.phase === 'connected';
+  const joiningCall = call && (voice.status === 'starting' || helper?.phase === 'starting' || helper?.phase === 'connecting');
+  const reconnectingCall = call && helper?.phase === 'reconnecting';
+  const endingCall = call && (voice.status === 'stopping' || helper?.phase === 'stopping');
+  let voiceLine = 'Not in voice';
+  if (inVoice && call) voiceLine = 'In a private call';
+  else if (inVoice && channel !== null) voiceLine = `In voice: #${channel}`;
+  else if (joiningCall) voiceLine = 'Joining a private call…';
+  else if (reconnectingCall) voiceLine = 'Reconnecting to a private call…';
+  else if (endingCall) voiceLine = 'Ending a private call…';
   const transmitting = inVoice && helper.transmitting;
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
@@ -86,18 +96,19 @@ export function trayModel(input: TrayInput): TrayModel {
   else if (deafened) stateLine = 'Deafened';
   else if (muted) stateLine = 'Muted';
   const icon: TrayIcon = sharing ? 'sharing' : transmitting ? 'transmitting' : inVoice ? 'voice' : 'idle';
-  // The actions are offered while voice runs, and not while a command waits.
+  // The actions are offered while voice runs and no command waits. Leave is
+  // also available while the call helper is starting.
   const enabled = running && !pending;
   return {
     icon,
     header: input.profile ?? 'Conch',
-    voiceLine: inVoice ? `In voice: #${channel}` : 'Not in voice',
+    voiceLine,
     stateLine,
     muted,
     deafened,
     mute: { label: muted ? 'Unmute' : 'Mute', enabled },
     deafen: { label: deafened ? 'Undeafen' : 'Deafen', enabled },
-    leave: { label: 'Leave voice', enabled },
+    leave: { label: 'Leave voice', enabled: (enabled || joiningCall && !pending) && !endingCall },
   };
 }
 
@@ -129,8 +140,9 @@ export interface TrayDeps {
     subscribe(listener: (view: NativeVoiceView) => void): () => void;
     setMute(muted: boolean): Promise<VoiceCommandResult>;
     setDeafen(deafened: boolean): Promise<VoiceCommandResult>;
-    leave(): Promise<NativeVoiceView>;
   };
+  // Leave the current media destination and end a private call on the server.
+  readonly leaveVoice: () => Promise<NativeVoiceView>;
   // Whether the screen companion is live.
   readonly sharing: () => boolean;
   // End the live screen companion (app.ts passes companion.end('lock'): the
@@ -139,6 +151,8 @@ export interface TrayDeps {
   readonly endCompanion: () => Promise<boolean>;
   // The label of the profile in force.
   readonly profile: () => string | null;
+  // A persistence or restore notice, kept in main while the window is hidden.
+  readonly signInStatus?: () => string | null;
   // Show or focus the window, making one visible again if it was hidden.
   readonly show: () => void;
   // Whether the window is hidden by a close.
@@ -312,7 +326,7 @@ export class TrayController {
   }
 
   #leave(): void {
-    this.#deps.voice.leave().catch(() => {
+    this.#deps.leaveVoice().catch(() => {
       this.#deps.log('tray: leaving voice failed');
     });
   }
@@ -353,6 +367,8 @@ export class TrayController {
   #items(model: TrayModel): TrayMenuItem[] {
     const items: TrayMenuItem[] = [{ label: model.header, enabled: false }, { label: model.voiceLine, enabled: false }];
     if (model.stateLine !== null) items.push({ label: model.stateLine, enabled: false });
+    const signInStatus = this.#blank ? null : this.#deps.signInStatus?.();
+    if (signInStatus != null) items.push({ label: signInStatus, enabled: false });
     items.push(
       { type: 'separator' },
       {
@@ -363,7 +379,7 @@ export class TrayController {
       },
       this.#command(model.mute, 'mute', () => this.#deps.voice.setMute(!model.muted)),
       this.#command(model.deafen, 'deafen', () => this.#deps.voice.setDeafen(!model.deafened)),
-      this.#command(model.leave, 'leave', () => this.#deps.voice.leave().then(() => ({ ok: true as const }))),
+      this.#command(model.leave, 'leave', () => this.#deps.leaveVoice().then(() => ({ ok: true as const }))),
       { type: 'separator' },
       {
         label: 'Quit',

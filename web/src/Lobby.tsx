@@ -1,10 +1,12 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { PrivateCallBanner, PrivateCallProvider, type PrivateCallOptions } from './calls/PrivateCallControls';
 import { ChannelList } from './ChannelList';
 import { ChannelNav } from './ChannelNav';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { useArrangement } from './useArrangement';
 import type { SettingsChange } from './ChannelSettingsAsk';
+import { channelVoiceBusy, leaveVoiceForCall } from './voice/useVoice';
 import type { InVoice } from './voice/useOccupancy';
 import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
@@ -26,6 +28,7 @@ import { connectionLabel, type ConnectionState } from './state/connection';
 // conversation; below it, a panel drawn over the page (issue #536). The same
 // width is in app.css.
 const wide = '(min-width: 1100px)';
+const channelVoice = { isBusy: () => channelVoiceBusy(), leave: leaveVoiceForCall };
 
 function isWide(): boolean {
   return typeof window.matchMedia !== 'function' || window.matchMedia(wide).matches;
@@ -107,11 +110,13 @@ export function Lobby({
   passwordSet = false,
   banner,
   band,
+  privateCalls,
   visit,
   admin,
   onSettingsOpen,
   overlay,
 }: {
+  readonly privateCalls?: PrivateCallOptions;
   readonly origin: string;
   readonly name: string;
   // The signed-in principal's id, for the colour of their initial.
@@ -318,16 +323,22 @@ export function Lobby({
   // Modals drawn outside the lobby's own (the quick switcher, in the body) say
   // they are open through OverlayReport; they are counted here.
   const [overlays, setOverlays] = useState(0);
+  const [callConfirmation, setCallConfirmation] = useState(false);
+  const callOpener = useRef<HTMLButtonElement | null>(null);
+  const reportCallConfirmation = useCallback((opener: HTMLButtonElement | null) => {
+    if (opener !== null) callOpener.current = opener;
+    setCallConfirmation(opener !== null);
+  }, []);
   const reportOverlay = useCallback((open: boolean) => {
     setOverlays((n) => Math.max(0, n + (open ? 1 : -1)));
   }, []);
   // Settings, re-authentication or one of those is up over the sheet: told to
   // it as behind, so it takes focus back when the modal over it goes.
-  const behind = settingsOpen || asking || membersOver || overlays > 0;
+  const behind = settingsOpen || asking || membersOver || overlays > 0 || callConfirmation;
   const sheetLink = useMemo(() => ({ report: setSheetOpen, blocked: asking, behind }), [asking, behind]);
   // What the lobby does not draw but the page does (the desktop strip, the
   // update notices) is inert for the same modals: said here, once, to them.
-  const modalNow = settingsOpen || asking || voiceSheet || membersOver;
+  const modalNow = settingsOpen || asking || voiceSheet || membersOver || callConfirmation;
   useEffect(() => {
     setPageModal(modalNow);
     return () => {
@@ -347,6 +358,13 @@ export function Lobby({
   const membersBody = useRef<HTMLDivElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const settingsHeading = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    if (modalNow || overlays > 0 || callOpener.current === null) return;
+    const opener = callOpener.current;
+    callOpener.current = null;
+    if (opener.isConnected && !opener.disabled && opener.closest('[hidden], [inert]') === null) opener.focus();
+    else settingsButton.current?.focus();
+  }, [modalNow, overlays]);
   // The question takes focus on its safe answer, so Enter keeps the account.
   useEffect(() => {
     if (confirming !== null) cancel.current?.focus();
@@ -398,6 +416,14 @@ export function Lobby({
   // (LeaveDrawer): focus goes there, not to Members.
   const toCentre = useRef(false);
   const centre = useRef<HTMLElement>(null);
+  const restoreCallBannerFocus = useCallback((opener: HTMLElement | null) => {
+    const composer = centre.current?.querySelector<HTMLTextAreaElement>('.dm-composer textarea');
+    for (const target of [composer, opener, settingsButton.current]) {
+      if (target?.isConnected !== true || target.matches(':disabled') || target.closest('[hidden], [inert]') !== null) continue;
+      target.focus();
+      if (document.activeElement === target) return;
+    }
+  }, []);
   const dmOpener = useRef<{ readonly button: HTMLElement; readonly view: PhoneView } | null>(null);
   const [dmFocus, setDmFocus] = useState<'enter' | 'return' | null>(null);
   const openDirect = useCallback((opener: HTMLElement) => {
@@ -609,16 +635,18 @@ export function Lobby({
     close();
   };
 
-  return (
+  const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
+  const hasBand = band !== undefined || showCalls;
+  const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
     <OverlayReport.Provider value={reportOverlay}>
     <DmOpened.Provider value={openDirect}>
     <AddPerson.Provider value={onAddPerson === undefined ? null : addPerson}>
-      <div ref={lobbyEl} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${band === undefined ? '' : ' has-band'}`}>
+      <div ref={lobbyEl} inert={callConfirmation} className={`${phone ? `lobby phone view-${view}${live ? ' in-voice' : ''}` : 'lobby'}${hasBand ? ' has-band' : ''}`}>
         {/* While Settings is open the rest of the page is inert: the panel is
             modal, and focus cannot wander behind its backdrop. */}
-        <div className="top-group" inert={band !== undefined && (settingsOpen || asking || voiceSheet || membersOver)}>
+        <div className="top-group" inert={hasBand && (settingsOpen || asking || voiceSheet || membersOver)}>
         <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>
           <div role="status" aria-label="Status" className="status">
@@ -662,6 +690,10 @@ export function Lobby({
           </div>
         </header>
         {band}
+        {showCalls ? (
+          <PrivateCallBanner conversationId={phone && view !== 'chat' ? undefined : directOpen ?? undefined}
+            nameOf={(id) => voiceNames?.get(id)} restoreFocus={restoreCallBannerFocus} />
+        ) : null}
         </div>
         {/* The areas hold the members panel, which stays live while it is drawn over
             the page: every other part of them is inert then, one by one. */}
@@ -955,5 +987,10 @@ export function Lobby({
     </OverlayReport.Provider>
     </SettingsOpen.Provider>
     </JoiningSettings.Provider>
+  );
+  return (
+    <PrivateCallProvider scope={{ origin, account: me }} options={showCalls ? privateCalls : undefined} channelVoice={channelVoice} onConfirmation={reportCallConfirmation}>
+      {lobby}
+    </PrivateCallProvider>
   );
 }

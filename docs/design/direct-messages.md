@@ -53,6 +53,8 @@ Out of v1 (ADR-017, cut list): camera and screen share in calls; companion ident
 
 DM files: #2017 and #2023 choose between one more branch in `FileVisibleTo` (`internal/server/store/audience.go:695`), so that one function decides for one id space, or a separate route and id space. **Not** two independent checks on one id space. DM files are never readable by agents (`humansOnlyFiles`, `internal/server/authz.go:820`).
 
+**Decided in #2023:** a separate route and id space. `POST /v1/dms/{conversation}/files`, `GET .../files/{file}` and `.../content` live in `internal/server/dm_files.go`; the rows are `dm_files`, and the public file id is a number within its conversation (`dm_files.sequence`, migration 59), so ids sample nothing server-wide. Upload is a write: the switches and the contact rules apply as to a send (`AddDMFile`); reads stay open as the matrix says. A pending upload is its uploader's alone until sent and has no age limit; a removed message's files stop being readable by either side, their bytes stay in the blob store, and backups carry rows and bytes. A refused or failed upload places no bytes (the store places them last, inside its transaction).
+
 ### 2.3 Frames on the per-person socket (sketch)
 
 `dm.message`, `dm.message_edited`, `dm.message_removed`, `dm.read` (the caller's own marks, for other devices), `call.state` (attempt id, state, reason, revision), and a `snapshot` frame on open carrying unread counts and the current call attempt. Recipients are computed at fan-out time against current state (§3), as `dropPrincipal` does for channels. A frame never names a principal the receiver may not see.
@@ -176,6 +178,7 @@ In-memory token buckets per principal, as every limit in conchd is (`internal/se
 | Call invites | burst 3, then 1 per 20 s | every invite, refused or `unavailable` included |
 | Repeat invites to one callee | 3 per 10 minutes per pair | invites that ended `unavailable`, `declined`, `missed` or `cancelled`, whether the caller cancelled or a revocation did |
 | Uploads | the existing upload limits | as for channels |
+| Pending uploads | 50 files and 100 MiB per principal, DM and channel files together (`--max-pending-uploads`, `--max-pending-upload-bytes`); 429 `upload_quota_exceeded` past either | an upload not yet sent in a message; sending it, or its expiry after `--pending-upload-ttl` (24 h), gives the allowance back (#2292) |
 
 Message body, file size and file count are the channel limits. #2018 may tune the values with a recorded reason here.
 
@@ -216,7 +219,7 @@ Hooks never authenticate on DM or call routes. A person refused by this rule sig
 
 ## 9. Retention, backup and restore
 
-**conchd has no retention job** for messages or files: nothing deletes them by age, and even an uploaded file that is never attached persists (`docs/design/browser-image-attachments.md:79-90`). A DM lasts until its author removes it; removal follows the channel author-removal rules (#1828) for both sides. Hiding a conversation is per viewer and deletes nothing. Backups include DM rows and their blobs. A restore never reactivates a call.
+**conchd has no retention job for messages**, and none for a file a message carries. A file that is *not* attached expires (#2292): the sweep (`internal/server/upload_quota.go`) deletes a pending upload, DM or channel, once it is older than `--pending-upload-ttl` (default 24 h; `0` keeps them), together with its bytes when no other row names them. Migration 60 lets the database delete a `dm_files` row only while no message carries it. A DM lasts until its author removes it; removal follows the channel author-removal rules (#1828) for both sides. Hiding a conversation is per viewer and deletes nothing. Backups include DM rows and their blobs. A restore never reactivates a call.
 
 ## 10. Children of #2013 this note feeds
 
@@ -238,3 +241,13 @@ Hooks never authenticate on DM or call routes. A person refused by this rule sig
 | O2 | Where the aggregate counts live (§8): no metrics surface exists | A later issue; v1 ships without counts rather than with per-pair rows. |
 | O3 | The v1 timings (§4.1) and limits (§5) | As written; the children may tune them with a recorded reason. |
 | O4 | ADR-000's D12 row carries its earlier amendments inline (ADR-005, ADR-003). This PR adds only a header note there, as for the other ADRs | Add the inline "*Amended by ADR-017*" to the row on acceptance if Nick prefers the existing convention. |
+
+## 12. Pending uploads (#2292)
+
+**The sequence gap is accepted.** A DM file's id is its number in the conversation's own sequence, shared by both participants, so a gap between the ids the peer sees tells it that this side staged an upload it has not sent (or that one expired). It says only that an upload exists, never what it is; the alternative, a second numbering for pending uploads that joins the shared one on attach, would give a file two ids and make every attach a renumbering across the wire and the client. The id of an upload that expired unattached can be issued again, since only its uploader could ever name it.
+
+**A blob can outlive a failed commit.** The bytes are placed inside the store's transaction as its last step, so a refused upload places none; but a commit that fails after the bytes were placed leaves them under their hash with no row. The expiry sweep removes bytes only when it expires a row that named them, so such an orphan stays until the same bytes are uploaded and expire again. It is bounded by the number of failed commits, not by anything a person can drive.
+
+**The caps and their refusal.** Each principal may hold `--max-pending-uploads` (default 50) pending uploads totalling `--max-pending-upload-bytes` (default 100 MiB) across DM and channel files together, `0` meaning no cap. A separate `--max-total-upload-bytes` (default 1 GiB) caps attached and pending bytes together (#2323), so attaching every upload does not bypass the storage bound. Past any cap the upload is `429 upload_quota_exceeded` (a code of the server, like `file_too_large`; it has no `Retry-After`, since waiting does not help unless an upload expires). They are checked before the body is read when a cap is already reached, and again under the store's write lock, so concurrent uploads cannot pass one together. An agent's attached images are never pending, but do count against the total cap.
+
+**The file name** is sent in the `X-Conch-Filename` header, as a URI component, so a reverse proxy's access log does not record it; the `filename` query parameter still works for older clients, and the header wins when both are present.

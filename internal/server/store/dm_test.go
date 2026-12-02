@@ -703,13 +703,18 @@ func TestDMFilesAttachRules(t *testing.T) {
 	}
 	mine1, mine2 := upload(conv, f.alice, "a.png"), upload(conv, f.alice, "b.png")
 	bobs := upload(conv, f.bob, "c.png")
+	// Ids count within a conversation, so another conversation's file must
+	// have a number conv has not issued to be told apart from its own.
+	for range 4 {
+		upload(other, f.alice, "pad.png")
+	}
 	elsewhere := upload(other, f.alice, "d.png")
 
 	// An unattached file is its uploader's alone.
-	if _, err := f.s.DMFileVisibleTo(ctx, f.bob.ID, mine1.ID); !errors.Is(err, ErrDMNotFound) {
+	if _, err := f.s.DMFileVisibleTo(ctx, f.bob.ID, conv.ID, mine1.ID); !errors.Is(err, ErrDMNotFound) {
 		t.Errorf("peer reads an unattached upload: %v", err)
 	}
-	if got, err := f.s.DMFileVisibleTo(ctx, f.alice.ID, mine1.ID); err != nil || got.ID != mine1.ID || got.ConversationID != conv.ID {
+	if got, err := f.s.DMFileVisibleTo(ctx, f.alice.ID, conv.ID, mine1.ID); err != nil || got.ID != mine1.ID || got.ConversationID != conv.ID {
 		t.Errorf("uploader reads it: %+v, %v", got, err)
 	}
 	for _, c := range []struct {
@@ -739,10 +744,10 @@ func TestDMFilesAttachRules(t *testing.T) {
 		t.Errorf("attaching twice: %v", err)
 	}
 	// Attached, it is the conversation's: the peer reads it; a stranger does not.
-	if _, err := f.s.DMFileVisibleTo(ctx, f.bob.ID, mine1.ID); err != nil {
+	if _, err := f.s.DMFileVisibleTo(ctx, f.bob.ID, conv.ID, mine1.ID); err != nil {
 		t.Errorf("peer reads an attached file: %v", err)
 	}
-	if _, err := f.s.DMFileVisibleTo(ctx, f.carol.ID, mine1.ID); !errors.Is(err, ErrDMNotFound) {
+	if _, err := f.s.DMFileVisibleTo(ctx, f.carol.ID, conv.ID, mine1.ID); !errors.Is(err, ErrDMNotFound) {
 		t.Errorf("stranger reads it: %v", err)
 	}
 	// Removing the message takes its files with it, for both.
@@ -750,7 +755,7 @@ func TestDMFilesAttachRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, who := range []Principal{f.alice, f.bob} {
-		if _, err := f.s.DMFileVisibleTo(ctx, who.ID, mine1.ID); !errors.Is(err, ErrDMNotFound) {
+		if _, err := f.s.DMFileVisibleTo(ctx, who.ID, conv.ID, mine1.ID); !errors.Is(err, ErrDMNotFound) {
 			t.Errorf("%s reads a removed message's file: %v", who.Name, err)
 		}
 	}

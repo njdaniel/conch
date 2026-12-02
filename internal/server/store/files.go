@@ -25,6 +25,11 @@ const (
 	// message, for each file the message attaches. Its subject is "file:<id>"
 	// and the detail names the message.
 	AuditFileAttached = "file_attached"
+	// AuditFileExpired is written, in the transaction that deletes a pending
+	// upload, for every expired file. A channel file's subject is "file:<id>";
+	// a DM file's is "dm_file:<conversation>:<id>". The detail names the
+	// channel or conversation, the size and the hash, never the filename.
+	AuditFileExpired = "file_expired"
 )
 
 // ErrFileAttachment is returned by the message inserts when a message's
@@ -60,6 +65,15 @@ type NewFile struct {
 	MediaType  string
 	Size       int64
 	SHA256     string
+	// Quota, when set, refuses the upload (ErrUploadQuota) that would leave
+	// the uploader holding more pending uploads or total bytes than it allows
+	// (#2292, #2323). Left zero for an upload a message brings with it when no
+	// total cap applies; its pending caps do not, since it is never pending.
+	Quota UploadQuota
+	// Place, when set, puts the staged bytes under their hash. InsertFile
+	// runs it last, inside the transaction, after every check, so a refused
+	// upload places none; an error from it rolls the row back.
+	Place func() error
 }
 
 // fileColumns is the column list scanFile reads.
@@ -85,7 +99,13 @@ func (s *Store) InsertFile(ctx context.Context, n NewFile) (File, error) {
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		var err error
 		id, err = insertFileTx(ctx, tx, n, now)
-		return err
+		if err != nil {
+			return err
+		}
+		if n.Place != nil {
+			return n.Place()
+		}
+		return nil
 	})
 	if err != nil {
 		return File{}, err
@@ -108,6 +128,9 @@ func insertFileTx(ctx context.Context, tx execer, n NewFile, now time.Time) (int
 	}
 	// The archived guard of an upload (issue #844).
 	if err := channelNotArchivedTx(ctx, tx, n.ChannelID); err != nil {
+		return 0, err
+	}
+	if err := checkUploadQuotaTx(ctx, tx, n.UploaderID, n.Size, n.Quota); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,

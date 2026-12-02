@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"strconv"
 
-	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -46,8 +45,12 @@ func (s *Server) handleExportAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	// Recorded before the first byte, so an export that is cut short is still
 	// on the trail; a failure to record it refuses the export.
-	if _, err := s.store.AppendAuditEvent(ctx, auditActor(ctx), store.AuditExported, "",
+	if _, err := s.store.RecordAuditExport(ctx, auditActor(ctx),
 		fmt.Sprintf("after=%d limit=%s upto=%d", after, limitText, upTo)); err != nil {
+		// read_audit_log was removed between the route guard and the write.
+		if caller, ok := callerFrom(ctx); ok && s.refuseLostPermission(w, r, caller, err) {
+			return
+		}
 		slog.ErrorContext(ctx, "audit: record export failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return

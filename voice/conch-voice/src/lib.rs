@@ -25,7 +25,7 @@
 //! writes to be read. For `config set`, `voice.toml` with one `[audio]` device, the
 //! talk mode, the key device or a binding changed or removed and nothing else ([`config_cmd`]): the one file this program writes.
 //!
-//! `conch-voice managed` is the same client run for `conch`'s TUI ([`managed`]): its
+//! `conch-voice managed` is the same client run for the TUI or desktop app ([`managed`]): its
 //! input is also its owner's commands on standard input, and the end of that input; its
 //! output is one JSON event per line on Linux's inherited file descriptor 3 or the
 //! endpoint named by `--events-pipe` (required on macOS and Windows). Its channel, server
@@ -45,7 +45,7 @@
 //! connection or the end of the session. None of it touches the microphone, its mute or the
 //! transmit gate. Elsewhere than Linux the request is answered `unsupported`.
 //!
-//! Owns: the connection to the channel's voice room, for as long as `join` runs; the
+//! Owns: the connection to the channel or private call room during a session; the
 //! process's logger ([`logger`]); and the tasks that hold the transmit gate ([`transmit`]),
 //! the mix ([`receive`]), the report queue ([`reports`]) and the presence socket
 //! ([`presence`]); with `audio.echo_cancellation` on, the SDK's echo canceller, which the
@@ -69,7 +69,7 @@
 //! - [`audio`]: the microphone and speakers, over `dmn-audio`'s PipeWire streams, or on
 //!   Windows over WASAPI through the `wasapi` crate.
 //! - [`session`]: the loop that decides everything, written against the traits in [`sdk`].
-//! - [`managed`]: `conch-voice managed`, the helper `conch`'s TUI starts and drives.
+//! - [`managed`]: `conch-voice managed`, the helper the TUI and desktop app start and drive.
 //! - [`echo_measurement`]: echo levels from a known sweep and synthetic or captured frames.
 //! - [`share_audio`], [`share_capture`] and [`share_eligibility`]: the sound of a v3 owner's
 //!   screen share: its state and track, its captures and mix, and what is left out of them.
@@ -276,7 +276,7 @@ pub fn join(
         None
     };
     let settings = Settings {
-        channel: resolved.channel,
+        destination: conch_voice_api::Destination::Channel(resolved.channel),
         open_mic: mic_opener(args.mic.clone(), audio.clone()),
         open_sink: sink_opener(args.sink.clone(), audio),
         input: resolved.config.audio.input.clone(),

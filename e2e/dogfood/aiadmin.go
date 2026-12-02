@@ -77,7 +77,7 @@ func aiAdminPath(bin binaries) error {
 	if err != nil {
 		return fmt.Errorf("the entry's credential: %w", err)
 	}
-	_, deciderToken, err := newHuman(op, "dogfood-decider", "admin")
+	deciderID, deciderToken, err := newHuman(op, "dogfood-decider", "admin")
 	if err != nil {
 		return err
 	}
@@ -173,6 +173,20 @@ func aiAdminPath(bin binaries) error {
 		fmt.Sprintf("/v1/approvals/%d/decisions", id),
 		schema.CastDecisionRequestV1{PrincipalID: agentID, OptionID: "run", Reason: "self"}, nil, http.StatusForbidden, "forbidden"); err != nil {
 		return err
+	}
+
+	// A member with the decide right may not approve an action she could
+	// not take herself (issue #2287): disable_member needs manage_members.
+	if err := proc.as(deciderToken).expectStatus("a member deciding an action she cannot take", http.MethodPost,
+		fmt.Sprintf("/v1/approvals/%d/decisions", id),
+		schema.CastDecisionRequestV1{PrincipalID: deciderID, OptionID: "run", Reason: "member"}, nil, http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted); err != nil {
+		return err
+	}
+	fmt.Println("ok  a member with the decide right is refused an action she could not take")
+	// The owner makes the decider an operator, who holds manage_members.
+	if err := op.call(http.MethodPut, fmt.Sprintf("/v1/principals/%d/role", deciderID),
+		schema.RoleChangeRequestV1{Role: schema.RoleOperator}, nil); err != nil {
+		return fmt.Errorf("promote the decider to operator: %w", err)
 	}
 
 	// 5. The owner-side human approves with the real CLI.

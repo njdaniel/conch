@@ -38,6 +38,12 @@
 # says that no off-site copy exists and exits 3, so a timer shows as failed.
 # --local-only says that is intended and skips the off-site copy. Temporary
 # instances use that path automatically (ADR-011 item 2.2).
+# CONCH_BACKUP_OFFSITE=pulled says the off-site copies are pulled from here by
+# a workstation (ops/backup-pull.sh, docs/deploy.md §8, option B): nothing is
+# pushed, the script says so and exits 0 after finding the pull user's recent
+# SSH login in sshd's journal, and the workstation checks that its copies are
+# fresh. No recent login, or a journal that cannot be read, exits 3. Unset,
+# nothing changes (exit 3 without a destination).
 #
 # --pre-upgrade <tag> is for conch-upgrade.sh: a local-only archive named
 # pre-upgrade-<tag>-<instance>-<time>.tar.gz, which the nightly retention
@@ -51,8 +57,13 @@
 #   CONCH_BACKUP_DIR        default /var/backups/conch
 #   CONCH_BACKUP_KEEP_DAYS  default 14
 #   CONCH_BACKUP_KEEP_PRE_UPGRADE  default 3
+#   CONCH_BACKUP_PULL_USER  default conch-pull
+#   CONCH_BACKUP_PULL_MAX_AGE_HOURS  default 48
+#   CONCH_JOURNALCTL        default journalctl (a stand-in in tests)
 #   CONCH_BACKUP_RCLONE_DEST  e.g. conch-crypt:conch   (rclone remote path)
 #   CONCH_BACKUP_S3CMD_DEST   e.g. s3://my-bucket/conch (s3cmd)
+#   CONCH_BACKUP_OFFSITE    unset, or "pulled" (see above); a push destination,
+#                           when one is set too, is still pushed to
 # rclone and s3cmd read their own credentials (RCLONE_CONFIG, ~/.s3cfg); keep
 # those in files of mode 0600 too, never in this repository.
 # CONCH_DATA_ROOT (default /var/lib/conch) comes from the environment only.
@@ -141,12 +152,20 @@ store() {
         set +a
     fi
 
-    local backup_dir keep_days keep_pre out_dir stamp archive
+    local backup_dir keep_days keep_pre pull_user pull_hours journalctl out_dir stamp archive
     backup_dir=${CONCH_BACKUP_DIR:-/var/backups/conch}
     keep_days=${CONCH_BACKUP_KEEP_DAYS:-14}
     keep_pre=${CONCH_BACKUP_KEEP_PRE_UPGRADE:-3}
+    pull_user=${CONCH_BACKUP_PULL_USER:-conch-pull}
+    pull_hours=${CONCH_BACKUP_PULL_MAX_AGE_HOURS:-48}
+    journalctl=${CONCH_JOURNALCTL:-journalctl}
     case "$keep_days" in '' | *[!0-9]*) die "CONCH_BACKUP_KEEP_DAYS must be a number" 2 ;; esac
     case "$keep_pre" in '' | 0 | *[!0-9]*) die "CONCH_BACKUP_KEEP_PRE_UPGRADE must be a number above 0" 2 ;; esac
+    case "${CONCH_BACKUP_OFFSITE:-}" in '' | pulled) ;; *) die "CONCH_BACKUP_OFFSITE must be unset or \"pulled\"" 2 ;; esac
+    if [ "${CONCH_BACKUP_OFFSITE:-}" = pulled ]; then
+        [[ $pull_hours =~ ^[1-9][0-9]*$ ]] || die "CONCH_BACKUP_PULL_MAX_AGE_HOURS must be a positive integer" 2
+        [[ $pull_user =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || die "CONCH_BACKUP_PULL_USER must be a plain username" 2
+    fi
 
     umask 077
     out_dir=$backup_dir/$instance
@@ -192,9 +211,22 @@ store() {
         command -v s3cmd >/dev/null || die "CONCH_BACKUP_S3CMD_DEST is set but s3cmd is not installed"
         s3cmd put "$archive" "$archive.sha256" "$CONCH_BACKUP_S3CMD_DEST/$instance/"
         echo "conch-backup: copied off-site with s3cmd to $CONCH_BACKUP_S3CMD_DEST/$instance/"
+    elif [ "${CONCH_BACKUP_OFFSITE:-}" = pulled ]; then
+        echo "conch-backup: off-site copies are pulled by a workstation (CONCH_BACKUP_OFFSITE=pulled), not pushed from here; their freshness is checked there (ops/backup-pull.sh)"
     else
         echo "conch-backup: NO OFF-SITE COPY WAS MADE: set CONCH_BACKUP_RCLONE_DEST or CONCH_BACKUP_S3CMD_DEST (docs/deploy.md). The archive is on this host only." >&2
         exit 3
+    fi
+    if [ -z "$pre_upgrade" ] && [ "$local_only" = 0 ] && [ "${CONCH_BACKUP_OFFSITE:-}" = pulled ]; then
+        local pull_log
+        if ! pull_log=$("$journalctl" --since "-${pull_hours}h" -q -o cat -t sshd -t sshd-session _COMM=sshd _COMM=sshd-session _UID=0 -g "^Accepted publickey for ${pull_user} "); then
+            echo "conch-backup: NO WORKSTATION PULL in the last $pull_hours hours: could not read sshd's journal for $pull_user; check journalctl and make a workstation pull (docs/deploy.md, off-site option B)" >&2
+            exit 3
+        fi
+        if [ -z "$pull_log" ]; then
+            echo "conch-backup: NO WORKSTATION PULL in the last $pull_hours hours: no accepted public-key login for $pull_user; make a workstation pull (docs/deploy.md, off-site option B)" >&2
+            exit 3
+        fi
     fi
 }
 

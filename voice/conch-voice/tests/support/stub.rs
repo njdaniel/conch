@@ -379,6 +379,14 @@ fn route(state: &Mutex<State>, request: &Request, headers: &[(String, String)]) 
     }
     let path = request.target.split('?').next().unwrap_or_default();
     match (request.method.as_str(), path) {
+        ("POST", path) if path.starts_with("/v1/calls/") && path.ends_with("/session") => {
+            Routed::Reply(
+                state
+                    .session_plan
+                    .pop_front()
+                    .unwrap_or_else(|| Reply::error(409, "call_state_changed")),
+            )
+        }
         ("POST", path) if path.ends_with("/voice/session") => {
             let planned = state.session_plan.pop_front();
             Routed::Reply(planned.unwrap_or_else(|| session(&mut state)))

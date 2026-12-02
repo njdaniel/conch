@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   changePassword,
+  dmRequest,
+  dmTransport,
   channelAuthors,
   claimVoiceShare,
   createVoiceViewer,
@@ -55,7 +57,13 @@ import {
   writeTalkKeyLabel,
   writeVoiceMode,
 } from './api';
+import { privateCallAPI } from './calls/api';
+import { PrivateCalls } from './calls/controller';
 import { dmApi } from './dm/api';
+import { fixture } from './dm/testkit';
+import type { PrivateCallResponseV1, PrivateCallSnapshotV1 } from './schema/generated';
+import { dmSnapshotV1 } from './schema/generated';
+import { firstDelay, silenceTimeout } from './state/feed';
 
 afterEach(async () => {
   vi.unstubAllGlobals();
@@ -171,6 +179,137 @@ describe.each(['headers', 'success body', 'refusal body'])('DM deadline for stal
       vi.useRealTimers();
     }
   });
+});
+
+describe.each(['headers', 'success body', 'refusal body'])('private call deadline for stalled %s', (stall) => {
+  it.each(['invite', 'history'] as const)('releases %s and aborts its transport at the deadline', async (operation) => {
+    await signedInFrom(window.sessionStorage, memberToken);
+    const response = stall === 'headers'
+      ? new Promise<Response>(() => undefined)
+      : Promise.resolve(new Response(new ReadableStream(), { status: stall === 'refusal body' ? 403 : 200 }));
+    const fetch = vi.fn<typeof globalThis.fetch>(() => response);
+    vi.stubGlobal('fetch', fetch);
+    vi.useFakeTimers();
+    const scope = { origin: 'https://conch.example.test', account: member.id };
+    const frame = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+    const calls = new PrivateCalls(scope, {
+      ...privateCallAPI,
+      subscribe: (_scope, receive) => {
+        receive({ scope, connection: 1, connecting: true });
+        receive({ scope, connection: 1, frame });
+      },
+    }, undefined, () => undefined);
+    const stop = calls.start();
+    try {
+      const done = vi.fn();
+      const request = operation === 'invite' ? calls.invite(12) : calls.loadHistory(12);
+      void request.then(done);
+      await vi.advanceTimersByTimeAsync(9_999);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(done).not.toHaveBeenCalled();
+      if (operation === 'invite') expect(calls.snapshot().pending.has(12)).toBe(true);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toHaveBeenCalledOnce();
+      expect(fetch.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      if (operation === 'invite') {
+        expect(calls.snapshot().pending.has(12)).toBe(false);
+        expect(calls.snapshot().problems.get(12)).toBe('Could not complete the call action. Try again.');
+      }
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
+it('recovers a silent person socket with a replacement call snapshot', async () => {
+  await signedInFrom(window.sessionStorage, memberToken);
+  const fetch = vi.fn<typeof globalThis.fetch>((path) => {
+    expect(path).toBe('/v1/ws-tickets');
+    return Promise.resolve(json({ ticket: 'conch_wst_T', expires_at: '2026-10-14T10:00:00Z' }, 201));
+  });
+  vi.stubGlobal('fetch', fetch);
+  const sockets: Socket[] = [];
+  class Socket {
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    close = vi.fn();
+    constructor() { sockets.push(this); }
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  vi.useFakeTimers();
+  const binding = new AbortController();
+  const receive = vi.fn();
+  const scope = { origin: 'https://conch.example.test', account: member.id };
+  const frame = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+  try {
+    privateCallAPI.subscribe(scope, receive, binding.signal);
+    await vi.advanceTimersByTimeAsync(0);
+    const first = sockets[0];
+    first?.onopen?.();
+    const stale = first?.onmessage;
+    stale?.({ data: JSON.stringify(frame) });
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 1, frame });
+
+    await vi.advanceTimersByTimeAsync(silenceTimeout - 1);
+    expect(first?.close).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first?.close).toHaveBeenCalledOnce();
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 1, disconnected: true });
+    await vi.advanceTimersByTimeAsync(firstDelay);
+    expect(sockets).toHaveLength(2);
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 2, connecting: true });
+    stale?.({ data: JSON.stringify(frame) });
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 2, connecting: true });
+    sockets[1]?.onmessage?.({ data: JSON.stringify(frame) });
+    expect(receive).toHaveBeenLastCalledWith({ scope, connection: 2, frame });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    binding.abort();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  { view: 'a live call', delays: [1000, 2000, 3000, 3000], live: true },
+  { view: 'an idle snapshot', delays: [1000, 2000, 4000, 8000], live: false },
+])('uses the expected reconnect delays while holding $view', async ({ delays, live }) => {
+  await signedInFrom(window.sessionStorage, memberToken);
+  vi.stubGlobal('fetch', () => Promise.resolve(json({ ticket: 'conch_wst_T', expires_at: '2026-10-14T10:00:00Z' }, 201)));
+  const sockets: Socket[] = [];
+  class Socket {
+    onopen?: () => void;
+    onmessage?: (event: { data: string }) => void;
+    onclose?: (event: { code: number }) => void;
+    close() {}
+    constructor() { sockets.push(this); }
+  }
+  vi.stubGlobal('WebSocket', Socket);
+  vi.useFakeTimers();
+  const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
+  const { call } = fixture<PrivateCallResponseV1>('private-call-response-v1');
+  const scope = { origin: 'https://conch.example.test', account: call.caller_id };
+  const calls = new PrivateCalls(scope, privateCallAPI, undefined, () => undefined);
+  const stop = calls.start();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    sockets[0]?.onopen?.();
+    sockets[0]?.onmessage?.({ data: JSON.stringify(live ? { ...idle, call } : idle) });
+    expect(calls.snapshot().current).toEqual(live ? call : null);
+    await vi.advanceTimersByTimeAsync(silenceTimeout);
+    expect(calls.snapshot().reconnecting).toBe(true);
+    for (const [index, delay] of delays.entries()) {
+      if (index !== 0) sockets[index]?.onclose?.({ code: 1006 });
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(sockets).toHaveLength(index + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(index + 2);
+    }
+    expect(calls.snapshot().current).toEqual(live ? call : null);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
 });
 
 describe('openSocket', () => {
@@ -1082,7 +1221,7 @@ describe('file attachments', () => {
     const controller = new AbortController();
     expect(await uploadFile('red team', 'screen shot.png', 'image/png', bytes, controller.signal)).toEqual({ ok: true, file });
     const [path, init] = request.mock.calls[0] ?? [];
-    expect(path).toBe('/v2/channels/red%20team/files?filename=screen%20shot.png');
+    expect(path).toBe('/v2/channels/red%20team/files');
     expect(init?.method).toBe('POST');
     expect(init?.body).toBe(bytes);
     expect(init?.cache).toBe('no-store');
@@ -1092,6 +1231,7 @@ describe('file attachments', () => {
     expect(headers.get('Authorization')).toBe(`Bearer ${memberToken}`);
     expect(headers.get('Content-Type')).toBe('image/png');
     expect(headers.get('Accept')).toBe('application/json');
+    expect(headers.get('X-Conch-Filename')).toBe('screen%20shot.png');
   });
 
   it('downloads the raw bytes privately with the pinned credential', async () => {
@@ -1327,7 +1467,7 @@ describe('a credential replaced while a call was out', () => {
   }
 
   const file = { schema: 'conch.file.v1', id: 17, channel_id: 4, uploader_id: 2, filename: 'a.png', media_type: 'image/png', size: 3, sha256: 'a'.repeat(64), created_at: at };
-  const uploading = '/v2/channels/ops/files?filename=a.png';
+  const uploading = '/v2/channels/ops/files';
   const dmDownload = '/v1/dms/12/files/41/content';
 
   // A stand-in server whose password change rotates memberToken into
@@ -1454,6 +1594,179 @@ describe('a credential replaced while a call was out', () => {
     opened[0]?.onclose?.({ code: 1008, reason: revokedClose });
     opened[1]?.onclose?.({ code: 1008, reason: revokedClose });
     expect(closes).toEqual([1006, 1006, 1008]);
+  });
+
+  // Issue #2312: a DM read or retry made while the change is out would carry the
+  // credential the change is about to revoke. It waits for the answer and is sent
+  // with the one in force then.
+  it('holds a DM request while the change is out and sends it with the new credential', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+    change.give(json(rotated));
+    expect((await changed).ok).toBe(true);
+    await read;
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([`Bearer ${rotatedToken}`]);
+  });
+
+  // Each DM transport call made while the change is out waits for the answer
+  // and then goes out with the new credential.
+  it.each([
+    { kind: 'write', path: '/v1/dms/preferences', run: () => dmTransport.write(dmRequest.call('putDmPreferences'), { accept: 'everyone' }, new AbortController().signal) },
+    { kind: 'upload', path: '/v1/dms/12/files', run: () => dmTransport.upload(dmRequest.call('uploadDmFile', { conversation: 12 }, 'filename=a.png'), 'image/png', new Blob(['x']), new AbortController().signal) },
+    { kind: 'download', path: dmDownload, run: () => dmTransport.download(dmRequest.call('dmFileBytes', { conversation: 12, file: 41 }), new AbortController().signal) },
+  ])('holds a DM $kind while the change is out and sends it with the new credential', async ({ path, run }) => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const asked = run();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(auths(server, path)).toEqual([]);
+    change.give(json(rotated));
+    expect((await changed).ok).toBe(true);
+    await asked;
+    expect(auths(server, path)).toEqual([`Bearer ${rotatedToken}`]);
+  });
+
+  // The request belongs to the sign-in it started under: another person signed
+  // in while it waited is never sent as.
+  it('never sends a DM request that waited through a sign-out and another sign-in', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    await new Promise((r) => setTimeout(r, 20));
+    await signOut();
+    expect((await signIn(otherMemberToken)).ok).toBe(true);
+    change.give(json(rotated));
+    await changed;
+    // Let go by the sign-out, which left nobody signed in; the later sign-in is not its own.
+    expect(await asked).toEqual({ ok: false, failure: 'unauthorized' });
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+  });
+
+  it('answers a DM request unauthorized, and sends nothing, when the sign-in ended while it waited', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    await signOut();
+    // Let go by the sign-out itself, not by the change's answer.
+    expect(await asked).toEqual({ ok: false, failure: 'unauthorized' });
+    change.give(json(rotated));
+    await changed;
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+  });
+
+  it('stops waiting at once when the caller gives up, and sends nothing', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const caller = new AbortController();
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, caller.signal);
+    const wrote = dmTransport.write(dmRequest.call('putDmPreferences'), { accept: 'everyone' }, caller.signal);
+    caller.abort();
+    // Answered while the change is still out.
+    expect(await asked).toEqual({ ok: false, failure: 'network' });
+    expect(await wrote).toEqual({ kind: 'unsent' });
+    change.give(json(rotated));
+    await changed;
+    expect(auths(server, '/v1/dms/snapshot')).toEqual([]);
+    expect(auths(server, '/v1/dms/preferences')).toEqual([]);
+  });
+
+  // The credential pinned meanwhile is another sign-in's, not a rotation of the
+  // one the request started under: nothing is sent, and a message is told as not sent.
+  it('does not send as another sign-in that took the place of the credential, and a send says it was not sent', async () => {
+    const server = await signedInToChange();
+    const change = holding(server, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(server, changing);
+    const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    const message = dmApi.send(12, { body: 'hello', client_nonce: 'n1' });
+    await new Promise((r) => setTimeout(r, 20));
+    await signedInFrom(window.localStorage, otherMemberToken);
+    expect(await read).toEqual({ ok: false, failure: 'network' });
+    expect(await message).toEqual({ ok: false, failure: 'not_sent' });
+    const asked = vi.mocked(fetch).mock.calls.map(([input]) => (typeof input === 'string' ? input : ''));
+    expect(asked.some((path) => path.startsWith('/v1/dms/'))).toBe(false);
+    change.give(json(rotated));
+    await changed;
+  });
+
+  it('sends a DM request with the credential it has when the change fails, and never waits past the bound when it does not answer', async () => {
+    const failed = await signedInToChange();
+    const change = holding(failed, 'PUT', changing, memberToken);
+    const changed = changePassword('the old one', 'a new one');
+    await sent(failed, changing);
+    const asked = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+    change.give(json({ code: 'forbidden', message: 'no' }, 403));
+    await changed;
+    await asked;
+    expect(auths(failed, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`]);
+
+    vi.useFakeTimers();
+    try {
+      const silent = await signedInToChange();
+      holding(silent, 'PUT', changing, memberToken);
+      void changePassword('the old one', 'a new one');
+      await vi.advanceTimersByTimeAsync(0);
+      const pending = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(31_000);
+      await pending;
+      expect(auths(silent, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The bound runs from the start of the change (#2317): a read made after it
+  // has been out that long is not held again, and goes with the pinned credential.
+  it('sends a DM read made 31 s into a password change that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      const silent = await signedInToChange();
+      holding(silent, 'PUT', changing, memberToken);
+      void changePassword('the old one', 'a new one');
+      await vi.advanceTimersByTimeAsync(31_000);
+      const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      await read;
+      expect(auths(silent, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Past the bound the request is sent with the credential pinned; if the
+  // server had revoked it (the rotation committed, the answer not yet read), the
+  // 401 is settled by the change's answer and sent again with the new one.
+  it('sends again with the new credential when a request sent past the bound is refused', async () => {
+    vi.useFakeTimers();
+    try {
+      const server = await signedInToChange();
+      const change = holding(server, 'PUT', changing, memberToken);
+      const changed = changePassword('the old one', 'a new one');
+      await vi.advanceTimersByTimeAsync(31_000);
+      server.state.revoked = true;
+      const read = dmTransport.read(dmRequest.call('dmSnapshot'), dmSnapshotV1, new AbortController().signal);
+      await vi.advanceTimersByTimeAsync(0);
+      change.give(json(rotated));
+      await vi.advanceTimersByTimeAsync(0);
+      expect((await changed).ok).toBe(true);
+      await read;
+      expect(auths(server, '/v1/dms/snapshot')).toEqual([`Bearer ${memberToken}`, `Bearer ${rotatedToken}`]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   function openVoice() {

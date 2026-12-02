@@ -8,6 +8,7 @@
 // clipboard or the Notification API, and nothing but browser/credentials.ts
 // touches the credential's storage.
 import type { ComponentType, ReactNode } from 'react';
+import type { PrivateCallOptions } from '../calls/PrivateCallControls';
 import type { AudioSink } from '../sounds';
 import type { VoiceControlTalkMode } from '../schema/generated';
 import type { Call, OperationId } from './operations';
@@ -274,6 +275,7 @@ export interface Platform {
   // itself: the desktop shell. The browser has none; its sign-in follows the
   // browser's own storage, and its password manager.
   readonly SignInKeep?: ComponentType;
+  readonly privateCallMedia?: Pick<PrivateCallOptions, 'media' | 'MediaControls'>;
   readonly http: HttpTransport;
   readonly sockets: SocketTransport;
   readonly credentials: CredentialStore;

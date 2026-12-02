@@ -4,6 +4,7 @@
 // is dropped by the reducer, so switching conversations, accounts or servers
 // can never show another conversation's messages (no matter what is late).
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from 'react';
+import { newClientNonce, onCredentialReplacing } from '../api';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1 } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame } from './api';
 import { canRetrySend, merge, ordered, pendingSends, revisionOf, settle, type Held, type Pending, type PendingSends } from './model';
@@ -125,6 +126,8 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     load: 0,
     retryLoad: false,
     contactRefusal: 0,
+    timer: null as number | null,
+    sync: null as (() => void) | null,
   }), [api, key]);
   const [raw, dispatch] = useReducer(reduce, key, empty);
   const [visible, setVisible] = useState(() => document.visibilityState !== 'hidden');
@@ -143,6 +146,16 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (!recovery.active || (recovery.revoked && action.type !== 'revoked')) return;
     dispatch({ ...action, key });
   }, [key, sends, recovery]);
+
+  // With the person stream connected nothing polls, so a read that failed
+  // (a changes page, the history, a read mark) is tried again by itself.
+  const retrySoon = useCallback(() => {
+    if (recovery.timer !== null || !recovery.active || recovery.revoked) return;
+    recovery.timer = window.setTimeout(() => {
+      recovery.timer = null;
+      recovery.sync?.();
+    }, 5_000);
+  }, [recovery]);
 
   const fail = useCallback((failure: DmFailure) => {
     if (failure === 'not_found' || failure === 'unauthorized' || failure === 'forbidden' || failure === 'own_sign_in_required') {
@@ -177,8 +190,12 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
         if (!active()) return;
         if (!result.ok) {
           // A poll or focus event queued during a timeout can retry this cursor.
-          if (result.failure === 'network') continue;
+          if (result.failure === 'network') {
+            retrySoon();
+            continue;
+          }
           fail(result.failure);
+          if (result.failure === 'rate_limited') retrySoon();
           return;
         }
         const { messages, next_after: next } = result.value;
@@ -195,7 +212,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     } finally {
       recovery.running = false;
     }
-  }, [api, conversation, act, fail, reading, recovery]);
+  }, [api, conversation, act, fail, reading, recovery, retrySoon]);
 
   const load = useCallback(async () => {
     // Read the baseline before history so changes concurrent with history
@@ -208,6 +225,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
     if (!info.ok) {
       recovery.retryLoad = info.failure === 'network';
       if (!fail(info.failure)) act({ type: 'status', status: 'failed' });
+      if (recovery.retryLoad) retrySoon();
       return;
     }
     const page = await api.history(conversation, { order: 'desc' });
@@ -217,12 +235,13 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       if (page.failure === 'unsupported') {
         act({ type: 'metadata', conversation: info.value });
       } else if (!fail(page.failure)) act({ type: 'status', status: 'failed' });
+      if (recovery.retryLoad) retrySoon();
       return;
     }
     recovery.after = info.value.revision;
     act({ type: 'loaded', conversation: info.value, messages: [...page.value.messages].reverse(), older: page.value.next_before ?? null });
     if (recovery.requested || revisionOf(page.value.messages, recovery.after) > recovery.after) void catchUp();
-  }, [api, conversation, act, fail, recovery, catchUp]);
+  }, [api, conversation, act, fail, recovery, catchUp, retrySoon]);
 
   useEffect(() => {
     dispatch({ type: 'reset', key });
@@ -233,6 +252,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       if (recovery.retryLoad) void load();
       else void catchUp();
     };
+    recovery.sync = sync;
     // A frame for this conversation; other conversations are the inbox's.
     const stop = api.live((frame: DmFrame) => {
       switch (frame.type) {
@@ -268,10 +288,22 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       setVisible(visibleNow);
       if (visibleNow) sync();
     };
+    // A credential replaced: a retry waiting on its timer was meant for the
+    // old one; drop it and read again under the new.
+    const stopReplacing = onCredentialReplacing((event) => {
+      if (event.phase !== 'end' || !event.rotated) return;
+      if (recovery.timer !== null) window.clearTimeout(recovery.timer);
+      recovery.timer = null;
+      sync();
+    });
     document.addEventListener('visibilitychange', onFocus);
     window.addEventListener('focus', onFocus);
     return () => {
+      stopReplacing();
       recovery.active = false;
+      if (recovery.timer !== null) window.clearTimeout(recovery.timer);
+      recovery.timer = null;
+      recovery.sync = null;
       stop();
       document.removeEventListener('visibilitychange', onFocus);
       window.removeEventListener('focus', onFocus);
@@ -297,12 +329,13 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
       if (!result.ok) {
         if (reading.id === newest) reading.retry = result.failure === 'network' || result.failure === 'rate_limited';
         fail(result.failure);
+        if (reading.retry) retrySoon();
         return;
       }
       act({ type: 'read', lastRead: result.value.last_read_id });
       read.current?.(result.value);
     });
-  }, [api, conversation, state.status, state.lastRead, newest, visible, viewing, act, fail, reading, readPoll, recovery]);
+  }, [api, conversation, state.status, state.lastRead, newest, visible, viewing, act, fail, reading, readPoll, recovery, retrySoon]);
 
   const canWrite = enabled && state.status === 'ready' && state.access === 'ok' &&
     state.conversation !== null && !blocked.has(state.conversation.peer_id);
@@ -327,9 +360,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
 
   const send = useCallback((body: string, fileIds: readonly number[]): boolean => {
     if (!canWrite || body.trim() === '') return false;
-    // getRandomValues also works on a plain-HTTP LAN origin.
-    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-    const nonce = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    const nonce = newClientNonce();
     const pending: Pending = { nonce, body, fileIds, status: 'sending' };
     sends.update((held) => [...held, pending]);
     void transmit(pending);

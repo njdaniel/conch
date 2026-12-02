@@ -37,6 +37,7 @@ interface SentMessage {
 interface UploadCall {
   channel: string;
   filename: string;
+  query: string;
   mediaType: string | null;
   bytes: Blob;
   signal: AbortSignal;
@@ -129,7 +130,9 @@ function install() {
     if (route[2] === 'files') {
       const call: UploadCall = {
         channel,
-        filename: url.searchParams.get('filename') ?? '',
+        // The name travels in a header, never the query string (#2292).
+        filename: decodeURIComponent(new Headers(init?.headers).get('X-Conch-Filename') ?? ''),
+        query: url.search,
         mediaType: new Headers(init?.headers).get('Content-Type'),
         bytes: init?.body as Blob,
         signal: init?.signal as AbortSignal,
@@ -349,6 +352,7 @@ describe('Composer and App attachment sending', () => {
     finish();
     await screen.findByText('Sent');
     expect(server.uploads.map((call) => call.filename)).toEqual(['first.png', 'second.png']);
+    expect(server.uploads.map((call) => call.query)).toEqual(['', '']);
     expect(server.posts[0]?.request.body).toBe('first.png, second.png');
   });
 

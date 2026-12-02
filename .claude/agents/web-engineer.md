@@ -2,6 +2,10 @@
 name: web-engineer
 description: Implements web/ — the React, TypeScript and Vite browser client (ADR-007) that conchd serves at /app/. Use for any implementation issue under web/.
 model: sonnet
+# Resumed after more than 5 minutes (median 14-17 min): a 1-hour cache costs
+# less here, per the 2026-12-01 cache audit (issue #2359).
+experimental:
+  cacheTtl: 1h
 ---
 
 You implement `web/` for Conch: the browser client of ADR-007.

@@ -325,6 +325,39 @@ describe('remove', () => {
   });
 });
 
+describe('a keyring that never answers (#2279)', () => {
+  it('a get is given up at its bound, and a remove asked meanwhile does not wait for it: the file is gone', async () => {
+    await vault.put('alpha', SECRET);
+    vault = createVault({ storage, root, platform: 'linux', isReady: () => true, log: (l) => logs.push(l), legacyDecryptBoundMs: 50 });
+    storage.decryptStringAsync = () => new Promise(() => undefined);
+    const reading = vault.get('alpha');
+    expect(await vault.remove('alpha')).toEqual({ kind: 'removed' });
+    await expect(stat(join(root, 'profiles', 'alpha'))).rejects.toThrow();
+    expect(await reading).toEqual({ kind: 'unusable' });
+    // Nothing came back from the late read.
+    await expect(stat(join(root, 'profiles', 'alpha'))).rejects.toThrow();
+  });
+
+  it('a re-encrypt that lands after a remove writes nothing back', async () => {
+    storage.opts.reEncrypt = true;
+    await vault.put('alpha', SECRET);
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = storage.decryptStringAsync.bind(storage);
+    storage.decryptStringAsync = async (data) => {
+      await gate;
+      return original(data);
+    };
+    const reading = vault.get('alpha');
+    await vault.remove('alpha');
+    release();
+    expect(await reading).toEqual({ kind: 'found', secret: SECRET });
+    await expect(stat(join(root, 'profiles', 'alpha'))).rejects.toThrow();
+  });
+});
+
 describe('unsafe root', () => {
   async function loosen(): Promise<void> {
     await chmod(root, 0o755);

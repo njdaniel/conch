@@ -111,7 +111,16 @@ func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label str
 	now := time.Now().Truncate(time.Millisecond)
 	var id int64
 	err := s.withImmediateTx(ctx, func(tx execer) error {
-		if len(forbidOwner) > 0 && forbidOwner[0] {
+		// The route guard asked act_as_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
+		forbid, err := forbidOwnerTx(ctx, tx, actor, len(forbidOwner) > 0 && forbidOwner[0])
+		if err != nil {
+			return err
+		}
+		if forbid {
 			var owner bool
 			switch err := tx.QueryRowContext(ctx, "SELECT owner FROM principals WHERE id = ?", principalID).Scan(&owner); {
 			case errors.Is(err, sql.ErrNoRows):
@@ -122,6 +131,10 @@ func (s *Store) CreateHookWithLabel(ctx context.Context, actor, token, label str
 			if owner {
 				return ErrOwnerProtected
 			}
+		}
+		// Never more authority than the issuer holds (issue #2286).
+		if err := issuerCoversTargetTx(ctx, tx, actor, principalID); err != nil {
+			return err
 		}
 		// issued_by is the actor's principal (issue #1024): what the
 		// hook_created row says, so the column and the trail agree.
@@ -224,6 +237,15 @@ func (s *Store) ListHooks(ctx context.Context, excludeOwners ...bool) ([]schema.
 func (s *Store) RevokeHook(ctx context.Context, actor string, hookID int64, forbidOwner ...bool) error {
 	hideOwner := len(forbidOwner) > 0 && forbidOwner[0]
 	return s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
+		hideOwner, err := forbidOwnerTx(ctx, tx, actor, hideOwner)
+		if err != nil {
+			return err
+		}
 		var (
 			principalID, channelID int64
 			label, role            string

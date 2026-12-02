@@ -20,6 +20,12 @@ func hookFixture(t *testing.T) (*Store, Channel, Principal) {
 	t.Helper()
 	s := openTestStore(t)
 	ctx := context.Background()
+	// The owner is principal 1, the actor "principal:1" the tests below name:
+	// a hook write asks its actor for act_as_members and manage_members in the
+	// transaction (issue #2306), which an owner holds.
+	if _, _, _, err := s.BootstrapOperator(ctx, "owner"); err != nil {
+		t.Fatal(err)
+	}
 	channel, err := s.CreateChannel(ctx, "general")
 	if err != nil {
 		t.Fatal(err)

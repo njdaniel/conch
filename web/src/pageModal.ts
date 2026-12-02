@@ -1,5 +1,5 @@
-// Whether a modal of the lobby (Settings, re-authentication, the voice options
-// sheet) is up, for what is drawn outside the lobby and still on the page: the
+// Whether a lobby modal (including voice options and call confirmation) is
+// up, for what is drawn outside the lobby and still on the page: the
 // desktop shell's strip and update notice, the browser's Reload notice. The
 // lobby is the one owner: it derives the state and writes it here, and
 // those elements read it to be inert, so the keyboard cannot reach them behind

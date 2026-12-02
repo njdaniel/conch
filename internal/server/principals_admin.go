@@ -139,6 +139,9 @@ func (s *Server) handleHidePrincipal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	res, err := s.store.HidePrincipal(ctx, auditActor(ctx), id, store.HideOptions{ForbidOwner: authed && !isOwner(caller)})
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
@@ -229,6 +232,9 @@ func (s *Server) handleHidePrincipals(w http.ResponseWriter, r *http.Request) {
 		slog.ErrorContext(ctx, "principals: bulk hide failed", "hidden", len(done), "error", errors.Join(hideErr, auditErr))
 		if errors.Is(hideErr, store.ErrOwnerProtected) && auditErr == nil {
 			s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
+		} else if auditErr == nil && s.refuseLostPermission(w, r, caller, hideErr) {
+			// manage_members was removed after the guard: the write that saw
+			// it refused (G04).
 		} else {
 			writeInternalError(w)
 		}

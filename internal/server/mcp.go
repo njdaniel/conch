@@ -400,6 +400,9 @@ func (s *Server) postMessageMCP(ctx context.Context, scope *agentScope, in mcpPo
 	if errors.Is(err, errArchivedRefused) {
 		return schema.PostMessageResponseV2{}, errChannelArchived
 	}
+	if errors.Is(err, errUploadQuotaRefused) {
+		return schema.PostMessageResponseV2{}, errUploadQuota
+	}
 	if err != nil {
 		slog.ErrorContext(ctx, "mcp: insert failed", "error", err)
 		return schema.PostMessageResponseV2{}, &schema.Error{Code: "internal_error", Message: "internal server error"}

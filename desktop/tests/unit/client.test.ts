@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 import { Client } from '../../main/api/client.ts';
 import { Session } from '../../main/api/session.ts';
+import { Files } from '../../main/files.ts';
 import { makePki, sendJson, startHttp, startHttps, stack, who, type Fake, type Pki } from './support.ts';
 
 const servers: Fake[] = [];
@@ -15,6 +17,18 @@ const serve = async (...args: Parameters<typeof startHttp>): Promise<Fake> => {
 };
 
 describe('the request executor', () => {
+  it('preserves the server call revision in a desktop action conflict', async () => {
+    const body = readFileSync(new URL('../../../pkg/schema/testdata/private-call-conflict-v1.json', import.meta.url), 'utf8');
+    const session = new Session();
+    session.setOrigin('https://chat.example');
+    session.adopt('local-test-credential');
+    const client = new Client({ session, fetch: () => Promise.resolve(new Response(body, { status: 409 })) });
+    expect(await client.send({
+      op: 'acceptPrivateCall',
+      params: { call: 'c4Kq9ZxT2mWb7LpR1vNs3A' },
+      body: { action_id: '0f1e2d3c4b5a69788796a5b4c3d2e1f0', revision: 1 },
+    })).toMatchObject({ kind: 'answer', status: 409, body: { code: 'call_state_changed', call: { revision: 2 } } });
+  });
   it('sends the bearer for a bearer operation only, and never an Origin or a Cookie', async () => {
     const fake = await serve((_r, res) => {
       sendJson(res, 200, who);
@@ -394,5 +408,136 @@ describe('a 401 for a credential a password change has just replaced (issue #104
     expect(await pending).toEqual({ kind: 'unauthorized' });
     expect(fake.seen).toHaveLength(1);
     expect(session.signedIn).toBe(false);
+  });
+});
+
+describe('two rotations while a save dialog is open (issue #2321)', () => {
+  const T0 = 'conch_t0_rotation_canary';
+  const T1 = 'conch_t1_rotation_canary';
+  const T2 = 'conch_t2_rotation_canary';
+
+  // A conchd that takes T2 only once the dialog is open (T0 and T1 were replaced
+  // at the server), for a real Files.save over a real Client and Session.
+  async function saving(inForce: string) {
+    const fake = await serve((r, res) => {
+      const isMeta = r.url.endsWith('/meta');
+      // The metadata is asked before the dialog, while T0 was still valid.
+      if (r.headers['authorization'] !== `Bearer ${inForce}` && !(isMeta && r.headers['authorization'] === `Bearer ${T0}`)) {
+        sendJson(res, 401, { code: 'unauthorized', message: 'no' });
+      } else if (r.url === '/v2/files/5') {
+        res.writeHead(200).end(Buffer.from([1, 2, 3]));
+      } else if (isMeta) {
+        sendJson(res, 200, { schema: 'conch.file.v1', id: 5, channel_id: 1, uploader_id: 7, filename: 'a.png', media_type: 'image/png', size: 3, sha256: 'a'.repeat(64), created_at: '2026-11-01T00:00:00Z' });
+      } else {
+        sendJson(res, 200, { channels: [] });
+      }
+    });
+    const s = stack();
+    s.session.setOrigin(fake.origin);
+    s.session.adopt(T0);
+    const written: Uint8Array[] = [];
+    let rotate: () => void = () => undefined;
+    const files = new Files({
+      client: s.client,
+      session: s.session,
+      chooseSavePath: () => {
+        rotate();
+        return Promise.resolve('/tmp/conch-2321-a.png');
+      },
+      writeFile: (_p, bytes) => {
+        written.push(bytes);
+        return Promise.resolve();
+      },
+      downloadsDir: () => '/tmp',
+      join: (...p) => p.join('/'),
+      isAbsolute: (p) => p.startsWith('/'),
+      log: () => undefined,
+    });
+    return { ...s, fake, files, written, onDialog: (f: () => void) => { rotate = f; } };
+  }
+
+  it('fails the save stale, keeps the sign-in, and keeps T2 in use', async () => {
+    const { session, client, fake, files, written, onDialog } = await saving(T2);
+    onDialog(() => {
+      expect(session.rotate(T0, T1)).toBe(true);
+      expect(session.rotate(T1, T2)).toBe(true);
+    });
+    expect(await files.save(5)).toBe('failed');
+    expect(written).toHaveLength(0);
+    expect(session.signedIn).toBe(true);
+    // The metadata went out with T0 and the download with T0 (the capture's),
+    // never with anything else; T2 is what the next request uses.
+    expect(fake.seen.map((x) => x.headers['authorization'])).not.toContain(`Bearer ${T1}`);
+    expect(await client.send({ op: 'listChannels' })).toMatchObject({ kind: 'answer', status: 200 });
+    expect(fake.seen.at(-1)?.headers['authorization']).toBe(`Bearer ${T2}`);
+  });
+
+  it('still signs out on a 401 for the credential in force', async () => {
+    const { session, files, onDialog } = await saving('conch_something_else');
+    onDialog(() => {
+      session.rotate(T0, T1);
+    });
+    // T0 -> T1 once: the download's 401 is re-sent with T1, refused, and ends the sign-in.
+    expect(await files.save(5)).toBe('unauthorized');
+    expect(session.signedIn).toBe(false);
+  });
+});
+
+describe('the superseded credentials of a session (issue #2321)', () => {
+  it.each([
+    ['a sign-out', (s: Session) => void s.forget()],
+    ['a switch of account', (s: Session) => { s.adopt('conch_other'); }],
+    ['a switch of server', (s: Session) => { s.setOrigin('http://127.0.0.1:1'); }],
+  ])('forgets every replaced credential after %s', (_name, change) => {
+    const session = new Session();
+    session.setOrigin('http://127.0.0.1:2');
+    session.adopt('t0');
+    session.rotate('t0', 't1');
+    const capture = session.capture();
+    expect(session.superseded(capture, 't0')).toBe(true);
+    change(session);
+    session.adopt('t9');
+    expect(session.superseded(session.capture(), 't0')).toBe(false);
+  });
+
+  it('keeps the eight most recent, so the ninth rotation evicts the oldest, whose 401 signs out', async () => {
+    const fake = await serve((_r, res) => {
+      sendJson(res, 401, { code: 'unauthorized', message: 'no' });
+    });
+    const { session, client } = stack();
+    session.setOrigin(fake.origin);
+    session.adopt('t0');
+    for (let i = 0; i < 9; i++) expect(session.rotate(`t${String(i)}`, `t${String(i + 1)}`)).toBe(true);
+    const capture = session.capture();
+    expect(session.superseded(capture, 't0')).toBe(false);
+    expect(session.superseded(capture, 't1')).toBe(true);
+    expect(session.superseded(capture, 't9')).toBe(false);
+    // A request that started with the evicted t0 is refused: it is not known.
+    expect(await client.send({ op: 'listChannels', capture: { ...capture, token: 't0' } })).toEqual({ kind: 'unauthorized' });
+    expect(session.signedIn).toBe(false);
+  });
+
+  it('answers stale after exactly two requests when the re-sent credential is itself replaced', async () => {
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const fake = await serve((r, res) => {
+      if (r.headers['authorization'] === 'Bearer t1') void gate.then(() => { sendJson(res, 401, { code: 'unauthorized', message: 'no' }); });
+      else sendJson(res, 401, { code: 'unauthorized', message: 'no' });
+    });
+    const { session, client } = stack();
+    session.setOrigin(fake.origin);
+    session.adopt('t0');
+    const pending = client.send({ op: 'listChannels' });
+    session.rotate('t0', 't1');
+    await vi.waitFor(() => {
+      expect(fake.seen).toHaveLength(2);
+    });
+    session.rotate('t1', 't2');
+    release();
+    expect(await pending).toEqual({ kind: 'none', reason: 'stale' });
+    expect(fake.seen).toHaveLength(2);
+    expect(session.signedIn).toBe(true);
   });
 });

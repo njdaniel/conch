@@ -251,7 +251,7 @@ describe('the attach through the supervisor', () => {
 });
 
 describe('the stop', () => {
-  it('leave, close both channels, SIGTERM at termAfter, SIGKILL at killAfter, reap; a second start waits for the reap', async () => {
+  it('leave, close stdin, SIGTERM at termAfter, SIGKILL at killAfter, reap and close events; a second start waits for the reap', async () => {
     // The pipe transcript up to the start's ack, then a helper that ignores
     // the end of its input, the events connection and SIGTERM.
     s.helper({ transcript: fixture('voice-control-pipe/transcript-attach-then-hello.json'), stopAt: 5, then: 'hang' });

@@ -94,6 +94,7 @@ describe('the operation table', () => {
         'joinGuest',
         'login',
         'loginTotp',
+        'privateCallSession',
         'reauth',
         'redeemInvite',
         'redeemInviteGuest',
@@ -137,6 +138,7 @@ describe('the operation table', () => {
       convertGuest: 'token',
       wsTicket: 'ticket',
       voiceSession: 'rooms',
+      privateCallSession: 'token',
       voiceViewer: 'token',
       createSignInLink: 'code',
       createMemberLink: 'code',
@@ -149,6 +151,13 @@ describe('the operation table', () => {
       expect(operations[id].renderer, id).toBe(false);
       expect(operations[id].credentials, id).toContain(field);
     }
+  });
+
+  // The call grant is as the channel voice grant: the room's name and its token
+  // are credentials, and the renderer cannot reach the operation.
+  it('keeps the private call session grant out of the renderer, with its token and room named as credentials', () => {
+    expect(operations.privateCallSession.renderer).toBe(false);
+    expect(operations.privateCallSession.credentials).toEqual(expect.arrayContaining(['token', 'room']));
   });
 
   it('marks the routes that take a secret with a working credential', () => {

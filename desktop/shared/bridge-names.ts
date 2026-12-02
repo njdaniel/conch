@@ -68,6 +68,7 @@ export const PROFILE_FUNCTIONS = [
   'profileRemove',
   'profileSwitch',
   'storageRetry',
+  'keyringQuit',
   'profileKeep',
   'profilesRecover',
 ] as const satisfies readonly (keyof ConchDesktopBridge)[];
@@ -81,6 +82,7 @@ export type ProfileFunction = (typeof PROFILE_FUNCTIONS)[number];
 export const VOICE_FUNCTIONS = [
   'voiceState',
   'voiceJoin',
+  'privateCall',
   'voiceLeave',
   'voiceRetry',
   'voiceSetMute',

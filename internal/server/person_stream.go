@@ -36,7 +36,9 @@ import (
 // a socket is through a registered DM frame or a committed call revision.
 //
 // What a socket sends, in order: conch.person_stream_hello.v1 (its own
-// instance id), conch.dm_snapshot.v1, a private call snapshot, then the
+// instance id), conch.dm_snapshot.v1, a private call snapshot (sent again
+// mid-stream, in place of a call revision, when a directory-visibility
+// change moves whether this person sees a call), then the
 // frames addressed to its principal and the heartbeat every socket gets
 // (conch.heartbeat.v1, keepalive.go), which a client's silence watchdog lives
 // on and which names no one. Frames are addressed by principal id:
@@ -208,6 +210,11 @@ type personSub struct {
 	dropped chan struct{}
 	queue   []personFrame
 	gone    bool
+	// resnapshot is owed: a directory-visibility change may have moved what
+	// this person sees of a call. It is a flag, not a frame, so any number of
+	// changes owe one re-read (as the events hub coalesces its own signals),
+	// and it carries no call: the socket's read decides what is sent.
+	resnapshot bool
 }
 
 // newInstanceID is 128 random bits as lowercase hex.
@@ -585,9 +592,16 @@ func (p *personStream) stillAllowed(ctx context.Context) bool {
 // flush sends what is waiting, after asking again whether the person may
 // still read it: a socket sends nothing to someone who has lost access.
 func (p *personStream) flush(ctx context.Context) bool {
+	resync := p.sub.takeResnapshot()
 	frames, live := p.sub.take()
 	if !live {
 		p.s.closePersonDropped(ctx, p.conn, p.principalID, p.credID)
+		return false
+	}
+	// The re-read comes first: it sees the latest state, so a call frame
+	// queued before a hide is then judged against the hidden state, and one
+	// queued after is dropped as a duplicate by revision.
+	if resync && !p.resyncPrivateCall(ctx) {
 		return false
 	}
 	for _, f := range frames {

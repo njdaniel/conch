@@ -10,11 +10,14 @@ import (
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
+var dmInvalidCredential = answer{http.StatusUnauthorized, "unauthenticated"}
+
 // Local direct messages (ADR-017, issues #2019, #2021, #2022 and #2235). Bea
 // uses her own credential to open, list and recover her conversations and set
 // her contact preference. Ola uses one issued by the operator and gets 403
 // own_sign_in_required on the member routes.
-// Both are refused the operator's server-wide switch.
+// Both are refused the operator's server-wide switch. The steward of that
+// switch has no access to Ann and Abe's conversation, even with manage_channels.
 //
 // Bea names Ann and Abe's conversation and gets the same 404 dm_not_found
 // as for a conversation that never existed. Their local message ID is also
@@ -33,8 +36,9 @@ func bobOf(w *world) int64 {
 	return w.prober.id
 }
 
-// dmMatrixRows are the rows of the DM routes.
-func dmMatrixRows() []row {
+// dmPersonRESTRows lists each DM route that requires a person's own credential.
+// The member, operator, agent and revocation checks reuse these requests.
+func dmPersonRESTRows() []row {
 	rows := []row{
 		{route: "POST /v1/dms", what: "opens a conversation with a member of her own group", own: true, withoutPassword: personNotOwn, inspect: checkDMOpen,
 			probe: func(w *world, _ subject) probe { return post("/v1/dms", schema.OpenDMRequestV1{PeerID: bobOf(w)}) }},
@@ -44,16 +48,6 @@ func dmMatrixRows() []row {
 			probe: func(*world, subject) probe { return get("/v1/dms/preferences") }},
 		{route: "PUT /v1/dms/preferences", what: "sets her own contact preference", own: true, withoutPassword: personNotOwn, inspect: checkDMPreferences,
 			probe: func(*world, subject) probe { return put("/v1/dms/preferences", schema.DefaultDMPreferences()) }},
-		{route: "GET /v1/dms/settings", what: "reads the operator's server-wide DM switch", want: operatorOnly,
-			probe: func(*world, subject) probe { return get("/v1/dms/settings") }},
-		{route: "PUT /v1/dms/settings", what: "turns off DMs server-wide as a member", want: operatorOnly,
-			probe: func(*world, subject) probe {
-				return put("/v1/dms/settings", schema.DMServerSettingsV1{DMsEnabled: false})
-			}},
-		{route: "PUT /v1/principals/{id}/dm-permission", what: "switches an A tester's DMs off", pick: aMember, want: operatorOnly,
-			probe: func(_ *world, s subject) probe {
-				return put("/v1/principals/"+id(s.id)+"/dm-permission", schema.DMPermissionRequestV1{DMAllowed: false})
-			}},
 		{route: "GET /v1/dms/snapshot", what: "recovers her own inbox and unread counts", own: true, withoutPassword: personNotOwn, inspect: checkDMSnapshot,
 			probe: func(*world, subject) probe { return get("/v1/dms/snapshot") }},
 		{route: "GET /v1/dms/{conversation}", what: "reads A's conversation by id", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
@@ -73,6 +67,28 @@ func dmMatrixRows() []row {
 	for _, r := range dmMessageRoutes {
 		rows = append(rows, row{route: r.route, what: r.what, pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
 			probe: func(w *world, s subject) probe { return r.probe(dmMessagesPath(s.id), w.a.dmMessageID) }})
+	}
+	return append(rows, dmFileRows()...)
+}
+
+// dmMatrixRows adds the administrative gates and member-only comparisons.
+func dmMatrixRows() []row {
+	rows := append(dmPersonRESTRows(),
+		row{route: "GET /v1/dms/settings", what: "reads the operator's server-wide DM switch", want: operatorOnly,
+			probe: func(*world, subject) probe { return get("/v1/dms/settings") }},
+		row{route: "PUT /v1/dms/settings", what: "turns off DMs server-wide as a member", want: operatorOnly,
+			probe: func(*world, subject) probe {
+				return put("/v1/dms/settings", schema.DMServerSettingsV1{DMsEnabled: false})
+			}},
+		row{route: "PUT /v1/principals/{id}/dm-permission", what: "switches an A tester's DMs off", pick: aMember, want: operatorOnly,
+			probe: func(_ *world, s subject) probe {
+				return put("/v1/principals/"+id(s.id)+"/dm-permission", schema.DMPermissionRequestV1{DMAllowed: false})
+			}},
+		row{route: "POST /v1/dms", what: "tries to open a DM with a hidden principal", pick: aHidden,
+			want: answer{http.StatusNotFound, "principal_not_found"}, withoutPassword: personNotOwn,
+			probe: func(_ *world, s subject) probe { return post("/v1/dms", schema.OpenDMRequestV1{PeerID: s.id}) }},
+	)
+	for _, r := range dmMessageRoutes {
 		if r.item {
 			rows = append(rows, row{route: r.route, what: "targets an unissued message ID in B's empty conversation", pick: aDMMessage, want: messageNotFound, withoutPassword: personNotOwn,
 				probe: func(w *world, s subject) probe { return r.probe(dmMessagesPath(w.b.dmID), s.id) }})
@@ -83,12 +99,33 @@ func dmMatrixRows() []row {
 			pick: aDMMessage, want: answer{http.StatusBadRequest, "invalid_request"}, withoutPassword: personNotOwn,
 			probe: func(w *world, s subject) probe { return get(dmMessagesPath(w.b.dmID) + "?" + cursor.query + id(s.id)) }})
 	}
+	rows = append(rows, row{route: "POST /v1/dms/{conversation}/files", what: "uploads a picture to B's own conversation",
+		own: true, withoutPassword: personNotOwn, inspect: checkDMUpload,
+		probe: func(w *world, _ subject) probe {
+			return probe{method: http.MethodPost, path: dmFilesPath(w.b.dmID) + "?filename=b.png", raw: []byte("B's picture"), contentType: "image/png"}
+		}})
 	rows = append(rows, row{route: "POST /v1/dms/{conversation}/messages", what: "sends the first message in B's conversation",
 		own: true, withoutPassword: personNotOwn, inspect: checkDMFirstSend,
 		probe: func(w *world, _ subject) probe {
 			return post(dmMessagesPath(w.b.dmID), schema.PostDMMessageRequestV1{Body: "B's first direct message", ClientNonce: "isolation-first"})
 		}})
 	return rows
+}
+
+func checkDMUpload(w *world, _ api, body []byte) error {
+	var file schema.DMFileV1
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&file); err != nil {
+		return err
+	}
+	if err := file.Validate(); err != nil {
+		return err
+	}
+	if file.ConversationID != w.b.dmID || file.UploaderID != w.prober.id || file.ID <= 0 {
+		return fmt.Errorf("the upload to B's conversation returned %+v", file)
+	}
+	return nil
 }
 
 func checkDMFirstSend(w *world, _ api, body []byte) error {
@@ -149,9 +186,22 @@ func aDMMessage(w *world) subject {
 }
 
 func (w *world) seedDMMessage(ann *member) error {
+	// Ann attaches one picture to the fixture message and leaves a second
+	// upload pending: the two states a DM file has.
+	attached, err := w.uploadDMFile(ann, w.a.dmID, w.aName("word-dm-file"))
+	if err != nil {
+		return err
+	}
+	pending, err := w.uploadDMFile(ann, w.a.dmID, w.aName("word-dm-pending"))
+	if err != nil {
+		return err
+	}
+	w.a.dmFileID, w.a.dmPendingFileID = attached.ID, pending.ID
+	w.marks.id(dmFileKind(w.a.dmID), "A's direct message file", attached.ID)
+	w.marks.id(dmFileKind(w.a.dmID), "A's pending direct message file", pending.ID)
 	body := w.aName("word-dm")
 	var sent schema.PostDMMessageResponseV1
-	if err := ann.api.call(http.MethodPost, dmMessagesPath(w.a.dmID), schema.PostDMMessageRequestV1{Body: body, ClientNonce: "isolation-fixture"}, &sent); err != nil {
+	if err := ann.api.call(http.MethodPost, dmMessagesPath(w.a.dmID), schema.PostDMMessageRequestV1{Body: body, ClientNonce: "isolation-fixture", FileIDs: []int64{attached.ID}}, &sent); err != nil {
 		return fmt.Errorf("ann sends a direct message to abe: %w", err)
 	}
 	if err := sent.Validate(); err != nil {
@@ -163,44 +213,144 @@ func (w *world) seedDMMessage(ann *member) error {
 	return nil
 }
 
-// checkDMMessageCredentials tries the same routes as Ann, the author of the
-// fixture message. An act-as credential and a revoked self-issued session
-// must each be refused even though the account is still a participant.
-func (w *world) checkDMMessageCredentials(ann, actAs *member) error {
+// uploadDMFile has m upload content as a picture to a conversation. The text
+// is one of A's, so a response that carries the file's bytes is a leak.
+func (w *world) uploadDMFile(m *member, conversation int64, content string) (schema.DMFileV1, error) {
+	var file schema.DMFileV1
+	status, data, err := m.api.send(http.MethodPost, dmFilesPath(conversation)+"?filename="+content+".png", "image/png", []byte(content))
+	if err != nil {
+		return file, err
+	}
+	if status != http.StatusCreated {
+		return file, fmt.Errorf("%s uploads to conversation %d: %d %s", m.name, conversation, status, data)
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return file, err
+	}
+	if err := file.Validate(); err != nil {
+		return file, err
+	}
+	w.marks.str("A's direct message file name", content)
+	return file, nil
+}
+
+func dmFilesPath(conversation int64) string { return "/v1/dms/" + id(conversation) + "/files" }
+
+// dmFileRoutes are the DM file routes (#2023), each tried against A's
+// conversation and files: the upload, the metadata and the bytes. A file's id
+// is a number within its conversation, so a row also tries A's file numbers
+// in B's own conversation, where they name nothing.
+func dmFileRows() []row {
+	var rows []row
+	upload := func(conversation int64) probe {
+		return probe{method: http.MethodPost, path: dmFilesPath(conversation) + "?filename=x.png", raw: []byte("x"), contentType: "image/png"}
+	}
+	rows = append(rows, row{route: "POST /v1/dms/{conversation}/files", what: "uploads to A's conversation", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+		probe: func(_ *world, s subject) probe { return upload(s.id) }})
+	for _, r := range []struct{ suffix, what string }{{"", "reads the metadata of"}, {"/content", "downloads"}} {
+		route := "GET /v1/dms/{conversation}/files/{file}" + r.suffix
+		for _, f := range []struct {
+			name string
+			file func(w *world) int64
+		}{
+			{"A's attached file", func(w *world) int64 { return w.a.dmFileID }},
+			{"A's pending file", func(w *world) int64 { return w.a.dmPendingFileID }},
+		} {
+			rows = append(rows,
+				row{route: route, what: r.what + " " + f.name + " in A's conversation", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+					probe: func(w *world, s subject) probe { return get(dmFilesPath(s.id) + "/" + id(f.file(w)) + r.suffix) }},
+				row{route: route, what: r.what + " " + f.name + "'s number in B's own conversation", pick: aDMFile, want: dmNotFound, withoutPassword: personNotOwn,
+					probe: func(w *world, s subject) probe { return get(dmFilesPath(w.b.dmID) + "/" + id(s.id) + r.suffix) }})
+		}
+	}
+	return rows
+}
+
+func dmFileKind(conversationID int64) string {
+	return fmt.Sprintf("dm_file in conversation %d", conversationID)
+}
+
+// aDMFile is A's attached file; the subject is the number alone, which names
+// nothing in any other conversation.
+func aDMFile(w *world) subject { return subject{kind: dmFileKind(w.a.dmID), id: w.a.dmFileID} }
+
+// The DM routes (issue #2019) refuse an agent first, with the same audited
+// reason as the person stream (#2098). No id it names is looked up.
+// The administrative switches are covered by the AI admin matrix.
+func dmAgentRows() []row {
+	rows := dmPersonRESTRows()
+	for i := range rows {
+		r := &rows[i]
+		r.own, r.withoutPassword, r.want = false, answer{}, operatorOnly
+	}
+	return rows
+}
+
+// checkDMOperator uses the bootstrapped owner's own credential and verifies
+// that channel management grants no access to the pair's DM or inbox entries.
+func (w *world) checkDMOperator() error {
 	prober := w.prober
 	defer func() { w.prober = prober }()
-
-	check := func(m *member, want answer) error {
-		rows := make([]row, 0, len(dmMessageRoutes))
-		for _, r := range dmMessageRoutes {
-			rows = append(rows, row{route: r.route, what: r.what, want: want,
-				probe: func(w *world, _ subject) probe { return r.probe(dmMessagesPath(w.a.dmID), w.a.dmMessageID) }})
-		}
-		_, err := w.runMatrix(m, rows)
+	var who schema.WhoAmIResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &who); err != nil {
 		return err
 	}
-	if err := check(actAs, personNotOwn); err != nil {
-		return fmt.Errorf("using Ann's act-as credential: %w", err)
+	if !slices.Contains(who.Permissions, schema.PermManageChannels) {
+		return fmt.Errorf("the operator lacks manage_channels")
 	}
+	operator := &member{name: who.Name, id: who.ID, api: w.op, password: true}
+	rows := personMatrixRows()
+	for _, r := range dmPersonRESTRows() {
+		if r.pick != nil || r.route == "GET /v1/dms" || r.route == "GET /v1/dms/snapshot" {
+			rows = append(rows, r)
+		}
+	}
+	_, err := w.runMatrix(operator, rows)
+	return err
+}
+
+// checkDMParticipantRefused tries Ann's own conversation. For act-as, the
+// caller-only routes and both socket handshakes already run as Ola.
+func (w *world) checkDMParticipantRefused(m *member, want answer) error {
+	prober := w.prober
+	defer func() { w.prober = prober }()
+	var rows []row
+	for _, r := range dmPersonRESTRows() {
+		if want == personNotOwn && r.pick == nil {
+			continue
+		}
+		if r.route == "POST /v1/dms" {
+			r.probe = func(w *world, _ subject) probe {
+				return post("/v1/dms", schema.OpenDMRequestV1{PeerID: w.a.people[1].id})
+			}
+		}
+		r.own, r.withoutPassword, r.want = false, answer{}, want
+		rows = append(rows, r)
+	}
+	if want != personNotOwn {
+		rows = append(rows, row{route: "GET /v1/events/person/ws", what: "reopens the person stream with the invalid bearer", want: want,
+			probe: func(*world, subject) probe { return personSock(false) }})
+	}
+	_, err := w.runMatrix(m, rows)
+	return err
+}
+
+// liveDMSignIn checks a self-issued sign-in can read Ann's fixture before it
+// is revoked. The act-as credential cannot read even on that same account.
+func (w *world) liveDMSignIn(ann *member) (*member, error) {
 	session, err := w.signIn(w.newcomer("Ann's DM sign-in"), ann.name, ann.id, joinPassword)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	w.registerMember(session)
 	var history schema.ListDMMessagesResponseV1
-	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID), nil, &history); err != nil {
-		return err
+	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID)+"?order=asc&limit=1", nil, &history); err != nil {
+		return nil, err
 	}
 	if len(history.Messages) != 1 || history.Messages[0].ID != w.a.dmMessageID || history.Messages[0].Body != w.aName("word-dm") {
-		return fmt.Errorf("the live sign-in of Ann did not read the fixture message in her conversation")
+		return nil, fmt.Errorf("the live sign-in of Ann did not read the fixture message in her conversation")
 	}
-	if err := w.op.call(http.MethodDelete, "/v1/credentials/"+id(session.credID), nil, nil); err != nil {
-		return err
-	}
-	if err := check(session, answer{http.StatusUnauthorized, "unauthenticated"}); err != nil {
-		return fmt.Errorf("using Ann's revoked sign-in: %w", err)
-	}
-	return nil
+	return session, nil
 }
 
 // checkDMOpen is the open row's own check: the answer is a valid response, the
@@ -238,7 +388,7 @@ func checkDMInbox(w *world, _ api, body []byte) error {
 	if err := page.Validate(); err != nil {
 		return err
 	}
-	return checkDMConversations(w, page.Conversations)
+	return checkDMConversations(w, page.Conversations, page.NextCursor != "")
 }
 
 func checkDMSnapshot(w *world, _ api, body []byte) error {
@@ -251,10 +401,15 @@ func checkDMSnapshot(w *world, _ api, body []byte) error {
 	if err := snapshot.Validate(); err != nil {
 		return err
 	}
-	return checkDMConversations(w, snapshot.Conversations)
+	return checkDMConversations(w, snapshot.Conversations, snapshot.More)
 }
 
-func checkDMConversations(w *world, rows []schema.DMConversationV1) error {
+func checkDMConversations(w *world, rows []schema.DMConversationV1, more bool) error {
+	// ADR-017 allows the operator's own pairs. At this point in the fixture
+	// only Ann and Abe, and Bea and Bob, have opened conversations.
+	if w.prober.api == w.op && (len(rows) != 0 || more) {
+		return fmt.Errorf("the operator has no DM pairs, but the inbox lists %d conversations (more: %t)", len(rows), more)
+	}
 	for _, c := range rows {
 		if c.ID == w.a.dmID || !slices.Contains(c.ParticipantIDs, w.prober.id) {
 			return fmt.Errorf("the inbox holds conversation %d of %v", c.ID, c.ParticipantIDs)

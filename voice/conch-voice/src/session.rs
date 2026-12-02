@@ -96,6 +96,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use conch_voice_api::Destination;
 use conch_voice_api::{
     Client, Error as ApiError, Secret, ServerAddress, VoiceControlErrorCode, VoiceControlPhase,
     VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
@@ -361,8 +362,8 @@ fn random() -> u32 {
 
 /// What `join` was asked to do, after the command line and the configuration.
 pub struct Settings {
-    /// The channel to join.
-    pub channel: String,
+    /// The destination to join.
+    pub destination: Destination,
     /// How the microphone is opened.
     pub open_mic: OpenMic,
     /// How the speakers are opened.
@@ -564,33 +565,50 @@ const STUCK_AFTER: Duration = Duration::from_secs(1);
 async fn establish<T: Transport>(
     client: Client,
     transport: Arc<T>,
-    channel: String,
+    destination: Destination,
     scrubber: Arc<Scrubber>,
     share_audio_owner: ShareAudioOwner,
     limits: AttemptLimits,
 ) -> Result<Established<T>, Failure> {
-    // A new session, immediately before the attempt it is for.
-    let session = client.session(&channel).await.map_err(Failure::Session)?;
-    // The room of the grant with no audience. Any other grant is ignored: nets are V5.
-    let grant = session.channel_grant().ok_or(Failure::NoChannelGrant)?;
-    // The rule is built from this session and no other: a re-join asks for a new session
-    // and so builds a new rule, and none outlives the connection it was made for.
-    let subscription = Subscription::for_session(&session, share_audio_owner);
-    let companion = session.companion_identity().is_some();
-    // From here on, whatever the SDK writes is searched for these two values. They are not
-    // forgotten when the connection ends: the SDK's tasks for a room go on, and may log,
-    // after the room was left.
-    scrubber.connection(&grant.token, &grant.room);
-    // `session` is not used past this function. The join token goes to the SDK for this
-    // one join; this program's only other copy is the scrubber's, which replaces it in
-    // text and does nothing else with it.
+    // Request a fresh, destination-scoped grant immediately before each connection.
+    let (url, token, room, identity, can_publish, subscription, companion) = match destination {
+        Destination::Channel(channel) => {
+            let session = client.session(&channel).await.map_err(Failure::Session)?;
+            let grant = session.channel_grant().ok_or(Failure::NoChannelGrant)?;
+            let subscription = Subscription::for_session(&session, share_audio_owner);
+            let companion = session.companion_identity().is_some();
+            (
+                session.livekit_url.clone(),
+                grant.token.clone(),
+                grant.room.clone(),
+                session.identity.clone(),
+                grant.can_publish,
+                subscription,
+                companion,
+            )
+        }
+        Destination::Call(call) => {
+            let session = client.call_session(&call).await.map_err(Failure::Session)?;
+            (
+                session.livekit_url,
+                session.token,
+                session.room,
+                session.identity,
+                true,
+                Subscription::private_call(),
+                false,
+            )
+        }
+    };
+    // The SDK can log after a room has closed, so the scrubber keeps both values.
+    scrubber.connection(&token, &room);
     let joining = join_room(
         transport,
-        session.livekit_url.clone(),
-        grant.token.clone(),
+        url,
+        token,
         As {
-            can_publish: grant.can_publish,
-            identity: session.identity.clone(),
+            can_publish,
+            identity,
             companion,
         },
         subscription,
@@ -822,7 +840,8 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 struct Session<T: Transport> {
-    channel: String,
+    destination: Destination,
+    echo_enabled: bool,
     timings: Timings,
     release_tail: Duration,
     open_mic: OpenMic,
@@ -836,6 +855,7 @@ struct Session<T: Transport> {
     scrubber: Arc<Scrubber>,
     share_audio_owner: ShareAudioOwner,
     out: Output,
+    test_stats: Option<Output>,
     key_device: Option<String>,
     unreachable_note: Option<String>,
     inputs: mpsc::UnboundedReceiver<Input>,
@@ -920,7 +940,8 @@ pub async fn join<T: Transport>(
 /// Runs a managed helper's session (`managed.rs`) from the moment its identity, its
 /// configuration, its audio and its key device have been set up, until it has left: for
 /// leave, the owner going, a signal, or a stop. The owner is told every state and answered
-/// every command, and its last state is the final one. Nothing is shown on standard output.
+/// every command, and its last state is the final one. Only the synthetic tone-counting
+/// sink used by live tests emits stats on standard output.
 ///
 /// # Errors
 ///
@@ -934,11 +955,12 @@ pub async fn serve<T: Transport>(
     inputs: mpsc::UnboundedReceiver<Input>,
     handoff: Handoff,
 ) -> Result<(), Error> {
-    // Standard output carries a managed helper's native noise, which its owner discards;
-    // nothing of this program's goes there. Standard error is the owner's to read, and it
+    // Standard output carries native noise, which the owner discards, and stats from a test
+    // sink requested with count:<tones>. Standard error is the owner's to read, and it
     // keeps the tail of it: so the connection's changes are written there, with the
     // error's text (scrubbed), and nothing of who is in the room or the user's own state.
     let out = Output::queued(false, Box::new(std::io::stderr())).diagnostics_only();
+    let test_stats = !settings.sink_tones.is_empty();
     let mut session = match Session::new(settings, conchd, transport, scrubber, inputs, out) {
         Ok(session) => session,
         Err(error) => {
@@ -946,6 +968,7 @@ pub async fn serve<T: Transport>(
             return Err(error);
         }
     };
+    session.test_stats = test_stats.then(|| Output::queued(true, Box::new(std::io::stdout())));
     let Handoff {
         owner,
         muted,
@@ -999,7 +1022,7 @@ impl<T: Transport> Session<T> {
         out: Output,
     ) -> Result<Self, Error> {
         let Settings {
-            channel,
+            destination,
             open_mic,
             mut open_sink,
             input,
@@ -1040,17 +1063,23 @@ impl<T: Transport> Session<T> {
             Playback::Unavailable
         };
         let receiver = receive::spawn_with_echo(&sink_tones, speakers, reference)?;
-        let reports = Reports::spawn(
-            conchd.report_client,
-            channel.clone(),
-            timings.reports.clone(),
-        );
-        let rosters = presence::spawn(conchd.client.clone(), channel.clone(), timings.presence);
+        let (reports, rosters) = match &destination {
+            Destination::Channel(channel) => (
+                Reports::spawn(
+                    conchd.report_client,
+                    channel.clone(),
+                    timings.reports.clone(),
+                ),
+                presence::spawn(conchd.client.clone(), channel.clone(), timings.presence),
+            ),
+            Destination::Call(_) => (Reports::disabled(), mpsc::unbounded_channel().1),
+        };
         let (ptt, first) = Ptt::with_limits(max_transmit, push_to_talk_max, talk_mode);
         let mut out = out;
         out.set_talk_mode(talk_mode);
         let mut session = Session {
-            channel,
+            destination,
+            echo_enabled: echo_cancellation,
             release_tail: Duration::from_millis(u64::from(release_tail_ms)),
             timings,
             open_mic,
@@ -1062,6 +1091,7 @@ impl<T: Transport> Session<T> {
             scrubber,
             share_audio_owner,
             out,
+            test_stats: None,
             key_device,
             unreachable_note,
             inputs,
@@ -1143,9 +1173,9 @@ impl<T: Transport> Session<T> {
                 Some(report) = self.reports.events.recv() => self.on_report(&report),
                 Some(received) = self.receiver.stats.recv() => self.on_stats(received),
                 Some(said) = self.receiver.playing.recv() => self.on_playing(said),
-                // Asked for whether connected or not, so that each answer covers one
-                // interval; it is shown only while connected.
-                _ = stats.tick(), if self.out.is_json() => {
+                // Ask the mixer for each interval when JSON output or the managed
+                // tone-counting test sink needs stats. Show them only while connected.
+                _ = stats.tick(), if self.out.is_json() || self.test_stats.is_some() => {
                     let _ = self.receiver.commands.send(MixCommand::Stats);
                 }
             }
@@ -1190,10 +1220,12 @@ impl<T: Transport> Session<T> {
                     self.with_track(MicTrack::unmute);
                     self.transmitter.track_lock.reopen();
                     self.transmitter.send(TxCommand::Gate(GateCommand::Open));
-                    self.opening = Some(Opening {
-                        answer: None,
-                        until: Instant::now() + self.timings.report_wait,
-                    });
+                    if matches!(self.destination, Destination::Channel(_)) {
+                        self.opening = Some(Opening {
+                            answer: None,
+                            until: Instant::now() + self.timings.report_wait,
+                        });
+                    }
                 }
                 PttOutput::Gate(command) => {
                     // What shuts the gate at once, with no release tail: a reason, and a
@@ -1293,7 +1325,7 @@ impl<T: Transport> Session<T> {
                 self.phase = Phase::Establishing(Box::pin(establish(
                     self.client.clone(),
                     Arc::clone(&self.transport),
-                    self.channel.clone(),
+                    self.destination.clone(),
                     Arc::clone(&self.scrubber),
                     self.share_audio_owner,
                     AttemptLimits {
@@ -1308,6 +1340,19 @@ impl<T: Transport> Session<T> {
                 // The attempt is over; whatever comes next replaces this.
                 self.phase = Phase::Settled;
                 match failure {
+                    Failure::Session(error)
+                        if matches!(self.destination, Destination::Call(_))
+                            && !matches!(error.status(), None | Some(500..=599)) =>
+                    {
+                        let reason = if error.status() == Some(401) {
+                            VoiceControlReason::NotSignedIn
+                        } else {
+                            VoiceControlReason::VoiceNotAllowed
+                        };
+                        self.ending = Some(Ending::failed(reason));
+                        self.exit =
+                            Some(Err(Error::Managed("the private call session was refused")));
+                    }
                     Failure::Session(error) => match session_outcome(&error) {
                         Some((outcome, reason)) => {
                             // A managed owner is told an invite that withheld voice for what
@@ -1320,13 +1365,22 @@ impl<T: Transport> Session<T> {
                             self.decide(Ended {
                                 outcome,
                                 reason,
-                                detail: Some(self.session_failure_text(&error)),
+                                detail: if matches!(self.destination, Destination::Call(_)) {
+                                    None
+                                } else {
+                                    Some(self.session_failure_text(&error))
+                                },
                             });
                         }
                         None => {
                             self.ending
                                 .get_or_insert(Ending::failed(VoiceControlReason::InternalError));
-                            self.exit = Some(Err(Error::Api(error)));
+                            self.exit =
+                                Some(Err(if matches!(self.destination, Destination::Call(_)) {
+                                    Error::Managed("the private call session failed")
+                                } else {
+                                    Error::Api(error)
+                                }));
                         }
                     },
                     Failure::NoChannelGrant => {
@@ -1597,6 +1651,21 @@ impl<T: Transport> Session<T> {
                 }
             }
             Some(SdkEvent::Disconnected(reason)) => {
+                if matches!(self.destination, Destination::Call(_)) {
+                    match reason {
+                        DisconnectReason::RoomDeleted => {
+                            self.ending = Some(Ending::stopped(VoiceControlReason::Left));
+                            self.exit = Some(Ok(()));
+                            return;
+                        }
+                        DisconnectReason::ParticipantRemoved => {
+                            self.ending = Some(Ending::failed(VoiceControlReason::VoiceRemoved));
+                            self.exit = Some(Err(Error::Managed("removed from the private call")));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 let (outcome, reason) = disconnect_outcome(reason);
                 self.disconnected(Ended {
                     outcome,
@@ -2051,6 +2120,7 @@ impl<T: Transport> Session<T> {
             .with_playback_and_mode(playback, self.ptt.talk_mode())
             .with_share(self.share.view(), self.share.muted())
             .with_share_streams(self.share.streams())
+            .with_processing(self.echo_enabled)
     }
 
     /// The phase a managed owner is shown, with its reason and how long until `conchd` is
@@ -2122,6 +2192,9 @@ impl<T: Transport> Session<T> {
         self.frames_sent_shown = total;
         if self.live.is_some() {
             self.out.show(&Event::Stats(&stats));
+            if let Some(out) = &mut self.test_stats {
+                out.show(&Event::Stats(&stats));
+            }
         }
     }
 
@@ -2531,7 +2604,7 @@ mod tests {
         )
         .unwrap();
         let settings = Settings {
-            channel: "ops".to_owned(),
+            destination: Destination::Channel("ops".to_owned()),
             open_mic: Box::new(|_| Ok(None)),
             open_sink,
             input: None,
@@ -2813,6 +2886,38 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn the_managed_tone_counting_sink_receives_periodic_json_stats() {
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[440.0])?))));
+        let diagnostics = Written::default();
+        session.out = Output::new(false, Box::new(diagnostics.clone())).diagnostics_only();
+        let stats = Written::default();
+        session.test_stats = Some(Output::new(true, Box::new(stats.clone())));
+        session.timings.stats_every = Duration::from_millis(10);
+        let (_stdin, inputs) = mpsc::unbounded_channel();
+        session.inputs = inputs;
+        let (mut joined, _closed) = room_that_closes_after(0);
+        let (_sdk, events) = mpsc::unbounded_channel();
+        joined.events = events;
+        session.connected(joined);
+
+        let line = tokio::select! {
+            () = session.run() => panic!("the session ended before producing stats"),
+            line = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(line) = stats.0.lock().unwrap().split(|&byte| byte == b'\n').next().filter(|line| !line.is_empty()) {
+                        break line.to_vec();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => line.expect("the tone-counting sink did not receive stats"),
+        };
+        let event: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(event["event"], "stats");
+        assert!(event["mix"]["frames"].is_number());
+        assert!(!String::from_utf8_lossy(&diagnostics.0.lock().unwrap()).contains("stats"));
     }
 
     /// A managed session writes why the connection failed to the stream it was given, with

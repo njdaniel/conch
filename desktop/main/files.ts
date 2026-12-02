@@ -19,7 +19,6 @@
 //    The caller (ipc.ts) allows it only right after the person's own input.
 import type { MainLog } from './diagnostics.ts';
 import { DESKTOP_UPLOAD_MAX_BYTES } from '../../web/src/appLimit.ts';
-import { fileQuery } from '../../web/src/platform/operations.ts';
 import type { BridgeReply, DownloadReply, FileTarget, SaveOutcome, UploadTarget } from '../../web/src/platform/desktop/bridge.ts';
 import { fileV1 } from '../../web/src/schema/file.ts';
 import { dmFileV1 } from '../../web/src/schema/generated.ts';
@@ -168,8 +167,7 @@ export class Files {
       : { op: 'uploadDmFile', params: { conversation: request.conversation } } as const;
     const exchange = await this.#deps.client.send({
       ...target,
-      query: fileQuery(request.filename),
-      upload: { mediaType: request.mediaType, bytes: request.bytes },
+      upload: { mediaType: request.mediaType, bytes: request.bytes, filename: request.filename },
       timeoutMs: uploadTimeoutMs(request.bytes.length),
     });
     if (exchange.kind === 'none' && exchange.reason !== undefined && exchange.reason !== 'stale') {
@@ -195,6 +193,11 @@ export class Files {
   // began under are captured once: both requests are made under that capture,
   // and the dialog (which can stay open as long as the person likes) is not
   // shown to, nor the file written for, an identity that has since ended.
+  // Two rotations while the dialog is open (issue #2317, #2321): the request
+  // sent with the first credential gets a 401, which client.ts answers stale
+  // (the credential is a known older one, session.superseded) without signing
+  // out; save fails and the credential in force stays in use. Nothing is sent
+  // under a superseded credential.
   async save(file: FileTarget): Promise<SaveOutcome> {
     const { client, session, chooseSavePath, writeFile, log } = this.#deps;
     const capture = session.capture();

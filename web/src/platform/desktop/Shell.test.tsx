@@ -55,6 +55,7 @@ function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge>): 
     profileRemove: never,
     profileSwitch: never,
     storageRetry: never,
+    keyringQuit: never,
     profileKeep: never,
     profilesRecover: never,
     uploadFile: never,
@@ -177,6 +178,16 @@ describe('storage status', () => {
 
 describe('with a server active', () => {
   const active = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A });
+
+  it('shows a persistence failure when the tray brings the window back into focus', async () => {
+    let current = active;
+    install({ profiles: () => Promise.resolve(current) });
+    render(<DesktopShell>{child}</DesktopShell>);
+    await screen.findByText('the client');
+    current = { ...active, notice: 'not-kept' };
+    fireEvent.focus(window);
+    expect(await screen.findByText(/couldn’t save this sign-in to protected storage/)).toBeTruthy();
+  });
 
   it('shows the operator sign-in explanation once, including when Servers is open', async () => {
     install({ profiles: () => Promise.resolve({ ...active, notice: 'operator-window-only', storage: { kind: 'session-only', reason: 'unavailable' } }) });
@@ -603,6 +614,7 @@ describe('server compatibility (issue #946)', () => {
     render(<DesktopShell>{child}</DesktopShell>);
     const alert = await screen.findByText(/has not been tested with this app/);
     expect(alert.textContent).toBe('This server’s version (v9.9.9) has not been tested with this app (1.2.3).');
+    expect(screen.getByText(/Any saved sign-in stays sealed/)).toBeTruthy();
     expect(screen.queryByText('the client')).toBeNull();
     expect(screen.queryByLabelText('Password')).toBeNull();
     expect(restore).not.toHaveBeenCalled();
@@ -614,9 +626,10 @@ describe('server compatibility (issue #946)', () => {
     expect((await screen.findByText(/has not been tested/)).textContent).toMatch(/version \(unknown\)/);
   });
 
-  it('says a server that did not answer could not be checked, and Check again asks main to switch to it', async () => {
-    const profileSwitch = vi.fn(() => Promise.resolve(true));
-    install({ profiles: () => Promise.resolve(on({ state: 'unreachable' })), profileSwitch });
+  it('says a server that did not answer could not be checked, and Check again asks main to recheck it', async () => {
+    const current = on({ state: 'unreachable' });
+    const storageRetry = vi.fn(() => Promise.resolve(current));
+    install({ profiles: () => Promise.resolve(current), storageRetry });
     render(<DesktopShell>{child}</DesktopShell>);
     const reason = await screen.findByText(/could not be read because it did not answer/);
     expect(reason.textContent).not.toContain('Nothing was signed in');
@@ -624,7 +637,7 @@ describe('server compatibility (issue #946)', () => {
     expect(screen.queryByText('the client')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => {
-      expect(profileSwitch).toHaveBeenCalledWith(ID_A);
+      expect(storageRetry).toHaveBeenCalledOnce();
     });
   });
 

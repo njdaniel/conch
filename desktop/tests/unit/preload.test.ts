@@ -79,6 +79,7 @@ const named: Record<
   profileRemove: true,
   profileSwitch: true,
   storageRetry: true,
+  keyringQuit: true,
   profileKeep: true,
   profilesRecover: true,
   uploadFile: true,
@@ -90,6 +91,7 @@ const named: Record<
   onNotification: true,
   voiceState: true,
   voiceJoin: true,
+  privateCall: true,
   voiceLeave: true,
   voiceRetry: true,
   voiceSetMute: true,
@@ -161,7 +163,9 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:settingsSet', { launchAtLogin: true });
     await bridge.profileKeep(false);
     expect(invoke).toHaveBeenLastCalledWith('conch:profileKeep', false);
-    expect(INVOKED_FUNCTIONS).toHaveLength(71);
+    await bridge.keyringQuit();
+    expect(invoke).toHaveBeenLastCalledWith('conch:keyringQuit');
+    expect(INVOKED_FUNCTIONS).toHaveLength(73);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -396,6 +400,20 @@ describe('the preload’s voice family', () => {
     sendVoice(view);
     expect(a).toEqual([view, running, view]);
     expect(b).toEqual([view, running]);
+  });
+
+  it('delivers a v4 private-call view with a single valid destination', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: NativeVoiceView[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const call = {
+      ...running, channel: null, call: 'k3Jx9dQ0mT7vB2nYw5LcRg',
+      helper: { ...running.helper, version: 4, shareAudio: { state: 'off', muted: false, sources: 0 } },
+    };
+    sendVoice({ ...call, channel: 'general' });
+    sendVoice({ ...call, call: 'general' });
+    sendVoice(call);
+    expect(seen).toEqual([call]);
   });
 
   it('passes the lock-mute marker only as true', () => {
