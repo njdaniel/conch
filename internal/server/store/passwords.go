@@ -243,7 +243,11 @@ type PendingLogin struct {
 // operator has a confirmed second factor: an operator whose setup is
 // incomplete gets ErrLoginStale, never a challenge. Nothing is audited here:
 // the sign-in is audited when the second factor completes it.
-func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKey string, now time.Time) (PendingLogin, error) {
+func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKey string, now time.Time, keepDeviceName ...string) (PendingLogin, error) {
+	var device string
+	if len(keepDeviceName) != 0 {
+		device = keepDeviceName[0]
+	}
 	now = now.Truncate(time.Millisecond)
 	challenge, err := newOpaqueSecret(schema.PendingLoginPrefix, schema.PendingLoginRandomBytes)
 	if err != nil {
@@ -264,9 +268,9 @@ func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKe
 			return ErrLoginStale
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO pending_logins (challenge_hash, principal_id, address_key, auth_generation, created_at, expires_at)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
-			hashCredentialToken(challenge), in.PrincipalID, addressKey, in.AuthGeneration, now.UnixMilli(), exp.UnixMilli()); err != nil {
+			`INSERT INTO pending_logins (challenge_hash, principal_id, address_key, auth_generation, created_at, expires_at, keep_device_name)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			hashCredentialToken(challenge), in.PrincipalID, addressKey, in.AuthGeneration, now.UnixMilli(), exp.UnixMilli(), device); err != nil {
 			return fmt.Errorf("store: pending login: %w", err)
 		}
 		return nil
@@ -349,7 +353,9 @@ func setPasswordTx(ctx context.Context, tx execer, principalID int64, record str
 // record that is not one ErrPasswordRecordInvalid; neither writes anything.
 func (s *Store) SetPassword(ctx context.Context, actor string, principalID int64, record, via string, now time.Time) (replaced bool, err error) {
 	now = now.Truncate(time.Millisecond)
-	err = s.withImmediateTx(ctx, func(tx execer) error {
+	var runs []EndedRun
+	err = s.withPrivateCallTx(ctx, func(tx execer) error {
+		runs = nil
 		p, found, err := queryPrincipal(ctx, tx, principalID)
 		switch {
 		case err != nil:
@@ -370,11 +376,19 @@ func (s *Store) SetPassword(ctx context.Context, actor string, principalID int64
 			fmt.Sprintf("via=%s replaced=%t", via, replaced), now); err != nil {
 			return err
 		}
-		if replaced {
-			_, err = bumpAuthGenerationTx(ctx, tx, actor, principalID, "password_replaced", now)
+		if !replaced {
+			return nil
 		}
+		if _, err := bumpAuthGenerationTx(ctx, tx, actor, principalID, "password_replaced", now); err != nil {
+			return err
+		}
+		_, err = revokeCredentialsWhereTx(ctx, tx, actor, principalID, 0, "kept = 1",
+			"password replaced", SessionEndedByRevocation, now, &runs)
 		return err
 	})
+	if err == nil {
+		s.announceRunsEnded(runs)
+	}
 	return replaced, err
 }
 
@@ -512,6 +526,7 @@ type PasswordSubject struct {
 	// (signInSessionSQL), not a script credential.
 	Scope   schema.CredentialScope
 	Session bool
+	Kept    bool
 	// Record is the principal's password record, empty when it has none;
 	// AuthGeneration is the generation it was read under.
 	Record         string
@@ -541,9 +556,9 @@ func (s *Store) PasswordSubject(ctx context.Context, principalID, credentialID i
 		expiresAt, idleExpires, recent sql.NullInt64
 	)
 	switch err := s.db.QueryRowContext(ctx,
-		`SELECT principal_id, scope, `+signInSessionSQL+`, expires_at, `+idleExpirySQL+`, recent_auth_until
+		`SELECT principal_id, scope, `+signInSessionSQL+`, expires_at, `+idleExpirySQL+`, recent_auth_until, kept
 		 FROM credentials WHERE id = ?`, credentialID,
-	).Scan(&owner, &scope, &out.Session, &expiresAt, &idleExpires, &recent); {
+	).Scan(&owner, &scope, &out.Session, &expiresAt, &idleExpires, &recent, &out.Kept); {
 	case errors.Is(err, sql.ErrNoRows):
 		return PasswordSubject{}, ErrCredentialNotFound
 	case err != nil:
@@ -618,6 +633,7 @@ type callerCredential struct {
 	// server that allows password-only and keeps only the authenticator routes (ADR-011
 	// item 2.1, migration 36).
 	totpOnly bool
+	kept     bool
 }
 
 // callerCredentialTx re-reads the credential a request came with: it must be
@@ -630,16 +646,17 @@ func callerCredentialTx(ctx context.Context, tx execer, principalID, credentialI
 		scope    string
 		session  bool
 		totpOnly bool
+		kept     bool
 		live     bool
 	)
 	switch err := tx.QueryRowContext(ctx,
-		`SELECT c.principal_id, c.scope, (c.renew_ms IS NOT NULL OR c.idle_ms IS NOT NULL), c.setup_totp_only,
+		`SELECT c.principal_id, c.scope, (c.renew_ms IS NOT NULL OR c.idle_ms IS NOT NULL), c.setup_totp_only, c.kept,
 		        c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)
 		        AND (c.idle_ms IS NULL OR COALESCE(c.last_used_at, c.created_at) + c.idle_ms > ?)
 		        AND c.auth_generation = p.auth_generation
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`,
 		now.UnixMilli(), now.UnixMilli(), credentialID,
-	).Scan(&owner, &scope, &session, &totpOnly, &live); {
+	).Scan(&owner, &scope, &session, &totpOnly, &kept, &live); {
 	case errors.Is(err, sql.ErrNoRows):
 		return callerCredential{}, ErrLoginStale
 	case err != nil:
@@ -648,7 +665,7 @@ func callerCredentialTx(ctx context.Context, tx execer, principalID, credentialI
 	if owner != principalID || !live {
 		return callerCredential{}, ErrLoginStale
 	}
-	return callerCredential{scope: schema.CredentialScope(scope), session: session, totpOnly: totpOnly}, nil
+	return callerCredential{scope: schema.CredentialScope(scope), session: session, totpOnly: totpOnly, kept: kept}, nil
 }
 
 // rotateSessionTx revokes credentialID and issues its principal a new one
@@ -664,11 +681,11 @@ func rotateSessionTx(ctx context.Context, tx execer, actor string, credentialID 
 		principalID             int64
 		label                   string
 		expiresAt, renews, idle sql.NullInt64
-		selfMade                bool
+		selfMade, kept          bool
 	)
 	if err := tx.QueryRowContext(ctx,
-		"SELECT principal_id, label, expires_at, renew_ms, idle_ms, self_made FROM credentials WHERE id = ?", credentialID,
-	).Scan(&principalID, &label, &expiresAt, &renews, &idle, &selfMade); err != nil {
+		"SELECT principal_id, label, expires_at, renew_ms, idle_ms, self_made, kept FROM credentials WHERE id = ?", credentialID,
+	).Scan(&principalID, &label, &expiresAt, &renews, &idle, &selfMade, &kept); err != nil {
 		return schema.CredentialV1{}, fmt.Errorf("store: rotate session: read: %w", err)
 	}
 	res, err := tx.ExecContext(ctx,
@@ -684,6 +701,18 @@ func rotateSessionTx(ctx context.Context, tx execer, actor string, credentialID 
 	// The caller's own session, rotated: it keeps the provenance of the one
 	// it replaces (issue #2042), so a password change made on a credential
 	// someone else made does not make it self-made.
+	// Changing the password ends the kept sign-in. The password and TOTP
+	// verified for the change earn the ordinary operator session bounds.
+	if kept {
+		if err := appendAuditEventTx(ctx, tx, actor, "credential_revoked", principalActor(principalID),
+			credentialDetail(credentialID, label)+" reason=password changed", now); err != nil {
+			return schema.CredentialV1{}, err
+		}
+		exp := now.Add(schema.OperatorSessionAbsoluteSeconds * time.Second)
+		expiresAt = sql.NullInt64{Int64: exp.UnixMilli(), Valid: true}
+		idle.Int64 = schema.OperatorSessionIdleSeconds * 1000
+		label = OperatorSessionLabel
+	}
 	c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, millisPtr(expiresAt), time.Duration(renews.Int64)*time.Millisecond, issuerOf(actor), credentialMaker(selfMade))
 	if err != nil {
 		return schema.CredentialV1{}, err
@@ -1038,6 +1067,9 @@ func (s *Store) ChangePassword(ctx context.Context, actor string, in PasswordCha
 		if cred.scope != schema.CredentialScopeFull {
 			return ErrLoginStale
 		}
+		if cred.kept && in.SecondFactor == nil {
+			return ErrSecondFactorRequired
+		}
 		if p.Role == RoleOperator && in.SecondFactor != nil {
 			if err := consumeTOTPTx(ctx, tx, in.PrincipalID, in.SecondFactor); err != nil {
 				return err
@@ -1185,6 +1217,8 @@ func (s *Store) recordRecentAuth(ctx context.Context, in LoginIssue, credentialI
 			if err := consumeTOTPTx(ctx, tx, in.PrincipalID, check); err != nil {
 				return err
 			}
+		case cred.kept:
+			return ErrSecondFactorRequired
 		case role == RoleOperator:
 			if ok, err := passwordOnlyOperatorTx(ctx, tx, in.PrincipalID); err != nil {
 				return err

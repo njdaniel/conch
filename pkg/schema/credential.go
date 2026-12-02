@@ -45,7 +45,10 @@ const (
 // socket, a ping, a ticket or the voice poller; security review F5). The
 // credential is live until the earlier of the two. Scope is the
 // credential's reach; absent means full, which every credential had before
-// setup tokens existed.
+// setup tokens existed. Kept identifies a TOTP-backed operator desktop
+// sign-in, whose idle deadline moves on use within its hard ExpiresAt.
+// DeviceName is the name supplied for that desktop. Ordinary operator
+// password sign-in replies explicitly report kept=false.
 type CredentialV1 struct {
 	ID            int64           `json:"id"`
 	PrincipalID   int64           `json:"principal_id"`
@@ -56,6 +59,8 @@ type CredentialV1 struct {
 	Renews        bool            `json:"renews,omitempty"`
 	IdleExpiresAt *Timestamp      `json:"idle_expires_at,omitempty"`
 	Scope         CredentialScope `json:"scope,omitempty"`
+	Kept          *bool           `json:"kept,omitempty"`
+	DeviceName    string          `json:"device_name,omitempty"`
 }
 
 // CreateCredentialRequestV1 is the body of POST /v1/principals/{id}/credentials.
@@ -141,6 +146,8 @@ type OwnCredentialV1 struct {
 	Current       bool       `json:"current,omitempty"`
 	IdleExpiresAt *Timestamp `json:"idle_expires_at,omitempty"`
 	Push          bool       `json:"push,omitempty"`
+	Kept          bool       `json:"kept,omitempty"`
+	DeviceName    string     `json:"device_name,omitempty"`
 }
 
 // ListOwnCredentialsResponseV1 is the response to GET /v1/credentials/mine:

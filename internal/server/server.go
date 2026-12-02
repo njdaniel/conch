@@ -138,6 +138,9 @@ type Config struct {
 	// was recorded, so a Config that allows password-only over a store that
 	// does not still asks for the code.
 	OperatorTOTP store.OperatorTOTP
+	// DisableOperatorKeepSignIn turns off the ADR-012 desktop opt-in.
+	// conchd also records the policy in the store before serving traffic.
+	DisableOperatorKeepSignIn bool
 	// Push configures phone push (issue #1714). The zero value is push off:
 	// the routes answer as the design says and nothing is sent. conchd loads
 	// the VAPID key and records it with the store before New (see

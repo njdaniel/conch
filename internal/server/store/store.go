@@ -1378,6 +1378,19 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	{name: "agent_access_sweep", step: sweepForeignIssuedAgentAccess},
 	// 61: pending DM uploads may expire (#2292).
 	{name: "dm_file_expiry", stmts: dmFileExpiryMigration},
+	// 62: kept operator sign-ins (issue #2261, ADR-012 amendment).
+	// Existing credentials and pending logins remain ordinary.
+	{
+		name: "kept_operator_sign_in",
+		stmts: []string{
+			`ALTER TABLE credentials ADD COLUMN kept INTEGER NOT NULL DEFAULT 0 CHECK (kept IN (0, 1))`,
+			`ALTER TABLE credentials ADD COLUMN device_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE credentials ADD COLUMN kept_renewal_audited_at INTEGER`,
+			`ALTER TABLE pending_logins ADD COLUMN keep_device_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE account_notices ADD COLUMN device_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE server_mode ADD COLUMN keep_operator_signin INTEGER NOT NULL DEFAULT 1 CHECK (keep_operator_signin IN (0, 1))`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -59,6 +59,12 @@ describe('account notices', () => {
     expect(text).toContain(dateTimeOf('2026-11-19T12:00:00.000Z'));
   });
 
+  it('names the device in a kept operator sign-in notice', () => {
+    const text = noticeText({ ...notice, kind: 'operator_sign_in_kept', by_name: '', device_name: 'Workstation' });
+    expect(text).toContain('A kept sign-in was created on Workstation');
+    expect(text).toContain('Your sign-ins');
+  });
+
   it('shows the notice after sign-in and dismisses it on the member’s click', async () => {
     const calls = serve({ notices: [notice] });
     signIn();

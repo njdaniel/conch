@@ -152,6 +152,9 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, store.ErrCredentialRevoked):
 		writeError(w, http.StatusConflict, "credential_revoked", "credential is revoked")
 		return
+	case errors.Is(err, store.ErrKeptCredentialRotation):
+		writeError(w, http.StatusConflict, "credential_not_rotatable", "sign in again on the desktop to replace a kept operator sign-in")
+		return
 	case errors.Is(err, store.ErrCredentialExpired):
 		writeError(w, http.StatusBadRequest, "invalid_request", "credential has expired; create a new credential with a new expiry instead of rotating")
 		return
@@ -260,14 +263,23 @@ func (s *Server) handleListOwnCredentials(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]schema.OwnCredentialV1, 0, len(creds))
 	for _, c := range creds {
+		kept := c.Kept != nil && *c.Kept
+		var idleExpiresAt *schema.Timestamp
+		if kept {
+			c.Label = "Kept on " + c.DeviceName
+			idleExpiresAt = c.IdleExpiresAt
+		}
 		out = append(out, schema.OwnCredentialV1{
-			Push:      withPush[c.ID],
-			ID:        c.ID,
-			Label:     c.Label,
-			CreatedAt: c.CreatedAt,
-			ExpiresAt: c.ExpiresAt,
-			Renews:    c.Renews,
-			Current:   c.ID == currentID,
+			Kept:          kept,
+			DeviceName:    c.DeviceName,
+			IdleExpiresAt: idleExpiresAt,
+			Push:          withPush[c.ID],
+			ID:            c.ID,
+			Label:         c.Label,
+			CreatedAt:     c.CreatedAt,
+			ExpiresAt:     c.ExpiresAt,
+			Renews:        c.Renews,
+			Current:       c.ID == currentID,
 		})
 	}
 	writeJSON(w, http.StatusOK, schema.ListOwnCredentialsResponseV1{Credentials: out})

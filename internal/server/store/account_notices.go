@@ -12,7 +12,7 @@ import (
 
 // Account notices (issue #2042, child of #2013; Nick's decision B of
 // 2026-11-19): what the server tells a member about their own account. The
-// one kind so far says a password was set or reset through an enrolment or
+// first kind says a password was set or reset through an enrolment or
 // reset link another principal made. act_as_members lets an operator make
 // such a link, and whoever opens it chooses the password; the audit log
 // records the use, and the member is told here, on a sign-in of their own
@@ -43,7 +43,7 @@ func noticePasswordSetByLinkTx(ctx context.Context, tx execer, principalID, make
 // newest first. It reads no other principal's. The result is never nil.
 func (s *Store) ListAccountNotices(ctx context.Context, principalID int64) ([]schema.AccountNoticeV1, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, kind, by_name, at FROM account_notices
+		`SELECT id, kind, by_name, at, device_name FROM account_notices
 		 WHERE principal_id = ? AND dismissed_at IS NULL ORDER BY at DESC, id DESC`, principalID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list account notices: %w", err)
@@ -56,7 +56,7 @@ func (s *Store) ListAccountNotices(ctx context.Context, principalID int64) ([]sc
 			at int64
 		)
 		var kind string
-		if err := rows.Scan(&n.ID, &kind, &n.ByName, &at); err != nil {
+		if err := rows.Scan(&n.ID, &kind, &n.ByName, &at, &n.DeviceName); err != nil {
 			return nil, fmt.Errorf("store: list account notices: scan: %w", err)
 		}
 		n.Kind, n.At = schema.AccountNoticeKind(kind), schema.NewTimestamp(time.UnixMilli(at))
