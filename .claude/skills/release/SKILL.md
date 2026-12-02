@@ -8,7 +8,7 @@ description: The gated release procedure — preconditions, version choice, CHAN
 Releases are Tier-H: Nick signs off, always (ADR-000). The tag push is the
 sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, and a tag with a pre-release suffix (`v0.1.0-alpha.1`) into a published pre-release for testers.
 
-## Preconditions — all four, verified fresh, before any tag
+## Preconditions — all five, verified fresh, before any tag
 
 1. CI green on `main` (`gh run list --branch main`), including the
    dogfood-check and p2-hardening-check jobs.
@@ -21,24 +21,42 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    (open drift → fix or get Nick's explicit acceptance first).
 4. **Nick's sign-off is recorded** — on the release issue or in writing.
    Session-scoped authorization counts only if it explicitly names releasing.
+5. `scripts/quarantine-check.sh` passes **with gh signed in**, so it checks
+   the issues too (its output has no "issue states not checked" note). It
+   fails when a test on the flake quarantine list, `ci/quarantine.yml`, has
+   been there over 14 days without a waiver naming Nick, or its issue is
+   closed (flake policy, `docs/design/release-engineering/00-design.md` §3.3,
+   #2367). A quarantine over 14 days blocks the release until the test is
+   fixed or Nick waives it (`waiver: "Nick: <why>"` on the entry, in a PR).
+   Look at the last nightly `quarantine` workflow run too: a quarantined
+   test that fails every night is broken, not flaky.
 
 ## Procedure
 
 1. Pick the version: `v0.x.y` SemVer (session-1 decision — pre-1.0, tags only
    at Nick-gated releases). Minor for features, patch for fixes; pre-1.0
    breaking changes ride minor bumps but must be called out in the CHANGELOG.
-2. Update `CHANGELOG.md` (Keep a Changelog format; create the file on the
-   first release): move Unreleased into the new version section, dated. Land
-   this via a normal PR before tagging — the tag points at a clean `main`.
-   **In the same PR, run `scripts/release-prep.sh <tag>`** (for example
-   `scripts/release-prep.sh v0.1.0-alpha.25`) once the CHANGELOG section is
-   written, and commit what it changes. It sets the voice helper's version,
-   the `[workspace.package]` `version` in `voice/Cargo.toml`, to the tag's
-   (`0.1.0-alpha.25`), moves the four workspace entries in `voice/Cargo.lock`
-   (`cargo update --workspace --offline`), refuses if `CHANGELOG.md` has no
-   `## [0.1.0-alpha.25]` section (it prints the heading to add), and runs
-   `scripts/release-version-check.sh`. Running it again changes nothing. A
-   desktop release build (`CONCH_RELEASE_VERSION`, #1596) checks the bundled
+2. Update `CHANGELOG.md` (Keep a Changelog format) in a release PR, landed
+   like any other before tagging — the tag points at a clean `main`.
+   User-facing PRs leave their entry as a fragment,
+   `changelog.d/<issue-or-PR>.<added|changed|fixed|security>.md`, one bullet
+   in the CHANGELOG's style (convention: `changelog.d/README.md`; #2376).
+   **Run `scripts/release-prep.sh <tag>`** (for example
+   `scripts/release-prep.sh v0.1.0-alpha.25`; `--dry-run` first prints the
+   section and changes nothing) and commit what it changes. It adds
+   `## [0.1.0-alpha.25] - <today>` above the previous release, holding the
+   `[Unreleased]` notes (moved) and the fragments under `### Added`,
+   `### Changed`, `### Fixed` and `### Security`, each sorted by number, and
+   deletes the fragments; if the section is already there, it merges the
+   fragments into it instead. With no fragments and no `[Unreleased]` notes it
+   refuses (it prints the heading to add). It also sets the voice helper's
+   version, the `[workspace.package]` `version` in `voice/Cargo.toml`, to the
+   tag's (`0.1.0-alpha.25`), moves the four workspace entries in
+   `voice/Cargo.lock` (`cargo update --workspace --offline`; if that fails,
+   nothing is changed), and runs `scripts/release-version-check.sh`. Running
+   it again changes nothing. Then edit the section by hand: the summary and
+   upgrade notes above the subsections (as in alpha.24), related bullets
+   grouped, and the breaking changes step 1 asks for. A desktop release build (`CONCH_RELEASE_VERSION`, #1596) checks the bundled
    `conch-voice --version` against the tag and fails on a mismatch, and
    `make check` fails while the voice version and the newest CHANGELOG release
    disagree (#2344): alpha.24's PR missed the bump until it was fixed by hand.

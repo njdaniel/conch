@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-check check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-check quarantine-check check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -36,7 +36,16 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check actions-pinned go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check web-check desktop-check
+check: fmt-check invisible-check actions-pinned go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check quarantine-check web-check desktop-check
+
+# The flake quarantine (issue #2367): ci/quarantine.yml's entries are well
+# formed, name tests that exist, are at most 14 days old unless Nick waived
+# them, and name open issues (checked with gh when it is signed in; without it
+# that part is skipped and says so). The scripts' own tests run first, with a
+# stubbed gh. The release skill runs the check as a precondition too.
+quarantine-check:
+	./scripts/quarantine-test.sh
+	./scripts/quarantine-check.sh
 
 # The release versions kept by hand agree (issue #2344): voice/Cargo.toml's
 # workspace version is the newest CHANGELOG release, and desktop/build/compat.json

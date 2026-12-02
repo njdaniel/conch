@@ -13,6 +13,9 @@
 /p3-local
 /reviewpost
 /sdkprobe
+/compat
+# The compatibility matrix's evidence (go run ./e2e/compat).
+/compat-out/
 
 # Rust (voice/). What a build produces for this checkout; it is per-checkout
 # on purpose, so that no two worktrees build into the same directory

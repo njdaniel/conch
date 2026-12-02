@@ -80,6 +80,7 @@ Code is idiomatic for its language: Go is `golangci-lint` clean with table-drive
 
 - **One issue, one branch, one pull request.** Change only what the issue asks for. If you find something else, file an issue for it.
 - **Reference the issue** in the description: `Closes #N`, or `Refs #N` when the pull request does not finish it. A CI check fails without it.
+- **Add a CHANGELOG fragment** when users will notice the change: `changelog.d/<issue-or-PR number>.<added|changed|fixed|security>.md`, holding one bullet ([changelog.d/README.md](changelog.d/README.md)). Don't edit `CHANGELOG.md` itself; the release assembles the fragments. A PR labelled `bug` or `enhancement` that changes product code without one gets a warning, not a failure.
 - **Fill in the [template](.github/pull_request_template.md):** what changed, the invariant checklist, and under Tests what you ran and what it printed. Flag anything you could not run, and why.
 - **Merging** needs green CI and the maintainer's review. Approval-path changes (the request, notify, resolve, audit chain; the paths are listed in [process-checks.yml](.github/workflows/process-checks.yml)) carry the `approval-path` label and an end-to-end test of the whole chain, and the maintainer merges them personally.
 - **Security-sensitive changes** (authentication and authorization, tokens, capability enforcement, webhook ingest, the MCP auth layer) get a security review before they merge.
