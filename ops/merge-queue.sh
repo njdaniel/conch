@@ -228,7 +228,7 @@ conclude() { # conclude N: act on a non-ok verdict
     case $verdict in
         fail) fail_pr "$1" ;;
         skip) say "#$1 left alone: $reason" ;;
-        report) ;;
+        report) say "#$1 left alone: $reason" ;;
         *) die "internal: verdict $verdict" ;;
     esac
 }
@@ -307,16 +307,17 @@ update_branch() {
     commit=$(gh api "repos/$repo/commits/$new_sha") || die "cannot read the new head ${new_sha:0:12} of #$n"
     if jq -e --arg old "$sha" --arg t1 "$tip1" --arg t2 "$tip2" '
         (.parents | map(.sha)) as $p
-        | ($p | length) == 2 and ($p | index($old) != null) and (($p | index($t1) != null) or ($p | index($t2) != null))' <<<"$commit" >/dev/null; then
+        | .committer.login == "web-flow" and .commit.verification.verified == true
+        and ($p | length) == 2 and ($p | index($old) != null) and (($p | index($t1) != null) or ($p | index($t2) != null))' <<<"$commit" >/dev/null; then
         verdict=ok
     else
-        reason="After the update the head ${new_sha:0:12} is not a merge of ${sha:0:12} and the tip of $BASE; refusing a head someone else pushed."
+        reason="After the update the head ${new_sha:0:12} is not a verified web-flow merge of ${sha:0:12} and the tip of $BASE; refusing a head someone else pushed."
     fi
 }
 
 # fresh N SHA: the label is newer than every push, so the review saw this head.
 fresh() {
-    local n=$1 sha=$2 commit cd newest
+    local n=$1 sha=$2 commit cd newest runs started
     verdict=ok
     if [[ -z ${label_time[$n]} ]]; then
         verdict=fail
@@ -328,6 +329,22 @@ fresh() {
     is_time "$cd" || die "unexpected commit date for #$n: $cd"
     newest=${push_time[$n]}
     [[ $cd > $newest ]] && newest=$cd
+    # A commit made before the label but pushed after it: the earliest check
+    # run on the head started when GitHub saw the push, which the pusher
+    # cannot set.
+    runs=$(gh api --paginate "repos/$repo/commits/$sha/check-runs") || die "cannot read the checks at ${sha:0:12}"
+    started=$(jq -rs '[.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end) | .started_at | select(. != null)] | min // ""' <<<"$runs") || die "cannot read check run start times of #$n"
+    if [[ -z $started ]]; then
+        verdict=fail
+        reason="No check run has started on ${sha:0:12}, so the time it was pushed cannot be shown to precede the label. Re-add the label once CI has started."
+        return 0
+    fi
+    is_time "$started" || die "unexpected check run start time for #$n: $started"
+    if [[ $started > ${label_time[$n]} ]]; then
+        verdict=fail
+        reason="The head's first check run started (${started}) after the label was added (${label_time[$n]}), so it was pushed after the review. Re-review, then re-add the label."
+        return 0
+    fi
     if [[ $newest > ${label_time[$n]} ]]; then
         verdict=fail
         reason="The head was pushed (${newest}) after the label was added (${label_time[$n]}); the review approved an older head. Re-review, then re-add the label."
@@ -359,7 +376,7 @@ process() {
     recheck "$n" "$sha" "$origin"
     ap=$v_ap
     if [[ $verdict == report ]]; then
-        report_ap "$n" "$sha"
+        report_ap "$n" "$v_head"
         outcome=reported
         return 0
     fi

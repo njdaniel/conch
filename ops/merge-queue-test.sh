@@ -100,7 +100,7 @@ checks() {
     shift $shift_n
     for spec in "$@"; do
         IFS=: read -r n st c <<<"$spec"
-        arr=$(jq --arg n "$n" --arg s "$st" --arg c "$c" --argjson i "$id" '. + [{id:$i,name:$n,status:$s,conclusion:(if $c=="" then null else $c end)}]' <<<"$arr")
+        arr=$(jq --arg n "$n" --arg s "$st" --arg c "$c" --argjson i "$id" '. + [{id:$i,name:$n,status:$s,started_at:"2026-12-01T08:00:00Z",conclusion:(if $c=="" then null else $c end)}]' <<<"$arr")
         id=$((id + 1))
     done
     jq -n --argjson a "$arr" '{check_runs:$a}' >"$GH_STUB/checks-$sha.json"
@@ -119,7 +119,7 @@ not_called() { ! log | grep -qF -- "$1"; }
 no_rerun() { ! log | grep -Eqi 'rerun|run rerun|workflow run|actions/runs|check-suites'; }
 
 child() { # child SHA PARENT1 PARENT2
-    echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"}},\"parents\":[{\"sha\":\"$2\"},{\"sha\":\"$3\"}]}" >"$GH_STUB/commit-$1.json"
+    echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"},\"verification\":{\"verified\":true}},\"committer\":{\"login\":\"web-flow\"},\"parents\":[{\"sha\":\"$2\"},{\"sha\":\"$3\"}]}" >"$GH_STUB/commit-$1.json"
 }
 MT=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 
@@ -172,7 +172,7 @@ run --authorized "21@$S1"
 expect "ap other authorized: not merged" not_called "pr merge"
 
 # 6. Behind branch: updated from main first, then merged on the new head.
-new_world; pr 10 $S1 ""; echo 3 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"
+new_world; pr 10 $S1 ""; green $S1; echo 3 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"
 green $S2; labeled 10 2026-12-01T10:00:00Z; child $S2 $S1 $MT
 run
 expect "behind: update-branch called" called "api -X PUT repos/o/r/pulls/10/update-branch -f expected_head_sha=$S1"
@@ -322,26 +322,26 @@ expect "authorized other head: not merged" not_called "pr merge"
 expect "authorized other head: reported" grep -q "needs Nick" <<<"$out"
 # An authorized head that is behind main is updated; the child is covered.
 new_world; pr 20 $S1 "approval-path"; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"; green $S2
-echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"}},\"parents\":[{\"sha\":\"$S1\"},{\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]}" >"$GH_STUB/commit-$S2.json"
+child $S2 $S1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 labeled 20 2026-12-01T10:00:00Z
 run --authorized "20@$S1"
 expect "authorized head updated: child merged" called "pr merge 20 --repo o/r --merge --match-head-commit $S2"
 
 # 18. update-branch result must be a merge of the old head and main's tip.
-new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+new_world; pr 10 $S1 ""; green $S1; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
 child $S2 $S1 $MT
 run
 expect "good merge commit: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S2"
-new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+new_world; pr 10 $S1 ""; green $S1; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
 child $S2 $S1 $S4
 run
 expect "second parent is not main's tip: not merged" not_called "pr merge"
 expect "second parent is not main's tip: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
-new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+new_world; pr 10 $S1 ""; green $S1; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
 child $S2 $S4 $MT
 run
 expect "first parent is not the old head: not merged" not_called "pr merge"
-new_world; pr 10 $S1 ""; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+new_world; pr 10 $S1 ""; green $S1; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
 echo '{"commit":{"committer":{"date":"2026-12-01T12:00:00Z"}},"parents":[{"sha":"'$S1'"}]}' >"$GH_STUB/commit-$S2.json"
 run
 expect "single-parent head after update: not merged" not_called "pr merge"
@@ -406,7 +406,7 @@ checks $S1 check:completed: gate:completed:success
 run
 expect "completed run with no conclusion: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
-{ echo '{"check_runs":[{"id":1,"name":"check","status":"completed","conclusion":"success"},{"id":2,"name":"gate","status":"completed","conclusion":"success"}]}'; echo '{"check_runs":[{"id":3,"name":"web-e2e","status":"completed","conclusion":"failure"}]}'; } >"$GH_STUB/checks-$S1.json"
+{ echo '{"check_runs":[{"id":1,"name":"check","status":"completed","started_at":"2026-12-01T08:00:00Z","conclusion":"success"},{"id":2,"name":"gate","status":"completed","conclusion":"success"}]}'; echo '{"check_runs":[{"id":3,"name":"web-e2e","status":"completed","conclusion":"failure"}]}'; } >"$GH_STUB/checks-$S1.json"
 run
 expect "failure on page 2: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
@@ -443,6 +443,38 @@ for bad in '"a[$(touch '"$tmp"'/pwned)]"' -1 1.5 '"x"' null; do
     expect "bad behind_by $bad: not merged" not_called "pr merge"
     expect "bad behind_by $bad: nothing executed" test ! -e "$tmp/pwned"
 done
+
+# 23. Follow-ups from the security re-review.
+# A commit made before the label but pushed after it: CI started after the label.
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+echo '{"check_runs":[{"id":1,"name":"check","status":"completed","started_at":"2026-12-01T10:30:00Z","conclusion":"success"},{"id":2,"name":"gate","status":"completed","started_at":"2026-12-01T10:30:00Z","conclusion":"success"}]}' >"$GH_STUB/checks-$S1.json"
+run
+expect "late pushed, early committed: not merged" not_called "pr merge"
+expect "late pushed, early committed: says CI started after the label" called "first check run started"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+echo '{"check_runs":[{"id":1,"name":"check","status":"queued","started_at":null,"conclusion":null}]}' >"$GH_STUB/checks-$S1.json"
+run
+expect "no check run started: not merged" not_called "pr merge"
+# An update-branch merge must come from web-flow and be verified.
+new_world; pr 10 $S1 ""; green $S1; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"},\"verification\":{\"verified\":true}},\"committer\":{\"login\":\"njdaniel\"},\"parents\":[{\"sha\":\"$S1\"},{\"sha\":\"$MT\"}]}" >"$GH_STUB/commit-$S2.json"
+run
+expect "hand-pushed merge with the right parents: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; green $S1; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
+echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"},\"verification\":{\"verified\":false}},\"committer\":{\"login\":\"web-flow\"},\"parents\":[{\"sha\":\"$S1\"},{\"sha\":\"$MT\"}]}" >"$GH_STUB/commit-$S2.json"
+run
+expect "unverified merge from web-flow: not merged" not_called "pr merge"
+# READY FOR NICK names the live head, not the one listed.
+new_world; pr 20 $S1 "approval-path"; green $S3; labeled 20 2026-12-01T10:00:00Z
+view 20 1 OPEN $S3 '[{"name":"merge-queue"},{"name":"approval-path"}]'
+run
+expect "ap report names the live head" grep -q "READY FOR NICK: head 333333333333" <<<"$out"
+# approval-path appearing mid-wait is logged, not dropped silently.
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+view 10 3 OPEN $S1 '[{"name":"merge-queue"},{"name":"approval-path"}]'
+run
+expect "approval-path mid-wait: a clear line" grep -q "#10 left alone: the PR carries approval-path" <<<"$out"
+expect "approval-path mid-wait: not merged" not_called "pr merge"
 
 # 14. Bad usage.
 new_world
