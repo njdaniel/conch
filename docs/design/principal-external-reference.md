@@ -1,6 +1,6 @@
 # Design: an external reference for principal creation
 
-- **Status** Proposed for Nick’s schema sign-off on [#2386](https://github.com/njdaniel/conch/issues/2386).
+- **Status** Accepted by Nick on 2026-12-02 ("merge 2411 and 2412 with your recommendations"), [#2386](https://github.com/njdaniel/conch/issues/2386). The decisions are in §7.
 - **Touches** [ADR-001](../adr/ADR-001-mcp-native-architecture.md), [AI administrators](ai-administrators.md), [admin roles](admin-roles.md), and the [migration lock](../../internal/server/store/migrations.lock).
 - **Current-code baseline** `69d04295`. Creation claims folded and skeleton name keys in an IMMEDIATE transaction. The admin principal list hides hidden rows by default. MCP `list_members` forwards the REST response body.
 
@@ -215,7 +215,16 @@ directly in this slice. No client controls or flags are required.
   its ordinary list response. Verify that the build gate prevents ref-dependent
   provisioning against that server.
 
-## 7. Questions for Nick
+## 7. Decisions (Nick, 2026-12-02: the recommendations adopted)
+
+- **Q1:** a replayed create keeps the create response shape: the live name and stable ID on `200`, with the operator lookup for disabled or hidden state.
+- **Q2:** exact lookup includes hidden principals by default; an explicit `state` still narrows.
+- **Q3:** a JSON `null` reference is treated as absent; an empty string still fails validation.
+- **Q4:** references are REST-only, including in MCP `list_members` results.
+- **Q5:** the rollout gate is the first build tag that supports it, with no wire bump; record the shipping tag, and use #2147 once it can advertise support.
+
+### The questions as asked
+
 
 1. Keep the create response shape for replay? Recommend yes. Return the live name
    and stable ID on `200` and use the operator lookup for disabled/hidden state.
