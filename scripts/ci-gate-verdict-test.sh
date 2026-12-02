@@ -100,7 +100,9 @@ list_jobs() {
 
 # Every job of ci.yml is in check's needs, except check itself and the two
 # macOS jobs that report separately (docs/design/macos-desktop.md section 13).
-excluded="check voice-macos desktop-macos"
+# Keep GATE_EXCLUDED in sync with the constant in ops/merge-queue.sh.
+GATE_EXCLUDED="voice-macos desktop-macos"
+excluded="check $GATE_EXCLUDED"
 needs=$(sed -n '/^  check:$/,/^    if:/p' "$workflow" | sed '1d;$d' | sed 's/^ *needs: *//' | tr -d '[],' | tr -s ' \n' '\n')
 jobs=$(list_jobs "$workflow")
 [ -n "$jobs" ] || fail "found no jobs in $workflow"
