@@ -39,10 +39,6 @@ import (
 // The entry routes and their policy are issue #710's (guest_policy.go);
 // conversion is #711's (ConvertGuest).
 
-// guestMigration is the number of the migration that adds guest visits: its
-// Go step is reportReservedGuestNames.
-const guestMigration = 31
-
 // Audit actions written by guest visits (design §7.3). None carries a client
 // address, a token or a code.
 const (
