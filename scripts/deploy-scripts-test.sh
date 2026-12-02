@@ -357,7 +357,7 @@ for offsite in pulled unset bogus; do
             [ "$status" -eq 0 ] || fail "CONCH_BACKUP_OFFSITE=pulled exited $status, want 0: $out"
             case "$out" in *"off-site copies are pulled by a workstation"*"freshness is checked there"*) ;; *) fail "pulled mode did not say so: $out" ;; esac
             case "$out" in *'NO OFF-SITE COPY'*) fail "pulled mode still warned: $out" ;; esac
-            [ "$(cat "$work/journal.args")" = '--since -48h -q -o cat -t sshd -t sshd-session -g ^Accepted publickey for conch-pull ' ] ||
+            [ "$(cat "$work/journal.args")" = '--since -48h -q -o cat -t sshd -t sshd-session _COMM=sshd _COMM=sshd-session _UID=0 -g ^Accepted publickey for conch-pull ' ] ||
                 fail "pulled mode made the wrong journal query: $(cat "$work/journal.args")"
             ls "$work/offsite-backups/alpha"/conch-alpha-*.tar.gz.sha256 >/dev/null 2>&1 || fail "pulled mode wrote no archive" ;;
         unset)
@@ -379,7 +379,7 @@ for journal_case in none fail; do
     out=$(JOURNAL_MODE=$journal_case JOURNAL_ARGS=$work/journal.args CONCH_BACKUP_DIR=$work/offsite-backups CONCH_BACKUP_ENV=$work/offsite.env "$deploy/conch-backup.sh" alpha 2>&1) || status=$?
     [ "$status" -eq 3 ] || fail "pulled mode with journal $journal_case exited $status, want 3: $out"
     case "$out" in *'NO WORKSTATION PULL in the last 12 hours'*) ;; *) fail "journal $journal_case: wrong reason: $out" ;; esac
-    [ "$(cat "$work/journal.args")" = '--since -12h -q -o cat -t sshd -t sshd-session -g ^Accepted publickey for workstation_pull ' ] ||
+    [ "$(cat "$work/journal.args")" = '--since -12h -q -o cat -t sshd -t sshd-session _COMM=sshd _COMM=sshd-session _UID=0 -g ^Accepted publickey for workstation_pull ' ] ||
         fail "journal $journal_case: wrong custom query: $(cat "$work/journal.args")"
     ls "$work/offsite-backups/alpha"/conch-alpha-*.tar.gz.sha256 >/dev/null 2>&1 || fail "journal $journal_case: no local archive was written"
     rm -rf "$work/offsite-backups"

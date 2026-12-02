@@ -219,7 +219,7 @@ store() {
     fi
     if [ -z "$pre_upgrade" ] && [ "$local_only" = 0 ] && [ "${CONCH_BACKUP_OFFSITE:-}" = pulled ]; then
         local pull_log
-        if ! pull_log=$("$journalctl" --since "-${pull_hours}h" -q -o cat -t sshd -t sshd-session -g "^Accepted publickey for ${pull_user} "); then
+        if ! pull_log=$("$journalctl" --since "-${pull_hours}h" -q -o cat -t sshd -t sshd-session _COMM=sshd _COMM=sshd-session _UID=0 -g "^Accepted publickey for ${pull_user} "); then
             echo "conch-backup: NO WORKSTATION PULL in the last $pull_hours hours: could not read sshd's journal for $pull_user; check journalctl and make a workstation pull (docs/deploy.md, off-site option B)" >&2
             exit 3
         fi

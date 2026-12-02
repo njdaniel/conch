@@ -225,6 +225,15 @@ if [ -n "${AGE_NO_PLAINTEXT_UNDER:-}" ] && find "$AGE_NO_PLAINTEXT_UNDER" -type 
     : >"${AGE_PLAINTEXT_MARK:?}"
     exit 9
 fi
+if [ -n "${AGE_BLOCK_MARK:-}" ]; then
+    : >"$AGE_BLOCK_MARK"
+    n=0
+    while [ ! -e "${AGE_BLOCK_RELEASE:?}" ] && [ "$n" -lt 200 ]; do
+        sleep 0.05
+        n=$((n + 1))
+    done
+    exit 1
+fi
 if [ "${AGE_FAIL:-0}" = 1 ]; then
     { echo "age-encrypted-for $2"; head -c 128 "$5"; } >"$4"
     : >"${AGE_FAIL_MARK:?}"
@@ -232,10 +241,16 @@ if [ "${AGE_FAIL:-0}" = 1 ]; then
 fi
 { echo "age-encrypted-for $2"; cat "$5"; } >"$4"
 EOF
-chmod +x "$work/fakebin/age"
+cat >"$work/fakebin/runtime-stat" <<'EOF'
+#!/bin/sh
+# stand-in for the XDG_RUNTIME_DIR filesystem probe
+[ "$#" -eq 4 ] && [ "$1" = -f ] && [ "$2" = -c ] && [ "$3" = %T ] || exit 2
+printf '%s\n' "${RUNTIME_FS_TYPE:-tmpfs}"
+EOF
+chmod +x "$work/fakebin/age" "$work/fakebin/runtime-stat"
 mkdir -m 0700 "$work/runtime"
 status=0
-out=$(XDG_RUNTIME_DIR=$work/runtime AGE_EXPECT_RUNTIME=$work/runtime AGE_NO_PLAINTEXT_UNDER=$work/dest-enc AGE_PLAINTEXT_MARK=$work/plaintext-found \
+out=$(XDG_RUNTIME_DIR=$work/runtime CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_RUNTIME=$work/runtime AGE_NO_PLAINTEXT_UNDER=$work/dest-enc AGE_PLAINTEXT_MARK=$work/plaintext-found \
     PATH=$work/fakebin:$PATH "$pull" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
 [ "$status" -eq 3 ] || fail "--encrypt-to with age: exit $status, want 3 (gamma is stale): $out"
 [ -f "$work/dest-enc/alpha/$a_ok.age" ] && [ -f "$work/dest-enc/alpha/$a_ok.sha256" ] && [ ! -e "$work/dest-enc/alpha/$a_ok" ] ||
@@ -252,7 +267,7 @@ into=$work/remote-fail e_ok=$(archive epsilon 2)
 into=$remote
 mkdir -m 0700 "$work/runtime-fail"
 status=0
-out=$(XDG_RUNTIME_DIR=$work/runtime-fail AGE_EXPECT_RUNTIME=$work/runtime-fail AGE_NO_PLAINTEXT_UNDER=$work/dest-enc-fail AGE_PLAINTEXT_MARK=$work/plaintext-fail-found \
+out=$(XDG_RUNTIME_DIR=$work/runtime-fail CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_RUNTIME=$work/runtime-fail AGE_NO_PLAINTEXT_UNDER=$work/dest-enc-fail AGE_PLAINTEXT_MARK=$work/plaintext-fail-found \
     AGE_FAIL=1 AGE_FAIL_MARK=$work/age-failed PATH=$work/fakebin:$PATH \
     "$pull" --host "$work/remote-fail" --dest "$work/dest-enc-fail" --encrypt-to "$recipient" 2>&1) || status=$?
 [ "$status" -eq 1 ] || fail "an age failure exited $status, want 1: $out"
@@ -274,7 +289,7 @@ EOF
 chmod +x "$work/fakebin/df"
 mkdir -m 0700 "$work/runtime-low"
 status=0
-out=$(XDG_RUNTIME_DIR=$work/runtime-low AGE_EXPECT_DISK=$work/dest-enc-low PATH=$work/fakebin:$PATH \
+out=$(XDG_RUNTIME_DIR=$work/runtime-low CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_DISK=$work/dest-enc-low PATH=$work/fakebin:$PATH \
     "$pull" --host "$remote" --dest "$work/dest-enc-low" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
 rm "$work/fakebin/df"
 [ "$status" -eq 3 ] || fail "the low-space disk fallback exited $status, want 3 (gamma is stale): $out"
@@ -284,6 +299,44 @@ rm "$work/fakebin/df"
 [ ! -e "$work/dest-enc-low/.incoming" ] || fail "the disk fallback left .incoming behind"
 [ -z "$(find "$work/runtime-low" -mindepth 1 -print -quit)" ] || fail "the low-space fallback used the runtime directory"
 ok "insufficient runtime space falls back to .incoming with one warning, and the plaintext staging is removed"
+
+mkdir -m 0700 "$work/runtime-nontmpfs"
+status=0
+out=$(XDG_RUNTIME_DIR=$work/runtime-nontmpfs RUNTIME_FS_TYPE=ext4 CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_DISK=$work/dest-enc-nontmpfs PATH=$work/fakebin:$PATH \
+    "$pull" --host "$remote" --dest "$work/dest-enc-nontmpfs" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+[ "$status" -eq 3 ] || fail "the non-tmpfs disk fallback exited $status, want 3 (gamma is stale): $out"
+[ -f "$work/dest-enc-nontmpfs/alpha/$a_ok.age" ] && [ ! -e "$work/dest-enc-nontmpfs/alpha/$a_ok" ] || fail "the non-tmpfs fallback kept the wrong files: $out"
+[ "$(printf '%s\n' "$out" | grep -c 'WARNING: plaintext archives are staged on disk.*not RAM-backed.*removed after encryption')" -eq 1 ] ||
+    fail "the non-tmpfs fallback did not print exactly one plaintext warning: $out"
+[ ! -e "$work/dest-enc-nontmpfs/.incoming" ] || fail "the non-tmpfs fallback left .incoming behind"
+[ -z "$(find "$work/runtime-nontmpfs" -mindepth 1 -print -quit)" ] || fail "the non-tmpfs fallback used the runtime directory"
+ok "non-tmpfs runtime storage falls back to .incoming with one warning, and the plaintext staging is removed"
+
+mkdir -m 0700 "$work/runtime-term"
+XDG_RUNTIME_DIR=$work/runtime-term CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_RUNTIME=$work/runtime-term \
+    AGE_BLOCK_MARK=$work/age-started AGE_BLOCK_RELEASE=$work/age-release PATH=$work/fakebin:$PATH \
+    "$pull" --host "$remote" --dest "$work/dest-enc-term" --instances alpha --encrypt-to "$recipient" >"$work/term.out" 2>&1 &
+term_pid=$!
+term_wait=0
+while [ ! -e "$work/age-started" ] && [ "$term_wait" -lt 200 ]; do
+    kill -0 "$term_pid" 2>/dev/null || break
+    sleep 0.05
+    term_wait=$((term_wait + 1))
+done
+if [ ! -e "$work/age-started" ]; then
+    touch "$work/age-release"
+    wait "$term_pid" 2>/dev/null || true
+    fail "the TERM test never reached the blocking age stand-in: $(cat "$work/term.out")"
+fi
+[ -n "$(find "$work/runtime-term" -type f -name '*.tar.gz' -print -quit)" ] || fail "the TERM test has no staged plaintext to remove"
+kill -TERM "$term_pid" || fail "could not send TERM to backup-pull"
+touch "$work/age-release"
+status=0
+wait "$term_pid" || status=$?
+[ "$status" -eq 130 ] || fail "TERM during runtime staging exited $status, want 130: $(cat "$work/term.out")"
+[ -z "$(find "$work/runtime-term" -mindepth 1 -print -quit)" ] || fail "TERM left runtime-staged plaintext behind"
+[ ! -e "$work/dest-enc-term/.incoming" ] || fail "TERM left .incoming behind"
+ok "TERM mid-run removes runtime-staged plaintext and exits 130"
 
 # --- over ssh, with the forced command ----------------------------------------------------
 

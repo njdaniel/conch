@@ -240,35 +240,39 @@ if [ "$dry_run" = 0 ]; then
     disk_stage_warned=0
     rm -rf "$stage"
     trap 'rm -rf "$stage"; [ -z "$runtime_stage" ] || rm -rf "$runtime_stage"' EXIT
+    trap 'rm -rf "$stage"; [ -z "$runtime_stage" ] || rm -rf "$runtime_stage"; exit 130' INT TERM HUP
 fi
 
 # stage_for <instance> <name> <listed bytes>: choose this archive's staging
 # directory, preferring RAM-backed runtime storage for an encrypted pull.
 stage_for() {
-    local inst=$1 bytes=$3 avail required
+    local inst=$1 bytes=$3 avail required runtime_fs
     pull_dir=$stage/$inst
     [ -n "$encrypt_to" ] || return 0
     if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-        avail=$(df -Pk "$XDG_RUNTIME_DIR" 2>/dev/null | awk 'END { print $4 }') || avail=""
-        if [[ $avail =~ ^[0-9]+$ ]] && [[ $bytes =~ ^[0-9]+$ ]]; then
-            required=$(((bytes + bytes / 10 + 1048576 + 1023) / 1024))
-            if [ "$avail" -ge "$required" ]; then
-                if [ -z "$runtime_stage" ]; then
-                    runtime_stage=$(mktemp -d "$XDG_RUNTIME_DIR/conch-backup-pull.XXXXXXXX") || runtime_stage=""
-                    if [ -n "$runtime_stage" ] && ! chmod 0700 "$runtime_stage"; then
-                        rm -rf "$runtime_stage"
-                        runtime_stage=""
+        runtime_fs=$("${CONCH_BACKUP_PULL_STAT:-stat}" -f -c %T "$XDG_RUNTIME_DIR" 2>/dev/null) || runtime_fs=""
+        if [ "$runtime_fs" = tmpfs ] || [ "$runtime_fs" = ramfs ]; then
+            avail=$(df -Pk "$XDG_RUNTIME_DIR" 2>/dev/null | awk 'END { print $4 }') || avail=""
+            if [[ $avail =~ ^[0-9]+$ ]] && [[ $bytes =~ ^[0-9]+$ ]]; then
+                required=$(((bytes + bytes / 10 + 1048576 + 1023) / 1024))
+                if [ "$avail" -ge "$required" ]; then
+                    if [ -z "$runtime_stage" ]; then
+                        runtime_stage=$(mktemp -d "$XDG_RUNTIME_DIR/conch-backup-pull.XXXXXXXX") || runtime_stage=""
+                        if [ -n "$runtime_stage" ] && ! chmod 0700 "$runtime_stage"; then
+                            rm -rf "$runtime_stage"
+                            runtime_stage=""
+                        fi
                     fi
-                fi
-                if [ -n "$runtime_stage" ]; then
-                    pull_dir=$runtime_stage/$inst
-                    return 0
+                    if [ -n "$runtime_stage" ]; then
+                        pull_dir=$runtime_stage/$inst
+                        return 0
+                    fi
                 fi
             fi
         fi
     fi
     if [ "$disk_stage_warned" = 0 ]; then
-        warn "WARNING: plaintext archives are staged on disk in $stage because XDG_RUNTIME_DIR is unset or has insufficient free space; each is removed after encryption, whether encryption succeeds or fails"
+        warn "WARNING: plaintext archives are staged on disk in $stage because XDG_RUNTIME_DIR is unset, is not RAM-backed, or has insufficient free space; each is removed after encryption, whether encryption succeeds or fails"
         disk_stage_warned=1
     fi
 }
