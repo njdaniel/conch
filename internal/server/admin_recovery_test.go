@@ -37,9 +37,9 @@ func TestAdminRecoveryApprovalChain(t *testing.T) {
 			if rec := d.do(t, http.MethodPut, "/v1/permissions", d.rootTok, inviteJSON(t, cut)); rec.Code != http.StatusOK {
 				t.Fatalf("cut operator permission = %d %s", rec.Code, rec.Body)
 			}
-			queued, err := d.srv.store.RecordRecoveryRequest(ctx, d.alice.Name, "192.0.2.8", d.srv.now())
-			if err != nil || !queued {
-				t.Fatalf("seed recovery request = %v, %v", queued, err)
+			result, err := d.srv.store.RecordRecoveryRequest(ctx, d.alice.Name, "192.0.2.8", d.srv.now())
+			if err != nil || result != store.RecoveryRequestQueued {
+				t.Fatalf("seed recovery request = %v, %v", result, err)
 			}
 			assertErrorBody(t, d.do(t, http.MethodGet, recoveryQueuePath, d.agentTok, ""), http.StatusForbidden, "forbidden")
 			code, doc := front.describe(t, d)

@@ -31,6 +31,7 @@ type recoveryRequestLimiter struct {
 	addresses bucketSet
 	names     bucketSet
 	server    tokenBucket
+	audits    denialCoalescer
 }
 
 func (l *recoveryRequestLimiter) takeAddress(addr netip.Addr, now time.Time) (bool, time.Duration) {
@@ -77,18 +78,21 @@ func (s *Server) handleRequestPasswordRecovery(w http.ResponseWriter, r *http.Re
 		s.refuseRecoveryRateLimited(w, r, limit, retry)
 		return
 	}
-	wait := time.NewTimer(recoveryResponseMinimum)
-	defer wait.Stop()
 	if _, err := s.passwords.verifyIn(ctx, s.passwords.anonymous, "", "password recovery request"); err != nil {
 		s.refuseRecoveryRateLimited(w, r, inviteLimit{name: "recovery_hash_pool"}, hashPoolRetryAfter)
 		return
 	}
-	queued, err := s.store.RecordRecoveryRequest(ctx, req.Name, addr.String(), s.now())
+	wait := time.NewTimer(recoveryResponseMinimum)
+	defer wait.Stop()
+	now := s.now()
+	result, err := s.store.RecordRecoveryRequest(ctx, req.Name, addr.String(), now)
 	if err != nil {
 		// Even a storage failure must answer generically: only the eligible
 		// path can fail on the extra writes to the queue and notices.
 		slog.ErrorContext(ctx, "recovery requests: record failed", "error", err)
 		s.auditCodeRefused(r, "recovery_request_refused", "store_failed")
+	} else if result == store.RecoveryRequestIgnored {
+		s.auditIgnoredRecoveryRequest(ctx, now)
 	}
 	select {
 	case <-wait.C:
@@ -97,8 +101,19 @@ func (s *Server) handleRequestPasswordRecovery(w http.ResponseWriter, r *http.Re
 		})
 	case <-ctx.Done():
 	}
-	if queued && s.recoveryNtfy != nil {
+	if result == store.RecoveryRequestQueued && s.recoveryNtfy != nil {
 		go s.notifyRecoveryRequest(context.WithoutCancel(ctx))
+	}
+}
+
+func (s *Server) auditIgnoredRecoveryRequest(ctx context.Context, now time.Time) {
+	write, count := s.recoveryLimits.audits.admit(0, "ignored", now)
+	if !write {
+		return
+	}
+	if _, err := s.store.AppendAuditEventAt(context.WithoutCancel(ctx), inviteAnonymousAuditActor,
+		store.AuditRecoveryRequestReceived, "recovery_requests", denialDetail("decision=ignored", count), now); err != nil {
+		slog.ErrorContext(ctx, "recovery requests: audit ignored request failed", "error", err)
 	}
 }
 
