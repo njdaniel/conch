@@ -27,7 +27,10 @@
 #
 # --encrypt-to <age1...> re-encrypts each verified archive with age for that
 # recipient (DIR/<instance>/<name>.tar.gz.age; the .sha256 is still the
-# plaintext's). It needs age installed and is refused without it.
+# plaintext's). It needs age installed and is refused without it. Plaintext is
+# staged in a private directory under XDG_RUNTIME_DIR when that has room for
+# the listed archive size plus a margin, otherwise in DIR/.incoming with one
+# warning per run. Both staging roots are removed on exit.
 #
 # Retention: archives older than --keep-days (default 14), by the UTC time in
 # their name, are removed here, and are not pulled. The newest archive of an
@@ -191,16 +194,17 @@ src() {
         printf '%s:%s\n' "$host" "${remote_dir:+$remote_dir/}$1"
     fi
 }
-# listing <path>: "<type> <mtime-epoch> <name>" for each entry of the
+# listing <path>: "<type> <mtime-epoch> <bytes> <name>" for each entry of the
 # droplet's directory <path>, from rsync --list-only (its times are this
 # machine's local time). Names that are not plain are dropped.
 listing() {
-    local out perms day time name
+    local out perms size day time name
     out=$(rsync_from --list-only "$(src "$1")") || return 1
-    while read -r perms _ day time name; do
+    while read -r perms size day time name; do
         if [ -z "$name" ] || [ "$name" = . ]; then continue; fi
         [[ $name =~ ^[A-Za-z0-9._-]+$ ]] || continue
-        printf '%s %s %s\n' "${perms:0:1}" "$(date -d "${day//\//-} $time" +%s)" "$name"
+        [[ $size =~ ^[0-9][0-9,]*$ ]] || continue
+        printf '%s %s %s %s\n' "${perms:0:1}" "$(date -d "${day//\//-} $time" +%s)" "${size//,/}" "$name"
     done <<<"$out"
 }
 
@@ -232,9 +236,42 @@ if [ "$dry_run" = 0 ]; then
     exec 9>"$dest/.lock"
     flock -n 9 || die "another backup-pull is running on $dest" 1
     stage=$dest/.incoming
+    runtime_stage=""
+    disk_stage_warned=0
     rm -rf "$stage"
-    trap 'rm -rf "$stage"' EXIT
+    trap 'rm -rf "$stage"; [ -z "$runtime_stage" ] || rm -rf "$runtime_stage"' EXIT
 fi
+
+# stage_for <instance> <name> <listed bytes>: choose this archive's staging
+# directory, preferring RAM-backed runtime storage for an encrypted pull.
+stage_for() {
+    local inst=$1 bytes=$3 avail required
+    pull_dir=$stage/$inst
+    [ -n "$encrypt_to" ] || return 0
+    if [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+        avail=$(df -Pk "$XDG_RUNTIME_DIR" 2>/dev/null | awk 'END { print $4 }') || avail=""
+        if [[ $avail =~ ^[0-9]+$ ]] && [[ $bytes =~ ^[0-9]+$ ]]; then
+            required=$(((bytes + bytes / 10 + 1048576 + 1023) / 1024))
+            if [ "$avail" -ge "$required" ]; then
+                if [ -z "$runtime_stage" ]; then
+                    runtime_stage=$(mktemp -d "$XDG_RUNTIME_DIR/conch-backup-pull.XXXXXXXX") || runtime_stage=""
+                    if [ -n "$runtime_stage" ] && ! chmod 0700 "$runtime_stage"; then
+                        rm -rf "$runtime_stage"
+                        runtime_stage=""
+                    fi
+                fi
+                if [ -n "$runtime_stage" ]; then
+                    pull_dir=$runtime_stage/$inst
+                    return 0
+                fi
+            fi
+        fi
+    fi
+    if [ "$disk_stage_warned" = 0 ]; then
+        warn "WARNING: plaintext archives are staged on disk in $stage because XDG_RUNTIME_DIR is unset or has insufficient free space; each is removed after encryption, whether encryption succeeds or fails"
+        disk_stage_warned=1
+    fi
+}
 
 rc=0
 # The instances whose freshness is checked: the union of those the droplet
@@ -245,7 +282,7 @@ declare -A on_droplet=() checked=() pulled=()
 listed=0
 if remote=$(listing ./); then
     listed=1
-    while read -r type _ name; do
+    while read -r type _ _ name; do
         if [ "$type" = d ] && valid_instance "$name"; then on_droplet[$name]=1; fi
     done <<<"$remote"
 else
@@ -274,9 +311,11 @@ mapfile -t instances < <(printf '%s\n' "${!checked[@]}" | sort)
 # in last).
 kept() { [ -f "$dest/$1/$2.sha256" ] && { [ -f "$dest/$1/$2" ] || [ -f "$dest/$1/$2.age" ]; }; }
 
-# pull_one <instance> <name>: copy, check, keep. Returns 1 if not kept.
+# pull_one <instance> <name> <listed bytes>: copy, check, keep. Returns 1 if not kept.
 pull_one() {
-    local inst=$1 name=$2 dir=$stage/$1 line want got
+    local inst=$1 name=$2 bytes=$3 dir line want got
+    stage_for "$inst" "$name" "$bytes"
+    dir=$pull_dir
     mkdir -p "$dir" "$dest/$inst"
     chmod 0700 "$dest/$inst"
     if ! rsync_from -t --chmod=F600 "$(src "$inst/$name")" "$(src "$inst/$name.sha256")" "$dir/"; then
@@ -341,9 +380,9 @@ for inst in "${instances[@]}"; do
         rc=1
     elif list=$(listing "$inst/"); then
         # Finished pairs only: both files regular and more than a minute old.
-        declare -A mtime=()
-        while read -r type at name; do
-            [ "$type" = - ] && mtime[$name]=$at
+        declare -A mtime=() sizes=()
+        while read -r type at bytes name; do
+            if [ "$type" = - ]; then mtime[$name]=$at sizes[$name]=$bytes; fi
         done <<<"$list"
         cands=()
         for name in "${!mtime[@]}"; do
@@ -369,12 +408,13 @@ for inst in "${instances[@]}"; do
             [ $((now - at)) -le "$keep_secs" ] || [ "$name" = "$last" ] || continue
             if [ "$dry_run" = 1 ]; then
                 say "$inst: would pull $name"
-            elif ! pull_one "$inst" "$name"; then
+            elif ! pull_one "$inst" "$name" "${sizes[$name]}"; then
                 rc=1
                 continue
             fi
             [ "$at" -le "$newest_at" ] || { newest=$name newest_at=$at; }
         done
+        unset sizes
     else
         warn "$inst: could not list $(src "$inst/")"
         rc=1

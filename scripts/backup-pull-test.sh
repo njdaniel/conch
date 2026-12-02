@@ -14,7 +14,8 @@
 # is not pulled again; retention by the time in the name, never removing the
 # newest; the freshness file, and exit 3 when an instance is stale; --dry-run
 # writes nothing; --encrypt-to without age is refused, and with a stand-in
-# age keeps only the encrypted file; the host and key default from
+# age keeps only the encrypted file, stages no plaintext in the destination
+# even when age fails, and warns on disk fallback; the host and key default from
 # server.env; and the droplet's directory is the same after every run, and
 # the forced command refuses a write.
 # "A && B || fail" is the test idiom.
@@ -214,16 +215,75 @@ cat >"$work/fakebin/age" <<'EOF'
 #!/bin/sh
 # stand-in for age -r <recipient> -o <out> <in>
 [ "$1" = -r ] && [ "$3" = -o ] || exit 2
+if [ -n "${AGE_EXPECT_RUNTIME:-}" ]; then
+    case "$5" in "$AGE_EXPECT_RUNTIME"/*) ;; *) echo "plaintext is not under the runtime dir: $5" >&2; exit 8 ;; esac
+fi
+if [ -n "${AGE_EXPECT_DISK:-}" ]; then
+    case "$5" in "$AGE_EXPECT_DISK"/.incoming/*) ;; *) echo "plaintext is not under .incoming: $5" >&2; exit 8 ;; esac
+fi
+if [ -n "${AGE_NO_PLAINTEXT_UNDER:-}" ] && find "$AGE_NO_PLAINTEXT_UNDER" -type f -name '*.tar.gz' -print | grep -q .; then
+    : >"${AGE_PLAINTEXT_MARK:?}"
+    exit 9
+fi
+if [ "${AGE_FAIL:-0}" = 1 ]; then
+    { echo "age-encrypted-for $2"; head -c 128 "$5"; } >"$4"
+    : >"${AGE_FAIL_MARK:?}"
+    exit 1
+fi
 { echo "age-encrypted-for $2"; cat "$5"; } >"$4"
 EOF
 chmod +x "$work/fakebin/age"
+mkdir -m 0700 "$work/runtime"
 status=0
-out=$(PATH=$work/fakebin:$PATH "$pull" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+out=$(XDG_RUNTIME_DIR=$work/runtime AGE_EXPECT_RUNTIME=$work/runtime AGE_NO_PLAINTEXT_UNDER=$work/dest-enc AGE_PLAINTEXT_MARK=$work/plaintext-found \
+    PATH=$work/fakebin:$PATH "$pull" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
 [ "$status" -eq 3 ] || fail "--encrypt-to with age: exit $status, want 3 (gamma is stale): $out"
 [ -f "$work/dest-enc/alpha/$a_ok.age" ] && [ -f "$work/dest-enc/alpha/$a_ok.sha256" ] && [ ! -e "$work/dest-enc/alpha/$a_ok" ] ||
     fail "--encrypt-to kept the wrong files: $(ls "$work/dest-enc/alpha")"
 head -n 1 "$work/dest-enc/alpha/$a_ok.age" | grep -qx "age-encrypted-for $recipient" || fail "the archive was not passed through age"
-ok "--encrypt-to: refused without age; with age only the encrypted archive and its .sha256 are kept"
+tail -n +2 "$work/dest-enc/alpha/$a_ok.age" | cmp -s - "$remote/alpha/$a_ok" || fail "the encrypted input differs from the archive"
+[ ! -e "$work/plaintext-found" ] || fail "plaintext appeared under the destination during runtime staging"
+[ -z "$(find "$work/runtime" -mindepth 1 -print -quit)" ] || fail "runtime staging was left behind"
+[ ! -e "$work/dest-enc/.incoming" ] || fail "runtime staging used or left .incoming"
+ok "--encrypt-to: refused without age; runtime staging keeps plaintext out of the destination and removes it after encryption"
+
+mkdir -p "$work/remote-fail"
+into=$work/remote-fail e_ok=$(archive epsilon 2)
+into=$remote
+mkdir -m 0700 "$work/runtime-fail"
+status=0
+out=$(XDG_RUNTIME_DIR=$work/runtime-fail AGE_EXPECT_RUNTIME=$work/runtime-fail AGE_NO_PLAINTEXT_UNDER=$work/dest-enc-fail AGE_PLAINTEXT_MARK=$work/plaintext-fail-found \
+    AGE_FAIL=1 AGE_FAIL_MARK=$work/age-failed PATH=$work/fakebin:$PATH \
+    "$pull" --host "$work/remote-fail" --dest "$work/dest-enc-fail" --encrypt-to "$recipient" 2>&1) || status=$?
+[ "$status" -eq 1 ] || fail "an age failure exited $status, want 1: $out"
+[ -e "$work/age-failed" ] || fail "the age stand-in did not fail"
+[ ! -e "$work/plaintext-fail-found" ] || fail "plaintext appeared under the destination before age failed"
+for f in "$e_ok" "$e_ok.age" "$e_ok.sha256"; do
+    [ ! -e "$work/dest-enc-fail/epsilon/$f" ] || fail "an age failure left $f in the destination"
+done
+[ -z "$(find "$work/runtime-fail" -mindepth 1 -print -quit)" ] || fail "an age failure left runtime staging behind"
+[ ! -e "$work/dest-enc-fail/.incoming" ] || fail "an age failure left .incoming behind"
+ok "an age failure removes runtime-staged plaintext and leaves no archive or checksum in the destination"
+
+cat >"$work/fakebin/df" <<'EOF'
+#!/bin/sh
+# stand-in for df -Pk: no space in the runtime directory
+printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+printf 'tmpfs 1024 1024 0 100%% /\n'
+EOF
+chmod +x "$work/fakebin/df"
+mkdir -m 0700 "$work/runtime-low"
+status=0
+out=$(XDG_RUNTIME_DIR=$work/runtime-low AGE_EXPECT_DISK=$work/dest-enc-low PATH=$work/fakebin:$PATH \
+    "$pull" --host "$remote" --dest "$work/dest-enc-low" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+rm "$work/fakebin/df"
+[ "$status" -eq 3 ] || fail "the low-space disk fallback exited $status, want 3 (gamma is stale): $out"
+[ -f "$work/dest-enc-low/alpha/$a_ok.age" ] && [ ! -e "$work/dest-enc-low/alpha/$a_ok" ] || fail "the disk fallback kept the wrong files: $out"
+[ "$(printf '%s\n' "$out" | grep -c 'WARNING: plaintext archives are staged on disk.*removed after encryption')" -eq 1 ] ||
+    fail "the disk fallback did not print exactly one plaintext warning: $out"
+[ ! -e "$work/dest-enc-low/.incoming" ] || fail "the disk fallback left .incoming behind"
+[ -z "$(find "$work/runtime-low" -mindepth 1 -print -quit)" ] || fail "the low-space fallback used the runtime directory"
+ok "insufficient runtime space falls back to .incoming with one warning, and the plaintext staging is removed"
 
 # --- over ssh, with the forced command ----------------------------------------------------
 
