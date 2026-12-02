@@ -7,10 +7,13 @@ import { defineConfig } from 'vitest/config';
 // `make desktop-voice-e2e`. One file, one test at a time: the tests share one
 // LiveKit room and one listener. page/ holds the companion page's source (a
 // Vite entry the second file builds), not a test.
+const quarantine = (process.env['CONCH_QUARANTINE_DESKTOP_VITEST'] ?? '').split('\n').filter((id) => id !== '');
+
 export default defineConfig({
   test: {
     environment: 'node',
     include: ['tests/e2e/**/*.test.ts'],
+    ...(quarantine.length === 0 ? {} : { setupFiles: ['./tests/testQuarantine.ts'], provide: { quarantine } }),
     testTimeout: 120_000,
     hookTimeout: 60_000,
     reporters: ['verbose'],

@@ -639,7 +639,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/credentials/mine/{id}":                                                     {reauthNone, "ends one of the caller's own sign-ins"},
 	"POST /v1/sign-in-links/mine":                                                          {reauthNone, "a member's own device link: the handler refuses operators and asks its own recent password proof (#712)"},
 	"DELETE /v1/sign-in-links/mine/{id}":                                                   {reauthNone, "closes one of the caller's own device links"},
-	"DELETE /v1/notices/mine/{id}":                                                         {reauthNone, "dismisses one of the caller's own notices; grants nothing (issue #2042)"},
+	"DELETE /v1/notices/mine/{id}":                                                         {reauthNone, "dismisses one of the caller's own notices; grants nothing (issue #2042), and the store checks proof for a kept sign-in dismissing a kept sign-in notice"},
 	"POST /v1/guest/end":                                                                   {reauthNone, "a guest ends its own visit"},
 	"POST /v1/guest/convert":                                                               {reauthNone, "a guest makes its own account: no operator acts, and it proves itself with the visit's credential and, when the policy is closed, an operator's permit"},
 	"POST /v1/password/mine":                                                               {reauthNone, "proves itself: a setup token or an enrolment link"},
@@ -666,7 +666,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"DELETE /v1/dms/{conversation}/messages/{message}":                                     {reauthNone, "a person removes their own direct message, with no grant"},
 	"POST /v1/dms/{conversation}/files":                                                    {reauthNone, "a person uploads a file to their own conversation (issue #2023), with no grant"},
 	"POST /v1/approvals":                                                                   {reauthNone, "an approval request (approval-path, unchanged)"},
-	"POST /v1/approvals/{id}/decisions":                                                    {reauthNone, "a decision (approval-path, unchanged)"},
+	"POST /v1/approvals/{id}/decisions":                                                    {reauthNone, "a decision; the store checks proof for a kept sign-in deciding a gated action"},
 }
 
 func TestRecentAuthClass(t *testing.T) {

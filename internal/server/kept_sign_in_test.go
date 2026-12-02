@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/server/approvals"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -28,7 +30,12 @@ func startDesktopLogin(t *testing.T, f *operatorFixture, name, password, client 
 
 func keptSignIn(t *testing.T, f *operatorFixture, secret []byte) schema.LoginResponseV1 {
 	t.Helper()
-	ch := startDesktopLogin(t, f, f.root.Name, rootPassword, schema.SignInClientDesktop, true, keptTestDevice)
+	return keptSignInAs(t, f, f.root.Name, rootPassword, secret)
+}
+
+func keptSignInAs(t *testing.T, f *operatorFixture, name, password string, secret []byte) schema.LoginResponseV1 {
+	t.Helper()
+	ch := startDesktopLogin(t, f, name, password, schema.SignInClientDesktop, true, keptTestDevice)
 	if ch.Next != schema.LoginNextTOTP || ch.Credential != nil || ch.Token != "" {
 		t.Fatal("password step did not answer with only a challenge")
 	}
@@ -213,6 +220,142 @@ func TestKeptOperatorSignInProofAndVisibility(t *testing.T) {
 	assertErrorBody(t, f.sensitive(t, tok), http.StatusForbidden, schema.ErrorCodeReauthRequired)
 }
 
+func TestKeptOperatorDecisionFullChain(t *testing.T) {
+	ctx := context.Background()
+	ntfy := newNtfyRecorder(t)
+	f := &operatorFixture{newLoginFixture(t, Config{
+		TOTPKey: testTOTPKey(t),
+		Ntfy: approvals.NtfyConfig{
+			Server: ntfy.srv.URL, ApprovalsTopic: "approvals", UrgentTopic: "urgent", Timeout: time.Second,
+		},
+	})}
+	d := &doorFixture{authFixture: f.authFixture, approvalCh: f.blue, agent: f.bot, agentTok: f.botTok}
+	yes := true
+	if _, err := f.srv.store.PutChannelMember(ctx, "system", d.approvalCh.ID, f.root.ID, 0, &yes); err != nil {
+		t.Fatal(err)
+	}
+	d.grant(t, d.agent.ID, schema.PermManageMembers)
+	secret := f.enrolOperator(t, f.root.ID)
+	kept := keptSignIn(t, f, secret)
+
+	id := d.submitGated(t, submitBody(schema.AdminActionDisableMember, principalTarget(f.alice.ID), "", "alice asked to leave"))
+	ntfy.waitFor(t, 1)
+	path := fmt.Sprintf("/v1/approvals/%d/decisions", id)
+	body := inviteJSON(t, schema.CastDecisionRequestV1{OptionID: "run", Reason: "approved"})
+	decide := func() *httptest.ResponseRecorder {
+		return f.send(t, "POST", path, kept.Token, body, "")
+	}
+	reauth := func() {
+		t.Helper()
+		if rec := f.reauthOp(t, kept.Token, rootPassword, f.code(secret)); rec.Code != http.StatusOK {
+			t.Fatalf("reauth = %d %s", rec.Code, rec.Body)
+		}
+	}
+	assertErrorBody(t, decide(), http.StatusForbidden, schema.ErrorCodeReauthRequired)
+	reauth()
+	// The proof can expire after request authentication and before the write.
+	f.srv.beforeDecide = func() { f.advance(schema.RecentAuthLifetimeSeconds * time.Second) }
+	assertErrorBody(t, decide(), http.StatusForbidden, schema.ErrorCodeReauthRequired)
+	f.srv.beforeDecide = nil
+
+	a, err := f.srv.store.ApprovalByID(ctx, id)
+	if err != nil || a.State != schema.ApprovalStatePending || ntfy.count() != 1 || d.aliceDisabled(t) {
+		t.Fatalf("after refused decisions: state=%s err=%v notifications=%d disabled=%t", a.State, err, ntfy.count(), d.aliceDisabled(t))
+	}
+	reauth()
+	rec := decide()
+	if rec.Code != http.StatusOK || decodeBody[schema.CastDecisionResponseV1](t, rec).State != schema.ApprovalStateResolved {
+		t.Fatalf("decision with a fresh proof = %d %s", rec.Code, rec.Body)
+	}
+	ntfy.waitFor(t, 2)
+	rec = d.run(t, id, d.agentTok)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("run = %d %s", rec.Code, rec.Body)
+	}
+	res := decodeBody[schema.AdminActionResultV1](t, rec)
+	if res.Status != schema.AdminActionRan || res.HTTPStatus != http.StatusOK || !d.aliceDisabled(t) {
+		t.Fatalf("run result = %+v, alice disabled=%t", res, d.aliceDisabled(t))
+	}
+
+	agent := fmt.Sprintf("principal:%d", d.agent.ID)
+	operator := fmt.Sprintf("principal:%d", f.root.ID)
+	subject := fmt.Sprintf("approval:%d", id)
+	target := fmt.Sprintf("principal:%d", f.alice.ID)
+	var chain []string
+	for _, e := range f.audit(t) {
+		if e.Subject == subject || (e.Subject == target && e.Action == "principal_disabled") {
+			chain = append(chain, e.Action+" "+e.Actor)
+		}
+	}
+	want := []string{
+		store.AuditApprovalCreated + " " + agent,
+		store.AuditAdminActionRequested + " " + agent,
+		approvals.AuditNotifySent + " system",
+		store.AuditDecisionCast + " " + operator,
+		store.AuditApprovalResolved + " system",
+		approvals.AuditNotifySent + " system",
+		"principal_disabled " + agent,
+		store.AuditAdminActionRan + " " + agent,
+	}
+	if !slices.Equal(chain, want) {
+		t.Errorf("audit chain = %q, want %q", chain, want)
+	}
+}
+
+func TestKeptSignInNoticeDismissal(t *testing.T) {
+	for _, method := range []string{"window sign-in", "re-authenticated kept sign-in"} {
+		t.Run(method, func(t *testing.T) {
+			f := newOperatorFixture(t)
+			secret := f.enrolOperator(t, f.root.ID)
+			kept := keptSignIn(t, f, secret)
+			list := func(token string) []schema.AccountNoticeV1 {
+				t.Helper()
+				rec := f.send(t, "GET", "/v1/notices/mine", token, "", "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("list notices = %d %s", rec.Code, rec.Body)
+				}
+				return decodeBody[schema.ListAccountNoticesResponseV1](t, rec).Notices
+			}
+			notices := list(kept.Token)
+			if len(notices) != 1 || notices[0].Kind != schema.AccountNoticeKindOperatorSignInKept {
+				t.Fatalf("kept sign-in notices = %+v, want one", notices)
+			}
+			id := notices[0].ID
+			path := fmt.Sprintf("/v1/notices/mine/%d", id)
+			assertErrorBody(t, f.send(t, "DELETE", path, kept.Token, "", ""), http.StatusForbidden, schema.ErrorCodeReauthRequired)
+			assertErrorBody(t, f.send(t, "DELETE", path, f.aliceTok, "", ""), http.StatusNotFound, schema.ErrorCodeNoticeNotFound)
+			_, window := f.operatorSession(t, secret)
+			if got := list(window); len(got) != 1 || got[0].ID != id {
+				t.Fatalf("notice after refused dismissal and a new sign-in = %+v", got)
+			}
+			if got := auditRows(t, f.authFixture, store.AuditAccountNoticeDismissed); len(got) != 0 {
+				t.Fatalf("refused dismissals left success audit rows: %+v", got)
+			}
+			f.advance(schema.RecentAuthLifetimeSeconds * time.Second)
+			dismisser := window
+			if method == "re-authenticated kept sign-in" {
+				dismisser = kept.Token
+				if rec := f.reauthOp(t, dismisser, rootPassword, f.code(secret)); rec.Code != http.StatusOK {
+					t.Fatalf("reauth = %d %s", rec.Code, rec.Body)
+				}
+			}
+			for range 2 {
+				if rec := f.send(t, "DELETE", path, dismisser, "", ""); rec.Code != http.StatusNoContent {
+					t.Fatalf("dismiss = %d %s", rec.Code, rec.Body)
+				}
+			}
+			if got := list(window); len(got) != 0 {
+				t.Errorf("notices after dismissal = %+v, want none", got)
+			}
+			rows := auditRows(t, f.authFixture, store.AuditAccountNoticeDismissed)
+			if len(rows) != 1 || rows[0].Actor != fmt.Sprintf("principal:%d", f.root.ID) ||
+				rows[0].Subject != fmt.Sprintf("account_notice:%d", id) || rows[0].Detail != "kind="+string(notices[0].Kind) {
+				t.Errorf("dismissal audit = %+v, want one row naming the operator and notice", rows)
+			}
+		})
+	}
+}
+
 func TestKeptOperatorSignInRevocation(t *testing.T) {
 	for _, tt := range []struct {
 		name, method, route, reason string
@@ -223,13 +366,29 @@ func TestKeptOperatorSignInRevocation(t *testing.T) {
 		{"operator revoke-all", "POST", "/v1/principals/%d/credentials/revoke-all", "reason=revoke-all"},
 		{"password change", "PUT", "/v1/password/mine", "reason=password changed"},
 		{"host operator recovery", "", "", "reason=operator recovery"},
-		{"password replacement", "", "", "reason=password replaced"},
+		{"password replacement", "POST", "/v1/password/mine", "reason=password replaced"},
+		{"operator demotion", "PUT", "/v1/principals/%d/role", "reason=operator demoted"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			f := newOperatorFixture(t)
-			secret := f.enrolOperator(t, f.root.ID)
-			done := keptSignIn(t, f, secret)
+			name, password, principalID := f.root.Name, rootPassword, f.root.ID
+			if tt.name == "operator demotion" {
+				name, password, principalID = f.alice.Name, alicePassword, f.alice.ID
+				path := fmt.Sprintf("/v1/principals/%d/role", principalID)
+				rec := f.send(t, "PUT", path, f.rootTok, inviteJSON(t, schema.RoleChangeRequestV1{Role: schema.RoleOperator}), "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("promote = %d %s", rec.Code, rec.Body)
+				}
+			}
+			var setupToken string
+			if tt.name == "password replacement" {
+				// Issue a separate host setup credential while setup is still incomplete.
+				setupToken = f.redeemSetup(t, f.hostSetupToken(t, principalID)).Token
+			}
+			secret := f.enrolOperator(t, principalID)
+			done := keptSignInAs(t, f, name, password, secret)
 			tok, route, body := done.Token, tt.route, ""
+			const replacement = "another passphrase for this test"
 			switch tt.name {
 			case "Your sign-ins":
 				route = fmt.Sprintf(route, done.Credential.ID)
@@ -244,7 +403,12 @@ func TestKeptOperatorSignInRevocation(t *testing.T) {
 					Current: rootPassword, Password: "a separate passphrase for this test", Code: f.code(secret),
 				})
 			case "password replacement":
-				f.setPassword(t, f.root.ID, "another passphrase for this test")
+				tok = setupToken
+				body = inviteJSON(t, schema.SetPasswordRequestV1{Password: replacement})
+			case "operator demotion":
+				tok = f.rootTok
+				route = fmt.Sprintf(route, principalID)
+				body = inviteJSON(t, schema.RoleChangeRequestV1{Role: schema.RoleMember})
 			case "host operator recovery":
 				if _, err := f.srv.store.RecoverOperator(context.Background(), f.root.ID, f.srv.now()); err != nil {
 					t.Fatal(err)
@@ -262,9 +426,21 @@ func TestKeptOperatorSignInRevocation(t *testing.T) {
 						t.Error("password change did not replace the kept sign-in with a window session")
 					}
 				}
+				if tt.name == "operator demotion" {
+					change := decodeBody[schema.RoleChangeResponseV1](t, rec)
+					if change.Principal.Role != schema.RoleMember || change.CredentialsRevoked != 1 {
+						t.Errorf("demotion returned %+v, want member and one revoked credential", change)
+					}
+					if got := f.status(t, f.aliceTok); got != http.StatusOK {
+						t.Errorf("ordinary credential after demotion = %d, want 200", got)
+					}
+				}
 			}
 			if got := f.status(t, done.Token); got != http.StatusUnauthorized {
 				t.Errorf("kept session after revocation = %d", got)
+			}
+			if tt.name == "password replacement" {
+				f.rootChallenge(t, replacement, "")
 			}
 			prefix := fmt.Sprintf("credential=%d ", done.Credential.ID)
 			for _, want := range []struct{ action, detail string }{
