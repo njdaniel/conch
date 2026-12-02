@@ -22,11 +22,17 @@ mkdir -p "$tmp/bin"
 cat >"$tmp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
 # Stub gh. State files live in $GH_STUB. FAIL_MATCH makes any call whose
-# arguments contain it fail.
+# arguments contain it fail. FAIL_TIMES limits how many matching calls fail.
 d=$GH_STUB
 echo "$*" >>"$d/calls.log"
 [[ -e $d/fail-all ]] && { echo "gh: boom" >&2; exit 1; }
-[[ -n ${FAIL_MATCH:-} && " $* " == *"$FAIL_MATCH"* ]] && { echo "gh: injected failure" >&2; exit 1; }
+if [[ -n ${FAIL_MATCH:-} && " $* " == *"$FAIL_MATCH"* ]]; then
+    failures=0; [[ -e $d/fail-match-count ]] && failures=$(cat "$d/fail-match-count")
+    failures=$((failures + 1)); echo "$failures" >"$d/fail-match-count"
+    if [[ -z ${FAIL_TIMES:-} || $failures -le $FAIL_TIMES ]]; then
+        echo "gh: injected failure" >&2; exit 1
+    fi
+fi
 args=" $* "
 case "$1 $2" in
     "repo view") echo '{"nameWithOwner":"o/r"}' ;;
@@ -51,13 +57,20 @@ case "$1 $2" in
             */branches/main/protection/required_status_checks) cat "$d/required.json" ;;
             repos/o/r/branches/main) t=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; [[ -e $d/main-tip ]] && t=$(cat "$d/main-tip"); echo "{\"commit\":{\"sha\":\"$t\"}}" ;;
             */issues/*/timeline) f="$d/timeline-$(basename "$(dirname "$path")")"; [[ -e $f ]] && cat "$f" || echo '[]' ;;
-            */compare/main...*)
-                sha=${path##*...}; b=0
-                if [[ -e $d/behind-$sha ]]; then
-                    b=$(head -1 "$d/behind-$sha")
-                    [[ $(wc -l <"$d/behind-$sha") -gt 1 ]] && sed -i 1d "$d/behind-$sha"
-                fi
-                echo "{\"behind_by\":$b}" ;;
+            */compare/*...*)
+                refs=${path##*/compare/}; base_ref=${refs%%...*}; sha=${refs#*...}
+                if [[ $base_ref == main ]]; then
+                    b=0
+                    if [[ -e $d/behind-$sha ]]; then
+                        b=$(head -1 "$d/behind-$sha")
+                        [[ $(wc -l <"$d/behind-$sha") -gt 1 ]] && sed -i 1d "$d/behind-$sha"
+                    fi
+                    echo "{\"behind_by\":$b}"
+                elif [[ -e $d/compare-$base_ref-$sha.json ]]; then
+                    cat "$d/compare-$base_ref-$sha.json"
+                else
+                    echo '{"status":"diverged","behind_by":0}'
+                fi ;;
             */pulls/*/update-branch)
                 [[ $args == *" -X PUT "* ]] || exit 1
                 n=$(basename "$(dirname "$path")")
@@ -113,7 +126,7 @@ green() { checks "$1" check:completed:success gate:completed:success; }
 ap_green() { checks "$1" check:completed:success gate:completed:success dogfood-check:completed:success; }
 suites() { jq -n --arg created "$2" '{check_suites:[{id:1,created_at:$created}]}' >"$GH_STUB/suites-$1.json"; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
-run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
+run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
 log() { cat "$GH_STUB/calls.log"; }
 expect() { # expect DESCRIPTION CONDITION...
     local desc=$1
@@ -427,11 +440,11 @@ expect "garbage timeline: exit 1 and not merged" bash -c "[ $rc = 1 ] && ! grep 
 new_world; pr 10 $S1 ""; checks $S1 check:completed:failure gate:in_progress:; labeled 10 2026-12-01T10:00:00Z
 mkdir -p "$tmp/bad"
 for t in awk paste cut sort; do printf '#!/bin/sh\nexit 1\n' >"$tmp/bad/$t"; chmod +x "$tmp/bad/$t"; done
-rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
+rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
 expect "broken helper tools: nothing merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bad/jq"; chmod +x "$tmp/bad/jq"
-rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
+rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
 expect "broken jq: exit 1, nothing merged" bash -c "[ $rc != 0 ] && ! grep -q 'pr merge' '$GH_STUB/calls.log'"
 rm -f "$tmp/bad/jq"
 
@@ -529,6 +542,45 @@ view 10 3 OPEN $S1 '[{"name":"merge-queue"},{"name":"approval-path"}]'
 run
 expect "approval-path mid-wait: a clear line" grep -q "#10 left alone: the PR carries approval-path" <<<"$out"
 expect "approval-path mid-wait: not merged" not_called "pr merge"
+
+# 24. Reads retry three times; writes never retry.
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+FAIL_MATCH="pr view" FAIL_TIMES=1 run
+expect "transient read: exit 0" test "$rc" = 0
+expect "transient read: retried and merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "transient read: one extra pr view" bash -c "[ \$(grep -c '^pr view 10 ' '$GH_STUB/calls.log') = 4 ]"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+FAIL_MATCH="pr view" FAIL_TIMES=3 run
+expect "read fails three times: exit 1" test "$rc" = 1
+expect "read fails three times: nothing merged" not_called "pr merge"
+expect "read fails three times: exactly three attempts" bash -c "[ \$(grep -c '^pr view 10 ' '$GH_STUB/calls.log') = 3 ]"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+FAIL_MATCH="pr merge" FAIL_TIMES=1 run
+expect "merge write fails: exit 0" test "$rc" = 0
+expect "merge write fails: PR failed and unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
+expect "merge write fails: not retried" bash -c "[ \$(grep -c '^pr merge 10 ' '$GH_STUB/calls.log') = 1 ]"
+
+# 25. A verified web-flow update left by an interrupted run can be fresh.
+new_world; pr 10 $S2 ""; green $S2; labeled 10 2026-12-01T10:00:00Z
+child $S2 $S1 $S3
+echo '{"status":"ahead","behind_by":0}' >"$GH_STUB/compare-$S3-$MT.json"
+run
+expect "interrupted update: fresh parent and main ancestor accepted" called "pr merge 10 --repo o/r --merge --match-head-commit $S2"
+expect "interrupted update: ancestry checked against main tip" called "api repos/o/r/compare/$S3...$MT"
+new_world; pr 10 $S2 ""; green $S2; labeled 10 2026-12-01T10:00:00Z
+child $S2 $S1 $S3; suites $S1 2026-12-01T10:30:00Z
+echo '{"status":"ahead","behind_by":0}' >"$GH_STUB/compare-$S3-$MT.json"
+run
+expect "interrupted update with stale reviewed parent: not merged" not_called "pr merge"
+expect "interrupted update with stale reviewed parent: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
+new_world; pr 10 $S2 ""; green $S2; labeled 10 2026-12-01T10:00:00Z
+child $S2 $S1 $S3
+jq '.committer.login = "njdaniel"' "$GH_STUB/commit-$S2.json" >"$GH_STUB/handmade.json"
+mv "$GH_STUB/handmade.json" "$GH_STUB/commit-$S2.json"
+echo '{"status":"ahead","behind_by":0}' >"$GH_STUB/compare-$S3-$MT.json"
+run
+expect "interrupted hand-made merge with right parents: not merged" not_called "pr merge"
+expect "interrupted hand-made merge with right parents: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
 
 # 14. Bad usage.
 new_world
