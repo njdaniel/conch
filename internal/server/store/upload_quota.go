@@ -8,24 +8,37 @@ import (
 )
 
 // ErrUploadQuota is returned by an upload when the uploader already holds as
-// many pending uploads, or as many pending bytes, as the quota allows (#2292).
-var ErrUploadQuota = errors.New("store: pending upload quota exceeded")
+// many pending uploads, as many pending bytes, or as many total bytes as the
+// quota allows (#2292, #2323).
+var ErrUploadQuota = errors.New("store: upload quota exceeded")
 
 // UploadQuota caps what one principal may hold in pending uploads: files
 // uploaded, to a channel or a conversation, and not yet attached to a message.
-// A zero field is no cap on that count. The cap covers DM files and channel
-// files together, so a person cannot hold the allowance twice over.
+// It also caps all their uploaded bytes, attached and pending. A zero field is
+// no cap on that count. The caps cover DM files and channel files together, so
+// a person cannot hold the allowance twice over.
 type UploadQuota struct {
 	// MaxCount is the most pending uploads one principal may hold.
 	MaxCount int64
 	// MaxBytes is the most bytes the pending uploads of one principal may total.
 	MaxBytes int64
+	// MaxTotalBytes is the most bytes all uploads of one principal may total.
+	MaxTotalBytes int64
 }
 
 // checkUploadQuotaTx refuses an upload of size bytes that would take uploader
 // past q. It runs in the insert's own transaction, under the write lock, so
 // two uploads arriving together cannot both pass a cap only one fits under.
 func checkUploadQuotaTx(ctx context.Context, tx execer, uploader, size int64, q UploadQuota) error {
+	if q.MaxTotalBytes > 0 {
+		bytes, err := totalUploadBytesTx(ctx, tx, uploader)
+		if err != nil {
+			return err
+		}
+		if bytes+size > q.MaxTotalBytes {
+			return ErrUploadQuota
+		}
+	}
 	if q.MaxCount <= 0 && q.MaxBytes <= 0 {
 		return nil
 	}
@@ -57,6 +70,19 @@ func pendingUploadsTx(ctx context.Context, tx execer, uploader int64) (count, by
 	return count, bytes, nil
 }
 
+// totalUploadBytesTx is how many bytes uploader holds in channels and
+// conversations, whether the files are attached or pending.
+func totalUploadBytesTx(ctx context.Context, tx execer, uploader int64) (bytes int64, err error) {
+	if err = tx.QueryRowContext(ctx, `SELECT COALESCE(SUM(size), 0) FROM files WHERE uploader_id = ?`, uploader).Scan(&bytes); err != nil {
+		return 0, fmt.Errorf("store: count upload bytes of principal %d: %w", uploader, err)
+	}
+	dmBytes, err := dmTotalUploadBytesTx(ctx, tx, uploader)
+	if err != nil {
+		return 0, err
+	}
+	return bytes + dmBytes, nil
+}
+
 // PendingUploads reports what uploader holds in pending uploads: how many, and
 // their bytes in all.
 func (s *Store) PendingUploads(ctx context.Context, uploader int64) (count, bytes int64, err error) {
@@ -66,26 +92,42 @@ func (s *Store) PendingUploads(ctx context.Context, uploader int64) (count, byte
 	})
 }
 
+// TotalUploadBytes reports how many bytes uploader holds in attached and
+// pending uploads, in channels and conversations together.
+func (s *Store) TotalUploadBytes(ctx context.Context, uploader int64) (bytes int64, err error) {
+	return bytes, s.readTx(ctx, func(tx execer) error {
+		bytes, err = totalUploadBytesTx(ctx, tx, uploader)
+		return err
+	})
+}
+
 // ExpirePendingUploads deletes every upload created before cutoff that no
-// message carries, from channels and conversations alike, and returns the
-// hashes of the bytes they named and how many rows went. A hash another row
-// still names is returned too: the caller decides, with UnreferencedBlobs,
-// which bytes are free to remove. A file a message carries is never touched.
+// message carries, from channels and conversations alike, audits each expired
+// file, and returns the hashes of the bytes they named and how many rows went.
+// A hash another row still names is returned too: the caller decides, with
+// UnreferencedBlobs, which bytes are free to remove. A file a message carries
+// is never touched.
 func (s *Store) ExpirePendingUploads(ctx context.Context, cutoff time.Time) (hashes []string, rows int64, err error) {
 	ms := cutoff.UnixMilli()
+	now := time.Now().Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		hashes, rows = nil, 0
-		found, err := tx.QueryContext(ctx, `SELECT DISTINCT sha256 FROM files WHERE message_id IS NULL AND created_at < ?`, ms)
+		type expiredFile struct {
+			id, channel, size int64
+			sha256            string
+		}
+		var expired []expiredFile
+		found, err := tx.QueryContext(ctx, `SELECT id, channel_id, size, sha256 FROM files WHERE message_id IS NULL AND created_at < ? ORDER BY id`, ms)
 		if err != nil {
 			return fmt.Errorf("store: list expired uploads: %w", err)
 		}
 		for found.Next() {
-			var h string
-			if err := found.Scan(&h); err != nil {
+			var f expiredFile
+			if err := found.Scan(&f.id, &f.channel, &f.size, &f.sha256); err != nil {
 				_ = found.Close()
 				return fmt.Errorf("store: list expired uploads: %w", err)
 			}
-			hashes = append(hashes, h)
+			expired = append(expired, f)
 		}
 		if err := found.Close(); err != nil {
 			return fmt.Errorf("store: list expired uploads: %w", err)
@@ -97,7 +139,18 @@ func (s *Store) ExpirePendingUploads(ctx context.Context, cutoff time.Time) (has
 		if rows, err = res.RowsAffected(); err != nil {
 			return fmt.Errorf("store: delete expired uploads: %w", err)
 		}
-		dmHashes, dmRows, err := dmExpirePendingTx(ctx, tx, ms)
+		seen := make(map[string]bool, len(expired))
+		for _, f := range expired {
+			if !seen[f.sha256] {
+				hashes = append(hashes, f.sha256)
+				seen[f.sha256] = true
+			}
+			if err := appendAuditEventTx(ctx, tx, hostActor, AuditFileExpired, fileSubject(f.id),
+				fmt.Sprintf("channel=%d size=%d sha256=%s", f.channel, f.size, f.sha256), now); err != nil {
+				return err
+			}
+		}
+		dmHashes, dmRows, err := dmExpirePendingTx(ctx, tx, ms, now)
 		if err != nil {
 			return err
 		}

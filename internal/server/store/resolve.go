@@ -72,6 +72,8 @@ type RequestCredential struct {
 	// IdleBounded says it has an idle bound, which a REST request moves
 	// (NoteGuestUse): a guest's, or an operator's browser session.
 	IdleBounded bool
+	// Kept is a desktop operator sign-in whose idle clock moves here.
+	Kept bool
 	// RecentAuthUntil is its recent-auth proof as it was read, nil when it
 	// has none.
 	RecentAuthUntil *time.Time
@@ -104,7 +106,7 @@ func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup 
 		cred                           RequestCredential
 		storedHash, scope              string
 		expiresAt, revokedAt, disabled sql.NullInt64
-		renewMs, recentAuth            sql.NullInt64
+		renewMs, recentAuth, keptAudit sql.NullInt64
 		invitedBy, inviteID            sql.NullInt64
 		p                              Principal
 		kind, role                     string
@@ -115,12 +117,12 @@ func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup 
 	err := s.db.QueryRowContext(ctx,
 		`SELECT c.id, c.token_hash, c.expires_at, c.revoked_at, c.renew_ms, p.disabled_at, p.id, p.kind, p.name, p.role, p.owner, p.created_at,
 		        p.invited_by, p.invite_id, p.may_invite, p.voice_allowed, `+idleBoundColumns+`,
-		        c.auth_generation = p.auth_generation, c.scope, c.recent_auth_until, c.setup_totp_only, c.self_made
+		        c.auth_generation = p.auth_generation, c.scope, c.recent_auth_until, c.setup_totp_only, c.self_made, c.kept, c.kept_renewal_audited_at
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id
 		 WHERE c.token_hash = ?`, want,
 	).Scan(&cred.ID, &storedHash, &expiresAt, &revokedAt, &renewMs, &disabled, &p.ID, &kind, &p.Name, &role, &p.Owner, &createdAt,
 		&invitedBy, &inviteID, &p.MayInvite, &p.VoiceAllowed, &idle.createdAt, &idle.idleMs, &idle.lastUsedAt,
-		&idle.guestState, &idle.guestExpiresAt, &generationCurrent, &scope, &recentAuth, &cred.SetupTOTPOnly, &cred.SelfMade)
+		&idle.guestState, &idle.guestExpiresAt, &generationCurrent, &scope, &recentAuth, &cred.SetupTOTPOnly, &cred.SelfMade, &cred.Kept, &keptAudit)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, RequestCredential{}, ErrCredentialInvalid
 	}
@@ -146,7 +148,11 @@ func (s *Store) resolveCredential(ctx context.Context, token string, admitSetup 
 	}
 	// Every refusal has returned above: only a credential that resolved is
 	// ever renewed.
-	if renewMs.Valid && expiresAt.Valid {
+	if cred.Kept {
+		if err := s.renewKeptOperatorSignIn(ctx, cred.ID, p.ID, expiresAt.Int64, idle, keptAudit, now); err != nil {
+			return Principal{}, RequestCredential{}, fmt.Errorf("store: renew kept operator sign-in: %w", err)
+		}
+	} else if renewMs.Valid && expiresAt.Valid {
 		s.renewCredential(ctx, cred.ID, expiresAt.Int64, renewMs.Int64, now)
 	}
 	p.Kind = PrincipalKind(kind)

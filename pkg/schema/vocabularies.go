@@ -11,7 +11,7 @@ package schema
 // constants, its Valid() switch or its …Names() string disagree with the list
 // here, so a value added to Go and not here fails go test.
 var Vocabularies = map[string][]string{
-	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink, AccountNoticeKindRecoveryRequested),
+	"AccountNoticeKind": values(AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested),
 	"ActivityKind": values(
 		ActivityKindRunStarted, ActivityKindCommandStarted, ActivityKindCommandFinished,
 		ActivityKindReplyPosted, ActivityKindApprovalRequested, ActivityKindApprovalResolved,

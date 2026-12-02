@@ -134,7 +134,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, res, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, byOwner.ID), a.ID, f.op.ID, "run", "x"); err != nil || res == nil {
+		if _, res, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, byOwner.ID, time.Now), a.ID, f.op.ID, "run", "x"); err != nil || res == nil {
 			t.Fatalf("decision with an owner-issued credential: res = %v, err = %v; want resolved", res, err)
 		}
 		// One issued by an operator who has since been disabled (and so holds
@@ -154,7 +154,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		if _, err := f.s.db.ExecContext(ctx, "UPDATE principals SET disabled_at = ? WHERE id = ?", time.Now().UnixMilli(), quinn.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, byQuinn.ID), b.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
+		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, byQuinn.ID, time.Now), b.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
 			t.Fatalf("decision with a credential its now-powerless issuer made: err = %v, want ErrActAsDecision", err)
 		}
 		// A credential that predates provenance (no issuer) decides.
@@ -165,7 +165,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		if _, err := f.s.db.ExecContext(ctx, "UPDATE credentials SET issued_by = NULL, self_made = 0 WHERE id = ?", legacy.ID); err != nil {
 			t.Fatal(err)
 		}
-		if _, res, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, legacy.ID), b.ID, f.op.ID, "run", "x"); err != nil || res == nil {
+		if _, res, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, legacy.ID, time.Now), b.ID, f.op.ID, "run", "x"); err != nil || res == nil {
 			t.Fatalf("decision with a legacy credential: res = %v, err = %v; want resolved", res, err)
 		}
 	})
@@ -189,7 +189,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 			t.Fatal(err)
 		}
 		a := f.gatedApproval(t, f.agent.ID, 1)
-		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, cred.ID), a.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
+		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, cred.ID, time.Now), a.ID, f.op.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
 			t.Fatalf("decision with a disabled owner's credential: err = %v, want ErrActAsDecision", err)
 		}
 	})
@@ -229,7 +229,7 @@ func TestDecisionTimeAuthority(t *testing.T) {
 		f.alice = f.op
 		a := f.gatedApproval(t, f.agent.ID, 1)
 		f.alice = save
-		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, redeemed.Credential.ID), a.ID, f.alice.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
+		if _, _, err := f.s.CastMemberDecision(WithDecidingCredential(ctx, redeemed.Credential.ID, time.Now), a.ID, f.alice.ID, "run", "x"); !errors.Is(err, ErrActAsDecision) {
 			t.Fatalf("decision with quinn's sign-in link credential after quinn's demotion: err = %v, want ErrActAsDecision", err)
 		}
 	})

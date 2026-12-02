@@ -18,9 +18,12 @@ func TestAuthGoldenFixtures(t *testing.T) {
 		new  func() any
 	}{
 		{"login-request-v1.json", func() any { return new(LoginRequestV1) }},
+		{"login-request-v1-kept.json", func() any { return new(LoginRequestV1) }},
 		{"login-response-v1.json", func() any { return new(LoginResponseV1) }},
+		{"login-response-v1-kept.json", func() any { return new(LoginResponseV1) }},
 		{"login-response-v1-totp.json", func() any { return new(LoginResponseV1) }},
 		{"totp-login-request-v1.json", func() any { return new(TOTPLoginRequestV1) }},
+		{"totp-login-request-v1-kept.json", func() any { return new(TOTPLoginRequestV1) }},
 		{"set-password-request-v1.json", func() any { return new(SetPasswordRequestV1) }},
 		{"set-password-request-v1-proof.json", func() any { return new(SetPasswordRequestV1) }},
 		{"change-password-request-v1.json", func() any { return new(ChangePasswordRequestV1) }},
@@ -34,6 +37,7 @@ func TestAuthGoldenFixtures(t *testing.T) {
 		{"auth-state-v1.json", func() any { return new(AuthStateV1) }},
 		{"auth-state-v1-setup.json", func() any { return new(AuthStateV1) }},
 		{"auth-state-v1-operator.json", func() any { return new(AuthStateV1) }},
+		{"auth-state-v1-operator-kept.json", func() any { return new(AuthStateV1) }},
 		{"totp-enrollment-v1.json", func() any { return new(TOTPEnrollmentV1) }},
 		{"confirm-totp-request-v1.json", func() any { return new(ConfirmTOTPRequestV1) }},
 		{"redeem-setup-token-request-v1.json", func() any { return new(RedeemSetupTokenRequestV1) }},

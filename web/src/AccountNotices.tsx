@@ -1,6 +1,6 @@
 // Account notices (issue #2042, decision B on #2013): what the server tells a
 // member about their own account the next time they sign in with a sign-in of
-// their own. Today there is one kind: their password was set, or reset,
+// their own. One kind says their password was set, or reset,
 // through a link another principal made (an operator with act-as makes
 // enrolment and reset links, and whoever opens one chooses the password).
 // The audit log records it too; this is the member's side of it.
@@ -23,6 +23,10 @@ export function noticeText(notice: AccountNoticeV1): string {
   if (notice.kind === 'password_set_by_link') {
     const by = notice.by_name === '' ? 'another person' : notice.by_name;
     return `Your password was set through a link made by ${by}, at ${dateTimeOf(notice.at)}. If that was not expected, tell the server's operator, and change your password.`;
+  }
+  if (notice.kind === 'operator_sign_in_kept') {
+    const device = notice.device_name ?? 'a desktop device';
+    return `A kept sign-in was created on ${device} at ${dateTimeOf(notice.at)}. You can end it in Your sign-ins.`;
   }
   return `Notice: ${notice.kind}`;
 }

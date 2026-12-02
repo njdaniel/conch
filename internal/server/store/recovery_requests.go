@@ -252,7 +252,7 @@ func requireRecoveryCredentialTx(ctx context.Context, tx execer, callerID, crede
 	if !recent || !cred.session {
 		return nil
 	}
-	owner, stands, err := recentAuthTx(ctx, tx, credentialID, now)
+	owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
 	if err != nil {
 		return err
 	}

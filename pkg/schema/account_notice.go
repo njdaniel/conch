@@ -32,6 +32,9 @@ const (
 	// reset through an enrolment or reset link made by another principal
 	// (ByName). The audit log records it too (password_set, password_reset).
 	AccountNoticeKindPasswordSetByLink AccountNoticeKind = "password_set_by_link"
+	// AccountNoticeKindOperatorSignInKept: a kept operator sign-in was made
+	// for DeviceName after password and TOTP verification.
+	AccountNoticeKindOperatorSignInKept AccountNoticeKind = "operator_sign_in_kept"
 
 	// AccountNoticeKindRecoveryRequested alerts an operator to the queue.
 	// ByName is empty. The request details are on the protected queue.
@@ -41,7 +44,7 @@ const (
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
-	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindRecoveryRequested:
+	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested:
 		return true
 	default:
 		return false
@@ -51,12 +54,15 @@ func (k AccountNoticeKind) Valid() bool {
 // AccountNoticeV1 is one notice of the caller's own. ID is what
 // DELETE /v1/notices/mine/{id} dismisses. ByName is the name the principal
 // who made the link had when the notice was written (empty for a recovery
-// request notice). At is when the event occurred.
+// request notice). At is when the password was set, the kept sign-in was
+// made or the recovery request arrived. DeviceName is present for a kept
+// sign-in notice.
 type AccountNoticeV1 struct {
-	ID     int64             `json:"id"`
-	Kind   AccountNoticeKind `json:"kind"`
-	ByName string            `json:"by_name"`
-	At     Timestamp         `json:"at"`
+	ID         int64             `json:"id"`
+	Kind       AccountNoticeKind `json:"kind"`
+	ByName     string            `json:"by_name"`
+	At         Timestamp         `json:"at"`
+	DeviceName string            `json:"device_name,omitempty"`
 }
 
 // Validate reports whether the notice is well-formed.

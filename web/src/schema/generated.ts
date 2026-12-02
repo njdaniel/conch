@@ -157,6 +157,7 @@ export interface AuthStateV1 {
   scope: CredentialScope;
   password_set: boolean;
   totp_enrolled?: boolean;
+  kept?: boolean;
   setup_complete: boolean;
   expires_at?: string;
   idle_expires_at?: string;
@@ -167,6 +168,7 @@ export const authStateV1 = object<AuthStateV1>({
   scope: credentialScope,
   password_set: bool,
   totp_enrolled: optional(bool),
+  kept: optional(bool),
   setup_complete: bool,
   expires_at: optional(timestamp),
   idle_expires_at: optional(timestamp),
@@ -3262,6 +3264,8 @@ export interface CredentialV1 {
   renews?: boolean;
   idle_expires_at?: string;
   scope?: CredentialScope;
+  kept?: boolean;
+  device_name?: string;
 }
 
 export const credentialV1 = object<CredentialV1>({
@@ -3274,6 +3278,8 @@ export const credentialV1 = object<CredentialV1>({
   renews: optional(bool),
   idle_expires_at: optional(timestamp),
   scope: optional(credentialScope),
+  kept: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.InviteChannelV1
@@ -3639,6 +3645,8 @@ export interface OwnCredentialV1 {
   current?: boolean;
   idle_expires_at?: string;
   push?: boolean;
+  kept?: boolean;
+  device_name?: string;
 }
 
 export const ownCredentialV1 = object<OwnCredentialV1>({
@@ -3650,6 +3658,8 @@ export const ownCredentialV1 = object<OwnCredentialV1>({
   current: optional(bool),
   idle_expires_at: optional(timestamp),
   push: optional(bool),
+  kept: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.ListOwnCredentialsResponseV1
@@ -4247,22 +4257,34 @@ export const redeemInviteGuestRequestV1 = object<RedeemInviteGuestRequestV1>({
 export interface LoginRequestV1 {
   name: string;
   password: string;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
 }
 
 export const loginRequestV1 = object<LoginRequestV1>({
   name: str,
   password: str,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.TOTPLoginRequestV1
 export interface TOTPLoginRequestV1 {
   challenge: string;
   code: string;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
 }
 
 export const totpLoginRequestV1 = object<TOTPLoginRequestV1>({
   challenge: str,
   code: str,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.SetPasswordRequestV1
@@ -4409,11 +4431,15 @@ export const listOwnSignInLinksResponseV1 = object<ListOwnSignInLinksResponseV1>
 
 // schema.AccountNoticeKind: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownAccountNoticeKind is the known ones.
-export type KnownAccountNoticeKind = 'password_set_by_link' | 'recovery_requested';
+export type KnownAccountNoticeKind =
+  | 'password_set_by_link'
+  | 'operator_sign_in_kept'
+  | 'recovery_requested';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   password_set_by_link: true,
+  operator_sign_in_kept: true,
   recovery_requested: true,
 });
 
@@ -4423,6 +4449,7 @@ export interface AccountNoticeV1 {
   kind: AccountNoticeKind;
   by_name: string;
   at: string;
+  device_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4430,6 +4457,7 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   kind: accountNoticeKind,
   by_name: str,
   at: timestamp,
+  device_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
