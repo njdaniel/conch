@@ -1,0 +1,93 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+// PostingOrigin records how the server established a sender's identity.
+type PostingOrigin uint8
+
+const (
+	PostingUnverified PostingOrigin = iota
+	PostingAuthenticated
+	PostingWebhook
+)
+
+func postingOrigin(origins []PostingOrigin) PostingOrigin {
+	if len(origins) == 0 {
+		return PostingUnverified
+	}
+	return origins[0]
+}
+
+// ErrChannelAnnouncementOnly is a write refused by a channel's posting mode.
+var ErrChannelAnnouncementOnly = errors.New("store: channel is announcement only")
+
+// CheckChannelPosting is the early posting check for an already visible
+// channel. The write transaction independently checks the current policy.
+func (s *Store) CheckChannelPosting(ctx context.Context, channel Channel, authorID int64, origin PostingOrigin) error {
+	if channel.Archived() {
+		return ErrChannelArchived
+	}
+	return checkPostingStanding(ctx, s.db, channel.ID, channel.Posting, authorID, origin)
+}
+
+func channelPostingTx(ctx context.Context, tx execer, channelID, authorID int64, origin PostingOrigin) error {
+	var mode schema.ChannelPosting
+	var archived sql.NullInt64
+	switch err := tx.QueryRowContext(ctx, "SELECT posting, archived_at FROM channels WHERE id = ?", channelID).Scan(&mode, &archived); {
+	case errors.Is(err, sql.ErrNoRows):
+		// Leave the missing-channel answer to the caller or foreign key,
+		// as the archived guard does.
+		return nil
+	case err != nil:
+		return fmt.Errorf("store: read posting policy of channel %d: %w", channelID, err)
+	}
+	if archived.Valid {
+		return ErrChannelArchived
+	}
+	return checkPostingStanding(ctx, tx, channelID, mode, authorID, origin)
+}
+
+func checkPostingStanding(ctx context.Context, q execer, channelID int64, mode schema.ChannelPosting, authorID int64, origin PostingOrigin) error {
+	if mode != schema.ChannelPostingManagers {
+		return nil
+	}
+	if origin != PostingAuthenticated {
+		return ErrChannelAnnouncementOnly
+	}
+	member, err := channelMemberTx(ctx, q, channelID, authorID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotChannelMember
+	}
+	if err != nil {
+		return err
+	}
+	p, found, err := queryPrincipal(ctx, q, authorID)
+	if err != nil {
+		return err
+	}
+	if !found || p.DisabledAt != nil {
+		return ErrNotChannelMember
+	}
+	switch p.Kind {
+	case PrincipalHuman:
+		if !p.guestTarget() && (p.Role == RoleOperator || member.Manages) {
+			return nil
+		}
+	case PrincipalAgent:
+		m, err := agentManifestTx(ctx, q, authorID)
+		if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrInvalidManifest) {
+			return err
+		}
+		if m.Allows(schema.CapabilityMessagesPost) && m.AllowsChannel(channelID, schema.ChannelPermissionPost) {
+			return nil
+		}
+	}
+	return ErrChannelAnnouncementOnly
+}

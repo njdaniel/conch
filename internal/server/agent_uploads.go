@@ -399,6 +399,9 @@ func (p *pendingUploads) forStore(ctx context.Context) *store.MessageUploads {
 // every temporary file that was not placed, and gives the budget back if
 // nothing was. After a post that was stored there is nothing left to do.
 func (p *pendingUploads) finish() {
+	if p == nil {
+		return
+	}
 	if p.locked {
 		p.locked = false
 		p.s.blobMu.RUnlock()
@@ -433,9 +436,15 @@ func (p *pendingUploads) finish() {
 // (removeStaleUploads). The one way bytes can be left under a hash with no row
 // is a commit that fails after Place, as for the upload route's own orphan
 // (files.go), and the budget for them stays spent.
-func (a *agentScope) prepareUploads(ctx context.Context, channelName string, items []mcpAttachmentInput) (*pendingUploads, *schema.Error) {
+func (a *agentScope) prepareUploads(ctx context.Context, channel store.Channel, items []mcpAttachmentInput) (*pendingUploads, *schema.Error) {
 	s, principalID := a.s, a.identity.principalID
-	m, _, reason, err := s.agentUploadGrant(ctx, principalID, a.subject, channelName)
+	if serr := s.postingRefusal(ctx, channel, principalID, store.PostingAuthenticated); serr != nil {
+		return nil, serr
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	m, reason, err := s.agentUploadGrantIn(ctx, principalID, a.subject, channel)
 	switch {
 	case err != nil:
 		slog.ErrorContext(ctx, "mcp: decide agent upload grant failed", "principal", principalID, "error", err)

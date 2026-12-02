@@ -21,6 +21,7 @@ import { Lobby } from './Lobby';
 import { ReportProblem } from './Report';
 import { OperatorWarning } from './OperatorWarning';
 import { archivedLine, channelArchived, isArchived } from './archived';
+import { announcementLine, channelAnnouncementOnly, postingRestricted } from './announcement';
 import { ChannelSettingsAsk } from './ChannelSettingsAsk';
 import { RenameChannel } from './RenameChannel';
 import { SetTopic } from './SetTopic';
@@ -522,7 +523,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     (doc: ChannelDocV1) => {
       renamed(doc.channel_id, doc.name);
       dispatchChannels({ type: 'topic', id: doc.channel_id, topic: doc.topic });
-      dispatchChannels({ type: 'settings', id: doc.channel_id, visibility: doc.visibility, default: doc.default, archivedAt: doc.archived_at });
+      dispatchChannels({ type: 'settings', id: doc.channel_id, visibility: doc.visibility, default: doc.default, archivedAt: doc.archived_at, posting: doc.posting });
     },
     [renamed, dispatchChannels],
   );
@@ -970,8 +971,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         // A channel archived under the page: say so in the page's words, and read
         // the list again so the composer gives way (issue #844).
         const archived = result.outcome === 'refused' && result.code === channelArchived;
-        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : result.reason });
-        if (archived) refreshChannels();
+        const announcement = result.outcome === 'refused' && result.code === channelAnnouncementOnly;
+        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : announcement ? announcementLine : result.reason });
+        if (archived || announcement) refreshChannels();
         if (result.outcome === 'refused' && result.code === api.channelNotFound) onMissing(send.channelId);
         const uncertainAttachment = result.outcome === 'refused' && result.code === 'invalid_file_attachment';
         dispatchChat({
@@ -1016,10 +1018,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       dispatchAttachments({ ...action, type: 'uploadFailed', error });
       return { ...attachment, status: 'failed', attempt, error };
     }
+    if ('code' in result && result.code === channelAnnouncementOnly) {
+      dispatchTargets({ type: 'refused', channel: currentChannel, line: announcementLine });
+      refreshChannels();
+    }
     const error = 'reason' in result ? uploadRefusalLine(attachment.filename, result.code, result.reason) : 'The server refused the upload';
     dispatchAttachments({ ...action, type: 'uploadFailed', error });
     return { ...attachment, status: 'failed', attempt, error };
-  }, [activeSend, nameOf, dispatchAttachments]);
+  }, [activeSend, nameOf, dispatchAttachments, refreshChannels]);
 
   const beginSend = useCallback((send: FrozenSend) => {
     const name = nameOf(send.channelId) ?? send.channel;
@@ -2033,7 +2039,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               channel={channel}
               change={change}
               onApplied={(now) => {
-                dispatchChannels({ type: 'settings', id: now.id, visibility: now.visibility, default: now.default, archivedAt: now.archived_at });
+                dispatchChannels({ type: 'settings', id: now.id, visibility: now.visibility, default: now.default, archivedAt: now.archived_at, posting: now.posting });
               }}
               onUnauthorized={onUnauthorized}
               onClose={close}
@@ -2152,6 +2158,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 topic={currentChannel?.topic}
                 {...(currentChannel?.visibility === undefined ? {} : { visibility: currentChannel.visibility })}
                 archived={isArchived(currentChannel)}
+                announcementOnly={postingRestricted(currentChannel ?? undefined, auth.principal, visit !== null)}
                 chat={chatFor(chat, selected)}
                 live={live.status}
                 people={live.people}

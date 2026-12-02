@@ -92,7 +92,8 @@ const (
 	// vocabulary only grows.
 	AdminActionSetChannelTopic AdminAction = "set_channel_topic"
 	// Moderator message removal (manage_channels; issue #1967).
-	AdminActionRemoveMessage AdminAction = "remove_message"
+	AdminActionRemoveMessage     AdminAction = "remove_message"
+	AdminActionSetChannelPosting AdminAction = "set_channel_posting"
 )
 
 // AdminActions is the catalog in wire order: the order of every list of
@@ -116,7 +117,7 @@ var AdminActions = []AdminAction{
 	AdminActionListReports, AdminActionGetReport, AdminActionUpdateReport,
 	AdminActionExportAudit,
 	AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
-	AdminActionSetChannelTopic, AdminActionRemoveMessage,
+	AdminActionSetChannelTopic, AdminActionRemoveMessage, AdminActionSetChannelPosting,
 }
 
 // Valid reports whether a is an action of the catalog.
@@ -140,7 +141,7 @@ func (a AdminAction) Valid() bool {
 		AdminActionListReports, AdminActionGetReport, AdminActionUpdateReport,
 		AdminActionExportAudit,
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
-		AdminActionSetChannelTopic, AdminActionRemoveMessage:
+		AdminActionSetChannelTopic, AdminActionRemoveMessage, AdminActionSetChannelPosting:
 		return true
 	default:
 		return false

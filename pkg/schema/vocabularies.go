@@ -216,6 +216,7 @@ var Vocabularies = map[string][]string{
 	// The community model (ADR-013, issue #978). InviteKindV2 and
 	// DirectoryScope are closed and client-tolerant.
 	"ChannelVisibility": values(ChannelPublic, ChannelPrivate),
+	"ChannelPosting":    values(ChannelPostingEveryone, ChannelPostingManagers),
 	"InviteKindV2":      values(InviteKindMember),
 	"DirectoryScope":    values(DirectoryScopeEveryone, DirectoryScopeSharedChannels),
 
@@ -240,7 +241,7 @@ var Vocabularies = map[string][]string{
 		AdminActionListReports, AdminActionGetReport, AdminActionUpdateReport,
 		AdminActionExportAudit,
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
-		AdminActionSetChannelTopic, AdminActionRemoveMessage,
+		AdminActionSetChannelTopic, AdminActionRemoveMessage, AdminActionSetChannelPosting,
 	),
 	"AdminGate": values(AdminGateDirect, AdminGateApproval),
 	"AdminTargetKind": values(

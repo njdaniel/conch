@@ -1265,6 +1265,10 @@ bin/conch admin directory members                   # the community
 bin/conch admin join set --open-signup on --link-expiry 7d      # 0 for no default expiry; join status shows both and the default channels
 ```
 
+**Announcement channels.** In the browser's channel actions or Channels settings, **Restrict posting** limits posts, thread replies, edits and uploads to joined channel managers and operators. Members can read and react. Agents still need `messages.post` and the channel's `post` grant, alongside any audience or attachment grants. Webhooks cannot post there. **Allow everyone to post** restores ordinary posting.
+
+`PUT /v1/channels/{id}/settings` accepts optional `posting` equal to `everyone` or `managers` and requires `manage_channels`. Omission or `null` preserves the stored mode when another setting is provided. The settings response, `GET /v1/channels`, `GET /v1/directory/channels`, and live `conch.channel.v1` events carry the mode. An absent field on an older server means `everyone`. The events socket delivers channel updates, and clients send messages over REST. A posting-policy refusal is `403 channel_announcement_only`. MCP `post_message` returns the same error code and `read_channel` exposes the mode.
+
 `invite create` prints the link and nothing else on standard output; its id and expiry go to standard error. The code appears in no other output.
 
 **When a link leaks.**

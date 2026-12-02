@@ -73,6 +73,7 @@ func (s *Server) handleChannelDirectory(w http.ResponseWriter, r *http.Request) 
 			Manages:    l.Joined && l.Manages,
 			ArchivedAt: archivedAtWire(l.Channel),
 			Topic:      l.Topic,
+			Posting:    l.Posting,
 		}
 		if all {
 			n := l.Members

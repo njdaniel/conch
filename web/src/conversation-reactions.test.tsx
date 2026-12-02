@@ -2,6 +2,8 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { Conversation, Message } from './Conversation';
+import { announcementLine } from './announcement';
+import { archivedLine } from './archived';
 import type { MessageV2 } from './schema/message';
 import type { ChannelChat } from './state/messages';
 import type { Person } from './useLiveChannel';
@@ -14,10 +16,12 @@ function chat(messages: readonly MessageV2[]): ChannelChat {
   return { byId: new Map(messages.map((m) => [m.id, m])), pending: [], sentIds: new Set(), history: 'ready', older: 'idle', exhausted: true, trimmed: false, dropped: 0, nextLocalId: 3, edits: new Map(), final: new Set() };
 }
 
-function view(messages: readonly MessageV2[], people = members, channel = 'general') {
+function view(messages: readonly MessageV2[], people = members, channel = 'general', announcementOnly = false, archived = false) {
   return (
     <Conversation
       channel={channel}
+      announcementOnly={announcementOnly}
+      archived={archived}
       chat={chat(messages)}
       live="open"
       people={people}
@@ -103,4 +107,33 @@ it('offers Add reaction and Reply in the message menu without rendering an empty
   fireEvent.keyDown(screen.getByRole('searchbox'), { key: 'Escape' });
   expect(root.querySelector('.reactions')).toBeNull();
   expect(document.activeElement).toBe(button);
+});
+
+it('hides both composers on a live announcement change and keeps the thread and reactions', async () => {
+  const messages = [by(1, 2)];
+  const rendered = render(view(messages));
+  const root = document.querySelector<HTMLElement>('li[data-message-id="1"]');
+  if (root === null) throw new Error('missing root');
+  fireEvent.click(within(root).getByRole('button', { name: /^More actions for / }));
+  fireEvent.click(within(root).getByRole('menuitem', { name: 'Reply' }));
+  const thread = await screen.findByRole('region', { name: /Thread around/ });
+  expect(within(thread).getByRole('button', { name: 'Send reply' })).toBeDefined();
+  expect(screen.getByLabelText('Message #general')).toBeDefined();
+
+  rendered.rerender(view(messages, members, 'general', true));
+  expect(screen.queryByLabelText('Message #general')).toBeNull();
+  expect(within(thread).queryByRole('button', { name: 'Send reply' })).toBeNull();
+  expect(screen.getAllByText(announcementLine)).toHaveLength(2);
+  expect(within(thread).getAllByText('from 2').length).toBeGreaterThan(0);
+  const opener = within(root).getAllByRole('button', { name: /^More actions for / })[0];
+  if (opener === undefined) throw new Error('missing root actions');
+  fireEvent.click(opener);
+  expect(within(root).getByRole('menuitem', { name: 'Add reaction' })).toBeDefined();
+
+  rendered.rerender(view(messages, members, 'general', true, true));
+  expect(screen.queryByText(announcementLine)).toBeNull();
+  expect(screen.getAllByText(archivedLine)).toHaveLength(2);
+  rendered.rerender(view(messages));
+  expect(screen.getByLabelText('Message #general')).toBeDefined();
+  expect(within(thread).getByRole('button', { name: 'Send reply' })).toBeDefined();
 });

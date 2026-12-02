@@ -50,10 +50,10 @@ version. A valid post by a member refused by the announcement rule gets HTTP
 `403` with this ordinary `schema.Error` body, including on the v0 and v1 POSTs.
 
 ```json
-{"code":"channel_posting_restricted","message":"Posting is restricted in this channel. Ask a channel manager or operator if you need to post."}
+{"code":"channel_announcement_only","message":"Posting is restricted in this channel. Ask a channel manager or operator if you need to post."}
 ```
 
-Define `ErrorCodeChannelPostingRestricted` alongside the channel error codes.
+Define `ErrorCodeChannelAnnouncementOnly` alongside the channel error codes.
 Return it only after the caller is entitled to know the channel. Unknown and
 inaccessible channels retain the same `404 channel_not_found`. Keep the
 existing `409 channel_archived` for archived writes and the existing thread
@@ -88,7 +88,7 @@ schema golden tests.
 | `channel-settings-request-v1-posting-everyone.json`, `channel-settings-request-v1-posting-managers.json` | Explicit settings values. The published `channel-settings-request-v1.json` already covers omission. Test `null`, invalid values and empty requests in validation tests. |
 | `channel-settings-response-v1-posting-everyone.json`, `channel-settings-response-v1-posting-managers.json` | Mode in the nested channel of a successful settings response. Existing response fixtures still cover omission, the open-sign-up flag and warnings. |
 | `channel-v0-posting.json`, `channel-listing-v1-posting.json`, `channel-v1-posting.json` | Optional field in the REST channel, directory entry and live channel document. |
-| `error-channel-posting-restricted.json` | Existing error shape with the new code and message. |
+| `error-channel-announcement-only.json` | Existing error shape with the new code and message. |
 | `submit-admin-action-request-v1-set-channel-posting.json`, `admin-catalog-response-v1-set-channel-posting.json`, `admin-action-v1-set-channel-posting.json`, `conch-approval-v1-admin-action-set-channel-posting.json` | If Nick approves the MCP action, cover its submission, gated catalog entry, typed action payload and enclosing approval using the existing versions. |
 
 Add `ChannelPosting` to `pkg/schema/vocabularies.go` and use the existing
@@ -106,7 +106,7 @@ apply `area/schema` and the approval-path requirements in §6.
 
 | Pair | Expected behavior |
 | --- | --- |
-| Old client → new server | Existing settings writes without `posting` succeed under the same conditions and preserve the stored mode. Old REST and events WS readers ignore the unknown optional `posting` key. MCP readers can ignore the additional output field. An old composer may still offer a send. An otherwise valid post refused by the mode gets HTTP `403 channel_posting_restricted` with the message above through the existing error decoder. MCP returns `isError: true` and the same `schema.Error` in `structuredContent` and JSON text. Channel invisibility still yields `404 channel_not_found`, and archived writes still yield `409 channel_archived`. |
+| Old client → new server | Existing settings writes without `posting` succeed under the same conditions and preserve the stored mode. Old REST and events WS readers ignore the unknown optional `posting` key. MCP readers can ignore the additional output field. An old composer may still offer a send. An otherwise valid post refused by the mode gets HTTP `403 channel_announcement_only` with the message above through the existing error decoder. MCP returns `isError: true` and the same `schema.Error` in `structuredContent` and JSON text. Channel invisibility still yields `404 channel_not_found`, and archived writes still yield `409 channel_archived`. |
 | New client → old server | A missing `posting` field on REST, events WS or MCP reads is interpreted as `everyone`. Keep ordinary settings and posting available and hide the mode control when the server omits the field. For an otherwise authorized settings request carrying `posting`, the older server's strict v1 decoder returns HTTP `400 invalid_request` with `request body must be valid JSON`. This applies to `posting: null` and requests that also include a valid legacy setting. The entire write is refused. Surface that response and leave the requested change unapplied. |
 | MCP catalog across versions, if the action ships | The client-tolerant `AdminAction` decoder keeps `set_channel_posting` as a literal string on old clients. A new client treats its absence from `describe_admin_actions` as unavailable. An explicit submission to the old server returns `isError: true` with `admin_action_unknown` in `schema.Error` (HTTP 400 at the REST admin door). |
 

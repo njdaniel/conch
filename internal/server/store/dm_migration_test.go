@@ -42,9 +42,11 @@ var wantDMTables = []string{
 }
 
 // dmDropStatements removes the DM and call objects, children before parents,
+// and the later channel posting column,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
-	"DROP TABLE call_room_holders", // migration 56 (issue #2032)
+	"ALTER TABLE channels DROP COLUMN posting", // migration 62 (#2427)
+	"DROP TABLE call_room_holders",             // migration 56 (issue #2032)
 	"DROP TABLE call_rooms",
 	"DROP TABLE private_call_actions", // migration 55 (issue #2030)
 	"DROP TABLE private_call_holders",

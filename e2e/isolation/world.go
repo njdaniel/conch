@@ -99,8 +99,9 @@ type group struct {
 	pushRegID string
 	// public is A's public channel, made by ann through POST /v1/channels
 	// (issue #981), and publicID its id; neither is a marker.
-	public   string
-	publicID int64
+	public       string
+	publicID     int64
+	announcement schema.ChannelV0
 }
 
 func (g *group) main() string { return g.channels[0] }

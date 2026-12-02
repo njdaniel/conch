@@ -1,0 +1,12 @@
+{
+  "actions": [
+    {
+      "action": "set_channel_posting",
+      "route": "PUT /v1/channels/{id}/settings",
+      "permission": "manage_channels",
+      "gate": "approval",
+      "held": true,
+      "gated": true
+    }
+  ]
+}

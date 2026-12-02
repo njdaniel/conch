@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import * as api from './api';
 import { archivedLine, channelArchived, channelArchiveDefault } from './archived';
-import type { ChannelSettingsRequestV1, ChannelV0, ChannelVisibility } from './schema/channel';
+import type { ChannelPosting, ChannelSettingsRequestV1, ChannelV0, ChannelVisibility } from './schema/channel';
 
 // One change to a channel's settings, as the ⋯ menu asks for it (issue #1183).
 export type SettingsChange =
   | { readonly kind: 'visibility'; readonly to: ChannelVisibility }
   | { readonly kind: 'default'; readonly to: boolean }
   // Archive (asked first) or restore (sent at once), issue #844.
-  | { readonly kind: 'archived'; readonly to: boolean };
+  | { readonly kind: 'archived'; readonly to: boolean }
+  | { readonly kind: 'posting'; readonly to: ChannelPosting };
 
 // The words of a refusal are the page's own, by the server's code; the
 // server's message is never shown (it may carry a channel's name or anything a
@@ -26,6 +27,8 @@ export function refusalLine(failure: api.ApiFailure, code: string | undefined, c
       return archivedLine;
     case 'permission_denied':
       return 'You need permission to manage channels to change this.';
+    case 'invalid_request':
+      return change.kind === 'posting' ? 'The server refused this posting setting.' : 'The server could not change the channel. Nothing was changed.';
     case 'reauth_required':
       return 'Nothing was changed: it needs your password first.';
     case api.channelNotFound:
@@ -71,7 +74,7 @@ export function ChannelSettingsAsk({
   // Escape, Cancel and Close; the caller puts focus back on the row's ⋯.
   readonly onClose: () => void;
 }) {
-  const asks = change.kind === 'visibility' || (change.kind === 'archived' && change.to);
+  const asks = change.kind === 'visibility' || change.kind === 'posting' || (change.kind === 'archived' && change.to);
   const [busy, setBusy] = useState(!asks);
   const [line, setLine] = useState<Line | null>(null);
   const [done, setDone] = useState(false);
@@ -89,7 +92,10 @@ export function ChannelSettingsAsk({
     setLine(null);
     const c = frozen.current;
     const request: ChannelSettingsRequestV1 =
-      c.kind === 'visibility' ? { visibility: c.to } : c.kind === 'archived' ? { archived: c.to } : { default: c.to };
+      c.kind === 'posting' ? { posting: c.to }
+      : c.kind === 'visibility' ? { visibility: c.to }
+      : c.kind === 'archived' ? { archived: c.to }
+      : { default: c.to };
     void api.channelSettings(id, request).then((result) => {
       if (result.ok) {
         onApplied(result.value.channel);
@@ -126,7 +132,7 @@ export function ChannelSettingsAsk({
   }, []);
 
   const shown = frozen.current;
-  const asking = (shown.kind === 'visibility' || (shown.kind === 'archived' && shown.to)) && !done;
+  const asking = asks && !done;
   return (
     <div
       className="channel-settings-ask"
@@ -141,7 +147,15 @@ export function ChannelSettingsAsk({
     >
       {shown.kind === 'visibility' && asking ? <p>{askLine(channel.name, shown.to)}</p> : null}
       {shown.kind === 'archived' && asking ? <p>{archiveAskLine(channel.name)}</p> : null}
+      {shown.kind === 'posting' && asking ? (
+        <p>{shown.to === 'managers' ? 'Only channel managers and operators will be able to post. Members can still read and react.' : 'Members will be able to post in this channel again.'}</p>
+      ) : null}
       <div className="channel-settings-buttons">
+        {shown.kind === 'posting' && asking ? (
+          <button type="button" disabled={busy} onClick={send}>
+            {shown.to === 'managers' ? 'Restrict posting' : 'Allow everyone to post'}
+          </button>
+        ) : null}
         {shown.kind === 'visibility' && asking ? (
           <button type="button" disabled={busy} onClick={send}>
             {shown.to === 'private' ? 'Make private' : 'Make public'}

@@ -950,12 +950,16 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 		}
 		// Files the reply brings with it are recorded here, once the root is
 		// known to be usable, and attached by the insert below (issue #1798).
-		payload, err := recordUploadsTx(ctx, tx, post.ChannelID, post.AuthorID, post.Uploads, post.Payload, now)
+		origin := PostingUnverified
+		if reader.PrincipalID != 0 {
+			origin = PostingAuthenticated
+		}
+		payload, err := recordUploadsTx(ctx, tx, post.ChannelID, post.AuthorID, post.Uploads, post.Payload, now, origin)
 		if err != nil {
 			return err
 		}
 		if !kind.Valid {
-			id, err := insertChannelWideTx(ctx, tx, post.ChannelID, post.AuthorID, post.Body, payload, post.RootID, now)
+			id, err := insertChannelWideTx(ctx, tx, post.ChannelID, post.AuthorID, post.Body, payload, post.RootID, now, origin)
 			if err != nil {
 				return err
 			}
@@ -984,7 +988,7 @@ func (s *Store) InsertReplyMessage(ctx context.Context, post ReplyPost, reader R
 				recipients = append(recipients, id)
 			}
 		}
-		scopedPost := ScopedPost{ChannelID: post.ChannelID, AuthorID: post.AuthorID, Body: post.Body, Payload: payload}
+		scopedPost := ScopedPost{ChannelID: post.ChannelID, AuthorID: post.AuthorID, Body: post.Body, Payload: payload, Origin: origin}
 		var audience schema.Audience
 		var net any
 		switch schema.AudienceKind(kind.String) {
@@ -1071,6 +1075,7 @@ func (s *Store) CountMessages(ctx context.Context, channelID int64) (int, error)
 
 // ScopedPost is a message to store with an audience.
 type ScopedPost struct {
+	Origin    PostingOrigin
 	ChannelID int64
 	AuthorID  int64
 	Body      string
@@ -1134,7 +1139,7 @@ func (s *Store) InsertScopedMessage(ctx context.Context, p ScopedPost) (Message,
 		// Files the message brings with it are recorded here, once the
 		// audience is resolved, and attached by the insert below (issue
 		// #1798).
-		if p.Payload, err = recordUploadsTx(ctx, tx, p.ChannelID, p.AuthorID, p.Uploads, p.Payload, now); err != nil {
+		if p.Payload, err = recordUploadsTx(ctx, tx, p.ChannelID, p.AuthorID, p.Uploads, p.Payload, now, p.Origin); err != nil {
 			return err
 		}
 		if msg, err = insertScopedTx(ctx, tx, p, 0, netID, audience, recipients, now); err != nil {
@@ -1161,7 +1166,7 @@ func insertScopedTx(
 	}
 	// The archived guard of every scoped post and reply (issue #844): the
 	// other of the two INSERT INTO messages.
-	if err := channelNotArchivedTx(ctx, tx, p.ChannelID); err != nil {
+	if err := channelPostingTx(ctx, tx, p.ChannelID, p.AuthorID, p.Origin); err != nil {
 		return Message{}, err
 	}
 	var payloadSchema, payloadJSON, thread any
@@ -2349,6 +2354,9 @@ func (s *Store) EditOwnMessage(ctx context.Context, channelID int64, reader Read
 		if err != nil {
 			return err
 		}
+		if err := channelPostingTx(ctx, tx, channelID, reader.PrincipalID, PostingAuthenticated); err != nil {
+			return err
+		}
 		if msg.Removed {
 			return ErrMessageNotEditable
 		}
@@ -2766,14 +2774,14 @@ const pendingChannelsSQL = `SELECT mem.channel_id, COALESCE(rm.last_read_id, 0),
 // prefix's length and text, the channel, the lower bound (the greatest of
 // after, the channel's read mark and the reader's history bound there), the reader (member), the reader
 // (author), then messageVisible's six, then the limit. The statement is
-// built from constants only.
+// built from constants only. Keep the message seek outermost, then look
+// up the channel name by rowid so ANALYZE cannot choose a channel scan.
 const (
-	pendingNotificationsHead = `SELECT m.id, m.channel_id, ch.name, m.author_id, m.body, m.created_at, m.audience_kind,
+	pendingNotificationsHead = `SELECT m.id, m.channel_id, (SELECT ch.name FROM channels ch WHERE ch.id = m.channel_id), m.author_id, m.body, m.created_at, m.audience_kind,
 	(SELECT g.handle FROM message_guest_attribution g WHERE g.message_id = m.id),
 	(SELECT g.label FROM message_guest_attribution g WHERE g.message_id = m.id),
 	EXISTS (SELECT 1 FROM files sf WHERE sf.message_id = m.id AND substr(sf.filename, 1, ?) = ?)
 	FROM messages m INDEXED BY messages_by_channel
-	JOIN channels ch ON ch.id = m.channel_id
 	WHERE m.channel_id = ? AND m.id > ?
 	  AND EXISTS (SELECT 1 FROM ` + liveMembers + ` mem WHERE mem.channel_id = m.channel_id AND mem.principal_id = ?)
 	  AND m.author_id <> ? AND ` + notRemovedCond + `

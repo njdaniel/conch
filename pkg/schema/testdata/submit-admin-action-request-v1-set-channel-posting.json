@@ -1,0 +1,11 @@
+{
+  "action": "set_channel_posting",
+  "target": {
+    "kind": "channel",
+    "id": 7
+  },
+  "params": {
+    "posting": "managers"
+  },
+  "reason": "Keep progress updates readable"
+}

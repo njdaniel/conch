@@ -31,6 +31,7 @@ export {
   type ChannelSettingsRequestV1,
   type ChannelSettingsResponseV1,
   type ChannelVisibility,
+  type ChannelPosting,
   type ChannelV0,
   type CreateChannelRequest,
   type CreateChannelRequestV1,

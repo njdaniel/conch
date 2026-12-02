@@ -30,6 +30,9 @@ func TestAdminActionGoldenFixtures(t *testing.T) {
 		{"admin-catalog-response-v1.json", func() any { return new(AdminCatalogResponseV1) }},
 		{"admin-catalog-response-v1-human.json", func() any { return new(AdminCatalogResponseV1) }},
 		{"admin-catalog-response-v1-empty.json", func() any { return new(AdminCatalogResponseV1) }},
+		{"admin-action-v1-set-channel-posting.json", func() any { return new(AdminActionV1) }},
+		{"admin-catalog-response-v1-set-channel-posting.json", func() any { return new(AdminCatalogResponseV1) }},
+		{"submit-admin-action-request-v1-set-channel-posting.json", func() any { return new(SubmitAdminActionRequestV1) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -390,11 +393,11 @@ func TestAdminTargetV1Validate(t *testing.T) {
 	}
 }
 
-// The catalog has forty-five actions, in wire order, each valid, none
+// The catalog has forty-six actions, in wire order, each valid, none
 // twice, and nothing else is valid; the vocabulary table lists the same.
 func TestAdminActionsCatalog(t *testing.T) {
-	if len(AdminActions) != 45 {
-		t.Errorf("AdminActions has %d actions, want 45", len(AdminActions))
+	if len(AdminActions) != 46 {
+		t.Errorf("AdminActions has %d actions, want 46", len(AdminActions))
 	}
 	seen := map[AdminAction]bool{}
 	for _, a := range AdminActions {
@@ -406,8 +409,8 @@ func TestAdminActionsCatalog(t *testing.T) {
 		}
 		seen[a] = true
 	}
-	if first, last := AdminActions[0], AdminActions[len(AdminActions)-1]; first != AdminActionListMembers || last != AdminActionRemoveMessage {
-		t.Errorf("AdminActions runs from %s to %s, want list_members to remove_message", first, last)
+	if first, last := AdminActions[0], AdminActions[len(AdminActions)-1]; first != AdminActionListMembers || last != AdminActionSetChannelPosting {
+		t.Errorf("AdminActions runs from %s to %s, want list_members to set_channel_posting", first, last)
 	}
 	if got := values(AdminActions...); !reflect.DeepEqual(got, Vocabularies["AdminAction"]) {
 		t.Errorf("AdminActions = %v,\nVocabularies[AdminAction] = %v", got, Vocabularies["AdminAction"])
