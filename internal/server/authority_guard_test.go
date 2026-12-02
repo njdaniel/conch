@@ -957,25 +957,9 @@ var routeNotReadInTx = map[string]string{
 	"GET /v1/hooks":                       whyReadRoute,
 	"GET /v1/guests":                      whyReadRoute,
 	"GET /v1/invites/{id}/principals":     whyReadRoute,
-	// Writes the G04 inventory row does not list. They are guarded by the
-	// route class alone today; each wants the same one-line check, as its
-	// own follow-up (#2306 is held to the writes it names).
-	"POST /v0/channels":                                               whyFollowUp,
-	"POST /v0/principals":                                             whyFollowUp,
-	"POST /v1/channels/{channel}/nets":                                whyFollowUp,
-	"DELETE /v1/channels/{channel}/nets/{net}":                        whyFollowUp,
-	"PUT /v1/channels/{channel}/nets/{net}/members/{principal_id}":    whyFollowUp,
-	"DELETE /v1/channels/{channel}/nets/{net}/members/{principal_id}": whyFollowUp,
-	"POST /v1/guests/{id}/end":                                        whyFollowUp,
-	"POST /v1/guests/end":                                             whyFollowUp,
-	"POST /v1/guests/{id}/conversion-permit":                          whyFollowUp,
-	"DELETE /v1/sign-in-links/{id}":                                   whyFollowUp,
 }
 
-const (
-	whyReadRoute = "a read: no write transaction"
-	whyFollowUp  = "a write outside #2306's list (G04 inventory), still the route guard's alone: follow-up issue #2316"
-)
+const whyReadRoute = "a read: no write transaction"
 
 // TestEveryAuthorityRouteReadsItsPermissionInTx is the structural half of
 // issue #2306 (permissions-v2 G04, ADR-010 D7): a route whose class names a
