@@ -1,6 +1,6 @@
-# ADR-019: Release engineering: trunk and immutable tags, tested-head merging, one gate, an agent identity
+# ADR-019: Release engineering: trunk and immutable tags, tested-head merging, one gate
 
-- **Status:** Proposed. It is accepted when Nick merges the PR that adds it. Nick adopted every decision below as recommended on 2026-12-01, in session ("go with your recommendations, start phase 0"), recorded on [#2331](https://github.com/njdaniel/conch/issues/2331); this text is still his to accept.
+- **Status:** Proposed. It is accepted when Nick merges the PR that adds it. Nick adopted the design's decisions as recommended on 2026-12-01, in session ("go with your recommendations, start phase 0"), recorded on [#2331](https://github.com/njdaniel/conch/issues/2331). He changed two of them later that day: a release takes one approval, on Android signing (Decision 6), and agents keep working under his GitHub account (Decision 5). This text is still his to accept.
 - **Date:** 2026-12-01
 - **Decider:** Nick (Tier-H)
 - **Proposal:** [#2375](https://github.com/njdaniel/conch/issues/2375) (P1.0), under [#2331](https://github.com/njdaniel/conch/issues/2331)
@@ -15,7 +15,7 @@ Conch ships by one maintainer and a pool of agents, and every PR and merge is au
 - **CI is slow and flaky.** PR CI takes 19 minutes at p50 and 38 at p90. Across 785 runs, `check` fails its first attempt in 13.7% of PR runs and the ungated `web-e2e` in 12.5%; `web-e2e` caused 14 of 37 red `main` runs, and 24% of `main` runs had a red job. 7 of 19 flake issues are open. The personal merge script silently re-runs a failed job once, so flakes are absorbed, not fixed. 42 of 216 `main` runs were cancelled, so not every `main` commit is tested.
 - **An outage stalled merges.** archive.ubuntu.com failed `desktop-deb` on `main` (#2325); runs at 13:44Z, 14:40Z and 14:43Z ended red or cancelled until a retry fix merged at 15:17Z.
 - **Release prep was done by hand and missed things.** `[Unreleased]` was empty at tag time, so #2338 wrote the notes from scratch. It also left `voice/Cargo.toml` at `0.1.0-alpha.23`; a reviewer caught it, not a check. Migration slot 60 was taken by both #2295 and #2322.
-- **Identity cannot enforce the rules.** All 30 most recent PRs were authored by `njdaniel`. GitHub does not let an author approve their own PR, so required code-owner review would block every approval-path PR, and a tag limit cannot tell an agent from Nick. Today "Nick merges approval-path PRs and pushes tags" is process, not enforcement.
+- **Identity cannot enforce the rules.** All 30 most recent PRs were authored by `njdaniel`, because agents work under Nick's account. GitHub does not let an author approve their own PR, so required code-owner review would block every approval-path PR, and a tag limit cannot tell an agent from Nick. "Nick merges approval-path PRs and pushes tags" is process, not enforcement; Decision 5 keeps it that way.
 
 None of this comes from having one permanent branch. A `develop` branch would have hit every item and added a promotion step (design §2).
 
@@ -35,9 +35,9 @@ None of this comes from having one permanent branch. A `develop` branch would ha
 
    *Evidence:* 13.7% and 12.5% first-attempt failure rates, four new flakes on release day (#2328, #2330, #2311, #2309), and a merge script that hides them. *Consequence:* a flaky test costs a visible issue and then a release deadline, not silent retries. The waiver is Tier-H and is Nick's alone.
 
-5. **Agents get their own GitHub App identity (design #3, #4).** A GitHub App with no admin and no bypass rights authors agent PRs. Once it exists, CODEOWNERS and required review are turned on, and tag creation is limited so only Nick can push release tags. Until then, **Nick presses merge on every approval-path PR and pushes every tag**; that is a process rule, backed by the tag ruleset (Decision 6) and the permission classifier. The App and its permissions get an independent security review before it is built. *Evidence:* 30 of 30 recent PRs authored by `njdaniel`. *Consequence:* this amends ADR-000's merge rule without moving any authority: Nick's approval-path merge and release tags become enforceable by GitHub instead of by convention. Credentials for the App are new secrets to manage.
+5. **Agents keep working under Nick's GitHub account (design #3, #4, not adopted).** The design proposed a GitHub App identity for agents, so that CODEOWNERS, required review and a Nick-only tag rule could be enforced. Nick declined it on 2026-12-01 ("im fine with you using my account"). The rules stay process rules: **each approval-path merge is Nick's, either pressed by him or explicitly authorized by him for that PR or batch, and each release tag is pushed by Nick or under his explicit, recorded authorization for that release.** They are backed by the tag ruleset (Decision 6), the permission classifier and the reviewers. *Evidence:* 30 of 30 recent PRs authored by `njdaniel`. *Consequence:* no new identity or credentials to manage. GitHub cannot tell an agent's action from Nick's, so a breach of these rules is caught by review and the audit trail, not refused by GitHub. Revisit if more people or agents need distinct permissions.
 
-6. **Immutable release tags, and a `release` environment (design #7).** A ruleset on `v*` and `*/v*` allows creation only: no update, no delete. It is already active (phase 0, P0.1). A `release` environment guards the `attest` and `publish` jobs, so no PR, agent or `main`-push job sees a release secret. The release ancestry guard accepts commits on `main` or on a protected `release/**` branch. *Consequence:* a published tag cannot be moved to fix a mistake; the fix is a new tag. Until Decision 5 lands, the environment cannot tell an agent from Nick, so it limits secrets, not who may release.
+6. **Immutable release tags, and a `release` environment (design #7).** A ruleset on `v*` and `*/v*` allows creation only: no update, no delete. It is already active (phase 0, P0.1). A `release` environment, with Nick as its required reviewer and only `v*` tags admitted, holds the Android signing key. `android-sign` is the only job in it, so no PR, agent or `main`-push job sees that secret. A release takes **one approval**, Nick's, on `android-sign`. That approval releases the whole build, because `attest` needs `android-sign` and `publish` needs `attest`. Nick chose not to gate `publish` separately (#2372, PR #2384 closed). The release ancestry guard accepts commits on `main` or on a protected `release/**` branch. *Consequence:* a published tag cannot be moved to fix a mistake; the fix is a new tag. Under Decision 5 the environment's reviewer, Nick's account, is also the agents' account. The approval therefore limits when the signing key is used, not who may release.
 
 7. **Named migrations plus a lock (design #8).** Migrations get names, and a generated `migrations.lock` records the order. The claim script is untouched, and tested-head merging fixes the final number. The single-integer `user_version` stays, so the downgrade refusal still works. A CI check rejects duplicate numbers. *Evidence:* the slot-60 collision between #2295 and #2322. *Consequence:* slot reservations are not adopted. A PR that touches store migration steps is labeled `approval-path` if it touches approval tables.
 
@@ -51,29 +51,29 @@ No `develop` branch, no history rewrite, no organisation transfer unless Nick ch
 
 ## Phase 1 slices
 
-Each is one issue, one branch and one PR. Slices that touch `ci.yml` are serialized. [AP] means approval-path handling (Nick merges); [sec] means a `security-reviewer` pass.
+Each is one issue, one branch and one PR. Slices that touch `ci.yml` are serialized. [AP] means approval-path handling (Nick merges or authorizes the merge); [sec] means a `security-reviewer` pass. Status as of 2026-12-01.
 
-| Order | Issue | Slice |
-| --- | --- | --- |
-| 0 | [#2375](https://github.com/njdaniel/conch/issues/2375) | P1.0: this ADR |
-| 1 | [#2367](https://github.com/njdaniel/conch/issues/2367) | P1.1: quarantine list, nightly quarantined run, weekly first-attempt report |
-| 2 | [#2368](https://github.com/njdaniel/conch/issues/2368) | P1.2 [AP][sec]: `ops/merge-queue.sh` with no re-run, then `strict: true` |
-| 3 | [#2369](https://github.com/njdaniel/conch/issues/2369) | P1.3: `gate` needs every job; `main` ruleset requires the process checks |
-| 4 | [#2370](https://github.com/njdaniel/conch/issues/2370) | P1.4: named migrations and `migrations.lock` |
-| 5 | [#2376](https://github.com/njdaniel/conch/issues/2376) | P1.5: CHANGELOG fragments assembled by `release-prep` |
-| 6 | [#2371](https://github.com/njdaniel/conch/issues/2371) | P1.6 [sec]: release guard accepts protected `release/**` |
-| 7 | [#2372](https://github.com/njdaniel/conch/issues/2372) | P1.7 [sec][Nick]: `release` environment on `attest` and `publish` |
-| 8 | [#2373](https://github.com/njdaniel/conch/issues/2373) | P1.8 [sec]: agent GitHub App identity, then CODEOWNERS and required review |
-| 9 | [#2374](https://github.com/njdaniel/conch/issues/2374) | P1.9: #2147 step 1, the compatibility matrix (evidence only) |
+| Order | Issue | Slice | Status |
+| --- | --- | --- | --- |
+| 0 | [#2375](https://github.com/njdaniel/conch/issues/2375) | P1.0: this ADR | this PR |
+| 1 | [#2367](https://github.com/njdaniel/conch/issues/2367) | P1.1: quarantine list, nightly quarantined run, weekly first-attempt report | merged, #2380 |
+| 2 | [#2368](https://github.com/njdaniel/conch/issues/2368) | P1.2 [AP][sec]: `ops/merge-queue.sh` with no re-run, then `strict: true` | waits on this ADR |
+| 3 | [#2369](https://github.com/njdaniel/conch/issues/2369) | P1.3: `gate` needs every job; `main` ruleset requires the process checks | waits on this ADR |
+| 4 | [#2370](https://github.com/njdaniel/conch/issues/2370) | P1.4: named migrations and `migrations.lock` | waits on this ADR and P1.2 |
+| 5 | [#2376](https://github.com/njdaniel/conch/issues/2376) | P1.5: CHANGELOG fragments assembled by `release-prep` | merged, #2383 |
+| 6 | [#2371](https://github.com/njdaniel/conch/issues/2371) | P1.6 [sec]: release guard accepts protected `release/**` | merged, #2378 |
+| 7 | [#2372](https://github.com/njdaniel/conch/issues/2372) | P1.7 [Nick]: the release approval | done: one approval, on `android-sign` (#2389) |
+| 8 | [#2373](https://github.com/njdaniel/conch/issues/2373) | P1.8: agent GitHub App identity | not adopted (Decision 5) |
+| 9 | [#2374](https://github.com/njdaniel/conch/issues/2374) | P1.9: #2147 step 1, the compatibility matrix (evidence only) | merged, #2382 |
 
-The order follows the design's dependency graph: P1.1 before P1.2 and P1.3, P1.2 before P1.4, P0.6 before P1.5, P1.8 before P1.7 only as a soft dependency. #2375's text says "#2367 through #2374"; P1.5 is #2376, filed later, so the range is incomplete. P1.5 and P1.9 have no ordering dependency on the others and may run in parallel with them.
+The order follows the design's dependency graph: P1.1 before P1.2 and P1.3, P1.2 before P1.4, P0.6 before P1.5, #2375's text says "#2367 through #2374"; P1.5 is #2376, filed later, so the range is incomplete. P1.5 and P1.9 have no ordering dependency on the others and may run in parallel with them.
 
 ## Consequences
 
 - **Merging gets slower and more honest.** Each merge waits for CI on the combined head. In return, a combined-head break is caught before `main`, and the silent re-run is gone.
 - **Flakes become a cost someone sees.** Quarantine lists and a release block make a flaky test a tracked liability.
-- **Until the App identity exists (P1.8), enforcement of "Nick merges approval-path PRs and tags" is process.** The tag ruleset stops tags being moved or deleted; it does not stop an agent creating one.
-- **New moving parts to maintain:** `ops/merge-queue.sh`, the quarantine list, `migrations.lock`, the fragments directory, the App's credentials.
+- **"Nick merges approval-path PRs and tags releases" stays a process rule (Decision 5).** It is Nick's own merge or his explicit authorization. The tag ruleset stops tags being moved or deleted; it does not stop an agent creating one.
+- **New moving parts to maintain:** `ops/merge-queue.sh`, the quarantine list, `migrations.lock`, the fragments directory.
 - **Open risk:** the organisation question. If a native queue is wanted later, the transfer has costs listed in Decision 2 and should come before clients compile in the release URL.
-- **Security review** precedes the merges of P1.2, P1.6, P1.7 and P1.8, and every change to `release.yml`.
-- **ADR-000's merge rule** is read, after acceptance, as: green gate on the tested head, plus review on everything; Nick additionally merges approval-path PRs and signs release tags himself. A header note on ADR-000 pointing here is added in the PR that accepts this ADR, as ADR-017 does.
+- **Security review** precedes the merges of P1.2 and P1.6, and every change to `release.yml`.
+- **ADR-000's merge rule** is read, after acceptance, as: green gate on the tested head, plus review on everything; Nick additionally merges approval-path PRs, or explicitly authorizes their merge, and release tags are his. A header note on ADR-000 pointing here is added in the PR that accepts this ADR, as ADR-017 does.
