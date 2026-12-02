@@ -166,6 +166,33 @@ func TestCreatePrincipalExternalRefReplay(t *testing.T) {
 	}
 }
 
+func TestCreatePrincipalExternalRefReplayByAnotherOperator(t *testing.T) {
+	f := newRestrictedFixture(t, Config{AuthMode: AuthRequired})
+	const path = "/v0/principals"
+	body := createPrincipalExternalRefBody(t, schema.PrincipalHuman, "provisioned", "provisioner:shared")
+	first := f.do(t, http.MethodPost, path, f.rootTok, body)
+	if first.Code != http.StatusCreated {
+		t.Fatalf("first create = %d %s, want 201", first.Code, first.Body)
+	}
+	id := decodeBody[schema.CreatePrincipalResponse](t, first).Principal.ID
+
+	before := len(f.audit(t))
+	replay := f.do(t, http.MethodPost, path, f.opTok, body)
+	if replay.Code != http.StatusOK {
+		t.Fatalf("second operator's replay = %d %s, want 200", replay.Code, replay.Body)
+	}
+	if got := decodeBody[schema.CreatePrincipalResponse](t, replay).Principal.ID; got != id {
+		t.Errorf("replay principal id = %d, want %d", got, id)
+	}
+	if got := len(f.audit(t)); got != before {
+		t.Errorf("replay wrote %d audit rows, want 0", got-before)
+	}
+
+	f.cut(t)
+	denied := f.do(t, http.MethodPost, path, f.opTok, body)
+	assertErrorBody(t, denied, http.StatusForbidden, schema.ErrorCodePermissionDenied)
+}
+
 func TestCreatePrincipalExternalRefConflictAndLegacyNameRules(t *testing.T) {
 	f := newAuthFixture(t, AuthRequired)
 	ref := "secret-ref-value"
