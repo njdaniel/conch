@@ -157,6 +157,9 @@ Flags for serve:
                          is refused with 429 upload_quota_exceeded.
   --max-pending-upload-bytes  most bytes of such uploads one account may hold; 0 is no cap
                          (env CONCHD_MAX_PENDING_UPLOAD_BYTES, default 104857600)
+  --max-total-upload-bytes  most bytes one account may hold in all uploads, attached and
+                         pending, DM files and channel files together; 0 is no cap
+                         (env CONCHD_MAX_TOTAL_UPLOAD_BYTES, default 1073741824)
   --pending-upload-ttl   how long an upload not yet sent is kept before it is deleted, with
                          its bytes; 0 keeps it for good (env CONCHD_PENDING_UPLOAD_TTL,
                          default 24h)
@@ -299,9 +302,11 @@ type serveOptions struct {
 	livekit           livekit.Config
 	livekitRoomPrefix string
 	maxUploadBytes    int64
-	// The pending-upload cap and expiry (issue #2292); 0 is no cap, no expiry.
+	// The upload caps and pending-upload expiry (issues #2292 and #2323); 0 is
+	// no cap, no expiry.
 	maxPendingUploads     int64
 	maxPendingUploadBytes int64
+	maxTotalUploadBytes   int64
 	pendingUploadTTL      time.Duration
 	agentUploads          int
 	webDir                string
@@ -425,11 +430,12 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	}
 	pendingCount := fs.Int64("max-pending-uploads", server.DefaultMaxPendingUploads, "most uploads one account may hold that are not yet sent in a message; 0 is no cap")
 	pendingBytes := fs.Int64("max-pending-upload-bytes", server.DefaultMaxPendingUploadBytes, "most bytes of such uploads one account may hold; 0 is no cap")
+	totalBytes := fs.Int64("max-total-upload-bytes", server.DefaultMaxTotalUploadBytes, "most bytes one account may hold in all uploads, attached and pending; 0 is no cap")
 	pendingTTL := fs.Duration("pending-upload-ttl", server.DefaultPendingUploadTTL, "how long an upload not yet sent is kept before it is deleted; 0 keeps it for good")
 	for _, e := range []struct {
 		name string
 		dst  *int64
-	}{{"CONCHD_MAX_PENDING_UPLOADS", pendingCount}, {"CONCHD_MAX_PENDING_UPLOAD_BYTES", pendingBytes}} {
+	}{{"CONCHD_MAX_PENDING_UPLOADS", pendingCount}, {"CONCHD_MAX_PENDING_UPLOAD_BYTES", pendingBytes}, {"CONCHD_MAX_TOTAL_UPLOAD_BYTES", totalBytes}} {
 		if raw := os.Getenv(e.name); raw != "" {
 			v, err := strconv.ParseInt(raw, 10, 64)
 			if err != nil {
@@ -463,8 +469,8 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if *maxUpload < 0 {
 		return serveOptions{}, errors.New("serve: --max-upload-bytes must not be negative (0 disables uploads)")
 	}
-	if *pendingCount < 0 || *pendingBytes < 0 || *pendingTTL < 0 {
-		return serveOptions{}, errors.New("serve: --max-pending-uploads, --max-pending-upload-bytes and --pending-upload-ttl must not be negative (0 is no cap, no expiry)")
+	if *pendingCount < 0 || *pendingBytes < 0 || *totalBytes < 0 || *pendingTTL < 0 {
+		return serveOptions{}, errors.New("serve: --max-pending-uploads, --max-pending-upload-bytes, --max-total-upload-bytes and --pending-upload-ttl must not be negative (0 is no cap, no expiry)")
 	}
 	if *agentUploads < 0 {
 		return serveOptions{}, errors.New("serve: --agent-uploads-per-hour must not be negative (0 lets no agent upload)")
@@ -556,7 +562,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	return serveOptions{
 		webDir: *webDir, webFS: webFS, webSource: webSource, allowedOrigins: origins,
 		livekit: lk, livekitRoomPrefix: *livekitRoomPrefix, maxUploadBytes: *maxUpload,
-		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
+		maxPendingUploads: *pendingCount, maxPendingUploadBytes: *pendingBytes, maxTotalUploadBytes: *totalBytes, pendingUploadTTL: *pendingTTL, agentUploads: *agentUploads,
 		sessionStale: *sessionStale, sessionOffline: *sessionOffline,
 		trustedProxies: trustedProxies, inviteAllowance: *inviteAllowance,
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
@@ -697,6 +703,7 @@ func runServe(args []string) error {
 		MaxUploadBytes:        opts.maxUploadBytes,
 		MaxPendingUploads:     opts.maxPendingUploads,
 		MaxPendingUploadBytes: opts.maxPendingUploadBytes,
+		MaxTotalUploadBytes:   opts.maxTotalUploadBytes,
 		PendingUploadTTL:      opts.pendingUploadTTL,
 		AgentUploadsPerHour:   opts.agentUploads,
 		WebDir:                opts.webDir,

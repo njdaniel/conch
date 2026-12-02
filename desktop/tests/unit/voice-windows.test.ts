@@ -21,6 +21,7 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EndpointError, PIPE_MAX_PENDING, PIPE_PREFIX, listenPipe, type EndpointDeps, type Listening } from '../../main/voice/endpoint.ts';
+import * as endpoint from '../../main/voice/endpoint.ts';
 import {
   HelperError,
   PASSED_THROUGH_WINDOWS,
@@ -1019,6 +1020,38 @@ describe('owner loss on Windows (§3.6)', () => {
     expect(r.logs.some((l) => l.includes('SIGTERM'))).toBe(false);
     expect(r.logs.some((l) => l.includes('reaped'))).toBe(true);
     c.socket.destroy();
+  });
+
+  it('explicit Leave keeps events open while the helper handles the command', async () => {
+    const events = new PassThrough();
+    const listen = vi.spyOn(endpoint, 'listenPipe').mockResolvedValueOnce({
+      path: `${PIPE_PREFIX}${'a'.repeat(32)}`,
+      close: vi.fn(),
+      attach: () => Promise.resolve({ socket: events as unknown as Socket, rest: Buffer.from(helperLines(0, 1)) }),
+    });
+    const r = rig({ behaviour: 'hung' });
+    try {
+      const started = r.sup.start(request);
+      await until(() => r.spawns[0]?.child.written.length === 1, 1000, 'the start command');
+      events.write(helperLines(2, 6));
+      expect((await started).status).toBe('running');
+
+      const child = r.child();
+      const stopping = r.sup.stop();
+      // This helper cannot exit until the test lets it. Closing events here
+      // could deliver owner loss before the real helper reads Leave (#2424).
+      expect(child.written.join('')).toContain('"leave"');
+      expect(child.stdin.writableEnded).toBe(true);
+      expect(events.destroyed).toBe(false);
+
+      child.exit(0, null);
+      await stopping;
+      expect(events.destroyed).toBe(true);
+    } finally {
+      r.spawns[0]?.child.exit(0, null);
+      await r.sup.stop();
+      listen.mockRestore();
+    }
   });
 
   it('a cooperative helper leaves on the end of standard input: no kill at all, the pipe closed', async () => {
