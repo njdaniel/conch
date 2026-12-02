@@ -183,6 +183,11 @@ func (l *live) transmitRows(subject, actor string, since time.Time) (unreported,
 	if err != nil {
 		return nil, nil, nil, err
 	}
+	unreported, observedStops, started = selectTransmitRows(all, subject, actor, since)
+	return unreported, observedStops, started, nil
+}
+
+func selectTransmitRows(all []store.AuditEvent, subject, actor string, since time.Time) (unreported, observedStops, started []store.AuditEvent) {
 	// Audit times are whole milliseconds.
 	since = since.Truncate(time.Millisecond)
 	for _, e := range all {
@@ -198,7 +203,18 @@ func (l *live) transmitRows(subject, actor string, since time.Time) (unreported,
 			started = append(started, e)
 		}
 	}
-	return unreported, observedStops, started, nil
+	return unreported, observedStops, started
+}
+
+// observedStopsAfter pairs stops with opened by write order. An older stop can
+// pass the same whole-millisecond time window as opened, but its id is smaller.
+func observedStopsAfter(opened store.AuditEvent, stops []store.AuditEvent) []store.AuditEvent {
+	for i, stop := range stops {
+		if stop.ID > opened.ID {
+			return stops[i:]
+		}
+	}
+	return nil
 }
 
 // transmitting: unmute and mute, seen in presence and audited.
@@ -259,9 +275,11 @@ func (l *live) transmitting(ctx context.Context) error {
 	if err := seen(false); err != nil {
 		return err
 	}
-	// Rows are picked by their time, not counted from a baseline: a row is
+	// The opening is picked by its time, not counted from a baseline: a row is
 	// written a moment after presence changes, and lk joined unmuted, so the
-	// rows of that first transmission may still be arriving.
+	// rows of that first transmission may still be arriving. Stops are then
+	// paired by audit id: the whole-millisecond time window can include the
+	// first transmission's stop from just before unmutedAt.
 	unmutedAt := time.Now()
 	if err := setMuted(false); err != nil {
 		return err
@@ -278,6 +296,7 @@ func (l *live) transmitting(ctx context.Context) error {
 		}
 		if len(unreported) == 1 {
 			opened = unreported[0]
+			stops = observedStopsAfter(opened, stops)
 		}
 		return len(unreported) == 1 && len(stops) == 0, fmt.Sprintf("%d unreported rows and %d observed stops since the unmute, want 1 and 0", len(unreported), len(stops))
 	}); err != nil {
@@ -306,6 +325,7 @@ func (l *live) transmitting(ctx context.Context) error {
 		if err != nil {
 			return false, err.Error()
 		}
+		stops = observedStopsAfter(opened, stops)
 		if len(unreported) != 1 || len(stops) != 1 {
 			return false, fmt.Sprintf("%d unreported rows and %d observed stops since the unmute, want 1 and 1", len(unreported), len(stops))
 		}
