@@ -720,7 +720,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     if (!gone) {
       note(`p<A> still listed after ${String(waited)} ms of polling. Helper stderr was ${JSON.stringify(a.owner.sup.diagnostics())}`);
     }
-    expect(gone, 'p<A> went with the helper').toBe(true);
+    expect(gone, 'p<A> is gone from LiveKit after the person’s Leave').toBe(true);
     note(`polling for p<A> to be gone took ${String(waited)} ms`);
   });
 
