@@ -57,20 +57,13 @@ case "$1 $2" in
             */branches/main/protection/required_status_checks) cat "$d/required.json" ;;
             repos/o/r/branches/main) t=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; [[ -e $d/main-tip ]] && t=$(cat "$d/main-tip"); echo "{\"commit\":{\"sha\":\"$t\"}}" ;;
             */issues/*/timeline) f="$d/timeline-$(basename "$(dirname "$path")")"; [[ -e $f ]] && cat "$f" || echo '[]' ;;
-            */compare/*...*)
-                refs=${path##*/compare/}; base_ref=${refs%%...*}; sha=${refs#*...}
-                if [[ $base_ref == main ]]; then
-                    b=0
-                    if [[ -e $d/behind-$sha ]]; then
-                        b=$(head -1 "$d/behind-$sha")
-                        [[ $(wc -l <"$d/behind-$sha") -gt 1 ]] && sed -i 1d "$d/behind-$sha"
-                    fi
-                    echo "{\"behind_by\":$b}"
-                elif [[ -e $d/compare-$base_ref-$sha.json ]]; then
-                    cat "$d/compare-$base_ref-$sha.json"
-                else
-                    echo '{"status":"diverged","behind_by":0}'
-                fi ;;
+            */compare/main...*)
+                sha=${path##*...}; b=0
+                if [[ -e $d/behind-$sha ]]; then
+                    b=$(head -1 "$d/behind-$sha")
+                    [[ $(wc -l <"$d/behind-$sha") -gt 1 ]] && sed -i 1d "$d/behind-$sha"
+                fi
+                echo "{\"behind_by\":$b}" ;;
             */pulls/*/update-branch)
                 [[ $args == *" -X PUT "* ]] || exit 1
                 n=$(basename "$(dirname "$path")")
@@ -559,28 +552,6 @@ FAIL_MATCH="pr merge" FAIL_TIMES=1 run
 expect "merge write fails: exit 0" test "$rc" = 0
 expect "merge write fails: PR failed and unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
 expect "merge write fails: not retried" bash -c "[ \$(grep -c '^pr merge 10 ' '$GH_STUB/calls.log') = 1 ]"
-
-# 25. A verified web-flow update left by an interrupted run can be fresh.
-new_world; pr 10 $S2 ""; green $S2; labeled 10 2026-12-01T10:00:00Z
-child $S2 $S1 $S3
-echo '{"status":"ahead","behind_by":0}' >"$GH_STUB/compare-$S3-$MT.json"
-run
-expect "interrupted update: fresh parent and main ancestor accepted" called "pr merge 10 --repo o/r --merge --match-head-commit $S2"
-expect "interrupted update: ancestry checked against main tip" called "api repos/o/r/compare/$S3...$MT"
-new_world; pr 10 $S2 ""; green $S2; labeled 10 2026-12-01T10:00:00Z
-child $S2 $S1 $S3; suites $S1 2026-12-01T10:30:00Z
-echo '{"status":"ahead","behind_by":0}' >"$GH_STUB/compare-$S3-$MT.json"
-run
-expect "interrupted update with stale reviewed parent: not merged" not_called "pr merge"
-expect "interrupted update with stale reviewed parent: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
-new_world; pr 10 $S2 ""; green $S2; labeled 10 2026-12-01T10:00:00Z
-child $S2 $S1 $S3
-jq '.committer.login = "njdaniel"' "$GH_STUB/commit-$S2.json" >"$GH_STUB/handmade.json"
-mv "$GH_STUB/handmade.json" "$GH_STUB/commit-$S2.json"
-echo '{"status":"ahead","behind_by":0}' >"$GH_STUB/compare-$S3-$MT.json"
-run
-expect "interrupted hand-made merge with right parents: not merged" not_called "pr merge"
-expect "interrupted hand-made merge with right parents: unlabeled" called "pr edit 10 --repo o/r --remove-label merge-queue"
 
 # 14. Bad usage.
 new_world

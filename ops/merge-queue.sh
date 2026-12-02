@@ -332,21 +332,6 @@ wait_checks() {
     done
 }
 
-# web_flow_merge COMMIT: validate the update-branch shape and expose its parents.
-merge_p1="" merge_p2=""
-web_flow_merge() {
-    local commit=$1 line
-    merge_p1="" merge_p2=""
-    line=$(jq -er '
-        if .committer.login == "web-flow" and .commit.verification.verified == true
-           and (.parents | type) == "array" and (.parents | length) == 2
-        then [.parents[].sha] | join(" ") else empty end' <<<"$commit") || return 1
-    read -r merge_p1 merge_p2 <<<"$line"
-    is_sha "$merge_p1" || return 1
-    is_sha "$merge_p2" || return 1
-    return 0
-}
-
 # update_branch N SHA: sets new_sha; verdict ok only for a verified merge commit.
 new_sha=""
 update_branch() {
@@ -373,22 +358,26 @@ update_branch() {
     get_main_tip
     tip2=$main_tip
     commit=$(gh_read api "repos/$repo/commits/$new_sha") || die "cannot read the new head ${new_sha:0:12} of #$n"
-    if web_flow_merge "$commit" \
-        && [[ $merge_p1 == "$sha" || $merge_p2 == "$sha" ]] \
-        && { [[ $merge_p1 == "$tip1" || $merge_p2 == "$tip1" ]] || [[ $merge_p1 == "$tip2" || $merge_p2 == "$tip2" ]]; }; then
+    if jq -e --arg old "$sha" --arg t1 "$tip1" --arg t2 "$tip2" '
+        (.parents | map(.sha)) as $p
+        | .committer.login == "web-flow" and .commit.verification.verified == true
+        and ($p | length) == 2 and ($p | index($old) != null) and (($p | index($t1) != null) or ($p | index($t2) != null))' <<<"$commit" >/dev/null; then
         verdict=ok
     else
         reason="After the update the head ${new_sha:0:12} is not a verified web-flow merge of ${sha:0:12} and the tip of $BASE; refusing a head someone else pushed."
     fi
 }
 
-# fresh_commit N SHA [COMMIT]: apply the label/push freshness rule to one commit.
-fresh_commit() {
-    local n=$1 sha=$2 commit=${3:-} cd newest suites created
+# fresh N SHA: the label is newer than every push, so the review saw this head.
+fresh() {
+    local n=$1 sha=$2 commit cd newest suites created
     verdict=ok
-    if [[ -z $commit ]]; then
-        commit=$(gh_read api "repos/$repo/commits/$sha") || die "cannot read the head commit of #$n"
+    if [[ -z ${label_time[$n]} ]]; then
+        verdict=fail
+        reason="No $LABEL label event found in the timeline, so the approval cannot be tied to a head."
+        return 0
     fi
+    commit=$(gh_read api "repos/$repo/commits/$sha") || die "cannot read the head commit of #$n"
     cd=$(jq -er '.commit.committer.date' <<<"$commit") || die "cannot read the head commit date of #$n"
     is_time "$cd" || die "unexpected commit date for #$n: $cd"
     newest=${push_time[$n]}
@@ -413,39 +402,6 @@ fresh_commit() {
         verdict=fail
         reason="The head was pushed (${newest}) after the label was added (${label_time[$n]}); the review approved an older head. Re-review, then re-add the label."
     fi
-}
-
-# fresh N SHA: the label is newer than every push, so the review saw this head.
-# A prior update-branch result is fresh when either parent passes that rule and
-# the other is an ancestor of the current main tip.
-fresh() {
-    local n=$1 sha=$2 commit parent other comparison status
-    verdict=ok
-    if [[ -z ${label_time[$n]} ]]; then
-        verdict=fail
-        reason="No $LABEL label event found in the timeline, so the approval cannot be tied to a head."
-        return 0
-    fi
-    commit=$(gh_read api "repos/$repo/commits/$sha") || die "cannot read the head commit of #$n"
-    if ! web_flow_merge "$commit"; then
-        fresh_commit "$n" "$sha" "$commit"
-        return 0
-    fi
-    get_main_tip
-    for parent in "$merge_p1" "$merge_p2"; do
-        fresh_commit "$n" "$parent"
-        [[ $verdict == ok ]] || continue
-        if [[ $parent == "$merge_p1" ]]; then other=$merge_p2; else other=$merge_p1; fi
-        comparison=$(gh_read api "repos/$repo/compare/$other...$main_tip") || die "cannot compare the parents of #$n with $BASE"
-        status=$(jq -er '.status | if type == "string" then . else error("status") end' <<<"$comparison") || die "cannot read the comparison status for #$n"
-        if [[ $status == ahead || $status == identical ]]; then
-            verdict=ok
-            reason=""
-            return 0
-        fi
-        verdict=fail
-        reason="The merge head ${sha:0:12} has no fresh reviewed parent whose other parent is an ancestor of $BASE. Re-review, then re-add the label."
-    done
 }
 
 report_ap() { # report_ap N SHA
