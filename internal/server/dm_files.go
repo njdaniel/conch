@@ -82,7 +82,7 @@ func (s *Server) handleUploadDMFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if reached, err := s.uploadQuotaReached(ctx, caller.ID); err != nil {
-		slog.ErrorContext(ctx, "dm files: read pending uploads failed", "error", err)
+		slog.ErrorContext(ctx, "dm files: read upload quota failed", "error", err)
 		writeInternalError(w)
 		return
 	} else if reached {

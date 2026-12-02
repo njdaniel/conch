@@ -477,7 +477,8 @@ func (a *agentScope) prepareUploads(ctx context.Context, channelName string, ite
 			return nil, errAgentMediaType
 		}
 		contents = append(contents, data)
-		p.files = append(p.files, store.NewFile{Filename: item.Name, MediaType: item.MediaType, Size: int64(len(data))})
+		p.files = append(p.files, store.NewFile{Filename: item.Name, MediaType: item.MediaType, Size: int64(len(data)),
+			Quota: store.UploadQuota{MaxTotalBytes: s.cfg.MaxTotalUploadBytes}})
 	}
 	if limited := s.spendAgentUploads(ctx, principalID, a.subject, m, len(items)); limited != nil {
 		return nil, limited.schemaError()
