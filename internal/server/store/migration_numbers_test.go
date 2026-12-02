@@ -13,11 +13,12 @@ import (
 )
 
 // This is the cheap guard against migration-number collisions (RelEng P0.7,
-// #2345): on 2026-12-01 three PRs all wanted slot 60. The real fix is P1.4,
-// named migrations plus migrations.lock; see
-// docs/design/release-engineering/00-design.md. Until that lands, these
-// tests find the named migration constants by parsing the package source
-// (no hand-kept list) and fail with a message naming both sources.
+// #2345): on 2026-12-01 three PRs all wanted slot 60. Named migrations and
+// migrations.lock (P1.4, #2370; migration_lock.go) now make the collision a git
+// conflict on one lock line, and migration_lock_test.go checks names, order and
+// the lock. These tests stay for the named *Migration constants other code
+// uses: they find them by parsing the package source (no hand-kept list) and
+// fail with a message naming both sources.
 
 type migrationConst struct {
 	name  string

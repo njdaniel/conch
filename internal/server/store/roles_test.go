@@ -1029,8 +1029,8 @@ func TestOwnerColumnWriteSites(t *testing.T) {
 
 	slices.Sort(updateSites)
 	slices.Sort(allWriteSites)
-	wantUpdates := []string{"roles.go:setRoleTx", "store.go:migrations"}
-	wantWrites := []string{"roles.go:BootstrapOperatorWith", "roles.go:setRoleTx", "store.go:migrations"}
+	wantUpdates := []string{"roles.go:setRoleTx", "store.go:namedMigrations"}
+	wantWrites := []string{"roles.go:BootstrapOperatorWith", "roles.go:setRoleTx", "store.go:namedMigrations"}
 	if !slices.Equal(updateSites, wantUpdates) {
 		t.Errorf("SQL UPDATE sites writing principals.owner = %v, want %v", updateSites, wantUpdates)
 	}

@@ -94,6 +94,11 @@ printf '[workspace]\nmembers = []\n\n[workspace.package]\nversion = "0.1.0-alpha
 printf '# a lock the stand-in cargo leaves alone\n' >"$repo/voice/Cargo.lock"
 printf 'The convention.\n' >"$repo/changelog.d/README.md"
 compat '["v0.1.0-alpha.18", "v0.1.0-alpha.19"]'
+# The migration lock (#2370): every migration shipped, so a prep with nothing to
+# stamp changes nothing.
+miglock=internal/server/store/migrations.lock
+mkdir -p "$repo/internal/server/store"
+printf '1 first v0.1.0-alpha.1\n2 second v0.1.0-alpha.19\n' >"$repo/$miglock"
 today=$(date -u +%Y-%m-%d)
 frag() { # frag <name> <line>...: a fragment, one line per argument
     printf '%s\n' "${@:2}" >"$repo/changelog.d/$1"
@@ -167,10 +172,13 @@ frag 7.security.md "- **Seven** is secured."
 frag 5.added.md "- **Five** is added."
 frag 20.changed.md "- **Twenty** is changed."
 frag 3.changed.md "- **Three** is changed."
+# Two migrations merged since alpha.19: the prep stamps them with its tag.
+printf '1 first v0.1.0-alpha.1\n2 second v0.1.0-alpha.19\n3 third unreleased\n4 fourth unreleased\n' >"$repo/$miglock"
 before=$(state)
 # A dry run prints the section and changes nothing.
 PATH="$tmp/failbin:$PATH" passes "$prep" --dry-run v0.1.0-alpha.20
 [ "$(state)" = "$before" ] || fail "a dry run changed files"
+case $out in *"$miglock: would stamp 2 unreleased migration(s) with v0.1.0-alpha.20"*) ;; *) fail "the dry run did not name the migrations it would stamp: $out" ;; esac
 case $out in *"would add the [0.1.0-alpha.20] section from 6 fragment(s) and the [Unreleased] notes"*"would move 0.1.0-alpha.19 -> 0.1.0-alpha.20"*"would delete changelog.d/2.fixed.md"*"## [0.1.0-alpha.20] - $today"*"- **Seven** is secured."*) ;;
 *) fail "the dry run did not print what it would do: $out" ;;
 esac
@@ -187,6 +195,15 @@ prep_ok v0.1.0-alpha.20
 case $out in *"added the [0.1.0-alpha.20] section from 6 fragment(s) and the [Unreleased] notes"*"deleted the 6 assembled fragment(s)"*"release-version-check: OK"*) ;;
 *) fail "the summary does not name the section and the fragments: $out" ;;
 esac
+# The migration lock: the unreleased lines carry the tag; the others are as they were.
+[ "$(cat "$repo/$miglock")" = "$(printf '1 first v0.1.0-alpha.1\n2 second v0.1.0-alpha.19\n3 third v0.1.0-alpha.20\n4 fourth v0.1.0-alpha.20')" ] ||
+    fail "the migration lock was not stamped: $(cat "$repo/$miglock")"
+case $out in *"$miglock: stamped 2 migration(s) with v0.1.0-alpha.20"*) ;; *) fail "the summary does not name the stamped migrations: $out" ;; esac
+# A second prep for the tag finds nothing left to stamp.
+before_lock=$(cat "$repo/$miglock")
+prep_ok v0.1.0-alpha.20
+[ "$(cat "$repo/$miglock")" = "$before_lock" ] || fail "a second prep changed the migration lock"
+case $out in *"stamped"*) fail "a second prep stamped migrations again: $out" ;; esac
 want=$(
     cat <<EOF
 # Changelog
@@ -397,7 +414,8 @@ if ! command -v cargo >/dev/null; then
 fi
 
 repo=$tmp/repo
-mkdir -p "$repo/desktop/build"
+mkdir -p "$repo/desktop/build" "$repo/internal/server/store"
+printf '1 first v0.1.0-alpha.1\n2 second unreleased\n' >"$repo/internal/server/store/migrations.lock"
 git ls-files -z voice | tar --null -T - -cf - | tar -xf - -C "$repo"
 # A baseline at alpha.19: the prep brings the copied workspace to it.
 changelog 0.1.0-alpha.19 0.1.0-alpha.18 0.1.0-alpha.9
@@ -443,6 +461,8 @@ git -C "$repo" checkout -q -- voice
 compat '["v0.1.0-alpha.9", "v0.1.0-alpha.18", "v0.1.0-alpha.19"]'
 passes "$prep" v0.1.0-alpha.20
 case $out in *"0.1.0-alpha.19 -> 0.1.0-alpha.20"*) ;; *) fail "the summary does not name the bump: $out" ;; esac
+[ "$(cat "$repo/internal/server/store/migrations.lock")" = "$(printf '1 first v0.1.0-alpha.1\n2 second v0.1.0-alpha.19')" ] ||
+    fail "the real-workspace prep did not stamp the migration lock with the baseline's tag, or restamped it for the next one"
 passes "$check"
 
 # The diff shape of a release prep (9e3486a7, alpha.23): the workspace version
