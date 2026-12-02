@@ -3664,11 +3664,13 @@ export const listOwnCredentialsResponseV1 = object<ListOwnCredentialsResponseV1>
 export interface CreatePrincipalRequest {
   kind: PrincipalKind;
   name: string;
+  external_ref?: string;
 }
 
 export const createPrincipalRequest = object<CreatePrincipalRequest>({
   kind: principalKind,
   name: str,
+  external_ref: optional(str),
 });
 
 // schema.CreatePrincipalResponse
@@ -3752,6 +3754,7 @@ export interface PrincipalAdminV1 {
   kind: PrincipalKind;
   name: string;
   role: PrincipalRole;
+  external_ref?: string;
   owner?: boolean;
   created_at: string;
   disabled_at?: string;
@@ -3770,6 +3773,7 @@ export const principalAdminV1 = object<PrincipalAdminV1>({
   kind: principalKind,
   name: str,
   role: principalRole,
+  external_ref: optional(str),
   owner: optional(bool),
   created_at: timestamp,
   disabled_at: optional(timestamp),

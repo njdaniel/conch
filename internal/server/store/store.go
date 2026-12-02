@@ -1381,6 +1381,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// 62: channel file ids are never reused after a pending upload expires
 	// (#2323). The table rebuild is in channel_file_autoincrement_migration.go.
 	{name: "channel_file_autoincrement", stmts: channelFileAutoincrementMigration},
+	// 63: retryable principal provisioning by an immutable external reference (#2386).
+	{name: "principal_external_ref", stmts: []string{
+		`ALTER TABLE principals ADD COLUMN external_ref TEXT COLLATE BINARY`,
+		`CREATE UNIQUE INDEX principals_external_ref_unique
+			ON principals(external_ref) WHERE external_ref IS NOT NULL`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -376,13 +376,18 @@ func (s *Store) HideTargets(ctx context.Context, sel HideSelector, exceptID int6
 }
 
 // PrincipalFilter narrows ListPrincipals. A zero field matches everyone,
-// except State: empty means active and disabled, everyone not hidden.
+// except State: empty means active and disabled, everyone not hidden. An
+// ExternalRef exact match includes hidden principals unless State narrows them.
 type PrincipalFilter struct {
 	Kind       PrincipalKind
 	Role       Role
 	State      schema.PrincipalState
 	InviteID   int64
 	NamePrefix string
+	// ExternalRef selects the one principal with this exact reference.
+	ExternalRef string
+	// IncludeExternalRef populates references on the returned REST projection.
+	IncludeExternalRef bool
 	// Guest, when set, lists only the principals whose guest visit is in
 	// that state (issue #705).
 	Guest schema.GuestState
@@ -399,11 +404,18 @@ func (s *Store) ListPrincipals(ctx context.Context, f PrincipalFilter, now time.
 	if f.Limit <= 0 {
 		return nil, fmt.Errorf("store: list principals: limit must be positive, got %d", f.Limit)
 	}
+	if f.ExternalRef != "" {
+		if err := schema.ValidateExternalRef(f.ExternalRef); err != nil {
+			return nil, err
+		}
+	}
 	var where []string
 	var args []any
 	switch f.State {
 	case "":
-		where = append(where, "p.hidden_at IS NULL")
+		if f.ExternalRef == "" {
+			where = append(where, "p.hidden_at IS NULL")
+		}
 	case schema.PrincipalStateActive:
 		where = append(where, "p.disabled_at IS NULL")
 	case schema.PrincipalStateDisabled:
@@ -412,6 +424,10 @@ func (s *Store) ListPrincipals(ctx context.Context, f PrincipalFilter, now time.
 		where = append(where, "p.hidden_at IS NOT NULL")
 	default:
 		return nil, fmt.Errorf("store: list principals: unknown state %q", f.State)
+	}
+	if f.ExternalRef != "" {
+		where = append(where, "p.external_ref = ?")
+		args = append(args, f.ExternalRef)
 	}
 	if f.Kind != "" {
 		where = append(where, "p.kind = ?")
@@ -437,7 +453,7 @@ func (s *Store) ListPrincipals(ctx context.Context, f PrincipalFilter, now time.
 		where = append(where, "p.id < ?")
 		args = append(args, f.Before)
 	}
-	return s.adminPrincipals(ctx, strings.Join(where, " AND "), args, f.Limit, now)
+	return s.adminPrincipals(ctx, strings.Join(where, " AND "), args, f.Limit, now, f.IncludeExternalRef)
 }
 
 // PrincipalAdmin returns one principal as ListPrincipals lists it, hidden or
@@ -447,7 +463,7 @@ func (s *Store) PrincipalAdmin(ctx context.Context, id int64, now time.Time) (sc
 }
 
 func principalAdminTx(ctx context.Context, q execer, id int64, now time.Time) (schema.PrincipalAdminV1, error) {
-	out, err := adminPrincipalsTx(ctx, q, "p.id = ?", []any{id}, 1, now)
+	out, err := adminPrincipalsTx(ctx, q, "p.id = ?", []any{id}, 1, now, false)
 	if err != nil {
 		return schema.PrincipalAdminV1{}, err
 	}
@@ -459,17 +475,21 @@ func principalAdminTx(ctx context.Context, q execer, id int64, now time.Time) (s
 
 // adminPrincipals is the query behind ListPrincipals and PrincipalAdmin.
 // cond is built from constant SQL; every value is in args.
-func (s *Store) adminPrincipals(ctx context.Context, cond string, args []any, limit int, now time.Time) ([]schema.PrincipalAdminV1, error) {
-	return adminPrincipalsTx(ctx, s.db, cond, args, limit, now)
+func (s *Store) adminPrincipals(ctx context.Context, cond string, args []any, limit int, now time.Time, includeExternalRef bool) ([]schema.PrincipalAdminV1, error) {
+	return adminPrincipalsTx(ctx, s.db, cond, args, limit, now, includeExternalRef)
 }
 
-func adminPrincipalsTx(ctx context.Context, q execer, cond string, args []any, limit int, now time.Time) ([]schema.PrincipalAdminV1, error) {
+func adminPrincipalsTx(ctx context.Context, q execer, cond string, args []any, limit int, now time.Time, includeExternalRef bool) ([]schema.PrincipalAdminV1, error) {
+	externalRefProjection := ""
+	if includeExternalRef {
+		externalRefProjection = ", p.external_ref"
+	}
 	query := `SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.disabled_at, p.hidden_at, p.invited_by, p.invite_id, p.may_invite, p.voice_allowed,
 		(SELECT COUNT(*) FROM credentials c
 		 WHERE c.principal_id = p.id AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)
 		   AND (c.idle_ms IS NULL OR COALESCE(c.last_used_at, c.created_at) + c.idle_ms > ?)
 		   AND ` + currentAuthSQL + `),
-		(SELECT v.state FROM guest_visits v WHERE v.principal_id = p.id)
+		(SELECT v.state FROM guest_visits v WHERE v.principal_id = p.id)` + externalRefProjection + `
 		FROM principals p WHERE ` + cond + ` ORDER BY p.id DESC LIMIT ?` // #nosec G202 -- cond joins constants of the callers; every value is in args
 	all := append([]any{now.UnixMilli(), now.UnixMilli()}, args...)
 	rows, err := q.QueryContext(ctx, query, append(all, limit)...)
@@ -484,10 +504,14 @@ func adminPrincipalsTx(ctx context.Context, q execer, cond string, args []any, l
 			kind, role                              string
 			createdAt                               int64
 			disabledAt, hiddenAt, invitedBy, invite sql.NullInt64
-			guest                                   sql.NullString
+			guest, externalRef                      sql.NullString
 			mayInvite, voiceAllowed                 bool
 		)
-		if err := rows.Scan(&p.ID, &kind, &p.Name, &role, &p.Owner, &createdAt, &disabledAt, &hiddenAt, &invitedBy, &invite, &mayInvite, &voiceAllowed, &p.LiveCredentials, &guest); err != nil {
+		dest := []any{&p.ID, &kind, &p.Name, &role, &p.Owner, &createdAt, &disabledAt, &hiddenAt, &invitedBy, &invite, &mayInvite, &voiceAllowed, &p.LiveCredentials, &guest}
+		if includeExternalRef {
+			dest = append(dest, &externalRef)
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("store: list principals: %w", err)
 		}
 		p.Kind = schema.PrincipalKind(kind)
@@ -496,6 +520,7 @@ func adminPrincipalsTx(ctx context.Context, q execer, cond string, args []any, l
 		p.DisabledAt = msToTimestampPtr(disabledAt)
 		p.HiddenAt = msToTimestampPtr(hiddenAt)
 		p.GuestState = schema.GuestState(guest.String)
+		p.ExternalRef = externalRef.String
 		// Both brakes belong to people; an agent holds neither (omitted).
 		if p.Kind == schema.PrincipalHuman {
 			p.VoiceAllowed, p.MayInvite = &voiceAllowed, &mayInvite

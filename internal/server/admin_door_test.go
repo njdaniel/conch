@@ -966,6 +966,47 @@ func TestManifestWriteRefusesDecidersWithoutManageMembers(t *testing.T) {
 	}
 }
 
+func TestAdminDoorExternalRefIsRESTOnly(t *testing.T) {
+	d := newDoorFixture(t, schema.PermManageMembers)
+	ref := "admin-door-secret-ref"
+	created := d.do(t, http.MethodPost, "/v0/principals", d.rootTok, createPrincipalExternalRefBody(t, schema.PrincipalHuman, "bound-person", ref))
+	if created.Code != http.StatusCreated {
+		t.Fatalf("direct create = %d %s", created.Code, created.Body)
+	}
+	direct := d.do(t, http.MethodGet, "/v1/principals?external_ref="+ref, d.rootTok, "")
+	if direct.Code != http.StatusOK || !strings.Contains(direct.Body.String(), ref) {
+		t.Fatalf("direct REST lookup = %d %s", direct.Code, direct.Body)
+	}
+
+	rec := d.do(t, http.MethodPost, "/v1/admin/actions", d.agentTok, submitBody(schema.AdminActionCreateMember, nil, `{"name":"made-by-door"}`, ""))
+	result := decodeBody[schema.AdminActionResultV1](t, rec)
+	if rec.Code != http.StatusOK || result.Status != schema.AdminActionRan || result.HTTPStatus != http.StatusCreated {
+		t.Fatalf("create_member = %d %+v", rec.Code, result)
+	}
+	if strings.Contains(string(result.Result), "external_ref") {
+		t.Errorf("create_member result carries a ref: %s", result.Result)
+	}
+	rec = d.do(t, http.MethodPost, "/v1/admin/actions", d.agentTok, submitBody(schema.AdminActionListMembers, nil, `{}`, ""))
+	result = decodeBody[schema.AdminActionResultV1](t, rec)
+	if rec.Code != http.StatusOK || result.Status != schema.AdminActionRan {
+		t.Fatalf("list_members = %d %+v", rec.Code, result)
+	}
+	if strings.Contains(string(result.Result), "external_ref") || strings.Contains(string(result.Result), ref) {
+		t.Errorf("list_members leaks the ref: %s", result.Result)
+	}
+
+	for _, tt := range []struct {
+		action schema.AdminAction
+		params string
+	}{
+		{action: schema.AdminActionCreateMember, params: `{"name":"refused","external_ref":"not-allowed"}`},
+		{action: schema.AdminActionListMembers, params: `{"external_ref":"not-allowed"}`},
+	} {
+		rec := d.do(t, http.MethodPost, "/v1/admin/actions", d.agentTok, submitBody(tt.action, nil, tt.params, ""))
+		assertErrorBody(t, rec, http.StatusBadRequest, "invalid_request")
+	}
+}
+
 // onlyOperatorsDecide takes can_decide from every person in channelID who is
 // not an operator, so the channel can be an AI administrator's approval
 // channel (issue #2307, G06: its deciders must hold manage_members). For

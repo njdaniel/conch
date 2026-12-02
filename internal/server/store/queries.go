@@ -245,7 +245,8 @@ type AuditEvent struct {
 // seeding a store in tests; no route creates a principal through it
 // (TestCreatesAreAudited in the server package checks).
 func (s *Store) CreatePrincipal(ctx context.Context, kind PrincipalKind, name string) (Principal, error) {
-	return s.createPrincipal(ctx, "", kind, name)
+	principal, _, err := s.createPrincipal(ctx, "", kind, name, nil)
+	return principal, err
 }
 
 // CreatePrincipalAs registers a human or agent identity and writes
@@ -258,20 +259,39 @@ func (s *Store) CreatePrincipalAs(ctx context.Context, actor string, kind Princi
 	if actor == "" {
 		return Principal{}, errors.New("store: create principal: an actor is required")
 	}
-	return s.createPrincipal(ctx, actor, kind, name)
+	principal, _, err := s.createPrincipal(ctx, actor, kind, name, nil)
+	return principal, err
+}
+
+// ErrExternalRefConflict is a create replay whose reference belongs to the other kind.
+var ErrExternalRefConflict = errors.New("store: external reference belongs to a principal of a different kind")
+
+// CreatePrincipalWithRefAs creates a principal with an external reference, or
+// returns its current row with created false when the reference and kind match.
+func (s *Store) CreatePrincipalWithRefAs(ctx context.Context, actor string, kind PrincipalKind, name string, externalRef *string) (Principal, bool, error) {
+	if actor == "" {
+		return Principal{}, false, errors.New("store: create principal: an actor is required")
+	}
+	return s.createPrincipal(ctx, actor, kind, name, externalRef)
 }
 
 // createPrincipal is CreatePrincipalAs, with no audit row when actor is
 // empty.
-func (s *Store) createPrincipal(ctx context.Context, actor string, kind PrincipalKind, name string) (Principal, error) {
+func (s *Store) createPrincipal(ctx context.Context, actor string, kind PrincipalKind, name string, externalRef *string) (Principal, bool, error) {
 	if kind != PrincipalHuman && kind != PrincipalAgent {
-		return Principal{}, fmt.Errorf("store: invalid principal kind %q", kind)
+		return Principal{}, false, fmt.Errorf("store: invalid principal kind %q", kind)
+	}
+	if externalRef != nil {
+		if err := schema.ValidateExternalRef(*externalRef); err != nil {
+			return Principal{}, false, err
+		}
 	}
 	// SQLite stores timestamps at millisecond precision. Normalize the
 	// returned value to the same precision so a create response exactly
 	// describes what a subsequent read returns.
 	now := time.Now().Truncate(time.Millisecond)
-	var id int64
+	principal := Principal{Kind: kind, Name: name, Role: RoleMember, CreatedAt: now, VoiceAllowed: true}
+	created := false
 	// IMMEDIATE, so the clash check and the insert are one step: a second
 	// create of the same key waits for this one and then sees its row.
 	err := s.withImmediateTx(ctx, func(tx execer) error {
@@ -282,31 +302,68 @@ func (s *Store) createPrincipal(ctx context.Context, actor string, kind Principa
 				return err
 			}
 		}
+		if externalRef != nil {
+			existing, found, err := principalByExternalRefTx(ctx, tx, *externalRef)
+			if err != nil {
+				return err
+			}
+			if found {
+				if existing.Kind != kind {
+					return ErrExternalRefConflict
+				}
+				principal = existing
+				return nil
+			}
+		}
 		keys, err := s.claimNameTx(ctx, tx, name, 0)
 		if err != nil {
 			return err
 		}
+		var ref any
+		if externalRef != nil {
+			ref = *externalRef
+		}
 		res, err := tx.ExecContext(ctx,
-			"INSERT INTO principals (kind, name, name_key, name_skel, created_at) VALUES (?, ?, ?, ?, ?)",
-			string(kind), name, keys.Folded, keys.Skeletal, now.UnixMilli())
+			"INSERT INTO principals (kind, name, name_key, name_skel, created_at, external_ref) VALUES (?, ?, ?, ?, ?, ?)",
+			string(kind), name, keys.Folded, keys.Skeletal, now.UnixMilli(), ref)
 		if isUniqueConstraintErr(err) {
 			return fmt.Errorf("store: create principal %q: %w", name, ErrDuplicate)
 		}
 		if err != nil {
 			return fmt.Errorf("store: create principal %q: %w", name, err)
 		}
-		if id, err = res.LastInsertId(); err != nil {
+		if principal.ID, err = res.LastInsertId(); err != nil {
 			return fmt.Errorf("store: create principal %q: %w", name, err)
 		}
+		created = true
 		if actor == "" {
 			return nil
 		}
-		return appendAuditEventTx(ctx, tx, actor, AuditPrincipalCreated, principalActor(id), "kind="+string(kind), now)
+		detail := "kind=" + string(kind)
+		if externalRef != nil {
+			detail += " external_ref_set=true"
+		}
+		return appendAuditEventTx(ctx, tx, actor, AuditPrincipalCreated, principalActor(principal.ID), detail, now)
 	})
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, false, err
 	}
-	return Principal{ID: id, Kind: kind, Name: name, Role: RoleMember, CreatedAt: now, VoiceAllowed: true}, nil
+	return principal, created, nil
+}
+
+// principalByExternalRefTx finds the current row for an exact reference,
+// including disabled and hidden principals.
+func principalByExternalRefTx(ctx context.Context, tx execer, externalRef string) (Principal, bool, error) {
+	var id int64
+	err := tx.QueryRowContext(ctx, "SELECT id FROM principals WHERE external_ref = ?", externalRef).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Principal{}, false, nil
+	}
+	if err != nil {
+		return Principal{}, false, fmt.Errorf("store: find principal by external reference: %w", err)
+	}
+	principal, err := principalByIDTx(ctx, tx, id)
+	return principal, err == nil, err
 }
 
 // CreateChannel creates a named channel with no members and no audit row. It
