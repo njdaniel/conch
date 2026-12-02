@@ -1,6 +1,7 @@
 import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import { PrivateCalls } from './calls/controller';
 import { conversation, fixture, snapshot } from './dm/testkit';
 import { privateCallActionRequestV1, type PrivateCallResponseV1, type PrivateCallRingingV1, type PrivateCallSnapshotV1, type PrivateCallV1 } from './schema/generated';
 import { windowOf } from './fakewindow';
@@ -283,28 +284,46 @@ describe('DM credential capability', () => {
       '/v1/dms/12/calls': (_auth, init) => init?.method === 'POST' ? invite() : json({ calls: [] }),
     });
     render(<App origin={origin} />);
-    signIn();
-    const row = await screen.findByRole('button', { name: /^Grace/ });
-    const person = await waitFor(() => {
-      const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
-      expect(socket).toBeDefined();
-      return socket;
+    // Flush the mocked sign-in and person-stream setup before opening the DM.
+    await act(() => {
+      signIn();
+      return Promise.resolve();
     });
+    const person = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
+    const { onopen, onmessage } = person ?? {};
+    if (!onopen || !onmessage) throw new Error('Person socket is not ready');
+    await act(() => {
+      onopen();
+      fireEvent.click(screen.getByRole('button', { name: /^Grace/ }));
+      return Promise.resolve();
+    });
+    const controls = within(screen.getByRole('region', { name: 'Private call controls' }));
+    const call = controls.getByRole<HTMLButtonElement>('button', { name: 'Call' });
     const idle = fixture<PrivateCallSnapshotV1>('private-call-snapshot-v1-idle');
-    act(() => { person?.onmessage?.({ data: JSON.stringify(idle) }); });
-    fireEvent.click(row);
-    const readyToCall = () => waitFor(() => {
-      const call = screen.getByRole<HTMLButtonElement>('button', { name: 'Call' });
-      expect(call.disabled).toBe(false);
-      return call;
-    });
-    fireEvent.click(await readyToCall());
-    expect(await screen.findByText('Call unavailable')).toBeDefined();
-    fireEvent.click(await readyToCall());
-    await readyToCall();
-    expect(invite).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('Call unavailable')).toBeDefined();
-    expect(screen.queryByText(/disabled|complete the call action/i)).toBeNull();
+    expect(call.disabled).toBe(true);
+    act(() => { onmessage({ data: JSON.stringify(idle) }); });
+    expect(call.disabled).toBe(false);
+
+    // Keep the real HTTP path, including the refusal's cloned body reads, but
+    // await the action and its final render together.
+    const inviteAction = vi.spyOn(PrivateCalls.prototype, 'invite');
+    try {
+      for (const count of [1, 2]) {
+        await act(async () => {
+          fireEvent.click(call);
+          const action = inviteAction.mock.results[count - 1];
+          if (action?.type !== 'return') throw new Error('Call click did not start an invite');
+          await action.value;
+        });
+        expect(invite).toHaveBeenCalledTimes(count);
+        expect(call.disabled).toBe(false);
+        expect(controls.getByRole('status').textContent).toBe('Call unavailable');
+        expect(screen.getAllByText('Call unavailable')).toHaveLength(1);
+        expect(screen.queryByText(/disabled|complete the call action/i)).toBeNull();
+      }
+    } finally {
+      inviteAction.mockRestore();
+    }
   });
 
   it('stops DM requests when a DM action returns a credential refusal', async () => {

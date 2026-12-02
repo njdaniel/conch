@@ -149,6 +149,11 @@ func (s *Store) createChannel(ctx context.Context, actor, name string, creatorID
 	now := time.Now().Truncate(time.Millisecond)
 	var ch Channel
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The legacy route guard asked manage_channels; ask again under the
+		// write lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageChannels); err != nil {
+			return err
+		}
 		id, err := insertChannelTx(ctx, tx, name, now)
 		if err != nil {
 			return err
