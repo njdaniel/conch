@@ -71,7 +71,7 @@ describe('the attachment functions', () => {
     expect(await f.ipc.invoke(f.event, 'downloadFile', [{ conversation: 0, file: 41 }])).toEqual({ ok: false, kind: 'refused' });
     expect(await f.ipc.invoke(f.event, 'downloadFile', [{ conversation: 12, file: 41, path: 'a' }])).toEqual({ ok: false, kind: 'refused' });
     expect(sent).toMatchObject([
-      { op: 'uploadDmFile', params: { conversation: 12 }, query: 'filename=a%20b.png', upload: { mediaType: 'image/png', bytes: new Uint8Array([1, 2]) } },
+      { op: 'uploadDmFile', params: { conversation: 12 }, upload: { mediaType: 'image/png', bytes: new Uint8Array([1, 2]), filename: 'a b.png' } },
       { op: 'dmFileBytes', params: { conversation: 12, file: 41 }, download: { maxBytes: MAX_DOWNLOAD_BYTES } },
     ]);
   });

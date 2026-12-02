@@ -11,9 +11,11 @@ import (
 
 // Issue #2286: the subset rule at the store (design 03 section 3.6).
 
-func TestAgentAccessSweepIsTheLastMigration(t *testing.T) {
-	if len(migrations) != agentAccessSweepMigration {
-		t.Errorf("len(migrations) = %d, want agentAccessSweepMigration %d (renumber the const if another migration landed after it)", len(migrations), agentAccessSweepMigration)
+// The sweep shipped in v0.1.0-alpha.24 as migration 60; a released migration
+// never changes number, so later migrations go after it.
+func TestAgentAccessSweepIsMigration60(t *testing.T) {
+	if agentAccessSweepMigration != 60 || len(migrations) < agentAccessSweepMigration {
+		t.Errorf("agentAccessSweepMigration = %d with %d migrations, want 60 (released in alpha.24)", agentAccessSweepMigration, len(migrations))
 	}
 	if migrationSteps[agentAccessSweepMigration] == nil {
 		t.Error("the sweep is not registered as a migration step")
@@ -308,8 +310,8 @@ func TestSweepRunsOnUpgradeFromThePriorSchema(t *testing.T) {
 	}
 	s, _ := migrateTo(t, agentAccessSweepMigration-1, seed)
 	var version int
-	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != agentAccessSweepMigration {
-		t.Fatalf("user_version = %d, %v; want %d", version, err, agentAccessSweepMigration)
+	if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != len(migrations) {
+		t.Fatalf("user_version = %d, %v; want %d", version, err, len(migrations))
 	}
 	for _, c := range []struct {
 		table string

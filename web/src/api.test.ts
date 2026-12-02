@@ -1221,7 +1221,7 @@ describe('file attachments', () => {
     const controller = new AbortController();
     expect(await uploadFile('red team', 'screen shot.png', 'image/png', bytes, controller.signal)).toEqual({ ok: true, file });
     const [path, init] = request.mock.calls[0] ?? [];
-    expect(path).toBe('/v2/channels/red%20team/files?filename=screen%20shot.png');
+    expect(path).toBe('/v2/channels/red%20team/files');
     expect(init?.method).toBe('POST');
     expect(init?.body).toBe(bytes);
     expect(init?.cache).toBe('no-store');
@@ -1231,6 +1231,7 @@ describe('file attachments', () => {
     expect(headers.get('Authorization')).toBe(`Bearer ${memberToken}`);
     expect(headers.get('Content-Type')).toBe('image/png');
     expect(headers.get('Accept')).toBe('application/json');
+    expect(headers.get('X-Conch-Filename')).toBe('screen%20shot.png');
   });
 
   it('downloads the raw bytes privately with the pinned credential', async () => {
@@ -1466,7 +1467,7 @@ describe('a credential replaced while a call was out', () => {
   }
 
   const file = { schema: 'conch.file.v1', id: 17, channel_id: 4, uploader_id: 2, filename: 'a.png', media_type: 'image/png', size: 3, sha256: 'a'.repeat(64), created_at: at };
-  const uploading = '/v2/channels/ops/files?filename=a.png';
+  const uploading = '/v2/channels/ops/files';
   const dmDownload = '/v1/dms/12/files/41/content';
 
   // A stand-in server whose password change rotates memberToken into
@@ -1616,7 +1617,7 @@ describe('a credential replaced while a call was out', () => {
   // and then goes out with the new credential.
   it.each([
     { kind: 'write', path: '/v1/dms/preferences', run: () => dmTransport.write(dmRequest.call('putDmPreferences'), { accept: 'everyone' }, new AbortController().signal) },
-    { kind: 'upload', path: '/v1/dms/12/files?filename=a.png', run: () => dmTransport.upload(dmRequest.call('uploadDmFile', { conversation: 12 }, 'filename=a.png'), 'image/png', new Blob(['x']), new AbortController().signal) },
+    { kind: 'upload', path: '/v1/dms/12/files', run: () => dmTransport.upload(dmRequest.call('uploadDmFile', { conversation: 12 }, 'filename=a.png'), 'image/png', new Blob(['x']), new AbortController().signal) },
     { kind: 'download', path: dmDownload, run: () => dmTransport.download(dmRequest.call('dmFileBytes', { conversation: 12, file: 41 }), new AbortController().signal) },
   ])('holds a DM $kind while the change is out and sends it with the new credential', async ({ path, run }) => {
     const server = await signedInToChange();

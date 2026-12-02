@@ -19,7 +19,7 @@
 //  - the answer is dropped when the identity that asked has ended.
 import { errorV0 } from '../../../web/src/schema/error.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
-import { previewHeader } from '../../../web/src/platform/operations.ts';
+import { fileNameHeader, fileNameHeaderValue, previewHeader } from '../../../web/src/platform/operations.ts';
 import type { NoAnswerReason } from '../../../web/src/platform/desktop/bridge.ts';
 import { operationOf, type SendableOperationId } from './main-operations.ts';
 import type { Capture, Session } from './session.ts';
@@ -68,7 +68,9 @@ export interface Send {
   readonly previewAs?: number;
   // The request body is these bytes with this declared media type, not JSON
   // (an upload). The type is untrusted data the caller has already shaped.
-  readonly upload?: { readonly mediaType: string; readonly bytes: Uint8Array };
+  // filename, when given, is sent in the X-Conch-Filename header, as a URI
+  // component, so the name stays out of the address a proxy logs (#2292).
+  readonly upload?: { readonly mediaType: string; readonly bytes: Uint8Array; readonly filename?: string };
   // The answer is bytes, up to maxBytes, not a JSON document (a download).
   readonly download?: { readonly maxBytes: number };
   readonly timeoutMs?: number;
@@ -165,6 +167,7 @@ export class Client {
     if (request.upload !== undefined) {
       body = request.upload.bytes;
       headers.set('Content-Type', request.upload.mediaType);
+      if (request.upload.filename !== undefined) headers.set(fileNameHeader, fileNameHeaderValue(request.upload.filename));
     } else if (request.body !== undefined) {
       body = JSON.stringify(request.body);
       headers.set('Content-Type', 'application/json');

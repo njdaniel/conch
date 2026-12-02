@@ -688,6 +688,9 @@ type NewDMFile struct {
 	MediaType      string
 	Size           int64
 	SHA256         string
+	// Quota, when set, refuses the upload (ErrUploadQuota) that would leave
+	// the uploader holding more pending uploads than it allows (#2292).
+	Quota UploadQuota
 	// Place, when set, puts the staged bytes under their hash. It runs last,
 	// inside the transaction, so an upload that is refused or rolled back
 	// leaves no bytes behind; an error from it rolls the row back too.
@@ -701,17 +704,29 @@ type NewDMFile struct {
 //     ErrDMsOff), asked before the conversation is looked up as a send's is,
 //     so an operator's switch stops blobs going into storage no operator can
 //     see (design §3.1, Decision 9);
+//
 //  1. the uploader may see the conversation (ErrDMNotFound);
+//
 //  2. the uploader may contact the peer now (dmContactTx,
 //     ErrDMContactUnavailable): a block, the peer's preference or a switched
 //     off peer refuses an upload as it refuses the send it prepares.
 //
-// The file takes the next sequence number of its conversation. It becomes part
-// of a message when the uploader sends it (DMPost.FileIDs), once, and until
-// then only the uploader can read it. Both participants may upload; a file is
-// never shared across conversations or with channels. Pending files have no
-// age limit: conchd has no retention job, so an upload never attached stays
-// until the database does.
+//  3. the uploader is under the pending-upload quota (Quota, ErrUploadQuota).
+//
+// The file takes the next sequence number of its conversation, and that
+// sequence is shared by both participants: a gap in the numbers the other
+// side sees tells it that its peer has staged an upload not yet sent. That is
+// accepted, and says nothing of the file, only that one exists; see
+// docs/design/direct-messages.md. The file becomes part of a message when the
+// uploader sends it (DMPost.FileIDs), once, and until then only the uploader
+// can read it. Both participants may upload; a file is never shared across
+// conversations or with channels. A pending upload expires: the server's
+// sweep deletes it, row and bytes, after its TTL (ExpirePendingUploads).
+//
+// The bytes are placed last, inside the transaction, so a refused upload
+// places none. A commit that fails after Place has run is not undone, though:
+// its blob is left under its hash, named by no row, until a later upload of
+// the same bytes names it or an expiry sweep of the same bytes frees it.
 func (s *Store) AddDMFile(ctx context.Context, f NewDMFile, now time.Time) (DMFile, error) {
 	return s.addDMFile(ctx, f, nil, func() time.Time { return now })
 }
@@ -733,6 +748,9 @@ func (s *Store) addDMFile(ctx context.Context, f NewDMFile, credential *int64, c
 			return err
 		}
 		if err := dmContactTx(ctx, tx, f.UploaderID, row.peer(f.UploaderID), dmActSend); err != nil {
+			return err
+		}
+		if err := checkUploadQuotaTx(ctx, tx, f.UploaderID, f.Size, f.Quota); err != nil {
 			return err
 		}
 		newest, err := dmNewestFileIDTx(ctx, tx, f.ConversationID)

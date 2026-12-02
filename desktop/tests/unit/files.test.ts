@@ -127,7 +127,7 @@ function scripted(answers: Exchange[]): { client: Pick<Client, 'send'>; sent: Se
 }
 
 describe('Files.upload', () => {
-  it('sends the operation itself: the channel, the plain name as the query, the shaped type, the bytes', async () => {
+  it('sends the operation itself: the channel, the plain name for the header, the shaped type, the bytes', async () => {
     const { client, sent } = scripted([{ kind: 'answer', status: 201, ok: true, body: { id: 7 } }]);
     const files = new Files({ client } as unknown as FilesDeps);
     const parsed = parseUpload({ channel: 'general', filename: 'my pic.png', mediaType: 'image/png', data: b64([9]) });
@@ -135,7 +135,8 @@ describe('Files.upload', () => {
     const reply = await files.upload(parsed as NonNullable<typeof parsed>);
     expect(reply).toEqual({ kind: 'reply', status: 201, body: { id: 7 } });
     expect(sent).toHaveLength(1);
-    expect(sent[0]).toMatchObject({ op: 'uploadFile', params: { channel: 'general' }, query: 'filename=my%20pic.png', upload: { mediaType: 'image/png' } });
+    expect(sent[0]).toMatchObject({ op: 'uploadFile', params: { channel: 'general' }, upload: { mediaType: 'image/png', filename: 'my pic.png' } });
+    expect(sent[0]?.query).toBeUndefined();
     expect([...(sent[0]?.upload?.bytes ?? [])]).toEqual([9]);
   });
 });

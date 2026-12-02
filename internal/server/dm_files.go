@@ -12,7 +12,9 @@ import (
 
 // DM file routes (#2023, ADR-017):
 //
-//	POST /v1/dms/{conversation}/files?filename=<name>      upload (body is the file) -> DMFileV1
+//	POST /v1/dms/{conversation}/files                      upload (body is the file; its name is the
+//	                                                       X-Conch-Filename header, or the filename
+//	                                                       query parameter of older clients) -> DMFileV1
 //	GET  /v1/dms/{conversation}/files/{file}               metadata -> DMFileV1
 //	GET  /v1/dms/{conversation}/files/{file}/content       the bytes (also what a client thumbnails from)
 //
@@ -27,9 +29,10 @@ import (
 // same never-rendered download (serveFileBytes).
 //
 // Lifetime of an upload: it is pending until its uploader sends it in a
-// message, and only the uploader can read it meanwhile. conchd has no
-// retention job, so a file never sent stays, with its bytes, until the
-// database does; a file whose message is removed stops being readable by
+// message, and only the uploader can read it meanwhile. A pending upload
+// counts against its uploader's cap (upload_quota.go, shared with channel
+// uploads) and expires: the sweep deletes it, row and bytes, after the
+// pending-upload TTL. A file whose message is removed stops being readable by
 // either side but its bytes stay in the blob store, as a removed channel
 // message's do. Backups of the data directory include both rows and bytes.
 
@@ -74,13 +77,16 @@ func (s *Server) handleUploadDMFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errUploadsDisabled.Code, errUploadsDisabled.Message)
 		return
 	}
-	names := r.URL.Query()["filename"]
-	if len(names) != 1 {
-		writeError(w, http.StatusBadRequest, "invalid_filename", "exactly one filename is required")
+	filename, ok := uploadFilename(w, r)
+	if !ok {
 		return
 	}
-	if err := schema.ValidateFileName(names[0]); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_filename", err.Error())
+	if reached, err := s.uploadQuotaReached(ctx, caller.ID); err != nil {
+		slog.ErrorContext(ctx, "dm files: read pending uploads failed", "error", err)
+		writeInternalError(w)
+		return
+	} else if reached {
+		writeUploadQuota(w)
 		return
 	}
 	tooLarge := func() {
@@ -105,16 +111,20 @@ func (s *Server) handleUploadDMFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "upload_interrupted", "the upload was not received in full")
 		return
 	case err != nil:
-		slog.ErrorContext(ctx, "dm files: stage upload failed", "error", err)
+		slog.ErrorContext(ctx, "dm files: stage upload failed", "error", withoutPath(err))
 		writeInternalError(w)
 		return
 	}
 	// Whatever happens next, a temporary file that was not placed goes.
 	defer staged.discard()
 	credential, _ := credentialIDFrom(ctx)
+	// The bytes are placed inside the store's transaction; blobMu keeps the
+	// pending upload sweep from removing them before the row is committed.
+	s.blobMu.RLock()
+	defer s.blobMu.RUnlock()
 	stored, err := s.store.AddDMFileFromCredential(ctx, store.NewDMFile{
-		ConversationID: convID, UploaderID: caller.ID, Filename: names[0],
-		MediaType: mediaType, Size: staged.size, SHA256: staged.sum,
+		ConversationID: convID, UploaderID: caller.ID, Filename: filename,
+		MediaType: mediaType, Size: staged.size, SHA256: staged.sum, Quota: s.uploadQuota(),
 		Place: staged.place,
 	}, credential, s.now)
 	if err != nil {
@@ -165,5 +175,5 @@ func (s *Server) handleGetDMFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	s.serveFileBytes(w, r, f.ID, f.SHA256, f.Filename, f.Size)
+	s.serveFileBytes(w, r, "dm file", f.ID, f.SHA256, f.Filename, f.Size)
 }

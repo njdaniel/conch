@@ -60,6 +60,14 @@ type NewFile struct {
 	MediaType  string
 	Size       int64
 	SHA256     string
+	// Quota, when set, refuses the upload (ErrUploadQuota) that would leave
+	// the uploader holding more pending uploads than it allows (#2292). Left
+	// zero for an upload a message brings with it, which is never pending.
+	Quota UploadQuota
+	// Place, when set, puts the staged bytes under their hash. InsertFile
+	// runs it last, inside the transaction, after every check, so a refused
+	// upload places none; an error from it rolls the row back.
+	Place func() error
 }
 
 // fileColumns is the column list scanFile reads.
@@ -85,7 +93,13 @@ func (s *Store) InsertFile(ctx context.Context, n NewFile) (File, error) {
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		var err error
 		id, err = insertFileTx(ctx, tx, n, now)
-		return err
+		if err != nil {
+			return err
+		}
+		if n.Place != nil {
+			return n.Place()
+		}
+		return nil
 	})
 	if err != nil {
 		return File{}, err
@@ -108,6 +122,9 @@ func insertFileTx(ctx context.Context, tx execer, n NewFile, now time.Time) (int
 	}
 	// The archived guard of an upload (issue #844).
 	if err := channelNotArchivedTx(ctx, tx, n.ChannelID); err != nil {
+		return 0, err
+	}
+	if err := checkUploadQuotaTx(ctx, tx, n.UploaderID, n.Size, n.Quota); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,

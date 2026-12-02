@@ -46,7 +46,7 @@ Object URLs are revoked when a preview is removed or replaced, when its componen
 
 ## 4. Upload and post
 
-`uploadFile(channel, name, mediaType, bytes, signal)` posts the raw `Blob` body to `/v2/channels/{channel}/files?filename=…`; it does not use multipart or JSON. Progress is indeterminate because portable `fetch` upload byte progress is unavailable. The caller supplies an `AbortSignal` for Cancel. Results distinguish `cancelled`, `unauthorized`, `network` and `refused`; refusals retain the server's code and one-line reason, including `uploads_disabled`, `file_too_large` and permission failures.
+`uploadFile(channel, name, mediaType, bytes, signal)` posts the raw `Blob` body to `/v2/channels/{channel}/files`, the name in the `X-Conch-Filename` header (#2292; the `?filename=` query still works for older clients); it does not use multipart or JSON. Progress is indeterminate because portable `fetch` upload byte progress is unavailable. The caller supplies an `AbortSignal` for Cancel. Results distinguish `cancelled`, `unauthorized`, `network` and `refused`; refusals retain the server's code and one-line reason, including `uploads_disabled`, `file_too_large` and permission failures.
 
 `fileAttachmentPayload(fileIds)` builds the generated-schema payload:
 
@@ -78,16 +78,16 @@ The API has no idempotency key. Matching and the single-use server constraint re
 
 ## 5. Actual abandoned-upload persistence
 
-Completed uploads are not temporary drafts on the server. conchd currently has no cleanup or retention job for an uploaded row that is never attached. Its metadata row and content-addressed bytes persist indefinitely, including when:
+Completed uploads are not temporary drafts on the server. Since #2292 conchd expires an uploaded row that is never attached: after `--pending-upload-ttl` (default 24 h) a sweep deletes its row, and its bytes when no other row names them; until then it counts against its uploader's pending-upload cap. The text below describes what was true before that and is kept for the cases it lists:
 
 - the person cancels or abandons the draft after a successful upload;
 - the browser closes, logs out or loses access;
 - an upload succeeds but its response or file ID is lost;
 - a post remains unconfirmed or is refused.
 
-Uploading identical bytes again can reuse the same physical blob, but creates another file row and ID. Those rows also persist. Temporary `.upload-*` files from interrupted writes are different: conchd removes them at startup. Backup retention is also separate; normal backups include the `files/` directory and do not reclaim live abandoned uploads.
+Uploading identical bytes again can reuse the same physical blob, but creates another file row and ID. Those rows expire like any other pending upload. Temporary `.upload-*` files from interrupted writes are different: conchd removes them at startup. Backup retention is also separate; normal backups include the `files/` directory and do not reclaim live abandoned uploads.
 
-The client must not claim that abandoned images expire or are automatically deleted. Any future server-side reclamation needs a separate design covering row references, content-addressed blob sharing, message visibility and backups.
+The client still must not promise a person that an abandoned image is deleted at a given time: the TTL is an operator setting and `0` turns it off. Reclamation of attached files needs a separate design covering row references, content-addressed blob sharing, message visibility and backups.
 
 ## 6. Browser API summary
 

@@ -101,7 +101,7 @@ test('a marked image is hidden from its recipient until Reveal, which is forgott
 
   const uploads: string[] = [];
   alicePage.on('request', (request) => {
-    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/files')) uploads.push(new URL(request.url()).searchParams.get('filename') ?? '');
+    if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/files')) uploads.push(decodeURIComponent(request.headers()['x-conch-filename'] ?? ''));
   });
   await alicePage.getByLabel('Choose files').setInputFiles({ name: shown, mimeType: 'image/png', buffer: png });
   const mark = alicePage.getByRole('button', { name: `Mark ${shown} as spoiler` });

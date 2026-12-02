@@ -19,7 +19,6 @@
 //    The caller (ipc.ts) allows it only right after the person's own input.
 import type { MainLog } from './diagnostics.ts';
 import { DESKTOP_UPLOAD_MAX_BYTES } from '../../web/src/appLimit.ts';
-import { fileQuery } from '../../web/src/platform/operations.ts';
 import type { BridgeReply, DownloadReply, FileTarget, SaveOutcome, UploadTarget } from '../../web/src/platform/desktop/bridge.ts';
 import { fileV1 } from '../../web/src/schema/file.ts';
 import { dmFileV1 } from '../../web/src/schema/generated.ts';
@@ -168,8 +167,7 @@ export class Files {
       : { op: 'uploadDmFile', params: { conversation: request.conversation } } as const;
     const exchange = await this.#deps.client.send({
       ...target,
-      query: fileQuery(request.filename),
-      upload: { mediaType: request.mediaType, bytes: request.bytes },
+      upload: { mediaType: request.mediaType, bytes: request.bytes, filename: request.filename },
       timeoutMs: uploadTimeoutMs(request.bytes.length),
     });
     if (exchange.kind === 'none' && exchange.reason !== undefined && exchange.reason !== 'stale') {

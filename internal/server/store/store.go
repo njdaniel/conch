@@ -1197,6 +1197,8 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// hooks an operator issued to an agent that holds admin Permissions
 	// (issue #2286). No SQL: sweepForeignIssuedAgentAccess does it.
 	{},
+	// 61: pending DM uploads may expire (#2292).
+	dmFileExpiryMigration,
 }
 
 // migrationSteps holds Go code that runs inside a migration's transaction
