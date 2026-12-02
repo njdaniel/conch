@@ -234,7 +234,7 @@ Attestation proves which workflow built a file. It does not stop a stolen workfl
 - P0.9 [Nick] A read-only check of `conch-backup@*` timers; set off-site destinations for `opctl` and `alpha`.
 - P0.10 Pin the 91 actions and close #1635.
 
-**Phase 1: tested-head merging and honest gates.** It starts with P1.0 [ADR]: ADR-018 (the next free number), covering trunk, tags, gates, identity and flake policy.
+**Phase 1: tested-head merging and honest gates.** It starts with P1.0 [ADR]: ADR-019 (018 is taken by the account-recovery ADR, PR #2277), covering trunk, tags, gates, identity and flake policy.
 - P1.1 Quarantine lists, a nightly run of the quarantined set, and a weekly first-attempt report.
 - P1.2 [AP][sec] `ops/merge-queue.sh` with no re-run, then `strict: true`.
 - P1.3 `gate` needs every job, and a `main` ruleset requires the process checks.
@@ -330,7 +330,7 @@ Each slice is one issue, one branch and one PR. Slices that touch the same files
    - signing-key custody and client verification of update metadata (P4.1).
    Each of these slices also gets the `security-reviewer` pass at PR time.
 2. **ADRs that Nick signs:**
-   - ADR-018, for branching, gates, identity and flake policy, before phase 1;
+   - ADR-019, for branching, gates, identity and flake policy, before phase 1;
    - an ADR or amendment for discovery and negotiated admission, before P3.1;
    - an ADR for environments, promotion, channels and the update trust root, before phase 2 is complete.
    Schema bumps follow the schema-change skill, and Nick signs them.
