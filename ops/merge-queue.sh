@@ -29,9 +29,12 @@
 #   2. Wait for every REQUIRED check of main's branch protection on that head
 #      SHA to pass, and for every OTHER check run on that SHA to finish
 #      without failure, cancellation, timeout, action_required or
-#      startup_failure (skipped and neutral are fine). Non-required jobs such
-#      as web-e2e are outside the gate until P1.3 (#2369). Runs for other SHAs
-#      are never looked at.
+#      startup_failure (skipped and neutral are fine). Non-required voice-macos
+#      and desktop-macos runs are not waited on; their bad conclusions are
+#      logged and ignored, matching the P1.3 gate exclusions. Either name is
+#      still judged and waited on normally if required. Non-required jobs such
+#      as web-e2e are outside the gate until
+#      P1.3 (#2369). Runs for other SHAs are never looked at.
 #   3. Right before merging, re-read the PR (open, base main, still labeled,
 #      no new approval-path label, head unchanged) and main's tip (the head
 #      must still contain it; if main moved, update and wait again, at most 3
@@ -72,6 +75,8 @@ set -euo pipefail
 
 LABEL=merge-queue
 AP_LABEL=approval-path
+# Keep GATE_EXCLUDED in sync with the constant in scripts/ci-gate-verdict-test.sh.
+GATE_EXCLUDED="voice-macos desktop-macos"
 BASE=main
 dry=0
 once=0
@@ -208,31 +213,50 @@ get_main_tip() {
 # Every run on SHA counts, with every same-named run: a required check needs
 # all its runs to be success (skipped is not a pass); any other check needs all
 # its runs finished and none failed, cancelled, timed out and so on (skipped
-# and neutral are fine). A required name with no run is pending.
-cv="" cv_detail=""
+# and neutral are fine). Non-required GATE_EXCLUDED runs are never waited on;
+# completed bad conclusions are logged and ignored.
+# A required name with no run is pending.
+cv="" cv_detail="" cv_ignored="" cv_waiting=""
 check_verdict() {
-    local runs line
+    local runs line rest waiting
     runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs") || die "cannot read the checks at ${1:0:12}"
-    line=$(jq -rs --argjson req "$required" '
+    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" '
         def clean: gsub("[`@\n\r\t|]"; " ") | .[0:120];
-        [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
+        ($excluded | split(" ")) as $excluded_names
+        | [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
         | ($req + [$runs[].name] | unique) as $names
         | [$names[] as $n
             | ([$runs[] | select(.name == $n)]) as $rs
             | ($req | index($n) != null) as $isreq
-            | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)"}
-              elif ([$rs[] | select(.status != "completed")] | length) > 0 then {s: "pending", d: ($n | clean)}
+            | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)", i: "", w: ""}
+              elif ([$rs[] | select(.status != "completed")] | length) > 0 then
+                if $isreq or ($excluded_names | index($n) == null) then {s: "pending", d: ($n | clean), i: "", w: ""}
+                else {s: "ok", d: "", i: "", w: ($n | clean)} end
               else
                 ([$rs[] | .conclusion // "none" | select(if $isreq then . != "success" else (. | IN("success", "neutral", "skipped") | not) end)] | first) as $bad
-                | if $bad != null then {s: "fail", d: "\($n | clean) (\($bad | clean))"} else {s: "ok", d: ""} end
+                | if $bad != null and ($isreq or ($excluded_names | index($n) == null)) then {s: "fail", d: "\($n | clean) (\($bad | clean))", i: "", w: ""}
+                  else {s: "ok", d: "", i: (if $bad != null then "\($n | clean) (\($bad | clean))" else "" end), w: ""} end
               end] as $r
-        | if ([$r[] | select(.s == "fail")] | length) > 0 then "fail|" + ([$r[] | select(.s == "fail") | .d] | join(", "))
-          elif ([$r[] | select(.s == "pending")] | length) > 0 then "pending|" + ([$r[] | select(.s == "pending") | .d] | join(", "))
-          else "ok|" end' <<<"$runs") || die "cannot evaluate the checks at ${1:0:12}"
+        | (if ([$r[] | select(.s == "fail")] | length) > 0 then "fail|" + ([$r[] | select(.s == "fail") | .d] | join(", "))
+           elif ([$r[] | select(.s == "pending")] | length) > 0 then "pending|" + ([$r[] | select(.s == "pending") | .d] | join(", "))
+           else "ok|" end) as $verdict
+        | $verdict + "|" + ([$r[].i | select(. != "")] | join(", ")) + "|" + ([$r[].w | select(. != "")] | join("\n"))' <<<"$runs") || die "cannot evaluate the checks at ${1:0:12}"
     cv=${line%%|*}
-    cv_detail=${line#*|}
+    rest=${line#*|}
+    cv_detail=${rest%%|*}
+    rest=${rest#*|}
+    cv_ignored=${rest%%|*}
+    cv_waiting=${rest#*|}
     [[ $cv == ok || $cv == pending || $cv == fail ]] || die "bad check verdict: $line"
+    if [[ -n $cv_ignored ]]; then
+        say "ignoring excluded non-required check runs: $cv_ignored"
+    fi
+    if [[ -n $cv_waiting ]]; then
+        while IFS= read -r waiting; do
+            say "not waiting for $waiting (excluded from the gate)"
+        done <<<"$cv_waiting"
+    fi
 }
 
 # The verdict of a step: ok (go on), skip (leave the PR alone, quietly), fail

@@ -288,6 +288,33 @@ run
 expect "skipped and neutral non-required: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 expect "no re-run" no_rerun
 
+# 11c. Only the gate's macOS exclusions are ignored, and never when required.
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success voice-macos:completed:cancelled; labeled 10 2026-12-01T10:00:00Z
+run
+expect "excluded cancelled voice-macos: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success desktop-macos:completed:failure; labeled 10 2026-12-01T10:00:00Z
+run
+expect "excluded failed desktop-macos: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "excluded failed desktop-macos: logged" grep -q "ignoring excluded non-required check runs: desktop-macos (failure)" <<<"$out"
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success voice-macos:in_progress:; labeled 10 2026-12-01T10:00:00Z
+run
+expect "excluded running voice-macos: merged without waiting" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "excluded running voice-macos: logged" grep -q "not waiting for voice-macos (excluded from the gate)" <<<"$out"
+new_world; pr 10 $S1 ""; checks $S1 check:completed:success gate:completed:success web-e2e:completed:cancelled; labeled 10 2026-12-01T10:00:00Z
+run
+expect "cancelled web-e2e: not merged" not_called "pr merge"
+expect "cancelled web-e2e: named" called "web-e2e (cancelled)"
+new_world; pr 10 $S1 ""; echo '{"contexts":["check","voice-macos"],"checks":[{"context":"gate"}]}' >"$GH_STUB/required.json"
+checks $S1 check:completed:success gate:completed:success voice-macos:completed:failure; labeled 10 2026-12-01T10:00:00Z
+run
+expect "required failed voice-macos: not merged" not_called "pr merge"
+expect "required failed voice-macos: named" called "voice-macos (failure)"
+new_world; pr 10 $S1 ""; echo '{"contexts":["check","voice-macos"],"checks":[{"context":"gate"}]}' >"$GH_STUB/required.json"
+checks $S1 check:completed:success gate:completed:success voice-macos:in_progress:; labeled 10 2026-12-01T10:00:00Z
+run --timeout 0
+expect "required running voice-macos: waited for" called "Timed out after 0s"
+expect "required running voice-macos: not merged" not_called "pr merge"
+
 # 12. Merge refused (a head that moved after the last look): failed, not fatal.
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z; : >"$GH_STUB/merge-fails"
 run
