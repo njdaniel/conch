@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -101,31 +104,54 @@ func TestAdvertiseWarning(t *testing.T) {
 	}
 }
 
+// nonLocalTestIP chooses a documentation address absent from the host's interfaces.
+func nonLocalTestIP(t *testing.T) string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		// The runner refuses an address if it cannot enumerate the interfaces.
+		return "192.0.2.1"
+	}
+	local := make(map[string]bool, len(addrs))
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			local[n.IP.String()] = true
+		}
+	}
+	for _, ip := range []string{"192.0.2.1", "198.51.100.1", "203.0.113.1"} {
+		if !local[ip] {
+			return ip
+		}
+	}
+	t.Fatal("all candidate documentation addresses are assigned to this host")
+	return ""
+}
+
 // TestAdvertiseRefusals runs the program with arguments that must be refused,
 // and checks that it said so before creating anything: no root, no warning.
 func TestAdvertiseRefusals(t *testing.T) {
 	for _, tt := range []struct {
-		name string
-		args []string
+		name    string
+		args    []string
+		wantErr string
 	}{
-		{"not this host", []string{"--keep", "--advertise", "http://192.0.2.1:8080"}},
-		{"without --keep", []string{"--advertise", "http://127.0.0.1:8080"}},
-		{"with --reset", []string{"--reset", "--advertise", "http://127.0.0.1:8080"}},
-		{"not http", []string{"--keep", "--advertise", "ftp://127.0.0.1:8080"}},
-		{"https", []string{"--keep", "--advertise", "https://192.0.2.1:8443"}},
-		{"loopback", []string{"--keep", "--advertise", "http://127.0.0.1:8080"}},
+		{"not this host", []string{"--keep", "--advertise", "http://" + nonLocalTestIP(t) + ":8080"}, "is not an address of this machine"},
+		{"without --keep", []string{"--advertise", "http://127.0.0.1:8080"}, "needs --keep"},
+		{"with --reset", []string{"--reset", "--advertise", "http://127.0.0.1:8080"}, "cannot be used with --reset"},
+		{"not http", []string{"--keep", "--advertise", "ftp://127.0.0.1:8080"}, "the scheme must be http"},
+		{"https", []string{"--keep", "--advertise", "https://192.0.2.1:8443"}, "https needs a TLS front end"},
+		{"loopback", []string{"--keep", "--advertise", "http://127.0.0.1:8080"}, "is loopback"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newScratch(t)
 			stdout, stderr, err := s.run(tt.args...)
-			if err == nil {
-				t.Fatalf("p3-local %v succeeded", tt.args)
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || stdout != "" ||
+				!strings.HasPrefix(stderr, "p3-local: FAIL: --advertise") || !strings.Contains(stderr, tt.wantErr) {
+				t.Errorf("p3-local %v: %v\nstdout: %q\nstderr: %q\nwant exit status 2, no stdout, and an --advertise refusal containing %q", tt.args, err, stdout, stderr, tt.wantErr)
 			}
-			if stdout != "" || !strings.Contains(stderr, "--advertise") {
-				t.Errorf("stdout %q, stderr %q: want a refusal naming --advertise and nothing else printed", stdout, stderr)
-			}
-			if _, err := os.Lstat(s.root); err == nil {
-				t.Errorf("the refusal left %s behind", s.root)
+			if _, err := os.Lstat(s.root); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("expected %s to be absent after refusal, stat returned %v", s.root, err)
 			}
 		})
 	}
