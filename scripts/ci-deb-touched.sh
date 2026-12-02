@@ -55,18 +55,25 @@ done <<<"$runs"
 printf 'ci-deb-touched: using base %s: newest successful CI push run on main that is an ancestor of %s\n' \
     "$base" "$AFTER"
 
-files_filter='.files | if type == "array" then .[] | .filename | if type == "string" and length > 0 then . else error("invalid filename") end else error("invalid files") end'
-if ! files=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$AFTER" --jq "$files_filter"); then
+# Count API file entries before emitting both names of a renamed file.
+files_filter='
+    def checked_name: if type == "string" and length > 0 then . else error("invalid filename") end;
+    .files | if type == "array" then
+        length, (.[] | (.filename, (select(has("previous_filename")) | .previous_filename)) | checked_name)
+    else error("invalid files") end'
+if ! comparison=$(gh api "repos/$GITHUB_REPOSITORY/compare/$base...$AFTER" --jq "$files_filter"); then
     fail_open "could not list files changed since base $base"
 fi
-n=$(printf '%s\n' "$files" | grep -c . || true)
-if [ "$n" -ge 300 ]; then
-    printf 'ci-deb-touched: base %s comparison lists %s files, reaching the compare API limit\n' "$base" "$n"
-    finish true
-fi
-if printf '%s\n' "$files" | grep -Eq '^(desktop/|voice/|web/|scripts/desktop-|scripts/voice-pins\.sh|scripts/ci-voice-apt\.sh|scripts/ci-apt\.sh|Makefile$)'; then
-    printf 'ci-deb-touched: base %s comparison includes a desktop .deb input\n' "$base"
-    finish true
-fi
+{
+    IFS= read -r n
+    if [ "$n" -ge 300 ]; then
+        printf 'ci-deb-touched: base %s comparison lists %s files, reaching the compare API limit\n' "$base" "$n"
+        finish true
+    fi
+    if grep -Eq '^(desktop/|voice/|web/|scripts/desktop-|scripts/voice-pins\.sh|scripts/ci-voice-apt\.sh|scripts/ci-apt\.sh|Makefile$)'; then
+        printf 'ci-deb-touched: base %s comparison includes a desktop .deb input\n' "$base"
+        finish true
+    fi
+} <<<"$comparison"
 printf 'ci-deb-touched: base %s comparison has %s files and no desktop .deb inputs\n' "$base" "$n"
 finish false

@@ -1066,7 +1066,7 @@ jobs:
   #      judged, but a skip that depends on it is.
   #   c  desktop-deb-touched: push only; skipped on a pull request.
   #   d  dogfood-check: push, or a pull request labelled approval-path.
-  #   e  desktop-deb: a manual run, or a push whose touched job says build.
+  #   e  desktop-deb: manual runs and pushes with no explicit build=false.
   # A cancelled job fails the verdict, and so does a job not in the table: a
   # new job must be added to the table and to this needs list, so it cannot
   # escape the gate. web-e2e, desktop-smoke and desktop-voice-check were gated
@@ -1383,9 +1383,9 @@ jobs:
 
   # Does a push to main touch what the desktop .deb is made of (#1598)? The
   # .deb job below builds the Rust voice helper, the web client and the
-  # desktop app, so it does not run on every pull request or push: only when
+  # desktop app, so on pushes it skips when a comparison shows no changes to
   # desktop/, voice/, web/, scripts/desktop-*, the helper's toolchain pins or
-  # the apt scripts changed. (A release builds it anyway: release.yml.) The
+  # the apt scripts. (A release builds it anyway: release.yml.) The
   # compare API lists at most 300 files; a list that long builds.
   # A cancelled main run can leave its desktop changes out of the next push's
   # github.event.before diff, so diff from the newest successful main CI run
@@ -1408,9 +1408,9 @@ jobs:
           AFTER: ${{ github.sha }}
         run: ./scripts/ci-deb-touched.sh "$AFTER"
 
-  # The desktop .deb with the real voice helper, on pushes to main that touch
-  # its inputs (above): a development package (no tag), built and checked by
-  # scripts/desktop-deb-test.sh in full mode. Not on pull requests, because of
+  # On pushes to main, changed or unknown inputs trigger a development .deb
+  # (no tag) with the real voice helper, built and checked in full mode by
+  # scripts/desktop-deb-test.sh. Not on pull requests, because of
   # the Rust build's cost (the lifecycle test below adds a container and an
   # apt run to it: no reason to put either on every PR). It is in `check`'s
   # needs (#2369): skipped is accepted on a pull request and on a push whose
@@ -1419,7 +1419,7 @@ jobs:
   # acceptance (#1603).
   desktop-deb:
     needs: desktop-deb-touched
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || needs.desktop-deb-touched.outputs.build == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && needs.desktop-deb-touched.outputs.build != 'false')) }}
     # Not ubuntu-latest (#1652): that is Ubuntu 26.04 now, and dpkg-shlibdeps
     # on it made the package Depend on libc6 (>= 2.43) and libxcomposite1
     # (>= 1:0.4.6), which Ubuntu 24.04 (the lifecycle test's container, and
