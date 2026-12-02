@@ -87,11 +87,22 @@ run fail:new-job pull_request false "$(needs_json true false false false $pr_ski
 run fail:voice-check pull_request false "$(needs_json true false false false $pr_skips | jq 'del(.["voice-check"])')" "gated job missing from needs"
 }
 
+list_jobs() {
+    awk '/^jobs:/{in_jobs=1; next}
+        in_jobs && /^  ([A-Za-z0-9_-]+|"[A-Za-z0-9_-]+"|\047[A-Za-z0-9_-]+\047):[[:space:]]*(#.*)?$/ {
+            line=$0
+            sub(/^  /, "", line)
+            sub(/:[[:space:]]*(#.*)?$/, "", line)
+            if (line ~ /^["\047]/) line=substr(line, 2, length(line)-2)
+            print line
+        }' "$1"
+}
+
 # Every job of ci.yml is in check's needs, except check itself and the two
 # macOS jobs that report separately (docs/design/macos-desktop.md section 13).
 excluded="check voice-macos desktop-macos"
 needs=$(sed -n '/^  check:$/,/^    if:/p' "$workflow" | sed '1d;$d' | sed 's/^ *needs: *//' | tr -d '[],' | tr -s ' \n' '\n')
-jobs=$(awk '/^jobs:/{in_jobs=1; next} in_jobs && /^  [a-z0-9][a-z0-9-]*:[[:space:]]*$/ {sub(/^  /,""); sub(/:.*/,""); print}' "$workflow")
+jobs=$(list_jobs "$workflow")
 [ -n "$jobs" ] || fail "found no jobs in $workflow"
 for j in $jobs; do
     case " $excluded " in *" $j "*) continue ;; esac
@@ -106,6 +117,21 @@ for j in $needs; do
     [ "$j" = changes ] && continue
     grep -qx "$j" <<<"$jobs" || fail "check needs $j, which is not a job of ci.yml"
 done
+
+fixture=$(mktemp)
+trap 'rm -f "$fixture"' EXIT
+cat >"$fixture" <<'YAML'
+jobs:
+  new_job:
+  NewJob:
+  "quoted-job":
+  'single-q':
+  plain-job:  # comment
+    nested-job:
+YAML
+fixture_jobs=$(list_jobs "$fixture")
+fixture_want=$(printf '%s\n' new_job NewJob quoted-job single-q plain-job)
+[ "$fixture_jobs" = "$fixture_want" ] || fail "job-key fixture listed [${fixture_jobs//$'\n'/,}], want [${fixture_want//$'\n'/,}] without nested-job"
 
 [ "$fails" = 0 ] || exit 1
 echo "ci-gate-verdict-test: OK"

@@ -106,6 +106,7 @@ checks() {
     jq -n --argjson a "$arr" '{check_runs:$a}' >"$GH_STUB/checks-$sha.json"
 }
 green() { checks "$1" check:completed:success gate:completed:success; }
+ap_green() { checks "$1" check:completed:success gate:completed:success dogfood-check:completed:success; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
 run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
 log() { cat "$GH_STUB/calls.log"; }
@@ -162,7 +163,7 @@ expect "ap: no comment or label change" not_called "pr edit"
 expect "ap: exit 0" test "$rc" = 0
 
 # 5. Approval-path with --authorized: merged, comment names the authorization.
-new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
+new_world; pr 20 $S1 "approval-path"; ap_green $S1; labeled 20 2026-12-01T10:00:00Z
 run --authorized "20@$S1"
 expect "ap authorized: merged pinned" called "pr merge 20 --repo o/r --merge --match-head-commit $S1"
 expect "ap authorized: comment names it" called "--authorized 20@$S1"
@@ -170,6 +171,22 @@ expect "ap authorized: comment names it" called "--authorized 20@$S1"
 new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
 run --authorized "21@$S1"
 expect "ap other authorized: not merged" not_called "pr merge"
+# 5c. dogfood-check must succeed on the exact authorized head.
+new_world; pr 20 $S1 "approval-path"; checks $S1 check:completed:success gate:completed:success dogfood-check:completed:skipped; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "ap dogfood skipped: not merged" not_called "pr merge 20"
+expect "ap dogfood skipped: tells Nick how to run it" called "Nick: push a commit or re-run CI so dogfood-check runs with the approval-path label present."
+expect "ap dogfood skipped: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "ap dogfood missing: not merged" not_called "pr merge 20"
+expect "ap dogfood missing: tells Nick how to run it" called "Nick: push a commit or re-run CI so dogfood-check runs with the approval-path label present."
+expect "ap dogfood missing: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+new_world; pr 20 $S1 "approval-path"; checks $S1 check:completed:success gate:completed:success dogfood-check:completed:failure; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "ap dogfood failed: not merged" not_called "pr merge 20"
+expect "ap dogfood failed: tells Nick how to run it" called "Nick: push a commit or re-run CI so dogfood-check runs with the approval-path label present."
+expect "ap dogfood failed: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
 
 # 6. Behind branch: updated from main first, then merged on the new head.
 new_world; pr 10 $S1 ""; green $S1; echo 3 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"
@@ -321,7 +338,7 @@ run --authorized "20@$S3"
 expect "authorized other head: not merged" not_called "pr merge"
 expect "authorized other head: reported" grep -q "needs Nick" <<<"$out"
 # An authorized head that is behind main is updated; the child is covered.
-new_world; pr 20 $S1 "approval-path"; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"; green $S2
+new_world; pr 20 $S1 "approval-path"; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"; ap_green $S2
 child $S2 $S1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 labeled 20 2026-12-01T10:00:00Z
 run --authorized "20@$S1"
