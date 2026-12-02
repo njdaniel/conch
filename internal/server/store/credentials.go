@@ -322,10 +322,12 @@ func scanCredentials(rows *sql.Rows) ([]schema.CredentialV1, error) {
 	return out, nil
 }
 
-// RenewCredential changes only the absolute deadline of a live fixed-expiry
-// credential. Its ID, bearer hash, provenance and every other field stay as
-// they were. A changed deadline and its credential_renewed audit row commit in
-// one immediate transaction; an identical deadline is a no-op with no audit.
+// RenewCredential changes the absolute deadline and issuer of a live
+// fixed-expiry credential. Its ID, bearer hash and every other field stay as
+// they were. The issuer becomes the renewing caller, as on rotation, so
+// issuer-keyed controls apply to whoever added the lifetime. A changed
+// deadline, its issuer restamp and credential_extended audit row commit in one
+// immediate transaction; an identical deadline is a no-op with no audit.
 //
 // The actor's permission and owner standing are re-read under the write lock.
 // Owner targets are masked for a non-owner, and an agent target's current grant
@@ -395,12 +397,12 @@ func (s *Store) RenewCredential(ctx context.Context, actor string, credentialID 
 			return nil
 		}
 		res, err := tx.ExecContext(ctx,
-			`UPDATE credentials AS c SET expires_at = ?
+			`UPDATE credentials AS c SET expires_at = ?, issued_by = ?
 			 WHERE c.id = ? AND c.expires_at = ? AND c.expires_at > ?
 			   AND c.revoked_at IS NULL AND c.renew_ms IS NULL AND c.idle_ms IS NULL AND c.kept = 0
 			   AND EXISTS (SELECT 1 FROM principals AS p
 			               WHERE p.id = c.principal_id AND p.disabled_at IS NULL AND `+currentAuthSQL+`)`,
-			expiresAt.UnixMilli(), credentialID, expiresAtMs.Int64, now.UnixMilli())
+			expiresAt.UnixMilli(), nullableID(issuerOf(actor)), credentialID, expiresAtMs.Int64, now.UnixMilli())
 		if err != nil {
 			return fmt.Errorf("store: renew credential: update: %w", err)
 		}
@@ -413,7 +415,7 @@ func (s *Store) RenewCredential(ctx context.Context, actor string, credentialID 
 			return schema.NewTimestamp(time.UnixMilli(ms)).Time().Format("2006-01-02T15:04:05.000Z")
 		}
 		detail := fmt.Sprintf("credential=%d from=%s to=%s", credentialID, canonical(expiresAtMs.Int64), canonical(expiresAt.UnixMilli()))
-		return appendAuditEventTx(ctx, tx, actor, schema.AuditActionCredentialRenewed, principalActor(principalID), detail, now)
+		return appendAuditEventTx(ctx, tx, actor, schema.AuditActionCredentialExtended, principalActor(principalID), detail, now)
 	})
 	if err != nil {
 		return schema.CredentialV1{}, err

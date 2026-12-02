@@ -80,7 +80,7 @@ func TestRenewCredentialEndpointSuccessTable(t *testing.T) {
 				t.Errorf("original bearer after renewal = %d %s", who.Code, who.Body.String())
 			}
 			var rows []store.AuditEvent
-			for _, event := range f.auditOf(t, schema.AuditActionCredentialRenewed) {
+			for _, event := range f.auditOf(t, schema.AuditActionCredentialExtended) {
 				if strings.HasPrefix(event.Detail, fmt.Sprintf("credential=%d ", cred.ID)) {
 					rows = append(rows, event)
 				}
@@ -205,7 +205,7 @@ func TestRenewCredentialEndpointLifecycleTable(t *testing.T) {
 					t.Errorf("refusal changed expiry from %v to %v", before, after)
 				}
 			}
-			if rows := f.auditOf(t, schema.AuditActionCredentialRenewed); len(rows) != 0 {
+			if rows := f.auditOf(t, schema.AuditActionCredentialExtended); len(rows) != 0 {
 				t.Errorf("refusal wrote renewal audits: %+v", rows)
 			}
 		})
@@ -239,7 +239,7 @@ func TestRenewCredentialEndpointRequestTable(t *testing.T) {
 			f := newAuthFixture(t, AuthRequired)
 			rec := f.do(t, http.MethodPost, "/v1/credentials/"+tt.id+"/renew", f.rootTok, tt.body)
 			assertErrorBody(t, rec, tt.wantStatus, tt.wantCode)
-			if rows := f.auditOf(t, schema.AuditActionCredentialRenewed); len(rows) != 0 {
+			if rows := f.auditOf(t, schema.AuditActionCredentialExtended); len(rows) != 0 {
 				t.Errorf("bad request wrote renewal audits: %+v", rows)
 			}
 		})
@@ -267,7 +267,7 @@ func TestRenewCredentialEndpointAuthOff(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("AuthOff renewal = %d %s", rec.Code, rec.Body)
 	}
-	rows := f.auditOf(t, schema.AuditActionCredentialRenewed)
+	rows := f.auditOf(t, schema.AuditActionCredentialExtended)
 	if len(rows) != 1 || rows[0].Actor != "system" {
 		t.Errorf("AuthOff renewal audit = %+v, want the system actor", rows)
 	}
@@ -285,7 +285,7 @@ func TestRenewCredentialEndpointKeepsKeptHardBound(t *testing.T) {
 	if after.ExpiresAt == nil || !after.ExpiresAt.Time().Equal(hard) || after.Kept == nil || !*after.Kept || after.IdleExpiresAt == nil {
 		t.Errorf("kept credential after refusal = %+v, want its original bounds", after)
 	}
-	if rows := f.auditOf(t, schema.AuditActionCredentialRenewed); len(rows) != 0 {
+	if rows := f.auditOf(t, schema.AuditActionCredentialExtended); len(rows) != 0 {
 		t.Errorf("kept refusal wrote renewal audits: %+v", rows)
 	}
 }

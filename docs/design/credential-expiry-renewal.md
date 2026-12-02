@@ -49,7 +49,7 @@ usual 401 and 403 responses. Unexpected store errors use `500 internal_error`.
 The schema-change skill treats a new schema type, an optional field or a
 documentation change as compatible, with no version bump. Renewal adds
 `RenewCredentialRequestV1` on a new route. Its required field belongs only to
-that new type. The response reuses `CredentialV1`, and `credential_renewed`
+that new type. The response reuses `CredentialV1`, and `credential_extended`
 and the new refusal codes are values of existing open string fields in
 `AuditEventV1` and `schema.Error`. Confirm that #2385 covers the change before
 editing `pkg/schema`.
@@ -102,7 +102,8 @@ its merge target as `SCHEMA_COMPAT_BASE` and require both
   exposing the lifecycle of an agent credential. This prevents an operator
   from extending access to agent permissions they do not hold. The original
   issuer need not be the caller.
-- For a changed deadline, append one `credential_renewed` audit row via
+- For a changed deadline, restamp `issued_by` to the renewing caller, exactly
+  as rotate does, and append one `credential_extended` audit row via
   `appendAuditEventTx` in the same transaction. Actor is `auditActor(ctx)` and
   subject is `principal:<target_id>`, as for rotate. Detail is
   `credential=<id> from=<old UTC timestamp> to=<new UTC timestamp>` with
@@ -119,11 +120,11 @@ coverage and eligibility checks in that transaction. Use `credentialNow()`
 at millisecond precision just before the update. Require an enabled
 principal and a current, full, unrevoked
 credential with `expires_at > now`, `renew_ms IS NULL` and `idle_ms IS NULL`.
-Update only `expires_at` for that ID, guarding on the old expiry as read,
-`expires_at > now`, `revoked_at IS NULL`, fixed-expiry shape and an enabled,
-current principal. Require one affected row. Roll back on a failed guard or
-audit insert. A revoke that obtains the lock first makes renewal fail. A
-revoke that follows a successful renewal still ends the credential normally.
+Update `expires_at` and `issued_by` for that ID, guarding on the old expiry as
+read, `expires_at > now`, `revoked_at IS NULL`, fixed-expiry shape and an
+enabled, current principal. Require one affected row. Roll back on a failed
+guard or audit insert. A revoke that obtains the lock first makes renewal fail.
+A revoke that follows a successful renewal still ends the credential normally.
 
 The new deadline uses `credentials.expires_at` from migration `6 credentials`.
 The audit row uses the existing text columns from `1 baseline`. Both kinds of
@@ -135,11 +136,12 @@ the same PR and preserve reads of old rows. Append a uniquely named,
 lower-snake-case migration to `namedMigrations` and run
 `go generate ./internal/server/store` to append its
 `<number> <name> unreleased` lock entry in order.
-`issued_by`, `self_made`, auth generation, token hash and credential ID stay
-intact. Holder rows, socket bindings and private-call endpoints still refer
-to that ID. The request does not invoke `credentialRevoked` or emit a voice
-or credential event. The DM and private-call authorization and expiry paths
-continue to use the current row and its original provenance.
+`issued_by` becomes the renewing caller; `self_made`, auth generation, token
+hash and credential ID stay intact. Holder rows, socket bindings and
+private-call endpoints still refer to that ID. The request does not invoke
+`credentialRevoked` or emit a voice or credential event. The DM and private-call
+authorization and expiry paths continue to use the current row and its
+self-made provenance.
 
 The voice sweep’s first read can see the old deadline in SQLite while a
 renewal commits. For a `credential_expired` candidate, re-run the holder
@@ -153,7 +155,7 @@ triggers, including revocation, continue through their existing paths.
 
 | File and function or table | Change |
 | --- | --- |
-| `pkg/schema/credential.go` — `RenewCredentialRequestV1`, `Validate` | Add the request, `ErrorCodeCredentialExpired`, `ErrorCodeCredentialNotFixedExpiry` and `AuditActionCredentialRenewed`. Reuse `CredentialV1` and `schema.Error`. |
+| `pkg/schema/credential.go` — `RenewCredentialRequestV1`, `Validate` | Add the request, `ErrorCodeCredentialExpired`, `ErrorCodeCredentialNotFixedExpiry` and `AuditActionCredentialExtended`; keep `AuditActionCredentialRenewed` for kept sign-ins. Reuse `CredentialV1` and `schema.Error`. |
 | `pkg/schema/ts.go` — `TSTypes` | Register the request. The response already has a generated type. Run `go generate ./pkg/schema` for the web schema. |
 | `internal/server/routes.go` — `Server.routeTable`, `recentAuthRoutes` | Register the renew POST with `PermActAsMembers`, `reauthAlways` and the default non-previewable setting. |
 | `internal/server/credentials.go` — `Server.handleRenewCredential` | Use `pathID`, `decodeJSONBody`, `authorityWriteGap`, `refuseLostPermission` and the existing audit actor binding. Map store refusals and write the token-free response with `Cache-Control: no-store`. |

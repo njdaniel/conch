@@ -336,9 +336,10 @@ func (w *world) checkDMParticipantRefused(m *member, want answer) error {
 	return err
 }
 
-// liveDMSignIn checks a self-issued sign-in can read Ann's fixture before it
-// is revoked. The act-as credential cannot read even on that same account.
-// The self-made credential keeps the fixture and Ann's call history after renewal.
+// liveDMSignIn checks a self-issued sign-in can read Ann's fixture. The act-as
+// credential cannot read even on that same account. The self-made credential
+// keeps the fixture and Ann's call history after renewal. A separate,
+// undoctored sign-in is returned to carry the revocation proof.
 func (w *world) liveDMSignIn(ann *member) (*member, error) {
 	session, err := w.signIn(w.newcomer("Ann's DM sign-in"), ann.name, ann.id, joinPassword)
 	if err != nil {
@@ -371,7 +372,15 @@ func (w *world) liveDMSignIn(ann *member) (*member, error) {
 	if !bytes.Equal(callsAfter, callsBefore) {
 		return nil, fmt.Errorf("the call history changed when Ann's self-made credential was renewed")
 	}
-	return session, nil
+	proof, err := w.signIn(w.newcomer("Ann's DM revocation sign-in"), ann.name, ann.id, joinPassword)
+	if err != nil {
+		return nil, err
+	}
+	w.registerMember(proof)
+	if err := w.checkDMFixture(proof); err != nil {
+		return nil, fmt.Errorf("the separate DM revocation sign-in: %w", err)
+	}
+	return proof, nil
 }
 
 func (w *world) checkDMFixture(session *member) error {

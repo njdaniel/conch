@@ -31,7 +31,7 @@ const (
 	MaxCredentialRenewLifetimeSeconds = MaxInviteCredentialLifetimeSeconds
 )
 
-//nolint:gosec // G101: these are public wire codes and an audit action, not credentials.
+//nolint:gosec // G101: these are public wire codes and audit actions, not credentials.
 const (
 	// ErrorCodeCredentialExpired refuses renewal of a credential whose current
 	// fixed deadline has passed.
@@ -39,8 +39,10 @@ const (
 	// ErrorCodeCredentialNotFixedExpiry refuses renewal of a credential with no
 	// fixed expiry, or one whose expiry instead moves on use or with idleness.
 	ErrorCodeCredentialNotFixedExpiry = "credential_not_fixed_expiry"
-	// AuditActionCredentialRenewed records an actual change to a fixed expiry.
+	// AuditActionCredentialRenewed records a kept sign-in's daily renewal.
 	AuditActionCredentialRenewed = "credential_renewed"
+	// AuditActionCredentialExtended records an explicit fixed-expiry renewal.
+	AuditActionCredentialExtended = "credential_extended"
 )
 
 // CredentialV1 describes one credential. It never contains the token or its

@@ -66,7 +66,7 @@ func renewalAudits(t *testing.T, s *Store, credentialID int64) []AuditEvent {
 	var out []AuditEvent
 	prefix := fmt.Sprintf("credential=%d ", credentialID)
 	for _, event := range allAuditEvents(t, s) {
-		if event.Action == schema.AuditActionCredentialRenewed && strings.HasPrefix(event.Detail, prefix) {
+		if event.Action == schema.AuditActionCredentialExtended && strings.HasPrefix(event.Detail, prefix) {
 			out = append(out, event)
 		}
 	}
@@ -113,8 +113,11 @@ func TestRenewCredentialDeadlineTable(t *testing.T) {
 			after := readRenewalRow(t, f.s, cred.ID)
 			wantRow := before
 			wantRow.expiresAt = sqlNullInt64{Int64: newExpiry.UnixMilli(), Valid: true}
+			if tt.wantAudits == 1 {
+				wantRow.issuedBy = sqlNullInt64{Int64: f.owner.ID, Valid: true}
+			}
 			if after != wantRow {
-				t.Errorf("stored row changed beyond expires_at:\n got %+v\nwant %+v", after, wantRow)
+				t.Errorf("stored row changed beyond expires_at and issued_by:\n got %+v\nwant %+v", after, wantRow)
 			}
 			if principal, err := f.s.ResolveCredential(ctx, token); err != nil || principal.ID != f.member.ID {
 				t.Errorf("original bearer after renewal = %+v, %v", principal, err)
@@ -128,9 +131,10 @@ func TestRenewCredentialDeadlineTable(t *testing.T) {
 					return schema.NewTimestamp(t).Time().Format("2006-01-02T15:04:05.000Z")
 				}
 				wantDetail := fmt.Sprintf("credential=%d from=%s to=%s", cred.ID, canonical(cred.ExpiresAt.Time()), canonical(newExpiry))
-				if rows[0].Actor != actor || rows[0].Subject != principalActor(f.member.ID) || rows[0].Detail != wantDetail ||
+				if rows[0].Action != schema.AuditActionCredentialExtended || rows[0].Actor != actor ||
+					rows[0].Subject != principalActor(f.member.ID) || rows[0].Detail != wantDetail ||
 					strings.Contains(rows[0].Detail, token) || strings.Contains(rows[0].Detail, before.tokenHash) {
-					t.Errorf("audit = %+v, want actor, subject and canonical deadlines without secrets", rows[0])
+					t.Errorf("audit = %+v, want credential_extended with actor, subject and canonical deadlines without secrets", rows[0])
 				}
 			}
 		})
@@ -334,7 +338,7 @@ func TestRenewCredentialAuditFailureRollsBack(t *testing.T) {
 	clock := newRenewalTestClock(t, time.Now())
 	cred, token := newFixedRenewalCredential(t, f.s, f.member.ID, clock.Now())
 	if _, err := f.s.db.Exec(`CREATE TRIGGER refuse_credential_renewal_audit BEFORE INSERT ON audit_events
-		WHEN NEW.action = 'credential_renewed' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		WHEN NEW.action = 'credential_extended' BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
 		t.Fatal(err)
 	}
 	before := readRenewalRow(t, f.s, cred.ID)
@@ -415,5 +419,135 @@ func TestRenewCredentialCanExpireWhileWaitingForTheWriteLock(t *testing.T) {
 	}
 	if after := readRenewalRow(t, f.s, cred.ID); after.expiresAt.Int64 != cred.ExpiresAt.Time().UnixMilli() {
 		t.Errorf("expired target was renewed: %+v", after)
+	}
+}
+
+func TestRenewCredentialRestampedIssuerFollowsAgentGrant(t *testing.T) {
+	ctx := context.Background()
+	f := newAIAdminFixture(t)
+	clock := newRenewalTestClock(t, time.Now())
+	f.put(t, f.ownerA)
+	opA := principalActor(f.op.ID)
+	expiresAt := clock.Now().Add(2 * time.Hour)
+	ownerIssued, ownerToken, err := f.s.CreateCredential(ctx, f.ownerA, f.agent.ID, "owner 2h", &expiresAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opIssued, opToken, err := f.s.CreateCredential(ctx, opA, f.agent.ID, "operator control", &expiresAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.RenewCredential(ctx, opA, ownerIssued.ID, clock.Now().Add(10*365*24*time.Hour), true); err != nil {
+		t.Fatalf("operator renewal of the owner-issued credential: %v", err)
+	}
+	if got := readRenewalRow(t, f.s, ownerIssued.ID).issuedBy; !got.Valid || got.Int64 != f.op.ID {
+		t.Fatalf("renewed credential issuer = %+v, want operator %d", got, f.op.ID)
+	}
+
+	f.put(t, f.ownerA, schema.PermReadAuditLog)
+	if f.holds(t, f.op.ID, schema.PermReadAuditLog) {
+		t.Fatal("fixture: the operator holds read_audit_log")
+	}
+	for _, tt := range []struct {
+		name  string
+		cred  schema.CredentialV1
+		token string
+	}{
+		{"operator-renewed", ownerIssued, ownerToken},
+		{"operator-issued control", opIssued, opToken},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := f.s.ResolveCredential(ctx, tt.token); !errors.Is(err, ErrCredentialInvalid) {
+				t.Errorf("bearer after the agent grant widened = %v, want ErrCredentialInvalid", err)
+			}
+			if row := readRenewalRow(t, f.s, tt.cred.ID); !row.revokedAt.Valid {
+				t.Error("credential was not revoked by the foreign-issued access sweep")
+			}
+		})
+	}
+	if may, err := f.s.CredentialMayUseAgentGrant(ctx, ownerIssued.ID, f.agent.ID); err != nil || may {
+		t.Errorf("renewed credential may use the widened grant = %t, %v; want false, nil", may, err)
+	}
+	clock.Set(expiresAt.Add(24 * time.Hour))
+	if _, err := f.s.ResolveCredential(ctx, ownerToken); !errors.Is(err, ErrCredentialInvalid) {
+		t.Errorf("renewed bearer a day past the owner's deadline = %v, want ErrCredentialInvalid", err)
+	}
+}
+
+func TestRenewCredentialRevokeIssuedIncludesRenewedCredential(t *testing.T) {
+	f := newStandingFixture(t)
+	clock := newRenewalTestClock(t, time.Now())
+	ownerA, opA := principalActor(f.owner.ID), principalActor(f.op.ID)
+	expiresAt := clock.Now().Add(2 * time.Hour)
+	cred, token, err := f.s.CreateCredential(f.ctx, ownerA, f.member.ID, "owner 2h", &expiresAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.RenewCredential(f.ctx, opA, cred.ID, clock.Now().Add(10*365*24*time.Hour), true); err != nil {
+		t.Fatalf("operator renewal: %v", err)
+	}
+	listed, err := f.s.IssuedToOthersBy(f.ctx, f.op.ID, clock.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].Kind != schema.IssuedCredential || listed[0].ID != cred.ID {
+		t.Fatalf("operator's issued credentials = %+v, want only credential %d", listed, cred.ID)
+	}
+	out, err := f.s.RevokeIssued(f.ctx, ownerA, f.owner.ID, f.op.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.CredentialsRevoked != 1 || len(out.Credentials) != 1 || out.Credentials[0] != cred.ID {
+		t.Fatalf("RevokeIssued = %+v, want only credential %d", out, cred.ID)
+	}
+	if _, err := f.s.ResolveCredential(f.ctx, token); !errors.Is(err, ErrCredentialInvalid) {
+		t.Errorf("renewed bearer after RevokeIssued = %v, want ErrCredentialInvalid", err)
+	}
+}
+
+func TestRenewCredentialOwnerRestampIssuer(t *testing.T) {
+	f := newStandingFixture(t)
+	clock := newRenewalTestClock(t, time.Now())
+	opA, ownerA := principalActor(f.op.ID), principalActor(f.owner.ID)
+	expiresAt := clock.Now().Add(2 * time.Hour)
+	cred, _, err := f.s.CreateCredential(f.ctx, opA, f.member.ID, "operator 2h", &expiresAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.RenewCredential(f.ctx, ownerA, cred.ID, clock.Now().Add(3*time.Hour)); err != nil {
+		t.Fatalf("owner renewal: %v", err)
+	}
+	if got := readRenewalRow(t, f.s, cred.ID).issuedBy; !got.Valid || got.Int64 != f.owner.ID {
+		t.Errorf("owner-renewed credential issuer = %+v, want owner %d", got, f.owner.ID)
+	}
+}
+
+func TestRenewCredentialUsesExtendedAuditAction(t *testing.T) {
+	f := newStandingFixture(t)
+	clock := newRenewalTestClock(t, time.Now())
+	cred, token := newFixedRenewalCredential(t, f.s, f.member.ID, clock.Now())
+	before := readRenewalRow(t, f.s, cred.ID)
+	actor := principalActor(f.op.ID)
+	if _, err := f.s.RenewCredential(f.ctx, actor, cred.ID, clock.Now().Add(3*time.Hour), true); err != nil {
+		t.Fatal(err)
+	}
+	prefix := fmt.Sprintf("credential=%d ", cred.ID)
+	var rows []AuditEvent
+	for _, event := range allAuditEvents(t, f.s) {
+		if (event.Action == schema.AuditActionCredentialExtended || event.Action == schema.AuditActionCredentialRenewed) &&
+			strings.HasPrefix(event.Detail, prefix) {
+			rows = append(rows, event)
+		}
+	}
+	if len(rows) != 1 {
+		t.Fatalf("renewal audit rows = %+v, want one", rows)
+	}
+	row := rows[0]
+	if row.Action != schema.AuditActionCredentialExtended {
+		t.Errorf("operator renewal action = %q, want credential_extended", row.Action)
+	}
+	if row.Actor != actor || row.Subject != principalActor(f.member.ID) ||
+		strings.Contains(row.Detail, token) || strings.Contains(row.Detail, before.tokenHash) {
+		t.Errorf("operator renewal audit = %+v, want actor and subject without secrets", row)
 	}
 }
