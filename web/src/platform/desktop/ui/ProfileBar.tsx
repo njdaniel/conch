@@ -10,7 +10,7 @@ import type { InviteCheck, ProfilesView } from '../bridge';
 import { DevelopmentNote, Incompatible } from './Compat';
 import { DesktopSettings } from './DesktopSettings';
 import { ServerList } from './ServerList';
-import { noticeLine } from './text';
+import { noticeLine, operatorKeepCompletion } from './text';
 
 const POLL_MS = 2_000;
 
@@ -81,6 +81,7 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
 
   const current = view.profiles.find((p) => p.id === view.active);
   const kept = view.storage.kind === 'protected';
+  const operatorWindowOnly = view.notice === 'operator-window-only' || operatorKeepCompletion(view.notice) !== undefined;
 
   // Behind a modal of the lobby the strip, its notes and its panels are inert
   // (pageModal). The strip is a direct child of the page (the layout's rules
@@ -92,9 +93,9 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
       <header className="desktop-bar" aria-label="Server" inert={modal}>
         <span className="desktop-bar-host">{current?.host ?? 'No server'}</span>
         <span className="desktop-bar-account">{current?.account ?? 'not signed in yet'}</span>
-        {kept || view.notice === 'operator-window-only' ? null : <span className="desktop-bar-session">sign-in kept until the app closes</span>}
+        {kept || operatorWindowOnly ? null : <span className="desktop-bar-session">sign-in kept until the app closes</span>}
         {/* The open server list already shows the operator note; say it once. */}
-        {view.notice === null || (open && view.notice === 'operator-window-only') ? null : <span className="desktop-bar-notice">{noticeLine(view.notice, current?.host ?? null)}</span>}
+        {view.notice === null || (open && operatorWindowOnly) ? null : <span className="desktop-bar-notice">{noticeLine(view.notice, current?.host ?? null)}</span>}
         <button
           type="button"
           className="desktop-bar-settings"

@@ -14,8 +14,8 @@
 //
 // What it does not prove: Nick's desktop (COSMIC, his gnome-keyring, a .deb
 // install, a keyring unlocked by PAM at login, a prompt to unlock one that is
-// locked), KWallet, the XDG Secret portal, or a server revoking a kept sign-in
-// between runs (the unit tests cover that). The desktop name is GNOME here,
+// locked), KWallet or the XDG Secret portal. The operator test does revoke
+// a kept sign-in between runs. The desktop name is GNOME here,
 // which Chromium maps to libsecret as it does COSMIC (the #2077 diagnosis,
 // summarised in docs/design/linux-desktop.md §4.1).
 //
@@ -24,6 +24,7 @@
 // CI's desktop-smoke job installs gnome-keyring and dbus, and a job that lost
 // one of them must not pass by skipping.
 import { spawn, spawnSync } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, request } from 'node:http';
@@ -31,9 +32,11 @@ import { join } from 'node:path';
 
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
+import { listOwnCredentialsResponseV1, type ListOwnCredentialsResponseV1 } from '../../../web/src/schema/generated.ts';
+import { fromServer } from '../../../web/src/schema/validate.ts';
 import { startConchd, type Disposable } from './conchd.ts';
 import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
-import { launch, livePage, type Launched } from './launch.ts';
+import { launch, livePage, openOperatorSection, type Launched } from './launch.ts';
 
 const missing = secretBusMissing();
 
@@ -43,6 +46,33 @@ const staying = (page: Page) => page.getByRole('status', { name: 'Staying signed
 // The returning member's password form (web/src/SignIn.tsx), not any field
 // labelled Password: the signed-in client has its own (password change).
 const signInForm = (page: Page) => page.locator('form#password-sign-in');
+
+function authenticator(key: string): () => Promise<string> {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  let bits = '';
+  for (const character of key.replace(/[\s=]/g, '').toUpperCase()) {
+    const value = alphabet.indexOf(character);
+    if (value < 0) throw new Error('the authenticator key is not base32');
+    bits += value.toString(2).padStart(5, '0');
+  }
+  const secret = Buffer.from((bits.match(/.{8}/g) ?? []).map((byte) => Number.parseInt(byte, 2)));
+  expect(secret).toHaveLength(20);
+  let last = -1;
+  return async () => {
+    const now = () => Math.floor(Date.now() / 30_000);
+    let step = Math.max(now(), last + 1);
+    while (step > now() + 1) {
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      step = Math.max(now(), last + 1);
+    }
+    last = step;
+    const counter = Buffer.alloc(8);
+    counter.writeBigUInt64BE(BigInt(last));
+    const mac = createHmac('sha1', secret).update(counter).digest();
+    const offset = mac.readUInt8(mac.length - 1) & 0x0f;
+    return String((mac.readUInt32BE(offset) & 0x7fffffff) % 1_000_000).padStart(6, '0');
+  };
+}
 
 function everyFile(dir: string): string[] {
   const out: string[] = [];
@@ -209,7 +239,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   test.beforeAll(async () => {
     test.setTimeout(240_000);
     if (missing !== null) throw new Error(`CI must run this spec: ${missing}`);
-    server = await startConchd();
+    server = await startConchd({ totp: true });
   });
 
   test.afterAll(async () => {
@@ -280,6 +310,72 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(signInForm(run.page)).toBeVisible();
     // A new window: the choice is on again by default.
     await expect(keep(run.page)).toBeChecked();
+  });
+
+  test('an operator opts in at the code step, relaunches signed in and loses the saved sign-in after revocation', async () => {
+    test.setTimeout(180_000);
+    const password = 'the operator passphrase of the desktop suite';
+    bus = await startSecretBus({ keyring: 'unlocked' });
+    run = await start(userData, bus);
+    let page = await addServer(run, server.origin);
+
+    await openOperatorSection(page);
+    await page.getByRole('button', { name: 'Set up an operator account' }).click();
+    await page.getByLabel('Setup token').fill(await server.operatorSetupToken());
+    await page.getByRole('button', { name: 'Continue', exact: true }).click();
+    await page.getByLabel('Choose a password').fill(password);
+    await page.getByLabel('Type it again').fill(password);
+    await page.getByRole('button', { name: 'Set password' }).click();
+    await expect(page.getByRole('heading', { name: 'Your authenticator app' })).toBeVisible();
+    await expect(page.getByLabel('Authenticator key')).toHaveCount(0);
+    await page.getByRole('button', { name: 'Show the key' }).click();
+    const key = page.getByLabel('Authenticator key');
+    await expect(key).toBeVisible();
+    const code = authenticator((await key.locator('dd code').textContent()) ?? '');
+    await expect(key).toContainText('6 digits, every 30 seconds');
+    await page.getByLabel('Code the app shows now').fill(await code());
+    await page.getByRole('button', { name: 'Finish setup' }).click();
+    await expect(page.getByRole('heading', { name: 'Setup is complete' })).toBeVisible();
+    await page.getByRole('button', { name: 'Go to sign-in' }).click();
+    await expect(page.getByText('Setup is complete. Sign in with your name, your password and a code')).toBeVisible();
+
+    await page.getByLabel('Name', { exact: true }).fill('smoke-operator');
+    await page.getByLabel('Password', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Sign in: your code' })).toBeVisible();
+    await expect(keep(page)).not.toBeChecked();
+    await keep(page).check();
+    await page.getByLabel('Code from your authenticator app').fill(await code());
+    await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
+    const sealed = vaultFiles(userData);
+    expect(sealed).toHaveLength(1);
+    expect(readFileSync(sealed[0] ?? '').subarray(0, 3).toString('latin1')).toBe('v11');
+    nothingReadable(userData, [password]);
+
+    await quit(run);
+    run = await start(userData, bus);
+    page = run.page;
+    await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
+    await expect(signInForm(page)).toHaveCount(0);
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('button', { name: 'Your sign-ins' }).click();
+    const signIns = page.getByRole('region', { name: 'Your sign-ins' });
+    await expect(signIns.getByRole('listitem').filter({ hasText: 'This computer' })).toContainText('Kept on ');
+    await quit(run);
+    run = null;
+
+    const listed = await server.api(server.operatorToken, 'GET', '/v1/credentials/mine');
+    expect(listed.status).toBe(200);
+    expect(fromServer(listOwnCredentialsResponseV1)(listed.body)).toEqual([]);
+    const kept = (listed.body as ListOwnCredentialsResponseV1).credentials.find((credential) => credential.kept === true);
+    if (kept === undefined) throw new Error('the server has no kept operator sign-in');
+    expect((await server.api(server.operatorToken, 'DELETE', `/v1/credentials/mine/${String(kept.id)}`)).status).toBe(204);
+
+    run = await start(userData, bus);
+    await expect(signInForm(run.page)).toBeVisible();
+    await expect(bar(run.page)).toContainText('Your saved sign-in for this server has ended');
+    await expect.poll(() => vaultFiles(userData)).toEqual([]);
   });
 
   test('with no Secret Service: the reason appears after opt-in, nothing is written, and the relaunch asks again', async () => {
