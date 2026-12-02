@@ -43,21 +43,71 @@ skips the ordinary default state predicate. Explicit `state` and other existing
 filters, including `before`, still narrow the result. It returns `200` with
 `{"principals":[]}` or a single item and omits `next_before` in either case.
 
-### 2.1 Compatibility
+### 2.1 Version rule and golden fixtures
 
-All wire changes are additive under `schema-change`. Keep the route versions,
-schema families, and existing fixtures byte-identical. Old clients omit the new
-request field, receive the usual `201` or name conflict, and can ignore optional
-response keys. Existing Conch HTTP response readers tolerate additive fields.
+Confirm the implementation scope on #2386 before editing `pkg/schema`. The
+[schema-change skill](../../.claude/skills/schema-change/SKILL.md) classifies
+optional fields as compatible. The new filter and replay statuses apply only
+when the caller opts in with a ref. Keep REST v0/v1 and the existing schema
+versions. Published schema versions and fixtures are immutable. Removing,
+renaming, or retyping a field, adding a required field, or changing existing
+semantics requires Nick's sign-off recorded on the issue before coding. For
+such a change, add a new versioned type and fixture alongside the published
+ones and update any version registry or dispatch table that selects the type.
 
-An older server strictly rejects a create body carrying `external_ref` with
-`400 invalid_request`. It silently ignores the new query key and can return an
-ordinary page. Provisioners check `/healthz` `version` against builds known to
-contain #2386, starting with the first release that includes it, or an explicit
-support signal from #2147 when available. Treat unknown builds as unsupported
-unless support is known independently. Keep ref-dependent provisioning off on an
-unsupported server. Retrying without the field or inferring identity from a name
-would lose the retry guarantee.
+Add two variant fixtures under `pkg/schema/testdata/` to the existing families:
+
+| New fixture | Wire case |
+| --- | --- |
+| `create-principal-request-v0-external-ref.json` | A create request with a populated optional ref. |
+| `list-principals-response-v1-external-ref.json` | An exact-lookup response with one `PrincipalAdminV1` carrying a ref and no `next_before`. |
+
+Every existing fixture must remain byte-identical after regeneration, including
+`create-principal-request-v0.json`, `create-principal-response-v0.json`,
+`principal-admin-v1*.json`, and the existing list fixtures. The route test pins
+the new `409 external_ref_conflict` body using the existing `schema.Error`
+envelope. Both `./scripts/schema-compat.sh` and `go test ./pkg/schema/...` must
+pass.
+
+### 2.2 Client/server compatibility diff
+
+| Pair | Create | List |
+| --- | --- | --- |
+| Old client → new server | The old body omits `external_ref`. A successful create still returns `201` with the v0 response. A taken or reserved name still returns `409 principal_exists`. | The old query gets the usual `200` with the same filters and pagination. Existing Conch HTTP response readers ignore the optional `principals[].external_ref` on bound rows. |
+| New client → old server | A body without the key follows the legacy contract. If the key is present, even with JSON `null`, strict decoding rejects it before creation with HTTP `400` and body `{"code":"invalid_request","message":"request body must be valid JSON"}`. | The old server silently ignores `external_ref` and returns the same `200` ordinary page it would return with the other supplied filters alone, including ordinary pagination and no ref fields. A successful response therefore cannot establish an exact match. |
+
+Provisioners check `/healthz` `version` against builds known to contain #2386,
+starting with the first release that includes it, or an explicit support signal
+from #2147 when available. Treat unknown builds as unsupported unless support is
+known independently. Keep ref-dependent provisioning off on an unsupported
+server. Retrying without the field or inferring identity from a name would lose
+the retry guarantee.
+
+### 2.3 Same-PR schema, storage, and approval gates
+
+- Run `go generate ./pkg/schema` and include the generated TypeScript under
+  `web/src/schema/`. The generator owns `generated.ts` and
+  `generated.families.ts`. The existing fixture families cover both new examples.
+  Run the web golden fixture tests and `./scripts/schema-ts-check.sh`.
+- Review the MCP input and output tool definitions in `internal/server` in the
+  same PR. The admin door still accepts only its existing action parameters and
+  returns no ref, so its tool definitions stay byte-identical. Verify both
+  contracts as in §6. Update the REST handler documentation and
+  [API manual](../manual.md) in the same PR. The proposed change has no WS or
+  approval-object wire delta. If an approval shape changes, sync
+  [its design documentation](approval-object.md) in that PR as well.
+- Ship the named SQLite migration and generated
+  [migration lock](../../internal/server/store/migrations.lock) in the same PR
+  as the wire change. Pre-migration rows must remain readable after the upgrade.
+  §3 specifies the migration name, baseline lock entry, and upgrade behavior.
+- Reference #2386 and label the implementation PR `area/schema`. The planned
+  `internal/server/admin_door_test.go` change matches the process check's
+  `internal/server/admin_*` rule, so also apply `approval-path`. The PR must
+  exercise the full request → notify → resolve → audit chain with
+  `go run ./e2e/dogfood`, including the AI-administrator scenario. Nick merges
+  the PR once the required GitHub Actions `dogfood-check` passes on the PR head.
+  The [dogfood-check skill](../../.claude/skills/dogfood-check/SKILL.md) also
+  calls for a run after approval-path merges and as a release canary.
 
 ## 3. Store and transaction
 
@@ -123,7 +173,7 @@ after commit can be recovered by retrying the same ref and kind.
 | File | Function or type to change |
 | --- | --- |
 | `pkg/schema/principal.go`, `pkg/schema/principal_admin.go` | `CreatePrincipalRequest`, its `Validate`, new `ValidateExternalRef` and `MaxExternalRefBytes`, `ErrorCodeExternalRefConflict`, and `PrincipalAdminV1` as in §2. |
-| `pkg/schema/{principal,principal_admin,name}_test.go`, `pkg/schema/testdata/`, `web/src/schema/` | Extend `TestPrincipalGoldenFixtures`, `TestPrincipalAdminGoldenFixtures`, and `TestCreatePrincipalRequestValidate`. Add `create-principal-request-v0-external-ref.json` and `list-principals-response-v1-external-ref.json`. Pin the error code and body in the route test. Regenerate with `go generate ./pkg/schema` using the existing `pkg/schema/ts.go` families. |
+| `pkg/schema/{principal,principal_admin,name}_test.go`, `pkg/schema/testdata/`, `web/src/schema/` | Extend `TestPrincipalGoldenFixtures`, `TestPrincipalAdminGoldenFixtures`, and `TestCreatePrincipalRequestValidate`. Add the two fixtures in §2.1 and regenerate TypeScript as in §2.3. |
 | `internal/server/store/store.go`, `internal/server/store/migrations.lock` | Append `principal_external_ref` to `namedMigrations` and regenerate the lock as in §3. |
 | `internal/server/store/queries.go` | Add audited `CreatePrincipalWithRefAs` returning a principal and `created` flag, and `ErrExternalRefConflict`. Extend shared `createPrincipal` to bind the nullable ref and carry the flag. Keep `CreatePrincipal` and `CreatePrincipalAs` signatures for existing callers. New `principalByExternalRefTx` looks up the ID and uses `principalByIDTx` for the current row. Use `requireActorPermissionTx` on the ref path before the lookup. |
 | `internal/server/store/hide.go` | Extend `PrincipalFilter` and `Store.ListPrincipals` for exact match and state handling. Thread opt-in projection through `adminPrincipals` / `adminPrincipalsTx`, selecting the nullable ref only for that projection. `principalAdminTx` opts out so hide and role flows never populate the field. |
@@ -158,11 +208,12 @@ directly in this slice. No client controls or flags are required.
   contain neither the key nor the seeded ref. Verify direct REST list carries it
   and hide/role omit it. In `admin_door_test.go`, test that MCP create still works
   by name, both actions reject a ref param, and the dispatched list omits refs.
-- **Compatibility gates** Run `go test ./pkg/schema/...`,
-  `go test -race ./internal/server/...`, and `make check` (including schema
-  compatibility and generated TypeScript checks). Check old-client/new-server
-  reads and new-client behavior when an old server rejects the body field or
-  ignores the query filter.
+- **Compatibility gates** Run the checks in §2, `go test -race ./internal/server/...`,
+  and `make check`. Test both rows of the compatibility diff using the
+  pre-change client/server behavior. Assert the exact status and error body for
+  strict decoding, and compare the old server's filtered-query response with
+  its ordinary list response. Verify that the build gate prevents ref-dependent
+  provisioning against that server.
 
 ## 7. Questions for Nick
 
