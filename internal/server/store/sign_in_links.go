@@ -525,6 +525,11 @@ func (s *Store) CloseSignInLink(ctx context.Context, actor string, id int64, now
 	now = now.Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		changed = false
+		// The route guard asked manage_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		hideOwner, err := forbidOwnerTx(ctx, tx, actor, hideOwner)
 		if err != nil {
 			return err
@@ -871,6 +876,11 @@ func (s *Store) CreateConversionPermit(ctx context.Context, actor string, creato
 	}
 	var out schema.SignInLinkV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		switch ok, err := makerIsOperatorTx(ctx, tx, creatorID); {
 		case errors.Is(err, ErrPrincipalNotFound):
 			return ErrSignInLinkNotAllowed

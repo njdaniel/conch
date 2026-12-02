@@ -61,6 +61,11 @@ type Config struct {
 	// DefaultMaxPendingUploads and DefaultMaxPendingUploadBytes.
 	MaxPendingUploads     int64
 	MaxPendingUploadBytes int64
+	// MaxTotalUploadBytes caps all the bytes one principal has uploaded,
+	// attached and pending, in channels and conversations together (issue
+	// #2323). Zero or less is no total cap; conchd defaults it to
+	// DefaultMaxTotalUploadBytes.
+	MaxTotalUploadBytes int64
 	// PendingUploadTTL is how long a pending upload is kept before the sweep
 	// deletes it, row and bytes. Zero or less keeps them for good, which
 	// leaves only the cap to bound them; conchd defaults it to
@@ -359,11 +364,10 @@ type Server struct {
 	// (join.go, conversion.go): it runs after a password was verified or
 	// hashed and before the transaction that writes. Nil in conchd.
 	beforePasswordWrite func()
-	// beforeAuthorityWrite is the same seam for the authority routes the
-	// route guard lets through (credentials, hooks, disable, join settings):
-	// it runs after the guard and before the store's write transaction, so a
-	// test can remove the caller's permission in that gap (issue #2306,
-	// G04). Nil in conchd.
+	// beforeAuthorityWrite is the same seam for authority routes the route
+	// guard lets through: it runs after the guard and before the store's
+	// write transaction, so a test can remove the caller's permission or
+	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
 	beforeAuthorityWrite func()
 }
 

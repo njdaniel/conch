@@ -275,6 +275,13 @@ func (s *Store) createPrincipal(ctx context.Context, actor string, kind Principa
 	// IMMEDIATE, so the clash check and the insert are one step: a second
 	// create of the same key waits for this one and then sees its row.
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if actor != "" {
+			// The route guard asked manage_members; ask again under the write
+			// lock (G04). An empty actor is the unaudited seeding path.
+			if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+				return err
+			}
+		}
 		keys, err := s.claimNameTx(ctx, tx, name, 0)
 		if err != nil {
 			return err

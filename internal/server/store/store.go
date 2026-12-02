@@ -1378,6 +1378,9 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	{name: "agent_access_sweep", step: sweepForeignIssuedAgentAccess},
 	// 61: pending DM uploads may expire (#2292).
 	{name: "dm_file_expiry", stmts: dmFileExpiryMigration},
+	// 62: channel file ids are never reused after a pending upload expires
+	// (#2323). The table rebuild is in channel_file_autoincrement_migration.go.
+	{name: "channel_file_autoincrement", stmts: channelFileAutoincrementMigration},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
