@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -36,6 +37,75 @@ func TestAddDMFileQuota(t *testing.T) {
 	}
 }
 
+func TestUploadTotalQuotaConcurrent(t *testing.T) {
+	const (
+		uploads  = 12
+		size     = 4
+		maxTotal = 10
+	)
+	ctx := context.Background()
+	run := func(t *testing.T, s *Store, uploader int64, upload func(int) error) {
+		t.Helper()
+		start := make(chan struct{})
+		errs := make([]error, uploads)
+		var wg sync.WaitGroup
+		for i := range uploads {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[i] = upload(i)
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		succeeded := 0
+		for i, err := range errs {
+			switch {
+			case err == nil:
+				succeeded++
+			case !errors.Is(err, ErrUploadQuota):
+				t.Errorf("upload %d = %v, want success or ErrUploadQuota", i, err)
+			}
+		}
+		if succeeded > maxTotal/size {
+			t.Errorf("%d uploads succeeded, want at most %d", succeeded, maxTotal/size)
+		}
+		total, err := s.TotalUploadBytes(ctx, uploader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total > maxTotal {
+			t.Errorf("stored total = %d, want at most %d", total, maxTotal)
+		}
+		if want := int64(succeeded) * size; total != want {
+			t.Errorf("stored total = %d, want %d for the successful uploads", total, want)
+		}
+	}
+
+	t.Run("channel", func(t *testing.T) {
+		f := newAudienceFixture(t)
+		run(t, f.s, f.alice.ID, func(i int) error {
+			_, err := f.s.InsertFile(ctx, NewFile{ChannelID: f.ch.ID, UploaderID: f.alice.ID,
+				Filename: fmt.Sprintf("%d.png", i), MediaType: "image/png", Size: size, SHA256: fmt.Sprintf("%064x", i+1),
+				Quota: UploadQuota{MaxTotalBytes: maxTotal}})
+			return err
+		})
+	})
+	t.Run("dm", func(t *testing.T) {
+		f := newDMFixture(t)
+		c := f.openPair(t, f.alice, f.bob)
+		now := f.now
+		run(t, f.s, f.alice.ID, func(i int) error {
+			_, err := f.s.AddDMFile(ctx, NewDMFile{ConversationID: c.ID, UploaderID: f.alice.ID,
+				Filename: fmt.Sprintf("%d.png", i), MediaType: "image/png", Size: size, SHA256: fmt.Sprintf("%064x", i+1),
+				Quota: UploadQuota{MaxTotalBytes: maxTotal}}, now)
+			return err
+		})
+	})
+}
+
 func TestPendingUploadsCountChannelAndDMFilesUntilAttached(t *testing.T) {
 	f := newDMFixture(t)
 	ctx := context.Background()
@@ -58,7 +128,7 @@ func TestExpirePendingUploads(t *testing.T) {
 	f.send(t, c, f.alice, "hello")
 	sent := f.upload(t, c, f.alice, "sent.png")
 	f.send(t, c, f.alice, "pic", sent.ID)
-	f.upload(t, c, f.alice, "pending.png") // same hash as the sent file
+	pending := f.upload(t, c, f.alice, "pending.png") // same hash as the sent file
 
 	// Before the cutoff nothing is old enough.
 	hashes, rows, err := f.s.ExpirePendingUploads(ctx, f.now.Add(-time.Hour))
@@ -76,11 +146,43 @@ func TestExpirePendingUploads(t *testing.T) {
 	if free, err := f.s.UnreferencedBlobs(ctx, []string{fmt.Sprintf("%064d", 9)}); err != nil || len(free) != 1 {
 		t.Errorf("free of an unknown hash = %v, %v; want it", free, err)
 	}
+	var actor, subject, detail string
+	if err := f.s.db.QueryRow(`SELECT actor, subject, detail FROM audit_events WHERE action = ?`, AuditFileExpired).Scan(&actor, &subject, &detail); err != nil {
+		t.Fatalf("expiry audit: %v", err)
+	}
+	wantSubject := fmt.Sprintf("dm_file:%d:%d", c.ID, pending.ID)
+	wantDetail := fmt.Sprintf("conversation=%d size=3 sha256=%s", c.ID, pending.SHA256)
+	if actor != hostActor || subject != wantSubject || detail != wantDetail {
+		t.Errorf("expiry audit = %q, %q, %q; want %q, %q, %q", actor, subject, detail, hostActor, wantSubject, wantDetail)
+	}
 	// A file a message carries is never deleted.
 	if _, err := f.s.db.Exec(`DELETE FROM dm_files WHERE message_id IS NOT NULL`); err == nil {
 		t.Error("deleted a file a message carries")
 	}
 	if count, _, err := f.s.PendingUploads(ctx, f.alice.ID); err != nil || count != 0 {
 		t.Errorf("pending after expiry = %d, %v", count, err)
+	}
+}
+
+func TestChannelFileIDNotReusedAfterExpiryAndAudited(t *testing.T) {
+	f := newAudienceFixture(t)
+	ctx := context.Background()
+	first := f.file(t, f.alice, "private-name.txt")
+	hashes, rows, err := f.s.ExpirePendingUploads(ctx, time.Now().Add(time.Hour))
+	if err != nil || rows != 1 || len(hashes) != 1 || hashes[0] != first.SHA256 {
+		t.Fatalf("expiry = %v, %d, %v; want the pending file", hashes, rows, err)
+	}
+	var actor, subject, detail string
+	if err := f.s.db.QueryRow(`SELECT actor, subject, detail FROM audit_events WHERE action = ?`, AuditFileExpired).Scan(&actor, &subject, &detail); err != nil {
+		t.Fatalf("expiry audit: %v", err)
+	}
+	wantDetail := fmt.Sprintf("channel=%d size=3 sha256=%s", f.ch.ID, first.SHA256)
+	if actor != hostActor || subject != fileSubject(first.ID) || detail != wantDetail {
+		t.Errorf("expiry audit = %q, %q, %q; want system, %q, %q", actor, subject, detail, fileSubject(first.ID), wantDetail)
+	}
+
+	second := f.file(t, f.alice, "next.txt")
+	if second.ID <= first.ID {
+		t.Errorf("file id after expiry = %d, want greater than expired id %d", second.ID, first.ID)
 	}
 }

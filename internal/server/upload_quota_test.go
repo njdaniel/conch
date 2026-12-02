@@ -108,6 +108,45 @@ func TestUploadQuotaBytes(t *testing.T) {
 	}
 }
 
+func TestUploadTotalQuotaReachedByAttachedFiles(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxTotalUploadBytes = 6
+	a := f.join(t)
+
+	rec := f.uploadChannel(t, a.tok, "attached.png", "123456")
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("upload: %d %s", rec.Code, rec.Body)
+	}
+	var file schema.FileV1
+	dmDecode(t, rec, &file)
+	if rec := f.do(t, http.MethodPost, "/v2/channels/general/messages", a.tok, attachBody("pic", "", file.ID)); rec.Code != http.StatusCreated {
+		t.Fatalf("attach: %d %s", rec.Code, rec.Body)
+	}
+
+	// Attaching the file does not release its bytes from the total allowance.
+	f.wantError(t, f.uploadChannel(t, a.tok, "next.png", "7"), http.StatusTooManyRequests, quotaCode)
+}
+
+func TestUploadTotalQuotaSharedByDMAndChannel(t *testing.T) {
+	f := newDMFileFixture(t)
+	f.srv.cfg.MaxTotalUploadBytes = 10
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+
+	if rec := f.uploadChannel(t, a.tok, "channel.png", "1234"); rec.Code != http.StatusCreated {
+		t.Fatalf("channel upload: %d %s", rec.Code, rec.Body)
+	}
+	f.mustUploadDM(t, conv.ID, a.tok, "dm.png", "567")
+	// Seven bytes are already held. Four more fit under neither route, and the
+	// store's transactional check catches the first preflight cannot reject.
+	f.wantError(t, f.uploadChannel(t, a.tok, "channel-too-big.png", "8901"), http.StatusTooManyRequests, quotaCode)
+	f.wantError(t, f.uploadDM(t, conv.ID, a.tok, "dm-too-big.png", "8901"), http.StatusTooManyRequests, quotaCode)
+	if rec := f.uploadChannel(t, a.tok, "fills.png", "890"); rec.Code != http.StatusCreated {
+		t.Fatalf("upload filling the cap: %d %s", rec.Code, rec.Body)
+	}
+	f.wantError(t, f.uploadDM(t, conv.ID, a.tok, "past.png", "1"), http.StatusTooManyRequests, quotaCode)
+}
+
 func TestSweepUploadsExpiresPendingAndFreesBytes(t *testing.T) {
 	f := newDMFileFixture(t)
 	f.srv.cfg.MaxPendingUploads = 2
@@ -339,4 +378,35 @@ func TestAgentAtQuotaIsRefusedBeforeTheBody(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the refusal waited for the body")
 	}
+}
+
+func TestMCPPostMessageAttachmentsTotalQuota(t *testing.T) {
+	f := newAgentUploadFixture(t)
+	const size = 64
+	f.srv.cfg.MaxTotalUploadBytes = size
+	f.grant(t, "aria")
+	first := pngOfSize(size, 'a')
+	posted(t, f.mcpCall(t, f.p("aria").token, "post_message", postWith(
+		attachment("first.png", schema.MediaTypePNG, first))))
+	messages := f.messageCount(t)
+
+	out := f.mcpCall(t, f.p("aria").token, "post_message", postWith(
+		attachment("second.png", schema.MediaTypePNG, pngOfSize(size, 'b'))))
+	if out.status != http.StatusOK || !out.isError || out.code != quotaCode {
+		t.Fatalf("post_message over the total cap = %s, want the tool error %s (%s)", out.result(), quotaCode, out.body)
+	}
+
+	res := f.upload(t, "aria", "rest.png", schema.MediaTypePNG, pngOfSize(size, 'c'))
+	var restErr schema.Error
+	if res.status != http.StatusTooManyRequests || json.Unmarshal(res.body, &restErr) != nil ||
+		restErr.Code != out.code || restErr.Message != errUploadQuota.Message {
+		t.Errorf("REST upload over the same cap = %s, want 429 and the MCP tool error %s", res, out.code)
+	}
+	if got := f.messageCount(t); got != messages {
+		t.Errorf("the refused post stored %d message(s)", got-messages)
+	}
+	if got := f.countFiles(t); got != 1 {
+		t.Errorf("files after the refused post = %d, want only the first upload", got)
+	}
+	f.assertDisk(t, first)
 }
