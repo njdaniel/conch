@@ -1,5 +1,7 @@
 name: Release
 
+# No release job may restore a GitHub Actions cache, including through an
+# action's built-in caching. Cache extraction can write outside its path (#2356).
 # Only Nick pushes v* tags (releases are Tier-H, ADR-000), so the tag push
 # is the release sign-off act. Procedure: .claude/skills/release/.
 # Re-runs the full gate plus the three canaries, dogfood-check (P1),
@@ -96,9 +98,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: ./scripts/release-ancestry-guard.sh HEAD
 
-      # cache: false, as in the desktop-deb job: a release is built from
-      # nothing a cache could have supplied unverified (a poisoned cache from
-      # another ref would otherwise reach the released binaries).
+      # Release rule (#2356): build from nothing a cache could have supplied
+      # unverified; a poisoned cache from another ref would otherwise reach
+      # the released binaries.
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
@@ -112,7 +114,7 @@ jobs:
       - name: go vet
         run: go vet ./...
 
-      # Same pinned linter and settings as ci.yml; see the comments there.
+      # Same pinned linter and configuration as ci.yml, with caching disabled.
       - name: golangci-lint version
         id: lint-version
         run: |
@@ -125,6 +127,7 @@ jobs:
         with:
           version: ${{ steps.lint-version.outputs.version }}
           verify: false # network-dependent; see ci.yml
+          skip-cache: true
 
       - name: go test
         # internal/server alone takes 7–10 minutes under -race on a runner,
@@ -153,8 +156,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: web/.nvmrc
-          cache: npm
-          cache-dependency-path: web/package-lock.json
 
       - name: p3-local-check
         run: go run ./e2e/p3-local
@@ -247,7 +248,7 @@ jobs:
           docker image prune -af >/dev/null 2>&1 || true
           df -h /
 
-      # cache: false, as in the desktop-deb job: a release is built from
+      # cache: false, as in the release job: the .deb is built from
       # nothing a cache could have supplied unverified (a poisoned cache from
       # another ref would otherwise reach the released binaries).
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -255,26 +256,11 @@ jobs:
           go-version-file: go.mod
           cache: false
 
-      - name: runner image
-        id: image
-        run: |
-          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
-          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
-
-      - name: rust system packages cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/conch-apt
-          key: voice-apt-${{ runner.os }}-${{ hashFiles('scripts/ci-voice-apt.sh') }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
-          restore-keys: |
-            voice-apt-${{ runner.os }}-${{ hashFiles('scripts/ci-voice-apt.sh') }}-${{ steps.image.outputs.os }}-
-
       # GLib, PipeWire and libclang for the helper's build (ci.yml's rust job).
-      # The cache above comes from another ref and apt does not hash-check a
-      # .deb already in its cache (only its size), so the script checks each
-      # against the SHA-256 in the signed index before installing and deletes
-      # any that does not match (#2342). CI_APT_STRICT: a mismatch fails the
-      # release, after the deletion and before anything is installed.
+      # Packages are fetched into a runner-local apt cache. The script checks
+      # any cached .deb against the signed index's SHA-256 before installing
+      # and deletes mismatches (#2342). With CI_APT_STRICT, a mismatch fails
+      # the release after deletion and before anything is installed.
       - name: rust system packages
         env:
           CI_APT_STRICT: "1"
@@ -292,19 +278,10 @@ jobs:
       # dpkg-shlibdeps (dpkg-dev) computes the package's Depends;
       # desktop-file-validate (desktop-file-utils) is checked by the package
       # test when present. Both come from the runner's own apt sources, through
-      # scripts/ci-apt.sh, which retries a fetch error (#2342). Their .debs are
-      # cached as the system packages' are (ci.yml's desktop-deb job, the same
-      # key), and checked the same way: apt does not hash-check a cached .deb,
-      # so ci-apt.sh checks each against the SHA-256 in the signed index
+      # scripts/ci-apt.sh, which retries a fetch error (#2342). Like the
+      # system packages, these .debs are fetched into a runner-local cache.
+      # ci-apt.sh checks any cached .deb against the signed index's SHA-256
       # before installing, deletes a mismatch, and with CI_APT_STRICT fails.
-      - name: packaging tools cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/ci-apt/packaging
-          key: ci-apt-dpkg-dev-desktop-file-utils-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}
-          restore-keys: |
-            ci-apt-dpkg-dev-desktop-file-utils-${{ runner.os }}-${{ steps.image.outputs.os }}-
-
       - name: packaging tools
         env:
           CI_APT_STRICT: "1"
@@ -314,16 +291,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: desktop/.nvmrc
-          cache: npm
-          cache-dependency-path: |
-            web/package-lock.json
-            desktop/package-lock.json
-
-      - name: electron cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: ~/.cache/conch/electron
-          key: desktop-electron-${{ runner.os }}-${{ hashFiles('scripts/desktop-pins.sh') }}
 
       # bin/conch-voice, built with --release --locked. Its version is
       # voice/Cargo.toml's, which the guard has made the tag's.

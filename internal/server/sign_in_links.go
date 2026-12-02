@@ -133,7 +133,11 @@ func (s *Server) handleCloseSignInLink(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.authorityWriteGap()
 	_, err := s.store.CloseSignInLink(ctx, auditActor(ctx), id, s.now(), !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, schema.ErrorCodeSignInLinkNotFound, "sign-in link not found")
