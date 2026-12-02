@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Tests for ops/merge-queue.sh (issue #2368) against a stubbed gh on PATH. The
-# stub reads its world from files in $GH_STUB (PR list, timelines, required and
-# per-SHA check runs, heads), logs every call to $GH_STUB/calls.log and never
-# touches the network. Each case builds a fresh world.
+# stub reads its world from files in $GH_STUB (PR list, timelines, required,
+# per-SHA check runs and suites, heads), logs every call to $GH_STUB/calls.log
+# and never touches the network. Each case builds a fresh world.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 mq="$root/ops/merge-queue.sh"
@@ -64,6 +64,10 @@ case "$1 $2" in
                 [[ -e $d/update-fails ]] && { echo "merge conflict" >&2; exit 1; }
                 cp "$d/after-update-$n" "$d/head-$n"; echo '{}' ;;
             */commits/*/check-runs) sha=$(basename "$(dirname "$path")"); cat "$d/checks-$sha.json" ;;
+            */commits/*/check-suites)
+                sha=$(basename "$(dirname "$path")")
+                if [[ -e $d/suites-$sha.json ]]; then cat "$d/suites-$sha.json"
+                else echo '{"check_suites":[{"id":1,"created_at":"2026-12-01T08:00:00Z"}]}'; fi ;;
             */commits/*)
                 sha=${path##*/}
                 if [[ -e $d/commit-$sha.json ]]; then cat "$d/commit-$sha.json"
@@ -100,12 +104,14 @@ checks() {
     shift $shift_n
     for spec in "$@"; do
         IFS=: read -r n st c <<<"$spec"
-        arr=$(jq --arg n "$n" --arg s "$st" --arg c "$c" --argjson i "$id" '. + [{id:$i,name:$n,status:$s,started_at:"2026-12-01T08:00:00Z",conclusion:(if $c=="" then null else $c end)}]' <<<"$arr")
+        arr=$(jq --arg n "$n" --arg s "$st" --arg c "$c" --argjson i "$id" '. + [{id:$i,name:$n,status:$s,started_at:"2026-12-01T08:00:00Z",conclusion:(if $c=="" then null else $c end),app:{id:15368}}]' <<<"$arr")
         id=$((id + 1))
     done
     jq -n --argjson a "$arr" '{check_runs:$a}' >"$GH_STUB/checks-$sha.json"
 }
 green() { checks "$1" check:completed:success gate:completed:success; }
+ap_green() { checks "$1" check:completed:success gate:completed:success dogfood-check:completed:success; }
+suites() { jq -n --arg created "$2" '{check_suites:[{id:1,created_at:$created}]}' >"$GH_STUB/suites-$1.json"; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
 run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
 log() { cat "$GH_STUB/calls.log"; }
@@ -116,7 +122,7 @@ expect() { # expect DESCRIPTION CONDITION...
 }
 called() { log | grep -qF -- "$1"; }
 not_called() { ! log | grep -qF -- "$1"; }
-no_rerun() { ! log | grep -Eqi 'rerun|run rerun|workflow run|actions/runs|check-suites'; }
+no_rerun() { ! log | grep -Eqi 'rerun|run rerun|workflow run|actions/runs'; }
 
 child() { # child SHA PARENT1 PARENT2
     echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"},\"verification\":{\"verified\":true}},\"committer\":{\"login\":\"web-flow\"},\"parents\":[{\"sha\":\"$2\"},{\"sha\":\"$3\"}]}" >"$GH_STUB/commit-$1.json"
@@ -162,7 +168,7 @@ expect "ap: no comment or label change" not_called "pr edit"
 expect "ap: exit 0" test "$rc" = 0
 
 # 5. Approval-path with --authorized: merged, comment names the authorization.
-new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
+new_world; pr 20 $S1 "approval-path"; ap_green $S1; labeled 20 2026-12-01T10:00:00Z
 run --authorized "20@$S1"
 expect "ap authorized: merged pinned" called "pr merge 20 --repo o/r --merge --match-head-commit $S1"
 expect "ap authorized: comment names it" called "--authorized 20@$S1"
@@ -170,6 +176,38 @@ expect "ap authorized: comment names it" called "--authorized 20@$S1"
 new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
 run --authorized "21@$S1"
 expect "ap other authorized: not merged" not_called "pr merge"
+# 5c. dogfood-check must be a successful GitHub Actions run on the exact authorized head.
+new_world; pr 20 $S1 "approval-path"; checks $S1 check:completed:success gate:completed:success dogfood-check:completed:skipped; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "ap dogfood skipped: not merged" not_called "pr merge 20"
+expect "ap dogfood skipped: tells Nick how to run it" called "Nick: push a commit or re-run CI so dogfood-check runs with the approval-path label present."
+expect "ap dogfood skipped: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "ap dogfood missing: not merged" not_called "pr merge 20"
+expect "ap dogfood missing: tells Nick how to run it" called "Nick: push a commit or re-run CI so dogfood-check runs with the approval-path label present."
+expect "ap dogfood missing: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+new_world; pr 20 $S1 "approval-path"; checks $S1 check:completed:success gate:completed:success dogfood-check:completed:failure; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "ap dogfood failed: not merged" not_called "pr merge 20"
+expect "ap dogfood failed: tells Nick how to run it" called "Nick: push a commit or re-run CI so dogfood-check runs with the approval-path label present."
+expect "ap dogfood failed: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+new_world; pr 20 $S1 "approval-path"; ap_green $S1; labeled 20 2026-12-01T10:00:00Z
+jq '(.check_runs[] | select(.name == "dogfood-check") | .app.id) = 999' "$GH_STUB/checks-$S1.json" >"$GH_STUB/dogfood.json"
+mv "$GH_STUB/dogfood.json" "$GH_STUB/checks-$S1.json"
+run --authorized "20@$S1"
+expect "ap dogfood from another app: not merged" not_called "pr merge 20"
+expect "ap dogfood from another app: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+new_world; pr 20 $S1 "approval-path"; checks $S1 check:completed:success gate:completed:success dogfood-check:in_progress:; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1" --timeout 0
+expect "ap dogfood in progress: not merged" not_called "pr merge 20"
+expect "ap dogfood in progress: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
+new_world; pr 20 $S1 "approval-path"; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"
+ap_green $S1; green $S2; child $S2 $S1 $MT; labeled 20 2026-12-01T10:00:00Z
+run --authorized "20@$S1"
+expect "ap dogfood on old head only: final head checked" called "api --paginate repos/o/r/commits/$S2/check-runs"
+expect "ap dogfood on old head only: not merged" not_called "pr merge 20"
+expect "ap dogfood on old head only: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
 
 # 6. Behind branch: updated from main first, then merged on the new head.
 new_world; pr 10 $S1 ""; green $S1; echo 3 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"
@@ -321,7 +359,7 @@ run --authorized "20@$S3"
 expect "authorized other head: not merged" not_called "pr merge"
 expect "authorized other head: reported" grep -q "needs Nick" <<<"$out"
 # An authorized head that is behind main is updated; the child is covered.
-new_world; pr 20 $S1 "approval-path"; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"; green $S2
+new_world; pr 20 $S1 "approval-path"; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-20"; ap_green $S2
 child $S2 $S1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 labeled 20 2026-12-01T10:00:00Z
 run --authorized "20@$S1"
@@ -356,6 +394,7 @@ inject() { # inject MATCH DESCRIPTION
 inject "pr view" "pr view"
 inject "/compare/" "compare"
 inject "/check-runs" "check-runs"
+inject "/check-suites" "check-suites"
 inject "/timeline" "timeline"
 inject "required_status_checks" "protection"
 inject "/commits/$S1" "head commit"
@@ -372,6 +411,15 @@ expect "garbage check-runs: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; echo '{"message":"odd"}' >"$GH_STUB/checks-$S1.json"
 run
 expect "check-runs without check_runs: exit 1" test "$rc" = 1
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z; echo 'not json' >"$GH_STUB/suites-$S1.json"
+run
+expect "garbage check-suites: exit 1" test "$rc" = 1
+expect "garbage check-suites: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+echo '{"check_suites":[{"id":1,"created_at":"not-a-time"}]}' >"$GH_STUB/suites-$S1.json"
+run
+expect "bad check suite time: exit 1" test "$rc" = 1
+expect "bad check suite time: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; green $S1; echo '{"labels":[]}' >"$GH_STUB/timeline-10"
 run
 expect "garbage timeline: exit 1 and not merged" bash -c "[ $rc = 1 ] && ! grep -q 'pr merge' '$GH_STUB/calls.log'"
@@ -445,16 +493,22 @@ for bad in '"a[$(touch '"$tmp"'/pwned)]"' -1 1.5 '"x"' null; do
 done
 
 # 23. Follow-ups from the security re-review.
-# A commit made before the label but pushed after it: CI started after the label.
+# A suite created before the label proves the push even if runners start later.
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 echo '{"check_runs":[{"id":1,"name":"check","status":"completed","started_at":"2026-12-01T10:30:00Z","conclusion":"success"},{"id":2,"name":"gate","status":"completed","started_at":"2026-12-01T10:30:00Z","conclusion":"success"}]}' >"$GH_STUB/checks-$S1.json"
+suites $S1 2026-12-01T09:30:00Z
 run
-expect "late pushed, early committed: not merged" not_called "pr merge"
-expect "late pushed, early committed: says CI started after the label" called "first check run started"
-new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
-echo '{"check_runs":[{"id":1,"name":"check","status":"queued","started_at":null,"conclusion":null}]}' >"$GH_STUB/checks-$S1.json"
+expect "early suite, late runner: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+suites $S1 2026-12-01T10:30:00Z
 run
-expect "no check run started: not merged" not_called "pr merge"
+expect "suite created after label: not merged" not_called "pr merge"
+expect "suite created after label: says why" called "first check suite was created"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+echo '{"check_suites":[]}' >"$GH_STUB/suites-$S1.json"
+run
+expect "no check suites: not merged" not_called "pr merge"
+expect "no check suites: says why" called "No check suite exists"
 # An update-branch merge must come from web-flow and be verified.
 new_world; pr 10 $S1 ""; green $S1; echo 2 >"$GH_STUB/behind-$S1"; echo $S2 >"$GH_STUB/after-update-10"; green $S2; labeled 10 2026-12-01T10:00:00Z
 echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"},\"verification\":{\"verified\":true}},\"committer\":{\"login\":\"njdaniel\"},\"parents\":[{\"sha\":\"$S1\"},{\"sha\":\"$MT\"}]}" >"$GH_STUB/commit-$S2.json"
