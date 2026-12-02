@@ -85,6 +85,17 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    release (the run or a job of it): tag a new version. `attest` asserts the
    exact file set and `publish` verifies every attestation before it creates
    the release.
+
+   **One approval per release, Nick's: `android-sign`.** It is the only job
+   in the `release` environment (#2348). About 15 minutes after the tag push,
+   once the APK has built, it shows "Waiting for review". Nick approves it on
+   the run's page: **Review deployments**, tick `release`, then **Approve and
+   deploy**. GitHub also e-mails him. That approval releases the whole build:
+   `attest` needs `android-sign` and `publish` needs `attest`, so nothing is
+   published until he approves. Nick chose not to gate `publish` separately
+   (#2372, PR #2384 closed). Approve within 7 days: the artifacts are kept
+   that long, and a later approval fails on a missing artifact, which means a
+   new tag. Rejecting the job fails the run and creates no release.
 5. Sanity-check the artifacts (download one, `--version`, run against a temp
    db), note the dogfood-check run in the release notes, hand the draft to
    Nick to publish (a pre-release is already published: check its notes and tester checklist).
