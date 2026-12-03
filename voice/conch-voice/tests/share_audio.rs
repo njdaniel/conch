@@ -1406,6 +1406,59 @@ async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() 
     assert_eq!(rig.sdk.share_frames(), share);
 }
 
+/// Frames already in either native source's buffer at Leave are discarded, not drained to
+/// the room while the helper finishes its bounded shutdown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_flushes_mic_and_share_frames_buffered_at_leave() {
+    let world = ShareWorld::default();
+    world.play(1);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    rig.press_talk();
+    rig.until("microphone frames buffered at Leave", |rig| {
+        rig.sdk.mic_buffered() > 2
+    })
+    .await;
+    wait_for("share frames buffered at Leave", || {
+        rig.sdk.share_buffered() > 2
+    })
+    .await;
+
+    rig.send(&v3("leave", 3, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.mic_buffered(), 0);
+    assert_eq!(rig.sdk.share_buffered(), 0);
+    assert!(rig.sdk.mic_flushes() >= 1);
+    assert!(rig.sdk.share_flushes() >= 1);
+}
+
+/// A desktop share-stop just before Leave moves its synchronous SDK mute off the session
+/// loop: that mute cannot consume the helper's Leave deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn share_stop_before_leave_does_not_stall_leave_on_a_synchronous_mute() {
+    let world = ShareWorld::default();
+    world.play(1);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    rig.sdk.share_mute_takes(Duration::from_secs(3));
+
+    rig.send(&share_off(3));
+    let asked = Instant::now();
+    rig.send(&v3("leave", 4, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+    assert!(
+        asked.elapsed() < Duration::from_millis(2500),
+        "share-stop's synchronous mute stalled Leave: {:?}",
+        asked.elapsed()
+    );
+}
+
 /// A transient reconnect of the SDK closes the captures and says `not_connected`; the same
 /// room back captures again, on the same track, with its mute applied again after a
 /// republish. A full disconnect keeps nothing for the next connection.

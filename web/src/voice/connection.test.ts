@@ -3706,6 +3706,7 @@ const grantOk: CompanionGrantResult = {
 // the room's and conchd's, main's end, and the helper's deafen.
 function nativeCompanion(order: string[], answers: CompanionGrantResult[] = []) {
   const ends = new Set<(reason: CompanionEndReason) => void>();
+  const captureStops = new Set<() => void>();
   const deafs = new Set<() => void>();
   // held is main's record of a grant: like the real main, it refuses another
   // grant (elsewhere) until end clears it.
@@ -3738,6 +3739,12 @@ function nativeCompanion(order: string[], answers: CompanionGrantResult[] = []) 
         ends.delete(listener);
       };
     },
+    onStopCapture: (listener) => {
+      captureStops.add(listener);
+      return () => {
+        captureStops.delete(listener);
+      };
+    },
     deafened: () => state.deaf,
     onDeafened: (listener) => {
       deafs.add(listener);
@@ -3752,11 +3759,14 @@ function nativeCompanion(order: string[], answers: CompanionGrantResult[] = []) 
     end: (reason: CompanionEndReason) => {
       for (const l of [...ends]) l(reason);
     },
+    stopCapture: () => {
+      for (const l of [...captureStops]) l();
+    },
     deafen: (on: boolean) => {
       state.deaf = on;
       for (const l of [...deafs]) l();
     },
-    listening: () => ends.size + deafs.size,
+    listening: () => ends.size + captureStops.size + deafs.size,
   };
 }
 

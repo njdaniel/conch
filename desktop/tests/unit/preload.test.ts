@@ -17,6 +17,7 @@ import { createBridge, type Invoke } from '../../preload/bridge.ts';
 import {
   BRIDGE_FUNCTIONS,
   COMPANION_EVENTS,
+  COMPANION_STOP_CAPTURE,
   COMPANION_FUNCTIONS,
   INVITE_FUNCTIONS,
   NOTIFY_FUNCTIONS,
@@ -118,6 +119,7 @@ const named: Record<
   companionEnd: true,
   shareArm: true,
   onCompanion: true,
+  onCompanionStopCapture: true,
   updateState: true,
   updateRestart: true,
   onUpdateState: true,
@@ -133,14 +135,30 @@ describe('the preload', () => {
     expect(name).toBe('conchDesktop');
     expect(Object.isFrozen(api)).toBe(true);
     expect(Reflect.ownKeys(api).sort()).toEqual(Object.keys(named).sort());
-    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', ...COMPANION_FUNCTIONS, 'onCompanion', ...UPDATE_FUNCTIONS, 'onUpdateState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
+    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', ...COMPANION_FUNCTIONS, 'onCompanion', 'onCompanionStopCapture', ...UPDATE_FUNCTIONS, 'onUpdateState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
     for (const key of Reflect.ownKeys(api)) expect(typeof api[key as string], String(key)).toBe('function');
     for (const forbidden of ['ipcRenderer', 'invoke', 'send', 'on', 'sendSync', 'electron', 'require', 'process']) expect(forbidden in api).toBe(false);
     // It listens on the feed, voice, companion, notification, update and
     // invite channels, and passes on the message, not the event.
-    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, UPDATE_EVENTS, INVITE_EVENTS]);
+    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, COMPANION_STOP_CAPTURE, UPDATE_EVENTS, INVITE_EVENTS]);
     // No exposed or invoked name says press, release, transmit, gate or ptt.
     for (const name of [...Reflect.ownKeys(api).map(String), ...INVOKED_FUNCTIONS]) expect(name).not.toMatch(/press|release|transmit|gate|ptt/i);
+  });
+
+  it('exposes exactly one fixed argument-free capture-stop command, and no new page-invoked command', () => {
+    let deliver: (message: unknown) => void = () => undefined;
+    const bridge = createBridge(() => Promise.resolve({ ok: true, value: true }), noListen, noListen, noListen, noListen, undefined, noListen, noListen, (callback) => {
+      deliver = callback;
+    });
+    const stop = vi.fn();
+    const off = bridge.onCompanionStopCapture(stop);
+    deliver(undefined);
+    expect(stop.mock.calls).toEqual([[]]);
+    expect(COMPANION_STOP_CAPTURE).toBe('conch:companion-stop-capture');
+    expect(COMPANION_FUNCTIONS).toEqual(['companionGrant', 'companionEnd', 'shareArm']);
+    off();
+    deliver(undefined);
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it('sends each function on its own channel with its arguments and unwraps the answer', async () => {

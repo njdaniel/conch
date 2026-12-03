@@ -254,6 +254,8 @@ pub struct ShareAudio<R: RoomHandle> {
     mute_flag: Arc<AtomicBool>,
     /// Closed by Leave, checked at every frame's send boundary.
     leave_flag: Arc<AtomicBool>,
+    /// The atomic Leave gate and the lock under which the SDK handoff begins.
+    leave_lock: crate::transmit::TrackLock,
     /// Closed by Leave, watched before every frame and while its send is in flight.
     leaving: watch::Sender<bool>,
     /// The application name of the request in force, while one is.
@@ -282,6 +284,8 @@ impl<R: RoomHandle> ShareAudio<R> {
     pub fn new(source: ShareSource) -> Self {
         let (reporting, reports) = mpsc::unbounded_channel();
         let (leaving, _) = watch::channel(false);
+        let leave_lock = crate::transmit::TrackLock::new();
+        leave_lock.reopen();
         Self {
             source,
             status: Status::Off,
@@ -289,6 +293,7 @@ impl<R: RoomHandle> ShareAudio<R> {
             revoked_while_publishing: false,
             mute_flag: Arc::default(),
             leave_flag: Arc::default(),
+            leave_lock,
             leaving,
             wanted: None,
             track: None,
@@ -470,11 +475,7 @@ impl<R: RoomHandle> ShareAudio<R> {
         // A publish still under way is let go of: its task takes back what it publishes.
         if let Some(track) = self.track.take() {
             // Silent at once, before anything else.
-            track.mute();
-            track.disable();
-            if unpublish {
-                tokio::spawn(unpublish_within(track));
-            }
+            tokio::spawn(stop_track(track, unpublish));
         }
         self.frames = None;
         if let Some(feeder) = self.feeder.take() {
@@ -606,12 +607,14 @@ impl<R: RoomHandle> ShareAudio<R> {
                 if self.muted {
                     track.mute();
                 }
+                self.leave_lock.on_close(feed.leave_handle());
                 let (frames, feeding) = mpsc::channel(FRAME_QUEUE);
                 self.feeder = Some(tokio::spawn(feed_mix(
                     feed,
                     feeding,
                     Arc::clone(&self.mute_flag),
                     Arc::clone(&self.leave_flag),
+                    self.leave_lock.clone(),
                     self.leaving.subscribe(),
                 )));
                 self.frames = Some(frames);
@@ -797,6 +800,7 @@ impl<R: RoomHandle> ShareAudio<R> {
 
     /// The session is leaving, or its owner is gone: everything closes.
     pub fn leave(&mut self) {
+        self.leave_lock.close();
         self.leave_flag.store(true, Ordering::SeqCst);
         self.leaving.send_replace(true);
         self.wanted = None;
@@ -863,6 +867,28 @@ async fn unpublish_within<T: ShareAudioTrack>(track: T) {
     }
 }
 
+/// Mutes and disables on a bounded blocking task, then unpublishes if asked. The session
+/// loop never waits for a synchronous SDK call while a share-stop and Leave arrive together.
+async fn stop_track<T: ShareAudioTrack>(track: T, unpublish: bool) {
+    let silenced = tokio::task::spawn_blocking(move || {
+        track.mute();
+        track.disable();
+        track
+    });
+    match tokio::time::timeout(UNPUBLISH_LIMIT, silenced).await {
+        Ok(Ok(track)) => {
+            if unpublish {
+                unpublish_within(track).await;
+            }
+        }
+        Ok(Err(_)) => log::warn!("share audio: the track's mute or disable was interrupted"),
+        Err(_) => log::warn!(
+            "share audio: the track's mute or disable took longer than {} ms",
+            UNPUBLISH_LIMIT.as_millis()
+        ),
+    }
+}
+
 /// Hands each mixed frame to the track's audio source, until the engine and the share let go
 /// of the queue. While the share is muted nothing is handed over: the frame is taken from the
 /// queue, so that the engine is never held up, and let go.
@@ -871,6 +897,7 @@ async fn feed_mix<F: ShareAudioFeed>(
     mut frames: mpsc::Receiver<StereoFrame>,
     muted: Arc<AtomicBool>,
     leave_flag: Arc<AtomicBool>,
+    leave_lock: crate::transmit::TrackLock,
     mut leaving: watch::Receiver<bool>,
 ) {
     while let Some(frame) = frames.recv().await {
@@ -887,7 +914,7 @@ async fn feed_mix<F: ShareAudioFeed>(
                         break;
                     }
                 }
-                () = feed.send(&frame, leave_flag.as_ref()) => {}
+                () = feed.send(&frame, &leave_lock) => {}
             }
         }
     }
@@ -961,8 +988,8 @@ mod tests {
     }
 
     impl ShareAudioFeed for Feed {
-        async fn send(&mut self, _frame: &StereoFrame, leaving: &AtomicBool) {
-            if !leaving.load(Ordering::SeqCst) {
+        async fn send(&mut self, _frame: &StereoFrame, leaving: &crate::transmit::TrackLock) {
+            if !leaving.is_closed() {
                 self.0.lock().unwrap().frames += 1;
             }
         }
@@ -975,7 +1002,8 @@ mod tests {
         fn disable(&self) {}
     }
     impl MicFeed for NoMic {
-        async fn send(&mut self, _frame: conch_voice_audio::GatedFrame<'_>) {}
+        async fn send(&mut self, _frame: conch_voice_audio::GatedFrame<'_>, _leaving: &AtomicBool) {
+        }
     }
 
     impl RoomHandle for Room {

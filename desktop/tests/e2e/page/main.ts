@@ -64,6 +64,7 @@ const restored = restore();
 
 const rooms: LiveKitRoom[] = [];
 const peerConnections: RTCPeerConnection[] = [];
+const sentHighWater = new WeakMap<RTCPeerConnection, { video: number; audio: number }>();
 const PeerConnection = window.RTCPeerConnection;
 const countedPeerConnection = function (this: unknown, ...args: ConstructorParameters<typeof RTCPeerConnection>) {
   const pc = new PeerConnection(...args);
@@ -102,6 +103,7 @@ navigator.mediaDevices.getDisplayMedia = async (options?: DisplayMediaStreamOpti
 };
 
 const endListeners = new Set<(reason: CompanionEndReason) => void>();
+const captureStopListeners = new Set<() => void>();
 
 const companion: CompanionEnv = {
   grant: (channel) => window.__bridge.grant(channel),
@@ -111,6 +113,12 @@ const companion: CompanionEnv = {
     endListeners.add(listener);
     return () => {
       endListeners.delete(listener);
+    };
+  },
+  onStopCapture: (listener) => {
+    captureStopListeners.add(listener);
+    return () => {
+      captureStopListeners.delete(listener);
     };
   },
   deafened: () => false,
@@ -201,6 +209,10 @@ class CompanionPage {
     for (const listener of [...endListeners]) listener(reason);
   }
 
+  mainStopCapture(): void {
+    for (const listener of [...captureStopListeners]) listener();
+  }
+
   captureStates(): string[] {
     return captureTracks.map((track) => track.readyState);
   }
@@ -209,13 +221,23 @@ class CompanionPage {
     let video = 0;
     let audio = 0;
     for (const pc of peerConnections) {
-      if (pc.signalingState === 'closed') continue;
-      (await pc.getStats()).forEach((report: { type: string; kind?: string; mediaType?: string; framesSent?: number }) => {
-        if (report.type !== 'outbound-rtp') return;
-        const kind = report.kind ?? report.mediaType;
-        if (kind === 'video') video += report.framesSent ?? 0;
-        if (kind === 'audio') audio += report.framesSent ?? 0;
-      });
+      const previous = sentHighWater.get(pc) ?? { video: 0, audio: 0 };
+      let reportedVideo = 0;
+      let reportedAudio = 0;
+      if (pc.signalingState !== 'closed') {
+        (await pc.getStats()).forEach((report: { type: string; kind?: string; mediaType?: string; framesSent?: number; packetsSent?: number }) => {
+          if (report.type !== 'outbound-rtp') return;
+          const kind = report.kind ?? report.mediaType;
+          if (kind === 'video') reportedVideo += report.framesSent ?? 0;
+          if (kind === 'audio') reportedAudio += report.packetsSent ?? 0;
+        });
+      }
+      // Unpublish can remove the live stats: the high-water mark proves that
+      // nothing more was sent, rather than making the counter look reset.
+      const current = { video: Math.max(previous.video, reportedVideo), audio: Math.max(previous.audio, reportedAudio) };
+      sentHighWater.set(pc, current);
+      video += current.video;
+      audio += current.audio;
     }
     return { video, audio };
   }

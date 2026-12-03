@@ -493,6 +493,7 @@ impl conch_voice::sdk::MicFeed for CountingFeed {
     fn send(
         &mut self,
         _frame: conch_voice_audio::GatedFrame<'_>,
+        _leaving: &std::sync::atomic::AtomicBool,
     ) -> impl std::future::Future<Output = ()> + Send {
         self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         async {}

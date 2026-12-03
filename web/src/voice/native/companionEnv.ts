@@ -18,6 +18,7 @@ export function companionEnv(source: NativeVoice | undefined): CompanionEnv | un
       companion.onEnd((event) => {
         listener(event.reason);
       }),
+    onStopCapture: (listener) => companion.onStopCapture(listener),
     deafened: () => source.snapshot().helper?.deafened === true,
     onDeafened: (listener) => source.subscribe(listener),
   };

@@ -174,6 +174,7 @@ class Desk {
   page: Page | null = null;
   deliverEnds = true;
   removeGate: Promise<void> | null = null;
+  leaveFrames: { readonly video: number; readonly audio: number } | null = null;
 
   // The person this desktop is (A unless the owner was made for another).
   readonly who: Who;
@@ -212,8 +213,13 @@ class Desk {
       contents: () => this.contents,
       stopCapture: () => {
         void this.page
-          ?.evaluate(() => {
-            (window as unknown as { __conchStopScreenCapture?: () => void }).__conchStopScreenCapture?.();
+          ?.evaluate(async () => {
+            const atLeave = await window.companionPage.sentFrames();
+            window.companionPage.mainStopCapture();
+            return atLeave;
+          })
+          .then((atLeave) => {
+            this.leaveFrames = atLeave;
           })
           .catch(() => undefined);
       },
@@ -593,7 +599,11 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     await a.open();
     expect(await a.setQuality({ resolution: '1080p', frameRate: 60 })).toEqual({ resolution: '1080p', frameRate: 60 });
     await startShare(a);
-    const readout = await a.readout();
+    let readout: { readonly asked: string; readonly sending: string | null } = { asked: '', sending: null };
+    await eventually(async () => {
+      readout = await a.readout();
+      return readout.sending !== null;
+    }, 20_000, 'the companion stats to produce a Sending line');
     expect(readout.asked).toBe('Asked 1080p · 60 fps');
     expect(readout.sending, 'the companion’s stats give a Sending line').toMatch(/^\d+×\d+ · \d+ fps/);
     note('1080p60 readout checked');
@@ -712,10 +722,12 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
       releaseRemoval = resolve;
     });
     const ending = a.companion.end('leave');
+    await eventually(() => Promise.resolve(a.leaveFrames !== null), 5_000, 'main to deliver Leave before the direct stop unpublishes');
+    const atLeave = a.leaveFrames;
+    if (atLeave === null) throw new Error('main did not record the counters at Leave');
     await eventually(async () => (await a.captureStates()).every((state) => state === 'ended'), 5_000, 'main to stop every captured track directly');
     expect(await a.captureStates(), 'main stopped every captured track directly').toEqual(['ended']);
     await eventually(async () => (await a.facts()).publications.every((p) => !p.local), 5_000, 'the direct stop to unpublish every local source');
-    const atLeave = await a.sentFrames();
     await sleep(500);
     expect(await a.sentFrames(), 'screen video or audio sent after Leave').toEqual(atLeave);
     releaseRemoval();

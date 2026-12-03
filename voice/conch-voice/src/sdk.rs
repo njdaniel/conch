@@ -26,13 +26,18 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use conch_voice_api::Secret;
 use conch_voice_audio::{Frame, GatedFrame, StereoFrame};
 
 use crate::livekit::Subscription;
+use crate::transmit::TrackLock;
 use tokio::sync::mpsc;
+
+/// Flushes an audio source without waiting for its feeder or an SDK handoff.
+pub type LeaveFeed = Arc<dyn Fn() + Send + Sync + 'static>;
 
 /// Why the SDK says a connection ended (the second table of the design note's §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -223,11 +228,13 @@ pub trait ShareAudioFeed: Send + 'static {
     /// Hands one stereo frame of the mix to the track's audio source.
     /// Hands one stereo frame of the mix to the track's audio source unless `leaving` is
     /// set. Implementations check that flag again at the handover itself.
-    fn send(
-        &mut self,
-        frame: &StereoFrame,
-        leaving: &AtomicBool,
-    ) -> impl Future<Output = ()> + Send;
+    fn send(&mut self, frame: &StereoFrame, leaving: &TrackLock)
+    -> impl Future<Output = ()> + Send;
+
+    /// Discards buffered audio at Leave, independently of the feeder's task.
+    fn leave_handle(&self) -> LeaveFeed {
+        Arc::new(|| {})
+    }
 }
 
 /// The published microphone track: the layer `conchd` observes. It is not the guarantee
@@ -253,5 +260,14 @@ pub trait MicFeed: Send + 'static {
     /// what follows may only wait for the SDK. The transmit task makes the call and that
     /// poll under the lock a mute takes (`transmit::TrackLock`), which is what keeps every
     /// frame ahead of the mute after it.
-    fn send(&mut self, frame: GatedFrame<'_>) -> impl Future<Output = ()> + Send;
+    fn send(
+        &mut self,
+        frame: GatedFrame<'_>,
+        leaving: &AtomicBool,
+    ) -> impl Future<Output = ()> + Send;
+
+    /// Discards buffered audio at Leave, independently of the transmit task.
+    fn leave_handle(&self) -> LeaveFeed {
+        Arc::new(|| {})
+    }
 }

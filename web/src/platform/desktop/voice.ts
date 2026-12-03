@@ -38,7 +38,7 @@ const unsupported = { ok: false, error: 'unsupported' } as const;
 const failed = { ok: false, error: 'failed' } as const;
 
 // The companion half of the bridge, when the preload offers all of it.
-const COMPANION_METHODS = ['companionGrant', 'shareArm', 'companionEnd', 'onCompanion'] as const;
+const COMPANION_METHODS = ['companionGrant', 'shareArm', 'companionEnd', 'onCompanion', 'onCompanionStopCapture'] as const;
 
 function companionBridge(whole: object | undefined): DesktopCompanionBridge | undefined {
   if (whole === undefined) return undefined;
@@ -98,6 +98,15 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
       if (b === undefined) return () => undefined;
       try {
         return b.onCompanion(listener);
+      } catch {
+        return () => undefined;
+      }
+    },
+    onStopCapture(listener) {
+      const b = companionBridge(get());
+      if (b === undefined) return () => undefined;
+      try {
+        return b.onCompanionStopCapture(listener);
       } catch {
         return () => undefined;
       }

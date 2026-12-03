@@ -71,8 +71,8 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -89,7 +89,7 @@ use tokio::time::Instant;
 
 use crate::echo::EchoCanceller;
 use crate::pace::Pace;
-use crate::sdk::MicFeed;
+use crate::sdk::{LeaveFeed, MicFeed};
 
 /// A microphone source that can be moved into the task.
 pub type BoxedMic = Box<dyn MicSource + Send>;
@@ -221,36 +221,91 @@ impl<F> Transmitter<F> {
 ///
 /// It starts closed, as a track is muted straight after it is published.
 #[derive(Clone)]
-pub struct TrackLock(Arc<Mutex<bool>>);
+pub struct TrackLock(Arc<TrackLockInner>);
+
+struct TrackLockInner {
+    open: Mutex<bool>,
+    closed: Arc<AtomicBool>,
+    on_close: Mutex<Option<LeaveFeed>>,
+}
+
+impl Default for TrackLock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 impl TrackLock {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new(false)))
+    pub fn new() -> Self {
+        Self(Arc::new(TrackLockInner {
+            open: Mutex::new(false),
+            closed: Arc::new(AtomicBool::new(false)),
+            on_close: Mutex::new(None),
+        }))
     }
 
-    /// No frame is handed over from now on. If one is being handed over, this waits until
-    /// it has been: no longer than the SDK's first poll of it, which hands it over and
-    /// returns. Call it before muting the track.
+    /// No frame is handed over from now on. If one is being handed over, the atomic gate
+    /// closes without waiting for the SDK's first poll, and its buffered source is flushed.
+    /// Call it before muting the track.
     pub fn close(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.closed.store(true, Ordering::SeqCst);
+        match self.0.open.try_lock() {
+            Ok(mut open) => *open = false,
+            Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner() = false,
+            Err(TryLockError::WouldBlock) => {}
+        }
+        let flush = self
+            .0
+            .on_close
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(flush) = flush {
+            flush();
+        }
+    }
+
+    /// Registers the source buffer to flush whenever this gate closes.
+    pub fn on_close(&self, flush: LeaveFeed) {
+        *self
+            .0
+            .on_close
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(flush);
     }
 
     /// Frames may be handed over again. Call it after unmuting the track, and before the
     /// gate is told to open. The session loop calls it when carrying out an open command.
     /// It is also public for tests that drive a transmitter with no session.
     pub fn reopen(&self) {
-        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        *self.0.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.0.closed.store(false, Ordering::SeqCst);
+    }
+
+    /// The closed flag a feed checks again after a stalled SDK call.
+    #[must_use]
+    pub fn closed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.0.closed)
+    }
+
+    /// Whether Leave or a mute has closed the handoff gate.
+    #[must_use]
+    pub fn is_closed(&self) -> bool {
+        self.0.closed.load(Ordering::SeqCst)
     }
 
     /// Hands a frame over, if the lock is open: `send` is called, and what it returns polled
     /// once, under the lock, and the rest of it is waited for after. Says whether the frame
     /// was handed over.
-    async fn hand_over<S: Future<Output = ()>>(&self, send: impl FnOnce() -> S) -> bool {
+    pub async fn hand_over<S: Future<Output = ()>>(&self, send: impl FnOnce() -> S) -> bool {
+        if self.is_closed() {
+            return false;
+        }
         let mut send = Some(send);
         let mut sending = pin!(None::<S>);
         let first = std::future::poll_fn(|cx| {
-            let open = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-            if !*open {
+            let open = self.0.open.lock().unwrap_or_else(PoisonError::into_inner);
+            if !*open || self.is_closed() {
                 return Poll::Ready(None);
             }
             if let Some(send) = send.take() {
@@ -829,7 +884,12 @@ impl<F: MicFeed> Task<F> {
         if let (Some(frame), Some(feed)) = (gated.frame(), self.feed.as_mut()) {
             // The only call of `MicFeed::send` in this crate, handed over under the lock a
             // mute takes.
-            if self.track_lock.hand_over(|| feed.send(frame)).await {
+            let leaving = self.track_lock.closed();
+            if self
+                .track_lock
+                .hand_over(|| feed.send(frame, leaving.as_ref()))
+                .await
+            {
                 self.frames_sent.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1000,7 +1060,11 @@ mod tests {
     }
 
     impl MicFeed for Record {
-        fn send(&mut self, frame: GatedFrame<'_>) -> impl std::future::Future<Output = ()> + Send {
+        fn send(
+            &mut self,
+            frame: GatedFrame<'_>,
+            _leaving: &AtomicBool,
+        ) -> impl std::future::Future<Output = ()> + Send {
             self.0.lock().unwrap().push(*frame.samples());
             async {}
         }
@@ -1289,7 +1353,11 @@ mod tests {
     }
 
     impl MicFeed for Levels {
-        fn send(&mut self, frame: GatedFrame<'_>) -> impl std::future::Future<Output = ()> + Send {
+        fn send(
+            &mut self,
+            frame: GatedFrame<'_>,
+            _leaving: &AtomicBool,
+        ) -> impl std::future::Future<Output = ()> + Send {
             let samples = frame.samples();
             let energy: f32 = samples.iter().map(|s| s * s).sum();
             self.0
@@ -1553,10 +1621,10 @@ mod tests {
     }
 
     /// Issue #631. A frame the gate has let through can be held up on its way into the track,
-    /// on a thread the system took away, while the session loop mutes: the mute waits for
-    /// it, and no frame is handed over once the mute has begun.
+    /// on a thread the system took away, while the session loop mutes: the mute does not wait
+    /// for it, and no new frame is handed over once the mute has begun.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_mute_comes_after_a_frame_being_handed_over_and_before_any_other() {
+    async fn a_mute_does_not_wait_for_a_frame_being_handed_over_and_blocks_any_other() {
         let lock = open_lock();
         let order = Arc::new(Mutex::new(Vec::new()));
         let (reached, at_sdk) = std::sync::mpsc::channel();
@@ -1584,21 +1652,25 @@ mod tests {
             }
         });
         std::thread::sleep(Duration::from_millis(50));
-        assert!(order.lock().unwrap().is_empty(), "the mute did not wait");
-        let_go.send(()).unwrap();
+        assert_eq!(
+            *order.lock().unwrap(),
+            ["mute"],
+            "the mute waited for the SDK handoff"
+        );
         muting.join().unwrap();
+        let_go.send(()).unwrap();
         assert!(handing.await.unwrap(), "the frame was handed over");
-        assert_eq!(*order.lock().unwrap(), ["frame", "mute"]);
+        assert_eq!(*order.lock().unwrap(), ["mute", "frame"]);
 
         // Once closed, a frame is not handed over at all: its send is never polled.
         let late = || async { order.lock().unwrap().push("late frame") };
         assert!(!lock.hand_over(late).await);
-        assert_eq!(*order.lock().unwrap(), ["frame", "mute"]);
+        assert_eq!(*order.lock().unwrap(), ["mute", "frame"]);
         // Until the track is unmuted again.
         lock.reopen();
         let next = || async { order.lock().unwrap().push("next press") };
         assert!(lock.hand_over(next).await);
-        assert_eq!(*order.lock().unwrap(), ["frame", "mute", "next press"]);
+        assert_eq!(*order.lock().unwrap(), ["mute", "frame", "next press"]);
     }
 
     /// The task drops a frame the gate let through once the lock is closed, and counts it

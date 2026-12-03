@@ -202,6 +202,8 @@ export interface NativeCompanion {
   // leave, helper loss, renewal, lock, suspend, sign-out, crash. Returns the
   // function that stops listening.
   onEnd(listener: (event: CompanionEvent) => void): () => void;
+  // Main's argument-free command to stop capture before its end event.
+  onStopCapture(listener: () => void): () => void;
 }
 
 // The Linux screen share's sound (issue #1854), over the bridge's five

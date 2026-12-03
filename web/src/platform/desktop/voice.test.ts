@@ -124,6 +124,7 @@ describe('createNativeVoice companion (issue #1581)', () => {
         listener = l;
         return off;
       }),
+      onCompanionStopCapture: vi.fn(() => off),
     } satisfies DesktopCompanionBridge;
     return { b: { ...f.b, ...c }, c, off, push: (event: CompanionEvent) => listener?.(event) };
   }

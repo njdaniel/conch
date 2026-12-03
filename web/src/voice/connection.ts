@@ -460,6 +460,7 @@ export interface CompanionEnv {
   // invisible outside the page.
   readonly end: (why?: CompanionPageEnd) => Promise<unknown>;
   readonly onEnd: (listener: (reason: CompanionEndReason) => void) => () => void;
+  readonly onStopCapture: (listener: () => void) => () => void;
   readonly deafened: () => boolean;
   readonly onDeafened: (listener: () => void) => () => void;
 }
@@ -1056,6 +1057,9 @@ export class VoiceClient {
     this.companionOffs = [
       c.onEnd((reason) => {
         this.companionEnded(reason);
+      }),
+      c.onStopCapture(() => {
+        void this.share.stop('left');
       }),
       c.onDeafened(() => {
         this.setDeafened(c.deafened());

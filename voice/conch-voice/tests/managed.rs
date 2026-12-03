@@ -923,13 +923,24 @@ async fn a_frame_on_its_way_into_the_track_at_leave_never_follows_the_mute() {
         );
         std::thread::sleep(Duration::from_millis(1));
     }
+    let at_leave = rig.sdk.frames();
     rig.send(&ManagedRig::command("leave", 2, json!({})));
     std::thread::sleep(Duration::from_millis(50));
+    let exited = tokio::time::timeout(Duration::from_millis(1800), rig.exit_code()).await;
     hold.release();
 
-    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(
+        exited.expect("Leave waited for the SDK handoff it had already cut off"),
+        0
+    );
+    assert_eq!(rig.sdk.frames(), at_leave, "the held frame followed Leave");
     assert_eq!(rig.sdk.frames_while_muted(), 0);
     assert!(!rig.sdk.is_muted());
+    rig.until("the final stopped state", |rig| {
+        rig.state()
+            .is_some_and(|last| last.phase == VoiceControlPhase::Stopped)
+    })
+    .await;
     let last = rig.state().unwrap();
     assert_eq!(
         (last.phase, last.reason),

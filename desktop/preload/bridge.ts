@@ -211,6 +211,7 @@ export function createBridge(
   sync: Sync = () => ({ ok: false, kind: 'refused' }),
   listenUpdate: Listen = () => undefined,
   listenInvite: Listen = () => undefined,
+  listenCompanionStopCapture: Listen = () => undefined,
 ): Readonly<ExposedDesktopBridge> {
   const call =
     <T>(name: InvokedFunction) =>
@@ -308,6 +309,25 @@ export function createBridge(
     companionListeners.add(listener);
     return () => {
       companionListeners.delete(listener);
+    };
+  };
+  // The fixed capture-stop command has no payload to validate or forward.
+  const captureStopListeners = new Set<() => void>();
+  listenCompanionStopCapture(() => {
+    for (const listener of [...captureStopListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+  });
+  const onCompanionStopCapture = (listener: () => void): Unsubscribe => {
+    captureStopListeners.add(listener);
+    return () => {
+      captureStopListeners.delete(listener);
     };
   };
   const onNotification = (listener: (event: NotificationClick) => void): Unsubscribe => {
@@ -463,6 +483,7 @@ export function createBridge(
     companionEnd: call('companionEnd'),
     shareArm: call('shareArm'),
     onCompanion,
+    onCompanionStopCapture,
     // The installed files replaced under the running app (issue #1600).
     updateState: call('updateState'),
     updateRestart: call('updateRestart'),

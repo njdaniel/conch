@@ -724,7 +724,10 @@ pub struct LiveKitFeed {
 impl MicFeed for LiveKitFeed {
     /// The one place audio is handed to the SDK. Its only caller is the transmit task
     /// (`transmit.rs`), which has the frame from the gate.
-    async fn send(&mut self, frame: GatedFrame<'_>) {
+    async fn send(&mut self, frame: GatedFrame<'_>, leaving: &AtomicBool) {
+        if leaving.load(Ordering::SeqCst) {
+            return;
+        }
         for (out, sample) in self.samples.iter_mut().zip(frame.samples()) {
             // Truncation is the point: the product is within an i16 after the clamp.
             *out = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
@@ -739,7 +742,12 @@ impl MicFeed for LiveKitFeed {
         // handed over in the first poll, as `MicFeed::send` requires: checked against
         // libwebrtc 0.3.51's `capture_frame` (one chunk while `SOURCE_QUEUE_MS` holds a
         // frame). Check it again whenever `scripts/voice-pins.sh` moves the SDK.
-        match self.source.capture_frame(&frame).await {
+        let captured = self.source.capture_frame(&frame).await;
+        if leaving.load(Ordering::SeqCst) {
+            self.source.clear_buffer();
+            return;
+        }
+        match captured {
             Ok(()) => self.failed = false,
             Err(error) if !self.failed => {
                 self.failed = true;
@@ -751,6 +759,11 @@ impl MicFeed for LiveKitFeed {
             }
             Err(_) => {}
         }
+    }
+
+    fn leave_handle(&self) -> crate::sdk::LeaveFeed {
+        let source = self.source.clone();
+        Arc::new(move || source.clear_buffer())
     }
 }
 
@@ -841,7 +854,10 @@ pub struct LiveKitShareFeed {
 
 impl ShareAudioFeed for LiveKitShareFeed {
     /// The one place the share's mix is handed to the SDK.
-    async fn send(&mut self, frame: &StereoFrame, leaving: &AtomicBool) {
+    async fn send(&mut self, frame: &StereoFrame, leaving: &crate::transmit::TrackLock) {
+        if leaving.is_closed() {
+            return;
+        }
         for (out, sample) in self.samples.iter_mut().zip(frame) {
             // Truncation is the point: the product is within an i16 after the clamp.
             *out = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
@@ -852,10 +868,20 @@ impl ShareAudioFeed for LiveKitShareFeed {
             num_channels: SHARE_CHANNELS,
             samples_per_channel: FRAME_LEN as u32,
         };
-        if leaving.load(Ordering::SeqCst) {
+        let mut captured = Ok(());
+        let handed = leaving
+            .hand_over(|| async {
+                captured = self.source.capture_frame(&frame).await;
+            })
+            .await;
+        if !handed {
             return;
         }
-        match self.source.capture_frame(&frame).await {
+        if leaving.is_closed() {
+            self.source.clear_buffer();
+            return;
+        }
+        match captured {
             Ok(()) => self.failed = false,
             Err(error) if !self.failed => {
                 self.failed = true;
@@ -867,6 +893,11 @@ impl ShareAudioFeed for LiveKitShareFeed {
             }
             Err(_) => {}
         }
+    }
+
+    fn leave_handle(&self) -> crate::sdk::LeaveFeed {
+        let source = self.source.clone();
+        Arc::new(move || source.clear_buffer())
     }
 }
 
