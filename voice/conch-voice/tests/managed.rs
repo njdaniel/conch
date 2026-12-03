@@ -644,6 +644,65 @@ async fn leave_then_the_end_of_input_in_the_same_tick_lets_the_room_close_finish
     assert_eq!(last.reason, Some(VoiceControlReason::Left));
 }
 
+/// Issue #2449: a full reconnect may already be closing the old SDK session. Leave must not
+/// race that close and exit before either close has told LiveKit; it waits for the settled
+/// room, then for that room's close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_during_sdk_reconnect_waits_for_the_settled_room_and_its_close() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !rig.has_ended(),
+        "Leave finished while the SDK was reconnecting"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 0, "the reconnect was raced");
+
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(
+        rig.sdk.closed(),
+        1,
+        "the settled room close was not awaited"
+    );
+    let last = rig.state().unwrap();
+    assert_eq!(last.phase, VoiceControlPhase::Stopped);
+    assert_eq!(last.reason, Some(VoiceControlReason::Left));
+}
+
+/// A reconnect that never settles does not hold Leave open: after the bounded settle wait,
+/// the room close still runs to its end before the helper reports stopped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_during_a_reconnect_that_never_settles_is_bounded_and_closes() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    let asked = Instant::now();
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
+    let exited = asked.elapsed();
+    assert!(
+        exited >= conch_voice::managed::ROOM_LIMIT,
+        "ended early: {exited:?}"
+    );
+    assert!(
+        exited < Duration::from_millis(VOICE_CONTROL_LEAVE_EXIT_MS),
+        "ended late: {exited:?}"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(rig.sdk.closed(), 1, "the room close was not awaited");
+}
+
 /// The end of input with no `leave` is owner loss: the room step is cut at 1 s, the
 /// abandoned leave is logged, and the process ends within the owner-loss bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

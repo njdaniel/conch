@@ -832,6 +832,27 @@ async fn abandon_if_late<F: Future>(limit: Duration, step: F) {
     }
 }
 
+/// Gives an SDK reconnect a bounded chance to settle before Leave closes the room. A full
+/// reconnect can already hold the engine task and be closing its old session: closing here
+/// then returns without waiting for that close, and process exit can cancel its LiveKit Leave
+/// (#2449). Once `Reconnected` arrives the engine task is back and `close` waits for the send.
+async fn reconnect_settled<T: Transport>(live: &mut Live<T>, limit: Duration) {
+    if live.reconnecting_since.is_none() {
+        return;
+    }
+    let deadline = Instant::now() + limit;
+    loop {
+        match tokio::time::timeout_at(deadline, live.events.recv()).await {
+            Ok(Some(SdkEvent::Reconnected)) => {
+                live.reconnecting_since = None;
+                return;
+            }
+            Ok(Some(SdkEvent::Disconnected(_))) | Ok(None) | Err(_) => return,
+            Ok(Some(_)) => {}
+        }
+    }
+}
+
 async fn sleep_until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
@@ -2231,6 +2252,9 @@ impl<T: Transport> Session<T> {
         self.transmitter.send(TxCommand::CloseMicrophone);
         self.mute_track();
 
+        if let Some(live) = self.live.as_mut() {
+            reconnect_settled(live, self.timings.close_limit.min(ROOM_LIMIT)).await;
+        }
         let live = self.live.take();
         let close_limit = self.timings.close_limit;
         let attempt_limit = self.timings.attempt_limit;
@@ -2333,7 +2357,8 @@ impl<T: Transport> Session<T> {
         let room_left = AtomicBool::new(false);
         let joined_during_shutdown = Notify::new();
         let left = async {
-            if let Some(live) = live {
+            if let Some(mut live) = live {
+                reconnect_settled(&mut live, ROOM_LIMIT).await;
                 abandon_if_late(ROOM_LIMIT, live.room.close()).await;
             }
             match phase {
