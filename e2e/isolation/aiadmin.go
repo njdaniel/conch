@@ -116,6 +116,9 @@ func (w *world) aiAdminPhase() (direct, door int, err error) {
 	if err := w.actAsCannotEscalateRow(admin); err != nil {
 		return direct, door, err
 	}
+	if err := w.checkAIAdminRecoveryHandoff(admin, approvals.Channel.Name); err != nil {
+		return direct, door, fmt.Errorf("approved recovery handoff: %w", err)
+	}
 	return direct, door, nil
 }
 

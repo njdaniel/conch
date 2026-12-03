@@ -59,13 +59,13 @@ func settings(r schema.PutJoinSettingsRequestV1) func(*world) schema.PutJoinSett
 
 func tryGuest(want answer) tryEntry {
 	return tryEntry{what: "joins as a guest at the bare address", want: want, do: func(w *world, from api) (int, []byte, error) {
-		return w.entry(from, http.MethodPost, "/v1/join/guest", schema.JoinGuestRequestV1{Label: "Lee"})
+		return w.entry(from, "/v1/join/guest", schema.JoinGuestRequestV1{Label: "Lee"})
 	}}
 }
 
 func tryInviteGuest(mode schema.InviteJoinMode, want answer) tryEntry {
 	return tryEntry{what: "joins as a guest through the " + string(mode) + " invite", want: want, do: func(w *world, from api) (int, []byte, error) {
-		return w.entry(from, http.MethodPost, "/v1/invites/redeem-guest", schema.RedeemInviteGuestRequestV1{Code: w.p.invites[mode].code, Label: "Lee"})
+		return w.entry(from, "/v1/invites/redeem-guest", schema.RedeemInviteGuestRequestV1{Code: w.p.invites[mode].code, Label: "Lee"})
 	}}
 }
 
@@ -99,13 +99,13 @@ func tryPrivateOpenChannel() tryEntry {
 
 func tryAccount(want answer) tryEntry {
 	return tryEntry{what: "creates an account at the bare address", want: want, do: func(w *world, from api) (int, []byte, error) {
-		return w.entry(from, http.MethodPost, "/v1/join/account", schema.JoinAccountRequestV1{Name: w.pubName(fmt.Sprintf("joiner-%d", w.addrs)), Password: joinPassword})
+		return w.entry(from, "/v1/join/account", schema.JoinAccountRequestV1{Name: w.pubName(fmt.Sprintf("joiner-%d", w.addrs)), Password: joinPassword})
 	}}
 }
 
 func tryInviteAccount(mode schema.InviteJoinMode, want answer) tryEntry {
 	return tryEntry{what: "creates an account through the " + string(mode) + " invite", want: want, do: func(w *world, from api) (int, []byte, error) {
-		return w.entry(from, http.MethodPost, "/v2/invites/redeem", schema.RedeemInviteRequestV2{Code: w.p.invites[mode].code,
+		return w.entry(from, "/v2/invites/redeem", schema.RedeemInviteRequestV2{Code: w.p.invites[mode].code,
 			Name: w.pubName(fmt.Sprintf("joiner-%d", w.addrs)), Password: joinPassword})
 	}}
 }
@@ -193,7 +193,7 @@ func gates() []gate {
 					if err := w.op.call(http.MethodDelete, fmt.Sprintf("/v1/invites/%d", closed.Invite.ID), nil, nil); err != nil {
 						return 0, nil, err
 					}
-					return w.entry(from, http.MethodPost, "/v2/invites/redeem", schema.RedeemInviteRequestV2{Code: closed.Code,
+					return w.entry(from, "/v2/invites/redeem", schema.RedeemInviteRequestV2{Code: closed.Code,
 						Name: w.pubName(fmt.Sprintf("joiner-%d", w.addrs)), Password: joinPassword})
 				}}}},
 	}

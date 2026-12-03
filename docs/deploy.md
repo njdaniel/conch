@@ -256,6 +256,7 @@ If it prints an error instead of a `key:` prompt, don't paste the key. Afterward
 `CONCHD_OPERATOR_KEEP_SIGNIN` defaults to `on`. On a trusted desktop with
 protected credential storage, an operator can select **Keep me signed in on
 this computer** at sign-in. The operator's checkbox starts unchecked. The
+operator must have an enrolled authenticator to keep a sign-in. The
 saved sign-in expires after 14 days without use or 30 days after issuance,
 whichever comes first. Reopening the app restores the session. Sensitive
 actions still require a recent password and, when enrolled, authenticator

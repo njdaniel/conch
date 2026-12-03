@@ -126,13 +126,14 @@ test.describe('live feeds through main, beside a browser user', () => {
         entries: performance.getEntries().map((e) => e.name),
       }),
     );
-    expect(seen).not.toMatch(TOKEN_SHAPE);
-    expect(seen).not.toContain('ticket');
+    expect(TOKEN_SHAPE.test(seen), 'token-shaped value in the renderer').toBe(false);
+    expect(seen.includes('ticket'), 'ticket in the renderer').toBe(false);
     // The renderer made no request of its own: no socket, no fetch.
-    expect(seen).not.toContain('/v2/ws');
-    expect(app.output()).not.toMatch(TOKEN_SHAPE);
-    expect(app.output()).not.toContain('ticket');
-    expect(app.output()).not.toContain('/v2/ws');
+    expect(seen.includes('/v2/ws'), 'WebSocket route in the renderer').toBe(false);
+    const output = app.output();
+    expect(TOKEN_SHAPE.test(output), 'token-shaped value in app output').toBe(false);
+    expect(output.includes('ticket'), 'ticket in app output').toBe(false);
+    expect(output.includes('/v2/ws'), 'WebSocket route in app output').toBe(false);
   });
 
   test('sign-out closes every socket main holds', async () => {

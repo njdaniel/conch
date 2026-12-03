@@ -627,7 +627,7 @@ func (w *world) restrictedPhase() (int, error) {
 	// listed is left out, and the drop is audited.
 	joinerName := name("addressed")
 	var joined schema.JoinAccountResponseV1
-	if err := w.entryCall(w.newcomer(joinerName+" (joining)"), http.MethodPost, "/v1/join/account", schema.JoinAccountRequestV1{Name: joinerName, Password: joinPassword}, &joined); err != nil {
+	if err := w.entryCall(w.newcomer(joinerName+" (joining)"), "/v1/join/account", schema.JoinAccountRequestV1{Name: joinerName, Password: joinPassword}, &joined); err != nil {
 		return rows, fmt.Errorf("an address join after its lister lost manage_channels: %w", err)
 	}
 	w.h.secret(joinerName+"'s credential", joined.Token)
@@ -902,7 +902,7 @@ func (w *world) restrictedPhase() (int, error) {
 	}
 	againName := name("addressed-again")
 	var again schema.JoinAccountResponseV1
-	if err := w.entryCall(w.newcomer(againName+" (joining)"), http.MethodPost, "/v1/join/account", schema.JoinAccountRequestV1{Name: againName, Password: joinPassword}, &again); err != nil {
+	if err := w.entryCall(w.newcomer(againName+" (joining)"), "/v1/join/account", schema.JoinAccountRequestV1{Name: againName, Password: joinPassword}, &again); err != nil {
 		return rows, fmt.Errorf("the control: an address join while R's listing stands: %w", err)
 	}
 	w.h.secret(againName+"'s credential", again.Token)

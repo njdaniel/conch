@@ -109,14 +109,17 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
   });
 
   test.afterEach(async () => {
-    if (run !== null) {
-      await run.browser.close().catch(() => undefined);
-      await run.app.stop().catch(() => undefined);
+    try {
+      if (run !== null) {
+        await run.browser.close().catch(() => undefined);
+        await run.app.stop();
+      }
+    } finally {
+      run = null;
+      await bus?.stop();
+      bus = null;
+      rmSync(userData, { recursive: true, force: true });
     }
-    run = null;
-    await bus?.stop();
-    bus = null;
-    rmSync(userData, { recursive: true, force: true });
   });
 
   test('when the server answers: the entry is ended at the server and deleted, and the app starts signed out', async () => {
@@ -135,8 +138,8 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
     // Never used as a sign-in: the window asks for a password.
     await expect(signInForm(run.page)).toBeVisible();
     const out = run.app.output();
-    expect(out).toContain('a sign-in saved by an older build (v10): ended');
-    expect(out).not.toContain(token);
+    expect(out.includes('a sign-in saved by an older build (v10): ended'), 'legacy sign-in ended in app output').toBe(true);
+    expect(out.includes(token), 'legacy token in app output').toBe(false);
     await expect(bar(run.page)).not.toContainText('older Conch');
   });
 
@@ -157,7 +160,7 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
       { timeout: 30_000 },
     );
     const out = run.app.output();
-    expect(out).toContain('a sign-in saved by an older build (v10): deleted-unreachable');
-    expect(out).not.toContain(token);
+    expect(out.includes('a sign-in saved by an older build (v10): deleted-unreachable'), 'unreachable legacy sign-in deleted in app output').toBe(true);
+    expect(out.includes(token), 'legacy token in app output').toBe(false);
   });
 });

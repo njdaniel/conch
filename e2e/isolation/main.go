@@ -410,6 +410,11 @@ func run(h *harness) (summary, error) {
 		return sum, fmt.Errorf("the AI administrator: %w", err)
 	}
 	h.say("ok   AI administrator: B's agent granted every agent-grantable permission was refused on each of %d administrative routes it called directly, exactly as B's ungranted agent was; through the admin door %d of its catalog's reads answered", dn, dr)
+	for _, setting := range []string{"on", "off"} {
+		if err := h.keepSignInRows(setting); err != nil {
+			return sum, fmt.Errorf("the keep sign-in rows with the switch %s: %w", setting, err)
+		}
+	}
 
 	// A column cut closes B's voice sockets. Run it after their final scan.
 	if lk != nil {
@@ -427,6 +432,6 @@ func run(h *harness) (summary, error) {
 	if err := h.scanLogs(); err != nil {
 		return sum, err
 	}
-	h.say("ok   the run used only routes of the public table, and no credential, ticket, token, recovery code or reset link secret is in conchd's or lk's output")
+	h.say("ok   the run used only routes of the public table, and no credential, ticket, token, recovery code or reset link secret is in conchd's or lk's output or the operator setup and recover stderr")
 	return sum, nil
 }

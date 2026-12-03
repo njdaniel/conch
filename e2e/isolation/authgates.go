@@ -306,11 +306,11 @@ func (w *world) memberResetRace() (timing, error) {
 	go func() {
 		defer racers.Done()
 		<-start
-		linkStatus, linkBody, _, linkWaited, linkErr = w.entryAt(deviceHolder, http.MethodPost, "/v1/sign-in-links/redeem", schema.RedeemSignInLinkRequestV1{Code: device.Code})
+		linkStatus, linkBody, _, linkWaited, linkErr = w.entryAt(deviceHolder, "/v1/sign-in-links/redeem", schema.RedeemSignInLinkRequestV1{Code: device.Code})
 		linkTok = tokenOf(linkBody)
 	}()
 	close(start)
-	status, body, sent, resetWaited, err := w.entryAt(resetPage, http.MethodPost, "/v1/password/reset", schema.ResetPasswordRequestV1{Code: reset.Code, Password: resetPassword})
+	status, body, sent, resetWaited, err := w.entryAt(resetPage, "/v1/password/reset", schema.ResetPasswordRequestV1{Code: reset.Code, Password: resetPassword})
 	racers.Wait()
 	w.h.secret("a racing sign-in", loginTok)
 	w.h.secret("a racing device sign-in", linkTok)
@@ -367,7 +367,7 @@ func (w *world) memberResetRace() (timing, error) {
 		{"the device link made before the reset and never used", "/v1/sign-in-links/redeem", schema.RedeemSignInLinkRequestV1{Code: untouched.Code}},
 		{"the reset link, again", "/v1/password/reset", schema.ResetPasswordRequestV1{Code: reset.Code, Password: anotherPassword}},
 	} {
-		status, body, err := w.entry(w.newcomer("someone with "+c.what), http.MethodPost, c.path, c.body)
+		status, body, err := w.entry(w.newcomer("someone with "+c.what), c.path, c.body)
 		if err != nil {
 			return t, err
 		}
@@ -413,7 +413,7 @@ func (w *world) memberResetRace() (timing, error) {
 		{"a reset link presented to sign in", "/v1/sign-in-links/redeem", schema.RedeemSignInLinkRequestV1{Code: reset2.Code}},
 		{"a device link presented as a reset", "/v1/password/reset", schema.ResetPasswordRequestV1{Code: device2.Code, Password: anotherPassword}},
 	} {
-		status, body, err := w.entry(w.newcomer("someone with "+c.what), http.MethodPost, c.path, c.body)
+		status, body, err := w.entry(w.newcomer("someone with "+c.what), c.path, c.body)
 		if err != nil {
 			return t, err
 		}
@@ -459,26 +459,35 @@ func recheckBound(repo string) (time.Duration, error) {
 // a second factor; auth is the operator's authenticator, which keeps the
 // last step it gave a code for across enrolments.
 func (w *world) operatorSetup(a api, token string, auth *authenticator) error {
+	s, err := w.operatorSetPassword(a, token)
+	if err != nil {
+		return err
+	}
+	return w.operatorEnroll(s, auth)
+}
+
+func (w *world) operatorSetPassword(a api, token string) (api, error) {
 	var setup schema.RedeemSetupTokenResponseV1
 	if err := a.call(http.MethodPost, "/v1/setup/redeem", schema.RedeemSetupTokenRequestV1{Token: token}, &setup); err != nil {
-		return err
+		return api{}, err
 	}
 	w.h.secret("a setup credential", setup.Token)
 	if setup.Credential.Scope != schema.CredentialScopeSetup {
-		return fmt.Errorf("a setup token answered a credential of scope %q", setup.Credential.Scope)
+		return api{}, fmt.Errorf("a setup token answered a credential of scope %q", setup.Credential.Scope)
 	}
 	s := a
 	s.token, s.who = setup.Token, "the operator's setup credential"
 	// It reaches whoami and setup, and nothing else.
 	if err := refusedAs(s, http.MethodGet, "/v1/channels", nil, answer{http.StatusForbidden, schema.ErrorCodeSetupIncomplete}, "the setup credential lists channels"); err != nil {
-		return err
+		return api{}, err
 	}
 	if err := refusedAs(s, http.MethodGet, "/v1/guests", nil, answer{http.StatusForbidden, schema.ErrorCodeSetupIncomplete}, "the setup credential lists visits"); err != nil {
-		return err
+		return api{}, err
 	}
-	if err := s.call(http.MethodPost, "/v1/password/mine", schema.SetPasswordRequestV1{Password: operatorPassword}, nil); err != nil {
-		return err
-	}
+	return s, s.call(http.MethodPost, "/v1/password/mine", schema.SetPasswordRequestV1{Password: operatorPassword}, nil)
+}
+
+func (w *world) operatorEnroll(s api, auth *authenticator) error {
 	var enrol schema.TOTPEnrollmentV1
 	if err := s.call(http.MethodPost, "/v1/totp/enroll", nil, &enrol); err != nil {
 		return err
@@ -507,32 +516,89 @@ func (w *world) operatorSignIn(a api, name string, id int64, auth *authenticator
 	if device != "" {
 		req.Client, req.Keep, req.DeviceName = schema.SignInClientDesktop, true, device
 	}
-	var first schema.LoginResponseV1
-	if err := a.call(http.MethodPost, "/v1/login", req, &first); err != nil {
-		return nil, err
-	}
-	w.h.secret("an operator's challenge", first.Challenge)
-	if first.Next != schema.LoginNextTOTP || first.Token != "" || first.Credential != nil || first.Challenge == "" {
-		return nil, fmt.Errorf("the operator's password answered %s with a credential %v: a password alone is no access", first.Next, first.Credential != nil)
-	}
-	code, err := auth.code()
-	if err != nil {
-		return nil, err
-	}
+	return w.operatorLogin(a, id, req, auth, device)
+}
+
+func (w *world) operatorLogin(a api, id int64, req schema.LoginRequestV1, auth *authenticator, wantDevice string) (*member, error) {
 	var done schema.LoginResponseV1
-	if err := a.call(http.MethodPost, "/v1/login/totp", schema.TOTPLoginRequestV1{Challenge: first.Challenge, Code: code}, &done); err != nil {
+	if err := a.call(http.MethodPost, "/v1/login", req, &done); err != nil {
 		return nil, err
+	}
+	if auth != nil {
+		w.h.secret("an operator's challenge", done.Challenge)
+		w.h.secret("the operator's session", done.Token)
+		if done.Next != schema.LoginNextTOTP || done.Token != "" || done.Credential != nil || done.Challenge == "" {
+			return nil, fmt.Errorf("the operator's password answered %s with a credential %v: a password alone is no access", done.Next, done.Credential != nil)
+		}
+		code, err := auth.code()
+		if err != nil {
+			return nil, err
+		}
+		challenge := done.Challenge
+		done = schema.LoginResponseV1{}
+		if err := a.call(http.MethodPost, "/v1/login/totp", schema.TOTPLoginRequestV1{Challenge: challenge, Code: code}, &done); err != nil {
+			return nil, err
+		}
 	}
 	w.h.secret("the operator's session", done.Token)
-	if done.Next != schema.LoginNextSignedIn || done.Principal == nil || done.Principal.ID != id || done.Credential == nil {
-		return nil, fmt.Errorf("the operator's code answered %s", done.Next)
+	if done.Next != schema.LoginNextSignedIn || done.Principal == nil || done.Principal.ID != id || done.Credential == nil || done.Token == "" {
+		return nil, fmt.Errorf("the operator's sign-in answered %s", done.Next)
 	}
-	if device != "" && (done.Credential.Kept == nil || !*done.Credential.Kept || done.Credential.DeviceName != device) {
-		return nil, errors.New("the desktop opt-in did not issue a kept sign-in")
+	kept := done.Credential.Kept != nil && *done.Credential.Kept
+	if kept != (wantDevice != "") || done.Credential.DeviceName != wantDevice {
+		return nil, fmt.Errorf("%s: the operator's sign-in reported kept=%t, want %t with the expected device name", a.who, kept, wantDevice != "")
 	}
-	m := &member{name: name, id: id, token: done.Token, credID: done.Credential.ID, addr: a.addr, password: true}
+	m := &member{name: req.Name, id: id, token: done.Token, credID: done.Credential.ID, addr: a.addr, password: true}
 	m.api = w.as(m)
 	return m, nil
+}
+
+func (h *harness) keepSignInRows(setting string) error {
+	d, err := h.startConchd(nil, "CONCHD_OPERATOR_KEEP_SIGNIN="+setting, "CONCHD_OPERATOR_TOTP=optional")
+	if err != nil {
+		return err
+	}
+	w := newWorld(h, d, nil)
+	var who schema.WhoAmIResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/whoami", nil, &who); err != nil {
+		return err
+	}
+	token, err := d.hostCommand(h, "setup", "--data", d.dataDir, id(who.ID))
+	if err != nil {
+		return err
+	}
+	setup, err := w.operatorSetPassword(w.newcomer("an operator setting only a password"), token)
+	if err != nil {
+		return err
+	}
+	req := schema.LoginRequestV1{Name: who.Name, Password: operatorPassword, Keep: true, DeviceName: "Isolation desktop"}
+	req.Client = schema.SignInClientDesktop
+	if _, err := w.operatorLogin(w.newcomer("a password-only operator's desktop"), who.ID, req, nil, ""); err != nil {
+		return err
+	}
+	auth := &authenticator{}
+	if err := w.operatorEnroll(setup, auth); err != nil {
+		return err
+	}
+	web := req
+	web.Client = "web"
+	if _, err := w.operatorLogin(w.newcomer("an enrolled operator's browser"), who.ID, web, auth, ""); err != nil {
+		return err
+	}
+	wantDevice := ""
+	if setting == "on" {
+		wantDevice = req.DeviceName
+	}
+	desktop, err := w.operatorLogin(w.newcomer("an enrolled operator's desktop"), who.ID, req, auth, wantDevice)
+	if err != nil {
+		return err
+	}
+	if setting == "on" {
+		h.say("ok   keep sign-in on: opted-in sign-ins from an enrolled operator's browser and a password-only operator's desktop received ordinary sessions; the enrolled operator's desktop kept its sign-in")
+		return nil
+	}
+	h.say("ok   keep sign-in off: opted-in sign-ins from an enrolled operator's browser and desktop and a password-only operator's desktop all received ordinary sessions")
+	return w.checkHostRecoveryCodes(desktop, req)
 }
 
 // keptOperatorRows exercises the kept credential on the existing auth
@@ -627,11 +693,13 @@ func (w *world) operatorAuth() (timing, error) {
 		return timing{}, err
 	}
 	opID, opName := who.ID, who.Name
-	token, err := w.d.hostCommand(w.h, "operator", "setup", "--data", w.d.dataDir, itoa(opID))
+	if err := w.checkOperatorRecoveryRequest(opName); err != nil {
+		return timing{}, err
+	}
+	token, err := w.d.hostCommand(w.h, "setup", "--data", w.d.dataDir, itoa(opID))
 	if err != nil {
 		return timing{}, err
 	}
-	w.h.secret("a setup token", token)
 	browser := w.newcomer("the operator's browser")
 	auth := &authenticator{}
 	if err := w.operatorSetup(browser, token, auth); err != nil {
@@ -787,11 +855,10 @@ func (w *world) operatorAuth() (timing, error) {
 	script := w.op
 	t := timing{what: "conchd operator recover, on the host, against the operator's open sockets", bound: bound}
 	start := time.Now()
-	token, err = w.d.hostCommand(w.h, "operator", "recover", "--data", w.d.dataDir, itoa(opID))
+	token, err = w.d.hostCommand(w.h, "recover", "--data", w.d.dataDir, itoa(opID))
 	if err != nil {
 		return t, err
 	}
-	w.h.secret("a setup token", token)
 	if err := w.dead("a credential of the operator's from before the recovery", sess.token, script.token, minted.Token, kept.token); err != nil {
 		return t, err
 	}

@@ -111,8 +111,11 @@ async function start(userData: string, bus: SecretBus): Promise<Run> {
 }
 
 async function quit(run: Run): Promise<void> {
-  await run.browser.close();
-  await run.app.stop();
+  try {
+    await run.browser.close();
+  } finally {
+    await run.app.stop();
+  }
 }
 
 async function addServer(run: Run, origin: string): Promise<Page> {
@@ -251,11 +254,14 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
   });
 
   test.afterEach(async () => {
-    if (run !== null) await quit(run).catch(() => undefined);
-    run = null;
-    await bus?.stop();
-    bus = null;
-    rmSync(userData, { recursive: true, force: true });
+    try {
+      if (run !== null) await quit(run);
+    } finally {
+      run = null;
+      await bus?.stop();
+      bus = null;
+      rmSync(userData, { recursive: true, force: true });
+    }
   });
 
   test('with an unlocked keyring and the choice on: kept, the relaunch is signed in without a password, sign-out ends it', async () => {
