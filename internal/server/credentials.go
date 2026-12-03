@@ -129,6 +129,61 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, schema.ListCredentialsResponseV1{Credentials: creds})
 }
 
+// handleRenewCredential changes a fixed credential's absolute deadline without
+// replacing its ID or bearer, so voice rooms and other holder references stay.
+func (s *Server) handleRenewCredential(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := pathID(w, r, "credential_id", "credential")
+	if !ok {
+		return
+	}
+	var req schema.RenewCredentialRequestV1
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum size")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+		return
+	}
+	if err := req.Validate(time.Now()); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	caller, authed := callerFrom(ctx)
+	s.authorityWriteGap()
+	cred, err := s.store.RenewCredential(ctx, auditActor(ctx), id, req.ExpiresAt.Time(), authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
+	switch {
+	case errors.Is(err, store.ErrCredentialNotFound):
+		writeError(w, http.StatusNotFound, "credential_not_found", "credential not found")
+		return
+	case errors.Is(err, store.ErrPrincipalDisabled):
+		writeError(w, http.StatusConflict, "principal_disabled", "principal is disabled")
+		return
+	case errors.Is(err, store.ErrCredentialRevoked):
+		writeError(w, http.StatusConflict, "credential_revoked", "credential is revoked")
+		return
+	case errors.Is(err, store.ErrCredentialNotFixedExpiry):
+		writeError(w, http.StatusConflict, schema.ErrorCodeCredentialNotFixedExpiry, "credential does not have a fixed expiry")
+		return
+	case errors.Is(err, store.ErrCredentialExpired):
+		writeError(w, http.StatusConflict, schema.ErrorCodeCredentialExpired, "credential has expired")
+		return
+	case errors.Is(err, store.ErrCredentialExpiryPast):
+		writeError(w, http.StatusBadRequest, "invalid_request", "credential expires_at must be in the future")
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "credentials: renew failed", "credential", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeSecretJSON(w, http.StatusOK, cred)
+}
+
 func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := pathID(w, r, "credential_id", "credential")

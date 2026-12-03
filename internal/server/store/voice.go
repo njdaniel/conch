@@ -572,7 +572,7 @@ type VoiceViolation struct {
 // V5 adds net membership to them. Leaving net rooms out until then would let
 // their holders go unchecked the day a session is first issued for one.
 func (s *Store) InvalidVoiceRooms(ctx context.Context, now time.Time) ([]VoiceViolation, error) {
-	return s.invalidVoiceRooms(ctx, now, 0)
+	return s.invalidVoiceRooms(ctx, s.db, now, 0)
 }
 
 // VoiceRoomHasInvalidHolder checks the rotation invariant for one live room.
@@ -583,11 +583,11 @@ func (s *Store) VoiceRoomHasInvalidHolder(ctx context.Context, roomID int64, now
 	if roomID <= 0 {
 		return false, fmt.Errorf("store: voice room has invalid holder: room id %d", roomID)
 	}
-	violations, err := s.invalidVoiceRooms(ctx, now, roomID)
+	violations, err := s.invalidVoiceRooms(ctx, s.db, now, roomID)
 	return len(violations) != 0, err
 }
 
-func (s *Store) invalidVoiceRooms(ctx context.Context, now time.Time, roomID int64) ([]VoiceViolation, error) {
+func (s *Store) invalidVoiceRooms(ctx context.Context, db execer, now time.Time, roomID int64) ([]VoiceViolation, error) {
 	const query = `SELECT ` + voiceRoomColumns + `, MIN(CASE
 		     WHEN p.id IS NULL OR p.disabled_at IS NOT NULL THEN 1
 		     WHEN NOT EXISTS (SELECT 1 FROM ` + liveMembers + ` m
@@ -608,9 +608,9 @@ func (s *Store) invalidVoiceRooms(ctx context.Context, now time.Time, roomID int
 	var rows *sql.Rows
 	var err error
 	if roomID == 0 {
-		rows, err = s.db.QueryContext(ctx, query+group, now.UnixMilli())
+		rows, err = db.QueryContext(ctx, query+group, now.UnixMilli())
 	} else {
-		rows, err = s.db.QueryContext(ctx, query+" AND r.id = ?"+group, now.UnixMilli(), roomID)
+		rows, err = db.QueryContext(ctx, query+" AND r.id = ?"+group, now.UnixMilli(), roomID)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("store: find invalid voice rooms: %w", err)
@@ -651,9 +651,24 @@ func (s *Store) invalidVoiceRooms(ctx context.Context, now time.Time, roomID int
 // Deleting the room in LiveKit is the caller's job and is retried by the sweep
 // from the retired row.
 func (s *Store) RotateVoiceRoom(ctx context.Context, roomID int64, reason string) (next VoiceRoom, rotated bool, err error) {
+	next, _, rotated, err = s.rotateVoiceRoom(ctx, roomID, reason, nil)
+	return next, rotated, err
+}
+
+// RotateExpiredVoiceRoom rechecks every holder at sampledAt on the transaction
+// connection before retiring an expiry candidate. A renewal committed after the
+// sweep's first read therefore keeps a now-valid room and its holders. When a
+// holder is still invalid, reason is the rechecked reason under the existing
+// precedence, not necessarily the stale candidate's credential_expired.
+func (s *Store) RotateExpiredVoiceRoom(ctx context.Context, roomID int64, sampledAt time.Time) (next VoiceRoom, reason string, rotated bool, err error) {
+	return s.rotateVoiceRoom(ctx, roomID, "", &sampledAt)
+}
+
+func (s *Store) rotateVoiceRoom(ctx context.Context, roomID int64, reason string, sampledAt *time.Time) (next VoiceRoom, actualReason string, rotated bool, err error) {
+	actualReason = reason
 	name, err := newVoiceRoomName(s.roomPrefix())
 	if err != nil {
-		return VoiceRoom{}, false, err
+		return VoiceRoom{}, "", false, err
 	}
 	now := time.Now().Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
@@ -668,6 +683,16 @@ func (s *Store) RotateVoiceRoom(ctx context.Context, roomID int64, reason string
 			return fmt.Errorf("store: read voice room: %w", err)
 		case retired.Valid:
 			return nil
+		}
+		if sampledAt != nil {
+			violations, err := s.invalidVoiceRooms(ctx, tx, *sampledAt, roomID)
+			if err != nil {
+				return err
+			}
+			if len(violations) == 0 {
+				return nil
+			}
+			actualReason = violations[0].Reason
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE voice_rooms SET retired_at = ? WHERE id = ?`, now.UnixMilli(), roomID); err != nil {
 			return fmt.Errorf("store: retire voice room: %w", err)
@@ -686,7 +711,7 @@ func (s *Store) RotateVoiceRoom(ctx context.Context, roomID int64, reason string
 			return fmt.Errorf("store: create next voice room: %w", err)
 		}
 		if err := appendAuditEventTx(ctx, tx, "system", AuditVoiceRoomRotated,
-			fmt.Sprintf("channel:%d", channelID), "reason="+reason, now); err != nil {
+			fmt.Sprintf("channel:%d", channelID), "reason="+actualReason, now); err != nil {
 			return err
 		}
 		next = VoiceRoom{ID: id, ChannelID: channelID, NetID: net.Int64, RoomName: name, CreatedAt: now}
@@ -694,7 +719,7 @@ func (s *Store) RotateVoiceRoom(ctx context.Context, roomID int64, reason string
 		return nil
 	})
 	if err != nil {
-		return VoiceRoom{}, false, err
+		return VoiceRoom{}, "", false, err
 	}
-	return next, rotated, nil
+	return next, actualReason, rotated, nil
 }

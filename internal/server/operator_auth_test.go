@@ -549,6 +549,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/principals/{id}/credentials":                            {reauthAlways, "creates a credential"},
 	"GET /v1/principals/{id}/credentials":                             {reauthNone, "a list"},
 	"POST /v1/credentials/{credential_id}/rotate":                     {reauthAlways, "creates a credential"},
+	"POST /v1/credentials/{credential_id}/renew":                      {reauthAlways, "extends or shortens access"},
 	"DELETE /v1/credentials/{credential_id}":                          {reauthAlways, "ends a person's sign-in"},
 	"POST /v1/principals/{id}/disable":                                {reauthAlways, "ends a person"},
 	"POST /v1/principals/{id}/enable":                                 {reauthAlways, "grants access back"},

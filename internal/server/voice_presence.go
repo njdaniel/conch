@@ -2339,7 +2339,8 @@ type voiceRotation struct {
 // the others: one bad row must not keep another channel's removed member in
 // a room.
 func (p *voicePoller) rotateInvalid(ctx context.Context) ([]voiceRotation, error) {
-	violations, err := p.invalid(ctx, p.now())
+	sampledAt := p.now()
+	violations, err := p.invalid(ctx, sampledAt)
 	if err != nil {
 		p.sweepSoon()
 		p.endCamerasAwaitingRotation(ctx)
@@ -2348,16 +2349,24 @@ func (p *voicePoller) rotateInvalid(ctx context.Context) ([]voiceRotation, error
 	var done []voiceRotation
 	var failure error
 	for _, v := range violations {
-		next, rotated, err := p.s.store.RotateVoiceRoom(ctx, v.Room.ID, v.Reason)
+		var next store.VoiceRoom
+		reason := v.Reason
+		var rotated bool
+		if v.Reason == store.VoiceRotateExpired {
+			next, reason, rotated, err = p.s.store.RotateExpiredVoiceRoom(ctx, v.Room.ID, sampledAt)
+		} else {
+			next, rotated, err = p.s.store.RotateVoiceRoom(ctx, v.Room.ID, v.Reason)
+		}
 		if err != nil {
-			slog.ErrorContext(ctx, "voice: rotating a room failed; the sweep retries", "channel", v.Room.ChannelID, "reason", v.Reason, "error", err)
+			slog.ErrorContext(ctx, "voice: rotating a room failed; the sweep retries", "channel", v.Room.ChannelID, "reason", reason, "error", err)
 			failure = errors.Join(failure, err)
 			continue
 		}
 		if !rotated {
+			// A renewal that made every holder valid also skips the rotation.
 			continue // someone else rotated it first
 		}
-		slog.InfoContext(ctx, "voice: room rotated", "channel", v.Room.ChannelID, "reason", v.Reason)
+		slog.InfoContext(ctx, "voice: room rotated", "channel", v.Room.ChannelID, "reason", reason)
 		p.retireRoom(ctx, v.Room)
 		done = append(done, voiceRotation{old: v.Room, next: next})
 	}
