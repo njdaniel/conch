@@ -476,11 +476,11 @@ for (const [size, options] of phoneSizes.filter(([name]) => name === '320×640' 
 }
 
 // Issue #1018, #1019: an operator's Settings, on a phone, lists the administration
-// sections that exist (Server, Roles and permissions, Members, Channels, Reports); each opens as its own page with a
+// sections that exist (Server, Roles and permissions, Members, Channels, Recovery requests, Reports); each opens as its own page with a
 // Back control, nothing scrolls sideways, and every target is at least 44 px
 // high. One case for each built section.
 for (const [size, options] of phones) {
-  for (const section of ['Server', 'Roles and permissions', 'Members', 'Channels', 'Reports'] as const) {
+  for (const section of ['Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports'] as const) {
     test(`P1018 at ${size} the ${section} section opens as a page with Back, fits the screen and has 44 px targets`, async ({ meet, world }) => {
       const { page } = await meet(options);
       await page.goto(world.appUrl);
@@ -492,7 +492,7 @@ for (const [size, options] of phones) {
       const dialog = page.getByRole('dialog', { name: 'Settings' });
       // The sections that exist are a list; the page of one is not drawn yet.
       const list = dialog.getByRole('list', { name: 'Server administration' });
-      await expect(list.getByRole('button')).toHaveText(['Server', 'Roles and permissions', 'Members', 'Channels', 'Reports']);
+      await expect(list.getByRole('button')).toHaveText(['Server', 'Roles and permissions', 'Members', 'Channels', 'Recovery requests', 'Reports']);
       await expect(dialog.getByRole('group', { name: 'Server settings' })).toHaveCount(0);
       await expectFits(page, `${size}: the list of administration sections`);
       await expectTargets(dialog, `${size}: the list of administration sections`);
@@ -535,6 +535,13 @@ for (const [size, options] of phones) {
         const height = page.viewportSize()?.height ?? 0;
         expect(box === null ? 0 : box.y + box.height, `${size}: the sheet rests on the bottom of the screen`).toBeGreaterThanOrEqual(height - 1);
         await page.keyboard.press('Escape');
+      } else if (section === 'Recovery requests') {
+        // The queue (issue #2264); the fixture has no requests, so it settles
+        // on its empty state with no load failure.
+        const queue = dialog.getByRole('group', { name: 'Pending recovery requests' });
+        await expect(queue).toBeVisible();
+        await expect(queue.getByRole('status').filter({ hasText: 'Loading recovery requests' })).toHaveCount(0);
+        await expect(queue.getByRole('alert')).toHaveCount(0);
       } else {
         await dialog.getByRole('button', { name: 'Reports', exact: true }).tap();
         await expect(dialog.getByRole('region', { name: 'Reports' })).toBeVisible();

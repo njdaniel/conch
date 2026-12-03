@@ -62,6 +62,7 @@ function install(supportsV3 = false): Subscription[] {
     createSignInLink: unexpected('createSignInLink'),
     totpEnroll: unexpected('totpEnroll'),
     createPrincipalSignInLink: unexpected('createPrincipalSignInLink'),
+    issueRecoveryResetLink: unexpected('issueRecoveryResetLink'),
     createPrincipalCredential: unexpected('createPrincipalCredential'),
     createHook: unexpected('createHook'),
     profiles: unexpected('profiles'),

@@ -157,6 +157,7 @@ const displayed: Partial<Record<OperationId, Display>> = {
   createSignInLink: (b, _call, body: CreateDeviceLinkRequestV1) => b.createSignInLink(body),
   totpEnroll: (b) => b.totpEnroll(),
   createPrincipalSignInLink: (b, call, body: CreateSignInLinkRequestV1) => b.createPrincipalSignInLink({ id: principalOf(call), body }),
+  issueRecoveryResetLink: (b, call) => b.issueRecoveryResetLink(principalOf(call)),
   createPrincipalCredential: (b, call, body: CreateCredentialRequestV1) => b.createPrincipalCredential({ id: principalOf(call), body }),
   createHook: (b, _call, body: CreateHookRequest) => b.createHook(body),
 };

@@ -5,6 +5,8 @@
 // #/setup/<token> a setup link, each taken out of the address as soon as the
 // page reads it.
 
+export const forgotPasswordHash = '#/forgot-password';
+
 export function channelFromHash(hash: string): string | null {
   const message = messageFromHash(hash);
   if (message !== null) return message.channel;

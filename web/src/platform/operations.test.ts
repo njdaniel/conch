@@ -90,6 +90,7 @@ describe('the operation table', () => {
         'createPrincipalCredential',
         'createPrincipalSignInLink',
         'createSignInLink',
+        'issueRecoveryResetLink',
         'joinAccount',
         'joinGuest',
         'login',
@@ -144,6 +145,7 @@ describe('the operation table', () => {
       createMemberLink: 'code',
       totpEnroll: 'secret',
       createPrincipalSignInLink: 'code',
+      issueRecoveryResetLink: 'code',
       createPrincipalCredential: 'token',
       createHook: 'token',
     };

@@ -303,7 +303,7 @@ function signIn(step: SignInStep): Spec {
   };
 }
 
-// display is the spec of a function that makes one of the six operations whose
+// display is the spec of a function that makes one of the operations whose
 // answer holds a secret for someone else (issue #1768) and hands the page the
 // server's reply once. The body is checked against the operation's own request
 // validator; the operation is fixed by the function, never named by the page.
@@ -669,6 +669,17 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     gesture: true,
   },
   createPrincipalSignInLink: displayFor('createPrincipalSignInLink'),
+  issueRecoveryResetLink: {
+    limit: 30,
+    maxBytes: 32,
+    parse: (args) => {
+      const [id] = args;
+      return args.length === 1 && typeof id === 'number' && id > 0 && paramOk(id) ? [id] : null;
+    },
+    run: ({ service, profiles }, [id]) =>
+      profiles.signInPermitted() ? service.display('issueRecoveryResetLink', { id: id as number }, undefined) : INCOMPATIBLE_REPLY,
+    gesture: true,
+  },
   createPrincipalCredential: displayFor('createPrincipalCredential'),
   createHook: display('createHook'),
   // The saved server profiles (issue #945). Ids are 32 hex characters; a

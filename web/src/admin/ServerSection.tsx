@@ -17,6 +17,7 @@ import type { ChannelV0 } from '../schema/channel';
 import type { KnownPermissionPreset, Permission, PermissionPreset, PermissionsResponseV1, PermissionsWarning } from '../schema/permission';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { JoiningPanel } from './JoiningPanel';
+import { RecoveryInstructions } from './RecoveryInstructions';
 import { canDo, permissionName, reasonFor, refusalLine } from './permissions';
 
 type Line = { readonly text: string; readonly refused: boolean };
@@ -300,6 +301,7 @@ export function ServerSection({
         </ul>
       )}
       <JoiningPanel who={who} channels={channels} onUnauthorized={onUnauthorized} />
+      {shown && who.role === 'operator' && canDo(who, 'change_server_settings') ? <RecoveryInstructions onUnauthorized={onUnauthorized} /> : null}
     </div>
   );
 }
