@@ -29,6 +29,9 @@ export function noticeText(notice: AccountNoticeV1): string {
     const device = notice.device_name ?? 'a desktop device';
     return `A kept sign-in was created on ${device} at ${dateTimeOf(notice.at)}. You can end it in Your sign-ins.`;
   }
+  if (notice.kind === 'password_reset_with_recovery_code') {
+    return `Your password was reset with a recovery code at ${dateTimeOf(notice.at)}.`;
+  }
   if (notice.kind === 'recovery_requested') return 'A member requested password help. Open Recovery requests in server administration.';
   return `Notice: ${notice.kind}`;
 }

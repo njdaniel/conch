@@ -39,6 +39,8 @@ function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge>): 
     redeemSignInLink: never,
     redeemSetupToken: never,
     resetPassword: never,
+    redeemRecoveryCode: never,
+    generateRecoveryCodes: never,
     joinAsGuest: never,
     createAccount: never,
     signOut: never,

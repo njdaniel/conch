@@ -63,6 +63,8 @@ const named: Record<
   redeemSignInLink: true,
   redeemSetupToken: true,
   resetPassword: true,
+  redeemRecoveryCode: true,
+  generateRecoveryCodes: true,
   joinAsGuest: true,
   createAccount: true,
   signOut: true,
@@ -166,7 +168,12 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:profileKeep', false);
     await bridge.keyringQuit();
     expect(invoke).toHaveBeenLastCalledWith('conch:keyringQuit');
-    expect(INVOKED_FUNCTIONS).toHaveLength(74);
+    await bridge.generateRecoveryCodes();
+    expect(invoke).toHaveBeenLastCalledWith('conch:generateRecoveryCodes');
+    const recovery = { name: 'ada', code: 'recovery-code', password: 'new-password', totp: '123456' };
+    await bridge.redeemRecoveryCode(recovery);
+    expect(invoke).toHaveBeenLastCalledWith('conch:redeemRecoveryCode', recovery);
+    expect(INVOKED_FUNCTIONS).toHaveLength(76);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {

@@ -63,3 +63,4 @@
 63 kept_operator_sign_in unreleased
 64 password_recovery_requests unreleased
 65 channel_posting unreleased
+66 password_recovery_codes unreleased

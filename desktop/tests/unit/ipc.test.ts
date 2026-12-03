@@ -400,11 +400,11 @@ describe('arguments', () => {
 
   it('refuses every operation the renderer may not invoke, and a socket, and logout', async () => {
     const f = fixture();
-    for (const operation of ['login', 'loginTotp', 'redeemInvite', 'resetPassword', 'setupRedeem', 'wsTicket', 'voiceSession', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'issueRecoveryResetLink', 'createPrincipalCredential', 'createHook', 'reauth', 'changePassword', 'messagesSocket', 'eventsSocket', 'logout']) {
+    for (const operation of ['login', 'loginTotp', 'redeemInvite', 'resetPassword', 'redeemRecoveryCode', 'generateRecoveryCodes', 'setupRedeem', 'wsTicket', 'voiceSession', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'issueRecoveryResetLink', 'createPrincipalCredential', 'createHook', 'reauth', 'changePassword', 'messagesSocket', 'eventsSocket', 'logout']) {
       expect(await f.ipc.invoke(f.event(), 'request', [{ operation, params: operation === 'voiceSession' ? { channel: 'a' } : undefined }]), operation).toEqual({ ok: false, kind: 'refused' });
     }
     expect(f.calls).toEqual([]);
-    expect(f.ipc.refusals).toBe(19);
+    expect(f.ipc.refusals).toBe(21);
   });
 
   it('passes a good request to the service, and the sign-in family to signIn with the operation fixed by the function', async () => {
@@ -455,6 +455,7 @@ describe('arguments', () => {
     ['createMemberLink', [{ kind: 'member' }], ['display', ['createMemberLink', undefined, { kind: 'member' }]]],
     ['createSignInLink', [{ label: 'phone' }], ['display', ['createSignInLink', undefined, { label: 'phone' }]]],
     ['totpEnroll', [], ['display', ['totpEnroll', undefined, undefined]]],
+    ['generateRecoveryCodes', [], ['display', ['generateRecoveryCodes', undefined, undefined]]],
     ['createPrincipalSignInLink', [{ id: 12, body: { purpose: 'sign_in' } }], ['display', ['createPrincipalSignInLink', { id: 12 }, { purpose: 'sign_in' }]]],
     ['issueRecoveryResetLink', [12], ['display', ['issueRecoveryResetLink', { id: 12 }, undefined]]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }], ['display', ['createPrincipalCredential', { id: 12 }, { label: 'ci' }]]],
@@ -473,6 +474,7 @@ describe('arguments', () => {
     ['createMemberLink', ['member']],
     ['createSignInLink', [{ label: 5 }]],
     ['totpEnroll', [{}]],
+    ['generateRecoveryCodes', [{}]],
     ['createPrincipalSignInLink', [{ body: { purpose: 'sign_in' } }]],
     ['createPrincipalSignInLink', [{ id: '12', body: { purpose: 'sign_in' } }]],
     ['createPrincipalSignInLink', [{ id: -1, body: { purpose: 'sign_in' } }]],
@@ -499,6 +501,7 @@ describe('arguments', () => {
     ['createMemberLink', [{ kind: 'member' }]],
     ['createSignInLink', [{}]],
     ['totpEnroll', []],
+    ['generateRecoveryCodes', []],
     ['createPrincipalSignInLink', [{ id: 12, body: {} }]],
     ['issueRecoveryResetLink', [12]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }]],
@@ -529,6 +532,7 @@ describe('arguments', () => {
     ['createMemberLink', [{ kind: 'member' }]],
     ['createSignInLink', [{}]],
     ['totpEnroll', []],
+    ['generateRecoveryCodes', []],
     ['createPrincipalSignInLink', [{ id: 12, body: {} }]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }]],
     ['createHook', [{ channel: 'general', principal: 12 }]],

@@ -175,6 +175,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"sign_in_links.go", "Server.deviceLinkCaller", kindIsOperator, 1, whySignIn + ": an operator never signs in by a device link"},
 
 	// internal/server/store.
+	{"store/recovery_codes.go", "recoveryCodeTarget", kindRoleCompare, 1, whySignIn + ": recovering an operator requires their enrolled second factor"},
 	{"store/recovery_requests.go", "Store.RecordRecoveryRequest", kindRoleCompare, 1, whyTarget + ": operators use host recovery and cannot be queued"},
 	{"store/recovery_requests.go", "noticeRecoveryRequestTx", kindRoleSQL, 1, "the recovery notice audience is where the operator column of act_as_members and the owner mark apply; the notice grants nothing"},
 	{"store/directory.go", "directoryKnowersTx", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},

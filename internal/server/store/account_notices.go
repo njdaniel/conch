@@ -42,6 +42,15 @@ func noticePasswordSetByLinkTx(ctx context.Context, tx execer, principalID, make
 	return nil
 }
 
+func noticeSelfServiceResetTx(ctx context.Context, tx execer, principalID int64, kind schema.AccountNoticeKind, now time.Time) error {
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO account_notices (principal_id, kind, by_name, at) VALUES (?, ?, ?, ?)`,
+		principalID, kind, schema.AccountNoticeMakerSelfService, now.UnixMilli()); err != nil {
+		return fmt.Errorf("store: record self-service reset notice: %w", err)
+	}
+	return nil
+}
+
 // ListAccountNotices returns principalID's notices they have not dismissed,
 // newest first. It reads no other principal's. The result is never nil.
 func (s *Store) ListAccountNotices(ctx context.Context, principalID int64) ([]schema.AccountNoticeV1, error) {
