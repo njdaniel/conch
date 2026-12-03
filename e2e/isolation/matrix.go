@@ -232,7 +232,8 @@ func id(n int64) string   { return itoa(n) }
 
 // matrixRows is the matrix.
 func matrixRows() []row {
-	return slices.Concat(coreMatrixRows(), reactionMatrixRows(), editMatrixRows(), notificationMatrixRows(), personMatrixRows(), dmMatrixRows(), callMatrixRows())
+	return slices.Concat(coreMatrixRows(), reactionMatrixRows(), editMatrixRows(), notificationMatrixRows(), personMatrixRows(), dmMatrixRows(), callMatrixRows(),
+		recoveryPublicRows(aMemberName), recoveryQueueRows(operatorOnly))
 }
 
 func coreMatrixRows() []row {
@@ -378,11 +379,7 @@ func coreMatrixRows() []row {
 				}
 				return post("/v1/password/mine", schema.SetPasswordRequestV1{Password: proberPassword, Proof: proof})
 			}},
-		{route: "POST /v1/password/reset", what: "resets an A member's password with A's sign-in link", pick: aSignInCode,
-			want: answer{http.StatusNotFound, schema.ErrorCodeSignInLinkInvalid},
-			probe: func(_ *world, s subject) probe {
-				return post("/v1/password/reset", schema.ResetPasswordRequestV1{Code: s.name, Password: proberPassword})
-			}},
+		invalidResetLinkRow(),
 		{route: "GET /v1/password/recovery/codes", what: "reads only the count for her own recovery code set",
 			own: true, withoutPassword: answer{http.StatusForbidden, schema.ErrorCodeOwnSignInRequired},
 			probe: func(*world, subject) probe { return get(recoveryCodesPath) }},
@@ -906,29 +903,6 @@ func coreMatrixRows() []row {
 			return put("/v1/invites/settings", schema.InviteSettingsV1{Paused: true})
 		}),
 
-		// Recovery submissions give the same acknowledgment for an A member
-		// and an unknown name. Only an operator can reach the queue.
-		{route: "POST /v1/password/recovery/requests", what: "requests password recovery for an A member", pick: aMemberName,
-			own: true,
-			probe: func(_ *world, s subject) probe {
-				return post("/v1/password/recovery/requests", schema.RequestPasswordRecoveryV1{Name: s.name})
-			}},
-		own("GET /v1/password/recovery/instructions", "reads the public recovery instructions", func(*world, subject) probe {
-			return get("/v1/password/recovery/instructions")
-		}),
-		operator("GET /v1/password/recovery/requests", "lists pending recovery requests", nil, func(*world, subject) probe {
-			return get("/v1/password/recovery/requests")
-		}),
-		operator("POST /v1/password/recovery/requests/{id}/issue", "tries to issue a recovery reset link", nil, func(*world, subject) probe {
-			return post("/v1/password/recovery/requests/1/issue", nil)
-		}),
-		operator("DELETE /v1/password/recovery/requests/{id}", "tries to dismiss a recovery request", nil, func(*world, subject) probe {
-			return del("/v1/password/recovery/requests/1")
-		}),
-		operator("PUT /v1/password/recovery/instructions", "tries to set the public recovery instructions", nil, func(*world, subject) probe {
-			return put("/v1/password/recovery/instructions", schema.PutRecoveryInstructionsRequestV1{})
-		}),
-
 		// Sign-in links (issue #493): an operator's.
 		operator("POST /v1/principals/{id}/sign-in-links", "makes a sign-in link for an A member", aMember, func(_ *world, s subject) probe {
 			return post("/v1/principals/"+id(s.id)+"/sign-in-links", schema.CreateSignInLinkRequestV1{})
@@ -1082,11 +1056,15 @@ func (w *world) send(a api, p probe) (result, error) {
 		status, body, header, err := a.requestWith(p.method, p.path, contentType, raw, p.headers)
 		return result{status: status, body: body, header: header}, err
 	}
-	if p.method == http.MethodPost && (p.path == recoveryCodesPath+"/redeem" || p.path == "/v1/password/reset") {
+	if p.method == http.MethodPost && (p.path == recoveryCodesPath+"/redeem" || p.path == passwordResetPath) {
 		// These attempts spend the caller address's redemption allowance.
 		// Keep the prober's credential, but do not share that allowance with
 		// the other matrix rows or another prober.
 		a.addr = w.newAddr()
+		res, _, _, err := w.retryEntry(a, p.method, p.path, request)
+		return res, err
+	}
+	if p.method == http.MethodPost && p.path == recoveryRequestsPath {
 		res, _, _, err := w.retryEntry(a, p.method, p.path, request)
 		return res, err
 	}

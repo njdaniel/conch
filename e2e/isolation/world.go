@@ -127,6 +127,8 @@ type world struct {
 	// spares are second credentials of the members the matrix runs as, by
 	// principal id, spent by the row of DELETE /v1/credentials/current.
 	spares map[int64]api
+	// recoveryRequest is a pending request for A, named by the queue rows.
+	recoveryRequest int64
 	// prober is the member of B the matrix is running as.
 	prober *member
 	// onBehalf records how each impersonation row was answered, for the

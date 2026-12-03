@@ -251,6 +251,21 @@ If it prints an error instead of a `key:` prompt, don't paste the key. Afterward
 
 `conchd operator bootstrap --data /var/lib/conch/alpha your-name` makes the first operator with a setup token instead of a script credential, if you want no script credential at all; it refuses when an operator exists, as `bootstrap-operator` does.
 
+### Keeping an operator signed in on desktop
+
+`CONCHD_OPERATOR_KEEP_SIGNIN` defaults to `on`. On a trusted desktop with
+protected credential storage, an operator can select **Keep me signed in on
+this computer** at sign-in. The operator's checkbox starts unchecked. The
+saved sign-in expires after 14 days without use or 30 days after issuance,
+whichever comes first. Reopening the app restores the session. Sensitive
+actions still require a recent password and, when enrolled, authenticator
+code. To end a saved session, go to **Settings → Your sign-ins** and end the
+entry labelled **Kept on** followed by the device name.
+
+To disable this option, set `CONCHD_OPERATOR_KEEP_SIGNIN=off` in the server's
+environment file and restart `conchd`. It revokes any kept operator sign-ins
+at startup. Changing the operator TOTP policy also revokes them.
+
 ### An AI administrator, from the host
 
 An AI administrator is an agent that holds a few operator permissions (`manage_members`, `manage_channels`, `make_member_links` by default) and asks the people who decide its approval channel before anything gated; the design is [ai-administrators.md](design/ai-administrators.md). An owner makes one from `conch admin ai-admin create`; on the host, over SSH, with no one signed in, it is:
@@ -273,13 +288,15 @@ sudo -u conch-alpha /opt/conch/current/conchd ai-admin revoke --data /var/lib/co
 
 ### An operator who lost their password or authenticator
 
-There is no way to reset an operator over the network; it is done on the host, by whoever can run `conchd` there:
+An operator who still has their authenticator and a recovery code can use
+[recovery codes](#recovery-codes). If either is unavailable, run this on the
+host as the server's service user.
 
 ```sh
 sudo -u conch-alpha /opt/conch/current/conchd operator recover --data /var/lib/conch/alpha <id>
 ```
 
-It revokes **every** credential of that operator (their script credentials too: make new ones afterwards), removes their authenticator, ends their pending sign-ins, links and re-authentication, audits `operator_recovered`, and prints a setup token, used as above: the password you set through it replaces the old one, and you enrol the authenticator afresh. A running server stops accepting what it revoked at once on REST, and closes open sockets within its re-check interval. The audit trail records `setup_token_issued`, `setup_token_redeemed`, `password_set`, `totp_enrolled` and the revocations, and never a secret, a code or a token.
+It revokes **every** credential of that operator, including kept sign-ins and script credentials. It also invalidates their recovery codes, removes their authenticator, ends their pending sign-ins, links and re-authentication, audits `operator_recovered`, and prints a setup token, used as above: the password you set through it replaces the old one, and you enrol the authenticator afresh. A running server stops accepting what it revoked at once on REST, and closes open sockets within its re-check interval. Reissue any script credentials the operator needs. The audit trail records `setup_token_issued`, `setup_token_redeemed`, `password_set`, `totp_enrolled` and the revocations, and never a secret, a code or a token.
 
 ## 7. Start it: services, Caddy, firewall
 
@@ -577,6 +594,7 @@ After the start:
 - **Members** sign in again with their password, on each device. A member who joined before passwords and has none gets a reset link ([A member who forgot their password](#a-member-who-forgot-their-password)).
 - **Operators** sign in with password and code, a minute or more after the start. One with no password or authenticator yet uses `conchd operator setup`, and one who lost either uses `conchd operator recover` (step 6).
 - **Script and agent credentials** are gone: issue new ones (`conch admin credential issue`) and replace them where they are configured. Tokens given to `conchd` with `--mcp-token` are configuration, not data, and are not affected.
+- **Recovery codes** from every account are invalidated. Generate a fresh set after signing in again. This prevents codes spent after the backup from working again.
 - **Guests** do not come back: the restore ends every visit the backup held, and an ended visit never comes back. Guests are turned off for now, so nobody can join as a new guest either. A backup taken while guests were on is opened with them off: a bare address open to both is opened to accounts only.
 
 **What a restore does not undo.** Apart from sign-ins, the restored data is the server as it was when the backup was taken, and every change made after it is lost, including ones made for safety. Nothing can reconstruct them: their record went with the data (if the database in `.broken-*` still opens, its audit log shows what happened). Before people return, check and redo what matters:
@@ -952,25 +970,56 @@ To switch back, set `CONCHD_MODE=normal` and restart; configure off-site backups
 
 ## A member who forgot their password
 
-There is no self-service recovery and no email: conchd sends no mail and needs no mail service. An operator recovers a member's account by hand, with a one-time **reset link** (design: [guests-and-accounts.md §6.1](design/guests-and-accounts.md)). Operators do not recover this way; their own recovery is offline, on the host.
+Recovery email is unavailable. Run `conchd` without a mail service.
+Operator-assisted requests and recovery codes work on their own. Eligible
+operators receive an in-app notice when a new request arrives, and ntfy can
+also notify them if configured.
 
-1. **Check who is asking**, out of band: in person, on a call, or over a channel you already trust for that person. A message in Conch from "their" account proves nothing; that account may be the one that was lost.
-2. **Make the reset link** for their principal id (`conch admin principal list` shows ids). The CLI flag for it is still to come (#713), so call the API. The token goes in on standard input, never on a command line:
+1. Ask the member to choose **Forgot password?** on the sign-in screen and
+   submit their account name. An operator with `change_server_settings` can
+   set the public **Recovery instructions** in **Settings → Server
+   administration → Server**.
+2. With `act_as_members`, open **Settings → Server administration → Recovery
+   requests**. Find the member's request and verify their identity through a
+   channel you already trust, such as a call to a known number. The request
+   shows a name, time and network address. Verify the person before
+   authorizing a reset.
+3. Choose **Issue reset link**, complete the recent sign-in proof if prompted,
+   and give the link to the member through that trusted channel. The queue
+   closes the request when it issues the link. Use **Dismiss** to close a
+   request without issuing a link. A queue-issued link works once for ten
+   minutes. If it leaks before use, close it with
+   `conch admin sign-in-link close <link id>`.
+4. Have the member open the link, choose a new password, then sign in with it.
+   The reset revokes every sign-in, ends open sockets and voice sessions,
+   invalidates other outstanding sign-in links and recovery codes, and
+   clears pending sign-ins and recent-auth proofs.
 
-   ```sh
-   read -rsp 'operator token: ' tok && echo
-   printf 'Authorization: Bearer %s\n' "$tok" | curl -sS --fail-with-body -H @- -H 'Content-Type: application/json' \
-     -d '{"purpose":"reset"}' https://alpha.your.domain/v1/principals/<id>/sign-in-links
-   unset tok
-   ```
+For an older account that still has a working session and needs its first
+password, an operator can issue an enrollment link by sending
+`{"purpose":"enrollment"}` to `POST /v1/principals/{id}/sign-in-links`. The
+member uses its code as the proof on `POST /v1/password/mine` on their own
+session. If they have lost that session, use the reset flow above. The audit
+log records link issuance, password changes and credential revocations
+without the passwords or codes.
 
-   The answer carries the link's `code`, shown this once. It works once, for ten minutes (`"expires_at"` may ask for up to an hour), and only for a password reset: it signs nobody in and is good for nothing else. It is refused for an operator, a guest, a disabled or a hidden account.
-3. **Give the member the code** over the same trusted channel, and have them choose a new password with it at once: `POST /v1/password/reset` with `{"code": "...", "password": "..."}`, over HTTPS (the browser's page for it, and a `conch` command that reads the code from standard input, are #711 and #713).
-4. **What it does.** The new password replaces the old one, and everything of theirs that was signed in ends: every credential, every open sign-in, reset or enrollment link, any pending sign-in and any recent-password proof. Their open sockets close and they leave voice. No session is issued: they sign in with the new password, as on a new device.
+### Recovery codes
 
-A link that leaked before it was used: close it with `conch admin sign-in-link close <link id>`. A member who joined before passwords existed and still has a working session sets a first password the same way, with `{"purpose":"enrollment"}` in step 2: they use that code on their own session (`POST /v1/password/mine` with `{"password": "...", "proof": "..."}`), which keeps them signed in there and ends nothing else. If they have lost their browser too, a reset link sets their first password.
+In **Settings → Password → Recovery codes**, use a recent sign-in proof to
+generate ten one-time codes. Save them somewhere you can reach while signed
+out. Conch shows the codes once and later displays only the number remaining.
+Generating a new set invalidates the previous set.
 
-The audit log records each step, never a password or a code: `password_reset_issued` or `enrollment_issued` when you make the link; then, for a reset, `password_reset`, `auth_generation_bumped` and one `credential_revoked` for each sign-in that ended, and for an enrollment, `password_set` and `credential_rotated`.
+At **Forgot password? → Use a recovery code**, enter the account name, one
+code and a new password. An operator must also enter a current authenticator
+code, even on a server that allows password-only operator sign-in. The reset
+invalidates the entire set and revokes existing sign-ins. Sign in with the
+new password and generate fresh codes.
+
+Recovery codes survive **Sign out everywhere** and an ordinary password
+change. A password reset, host operator recovery, disabling the account,
+regenerating codes or restoring a backup invalidates the set.
+[ADR-018, decision 6](adr/ADR-018-account-recovery.md#decision).
 
 ## What to watch
 

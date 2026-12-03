@@ -145,6 +145,7 @@ func guestRows() []row {
 		recoveryCodeReadRefusal(notAllowed),
 		recoveryCodeWriteRefusal(notAllowed),
 		recoveryCodeRefusalRow(),
+		invalidResetLinkRow(),
 		{route: "GET /v1/whoami", what: "asks who she is", own: true, inspect: isTheVisit,
 			probe: func(*world, subject) probe { return get("/v1/whoami") }},
 		{route: "GET /v1/channels", what: "lists her channels", own: true, inspect: onlyThePlaza,
@@ -270,7 +271,8 @@ func guestRows() []row {
 			return post("/v0/channels", schema.CreateChannelRequest{Name: "a-channel-of-her-own"})
 		}),
 	}
-	return append(historyRows(), rows...)
+	return slices.Concat(historyRows(), rows,
+		recoveryPublicRows(aRecoveryCodeName), recoveryQueueRows(operatorOnly), credentialManagementRefusals(operatorOnly))
 }
 
 // entryRows are the entry routes as a newcomer tries them, each from an
