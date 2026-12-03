@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -116,9 +117,15 @@ func (s *suite) launchRelay(part, runtime, dir string, extra ...string) (*agent,
 		return nil, relaySocket{}, err
 	}
 	sock := relaySocket{path: filepath.Join(dir, "conch-adapter-relay.sock")}
-	if err := s.until("the relay's socket", 10*time.Second, func() (bool, error) {
-		_, err := os.Lstat(sock.path)
-		return err == nil, nil
+	// After a crash, the predecessor's socket can still be there while the
+	// new relay registers its session. Wait for the new relay to answer.
+	if err := s.until("the relay's socket to serve its session", 10*time.Second, func() (bool, error) {
+		var own schema.SessionV1
+		err := sock.call(http.MethodGet, "/v1/session", nil, &own)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, syscall.ECONNREFUSED) {
+			return false, nil
+		}
+		return own.ID == a.session, err
 	}); err != nil {
 		return nil, relaySocket{}, err
 	}
