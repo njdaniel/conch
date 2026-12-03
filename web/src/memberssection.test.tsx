@@ -163,6 +163,7 @@ function serve(who: WhoAmIResponseV1 | (() => WhoAmIResponseV1), opts: Options =
       if (path === '/v1/channels' && method === 'GET') return json({ channels: [{ id: 1, name: 'channel-a', created_at: at }] });
       if (path === '/v1/directory/channels') return json({ channels: [channelA, channelP] });
       if (path === '/v1/directory/members') return json({ members: opts.members?.() ?? everyone });
+      if (path === '/v1/principals') return json({ principals: [] });
       if (path === '/v1/permissions') return json(doc(opts.voiceForMembers ?? true));
       if (path === '/v1/ws-tickets') return json({ ticket: ticketValue, expires_at: at }, 201);
       if (path === '/v1/join/settings') {
@@ -248,7 +249,7 @@ describe('the list', () => {
   });
 
   it('shows no operator field the server did not send, and offers no action, to an operator without manage_members', async () => {
-    serve(withoutMembers, { members: () => stripped(everyone) });
+    const calls = serve(withoutMembers, { members: () => stripped(everyone) });
     window.sessionStorage.setItem(key, 'conch_operator_session_token');
     window.location.hash = '#/c/channel-a';
     render(<App origin={origin} />);
@@ -258,9 +259,29 @@ describe('the list', () => {
     expect(region.textContent).not.toContain('voice on');
     expect(region.textContent).not.toContain('can invite');
     expect(region.textContent).not.toContain('invited by');
+    expect(region.textContent).not.toContain('Upload storage');
+    expect(calls.some((c) => c.path === '/v1/principals')).toBe(false);
     // manage_channels is still held: adding to a channel is all there is.
     const m = await menu(rowOf(region, 'member-1'), 'member-1');
     expect(labels(m)).toEqual(['Add to a channel…']);
+  });
+
+  it('matches paged upload storage to the Members rows by ID', async () => {
+    const principal = (id: number) => ({ id, kind: 'human', role: 'member', name: 'from-admin-list', created_at: at, live_credentials: 1 });
+    const calls = serve(owner, { routes: {
+      'GET /v1/principals': (call) => call.query.includes('before=3')
+        ? json({ principals: [{ ...principal(2), upload_storage: { used_bytes: 0, cap_bytes: 0 } }, principal(1)] })
+        : json({ principals: [{ ...principal(3), upload_storage: { used_bytes: 4100000, cap_bytes: 1000000000 } }], next_before: 3 }),
+    } });
+    const region = await open();
+    expect(await within(rowOf(region, 'member-1')).findByText('Upload storage: 4.1 MB of 1 GB')).toBeTruthy();
+    expect(within(rowOf(region, 'operator-1')).getByText('Upload storage: 0 B used · No cap')).toBeTruthy();
+    expect(within(rowOf(region, 'owner')).queryByText(/Upload storage/)).toBeNull();
+    expect(calls.filter((c) => c.path === '/v1/principals').map((c) => c.query)).toEqual([
+      '?state=active&limit=200',
+      '?state=active&limit=200&before=3',
+    ]);
+    expect(within(screen.getByRole('region', { name: 'Members list' })).queryByText(/Upload storage/)).toBeNull();
   });
 
   it('shows no Owner when a plain-member payload omits owner, while keeping carried role and self marks', async () => {

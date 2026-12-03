@@ -55,6 +55,21 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 		resp.Principals = rows[:limit]
 		resp.NextBefore = resp.Principals[limit-1].ID
 	}
+	ids := make([]int64, 0, len(resp.Principals))
+	for _, p := range resp.Principals {
+		ids = append(ids, p.ID)
+	}
+	totals, err := s.store.UploadBytesByPrincipal(ctx, ids)
+	if err != nil {
+		slog.ErrorContext(ctx, "principals: upload usage failed", "error", err)
+		writeInternalError(w)
+		return
+	}
+	capBytes := max(0, s.uploadQuota().MaxTotalBytes)
+	for i := range resp.Principals {
+		p := &resp.Principals[i]
+		p.UploadStorage = &schema.UploadStorageV1{UsedBytes: totals[p.ID], CapBytes: capBytes}
+	}
 	writeJSON(w, http.StatusOK, resp)
 }
 

@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -21,6 +23,11 @@ import (
 func disableThrough(id int64) schema.SubmitAdminActionRequestV1 {
 	return schema.SubmitAdminActionRequestV1{Action: schema.AdminActionDisableMember,
 		Target: &schema.AdminTargetV1{Kind: schema.AdminTargetPrincipal, ID: id}}
+}
+
+func listUploadStorage(name string) schema.SubmitAdminActionRequestV1 {
+	return schema.SubmitAdminActionRequestV1{Action: schema.AdminActionListMembers,
+		Params: json.RawMessage(fmt.Sprintf(`{"name_prefix":%q}`, name))}
 }
 
 // adminClassRoute finds the administrative routes of routes.go: the
@@ -102,16 +109,46 @@ func (w *world) aiAdminPhase() (direct, door int, err error) {
 		}
 		door++
 	}
+	if err := w.uploadStorageParity(admin); err != nil {
+		return direct, door, err
+	}
+	door++
 	if err := w.actAsCannotEscalateRow(admin); err != nil {
 		return direct, door, err
 	}
 	return direct, door, nil
 }
 
+func (w *world) uploadStorageParity(admin *member) error {
+	target := w.a.people[0]
+	var direct schema.ListPrincipalsResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/principals?name_prefix="+url.QueryEscape(target.name), nil, &direct); err != nil {
+		return fmt.Errorf("operator reads upload storage: %w", err)
+	}
+	if len(direct.Principals) != 1 || direct.Principals[0].ID != target.id ||
+		direct.Principals[0].UploadStorage == nil || direct.Principals[0].UploadStorage.UsedBytes == 0 {
+		return fmt.Errorf("the operator's upload storage read omitted the seeded upload for principal %d", target.id)
+	}
+	var res schema.AdminActionResultV1
+	if err := admin.api.call(http.MethodPost, "/v1/admin/actions", listUploadStorage(target.name), &res); err != nil {
+		return fmt.Errorf("AI admin reads upload storage: %w", err)
+	}
+	var page schema.ListPrincipalsResponseV1
+	if res.Status != schema.AdminActionRan || res.HTTPStatus != http.StatusOK ||
+		json.Unmarshal(res.Result, &page) != nil || len(page.Principals) != 1 ||
+		page.Principals[0].ID != target.id || page.Principals[0].UploadStorage == nil ||
+		*page.Principals[0].UploadStorage != *direct.Principals[0].UploadStorage {
+		return fmt.Errorf("the AI administrator did not see the operator's upload storage totals for principal %d", target.id)
+	}
+	return nil
+}
+
 // actAsCannotEscalateRow is issue #2286: an operator who holds act_as_members
 // but not the agent's grant (read_audit_log, change_server_settings) is
 // refused a credential for the granted agent, mint and rotation alike, and
 // the agent's own credential, the owner's, keeps working through the door.
+// Renewal of an owner-issued fixed-expiry agent credential is refused too,
+// without changing its expiry, and that credential keeps working through the door.
 func (w *world) actAsCannotEscalateRow(admin *member) error {
 	op, err := w.newPerson(w.bName("actas-operator"), w.b.main())
 	if err != nil {
@@ -120,15 +157,20 @@ func (w *world) actAsCannotEscalateRow(admin *member) error {
 	if err := w.op.call(http.MethodPut, "/v1/principals/"+itoa(op.id)+"/role", schema.RoleChangeRequestV1{Role: schema.RoleOperator}, nil); err != nil {
 		return err
 	}
-	for _, c := range []struct{ what, method, path string }{
-		{"minting", http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", admin.id)},
-		{"rotating", http.MethodPost, fmt.Sprintf("/v1/credentials/%d/rotate", admin.credID)},
+	fixed, err := w.fixedCredential(admin, "fixed expiry")
+	if err != nil {
+		return fmt.Errorf("the owner issues the agent's fixed-expiry credential: %w", err)
+	}
+	for _, c := range []struct {
+		what, method, path string
+		body               any
+	}{
+		{"minting", http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", admin.id), schema.CreateCredentialRequestV1{Label: "escalation"}},
+		{"rotating", http.MethodPost, fmt.Sprintf("/v1/credentials/%d/rotate", admin.credID), nil},
+		{"renewing", http.MethodPost, fmt.Sprintf("/v1/credentials/%d/renew", fixed.credID),
+			schema.RenewCredentialRequestV1{ExpiresAt: schema.NewTimestamp(fixed.expiresAt.Time().Add(time.Hour))}},
 	} {
-		var body any
-		if c.what == "minting" {
-			body = schema.CreateCredentialRequestV1{Label: "escalation"}
-		}
-		status, raw, err := op.api.do(c.method, c.path, body)
+		status, raw, err := op.api.do(c.method, c.path, c.body)
 		if err != nil {
 			return err
 		}
@@ -138,14 +180,17 @@ func (w *world) actAsCannotEscalateRow(admin *member) error {
 			return fmt.Errorf("an operator without the agent's grant, %s its credential: %d %s, want 403 %s", c.what, status, e.Code, schema.ErrorCodePermissionDenied)
 		}
 	}
+	if err := w.checkCredentialExpiry(fixed); err != nil {
+		return fmt.Errorf("the refused agent credential renewal: %w", err)
+	}
 	var res schema.AdminActionResultV1
-	if err := admin.api.call(http.MethodPost, "/v1/admin/actions", schema.SubmitAdminActionRequestV1{Action: schema.AdminActionExportAudit}, &res); err != nil {
+	if err := fixed.api.call(http.MethodPost, "/v1/admin/actions", schema.SubmitAdminActionRequestV1{Action: schema.AdminActionExportAudit}, &res); err != nil {
 		return fmt.Errorf("the owner-issued agent credential after the refusals: %w", err)
 	}
 	if res.Status != schema.AdminActionRan {
 		return fmt.Errorf("the owner-issued agent credential after the refusals: export_audit %s", res.Status)
 	}
-	w.h.say("ok   act-as: an operator holding act_as_members but not the agent's grant was refused a credential for it, minting and rotating; the owner-issued credential still reaches export_audit through the door")
+	w.h.say("ok   act-as: an operator holding act_as_members but not the agent's grant was refused a credential for it, minting, rotating and renewing; the owner-issued fixed-expiry credential still reaches export_audit through the door")
 	return nil
 }
 

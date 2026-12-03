@@ -11,6 +11,7 @@ export {
   createHookResponse,
   hidePrincipalResponseV1,
   invitePermissionRequestV1,
+  listPrincipalsResponseV1,
   roleChangeRequestV1,
   roleChangeResponseV1,
   voicePermissionRequestV1,
@@ -28,6 +29,7 @@ export {
   type PutAgentManifestRequestV1,
   type RoleChangeRequestV1,
   type RoleChangeResponseV1,
+  type UploadStorageV1,
   type VoicePermissionRequestV1,
   type VoicePermissionResponseV1,
 } from './generated';

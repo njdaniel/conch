@@ -105,6 +105,6 @@ func (s *Store) renewKeptOperatorSignIn(ctx context.Context, credID, principalID
 			return err
 		}
 		actor := principalActor(principalID)
-		return appendAuditEventTx(ctx, tx, actor, "credential_renewed", actor, credentialDetail(credID, keptOperatorSignInLabel), now)
+		return appendAuditEventTx(ctx, tx, actor, schema.AuditActionCredentialRenewed, actor, credentialDetail(credID, keptOperatorSignInLabel), now)
 	})
 }

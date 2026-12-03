@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -99,6 +100,50 @@ func (s *Store) TotalUploadBytes(ctx context.Context, uploader int64) (bytes int
 		bytes, err = totalUploadBytesTx(ctx, tx, uploader)
 		return err
 	})
+}
+
+// UploadBytesByPrincipal is the administrative aggregate for a page of
+// principals. Both tables are counted from the same snapshot, with the same
+// per-upload accounting as TotalUploadBytes.
+func (s *Store) UploadBytesByPrincipal(ctx context.Context, ids []int64) (map[int64]int64, error) {
+	totals := make(map[int64]int64, len(ids))
+	if len(ids) == 0 {
+		return totals, nil
+	}
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, fmt.Errorf("store: encode upload usage principals: %w", err)
+	}
+	err = s.readTx(ctx, func(tx execer) error {
+		if err := sumUploadBytes(ctx, tx, `SELECT uploader_id, SUM(size) FROM files
+			WHERE uploader_id IN (SELECT value FROM json_each(?)) GROUP BY uploader_id`, string(raw), totals); err != nil {
+			return err
+		}
+		return dmSumUploadBytes(ctx, tx, string(raw), totals)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return totals, nil
+}
+
+func sumUploadBytes(ctx context.Context, tx execer, query, ids string, totals map[int64]int64) error {
+	rows, err := tx.QueryContext(ctx, query, ids)
+	if err != nil {
+		return fmt.Errorf("store: list upload bytes: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		var id, bytes int64
+		if err := rows.Scan(&id, &bytes); err != nil {
+			return fmt.Errorf("store: scan upload bytes: %w", err)
+		}
+		totals[id] += bytes
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("store: read upload bytes: %w", err)
+	}
+	return nil
 }
 
 // ExpirePendingUploads deletes every upload created before cutoff that no

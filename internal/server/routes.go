@@ -264,6 +264,7 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/principals/{id}/credentials", accessPermission, hf(s.handleCreateCredential)).needs(schema.PermActAsMembers),
 		rt("GET /v1/principals/{id}/credentials", accessPermission, hf(s.handleListCredentials)).needs(schema.PermManageMembers),
 		rt("POST /v1/credentials/{credential_id}/rotate", accessPermission, hf(s.handleRotateCredential)).needs(schema.PermActAsMembers),
+		rt("POST /v1/credentials/{credential_id}/renew", accessPermission, hf(s.handleRenewCredential)).needs(schema.PermActAsMembers),
 		rt("DELETE /v1/credentials/{credential_id}", accessPermission, hf(s.handleRevokeCredential)).needs(schema.PermManageMembers),
 		// Signing out (issue #439): the caller revokes the credential the
 		// request came with. More specific than the route above, so the mux
@@ -512,6 +513,7 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/principals/{id}/manifest":                             reauthAlways,
 	"POST /v1/principals/{id}/credentials":                         reauthAlways,
 	"POST /v1/credentials/{credential_id}/rotate":                  reauthAlways,
+	"POST /v1/credentials/{credential_id}/renew":                   reauthAlways,
 	"DELETE /v1/credentials/{credential_id}":                       reauthAlways,
 	"POST /v1/principals/{id}/disable":                             reauthAlways,
 	"POST /v1/principals/{id}/enable":                              reauthAlways,

@@ -3715,6 +3715,15 @@ export const createCredentialRequestV1 = object<CreateCredentialRequestV1>({
   renew_lifetime_seconds: optional(int),
 });
 
+// schema.RenewCredentialRequestV1
+export interface RenewCredentialRequestV1 {
+  expires_at: string;
+}
+
+export const renewCredentialRequestV1 = object<RenewCredentialRequestV1>({
+  expires_at: timestamp,
+});
+
 // schema.CreateCredentialResponseV1
 export interface CreateCredentialResponseV1 {
   credential: CredentialV1;
@@ -3768,6 +3777,17 @@ export const renamePrincipalResponseV1 = object<RenamePrincipalResponseV1>({
   principal: principalV0,
 });
 
+// schema.UploadStorageV1
+export interface UploadStorageV1 {
+  used_bytes: number;
+  cap_bytes: number;
+}
+
+export const uploadStorageV1 = object<UploadStorageV1>({
+  used_bytes: int,
+  cap_bytes: int,
+});
+
 // schema.PrincipalAdminV1
 export interface PrincipalAdminV1 {
   id: number;
@@ -3786,6 +3806,7 @@ export interface PrincipalAdminV1 {
   voice_allowed?: boolean;
   may_invite?: boolean;
   dm_allowed?: boolean;
+  upload_storage?: UploadStorageV1;
 }
 
 export const principalAdminV1 = object<PrincipalAdminV1>({
@@ -3805,6 +3826,7 @@ export const principalAdminV1 = object<PrincipalAdminV1>({
   voice_allowed: optional(bool),
   may_invite: optional(bool),
   dm_allowed: optional(bool),
+  upload_storage: optional(uploadStorageV1),
 });
 
 // schema.ListPrincipalsResponseV1

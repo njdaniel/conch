@@ -987,6 +987,13 @@ func dmTotalUploadBytesTx(ctx context.Context, q execer, uploader int64) (bytes 
 	return bytes, nil
 }
 
+// dmSumUploadBytes adds DM bytes, attached and pending, to the operator's
+// per-account totals.
+func dmSumUploadBytes(ctx context.Context, q execer, ids string, totals map[int64]int64) error {
+	return sumUploadBytes(ctx, q, `SELECT uploader_id, SUM(size) FROM dm_files
+		WHERE uploader_id IN (SELECT value FROM json_each(?)) GROUP BY uploader_id`, ids, totals)
+}
+
 // dmExpirePendingTx deletes the DM files created before cutoffMs that no
 // message carries, audits each one at now, and returns the hashes of their
 // bytes and how many went.

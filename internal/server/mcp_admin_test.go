@@ -113,6 +113,41 @@ var mcpDoor = doorFront{
 	},
 }
 
+func TestAdminListMembersUploadStorage(t *testing.T) {
+	for _, front := range []doorFront{restDoor, mcpDoor} {
+		t.Run(front.name, func(t *testing.T) {
+			d := newDoorFixture(t, schema.PermManageMembers)
+			d.srv.cfg.MaxTotalUploadBytes = 32
+			if _, err := d.srv.store.InsertFile(context.Background(), store.NewFile{
+				ChannelID: d.approvalCh.ID, UploaderID: d.root.ID, Filename: "data.txt",
+				MediaType: "text/plain", Size: 8, SHA256: fmt.Sprintf("%064d", 1),
+			}); err != nil {
+				t.Fatal(err)
+			}
+			code, raw := front.submit(t, d, schema.AdminActionListMembers, nil, `{"name_prefix":"root"}`, "")
+			var out schema.AdminActionResultV1
+			if code != "ok" || json.Unmarshal(raw, &out) != nil ||
+				out.Status != schema.AdminActionRan || out.HTTPStatus != http.StatusOK {
+				t.Fatalf("list_members: %s %s", code, raw)
+			}
+			var page schema.ListPrincipalsResponseV1
+			if err := json.Unmarshal(out.Result, &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Principals) != 1 || page.Principals[0].ID != d.root.ID ||
+				page.Principals[0].UploadStorage == nil ||
+				*page.Principals[0].UploadStorage != (schema.UploadStorageV1{UsedBytes: 8, CapBytes: 32}) {
+				t.Fatalf("list_members returned %s", out.Result)
+			}
+
+			d.grant(t, d.agent.ID, schema.PermManageChannels)
+			if code, raw := front.submit(t, d, schema.AdminActionListMembers, nil, `{"name_prefix":"root"}`, ""); code != schema.ErrorCodePermissionDenied {
+				t.Errorf("without manage_members: %s %s", code, raw)
+			}
+		})
+	}
+}
+
 // reduceResult folds an AdminActionResultV1 into one comparable line: the
 // status, and for a ran action the route's status and error code. Any other
 // document (the catalog) reduces to the code alone.

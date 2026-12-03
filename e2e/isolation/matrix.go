@@ -144,9 +144,12 @@ func (r row) wantFor(prober *member) answer {
 func aChannel(w *world) subject {
 	return subject{kind: "channel", name: w.a.channels[0], id: w.a.chanIDs[0]}
 }
-func aMember(w *world) subject       { return subject{kind: "principal", id: w.a.people[0].id} }
-func aAgent(w *world) subject        { return subject{kind: "principal", id: w.a.agent.id} }
-func aCredential(w *world) subject   { return subject{kind: "credential", id: w.a.people[0].credID} }
+func aMember(w *world) subject     { return subject{kind: "principal", id: w.a.people[0].id} }
+func aAgent(w *world) subject      { return subject{kind: "principal", id: w.a.agent.id} }
+func aCredential(w *world) subject { return subject{kind: "credential", id: w.a.people[0].credID} }
+func aFixedCredential(w *world) subject {
+	return subject{kind: "credential", id: w.a.fixedCredential.credID}
+}
 func aMessage(w *world) subject      { return subject{kind: "message", id: w.a.root} }
 func aFile(w *world) subject         { return subject{kind: "file", id: w.a.fileID} }
 func aNet(w *world) subject          { return subject{kind: "net", name: w.a.netName, id: w.a.netID} }
@@ -176,6 +179,9 @@ func aWord(w *world) subject       { return subject{name: w.aName("word-root")} 
 // A's people is in it, A's hidden principal is not, the scope is everyone, and
 // a member sees none of the operator fields.
 func checkDirectoryOfB(w *world, _ api, body []byte) error {
+	if bytes.Contains(body, []byte(`"upload_storage"`)) {
+		return fmt.Errorf("a member sees upload storage in the public directory")
+	}
 	var page schema.ServerMembersResponseV1
 	if err := json.Unmarshal(body, &page); err != nil {
 		return fmt.Errorf("the directory is not a member list: %w", err)
@@ -745,6 +751,11 @@ func coreMatrixRows() []row {
 		operator("POST /v1/credentials/{credential_id}/rotate", "rotates an A member's credential", aCredential, func(_ *world, s subject) probe {
 			return post("/v1/credentials/"+id(s.id)+"/rotate", nil)
 		}),
+		{route: "POST /v1/credentials/{credential_id}/renew", what: "renews an A member's fixed-expiry credential", pick: aFixedCredential, want: operatorOnly,
+			after: func(w *world, _ api) error { return w.checkCredentialExpiry(w.a.fixedCredential) },
+			probe: func(_ *world, s subject) probe {
+				return post("/v1/credentials/"+id(s.id)+"/renew", schema.RenewCredentialRequestV1{ExpiresAt: schema.NewTimestamp(time.Now().Add(3 * time.Hour))})
+			}},
 		operator("DELETE /v1/credentials/{credential_id}", "revokes an A member's credential", aCredential, func(_ *world, s subject) probe {
 			return del("/v1/credentials/" + id(s.id))
 		}),
@@ -805,6 +816,9 @@ func coreMatrixRows() []row {
 			return post("/v1/principals/hide", schema.HidePrincipalsRequestV1{InviteID: s.id})
 		}),
 		operator("GET /v1/principals", "lists the principals", nil, func(*world, subject) probe { return get("/v1/principals") }),
+		operator("GET /v1/principals", "reads A's upload storage", aMemberName, func(_ *world, s subject) probe {
+			return get("/v1/principals?name_prefix=" + url.QueryEscape(s.name))
+		}),
 		{route: "POST /v1/principals/{id}/credentials/revoke-all", what: "signs an A member out everywhere", pick: aMember,
 			want: answer{http.StatusForbidden, "forbidden"},
 			probe: func(_ *world, s subject) probe {
@@ -949,6 +963,8 @@ func coreMatrixRows() []row {
 			probe: func(*world, subject) probe { return get("/v1/admin/actions") }},
 		{route: "POST /v1/admin/actions", what: "asks the admin door to disable A's member", pick: aMember, want: answer{http.StatusForbidden, "forbidden"},
 			probe: func(_ *world, s subject) probe { return post("/v1/admin/actions", disableThrough(s.id)) }},
+		{route: "POST /v1/admin/actions", what: "asks the admin door for A's upload storage", pick: aMemberName, want: operatorOnly,
+			probe: func(_ *world, s subject) probe { return post("/v1/admin/actions", listUploadStorage(s.name)) }},
 		{route: "POST /v1/admin/actions/{approval_id}/run", what: "runs A's approval through the admin door", pick: aApproval, want: answer{http.StatusNotFound, "approval_not_found"},
 			probe: func(_ *world, s subject) probe { return post("/v1/admin/actions/"+id(s.id)+"/run", nil) }},
 		{route: "GET /v1/approvals/{id}", what: "reads A's approval", pick: aApproval, want: answer{http.StatusNotFound, "approval_not_found"},

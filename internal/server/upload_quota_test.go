@@ -147,6 +147,53 @@ func TestUploadTotalQuotaSharedByDMAndChannel(t *testing.T) {
 	f.wantError(t, f.uploadDM(t, conv.ID, a.tok, "past.png", "1"), http.StatusTooManyRequests, quotaCode)
 }
 
+func TestListPrincipalsUploadStorage(t *testing.T) {
+	f := newDMFileFixture(t)
+	a, b := f.join(t), f.join(t)
+	conv := f.mustOpen(t, a, b.p.ID)
+	if rec := f.uploadChannel(t, a.tok, "channel.png", "1234"); rec.Code != http.StatusCreated {
+		t.Fatalf("channel upload: %d %s", rec.Code, rec.Body)
+	}
+	file := f.mustUploadDM(t, conv.ID, a.tok, "private.png", "567")
+	f.sendWithFile(t, conv.ID, a.tok, "n1", file.ID)
+
+	for _, tc := range []struct {
+		name string
+		path string
+		id   int64
+		want schema.UploadStorageV1
+	}{
+		{"custom cap", "?name_prefix=" + a.p.Name, a.p.ID, schema.UploadStorageV1{UsedBytes: 7, CapBytes: 10}},
+		{"unused account", "?name_prefix=" + b.p.Name, b.p.ID, schema.UploadStorageV1{CapBytes: DefaultMaxTotalUploadBytes}},
+		{"unlimited", "?name_prefix=" + a.p.Name, a.p.ID, schema.UploadStorageV1{UsedBytes: 7}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.srv.cfg.MaxTotalUploadBytes = tc.want.CapBytes
+			rec := f.do(t, http.MethodGet, "/v1/principals"+tc.path, f.rootTok, "")
+			page := decodeBody[schema.ListPrincipalsResponseV1](t, rec)
+			if rec.Code != http.StatusOK || len(page.Principals) != 1 || page.Principals[0].ID != tc.id {
+				t.Fatalf("principal list: %d %s", rec.Code, rec.Body)
+			}
+			if got := page.Principals[0].UploadStorage; got == nil || *got != tc.want {
+				t.Errorf("upload storage = %+v; want %+v", got, tc.want)
+			}
+		})
+	}
+	guest := newGuest(t, f.srv, "", time.Hour, 2*time.Hour)
+	for _, tc := range []struct {
+		name  string
+		token string
+	}{
+		{"member", b.tok},
+		{"guest", guest.Token},
+		{"agent", f.botTok},
+	} {
+		t.Run(tc.name+" denied", func(t *testing.T) {
+			f.wantError(t, f.do(t, http.MethodGet, "/v1/principals?name_prefix="+a.p.Name, tc.token, ""), http.StatusForbidden, "forbidden")
+		})
+	}
+}
+
 func TestSweepUploadsExpiresPendingAndFreesBytes(t *testing.T) {
 	f := newDMFileFixture(t)
 	f.srv.cfg.MaxPendingUploads = 2

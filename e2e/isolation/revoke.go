@@ -338,17 +338,58 @@ func (w *world) measure(what string, holders []holder, bounds voiceBounds, act f
 
 // secondCredential has the operator issue m a second credential, and returns
 // m signed in with it. Its token and id are markers of A, as m's first are.
+// Its fixed expiry lets the renewal checks keep the same bearer and id.
 func (w *world) secondCredential(m *member) (*member, error) {
+	return w.fixedCredential(m, "second sign-in")
+}
+
+func (w *world) fixedCredential(m *member, label string) (*member, error) {
+	expiresAt := schema.NewTimestamp(time.Now().Add(2 * time.Hour))
+	req := schema.CreateCredentialRequestV1{Label: label, ExpiresAt: &expiresAt}
 	var cred schema.CreateCredentialResponseV1
-	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", m.id), schema.CreateCredentialRequestV1{Label: "second sign-in"}, &cred); err != nil {
+	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", m.id), req, &cred); err != nil {
 		return nil, err
 	}
-	second := &member{name: m.name + " (second credential)", id: m.id, token: cred.Token, credID: cred.Credential.ID}
+	second := &member{name: m.name + " (second credential)", id: m.id, token: cred.Token, credID: cred.Credential.ID, expiresAt: cred.Credential.ExpiresAt}
 	second.api = w.as(second)
 	w.h.secret(second.name, cred.Token)
-	w.marks.secret("an A credential", cred.Token)
-	w.marks.id("credential", second.name, second.credID)
+	w.registerMember(second)
 	return second, nil
+}
+
+func (w *world) renewCredential(m *member, expiresAt time.Time) error {
+	if m.expiresAt == nil {
+		return fmt.Errorf("%s's credential %d has no expiry to renew", m.name, m.credID)
+	}
+	req := schema.RenewCredentialRequestV1{ExpiresAt: schema.NewTimestamp(expiresAt)}
+	var renewed schema.CredentialV1
+	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/credentials/%d/renew", m.credID), req, &renewed); err != nil {
+		return err
+	}
+	if renewed.ID != m.credID || renewed.PrincipalID != m.id || renewed.ExpiresAt == nil ||
+		!renewed.ExpiresAt.Time().Equal(req.ExpiresAt.Time()) || renewed.Renews || renewed.IdleExpiresAt != nil || renewed.Kept != nil {
+		return fmt.Errorf("renewing %s's credential returned %+v, want the same fixed-expiry credential with expiry %s", m.name, renewed, req.ExpiresAt.Time())
+	}
+	m.expiresAt = renewed.ExpiresAt
+	return nil
+}
+
+func (w *world) checkCredentialExpiry(m *member) error {
+	var listed schema.ListCredentialsResponseV1
+	if err := w.op.call(http.MethodGet, fmt.Sprintf("/v1/principals/%d/credentials", m.id), nil, &listed); err != nil {
+		return err
+	}
+	for _, cred := range listed.Credentials {
+		if cred.ID != m.credID {
+			continue
+		}
+		if (cred.ExpiresAt == nil) != (m.expiresAt == nil) ||
+			cred.ExpiresAt != nil && m.expiresAt != nil && !cred.ExpiresAt.Time().Equal(m.expiresAt.Time()) {
+			return fmt.Errorf("%s's credential expiry is %v, want %v", m.name, cred.ExpiresAt, m.expiresAt)
+		}
+		return nil
+	}
+	return fmt.Errorf("%s's credential %d is not listed", m.name, m.credID)
 }
 
 // revoke runs the four steps and returns what they measured.
@@ -384,12 +425,25 @@ func (w *world) revoke(v *voiceA, bounds voiceBounds) ([]timing, error) {
 	if err := w.checkDMParticipantRefused(second, personNotOwn); err != nil {
 		return nil, fmt.Errorf("DM routes using Ann's act-as credential: %w", err)
 	}
+	if err := w.checkCallParticipantRefused(second, personNotOwn); err != nil {
+		return nil, fmt.Errorf("call routes using Ann's act-as credential: %w", err)
+	}
+	if err := w.renewCredential(second, second.expiresAt.Time().Add(time.Hour)); err != nil {
+		return nil, fmt.Errorf("renew Ann's act-as credential: %w", err)
+	}
+	if err := w.checkDMParticipantRefused(second, personNotOwn); err != nil {
+		return nil, fmt.Errorf("DM routes using Ann's renewed act-as credential: %w", err)
+	}
+	if err := w.checkCallParticipantRefused(second, personNotOwn); err != nil {
+		return nil, fmt.Errorf("call routes using Ann's renewed act-as credential: %w", err)
+	}
 	// A self-issued sign-in is needed for the live person stream. Revoke
 	// this sign-in separately so Ann's primary credential remains usable.
 	dmSignIn, err := w.liveDMSignIn(ann)
 	if err != nil {
 		return nil, err
 	}
+	w.h.say("ok   renewal: Ann's self-made sign-in kept its DM and call access; her renewed act-as credential kept every DM and call refusal")
 	dmFeed, dmTicket, err := holdPerson(dmSignIn)
 	if err != nil {
 		return nil, err

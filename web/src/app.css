@@ -6500,6 +6500,11 @@ button.link {
   overflow-wrap: anywhere;
 }
 
+.community-upload-storage {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
 /* The console's Channels section (ADR-014 design §10.2, §10.3, issue #1021):
    one row per channel with its ⋯ menu. On a phone the menu is a sheet from the
    bottom of the screen, every item at least 44px; nothing scrolls sideways. */

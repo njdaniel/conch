@@ -403,6 +403,7 @@ var TSTypes = []TSType{
 	{Value: CreatePrincipalRequest{}, Family: "create-principal-request-v0"},
 	{Value: CreatePrincipalResponse{}, Family: "create-principal-response-v0"},
 	{Value: CreateCredentialRequestV1{}, Family: "create-credential-request-v1"},
+	{Value: RenewCredentialRequestV1{}, Family: "renew-credential-request-v1"},
 	{Value: CreateCredentialResponseV1{}, Family: "create-credential-response-v1"},
 	// Binding a hook to a person (POST /v1/hooks), which the console's member
 	// menu does as acting as that person (issue #1020).
@@ -413,6 +414,7 @@ var TSTypes = []TSType{
 	{Value: RenamePrincipalResponseV1{}, Family: "rename-principal-response-v1"},
 	// Operator administration of principals (issue #445): the list, and
 	// hiding one or many.
+	{Value: UploadStorageV1{}},
 	{Value: PrincipalAdminV1{}, Family: "principal-admin-v1"},
 	{Value: ListPrincipalsResponseV1{}, Family: "list-principals-response-v1"},
 	{Value: HidePrincipalResponseV1{}, Family: "hide-principal-response-v1"},

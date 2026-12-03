@@ -2349,6 +2349,89 @@ func TestVoiceSweepRotation(t *testing.T) {
 		}
 	})
 
+	t.Run("a renewal after the expiry read keeps the room until its new deadline", func(t *testing.T) {
+		f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
+		ops := f.inUse(t, f.ops)
+		exp := schema.NewTimestamp(time.Now().Add(time.Hour)).Time()
+		credentialID, tok := f.credentialWithExpiry(t, "ann", exp)
+		if res := f.callREST(t, "POST", "/v1/channels/ops/voice/session", tok, ""); res.status != 200 {
+			t.Fatalf("session = %d %s", res.status, res.body)
+		}
+		f.lk.setRoom(ops, fakeParticipant{identity: f.identity("ann"), joinedMs: 1_000})
+		f.clock.Set(exp.Add(time.Minute))
+		real := f.srv.voice.invalid
+		renewed := false
+		f.srv.voice.invalid = func(ctx context.Context, at time.Time) ([]store.VoiceViolation, error) {
+			violations, err := real(ctx, at)
+			if err == nil && !renewed && len(violations) == 1 && violations[0].Reason == store.VoiceRotateExpired {
+				newExpiry := exp.Add(time.Hour)
+				if _, err := f.srv.store.RenewCredential(ctx, "system", credentialID, newExpiry); err != nil {
+					t.Fatal(err)
+				}
+				renewed = true
+			}
+			return violations, err
+		}
+		f.sweep(t)
+		if !renewed {
+			t.Fatal("the sweep did not produce the stale expiry candidate")
+		}
+		current, err := f.srv.store.ChannelVoiceRoom(context.Background(), f.ops.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		holders, err := f.srv.store.VoiceRoomHolders(context.Background(), current.ID)
+		if err != nil || len(holders) != 1 || holders[0].CredentialID != credentialID {
+			t.Errorf("holders after renewal = %+v, %v", holders, err)
+		}
+		if f.lk.callsFor("DeleteRoom", ops) != 0 || !f.lk.has(ops) || f.room(t, f.ops) != ops || len(f.audits(t, store.AuditVoiceRoomRotated)) != 0 {
+			t.Error("a stale expiry read rotated or deleted the renewed holder's room")
+		}
+		f.clock.Set(exp.Add(time.Hour))
+		f.sweep(t)
+		rows := f.audits(t, store.AuditVoiceRoomRotated)
+		if f.lk.callsFor("DeleteRoom", ops) != 1 || f.lk.has(ops) || f.room(t, f.ops) == ops || len(rows) != 1 || rows[0].Detail != "reason="+store.VoiceRotateExpired {
+			t.Errorf("new deadline: DeleteRoom=%d old present=%v rotations=%+v", f.lk.callsFor("DeleteRoom", ops), f.lk.has(ops), rows)
+		}
+		f.sweep(t)
+		if len(f.audits(t, store.AuditVoiceRoomRotated)) != 1 {
+			t.Error("another sweep rotated the renewed room again")
+		}
+	})
+
+	t.Run("the checked expiry rotation uses another invalid holder's current reason", func(t *testing.T) {
+		f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
+		ops := f.inUse(t, f.ops)
+		exp := schema.NewTimestamp(time.Now().Add(time.Hour)).Time()
+		credentialID, tok := f.credentialWithExpiry(t, "ann", exp)
+		if res := f.callREST(t, "POST", "/v1/channels/ops/voice/session", tok, ""); res.status != 200 {
+			t.Fatalf("session = %d %s", res.status, res.body)
+		}
+		f.holder(t, "ann2", f.ops)
+		f.lk.setRoom(ops, fakeParticipant{identity: f.identity("ann"), joinedMs: 1_000}, fakeParticipant{identity: f.identity("ann2"), joinedMs: 2_000})
+		f.clock.Set(exp.Add(time.Minute))
+		real := f.srv.voice.invalid
+		checked := false
+		f.srv.voice.invalid = func(ctx context.Context, at time.Time) ([]store.VoiceViolation, error) {
+			violations, err := real(ctx, at)
+			if err == nil && !checked && len(violations) == 1 && violations[0].Reason == store.VoiceRotateExpired {
+				if _, err := f.srv.store.RenewCredential(ctx, "system", credentialID, exp.Add(time.Hour)); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := f.srv.store.RemoveChannelMember(ctx, "system", f.ops.ID, f.ids["ann2"]); err != nil {
+					t.Fatal(err)
+				}
+				checked = true
+			}
+			return violations, err
+		}
+		f.sweep(t)
+		rows := f.audits(t, store.AuditVoiceRoomRotated)
+		if !checked || len(rows) != 1 || rows[0].Detail != "reason="+store.VoiceRotateMemberRemoved || f.lk.callsFor("DeleteRoom", ops) != 1 {
+			t.Errorf("checked rotation = %+v, DeleteRoom=%d, stale candidate read %v", rows, f.lk.callsFor("DeleteRoom", ops), checked)
+		}
+	})
+
 	t.Run("a restart finds a room whose holder was invalidated while the server was down", func(t *testing.T) {
 		f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
 		ops := f.room(t, f.ops)
