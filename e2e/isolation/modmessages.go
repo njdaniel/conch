@@ -192,19 +192,25 @@ func (m *mod) remove(a api, id int64) (result, error) {
 }
 
 // list reads the moderated channel as a, v2, by path suffix.
-func (m *mod) listV2(a api, query string) ([]schema.MessageV2, []byte, error) {
+func (m *mod) listV2(a api, query string) (schema.ListMessagesResponseV2, []byte, error) {
+	var page schema.ListMessagesResponseV2
 	status, body, err := a.do(http.MethodGet, "/v2/channels/"+url.PathEscape(m.main)+"/messages"+query, nil)
 	if err != nil {
-		return nil, nil, err
+		return page, nil, err
 	}
 	if status != http.StatusOK {
-		return nil, body, fmt.Errorf("GET messages%s as %s = %d %s", query, a.who, status, strings.TrimSpace(string(body)))
+		return page, body, fmt.Errorf("GET messages%s as %s = %d %s", query, a.who, status, strings.TrimSpace(string(body)))
 	}
-	var page schema.ListMessagesResponseV2
 	if err := json.Unmarshal(body, &page); err != nil {
-		return nil, body, err
+		return schema.ListMessagesResponseV2{}, body, err
 	}
-	return page.Messages, body, nil
+	return page, body, nil
+}
+
+func messagePageNamesID(page schema.ListMessagesResponseV2, id int64) bool {
+	return page.NextAfter == id || slices.ContainsFunc(page.Messages, func(msg schema.MessageV2) bool {
+		return msg.ID == id || msg.ThreadRootID == id
+	})
 }
 
 func (m *mod) search(a api, q string, limit int, before int64) (schema.SearchMessagesResponseV2, []byte, error) {
@@ -447,7 +453,7 @@ func (m *mod) messages() error {
 	if all, _, err := m.listV2(wes.api, "?after=0&limit=100"); err != nil {
 		return err
 	} else {
-		for _, msg := range all {
+		for _, msg := range all.Messages {
 			if msg.Removed {
 				return fmt.Errorf("a refused removal removed message %d", msg.ID)
 			}
@@ -788,11 +794,12 @@ func (m *mod) surfaces(st *removedState) (int, error) {
 		}
 		// v2: forward, backward, the thread.
 		for _, q := range []string{"?after=0&limit=100", "?order=desc&limit=100", "?thread=" + itoa(st.m1)} {
-			msgs, body, err := m.listV2(p.a, q)
+			page, body, err := m.listV2(p.a, q)
 			n++
 			if err != nil {
 				return n, err
 			}
+			msgs := page.Messages
 			for _, o := range st.originalsWide {
 				if bytes.Contains(body, []byte(o)) {
 					return n, fmt.Errorf("%s: GET messages%s holds the removed message's %q", p.name, q, o)
@@ -822,11 +829,11 @@ func (m *mod) surfaces(st *removedState) (int, error) {
 			// for anyone else.
 			wh, seen := tomb(msgs, st.m4)
 			switch {
+			case !p.scoped && messagePageNamesID(page, st.m4):
+				return n, fmt.Errorf("%s: GET messages%s names a whisper she was not sent: %s", p.name, q, body)
 			case q == "?thread="+itoa(st.m1):
 			case p.scoped && (!seen || !wh.Removed || wh.Body != schema.MessageRemovedBody):
 				return n, fmt.Errorf("%s: GET messages%s has no tombstone for the whisper she was sent: %+v", p.name, q, wh)
-			case !p.scoped && (seen || bytes.Contains(body, []byte(itoa(st.m4)+","))):
-				return n, fmt.Errorf("%s: GET messages%s names a whisper she was not sent: %s", p.name, q, body)
 			}
 			// The two others she may read are as they were.
 			if q != "?thread="+itoa(st.m1) {
@@ -979,12 +986,12 @@ func (m *mod) surfaces(st *removedState) (int, error) {
 	}
 	// The unseen messages stay what they were for the others: wes still reads
 	// the whisper to him and the net message, and the manager neither.
-	wmsgs, _, err := m.listV2(wes, "?after=0&limit=100")
+	wpage, _, err := m.listV2(wes, "?after=0&limit=100")
 	if err != nil {
 		return n, err
 	}
 	have := map[int64]schema.MessageV2{}
-	for _, msg := range wmsgs {
+	for _, msg := range wpage.Messages {
 		have[msg.ID] = msg
 	}
 	if x := have[st.m5]; x.Removed || x.Body != st.r5 {
@@ -993,11 +1000,11 @@ func (m *mod) surfaces(st *removedState) (int, error) {
 	if x := have[st.m6]; x.Removed || x.Body != st.r6 {
 		return n, fmt.Errorf("the net message, which the manager could not remove, is %+v", x)
 	}
-	mmsgs, _, err := m.listV2(m.mia.api, "?after=0&limit=100")
+	mpage, _, err := m.listV2(m.mia.api, "?after=0&limit=100")
 	if err != nil {
 		return n, err
 	}
-	for _, msg := range mmsgs {
+	for _, msg := range mpage.Messages {
 		if msg.ID == st.m5 || msg.ID == st.m6 {
 			return n, fmt.Errorf("the manager can read message %d, which was said to others", msg.ID)
 		}

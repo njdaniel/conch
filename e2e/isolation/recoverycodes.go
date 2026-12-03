@@ -95,6 +95,61 @@ func checkRecoveryCodeDeadCredential(a api) error {
 	return nil
 }
 
+func (w *world) checkRecoveryCodesSurviveSignOut() error {
+	m, err := w.joinAccount(w.bName("recovery-signout"))
+	if err != nil {
+		return err
+	}
+	if err := m.api.call(http.MethodPost, "/v1/reauth", schema.ReauthRequestV1{Password: joinPassword}, nil); err != nil {
+		return err
+	}
+	codes, err := w.makeRecoveryCodes(m.api)
+	if err != nil {
+		return err
+	}
+	if err := m.api.call(http.MethodPost, "/v1/principals/"+id(m.id)+"/credentials/revoke-all", nil, nil); err != nil {
+		return err
+	}
+	if err := w.dead("the member who signed out everywhere", m.token); err != nil {
+		return err
+	}
+	var reset schema.PasswordUpdatedResponseV1
+	page := w.newcomer("the member at recovery after Sign out everywhere")
+	req := schema.RedeemRecoveryCodeRequestV1{Name: m.name, Code: codes[0], Password: resetPassword}
+	if err := w.entryCall(page, recoveryCodesPath+"/redeem", req, &reset); err != nil {
+		return err
+	}
+	w.h.secret("a credential returned by a recovery reset", reset.Token)
+	if reset.Token != "" || reset.Credential != nil {
+		return fmt.Errorf("a recovery code reset answered a credential")
+	}
+	_, err = w.signIn(page, m.name, m.id, resetPassword)
+	return err
+}
+
+func (w *world) checkHostRecoveryCodes(before *member, req schema.LoginRequestV1) error {
+	codes, err := w.makeRecoveryCodes(before.api)
+	if err != nil {
+		return err
+	}
+	if _, err := w.d.hostCommand(w.h, "recover", "--data", w.d.dataDir, id(before.id)); err != nil {
+		return err
+	}
+	// Optional TOTP lets us inspect the set before a new setup could clear it.
+	after, err := w.operatorLogin(w.newcomer("the password-only operator after host recovery"), before.id, req, nil, "")
+	if err != nil {
+		return err
+	}
+	if err := recoveryCodeCount(after.api, 0); err != nil {
+		return fmt.Errorf("after host recovery: %w", err)
+	}
+	if err := w.checkRecoveryCodeRefusal(w.newcomer("the operator's old recovery code"), before.name, codes[0], resetPassword); err != nil {
+		return err
+	}
+	w.h.say("ok   host recovery: the operator's recovery code set was empty before a new setup and an old code was refused")
+	return nil
+}
+
 func (w *world) checkDisabledRecoveryCodes() error {
 	member, err := w.joinAccount(w.bName("recovery-check"))
 	if err != nil {

@@ -19,23 +19,59 @@ func TestScanLogsRejectsUnregisteredSecrets(t *testing.T) {
 		{"recovery code", "a recovery code", schema.RecoveryCodePrefix + strings.Repeat("A", base64.RawURLEncoding.EncodedLen(schema.RecoveryCodeBytes))},
 		{"reset link", "a sign-in or reset link secret", schema.SignInLinkCodePrefix + strings.Repeat("B", schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))},
 		{"bearer", "a bearer token", schema.CredentialTokenPrefix + strings.Repeat("C", schema.CredentialTokenLength-len(schema.CredentialTokenPrefix))},
+		{"setup token", "a setup token", schema.SetupTokenPrefix + strings.Repeat("D", schema.SetupTokenLength-len(schema.SetupTokenPrefix))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "conchd.log")
 			h := harness{logs: []namedFile{{"conchd's log", path}}}
-			if err := os.WriteFile(path, []byte("recovery request refused\n"), 0o600); err != nil {
+			if err := os.WriteFile(path, []byte("recovery request refused\nvalue="+tt.value+"_longer\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if err := h.scanLogs(); err != nil {
 				t.Fatalf("ordinary log output was rejected: %v", err)
 			}
-			if err := os.WriteFile(path, []byte("value="+tt.value+"\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
 			want := "secret leak: " + tt.label + " appears in conchd's log"
-			if err := h.scanLogs(); err == nil || err.Error() != want {
-				t.Errorf("scanLogs did not report the %s leak with a redacted error", tt.name)
+			for _, lead := range []string{"value=", "value%3D"} {
+				if err := os.WriteFile(path, []byte(lead+tt.value+"\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if err := h.scanLogs(); err == nil || err.Error() != want {
+					t.Errorf("scanLogs did not report the %s leak after %q with a redacted error", tt.name, lead)
+				}
+			}
+		})
+	}
+}
+
+func TestHostCommandScansStderr(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "conchd")
+	// #nosec G306 -- a test stand-in in a private directory must be executable.
+	if err := os.WriteFile(path, []byte(`#!/bin/sh
+printf '%s\n' "$FAKE_STDOUT"
+printf '%s\n' "$FAKE_STDERR" >&2
+exit "$FAKE_STATUS"
+`), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	token := schema.SetupTokenPrefix + strings.Repeat("A", schema.SetupTokenLength-len(schema.SetupTokenPrefix))
+	for _, tt := range []struct {
+		name, command, stderr, status, wantError string
+	}{
+		{"allowed on stdout", "setup", "setup token issued", "0", ""},
+		{"leak on success", "setup", token, "0", "secret leak: a setup token appears in conchd operator setup stderr"},
+		{"leak on failure", "recover", "value%3D" + token, "1", "secret leak: a setup token appears in conchd operator recover stderr"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &harness{conchd: path, secrets: map[string]string{}}
+			p := &conchdProc{env: []string{"FAKE_STDOUT=" + token, "FAKE_STDERR=" + tt.stderr, "FAKE_STATUS=" + tt.status}}
+			out, err := p.hostCommand(h, tt.command)
+			if tt.wantError == "" {
+				if err != nil || out != token {
+					t.Fatal("the setup token was not accepted on stdout")
+				}
+			} else if err == nil || err.Error() != tt.wantError || out != "" {
+				t.Error("the host command did not report a label-only stderr leak")
 			}
 		})
 	}

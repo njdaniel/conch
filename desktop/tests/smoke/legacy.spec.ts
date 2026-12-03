@@ -109,14 +109,17 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
   });
 
   test.afterEach(async () => {
-    if (run !== null) {
-      await run.browser.close().catch(() => undefined);
-      await run.app.stop().catch(() => undefined);
+    try {
+      if (run !== null) {
+        await run.browser.close().catch(() => undefined);
+        await run.app.stop();
+      }
+    } finally {
+      run = null;
+      await bus?.stop();
+      bus = null;
+      rmSync(userData, { recursive: true, force: true });
     }
-    run = null;
-    await bus?.stop();
-    bus = null;
-    rmSync(userData, { recursive: true, force: true });
   });
 
   test('when the server answers: the entry is ended at the server and deleted, and the app starts signed out', async () => {

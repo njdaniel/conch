@@ -98,6 +98,10 @@ func (w *world) guestPhase(bounds voiceBounds) ([]timing, error) {
 		return nil, fmt.Errorf("recovery isolation for act-as and disabled accounts: %w", err)
 	}
 	h.say("ok   recovery: an act-as credential could neither read nor replace the member's codes; the disabled account had no access to recovery settings or the queue, its old code failed, and its request did not enter the queue")
+	if err := w.checkRecoveryCodesSurviveSignOut(); err != nil {
+		return nil, fmt.Errorf("recovery codes after Sign out everywhere: %w", err)
+	}
+	h.say("ok   recovery codes: after Sign out everywhere ended the member's session, a code from before sign-out reset the password and the new password signed in")
 	var out []timing
 	t, err := w.memberResetRace()
 	if err != nil {

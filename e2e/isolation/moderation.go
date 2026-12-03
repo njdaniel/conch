@@ -1124,11 +1124,11 @@ func (m *mod) operatorBan() error {
 	if err != nil {
 		return fmt.Errorf("the owner posting after the refused ban: %w", err)
 	}
-	msgs, _, err := m.listV2(w.op, "?order=desc&limit=5")
+	page, _, err := m.listV2(w.op, "?order=desc&limit=5")
 	if err != nil {
 		return fmt.Errorf("the owner reading after the refused ban: %w", err)
 	}
-	if !slices.ContainsFunc(msgs, func(x schema.MessageV2) bool { return x.ID == posted && x.Body == text }) {
+	if !slices.ContainsFunc(page.Messages, func(x schema.MessageV2) bool { return x.ID == posted && x.Body == text }) {
 		return fmt.Errorf("the owner does not read back the message %d it posted after the refused ban", posted)
 	}
 	// The control.
