@@ -25,6 +25,9 @@ import {
   privateCallResponseV1,
   privateCallSessionV1,
   putRecoveryInstructionsRequestV1,
+  recoveryCodeSetV1,
+  recoveryCodeStatusV1,
+  redeemRecoveryCodeRequestV1,
   recoveryInstructionsV1,
   requestPasswordRecoveryResponseV1,
   requestPasswordRecoveryV1,
@@ -303,6 +306,18 @@ export const operations = {
     credentials: token,
   }),
   resetPassword: op('POST', '/v1/password/reset', 'none', { request: check(resetPasswordRequestV1), response: reply(passwordUpdatedResponseV1), renderer: false, credentials: token }),
+  recoveryCodeStatus: op('GET', '/v1/password/recovery/codes', 'bearer', { response: reply(recoveryCodeStatusV1) }),
+  generateRecoveryCodes: op('POST', '/v1/password/recovery/codes', 'bearer', {
+    response: reply(recoveryCodeSetV1),
+    renderer: false,
+    credentials: ['codes'],
+  }),
+  redeemRecoveryCode: op('POST', '/v1/password/recovery/codes/redeem', 'none', {
+    request: check(redeemRecoveryCodeRequestV1),
+    response: reply(passwordUpdatedResponseV1),
+    renderer: false,
+    credentials: token,
+  }),
   recoveryInstructions: op('GET', '/v1/password/recovery/instructions', 'none', { response: reply(recoveryInstructionsV1) }),
   requestPasswordRecovery: op('POST', '/v1/password/recovery/requests', 'none', {
     request: check(requestPasswordRecoveryV1),

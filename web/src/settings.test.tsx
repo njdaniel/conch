@@ -114,6 +114,35 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('recovery codes', () => {
+  it('uses recent auth and shows a generated set only until Done', async () => {
+    let proved = false;
+    const codes = Array.from({ length: 10 }, (_, i) => `test-recovery-code-${String(i)}`);
+    const calls = serve({
+      ...people({ [memberToken]: memberWho }),
+      'GET /v1/password/recovery/codes': () => json({ remaining: 0 }),
+      'POST /v1/password/recovery/codes': () => proved ? json({ codes }) : refusal(403, 'reauth_required'),
+      'POST /v1/reauth': () => {
+        proved = true;
+        return json({ until: later });
+      },
+    });
+    const { container } = await signedIn(memberToken);
+    const region = await openPassword();
+    fireEvent.click(await within(region).findByRole('button', { name: 'Generate recovery codes' }));
+    const confirm = await screen.findByRole('dialog', { name: 'Confirm it is you' });
+    fill(confirm, 'Your password', oldPassword);
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Confirm' }));
+    const generated = await within(region).findByRole('group', { name: 'New recovery codes' });
+    expect(within(generated).getAllByRole('listitem').map((item) => item.textContent)).toEqual(codes);
+    fireEvent.click(within(generated).getByRole('button', { name: 'Done' }));
+    expect(within(region).getByText('10 recovery codes remaining.')).toBeDefined();
+    expectNoSecret(container, ...codes);
+    expect(calls.filter((call) => call.method === 'POST' && call.path === '/v1/password/recovery/codes').map((call) => call.auth))
+      .toEqual([`Bearer ${memberToken}`, `Bearer ${memberToken}`]);
+  });
+});
+
 describe('changing a password', () => {
   it('needs the current password, keeps the person signed in when it is wrong, and keeps the rotated credential', async () => {
     let tries = 0;

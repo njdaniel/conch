@@ -2,6 +2,11 @@ import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksRespon
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
+  recoveryCodeSetV1,
+  recoveryCodeStatusV1,
+  type RecoveryCodeSetV1,
+  type RecoveryCodeStatusV1,
+  type RedeemRecoveryCodeRequestV1,
   recoveryInstructionsV1,
   requestPasswordRecoveryResponseV1,
   type PutRecoveryInstructionsRequestV1,
@@ -1345,6 +1350,20 @@ function issuedSignInLink(made: InviteResult<CreateSignInLinkResponseV1>): Invit
   if (!made.ok) return made;
   const { sign_in_link: link, code } = made.value;
   return { ok: true, value: { secret: code, expiresAt: link.expires_at } };
+}
+
+export async function recoveryCodeStatus(signal?: AbortSignal): Promise<ApiResult<RecoveryCodeStatusV1>> {
+  return authed(call('recoveryCodeStatus'), recoveryCodeStatusV1, false, signal);
+}
+
+export async function generateRecoveryCodes(signal?: AbortSignal): Promise<InviteResult<RecoveryCodeSetV1>> {
+  return readSent(await authedSend(call('generateRecoveryCodes'), undefined, false, signal), recoveryCodeSetV1);
+}
+
+export async function redeemRecoveryCode(request: RedeemRecoveryCodeRequestV1): Promise<InviteResult<PasswordUpdatedResponseV1>> {
+  const res = await sendOpen(call('redeemRecoveryCode'), request);
+  if (res === null) return { ok: false, failure: 'network' };
+  return res.ok ? readBody(res, passwordUpdatedResponseV1) : inviteRefused(res);
 }
 
 export async function recoveryInstructions(): Promise<InviteResult<RecoveryInstructionsV1>> {

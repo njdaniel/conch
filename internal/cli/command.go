@@ -213,6 +213,8 @@ Usage:
   conch password set [--server <url>] [--proof]
   conch password change [--server <url>]
   conch password reset [--server <url>]
+  conch password recovery-codes <status|generate> [--server <url>]
+  conch password reset-code [--server <url>] [--totp]
   conch reauth [--server <url>]
   conch setup [--server <url>]
   conch device-link create [--server <url>] [--label <label>] [--expires <duration|RFC3339>]

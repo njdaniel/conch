@@ -339,6 +339,8 @@ type RoleChangeResult struct {
 //   - Setting the owner mark revokes every live credential and every bound hook
 //     of targetID, and closes its open sign-in, reset, enrollment and device
 //     links.
+//   - Demoting an operator to member revokes their kept and setup-scoped
+//     credentials and spends their unredeemed setup tokens (issue #2440).
 //   - Demoting an operator to member closes the open invite links and sign-in
 //     links they made, and their personal invites unless targetID holds
 //     may_invite. Their member links are closed too when the may_invite
@@ -462,12 +464,20 @@ func setRoleTx(ctx context.Context, tx execer, actor string, actorID, targetID i
 	}
 
 	if target.Role == RoleOperator && role == RoleMember {
-		ids, err := revokeCredentialsWhereTx(ctx, tx, actor, targetID, 0, "kept = 1",
+		ids, err := revokeCredentialsWhereTx(ctx, tx, actor, targetID, 0, "kept = 1 OR scope = 'setup'",
 			"operator demoted", SessionEndedByRevocation, now, runs)
 		if err != nil {
 			return RoleChangeResult{}, err
 		}
 		credsRevoked += len(ids)
+		// A setup credential and an unredeemed setup token are an operator's
+		// alone: they end with the role, so a later promotion does not
+		// bring them back (issue #2440).
+		if _, err := tx.ExecContext(ctx,
+			"UPDATE setup_tokens SET spent_at = ? WHERE principal_id = ? AND spent_at IS NULL",
+			now.UnixMilli(), targetID); err != nil {
+			return RoleChangeResult{}, fmt.Errorf("store: set role: spend setup tokens: %w", err)
+		}
 		var kind schema.InviteKind
 		if target.MayInvite {
 			kind = schema.InviteKindOpen

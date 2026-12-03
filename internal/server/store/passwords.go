@@ -48,6 +48,10 @@ const (
 	// AuditPasswordSet is a password stored for a principal that had none,
 	// or replaced without the current one (detail says how).
 	AuditPasswordSet = "password_set"
+	// AuditSetupRefused is a setup-scoped credential refused a
+	// password write because its principal is no longer an operator: actor
+	// the credential's principal, detail the credential id and the reason.
+	AuditSetupRefused = "setup_refused"
 	// AuditAuthGenerationBumped is the principal's authentication generation
 	// moving on: detail the cause and the new generation.
 	AuditAuthGenerationBumped = "auth_generation_bumped"
@@ -859,11 +863,12 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 		return PasswordUpdate{}, err
 	}
 	var (
-		out  PasswordUpdate
-		runs []EndedRun
+		out     PasswordUpdate
+		runs    []EndedRun
+		refused bool
 	)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
-		out, runs = PasswordUpdate{PrincipalID: in.PrincipalID}, nil
+		out, runs, refused = PasswordUpdate{PrincipalID: in.PrincipalID}, nil, false
 		p, err := passwordPrincipalTx(ctx, tx, in.PrincipalID)
 		if err != nil {
 			return err
@@ -873,6 +878,15 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 			return err
 		}
 		setup := cred.scope == schema.CredentialScopeSetup
+		if setup && p.Role != RoleOperator {
+			// A setup credential is an operator's. Demotion does not end it,
+			// so its authority is read again here, in the write transaction
+			// (issue #2440): the refusal is audited and commits, the
+			// password is not written.
+			refused = true
+			return appendAuditEventTx(ctx, tx, actor, AuditSetupRefused, principalActor(in.PrincipalID),
+				fmt.Sprintf("credential=%d reason=not_operator", in.CredentialID), now)
+		}
 		if setup && cred.totpOnly {
 			// Checked again here, beside the middleware's route check, so two
 			// requests in flight on one credential cannot both set it.
@@ -935,6 +949,11 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 			return nil
 		}
 		if replaced {
+			// A host-issued setup credential can replace an existing password
+			// without proving it when an operator has yet to enroll TOTP.
+			if err := invalidateRecoveryCodesTx(ctx, tx, in.PrincipalID); err != nil {
+				return err
+			}
 			generation, err := bumpAuthGenerationTx(ctx, tx, actor, in.PrincipalID, "password_replaced", now)
 			if err != nil {
 				return err
@@ -979,6 +998,9 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 	})
 	if err != nil {
 		return PasswordUpdate{}, err
+	}
+	if refused {
+		return PasswordUpdate{}, ErrSetupOnHost
 	}
 	s.announceRunsEnded(runs)
 	if out.Rotated != 0 {
@@ -1136,6 +1158,33 @@ func (s *Store) CheckResetLink(ctx context.Context, codeHash string, now time.Ti
 // uses one wins. The audit rows are attributed to "sign_in_link:<id>", as
 // a sign-in link's use is.
 func (s *Store) ResetPassword(ctx context.Context, codeHash, record string, now time.Time) (PasswordUpdate, error) {
+	return s.resetPassword(ctx, record, now, func(tx execer, now time.Time) (passwordResetFactor, error) {
+		l, err := usableLinkOfTx(ctx, tx, codeHash, now, schema.SignInLinkPurposeReset)
+		if err != nil {
+			return passwordResetFactor{}, err
+		}
+		if err := spendPasswordLinkTx(ctx, tx, l.id, now); err != nil {
+			return passwordResetFactor{}, err
+		}
+		return passwordResetFactor{
+			principalID: l.principal.ID, actor: signInLinkSubject(l.id),
+			auditDetail: fmt.Sprintf("sign_in_link=%d", l.id), linkMakerID: l.createdBy,
+		}, nil
+	})
+}
+
+type passwordResetFactor struct {
+	principalID int64
+	actor       string
+	auditDetail string
+	linkMakerID int64
+	noticeKind  schema.AccountNoticeKind
+}
+
+// resetPassword commits factor consumption, password replacement, the account
+// notice and all revocations together. The factor callback reads and spends
+// only through this transaction.
+func (s *Store) resetPassword(ctx context.Context, record string, now time.Time, consume func(execer, time.Time) (passwordResetFactor, error)) (PasswordUpdate, error) {
 	now = now.Truncate(time.Millisecond)
 	if !strings.HasPrefix(record, passwordRecordPrefix) {
 		return PasswordUpdate{}, ErrPasswordRecordInvalid
@@ -1146,24 +1195,27 @@ func (s *Store) ResetPassword(ctx context.Context, codeHash, record string, now 
 	)
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		out, runs = PasswordUpdate{}, nil
-		l, err := usableLinkOfTx(ctx, tx, codeHash, now, schema.SignInLinkPurposeReset)
+		factor, err := consume(tx, now)
 		if err != nil {
 			return err
 		}
-		if err := spendPasswordLinkTx(ctx, tx, l.id, now); err != nil {
-			return err
-		}
-		id := l.principal.ID
+		id, actor := factor.principalID, factor.actor
 		replaced, err := setPasswordTx(ctx, tx, id, record, now)
 		if err != nil {
 			return err
 		}
-		if err := noticePasswordSetByLinkTx(ctx, tx, id, l.createdBy, now); err != nil {
+		if err := invalidateRecoveryCodesTx(ctx, tx, id); err != nil {
 			return err
 		}
-		actor := signInLinkSubject(l.id)
+		if factor.noticeKind != "" {
+			if err := noticeSelfServiceResetTx(ctx, tx, id, factor.noticeKind, now); err != nil {
+				return err
+			}
+		} else if err := noticePasswordSetByLinkTx(ctx, tx, id, factor.linkMakerID, now); err != nil {
+			return err
+		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditPasswordReset, principalActor(id),
-			fmt.Sprintf("sign_in_link=%d replaced=%t", l.id, replaced), now); err != nil {
+			fmt.Sprintf("%s replaced=%t", factor.auditDetail, replaced), now); err != nil {
 			return err
 		}
 		if _, err := bumpAuthGenerationTx(ctx, tx, actor, id, "password_reset", now); err != nil {

@@ -188,6 +188,10 @@ pub trait RoomHandle: Send + 'static {
         &self,
     ) -> impl Future<Output = Result<(Self::ShareTrack, Self::ShareFeed), SdkError>> + Send + 'static;
 
+    /// Whether the SDK's live connection state is `Connected`, rather than what the event
+    /// receiver has happened to report so far.
+    fn is_connected(&self) -> bool;
+
     /// Leaves the room.
     fn close(self) -> impl Future<Output = ()> + Send;
 }

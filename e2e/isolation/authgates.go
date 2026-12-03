@@ -233,6 +233,14 @@ func (w *world) memberResetRace() (timing, error) {
 	if err := s1.api.call(http.MethodPost, "/v1/reauth", schema.ReauthRequestV1{Password: joinPassword}, nil); err != nil {
 		return timing{}, err
 	}
+	codes, err := w.makeRecoveryCodes(s1.api)
+	if err != nil {
+		return timing{}, err
+	}
+	if err := w.checkRecoveryCodeRefusal(w.newcomer("a recovery code with another account name"), w.p.pia.name+"-other", codes[0], resetPassword); err != nil {
+		return timing{}, err
+	}
+
 	var device schema.CreateSignInLinkResponseV1
 	if err := s1.api.call(http.MethodPost, "/v1/sign-in-links/mine", schema.CreateDeviceLinkRequestV1{Label: "pia's phone"}, &device); err != nil {
 		return timing{}, err
@@ -261,16 +269,13 @@ func (w *world) memberResetRace() (timing, error) {
 	w.h.secret("pia's reset link", reset.Code)
 
 	// The reset, a sign-in with the old password and the device link's
-	// redemption, at once. A reset that succeeds spends the server-wide
-	// redemption allowance, which this run's newcomers have been spending,
-	// so it may be told to wait (entry): the sockets are timed from the
-	// request that was answered.
+	// redemption, at once. The reset and device link spend from their
+	// respective server-wide budgets and may be told to wait (entry). The
+	// sockets are timed from the request that was answered.
 	t := timing{what: "a member's password reset, racing a sign-in with the old password and a device link"}
-	// The redemption and the reset each spend a place under the server-wide
-	// limit when they succeed, which the phase's joins have just used up. It
-	// gives back one place every three seconds (twenty a minute,
-	// invite_limits.go), so after raceRefill both have one and race at once
-	// rather than one after the other; a wait there is said all the same.
+	// Each budget gives back one place every three seconds (twenty a
+	// minute, invite_limits.go). Allow both budgets to refill enough for
+	// the two redemptions to race. The entry helper reports any later wait.
 	if err := sleepUntil(time.Now().Add(raceRefill)); err != nil {
 		return timing{}, err
 	}
@@ -334,6 +339,13 @@ func (w *world) memberResetRace() (timing, error) {
 	if linkWaited > 0 || resetWaited > 0 {
 		t.what += fmt.Sprintf(" (not a race this run: the device link waited %s and the reset %s for the server-wide limit)", linkWaited, resetWaited)
 	}
+	if err := checkRecoveryCodeDeadCredential(s1.api); err != nil {
+		return t, err
+	}
+	if err := w.checkRecoveryCodeRefusal(s1.api, s1.name, codes[0], anotherPassword); err != nil {
+		return t, err
+	}
+
 	if err := w.dead("a credential made before pia's reset", s1.token, loginTok, linkTok); err != nil {
 		return t, err
 	}
@@ -540,6 +552,14 @@ func (w *world) keptOperatorRows(op *member, device string) error {
 			return err
 		}
 	}
+	if err := recoveryCodeCount(op.api, schema.RecoveryCodeCount); err != nil {
+		return err
+	}
+	if err := refusedAs(op.api, http.MethodPost, recoveryCodesPath, nil, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired},
+		"a kept operator generates recovery codes without a proof"); err != nil {
+		return err
+	}
+
 	var mine schema.ListOwnCredentialsResponseV1
 	if err := op.api.call(http.MethodGet, "/v1/credentials/mine", nil, &mine); err != nil {
 		return err
@@ -631,6 +651,13 @@ func (w *world) operatorAuth() (timing, error) {
 	change := schema.PutJoinSettingsRequestV1{JoinVoice: ptr(true)}
 	if err := sess.api.call(http.MethodPut, "/v1/join/settings", change, nil); err != nil {
 		return timing{}, fmt.Errorf("the session changes the joining policy with the sign-in's proof: %w", err)
+	}
+	codes, err := w.makeRecoveryCodes(sess.api)
+	if err != nil {
+		return timing{}, err
+	}
+	if err := w.checkRecoveryCodeRefusal(sess.api, opName, codes[0], resetPassword); err != nil {
+		return timing{}, err
 	}
 	// The proof is the signed-in credential's alone: the session rotated
 	// from it has none, needs one on a sensitive route, and a code is good

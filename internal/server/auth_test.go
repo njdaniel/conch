@@ -520,6 +520,9 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/password/mine":                         {classAuth, "/v1/password/mine", `{}`, 403},
 	"PUT /v1/password/mine":                          {classAuth, "/v1/password/mine", `{}`, 403},
 	"POST /v1/password/reset":                        {classExempt, "/v1/password/reset", `{}`, 403},
+	"GET /v1/password/recovery/codes":                {classAuth, "/v1/password/recovery/codes", "", 403},
+	"POST /v1/password/recovery/codes":               {classAuth, "/v1/password/recovery/codes", "", 403},
+	"POST /v1/password/recovery/codes/redeem":        {classExempt, "/v1/password/recovery/codes/redeem", `{}`, 403},
 	"POST /v1/password/recovery/requests":            {classExempt, "/v1/password/recovery/requests", `{"name":"alice"}`, 403},
 	"GET /v1/password/recovery/instructions":         {classExempt, "/v1/password/recovery/instructions", "", 200},
 	"GET /v1/password/recovery/requests":             {classPerm, "/v1/password/recovery/requests", "", 200},
@@ -715,7 +718,7 @@ func TestRoutesRequireAuth(t *testing.T) {
 		"POST /v1/invites/preview": true, "POST /v1/invites/redeem": true, "POST /v2/invites/redeem": true,
 		"POST /v2/invites/preview": true,
 		"GET /v1/join":             true, "POST /v1/join/guest": true, "POST /v1/invites/redeem-guest": true, "POST /v1/join/account": true,
-		"POST /v1/login": true, "POST /v1/password/reset": true,
+		"POST /v1/login": true, "POST /v1/password/reset": true, "POST /v1/password/recovery/codes/redeem": true,
 		"POST /v1/password/recovery/requests": true, "GET /v1/password/recovery/instructions": true,
 		"POST /v1/sign-in-links/preview": true, "POST /v1/sign-in-links/redeem": true,
 		"POST /v1/login/totp": true, "POST /v1/setup/redeem": true}

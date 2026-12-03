@@ -132,21 +132,29 @@ func (w *world) entry(a api, method, path string, body any) (int, []byte, error)
 // server-wide limit first. Every wait is said in the run's output, so a run
 // never claims something happened at a moment it did not.
 func (w *world) entryAt(a api, method, path string, body any) (int, []byte, time.Time, time.Duration, error) {
+	out, sent, waited, err := w.retryEntry(a, method, path, func() (result, error) {
+		status, data, header, err := a.request(method, path, "application/json", mustJSON(body))
+		return result{status: status, body: data, header: header}, err
+	})
+	return out.status, out.body, sent, waited, err
+}
+
+func (w *world) retryEntry(a api, method, path string, request func() (result, error)) (result, time.Time, time.Duration, error) {
 	var waited time.Duration
 	for tries := 0; ; tries++ {
 		sent := time.Now()
-		status, data, hdr, err := a.request(method, path, "application/json", mustJSON(body))
-		if err != nil || status != http.StatusTooManyRequests || errorCode(data) != schema.ErrorCodeRateLimited || tries == 5 {
-			return status, data, sent, waited, err
+		out, err := request()
+		if err != nil || out.status != http.StatusTooManyRequests || errorCode(out.body) != schema.ErrorCodeRateLimited || tries == 5 {
+			return out, sent, waited, err
 		}
-		retry, _ := strconv.Atoi(hdr.Get("Retry-After"))
+		retry, _ := strconv.Atoi(out.header.Get("Retry-After"))
 		wait := time.Duration(max(retry, 1)) * time.Second
 		w.h.say("     %s %s, as %s: the server-wide redemption limit says wait %s; waiting", method, path, a.who, wait)
 		select {
 		case <-time.After(wait):
 			waited += wait
 		case <-stopCtx.Done():
-			return 0, nil, sent, waited, errInterrupted
+			return result{}, sent, waited, errInterrupted
 		}
 	}
 }
