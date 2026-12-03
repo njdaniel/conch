@@ -27,7 +27,6 @@
 use std::fmt;
 use std::future::Future;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 
 use conch_voice_api::Secret;
 use conch_voice_audio::{Frame, GatedFrame, StereoFrame};
@@ -227,7 +226,7 @@ pub trait ShareAudioTrack: Send + 'static {
 pub trait ShareAudioFeed: Send + 'static {
     /// Hands one stereo frame of the mix to the track's audio source.
     /// Hands one stereo frame of the mix to the track's audio source unless `leaving` is
-    /// set. Implementations check that flag again at the handover itself.
+    /// set. Implementations take the lock with [`TrackLock::hand_over`] at the handover itself.
     fn send(&mut self, frame: &StereoFrame, leaving: &TrackLock)
     -> impl Future<Output = ()> + Send;
 
@@ -251,20 +250,20 @@ pub trait MicTrack: Send + 'static {
 
 /// The way audio reaches the published track.
 pub trait MicFeed: Send + 'static {
-    /// Hands one frame to the track's audio source.
+    /// Hands one frame to the track's audio source. Returns whether it was handed over.
     ///
     /// It takes a [`GatedFrame`], which only [`conch_voice_audio::TransmitGate::pass`] can
     /// make, so nothing can be sent that did not pass the gate.
     ///
-    /// The frame must be handed over by the end of the first poll of the future returned;
-    /// what follows may only wait for the SDK. The transmit task makes the call and that
-    /// poll under the lock a mute takes (`transmit::TrackLock`), which is what keeps every
-    /// frame ahead of the mute after it.
+    /// The frame must be handed over by the end of the first poll of the future passed to
+    /// [`TrackLock::hand_over`]; what follows may only wait for the SDK. The transmit task
+    /// makes the call and the feed takes the lock a mute takes for that poll, which is
+    /// what keeps every frame ahead of the mute after it.
     fn send(
         &mut self,
         frame: GatedFrame<'_>,
-        leaving: &AtomicBool,
-    ) -> impl Future<Output = ()> + Send;
+        leaving: &TrackLock,
+    ) -> impl Future<Output = bool> + Send;
 
     /// Discards buffered audio at Leave, independently of the transmit task.
     fn leave_handle(&self) -> LeaveFeed {

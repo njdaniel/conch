@@ -2124,6 +2124,8 @@ impl<T: Transport> Session<T> {
     fn shut_now(&mut self) {
         // Stop every capture route before a track call or any later wait: the closed track
         // lock and detached feed keep an SDK re-enable or republish from supplying frames.
+        // Admission closes here. An SDK enqueue already in its first poll completes
+        // before the lock finishes closing and its source is flushed off-thread.
         self.transmitter.track_lock.close_for_leave();
         self.transmitter.send(TxCommand::Detach);
         self.transmitter.send(TxCommand::CloseMicrophone);
@@ -2761,7 +2763,13 @@ mod tests {
     struct NoFeed;
 
     impl MicFeed for NoFeed {
-        async fn send(&mut self, _frame: GatedFrame<'_>, _leaving: &AtomicBool) {}
+        async fn send(
+            &mut self,
+            _frame: GatedFrame<'_>,
+            _leaving: &crate::transmit::TrackLock,
+        ) -> bool {
+            false
+        }
     }
 
     /// Speakers whose playing the test decides.

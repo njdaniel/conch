@@ -369,6 +369,14 @@ async fn wait_for(what: &str, met: impl Fn() -> bool) {
     }
 }
 
+async fn wait_while_holding_audio(what: &str, met: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !met() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::task::yield_now().await;
+    }
+}
+
 // ------------------------------------------------------------- the v3 transcripts
 
 /// One step of a session, in the order the owner saw it.
@@ -1348,7 +1356,7 @@ async fn the_grant_taken_back_unpublishes_the_track_closes_the_captures_and_says
 /// Leave stops the microphone and share captures before waiting for the SDK. A republish
 /// enables both tracks before the helper is notified, but neither stopped source feeds it
 /// another frame while the room's reconnect settles.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() {
     let world = ShareWorld::default();
     world.play(2);
@@ -1368,25 +1376,46 @@ async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() 
     .await;
 
     let held = rig.sdk.hold_next_share_send();
-    wait_for("a share frame in flight at the SDK boundary", || {
+    wait_while_holding_audio("a share frame in flight at the SDK boundary", || {
         rig.sdk.share_send_waiting()
     })
     .await;
+    let early_mic = rig.sdk.hold_next_send();
+    wait_while_holding_audio("a microphone frame in flight", || early_mic.reached()).await;
+
+    // Pause the owner pipe before its line terminator. A frame can legally enqueue
+    // after the owner writes the Leave bytes and before the session handles the command.
+    let leave = v3("leave", 3, json!({})).to_string();
+    rig.write_partial(leave.as_bytes());
+    let before_cutoff = rig.sdk.frames();
+    let mic_hold = rig.sdk.hold_next_send();
+    early_mic.release();
+    wait_while_holding_audio("the next microphone frame in flight", || mic_hold.reached()).await;
+    assert_eq!(rig.sdk.frames(), before_cutoff + 1);
+
     rig.sdk.restart_without_event();
     rig.sdk.mute_takes(Duration::from_secs(3));
+    let mic_flushes = rig.sdk.mic_flushes();
+    let share_flushes = rig.sdk.share_flushes();
     let asked = Instant::now();
-    rig.send(&v3("leave", 3, json!({})));
+    rig.write_partial(b"\n");
     // Count from the Leave command itself, never from a later SDK mute. The held
     // share frame is released only after Leave has closed the microphone.
+    // The Leave flushes run after the enqueue locks close. Both frames are still held.
+    wait_while_holding_audio("Leave closing both enqueue locks", || {
+        rig.sdk.mic_flushes() > mic_flushes && rig.sdk.share_flushes() > share_flushes
+    })
+    .await;
     let microphone = rig.sdk.frames();
     let share = rig.sdk.share_frames();
-    wait_for("Leave closing the microphone", || rig.mic_closed() >= 1).await;
-    held.release();
+    mic_hold.release();
+    wait_while_holding_audio("Leave closing the microphone", || rig.mic_closed() >= 1).await;
     rig.close();
 
     rig.sdk.republish();
     rig.sdk.republish_share();
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    held.release();
+    wait_while_holding_audio("the held share send returning", || held.finished()).await;
     assert_eq!(rig.sdk.frames(), microphone, "microphone frame after Leave");
     assert_eq!(rig.sdk.share_frames(), share, "share frame after Leave");
     wait_for("Leave stopping every capture source", || {

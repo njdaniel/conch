@@ -36,7 +36,6 @@
 //! runs behind `docs/design/conch-voice.md` §13.
 
 use std::borrow::Cow;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use conch_voice_api::{Secret, VoiceSessionResponseV1};
@@ -62,6 +61,7 @@ use crate::sdk::{
 };
 use crate::secrets::Scrubber;
 use crate::share_capture::SHARE_CHANNELS;
+use crate::transmit::TrackLock;
 
 /// How much audio the SDK's source may hold before it sends it: the value every
 /// measurement in `docs/design/conch-voice.md` §13 was made with. Whatever is in it passed
@@ -724,9 +724,9 @@ pub struct LiveKitFeed {
 impl MicFeed for LiveKitFeed {
     /// The one place audio is handed to the SDK. Its only caller is the transmit task
     /// (`transmit.rs`), which has the frame from the gate.
-    async fn send(&mut self, frame: GatedFrame<'_>, leaving: &AtomicBool) {
-        if leaving.load(Ordering::SeqCst) {
-            return;
+    async fn send(&mut self, frame: GatedFrame<'_>, leaving: &TrackLock) -> bool {
+        if leaving.is_closed() {
+            return false;
         }
         for (out, sample) in self.samples.iter_mut().zip(frame.samples()) {
             // Truncation is the point: the product is within an i16 after the clamp.
@@ -742,10 +742,18 @@ impl MicFeed for LiveKitFeed {
         // handed over in the first poll, as `MicFeed::send` requires: checked against
         // libwebrtc 0.3.51's `capture_frame` (one chunk while `SOURCE_QUEUE_MS` holds a
         // frame). Check it again whenever `scripts/voice-pins.sh` moves the SDK.
-        let captured = self.source.capture_frame(&frame).await;
-        if leaving.load(Ordering::SeqCst) {
+        let mut captured = Ok(());
+        let handed = leaving
+            .hand_over(|| async {
+                captured = self.source.capture_frame(&frame).await;
+            })
+            .await;
+        if !handed {
+            return false;
+        }
+        if leaving.is_closed() {
             self.source.clear_buffer();
-            return;
+            return true;
         }
         match captured {
             Ok(()) => self.failed = false,
@@ -759,6 +767,7 @@ impl MicFeed for LiveKitFeed {
             }
             Err(_) => {}
         }
+        true
     }
 
     fn leave_handle(&self) -> crate::sdk::LeaveFeed {
@@ -854,7 +863,7 @@ pub struct LiveKitShareFeed {
 
 impl ShareAudioFeed for LiveKitShareFeed {
     /// The one place the share's mix is handed to the SDK.
-    async fn send(&mut self, frame: &StereoFrame, leaving: &crate::transmit::TrackLock) {
+    async fn send(&mut self, frame: &StereoFrame, leaving: &TrackLock) {
         if leaving.is_closed() {
             return;
         }

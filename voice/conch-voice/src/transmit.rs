@@ -71,8 +71,8 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, TryLockError};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -225,9 +225,23 @@ impl<F> Transmitter<F> {
 pub struct TrackLock(Arc<TrackLockInner>);
 
 struct TrackLockInner {
-    open: Mutex<bool>,
-    closed: Arc<AtomicBool>,
+    enqueue: Mutex<()>,
+    state: AtomicU8,
     on_close: Mutex<Option<LeaveFeed>>,
+}
+
+// A close request and admission to the SDK's enqueue poll contend on one atomic.
+// With both bits set, admission is closed and the last enqueue poll is still running.
+const OPEN: u8 = 0;
+const ENQUEUE_IN_PROGRESS: u8 = 1;
+const CLOSE_REQUESTED: u8 = 2;
+
+struct Enqueue<'a>(&'a AtomicU8);
+
+impl Drop for Enqueue<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_and(!ENQUEUE_IN_PROGRESS, Ordering::SeqCst);
+    }
 }
 
 impl Default for TrackLock {
@@ -239,13 +253,13 @@ impl Default for TrackLock {
 impl TrackLock {
     pub fn new() -> Self {
         Self(Arc::new(TrackLockInner {
-            open: Mutex::new(false),
-            closed: Arc::new(AtomicBool::new(false)),
+            enqueue: Mutex::new(()),
+            state: AtomicU8::new(CLOSE_REQUESTED),
             on_close: Mutex::new(None),
         }))
     }
 
-    /// No frame is handed over from now on. If one is being handed over, the atomic gate
+    /// No new frame is admitted from now on. If one is being handed over, the admission gate
     /// closes without waiting for the SDK's first poll, and its buffered source is flushed.
     /// Call it before muting the track.
     pub fn close(&self) {
@@ -262,12 +276,7 @@ impl TrackLock {
     }
 
     fn close_handoff(&self) {
-        self.0.closed.store(true, Ordering::SeqCst);
-        match self.0.open.try_lock() {
-            Ok(mut open) => *open = false,
-            Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner() = false,
-            Err(TryLockError::WouldBlock) => {}
-        }
+        self.0.state.fetch_or(CLOSE_REQUESTED, Ordering::SeqCst);
     }
 
     /// Shuts the gate for the end of the session, when there will be no subsequent
@@ -283,7 +292,18 @@ impl TrackLock {
         if let Some(flush) = flush {
             let limit = Duration::from_millis(VOICE_CONTROL_CAPTURE_STOP_MS);
             let deadline = Instant::now() + limit;
-            let flushed = tokio::task::spawn_blocking(move || flush());
+            let lock = self.clone();
+            let flushed = tokio::task::spawn_blocking(move || {
+                // Admission is already shut. Wait for the last enqueue poll off-thread so
+                // the flush cannot overtake it, even if the SDK is slow to take the frame.
+                drop(
+                    lock.0
+                        .enqueue
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner),
+                );
+                flush();
+            });
             tokio::spawn(async move {
                 match tokio::time::timeout_at(deadline, flushed).await {
                     Ok(Ok(())) => {}
@@ -310,36 +330,51 @@ impl TrackLock {
     /// gate is told to open. The session loop calls it when carrying out an open command.
     /// It is also public for tests that drive a transmitter with no session.
     pub fn reopen(&self) {
-        *self.0.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
-        self.0.closed.store(false, Ordering::SeqCst);
+        let _enqueue = self
+            .0
+            .enqueue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        self.0.state.store(OPEN, Ordering::SeqCst);
     }
 
     /// The closed flag a feed checks again after a stalled SDK call.
-    #[must_use]
-    pub fn closed(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.0.closed)
-    }
-
     /// Whether Leave or a mute has closed the handoff gate.
+    /// Closure is complete once admission is shut and no SDK enqueue poll is running.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.0.closed.load(Ordering::SeqCst)
+        self.0.state.load(Ordering::SeqCst) == CLOSE_REQUESTED
     }
 
     /// Hands a frame over, if the lock is open: `send` is called, and what it returns polled
     /// once, under the lock, and the rest of it is waited for after. Says whether the frame
     /// was handed over.
     pub async fn hand_over<S: Future<Output = ()>>(&self, send: impl FnOnce() -> S) -> bool {
-        if self.is_closed() {
+        if self.0.state.load(Ordering::SeqCst) & CLOSE_REQUESTED != 0 {
             return false;
         }
         let mut send = Some(send);
         let mut sending = pin!(None::<S>);
         let first = std::future::poll_fn(|cx| {
-            let open = self.0.open.lock().unwrap_or_else(PoisonError::into_inner);
-            if !*open || self.is_closed() {
+            let _enqueue = self
+                .0
+                .enqueue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self
+                .0
+                .state
+                .compare_exchange(
+                    OPEN,
+                    ENQUEUE_IN_PROGRESS,
+                    Ordering::SeqCst,
+                    Ordering::SeqCst,
+                )
+                .is_err()
+            {
                 return Poll::Ready(None);
             }
+            let _in_progress = Enqueue(&self.0.state);
             if let Some(send) = send.take() {
                 sending.set(Some(send()));
             }
@@ -916,12 +951,7 @@ impl<F: MicFeed> Task<F> {
         if let (Some(frame), Some(feed)) = (gated.frame(), self.feed.as_mut()) {
             // The only call of `MicFeed::send` in this crate, handed over under the lock a
             // mute takes.
-            let leaving = self.track_lock.closed();
-            if self
-                .track_lock
-                .hand_over(|| feed.send(frame, leaving.as_ref()))
-                .await
-            {
+            if feed.send(frame, &self.track_lock).await {
                 self.frames_sent.fetch_add(1, Ordering::Relaxed);
             }
         }
@@ -1092,13 +1122,10 @@ mod tests {
     }
 
     impl MicFeed for Record {
-        fn send(
-            &mut self,
-            frame: GatedFrame<'_>,
-            _leaving: &AtomicBool,
-        ) -> impl std::future::Future<Output = ()> + Send {
-            self.0.lock().unwrap().push(*frame.samples());
-            async {}
+        async fn send(&mut self, frame: GatedFrame<'_>, leaving: &TrackLock) -> bool {
+            leaving
+                .hand_over(|| async { self.0.lock().unwrap().push(*frame.samples()) })
+                .await
         }
     }
 
@@ -1385,18 +1412,17 @@ mod tests {
     }
 
     impl MicFeed for Levels {
-        fn send(
-            &mut self,
-            frame: GatedFrame<'_>,
-            _leaving: &AtomicBool,
-        ) -> impl std::future::Future<Output = ()> + Send {
+        async fn send(&mut self, frame: GatedFrame<'_>, leaving: &TrackLock) -> bool {
             let samples = frame.samples();
             let energy: f32 = samples.iter().map(|s| s * s).sum();
-            self.0
-                .lock()
-                .unwrap()
-                .push((energy / samples.len() as f32).sqrt());
-            async {}
+            leaving
+                .hand_over(|| async {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((energy / samples.len() as f32).sqrt());
+                })
+                .await
         }
     }
 
@@ -1764,6 +1790,59 @@ mod tests {
         let returned = tokio::time::timeout(Duration::from_millis(100), &mut closing).await;
         release.send(()).unwrap();
         returned.expect("close waited for the SDK flush").unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn leave_closes_admission_before_the_last_enqueue_and_flushes_after_it() {
+        let lock = open_lock();
+        let (entered, at_sdk) = tokio::sync::oneshot::channel();
+        let (enqueue, allowed) = std::sync::mpsc::channel();
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let sending = tokio::spawn({
+            let (lock, buffer) = (lock.clone(), Arc::clone(&buffer));
+            async move {
+                lock.hand_over(|| async move {
+                    entered.send(()).unwrap();
+                    if allowed.recv().is_ok() {
+                        buffer.lock().unwrap().push("frame");
+                    }
+                })
+                .await
+            }
+        });
+        let flushed = Arc::new(tokio::sync::Notify::new());
+        lock.on_close({
+            let (buffer, flushed) = (Arc::clone(&buffer), Arc::clone(&flushed));
+            Arc::new(move || {
+                buffer.lock().unwrap().push("flush");
+                flushed.notify_one();
+            })
+        });
+        let limit = Duration::from_secs(2);
+        tokio::time::timeout(limit, at_sdk).await.unwrap().unwrap();
+        tokio::time::timeout(
+            limit,
+            tokio::spawn({
+                let lock = lock.clone();
+                async move { lock.close_for_leave() }
+            }),
+        )
+        .await
+        .expect("Leave waited for the SDK enqueue")
+        .unwrap();
+        assert!(!lock.is_closed(), "the first poll still owns the enqueue");
+        assert!(
+            !lock
+                .hand_over(|| async { panic!("admitted after Leave") })
+                .await
+        );
+        enqueue.send(()).unwrap();
+        assert!(sending.await.unwrap());
+        assert!(lock.is_closed());
+        tokio::time::timeout(limit, flushed.notified())
+            .await
+            .unwrap();
+        assert_eq!(*buffer.lock().unwrap(), ["frame", "flush"]);
     }
 
     /// The open microphone (`docs/design/tui-voice.md` §20.6), on the task alone.

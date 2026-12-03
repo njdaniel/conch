@@ -989,9 +989,9 @@ mod tests {
 
     impl ShareAudioFeed for Feed {
         async fn send(&mut self, _frame: &StereoFrame, leaving: &crate::transmit::TrackLock) {
-            if !leaving.is_closed() {
-                self.0.lock().unwrap().frames += 1;
-            }
+            leaving
+                .hand_over(|| async { self.0.lock().unwrap().frames += 1 })
+                .await;
         }
     }
 
@@ -1002,7 +1002,12 @@ mod tests {
         fn disable(&self) {}
     }
     impl MicFeed for NoMic {
-        async fn send(&mut self, _frame: conch_voice_audio::GatedFrame<'_>, _leaving: &AtomicBool) {
+        async fn send(
+            &mut self,
+            _frame: conch_voice_audio::GatedFrame<'_>,
+            _leaving: &crate::transmit::TrackLock,
+        ) -> bool {
+            false
         }
     }
 

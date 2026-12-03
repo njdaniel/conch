@@ -17,6 +17,7 @@ use conch_voice::sdk::{
     ShareAudioFeed, ShareAudioTrack, Transport,
 };
 use conch_voice::secrets::Scrubber;
+use conch_voice::transmit::TrackLock;
 use conch_voice_api::Secret;
 use conch_voice_audio::{FRAME_LEN, Frame, GatedFrame, StereoFrame};
 use tokio::sync::{Notify, mpsc};
@@ -733,6 +734,11 @@ impl HeldSend {
     pub fn release(&self) {
         self.0.release();
     }
+
+    /// Whether the held share frame finished its attempt to enqueue.
+    pub fn finished(&self) -> bool {
+        self.0.finished.load(Ordering::SeqCst)
+    }
 }
 
 impl Drop for HeldSend {
@@ -747,6 +753,7 @@ struct SendHold {
     /// Whether the frame has reached the hold, and whether it has been released.
     state: Mutex<(bool, bool)>,
     changed: Condvar,
+    finished: AtomicBool,
 }
 
 impl SendHold {
@@ -882,17 +889,17 @@ pub struct FakeShareFeed {
 }
 
 impl ShareAudioFeed for FakeShareFeed {
-    async fn send(&mut self, frame: &StereoFrame, leaving: &conch_voice::transmit::TrackLock) {
+    async fn send(&mut self, frame: &StereoFrame, leaving: &TrackLock) {
         let hold = self.inner.lock().unwrap().share.send_hold.clone();
+        if leaving.is_closed() {
+            return;
+        }
+        if let Some(hold) = &hold {
+            // On purpose not an await: aborting the feeder cannot interrupt this call.
+            hold.wait();
+        }
         leaving
             .hand_over(|| async {
-                if let Some(hold) = hold {
-                    // On purpose not an await: aborting the feeder cannot interrupt this call.
-                    hold.wait();
-                }
-                if leaving.is_closed() {
-                    return;
-                }
                 let mut inner = self.inner.lock().unwrap();
                 let share = &mut inner.share;
                 share.frames += 1;
@@ -914,6 +921,9 @@ impl ShareAudioFeed for FakeShareFeed {
                 }
             })
             .await;
+        if let Some(hold) = hold {
+            hold.finished.store(true, Ordering::SeqCst);
+        }
     }
 
     fn leave_handle(&self) -> LeaveFeed {
@@ -941,35 +951,39 @@ impl Drop for FakeFeed {
 }
 
 impl MicFeed for FakeFeed {
-    async fn send(&mut self, frame: GatedFrame<'_>, leaving: &AtomicBool) {
+    async fn send(&mut self, frame: GatedFrame<'_>, leaving: &TrackLock) -> bool {
         let hold = self.inner.lock().unwrap().send_hold.take();
+        if leaving.is_closed() {
+            return false;
+        }
         if let Some(hold) = hold {
             // On purpose not an await: the thread itself is held.
             hold.wait();
         }
-        if leaving.load(Ordering::SeqCst) {
-            return;
-        }
-        let hang = {
-            let mut inner = self.inner.lock().unwrap();
-            if !inner.sends_hang {
-                inner.calls.push(Call::Frame);
-                inner.frames += 1;
-                inner.mic_buffered += 1;
-                inner.first_samples.push(frame.samples()[0]);
-                inner.middle_samples.push(frame.samples()[FRAME_LEN / 2]);
-                if frame.samples().iter().any(|sample| *sample != 0.0) {
-                    inner.loud_frames += 1;
+        leaving
+            .hand_over(|| async {
+                let hang = {
+                    let mut inner = self.inner.lock().unwrap();
+                    if !inner.sends_hang {
+                        inner.calls.push(Call::Frame);
+                        inner.frames += 1;
+                        inner.mic_buffered += 1;
+                        inner.first_samples.push(frame.samples()[0]);
+                        inner.middle_samples.push(frame.samples()[FRAME_LEN / 2]);
+                        if frame.samples().iter().any(|sample| *sample != 0.0) {
+                            inner.loud_frames += 1;
+                        }
+                        if inner.muted || !inner.enabled {
+                            inner.frames_while_muted += 1;
+                        }
+                    }
+                    inner.sends_hang
+                };
+                if hang {
+                    std::future::pending::<()>().await;
                 }
-                if inner.muted || !inner.enabled {
-                    inner.frames_while_muted += 1;
-                }
-            }
-            inner.sends_hang
-        };
-        if hang {
-            std::future::pending::<()>().await;
-        }
+            })
+            .await
     }
 
     fn leave_handle(&self) -> LeaveFeed {
