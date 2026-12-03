@@ -705,23 +705,46 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     await startShare(a);
     expect(a.grants).toHaveLength(2);
     await eventually(async () => (await listed(idOf(world.a, '.screen'))) !== null, 20_000, 'p<A>.screen to be listed again');
-    const ended = a.companion.end('leave');
-    await a.owner.service.leave();
-    await ended;
-    await eventually(async () => (await listed(idOf(world.a, '.screen'))) === null, 10_000, 'p<A>.screen to be removed by Leave');
-    await eventually(async () => (await a.facts()).phase === 'stopped' || (await a.facts()).phase === 'idle', 10_000, "the companion's room to be left");
-    expect((await a.facts()).roomState, "the companion's room disconnected").toBe('disconnected');
-    expect(a.ends).toContain('leave');
-    // #1685: a lost Leave can leave a roughly 21 s ghost. Keep the shorter
-    // polling window and include the helper's redacted diagnostics on failure.
-    const pollStarted = Date.now();
-    const gone = await absentSoon(world.a);
-    const waited = Date.now() - pollStarted;
-    if (!gone) {
-      note(`p<A> still listed after ${String(waited)} ms of polling. Helper stderr was ${JSON.stringify(a.owner.sup.diagnostics())}`);
+    const leaveStarted = Date.now();
+    let stepStarted = leaveStarted;
+    let step = 'the helper to leave';
+    const completedMs: Record<string, number> = {};
+    const completed = (name: string): void => {
+      completedMs[name] = Date.now() - stepStarted;
+      stepStarted = Date.now();
+    };
+    try {
+      const ended = a.companion.end('leave');
+      await a.owner.service.leave();
+      completed('helperLeave');
+      step = 'the companion end to finish';
+      await ended;
+      completed('companionEnd');
+      step = 'p<A>.screen to be removed by Leave';
+      await eventually(async () => (await listed(idOf(world.a, '.screen'))) === null, 10_000, 'p<A>.screen to be removed by Leave');
+      completed('screenRemoval');
+      step = "the companion's room to be left";
+      await eventually(async () => (await a.facts()).phase === 'stopped' || (await a.facts()).phase === 'idle', 10_000, "the companion's room to be left");
+      completed('companionRoomLeave');
+      step = 'the companion disconnected assertions';
+      expect((await a.facts()).roomState, "the companion's room disconnected").toBe('disconnected');
+      expect(a.ends).toContain('leave');
+      completed('companionAssertions');
+      // #1685: a lost Leave can leave a roughly 21 s ghost. Keep the shorter
+      // polling window and include the helper's redacted diagnostics on failure.
+      step = 'polling for p<A> to be gone';
+      const pollStarted = Date.now();
+      const gone = await absentSoon(world.a);
+      const waited = Date.now() - pollStarted;
+      if (!gone) {
+        note(`p<A> still listed after ${String(waited)} ms of polling`);
+      }
+      expect(gone, 'p<A> is gone from LiveKit after the person’s Leave').toBe(true);
+      note(`polling for p<A> to be gone took ${String(waited)} ms`);
+    } catch (error) {
+      note(`Leave failed during ${step}: ${JSON.stringify({ elapsedMs: Date.now() - leaveStarted, stepMs: Date.now() - stepStarted, completedMs })}`);
+      throw error;
     }
-    expect(gone, 'p<A> is gone from LiveKit after the person’s Leave').toBe(true);
-    note(`polling for p<A> to be gone took ${String(waited)} ms`);
   });
 
   it('the helper killed by its pid ends the companion, removed within the poller grace', async () => {
