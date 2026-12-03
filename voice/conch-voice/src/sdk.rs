@@ -238,7 +238,8 @@ pub trait ShareAudioFeed: Send + 'static {
 
 /// The published microphone track: the layer `conchd` observes. It is not the guarantee
 /// that nothing is sent; the transmit gate is (§3).
-pub trait MicTrack: Send + 'static {
+/// Clones refer to the same track and follow its current publication.
+pub trait MicTrack: Clone + Send + 'static {
     /// Mutes the track, and tells LiveKit.
     fn mute(&self);
     /// Unmutes the track, and tells LiveKit.

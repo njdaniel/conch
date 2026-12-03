@@ -845,25 +845,31 @@ async fn abandon_if_late<F: Future>(limit: Duration, step: F) {
 /// then returns without waiting for that close, and process exit can cancel its LiveKit Leave
 /// (#2449). Once `Reconnected` arrives the engine task is back and `close` waits for the send.
 async fn reconnect_settled<T: Transport>(live: &mut Live<T>, deadline: Instant) {
-    if live.reconnecting_since.is_none() && live.room.is_connected() {
-        return;
-    }
     loop {
-        match tokio::time::timeout_at(deadline, live.events.recv()).await {
-            Ok(Some(SdkEvent::Reconnected)) => {
+        let event = if live.reconnecting_since.is_none() && live.room.is_connected() {
+            // Even a settled SDK can have a republish waiting in its event queue.
+            live.events.try_recv().ok()
+        } else {
+            tokio::time::timeout_at(deadline, live.events.recv())
+                .await
+                .ok()
+                .flatten()
+        };
+        match event {
+            Some(SdkEvent::Reconnected) => {
                 live.reconnecting_since = None;
-                if live.room.is_connected() {
-                    return;
-                }
             }
-            Ok(Some(SdkEvent::Republished)) => {
+            Some(SdkEvent::Republished) => {
                 // Leave has already shut the gate and capture. A republish enables the SDK
                 // track again even when it was muted, so silence it again before waiting longer.
                 // The detached feeds and per-frame gates are that silence: a synchronous SDK
                 // mute here could otherwise overrun Leave's one deadline.
+                if let Some(track) = live.track.clone() {
+                    silence_microphone(track, deadline);
+                }
             }
-            Ok(Some(SdkEvent::Disconnected(_))) | Ok(None) | Err(_) => return,
-            Ok(Some(_)) => {}
+            Some(SdkEvent::Disconnected(_)) | None => return,
+            Some(_) => {}
         }
     }
 }
@@ -1049,8 +1055,8 @@ pub async fn serve<T: Transport>(
 }
 
 /// Mutes and disables without holding the session loop or waiting past Leave's capture bound.
-fn silence_microphone<T: MicTrack>(track: T) {
-    let deadline = Instant::now() + STOP_LIMIT;
+fn silence_microphone<T: MicTrack>(track: T, leave_deadline: Instant) {
+    let deadline = leave_deadline.min(Instant::now() + STOP_LIMIT);
     let silenced = tokio::task::spawn_blocking(move || {
         track.mute();
         track.disable();
@@ -1841,13 +1847,10 @@ impl<T: Transport> Session<T> {
             self.out.typed_line();
         }
         match input {
-            Some(Input::Line(command)) => {
-                if command == LineCommand::Quit {
-                    self.exit.get_or_insert(Ok(()));
-                    self.transmitter.track_lock.close();
-                }
-                self.tell(PttInput::Line(command));
+            Some(Input::Line(LineCommand::Quit)) => {
+                self.exit.get_or_insert(Ok(()));
             }
+            Some(Input::Line(command)) => self.tell(PttInput::Line(command)),
             Some(Input::UnknownLine) => self.out.show(&Event::UnknownCommand),
             // The key device is one more source of presses for the same machine.
             Some(Input::Key(event)) => self.tell(PttInput::Key(event)),
@@ -1875,7 +1878,6 @@ impl<T: Transport> Session<T> {
             }
             Some(Input::Eof) | None => {
                 self.inputs_open = false;
-                self.tell(PttInput::Line(LineCommand::Up));
                 self.exit.get_or_insert(Ok(()));
             }
         }
@@ -2122,6 +2124,9 @@ impl<T: Transport> Session<T> {
     /// Nothing more is sent from this moment: the machine is told the connection is gone,
     /// which forces the gate shut with no release tail, and the track is muted.
     fn shut_now(&mut self) {
+        let deadline = *self
+            .leave_deadline
+            .get_or_insert_with(|| Instant::now() + ROOM_LIMIT);
         // Stop every capture route before a track call or any later wait: the closed track
         // lock and detached feed keep an SDK re-enable or republish from supplying frames.
         // Admission closes here. An SDK enqueue already in its first poll completes
@@ -2134,8 +2139,8 @@ impl<T: Transport> Session<T> {
         self.share.leave();
         // Do not make a synchronous SDK mute or disable here: the send gates are already
         // closed, and such a call could consume more than the deadline taken above.
-        if let Some(track) = self.live.as_mut().and_then(|live| live.track.take()) {
-            silence_microphone(track);
+        if let Some(track) = self.live.as_ref().and_then(|live| live.track.clone()) {
+            silence_microphone(track, deadline);
         }
         self.tell(PttInput::Connected(false));
         // Muting an already-muted track does not disable it; Leave must cover that state too.
@@ -2289,6 +2294,7 @@ impl<T: Transport> Session<T> {
             .leave_deadline
             .get_or_insert_with(|| Instant::now() + ROOM_LIMIT);
 
+        self.shut_now();
         // As for `quit`, whatever the reason for leaving: the machine tells the gate to
         // shut, and produces `stopped` when the gate says it has.
         self.tell(PttInput::Line(LineCommand::Quit));
@@ -2752,9 +2758,9 @@ mod tests {
         }
     }
 
-    #[derive(Default)]
+    #[derive(Clone, Default)]
     struct NoTrack {
-        set_muted: Option<Box<dyn Fn(bool) + Send>>,
+        set_muted: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     }
 
     impl MicTrack for NoTrack {
@@ -2860,7 +2866,7 @@ mod tests {
             let wait_for_press = Mutex::new(Some(wait_for_press));
             let muted = Arc::new(AtomicBool::new(true));
             let track = NoTrack {
-                set_muted: Some(Box::new({
+                set_muted: Some(Arc::new({
                     let muted = Arc::clone(&muted);
                     move |mute| {
                         assert_eq!(std::thread::current().id(), session_thread);

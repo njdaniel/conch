@@ -680,6 +680,7 @@ impl RoomHandle for LiveKitRoom {
 }
 
 /// The published microphone track.
+#[derive(Clone)]
 pub struct LiveKitTrack {
     track: LocalAudioTrack,
     publication: Publication,
