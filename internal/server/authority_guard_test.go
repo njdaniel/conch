@@ -169,7 +169,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"password_recovery.go", "Server.authWhoAmI", kindIsOperator, 1, whySignIn},
 	{"password_recovery.go", "Server.handleReauth", kindIsOperator, 3, whySignIn + ": an operator re-authenticates with its second factor"},
 	{"password_recovery.go", "Server.handleChangePassword", kindIsOperator, 3, whySignIn + ": an operator's password change needs its second factor"},
-	{"password_recovery.go", "Server.handleSetPassword", kindIsOperator, 1, whySignIn + ": an operator's password needs its second factor"},
+	{"password_recovery.go", "Server.handleSetPassword", kindIsOperator, 2, whySignIn + ": an operator's password needs its second factor"},
 	{"password_recovery.go", "Server.passwordOnlyOperator", kindIsOperator, 1, whySignIn},
 	{"principals_admin.go", "principalFilterFrom", kindRoleSwitch, 1, whyFilter},
 	{"sign_in_links.go", "Server.deviceLinkCaller", kindIsOperator, 1, whySignIn + ": an operator never signs in by a device link"},

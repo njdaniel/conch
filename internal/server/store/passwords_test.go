@@ -1340,9 +1340,10 @@ func TestEnrollPasswordSetupScopeAfterDemotion(t *testing.T) {
 			w.exec("UPDATE credentials SET scope = 'setup' WHERE id = ?", setup.ID)
 			in := PasswordEnrollment{PrincipalID: w.alice.ID, CredentialID: setup.ID, Record: testRecord("replaced")}
 			if tt.demote {
-				if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, RoleMember, nil); err != nil {
-					t.Fatal(err)
-				}
+				// Written directly: SetRole now ends the setup credential
+				// itself, and this is the check inside the write
+				// transaction, behind it.
+				w.exec("UPDATE principals SET role = 'member', owner = 0 WHERE id = ?", w.alice.ID)
 			}
 			generation, before := w.generation(w.alice.ID), len(w.audit())
 			_, err = w.s.EnrollPassword(w.ctx, "system", in, w.now)
@@ -1363,5 +1364,42 @@ func TestEnrollPasswordSetupScopeAfterDemotion(t *testing.T) {
 				t.Errorf("audit after the refusal = %+v, want one %s row", rows, AuditSetupRefused)
 			}
 		})
+	}
+}
+
+// Demoting an operator ends their setup credentials and unredeemed setup
+// tokens: promoting them again does not bring either back (issue #2440).
+func TestDemotionEndsSetupAuthority(t *testing.T) {
+	w := newRecoveryWorld(t)
+	if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	issue := func() SetupToken {
+		t.Helper()
+		tok, err := w.s.IssueSetupToken(w.ctx, w.alice.ID, w.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	redeemed, err := w.s.RedeemSetupToken(w.ctx, HashSetupToken(issue().Token), w.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unredeemed := issue()
+	for _, role := range []Role{RoleMember, RoleOperator} {
+		if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, role, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := PasswordEnrollment{PrincipalID: w.alice.ID, CredentialID: redeemed.Credential.ID, Record: testRecord("replaced")}
+	if _, err := w.s.EnrollPassword(w.ctx, "system", in, w.now); !errors.Is(err, ErrLoginStale) {
+		t.Errorf("the old setup credential after demote and promote = %v, want ErrLoginStale", err)
+	}
+	if _, err := w.s.RedeemSetupToken(w.ctx, HashSetupToken(unredeemed.Token), w.now); !errors.Is(err, ErrSetupTokenInvalid) {
+		t.Errorf("the old setup token after demote and promote = %v, want ErrSetupTokenInvalid", err)
+	}
+	if w.record(w.alice.ID) != testRecord("alice") {
+		t.Error("the password changed")
 	}
 }
