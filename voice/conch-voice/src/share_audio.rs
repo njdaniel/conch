@@ -800,7 +800,7 @@ impl<R: RoomHandle> ShareAudio<R> {
 
     /// The session is leaving, or its owner is gone: everything closes.
     pub fn leave(&mut self) {
-        self.leave_lock.close();
+        self.leave_lock.close_for_leave();
         self.leave_flag.store(true, Ordering::SeqCst);
         self.leaving.send_replace(true);
         self.wanted = None;

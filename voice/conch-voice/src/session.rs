@@ -1048,6 +1048,25 @@ pub async fn serve<T: Transport>(
     session.leave_managed().await
 }
 
+/// Mutes and disables without holding the session loop or waiting past Leave's capture bound.
+fn silence_microphone<T: MicTrack>(track: T) {
+    let deadline = Instant::now() + STOP_LIMIT;
+    let silenced = tokio::task::spawn_blocking(move || {
+        track.mute();
+        track.disable();
+    });
+    tokio::spawn(async move {
+        match tokio::time::timeout_at(deadline, silenced).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => log::warn!("the microphone track's mute or disable was interrupted"),
+            Err(_) => log::warn!(
+                "the microphone track's mute or disable took longer than {} ms",
+                STOP_LIMIT.as_millis()
+            ),
+        }
+    });
+}
+
 impl<T: Transport> Session<T> {
     /// Starts the tasks a session needs and gives the machine its first words. The
     /// speakers are opened here.
@@ -1943,15 +1962,14 @@ impl<T: Transport> Session<T> {
             Control::Refused { id, code } => self.ack(id, Some(code)),
             Control::Fatal { code } => {
                 let now = self.snapshot();
-                if let Some(owner) = self.owner.as_mut() {
-                    owner.protocol_error(code, &now);
-                }
                 // The owner sent what cannot be acted on: the session fails for it,
                 // whatever it was doing, and the next state the owner is told is the failed
                 // one (`settle` writes nothing more).
                 self.ending = Some(Ending::failed(VoiceControlReason::ProtocolError));
                 self.shut_now();
-                self.share.leave();
+                if let Some(owner) = self.owner.as_mut() {
+                    owner.protocol_error(code, &now);
+                }
                 self.exit = Some(Err(Error::Managed(PROTOCOL_ERROR)));
             }
         }
@@ -2097,9 +2115,16 @@ impl<T: Transport> Session<T> {
                 _ => self.ending = Some(Ending::stopped(reason)),
             }
         }
+        self.shut_now();
+        self.exit.get_or_insert(Ok(()));
+    }
+
+    /// Nothing more is sent from this moment: the machine is told the connection is gone,
+    /// which forces the gate shut with no release tail, and the track is muted.
+    fn shut_now(&mut self) {
         // Stop every capture route before a track call or any later wait: the closed track
         // lock and detached feed keep an SDK re-enable or republish from supplying frames.
-        self.transmitter.track_lock.close();
+        self.transmitter.track_lock.close_for_leave();
         self.transmitter.send(TxCommand::Detach);
         self.transmitter.send(TxCommand::CloseMicrophone);
         // The share's track is silenced and its captures begin to close at once; leaving
@@ -2107,13 +2132,9 @@ impl<T: Transport> Session<T> {
         self.share.leave();
         // Do not make a synchronous SDK mute or disable here: the send gates are already
         // closed, and such a call could consume more than the deadline taken above.
-        self.tell(PttInput::Connected(false));
-        self.exit.get_or_insert(Ok(()));
-    }
-
-    /// Nothing more is sent from this moment: the machine is told the connection is gone,
-    /// which forces the gate shut with no release tail, and the track is muted.
-    fn shut_now(&mut self) {
+        if let Some(track) = self.live.as_mut().and_then(|live| live.track.take()) {
+            silence_microphone(track);
+        }
         self.tell(PttInput::Connected(false));
         // Muting an already-muted track does not disable it; Leave must cover that state too.
         // The closed track lock and detached feed are the cutoff. A synchronous SDK mute
@@ -2520,7 +2541,9 @@ impl<T: Transport> Session<T> {
         let mut leave_asked = self.leave_asked || ending.reason == VoiceControlReason::Left;
         let mut cutoff = (self.owner_lost && !leave_asked).then_some(owner_cutoff);
         {
-            let work = async { tokio::join!(self.reports.flush(REPORT_LIMIT), left) };
+            let report_limit =
+                REPORT_LIMIT.min(room_deadline.saturating_duration_since(Instant::now()));
+            let work = async { tokio::join!(self.reports.flush(report_limit), left) };
             tokio::pin!(work);
             loop {
                 tokio::select! {
@@ -2919,6 +2942,44 @@ mod tests {
             "capture and gate waits were not deducted from the close budget"
         );
         settle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn leave_report_flush_uses_only_the_remaining_deadline() {
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+        session.reports = Reports::spawn(
+            Box::new(|| Err(conch_voice_api::Error::InvalidToken)),
+            "ops".to_owned(),
+            ReportTimings {
+                waits: vec![Duration::from_secs(10)],
+            },
+        );
+        session.reports.push(VoiceTransmitState::Stopped);
+        let retry = tokio::time::timeout(REPORT_LIMIT, session.reports.events.recv())
+            .await
+            .expect("the report task never tried to stop")
+            .unwrap();
+        assert!(matches!(
+            retry.problem,
+            crate::reports::ReportProblem::Retrying { .. }
+        ));
+
+        session.on_input(Some(Input::Control(Control::Leave { id: 2 })));
+        // Model the time already spent on capture and gate shutdown. The stopped report
+        // is still waiting for its next attempt when the remaining Leave budget expires.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        session.leave_deadline = Some(deadline);
+        session.leave_managed().await.unwrap();
+        let exited = Instant::now();
+        assert!(
+            exited >= deadline,
+            "Leave returned before the report budget expired"
+        );
+        assert!(
+            exited < deadline + Duration::from_millis(400),
+            "the report flush extended Leave by {:?}",
+            exited - deadline
+        );
     }
 
     #[tokio::test]

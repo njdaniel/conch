@@ -76,6 +76,7 @@ use std::sync::{Arc, Mutex, PoisonError, TryLockError};
 use std::task::Poll;
 use std::time::Duration;
 
+use conch_voice_api::VOICE_CONTROL_CAPTURE_STOP_MS;
 use conch_voice_audio::{
     AudioError, FRAME_LEN, FRAME_MS, ForceShut, Frame, GateConfig, GateShut, GateStatus,
     LevelChange, LevelConfig, LevelDetector, MicRead, MicSource, OpenOutcome, Pacing, SILENCE,
@@ -248,12 +249,7 @@ impl TrackLock {
     /// closes without waiting for the SDK's first poll, and its buffered source is flushed.
     /// Call it before muting the track.
     pub fn close(&self) {
-        self.0.closed.store(true, Ordering::SeqCst);
-        match self.0.open.try_lock() {
-            Ok(mut open) => *open = false,
-            Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner() = false,
-            Err(TryLockError::WouldBlock) => {}
-        }
+        self.close_handoff();
         let flush = self
             .0
             .on_close
@@ -262,6 +258,42 @@ impl TrackLock {
             .clone();
         if let Some(flush) = flush {
             flush();
+        }
+    }
+
+    fn close_handoff(&self) {
+        self.0.closed.store(true, Ordering::SeqCst);
+        match self.0.open.try_lock() {
+            Ok(mut open) => *open = false,
+            Err(TryLockError::Poisoned(poisoned)) => *poisoned.into_inner() = false,
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
+
+    /// Shuts the gate for the end of the session, when there will be no subsequent
+    /// press. The SDK flush may wait on an in-flight capture, so it runs off-thread.
+    pub(crate) fn close_for_leave(&self) {
+        self.close_handoff();
+        let flush = self
+            .0
+            .on_close
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if let Some(flush) = flush {
+            let limit = Duration::from_millis(VOICE_CONTROL_CAPTURE_STOP_MS);
+            let deadline = Instant::now() + limit;
+            let flushed = tokio::task::spawn_blocking(move || flush());
+            tokio::spawn(async move {
+                match tokio::time::timeout_at(deadline, flushed).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(_)) => log::warn!("the audio source's Leave flush was interrupted"),
+                    Err(_) => log::warn!(
+                        "the audio source's Leave flush took longer than {} ms",
+                        limit.as_millis()
+                    ),
+                }
+            });
         }
     }
 
@@ -1709,6 +1741,29 @@ mod tests {
         assert!(task.frame(&mut captured).await);
         assert_eq!(record.heard(), [1.0]);
         assert_eq!(counted.load(Ordering::Relaxed), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn close_does_not_wait_for_a_source_flush_holding_the_sdk_mutex() {
+        let lock = open_lock();
+        let at_flush = Arc::new(tokio::sync::Notify::new());
+        let began = Arc::clone(&at_flush);
+        let (release, released) = std::sync::mpsc::channel();
+        let released = Mutex::new(released);
+        lock.on_close(Arc::new(move || {
+            began.notify_one();
+            let _ = released.lock().unwrap().recv();
+        }));
+
+        let gate = lock.clone();
+        let mut closing = tokio::spawn(async move { gate.close_for_leave() });
+        tokio::time::timeout(Duration::from_secs(2), at_flush.notified())
+            .await
+            .expect("the SDK flush never started");
+        assert!(lock.is_closed());
+        let returned = tokio::time::timeout(Duration::from_millis(100), &mut closing).await;
+        release.send(()).unwrap();
+        returned.expect("close waited for the SDK flush").unwrap();
     }
 
     /// The open microphone (`docs/design/tui-voice.md` §20.6), on the task alone.

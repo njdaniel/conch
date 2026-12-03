@@ -538,7 +538,6 @@ async fn gate_shut_within_its_bound(rig: &ManagedRig, since: Instant) {
         "frames reached the track after the gate's bound"
     );
     assert_eq!(rig.sdk.frames_while_muted(), 0);
-    assert!(!rig.sdk.is_muted());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -591,13 +590,19 @@ async fn the_owner_going_while_the_talk_key_is_held_stops_everything_within_the_
 async fn leave_while_the_talk_key_is_held_has_no_release_tail_and_ends_within_its_bound() {
     let mut rig = ManagedRig::start().await;
     talking(&mut rig).await;
+    rig.sdk.mute_takes(Duration::from_millis(25));
+    let room = rig.sdk.hold_close();
 
     let asked = Instant::now();
     rig.send(&ManagedRig::command("leave", 2, json!({})));
     let capture = Duration::from_millis(conch_voice_api::VOICE_CONTROL_CAPTURE_STOP_MS);
     within(capture, asked, || rig.mic_closed() >= 1).await;
     within(capture, asked, || rig.sink_closed() >= 1).await;
+    within(capture, asked, || rig.sdk.is_muted()).await;
+    assert!(rig.sdk.last_mute_at().unwrap() <= asked + capture);
     gate_shut_within_its_bound(&rig, asked).await;
+    assert_eq!(rig.sdk.closed(), 0);
+    room.notify_one();
     // Standard input stays open: the helper leaves by itself.
     assert!(rig.is_open());
     let code = rig.exit_code().await;
@@ -609,6 +614,72 @@ async fn leave_while_the_talk_key_is_held_has_no_release_tail_and_ends_within_it
     assert_eq!(last.phase, VoiceControlPhase::Stopped);
     assert_eq!(last.reason, Some(VoiceControlReason::Left));
     assert_eq!(rig.conchd.reported(), ["started", "stopped"]);
+}
+
+/// A held SDK frame can park the runtime's timer driver. Poll from the test thread
+/// until the condition holds, without depending on a Tokio timer to release the frame.
+fn wait_while_holding_frame(what: &str, met: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !met() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fatal_while_talking_drops_the_frame_already_at_the_sdk_boundary() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    let held = rig.sdk.hold_next_send();
+    wait_while_holding_frame("a frame at the SDK boundary", || held.reached());
+    let sent = rig.sdk.frames();
+
+    rig.line(b"down");
+    wait_while_holding_frame("the fatal protocol error", || {
+        rig.read().iter().any(|event| {
+            matches!(event, VoiceControlEvent::ProtocolError(error)
+                if error.code == VoiceControlErrorCode::Malformed)
+        })
+    });
+    held.release();
+
+    assert_eq!(rig.exit_code().await, 1);
+    assert_eq!(
+        rig.sdk.frames(),
+        sent,
+        "the held frame followed the fatal error"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_leave_close_gives_the_poller_no_unreported_transmission() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    assert!(!rig.sdk.is_muted());
+    let room = rig.sdk.hold_close();
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.until("the stop report and a room still closing", |rig| {
+        rig.conchd.reported() == ["started", "stopped"] && rig.sdk.count(Call::Close) == 1
+    })
+    .await;
+    // Two consecutive LiveKit looks at an unmuted mic after stopped would make
+    // conchd write voice_transmit_unreported while the participant is still present.
+    let mut unaccounted = 0;
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rig.sdk.closed(), 0);
+        assert!(!rig.has_ended());
+        unaccounted += usize::from(!rig.sdk.is_muted());
+    }
+    room.notify_one();
+
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.closed(), 1);
+    assert_eq!(unaccounted, 0, "the poller saw an unreported mic");
 }
 
 /// Issue #1685: the owner writes `leave` and closes standard input in the same tick (the
@@ -722,6 +793,7 @@ async fn leave_never_transmits_while_waiting_even_across_a_republish() {
     assert!(rig.ack(2).await.ok);
     let capture = Duration::from_millis(conch_voice_api::VOICE_CONTROL_CAPTURE_STOP_MS);
     within(capture, asked, || rig.mic_closed() >= 1).await;
+    within(capture, asked, || rig.sdk.is_muted()).await;
     let sent = rig.sdk.frames();
     let leaked = rig.sdk.frames_while_muted();
 
@@ -915,14 +987,7 @@ async fn a_frame_on_its_way_into_the_track_at_leave_never_follows_the_mute() {
     // From here until the frame is let go the test waits on its own thread, and not on the
     // runtime: one of the runtime's two threads is held by the frame, and the other may be
     // held by the mute that waits for it.
-    let armed = Instant::now();
-    while !hold.reached() {
-        assert!(
-            armed.elapsed() < Duration::from_secs(10),
-            "no frame was held"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_while_holding_frame("a frame at the SDK boundary", || hold.reached());
     let at_leave = rig.sdk.frames();
     rig.send(&ManagedRig::command("leave", 2, json!({})));
     std::thread::sleep(Duration::from_millis(50));
@@ -935,7 +1000,7 @@ async fn a_frame_on_its_way_into_the_track_at_leave_never_follows_the_mute() {
     );
     assert_eq!(rig.sdk.frames(), at_leave, "the held frame followed Leave");
     assert_eq!(rig.sdk.frames_while_muted(), 0);
-    assert!(!rig.sdk.is_muted());
+    assert!(rig.sdk.is_muted());
     rig.until("the final stopped state", |rig| {
         rig.state()
             .is_some_and(|last| last.phase == VoiceControlPhase::Stopped)
