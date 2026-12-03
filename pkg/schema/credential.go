@@ -31,6 +31,20 @@ const (
 	MaxCredentialRenewLifetimeSeconds = MaxInviteCredentialLifetimeSeconds
 )
 
+//nolint:gosec // G101: these are public wire codes and audit actions, not credentials.
+const (
+	// ErrorCodeCredentialExpired refuses renewal of a credential whose current
+	// fixed deadline has passed.
+	ErrorCodeCredentialExpired = "credential_expired"
+	// ErrorCodeCredentialNotFixedExpiry refuses renewal of a credential with no
+	// fixed expiry, or one whose expiry instead moves on use or with idleness.
+	ErrorCodeCredentialNotFixedExpiry = "credential_not_fixed_expiry"
+	// AuditActionCredentialRenewed records a kept sign-in's daily renewal.
+	AuditActionCredentialRenewed = "credential_renewed"
+	// AuditActionCredentialExtended records an explicit fixed-expiry renewal.
+	AuditActionCredentialExtended = "credential_extended"
+)
+
 // CredentialV1 describes one credential. It never contains the token or its
 // hash. ExpiresAt is omitted when the credential does not expire; RevokedAt is
 // omitted while the credential is active. Renews is true for a credential
@@ -98,6 +112,22 @@ func (r CreateCredentialRequestV1) Validate(now time.Time) error {
 		if s := *r.RenewLifetimeSeconds; s < MinCredentialRenewLifetimeSeconds || s > MaxCredentialRenewLifetimeSeconds {
 			return fmt.Errorf("schema: credential renew_lifetime_seconds must be between %d and %d", MinCredentialRenewLifetimeSeconds, MaxCredentialRenewLifetimeSeconds)
 		}
+	}
+	return nil
+}
+
+// RenewCredentialRequestV1 is the body of
+// POST /v1/credentials/{credential_id}/renew. ExpiresAt is required and sets
+// the credential's absolute fixed deadline.
+type RenewCredentialRequestV1 struct {
+	ExpiresAt Timestamp `json:"expires_at"`
+}
+
+// Validate requires a normalized deadline strictly after now at millisecond
+// precision. The zero value covers a missing expires_at.
+func (r RenewCredentialRequestV1) Validate(now time.Time) error {
+	if r.ExpiresAt.IsZero() || !r.ExpiresAt.Time().After(now.Truncate(time.Millisecond)) {
+		return errors.New("schema: credential expires_at must be in the future")
 	}
 	return nil
 }

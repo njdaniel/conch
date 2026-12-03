@@ -489,6 +489,115 @@ func (l *live) credentialExpires(ctx context.Context) error {
 	return nil
 }
 
+// credentialRenewed spans the original deadline and a sweep with two original
+// connections still in the same room, then proves revocation still rotates it.
+func (l *live) credentialRenewed(ctx context.Context) error {
+	h, d := l.h, l.d
+	chID, err := d.createChannel("credential-renewed")
+	if err != nil {
+		return err
+	}
+	oldExpiry := time.Now().Add(12 * time.Second)
+	holder, err := h.newPersonWith(d, "renew-holder", personOpts{noCLI: true, expires: &oldExpiry}, "credential-renewed")
+	if err != nil {
+		return err
+	}
+	other, err := h.newPersonWith(d, "renew-other", personOpts{noCLI: true}, "credential-renewed")
+	if err != nil {
+		return err
+	}
+	holderSession, err := h.session(holder, "credential-renewed")
+	if err != nil {
+		return err
+	}
+	otherSession, err := h.session(other, "credential-renewed")
+	if err != nil {
+		return err
+	}
+	room := holderSession.Rooms[0].Room
+	if otherSession.Rooms[0].Room != room {
+		return errors.New("the two members were not given the same room")
+	}
+	holderConn, status, body, err := lkit.DialSignal(ctx, l.srv.WSURL, holderSession.Rooms[0].Token)
+	if err != nil {
+		return fmt.Errorf("holder joining: HTTP %d %s", status, h.redact(body))
+	}
+	defer holderConn.Close()
+	otherConn, status, body, err := lkit.DialSignal(ctx, l.srv.WSURL, otherSession.Rooms[0].Token)
+	if err != nil {
+		return fmt.Errorf("other member joining: HTTP %d %s", status, h.redact(body))
+	}
+	defer otherConn.Close()
+	if err := waitFor("both original connections to be listed", 30*time.Second, func() (bool, string) {
+		holderHere, _, hs := l.lkHas(room, holder.id)
+		otherHere, _, os := l.lkHas(room, other.id)
+		return holderHere && otherHere, hs + "; " + os
+	}); err != nil {
+		return err
+	}
+	before, err := l.rotations()
+	if err != nil {
+		return err
+	}
+	newExpiry := oldExpiry.Add(2 * time.Minute)
+	var renewed schema.CredentialV1
+	if err := d.operator.call(http.MethodPost, fmt.Sprintf("/v1/credentials/%d/renew", holder.credID),
+		schema.RenewCredentialRequestV1{ExpiresAt: schema.NewTimestamp(newExpiry)}, &renewed); err != nil {
+		return err
+	}
+	if renewed.ID != holder.credID || renewed.PrincipalID != holder.id || renewed.ExpiresAt == nil || !renewed.ExpiresAt.Time().Equal(schema.NewTimestamp(newExpiry).Time()) {
+		return fmt.Errorf("renewal returned %+v, want the original credential at the new deadline", renewed)
+	}
+	// A sweep can happen just before the original deadline, so wait a full
+	// interval beyond it as well as spanning the deadline itself.
+	pastOriginal := oldExpiry.Add(35 * time.Second)
+	if err := waitFor("the original deadline and another sweep", time.Until(pastOriginal)+15*time.Second, func() (bool, string) {
+		return !time.Now().Before(pastOriginal), "waiting until the original deadline plus one sweep interval"
+	}); err != nil {
+		return err
+	}
+	if holderConn.Closed() || otherConn.Closed() {
+		return errors.New("renewal disconnected an original connection")
+	}
+	holderHere, _, hs := l.lkHas(room, holder.id)
+	otherHere, _, os := l.lkHas(room, other.id)
+	if !holderHere || !otherHere {
+		return fmt.Errorf("original connections are not both in the room after renewal: %s; %s", hs, os)
+	}
+	n, err := l.rotations()
+	if err != nil {
+		return fmt.Errorf("count rotations after renewal: %w", err)
+	}
+	if n != before {
+		return fmt.Errorf("renewal rotated the room: %d rows before, %d after", before, n)
+	}
+	// The original bearer still opens a session for the same room after the
+	// original deadline; no credential or room replacement was needed.
+	again, err := h.session(holder, "credential-renewed")
+	if err != nil {
+		return err
+	}
+	if len(again.Rooms) != 1 || again.Rooms[0].Room != room {
+		return errors.New("the original bearer was given a different room after renewal")
+	}
+	if err := d.operator.call(http.MethodDelete, fmt.Sprintf("/v1/credentials/%d", holder.credID), nil, nil); err != nil {
+		return err
+	}
+	if err := l.expectRotation("revocation after renewal", before, fmt.Sprintf("channel:%d", chID), store.VoiceRotateRevoked, 30*time.Second); err != nil {
+		return err
+	}
+	if err := waitFor("both original connections to close after revocation", 20*time.Second, func() (bool, string) {
+		holderGone, hg := l.lkGone(room, holder.id)
+		otherGone, og := l.lkGone(room, other.id)
+		return holderGone && otherGone && holderConn.Closed() && otherConn.Closed(),
+			fmt.Sprintf("%s; %s; holder closed=%v other closed=%v", hg, og, holderConn.Closed(), otherConn.Closed())
+	}); err != nil {
+		return err
+	}
+	h.say("ok   credential renewal: both original connections survived the old deadline and a sweep; revocation rotated the room")
+	return nil
+}
+
 // ---- scenario 5: removing a member who was never issued a session
 
 func (l *live) neverIssued(ctx context.Context) error {

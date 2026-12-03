@@ -70,6 +70,41 @@ func (w *world) acceptCallA() error {
 	return nil
 }
 
+// ownCallHistory reads Ann's call history with m's self-made credential.
+func (w *world) ownCallHistory(m *member) ([]byte, error) {
+	path := fmt.Sprintf("/v1/dms/%d/calls", w.a.dmID)
+	status, body, err := m.api.do(http.MethodGet, path, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("%s reads Ann's call history: %d %s", m.name, status, body)
+	}
+	var history schema.ListPrivateCallsResponseV1
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&history); err != nil {
+		return nil, err
+	}
+	if err := history.Validate(); err != nil {
+		return nil, err
+	}
+	return body, nil
+}
+
+// checkCallParticipantRefused runs every call route with m's credential and
+// requires the stated refusal, including the caller-only current-call route.
+func (w *world) checkCallParticipantRefused(m *member, want answer) error {
+	prober := w.prober
+	defer func() { w.prober = prober }()
+	rows := callMatrixRows()
+	for i := range rows {
+		rows[i].own, rows[i].withoutPassword, rows[i].want = false, answer{}, want
+	}
+	_, err := w.runMatrix(m, rows)
+	return err
+}
+
 // checkNoCurrentCall is the snapshot row's own check: a valid snapshot with
 // no call in it, since the prober has none.
 func checkNoCurrentCall(_ *world, _ api, body []byte) error {

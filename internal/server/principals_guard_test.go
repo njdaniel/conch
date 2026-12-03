@@ -133,6 +133,7 @@ var principalReads = []principalRead{
 	{"store/credentials.go", "Store.ListCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListLiveCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.RotateCredential", 2, readOwnOrInternal},
+	{"store/credentials.go", "Store.RenewCredential", 2, readOwnOrInternal},
 	{"store/credentials.go", "Store.createCredential", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.revokeCredential", 1, readOwnOrInternal},
 	{"store/credentials.go", "insertCredentialTx", 1, readOwnOrInternal},
