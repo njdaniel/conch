@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -169,8 +170,23 @@ func (k kitHost) Log(what, path string) {
 	k.h.mu.Unlock()
 }
 
-// scanLogs checks that no credential, ticket or token of the run is in a log
-// the run kept: conchd's and lk's.
+// Match the wire forms as well as the registered values, so the scan also
+// catches an unregistered value such as a guessed recovery code.
+var logSecretPatterns = []struct {
+	label   string
+	pattern *regexp.Regexp
+}{
+	{"a recovery code", logSecretPattern(schema.RecoveryCodePrefix, base64.RawURLEncoding.EncodedLen(schema.RecoveryCodeBytes))},
+	{"a sign-in or reset link secret", logSecretPattern(schema.SignInLinkCodePrefix, schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))},
+	{"a bearer token", logSecretPattern(schema.CredentialTokenPrefix, schema.CredentialTokenLength-len(schema.CredentialTokenPrefix))},
+}
+
+func logSecretPattern(prefix string, suffixLength int) *regexp.Regexp {
+	return regexp.MustCompile(fmt.Sprintf(`\b%s[A-Za-z0-9_-]{%d}`, regexp.QuoteMeta(prefix), suffixLength))
+}
+
+// scanLogs checks that no credential, ticket, token, recovery code or reset
+// link secret of the run is in a log the run kept: conchd's and lk's.
 func (h *harness) scanLogs() error {
 	h.mu.Lock()
 	logs := append([]namedFile(nil), h.logs...)
@@ -189,6 +205,11 @@ func (h *harness) scanLogs() error {
 		for v, label := range secrets {
 			if bytes.Contains(data, []byte(v)) {
 				return fmt.Errorf("secret leak: %s appears in %s", label, l.what)
+			}
+		}
+		for _, secret := range logSecretPatterns {
+			if secret.pattern.Match(data) {
+				return fmt.Errorf("secret leak: %s appears in %s", secret.label, l.what)
 			}
 		}
 	}

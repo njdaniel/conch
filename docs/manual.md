@@ -1226,6 +1226,47 @@ lifetime. `conch admin join set --link-expiry 7d` sets it from the CLI.
 
 A member who joined with a password (through `POST /v2/invites/redeem`) signs in again from any device with `POST /v1/login` and `{"name":…,"password":…}`, over HTTPS or from loopback: the answer is `{"next":"signed_in",…}` with a new credential, kept to last as an invite's is. Every failure, whatever its cause (no such name, a wrong password, a disabled or hidden account, an agent, an account with no password yet), is the same `401 auth_failed` after the same work. An operator's right password answers only `{"next":"totp","challenge":…}`, for the second factor, and an operator who has not set both up gets `auth_failed`. Accounts made without a password (through v1 before it stopped making accounts, or by an operator) have none and keep signing in with their credentials and sign-in links. Limits: ten failures per address and five per typed name in ten minutes (then `429` at once, with `Retry-After`, for a name whether anyone has it or not), thirty sign-ins per name an hour, and a bounded queue for the hashing itself. Audited: `login` and `credential_created`; failures as `login_failed`, thinned, with the reason and the name only when it is someone's.
 
+### Keeping an operator signed in
+
+On a trusted desktop with protected credentials, choose **Keep me signed in
+on this computer** when signing in as an operator. The operator checkbox is
+unchecked by default. The server switch `CONCHD_OPERATOR_KEEP_SIGNIN`
+defaults to `on`. Setting it to `off` and restarting `conchd` revokes kept
+operator sign-ins. A kept session expires after 14 days without use or 30
+days after issuance. On relaunch, sensitive actions still ask for a recent
+sign-in proof. To revoke a kept session yourself, find **Kept on** followed
+by the device name under **Settings → Your sign-ins**, and choose **End
+this sign-in**. [Deployment settings](deploy.md#keeping-an-operator-signed-in-on-desktop).
+
+### Recovering an account
+
+**Forgot password?** shows the server's public recovery instructions and
+lets a member submit their account name. Recovery email is unavailable.
+Operator-assisted requests and recovery codes work without a mail service.
+
+- **Help a member.** Open **Settings → Server administration → Recovery
+  requests** with `act_as_members`. Verify the member out of band before
+  choosing **Issue reset link**. Confirm your sign-in if prompted, then
+  deliver the link to the member through the same trusted channel. The link
+  works once for ten minutes. The member chooses a new password and then
+  signs in with it. **Dismiss** closes a request without making a link.
+  [Deployment steps](deploy.md#a-member-who-forgot-their-password).
+- **Use recovery codes.** In **Settings → Password → Recovery codes**, confirm
+  your sign-in to generate ten codes and save them when shown. Go to
+  **Forgot password? → Use a recovery code** to reset your password with one
+  of them. Operators also provide a current authenticator code. Your set
+  survives **Sign out everywhere** and an ordinary password change. A reset,
+  host recovery, account disable, replacing the set or restoring a backup
+  invalidates the set. After a reset or restore, sign in and generate new
+  codes. [ADR-018, decision 6](adr/ADR-018-account-recovery.md#decision).
+- **Recover an operator from the host.** If the operator cannot use a
+  recovery code and their authenticator, run
+  `conchd operator recover --data <dir> <id>` on the server. It revokes
+  every sign-in and script credential, clears the authenticator and
+  invalidates the recovery codes. Redeem the printed setup token to set
+  a password and enroll the authenticator again.
+  [Host command and setup steps](deploy.md#an-operator-who-lost-their-password-or-authenticator).
+
 ### Administering invites
 
 A holder of `manage_members` sees every invite, closes any of them, and has these routes besides (any operator may read `GET /v1/invites/settings`; changing it needs `manage_members`):

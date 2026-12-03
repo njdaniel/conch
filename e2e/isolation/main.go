@@ -287,6 +287,9 @@ func run(h *harness) (summary, error) {
 	if err := w.acceptCallA(); err != nil {
 		return sum, fmt.Errorf("group A's accepted call: %w", err)
 	}
+	if err := w.seedRecoveryQueue(); err != nil {
+		return sum, fmt.Errorf("the recovery queue fixture: %w", err)
+	}
 	total := 0
 	for _, m := range []*member{w.b.people[0], w.b.people[2]} {
 		n, err := w.runMatrix(m, matrixRows())
@@ -424,6 +427,6 @@ func run(h *harness) (summary, error) {
 	if err := h.scanLogs(); err != nil {
 		return sum, err
 	}
-	h.say("ok   the run used only routes of the public table, and no credential, ticket or token is in conchd's or lk's output")
+	h.say("ok   the run used only routes of the public table, and no credential, ticket, token, recovery code or reset link secret is in conchd's or lk's output")
 	return sum, nil
 }

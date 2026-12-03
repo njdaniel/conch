@@ -138,13 +138,21 @@ func closedWith(feeds []*feed, reasons func(*feed) []string) error {
 // signIn signs name in with password from a, and returns the member's
 // session.
 func (w *world) signIn(a api, name string, id int64, password string) (*member, error) {
+	return w.memberLogin(a, schema.LoginRequestV1{Name: name, Password: password}, id)
+}
+
+func (w *world) memberLogin(a api, req schema.LoginRequestV1, id int64) (*member, error) {
+	name := req.Name
 	var login schema.LoginResponseV1
-	if err := a.call(http.MethodPost, "/v1/login", schema.LoginRequestV1{Name: name, Password: password}, &login); err != nil {
+	if err := a.call(http.MethodPost, "/v1/login", req, &login); err != nil {
 		return nil, err
 	}
 	w.h.secret(name+"'s sign-in", login.Token)
 	if login.Next != schema.LoginNextSignedIn || login.Principal == nil || login.Principal.ID != id || login.Credential == nil {
 		return nil, fmt.Errorf("%s signing in answered %s", name, login.Next)
+	}
+	if (login.Credential.Kept != nil && *login.Credential.Kept) || login.Credential.DeviceName != "" {
+		return nil, fmt.Errorf("%s received a kept operator sign-in", name)
 	}
 	m := &member{name: name, id: id, token: login.Token, credID: login.Credential.ID, expiresAt: login.Credential.ExpiresAt, password: true, addr: a.addr}
 	m.api = w.as(m)
@@ -221,7 +229,9 @@ func (w *world) memberResetRace() (timing, error) {
 	if err := w.dead("pia's signed-out credential", pia.token); err != nil {
 		return timing{}, err
 	}
-	s1, err := w.signIn(w.newcomer("pia's new browser"), pia.name, pia.id, joinPassword)
+	s1, err := w.memberLogin(w.newcomer("pia's desktop"), schema.LoginRequestV1{
+		Name: pia.name, Password: joinPassword, Client: schema.SignInClientDesktop, Keep: true, DeviceName: "Pia's desktop",
+	}, pia.id)
 	if err != nil {
 		return timing{}, err
 	}
@@ -262,11 +272,10 @@ func (w *world) memberResetRace() (timing, error) {
 	if err != nil {
 		return timing{}, err
 	}
-	var reset schema.CreateSignInLinkResponseV1
-	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/sign-in-links", pia.id), schema.CreateSignInLinkRequestV1{Purpose: schema.SignInLinkPurposeReset}, &reset); err != nil {
+	reset, err := w.queueResetLink(pia.name, pia.id)
+	if err != nil {
 		return timing{}, err
 	}
-	w.h.secret("pia's reset link", reset.Code)
 
 	// The reset, a sign-in with the old password and the device link's
 	// redemption, at once. The reset and device link spend from their
@@ -547,10 +556,15 @@ func (w *world) keptOperatorRows(op *member, device string) error {
 		{http.MethodPost, "/v1/reauth", schema.ReauthRequestV1{Password: operatorPassword}, answer{http.StatusUnauthorized, schema.ErrorCodeAuthFailed}},
 		{http.MethodPut, "/v1/join/settings", schema.PutJoinSettingsRequestV1{JoinVoice: ptr(true)}, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired}},
 		{http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", op.id), schema.CreateCredentialRequestV1{Label: "isolation-check"}, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired}},
+		{http.MethodPost, recoveryRequestsPath + "/" + id(w.recoveryRequest) + "/issue", nil, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired}},
+		{http.MethodPut, recoveryHelpPath, schema.PutRecoveryInstructionsRequestV1{}, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired}},
 	} {
 		if err := refusedAs(op.api, row.method, row.path, row.body, row.want, "a kept operator sign-in with no recent proof"); err != nil {
 			return err
 		}
+	}
+	if err := w.checkKeptCredentialManagement(op); err != nil {
+		return err
 	}
 	if err := recoveryCodeCount(op.api, schema.RecoveryCodeCount); err != nil {
 		return err
@@ -578,6 +592,29 @@ func (w *world) keptOperatorRows(op *member, device string) error {
 	}) {
 		return errors.New("kept operator sign-in notice is missing")
 	}
+	return nil
+}
+
+func (w *world) checkKeptCredentialManagement(op *member) error {
+	path := "/v1/credentials/" + id(op.credID)
+	renew := schema.RenewCredentialRequestV1{ExpiresAt: schema.NewTimestamp(time.Now().Add(time.Hour))}
+	if err := refusedAs(w.op, http.MethodPost, path+"/renew", renew,
+		answer{http.StatusConflict, schema.ErrorCodeCredentialNotFixedExpiry}, "an operator extends a kept sign-in by hand"); err != nil {
+		return err
+	}
+	if err := refusedAs(w.op, http.MethodPost, path+"/rotate", nil,
+		answer{http.StatusConflict, "credential_not_rotatable"}, "an operator rotates a kept sign-in"); err != nil {
+		return err
+	}
+	name := aMemberName(w).name
+	request, err := pendingRecovery(op.api, name)
+	if err != nil {
+		return err
+	}
+	if request.ID != w.recoveryRequest {
+		return errors.New("the original recovery request is missing after the matrix")
+	}
+
 	return nil
 }
 
@@ -758,6 +795,12 @@ func (w *world) operatorAuth() (timing, error) {
 	if err := w.dead("a credential of the operator's from before the recovery", sess.token, script.token, minted.Token, kept.token); err != nil {
 		return t, err
 	}
+	if err := checkRecoveryCodeDeadCredential(kept.api); err != nil {
+		return t, err
+	}
+	if err := w.checkDeadRecovery(kept); err != nil {
+		return t, err
+	}
 	// Until setup is done again, the password signs nobody in (design §9.8:
 	// an operator with a password but no confirmed second factor is
 	// auth_failed): recovery removed the second factor. Where password-only
@@ -808,5 +851,5 @@ func (w *world) operatorAuth() (timing, error) {
 	w.h.secret("the operator's credential", cred.Token)
 	w.op = api{h: w.h, base: w.d.baseURL, token: cred.Token, who: "the operator"}
 	w.d.op = w.op
-	return t, nil
+	return t, w.dismissRecoveryFixture()
 }

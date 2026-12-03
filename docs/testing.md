@@ -4,8 +4,7 @@ Which suite runs where, what it proves and what it does not, and the rules for
 the tags, the pull request budget, flakes and artifacts (issue #1613, epic
 #1607). The unit tests (`go test`, `cargo test`, Vitest) are not here: `make
 check` runs them. Nothing below runs against production or the alpha by
-default; every suite starts its own throwaway `conchd` (except `desktop-smoke`,
-which serves the packaged files and starts none).
+default. The suites that need a server start their own throwaway `conchd`.
 
 ## The suites
 
@@ -22,7 +21,7 @@ which serves the packaged files and starts none).
 | `nets-check` | every pull request | nets and whispers over the public API | voice media | `go run ./e2e/nets` | the log |
 | `dogfood-check` | pull requests labelled `approval-path`, and every push to `main` | the approval chain: an agent over MCP requests, ntfy fires, a human resolves with `conch approve`, the audit chain is asserted | a real AI agent (scripted); a phone's notification | `go run ./e2e/dogfood` | the log |
 | `conch-bot-check` | every pull request | the reference bot as a client of the public API | other bots | `go run ./e2e/conch-bot` | the log |
-| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display and serves the web client | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
+| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display, serves the web client, and exercises kept sign-in against a throwaway server | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
 
 Docs-only pull requests run none of these (`scripts/ci-docs-only.sh`), with
 one exception: a docs-only pull request labelled `approval-path` still runs
@@ -43,6 +42,60 @@ flows, not that anyone can hear or see well.
   push-to-talk, share and watch, every failure path.
 - #448 and #1513: screen share to many viewers, and multi-share measurements,
   on the droplet.
+
+## Sign-in and recovery release evidence (#2269)
+
+Run the Go checks from the repository root.
+
+```sh
+go vet ./e2e/...
+golangci-lint run ./e2e/...
+go test ./e2e/isolation/...
+```
+
+Run `go run ./e2e/isolation` with Docker for the live evidence. It builds
+`conchd`, uses a throwaway data directory and exercises the public routes.
+The matrix covers recovery requests and recovery-code access across the
+operator, member, guest, agent, act-as, disabled and revoked cases. The
+operator issues a reset link through the queue, and the existing reset race
+checks that old credentials and links stop working. The operator phase also
+checks a kept sign-in's recent-auth gate, renewal and rotation refusals, and
+revocation by host recovery. The end-of-run scan checks captured `conchd`
+and LiveKit output for bearer tokens, tickets, recovery codes and reset-link
+secrets. Keep the redacted run transcript with the build commit and result.
+
+The browser recovery flows run with
+`make web-e2e E2E_ARGS=13-password-recovery.spec.ts`. The suite covers the
+assisted reset and recovery-code reset on a phone-sized viewport.
+After `make desktop-build`, run `xvfb-run -a make desktop-smoke` for the Linux
+packaged checks. The suite in `desktop/tests/smoke/persistence.spec.ts`
+exercises the keyring, full quit and relaunch, and server-side revocation.
+The release approval-loop canary remains `go run ./e2e/p2-hardening`, which
+includes `e2e/dogfood`.
+
+### Manual verification for Nick
+
+- [ ] **Manual verification recorded**
+
+Record the build, server, platform and result for each of these checks.
+
+1. **Linux desktop, Nick's operator account on alpha.** With the system
+   keyring unlocked, confirm **Keep me signed in on this computer** starts
+   unchecked at the authenticator step. Select it, finish signing in, quit
+   Conch completely, and relaunch. Confirm the app restores the account
+   without asking for a password or code, shows **Kept on** with the device
+   name in **Your sign-ins**, and asks for fresh proof on a sensitive action.
+2. **Member account.** Use a test member to submit **Forgot password?**.
+   As the operator, verify the request appears, issue a reset link and
+   deliver it to the tester. On the member account, use the link, confirm
+   the old sign-in is rejected, and sign in with the new password. Generate
+   recovery codes, change the password normally, then use **Sign out
+   everywhere**. Confirm one of the original codes resets the password and
+   a second code from that same set is refused afterward.
+3. **Windows packaged build.** Install and launch the release package. With
+   an operator test account, check the default unchecked choice, opt in,
+   quit completely and relaunch. Confirm the kept session restores. Sign
+   out, quit and relaunch again, and confirm the app asks you to sign in.
 
 ## Who may do what: where it is tested
 

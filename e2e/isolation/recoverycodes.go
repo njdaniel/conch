@@ -107,11 +107,32 @@ func (w *world) checkDisabledRecoveryCodes() error {
 	if err != nil {
 		return err
 	}
+	actAs, err := w.secondCredential(member)
+	if err != nil {
+		return err
+	}
+	ownSignInRequired := answer{http.StatusForbidden, schema.ErrorCodeOwnSignInRequired}
+	if _, err := w.runMatrix(actAs, []row{recoveryCodeReadRefusal(ownSignInRequired), recoveryCodeWriteRefusal(ownSignInRequired)}); err != nil {
+		return fmt.Errorf("a recovery code set accessed with an act-as credential: %w", err)
+	}
 	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/disable", member.id), nil, nil); err != nil {
 		return err
 	}
 	if err := checkRecoveryCodeDeadCredential(member.api); err != nil {
 		return err
 	}
-	return w.checkRecoveryCodeRefusal(member.api, member.name, codes[0], resetPassword)
+	if err := w.checkRecoveryCodeRefusal(member.api, member.name, codes[0], resetPassword); err != nil {
+		return err
+	}
+	if err := w.checkDeadRecovery(member); err != nil {
+		return err
+	}
+	request, err := pendingRecovery(w.op, member.name)
+	if err != nil {
+		return err
+	}
+	if request.ID != 0 {
+		return fmt.Errorf("the disabled account's submission entered the recovery queue")
+	}
+	return nil
 }

@@ -22,7 +22,8 @@ import (
 
 // agentRows are the rows an agent reaches differently from a person.
 func agentRows() []row {
-	return slices.Concat(coreAgentRows(), reactionAgentRows(), editAgentRows(), dmAgentRows())
+	return slices.Concat(coreAgentRows(), reactionAgentRows(), editAgentRows(), dmAgentRows(),
+		recoveryPublicRows(aRecoveryCodeName), recoveryQueueRows(operatorOnly), credentialManagementRefusals(operatorOnly))
 }
 
 func coreAgentRows() []row {
@@ -46,6 +47,7 @@ func coreAgentRows() []row {
 		recoveryCodeReadRefusal(answer{http.StatusForbidden, schema.ErrorCodeHumanRequired}),
 		recoveryCodeWriteRefusal(answer{http.StatusForbidden, schema.ErrorCodeHumanRequired}),
 		recoveryCodeRefusalRow(),
+		invalidResetLinkRow(),
 		// The admin door (issue #1330): an agent with no grant is refused at
 		// the door, before any action, target or approval is looked at.
 		{route: "GET /v1/admin/actions", what: "reads the admin catalog without a grant", want: answer{http.StatusForbidden, "forbidden"},
