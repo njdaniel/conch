@@ -8,6 +8,45 @@ release that Nick publishes.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.25] - 2026-12-03
+
+This pre-release adds kept operator sign-in on trusted desktops and two ways back into an account after a forgotten password (#2257). It also adds announcement channels and tightens voice privacy when you leave. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server.** A packaged desktop accepts only the server release it was built for.
+
+**Back up each server before upgrading from alpha.24.** Migrations 61–67 apply automatically at startup. They add expiry for pending DM files, prevent reuse of channel file ids, and add support for kept operator sign-ins, recovery requests, channel posting settings, recovery codes and principal external references. An older binary refuses the migrated database. Rolling back requires the pre-upgrade backup. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back).
+
+**Kept operator sign-in is available by default** (#2430, #2433). `CONCHD_OPERATOR_KEEP_SIGNIN` defaults to `on`, and each operator opts in on a trusted desktop. Set it to `off` and restart `conchd` to disable the option and revoke saved operator sign-ins. See [Keeping an operator signed in on desktop](docs/deploy.md#keeping-an-operator-signed-in-on-desktop).
+
+**Uploads now have per-account limits** (#2322, #2407, #2448). `CONCHD_MAX_TOTAL_UPLOAD_BYTES` defaults to 1 GiB across attached and pending uploads in channels and DMs. Pending uploads also have separate limits of 50 files (`CONCHD_MAX_PENDING_UPLOADS`) and 100 MiB (`CONCHD_MAX_PENDING_UPLOAD_BYTES`), and expire after 24 hours (`CONCHD_PENDING_UPLOAD_TTL`). Set a limit to `0` to remove it or the TTL to `0` to keep pending uploads until they are used or removed. Operators with `manage_members` can see each account's usage against the total cap in **Admin → Members**.
+
+**Restoring a backup invalidates every recovery-code set** (#2441, #2453). Generate fresh codes after signing back in. **Recovery email is unavailable in this release.** Operator-assisted requests and recovery codes work without a mail service. See [A member who forgot their password](docs/deploy.md#a-member-who-forgot-their-password).
+
+### Added
+- **Keep an operator signed in on a trusted desktop** (#2430, #2433). With protected credential storage and an enrolled authenticator, select **Keep me signed in on this computer** at sign-in. The saved sign-in expires after 14 days without use or 30 days after issuance, whichever comes first. Sensitive actions still ask for a recent sign-in proof. End the saved session in **Settings → Your sign-ins**.
+- **Ask an operator for a password reset** (#2428, #2434). On web and desktop, **Forgot password?** shows the server's recovery instructions and lets members submit a request. An operator with `act_as_members` can verify the member's identity and issue a one-use, ten-minute reset link from **Settings → Server administration → Recovery requests**.
+- **Reset your password with a recovery code** (#2441). Generate ten one-time codes in **Settings → Password → Recovery codes** or with the CLI. Conch shows the set once and later shows how many codes remain. Use one from **Forgot password? → Use a recovery code** to choose a new password.
+- **Announcement channels** (#2429). **Restrict posting** limits posts, replies, edits and uploads to joined channel managers, operators and agents granted posting in that channel. Members can still read and react. The server enforces it on the posting, reply, edit and upload paths, and refuses hooks.
+- **Renew a live credential's fixed expiry over REST** (#2437). An operator with `act_as_members` can move a fixed-expiry credential's deadline earlier or later, to any future time, without rotating the bearer or interrupting active voice sessions. Renewing a credential another operator issued needs owner standing. Renewable, idle-expiry, kept, expired and revoked credentials are refused. The change is audited.
+- **Retry principal creation with an external reference** (#2436). Provisioners can supply an optional `external_ref` over REST. Retrying with the same reference and kind returns the same principal even if it has been renamed, disabled or hidden.
+- **See per-account upload usage** (#2448). **Admin → Members** shows bytes used and the cap for each account, counting channel and DM uploads, including pending files.
+- **Pull off-site backups to an operator's workstation** (#2379, #2396). The optional nightly pull verifies archives and checks their freshness. The timer starts disabled. In pulled mode the server's backup job fails if it sees no recent pull login. Encrypted pulls can stage plaintext in memory. See [Off-site option B](docs/deploy.md#off-site-option-b-pull-to-a-workstation).
+- **Signed Android preview for testers** (#2354). The release includes a sideloadable APK with app id `com.gankbears.conch` for Android 12 or later. See [Conch for Android](docs/mobile/android-install.md).
+
+### Changed
+- **Unsent uploads expire and count toward storage limits** (#2322, #2407). Sending a pending file frees its pending allowance. Its bytes still count toward the total cap. The expiry sweep removes abandoned uploads and audits the cleanup.
+- **More reliable CI for releases** (#2390, #2391, #2397, #2414, #2420, #2380, #2403, #2425, #2466). The merge queue takes approved PRs one at a time on their tested heads and requires a passing dogfood check for approval-path changes. Flaky tests run in a nightly quarantine, with a 14-day release limit unless waived, and download retries are limited to transient failures.
+
+### Fixed
+- **The run list stays current** (#2418). A late snapshot no longer takes a live run back to an older state.
+- **Channel file ids are never reused** (#2407). Deleting a file can no longer make its old id point to a later upload.
+- **Desktop Leave finishes cleanly during a reconnect** (#2426, #2451). The voice helper gives the reconnect a bounded time to settle before closing the room, and the app keeps the helper's event connection open until it exits.
+
+### Security
+- **Demotion ends operator setup authority** (#2447). Demoting an operator revokes their setup credentials and spends unredeemed setup tokens, so they can no longer use them to replace the account's password.
+- **Administrative writes re-check permission in the database transaction** (#2410). Channel and principal creation, net changes, guest removal, conversion permits and sign-in-link closure now refuse the write if permission was lost before it ran. Owner protections for renames and net member removal are checked in the same transaction.
+- **Recovery-code resets are rate-limited and require an authenticator for operators** (#2441, #2456). Generating codes requires a recent proof on your own sign-in. The server stores only hashes, limits attempts by network address and failed attempts by account name, and gives a generic refusal for invalid recovery details. A successful reset revokes existing sign-ins and invalidates the whole set.
+- **Desktop Leave stops local media from reaching LiveKit** (#2451, #2454, #2471). Leaving immediately stops new microphone and shared-audio frames and ends screen capture, including when a reconnect or screen picker is in flight.
+- **Desktop voice CI keeps credentials out of failure logs** (#2443, #2446). Failures report the step, timings and any leak match counts and line numbers. Raw helper output and matching lines stay out of the logs.
+
 ## [0.1.0-alpha.24] - 2026-12-01
 
 This pre-release updates the server, web client and desktop app together. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server:** a packaged desktop accepts only the server release it was built for.
