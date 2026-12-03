@@ -995,6 +995,7 @@ mod tests {
         }
     }
 
+    #[derive(Clone)]
     struct NoMic;
     impl MicTrack for NoMic {
         fn mute(&self) {}

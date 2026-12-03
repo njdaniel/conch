@@ -785,24 +785,31 @@ async fn leave_checks_the_live_room_state_when_the_reconnect_event_was_not_seen(
 async fn leave_never_transmits_while_waiting_even_across_a_republish() {
     let mut rig = ManagedRig::start().await;
     talking(&mut rig).await;
-    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+    rig.sdk.restart_without_event();
 
-    let asked = Instant::now();
+    let disabled = rig.sdk.watch_next_disable();
+    let flushed = rig.sdk.watch_next_mic_flush();
     rig.send(&ManagedRig::command("leave", 2, json!({})));
-    rig.close();
     assert!(rig.ack(2).await.ok);
-    let capture = Duration::from_millis(conch_voice_api::VOICE_CONTROL_CAPTURE_STOP_MS);
-    within(capture, asked, || rig.mic_closed() >= 1).await;
-    within(capture, asked, || rig.sdk.is_muted()).await;
+    tokio::time::timeout(Duration::from_secs(1), disabled.notified())
+        .await
+        .expect("Leave did not disable the microphone");
+    tokio::time::timeout(Duration::from_secs(1), flushed.notified())
+        .await
+        .expect("Leave did not flush the microphone");
+    assert!(rig.sdk.is_muted());
     let sent = rig.sdk.frames();
     let leaked = rig.sdk.frames_while_muted();
 
+    let mute = rig.sdk.hold_next_mute();
+    let disabled = rig.sdk.watch_next_disable();
     rig.sdk.republish();
+    assert!(rig.sdk.is_enabled());
+    mute.entered().await;
     assert!(
         !rig.has_ended(),
         "the reconnect wait ended at the republish"
     );
-    tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(
         rig.sdk.frames(),
         sent,
@@ -813,6 +820,12 @@ async fn leave_never_transmits_while_waiting_even_across_a_republish() {
     assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
     assert_eq!(rig.exit_code().await, 0);
     assert!(rig.sdk.is_enabled());
+    mute.release();
+    tokio::time::timeout(Duration::from_secs(1), disabled.notified())
+        .await
+        .expect("the bounded task did not disable the republished microphone");
+    assert!(rig.sdk.is_muted());
+    assert!(!rig.sdk.is_enabled());
     assert_eq!(rig.sdk.frames(), sent);
     assert_eq!(rig.sdk.frames_while_muted(), leaked);
 }
@@ -1011,6 +1024,29 @@ async fn a_frame_on_its_way_into_the_track_at_leave_never_follows_the_mute() {
         (last.phase, last.reason),
         (VoiceControlPhase::Stopped, Some(VoiceControlReason::Left))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_flushes_a_frame_admitted_before_the_cutoff() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    let frame = rig.sdk.hold_next_admitted_send();
+    frame.entered().await;
+    let sent = rig.sdk.frames();
+    let flushed = rig.sdk.watch_next_mic_flush();
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    assert!(rig.ack(2).await.ok);
+    // Leave can finish while the SDK is still in its first poll. Let that poll enqueue
+    // only afterwards, so a flush that runs before it would leave a frame behind.
+    assert_eq!(rig.exit_code().await, 0);
+    frame.release();
+    frame.completed().await;
+    tokio::time::timeout(Duration::from_secs(1), flushed.notified())
+        .await
+        .expect("Leave did not flush the admitted frame");
+    assert_eq!(rig.sdk.frames(), sent + 1);
+    assert_eq!(rig.sdk.mic_buffered(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

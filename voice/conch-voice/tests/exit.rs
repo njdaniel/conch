@@ -22,7 +22,7 @@ const WAYS: [(&str, Input); 3] = [
     ("a signal", Input::Signal),
 ];
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_way_of_leaving_sends_a_final_stopped_leaves_the_room_and_ends_cleanly() {
     for (way, input) in WAYS {
         let rig = Rig::start().await;
@@ -30,7 +30,18 @@ async fn each_way_of_leaving_sends_a_final_stopped_leaves_the_room_and_ends_clea
         rig.line(Down);
         rig.frames_beyond(2).await;
 
+        let frame = rig.sdk.hold_next_send();
+        frame.entered().await;
+        let sent = rig.sdk.frames();
+        let mute = rig.sdk.hold_next_mute();
+        let disabled = rig.sdk.watch_next_disable();
+        let flushed = rig.sdk.watch_next_mic_flush();
         rig.input(input);
+        mute.entered().await;
+        tokio::time::timeout(Duration::from_secs(1), flushed.notified())
+            .await
+            .expect("Leave did not close and flush the source");
+        frame.release();
         let (result, ended) = rig.ended().await;
         assert!(result.is_ok(), "{way}: {result:?}");
         assert_eq!(
@@ -38,14 +49,14 @@ async fn each_way_of_leaving_sends_a_final_stopped_leaves_the_room_and_ends_clea
             ["started", "stopped"],
             "{way}: the press that was open is closed"
         );
-        let calls = ended.sdk.control_calls();
-        assert_eq!(
-            calls[calls.len() - 2..],
-            [Call::Unmute, Call::Close],
-            "{way}: no synchronous mute or disable, then the room is left: {calls:?}"
-        );
+        assert_eq!(ended.sdk.count(Call::Close), 1, "{way}: the room is left");
         assert!(!ended.sdk.is_muted(), "{way}");
-        assert!(ended.sdk.is_enabled(), "{way}");
+        mute.release();
+        tokio::time::timeout(Duration::from_secs(1), disabled.notified())
+            .await
+            .expect("the bounded task did not disable the track after muting");
+        assert!(ended.sdk.is_muted(), "{way}");
+        assert!(!ended.sdk.is_enabled(), "{way}");
         let states: Vec<String> = ended
             .out
             .events()
@@ -54,8 +65,6 @@ async fn each_way_of_leaving_sends_a_final_stopped_leaves_the_room_and_ends_clea
             .map(|event| event["state"].as_str().unwrap().to_owned())
             .collect();
         assert_eq!(states.last().unwrap(), "closed", "{way}");
-        let sent = ended.sdk.frames();
-        support::several_frames().await;
         assert_eq!(
             ended.sdk.frames(),
             sent,
@@ -161,10 +170,6 @@ async fn the_client_exits_even_if_the_gate_never_reports_that_it_shut() {
             ended.conchd.reported(),
             ["started", "stopped"],
             "{way}: the final stopped is sent all the same"
-        );
-        assert!(
-            !ended.sdk.is_muted(),
-            "{way}: and no synchronous mute was needed"
         );
         assert_eq!(ended.sdk.count(Call::Close), 1, "{way}");
         assert_eq!(
