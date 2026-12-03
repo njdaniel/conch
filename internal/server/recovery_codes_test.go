@@ -356,6 +356,48 @@ func TestRecoveryCodesInvalidatedByHostSetupPasswordReplacement(t *testing.T) {
 
 var invalidResetLink = schema.SignInLinkCodePrefix + strings.Repeat("A", schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))
 
+func TestRecoveryCodeMalformedNameUsesOnlyAddressBudget(t *testing.T) {
+	for _, tc := range []struct{ label, name string }{
+		{"oversized", strings.Repeat("a", schema.MaxPrincipalNameLength+1)},
+		{"control character", "al\nice"},
+		{"empty", ""},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			f := newRecoveryFixture(t)
+			limits := defaultInviteLimits()
+			limits.redeemPerAddress.burst = 1
+			f.srv.setInviteLimits(limits)
+			req := schema.RedeemRecoveryCodeRequestV1{Name: tc.name, Code: unknownRecoveryCode, Password: newAlicePassword}
+			assertErrorBody(t, redeemRecoveryCode(t, f.loginFixture, req, ""), http.StatusNotFound, schema.ErrorCodeRecoveryCodeInvalid)
+			if got := len(f.srv.logins.nameFailures.buckets); got != 0 {
+				t.Errorf("name failure buckets = %d, want none", got)
+			}
+			assertErrorBody(t, redeemRecoveryCode(t, f.loginFixture, req, ""), http.StatusTooManyRequests, schema.ErrorCodeRateLimited)
+		})
+	}
+}
+
+func TestRecoveryCodeRefusalAuditsFoldedNameWithoutSecrets(t *testing.T) {
+	f := newRecoveryFixture(t)
+	req := schema.RedeemRecoveryCodeRequestV1{
+		Name: strings.ToUpper(f.alice.Name), Code: unknownRecoveryCode, Password: newAlicePassword, TOTP: "123456",
+	}
+	assertErrorBody(t, redeemRecoveryCode(t, f.loginFixture, req, ""), http.StatusNotFound, schema.ErrorCodeRecoveryCodeInvalid)
+	rows := auditRows(t, f.authFixture, auditPasswordResetRefused)
+	if len(rows) != 1 {
+		t.Fatalf("refusal audit rows = %d, want 1", len(rows))
+	}
+	row := rows[0]
+	for _, secret := range []string{req.Code, req.TOTP, req.Password} {
+		if strings.Contains(row.Actor+row.Subject+row.Detail, secret) {
+			t.Fatal("a recovery factor or password reached the refusal audit")
+		}
+	}
+	if want := `reason=recovery_code_invalid name_key="alice" count=1`; row.Detail != want {
+		t.Errorf("refusal audit detail = %q, want %q", row.Detail, want)
+	}
+}
+
 func TestRecoveryCodeSharesResetLinkAddressBudget(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.srv.setInviteLimits(defaultInviteLimits())

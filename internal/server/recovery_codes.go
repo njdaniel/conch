@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 
@@ -86,6 +87,11 @@ func (s *Server) handleRedeemRecoveryCode(w http.ResponseWriter, r *http.Request
 	if !decodeInviteBody(w, r, &req) {
 		return
 	}
+	// Apply the sign-in name validation before folding or reserving a bucket.
+	if (schema.RequestPasswordRecoveryV1{Name: req.Name}).Validate() != nil {
+		s.refuseRecoveryCode(w, r, loginReasonUnknown)
+		return
+	}
 	key := names.KeysOf(req.Name).Folded
 	if limit, ok, retry := s.logins.takeNameFailure(key, s.now()); !ok {
 		s.refuseLoginRateLimited(w, r, limit, retry, addr)
@@ -99,7 +105,7 @@ func (s *Server) handleRedeemRecoveryCode(w http.ResponseWriter, r *http.Request
 	}()
 	if !req.ValidFactor() {
 		factorRefused = true
-		s.refuseRecoveryCode(w, r)
+		s.refuseRecoveryCode(w, r, key)
 		return
 	}
 	in := store.RecoveryCodeReset{Name: req.Name, Code: req.Code}
@@ -112,7 +118,7 @@ func (s *Server) handleRedeemRecoveryCode(w http.ResponseWriter, r *http.Request
 	// required factors before hashing so invalid attempts cost no Argon2 work.
 	target, err := s.store.CheckRecoveryCode(ctx, in)
 	if err != nil {
-		factorRefused = s.writeRecoveryCodeResetError(w, r, err)
+		factorRefused = s.writeRecoveryCodeResetError(w, r, key, err)
 		return
 	}
 	password, ok := newPassword(w, req.Password, target.Name)
@@ -135,7 +141,7 @@ func (s *Server) handleRedeemRecoveryCode(w http.ResponseWriter, r *http.Request
 	res, err := s.store.ResetPasswordWithRecoveryCode(ctx, in, s.now())
 	if err != nil {
 		s.inviteLimits.refundGlobal(s.now())
-		factorRefused = s.writeRecoveryCodeResetError(w, r, err)
+		factorRefused = s.writeRecoveryCodeResetError(w, r, key, err)
 		return
 	}
 	s.passwordUpdated(ctx, res)
@@ -143,11 +149,11 @@ func (s *Server) handleRedeemRecoveryCode(w http.ResponseWriter, r *http.Request
 }
 
 // writeRecoveryCodeResetError reports whether the failure spends a name token.
-func (s *Server) writeRecoveryCodeResetError(w http.ResponseWriter, r *http.Request, err error) bool {
+func (s *Server) writeRecoveryCodeResetError(w http.ResponseWriter, r *http.Request, key string, err error) bool {
 	switch {
 	case errors.Is(err, store.ErrRecoveryCodeInvalid), errors.Is(err, store.ErrSecondFactorWrong),
 		errors.Is(err, store.ErrSecondFactorRequired), errors.Is(err, store.ErrLoginStale), totpUnavailable(err):
-		s.refuseRecoveryCode(w, r)
+		s.refuseRecoveryCode(w, r, key)
 		return true
 	case errors.Is(err, errPasswordUnacceptable):
 		writeError(w, http.StatusBadRequest, schema.ErrorCodePasswordUnacceptable,
@@ -159,7 +165,8 @@ func (s *Server) writeRecoveryCodeResetError(w http.ResponseWriter, r *http.Requ
 	return false
 }
 
-func (s *Server) refuseRecoveryCode(w http.ResponseWriter, r *http.Request) {
-	s.auditCodeRefused(r, auditPasswordResetRefused, schema.ErrorCodeRecoveryCodeInvalid)
+func (s *Server) refuseRecoveryCode(w http.ResponseWriter, r *http.Request, key string) {
+	detail := fmt.Sprintf("reason=%s name_key=%q", schema.ErrorCodeRecoveryCodeInvalid, key)
+	s.auditCodeRefusedDetail(r, auditPasswordResetRefused, detail)
 	writeError(w, http.StatusNotFound, schema.ErrorCodeRecoveryCodeInvalid, "the recovery details are invalid")
 }

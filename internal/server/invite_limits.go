@@ -309,13 +309,17 @@ func (s *Server) auditRedeemRefused(r *http.Request, reason string) {
 // auditCodeRefused writes action, thinned, for a well-formed code an
 // anonymous route refused: an invite's, or a sign-in link's (issue #493).
 func (s *Server) auditCodeRefused(r *http.Request, action, reason string) {
-	write, count := s.inviteLimits.audits.admit(0, action+"|"+reason, s.now())
+	s.auditCodeRefusedDetail(r, action, "reason="+reason)
+}
+
+func (s *Server) auditCodeRefusedDetail(r *http.Request, action, detail string) {
+	write, count := s.inviteLimits.audits.admit(0, action+"|"+detail, s.now())
 	if !write {
 		return
 	}
 	actx := context.WithoutCancel(r.Context())
 	if _, err := s.store.AppendAuditEvent(actx, inviteAnonymousAuditActor, action, inviteAuditSubject(r),
-		fmt.Sprintf("reason=%s count=%d", reason, count)); err != nil {
+		fmt.Sprintf("%s count=%d", detail, count)); err != nil {
 		slog.ErrorContext(actx, "invites: audit refused code failed", "action", action, "error", err)
 	}
 }
