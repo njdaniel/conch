@@ -737,12 +737,12 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
       const gone = await absentSoon(world.a);
       const waited = Date.now() - pollStarted;
       if (!gone) {
-        note(`p<A> still listed after ${String(waited)} ms of polling. Helper stderr was ${JSON.stringify(a.owner.sup.diagnostics())}`);
+        note(`p<A> still listed after ${String(waited)} ms of polling`);
       }
       expect(gone, 'p<A> is gone from LiveKit after the person’s Leave').toBe(true);
       note(`polling for p<A> to be gone took ${String(waited)} ms`);
     } catch (error) {
-      note(`Leave failed during ${step}: ${JSON.stringify({ elapsedMs: Date.now() - leaveStarted, stepMs: Date.now() - stepStarted, completedMs })}. Helper stderr was ${JSON.stringify(a.owner.sup.diagnostics())}`);
+      note(`Leave failed during ${step}: ${JSON.stringify({ elapsedMs: Date.now() - leaveStarted, stepMs: Date.now() - stepStarted, completedMs })}`);
       throw error;
     }
   });
