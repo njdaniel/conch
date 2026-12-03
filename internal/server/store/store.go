@@ -1418,6 +1418,23 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	{name: "channel_posting", stmts: []string{
 		`ALTER TABLE channels ADD COLUMN posting TEXT NOT NULL DEFAULT 'everyone' CHECK (posting IN ('everyone', 'managers'))`,
 	}},
+	// 66: recovery code sets (#2266, ADR-018 B-2).
+	{
+		name: "password_recovery_codes",
+		stmts: []string{
+			`CREATE TABLE password_recovery_codes (
+			 code_hash TEXT PRIMARY KEY NOT NULL,
+			 principal_id INTEGER NOT NULL REFERENCES principals (id) ON DELETE CASCADE
+			)`,
+			`CREATE INDEX password_recovery_codes_principal ON password_recovery_codes (principal_id)`,
+		},
+	},
+	// 67: retryable principal provisioning by an immutable external reference (#2386).
+	{name: "principal_external_ref", stmts: []string{
+		`ALTER TABLE principals ADD COLUMN external_ref TEXT COLLATE BINARY`,
+		`CREATE UNIQUE INDEX principals_external_ref_unique
+			ON principals(external_ref) WHERE external_ref IS NOT NULL`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -94,6 +94,9 @@ func (w *world) guestPhase(bounds voiceBounds) ([]timing, error) {
 		return nil, fmt.Errorf("a conversion racing End visit: %w", err)
 	}
 	h.say("ok   conversion: every refusal left Sam the guest he was; two at once made one member, the same principal, who signs in with the password, keeps the visit's bound (%d history rows, %d requests) and gains nothing; his post as a guest is still the guest's; a conversion racing End visit: %s", len(historyRows()), k, race)
+	if err := w.checkDisabledRecoveryCodes(); err != nil {
+		return nil, fmt.Errorf("recovery codes for a disabled account: %w", err)
+	}
 	var out []timing
 	t, err := w.memberResetRace()
 	if err != nil {

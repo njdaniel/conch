@@ -471,6 +471,8 @@ No self-service forgotten-password recovery ships in this slice. The UI states t
 Recovery codes and optional email are possible later; neither is inherently incompatible with
 the dependency-free core when no external service is mandatory.
 
+Restoring a backup invalidates every recovery-code set because the backup can contain codes since used or replaced. Members generate a new set after signing in (principal decision, 2026-12-02, for Nick's review).
+
 ### 6.2 Add a device
 
 Members only, not guests, operators or agents. Require current-password verification (or a
@@ -583,6 +585,9 @@ creates a notice of kind `operator_sign_in_kept` for the operator. It has a
 a separate password-and-TOTP proof through `POST /v1/reauth`. See the
 [ADR-012 amendment](../adr/ADR-012-optional-operator-totp.md#amendment-a-kept-operator-sign-in-on-a-trusted-desktop).
 | `POST /v1/password/reset` | exempt | `ResetPasswordRequestV1` → 200 `PasswordUpdatedResponseV1` (no credential) | 404 `sign_in_link_invalid`, `password_unacceptable` |
+| `GET /v1/password/recovery/codes` | account holder's own sign-in | `RecoveryCodeStatusV1` | `own_sign_in_required` |
+| `POST /v1/password/recovery/codes` | account holder's own session with recent auth | no request body → `RecoveryCodeSetV1` (shown once) | `own_sign_in_required`, `reauth_required` |
+| `POST /v1/password/recovery/codes/redeem` | exempt | `RedeemRecoveryCodeRequestV1` → 200 `PasswordUpdatedResponseV1` (no credential) | 404 `recovery_code_invalid`, `password_unacceptable`, `rate_limited` |
 | `POST /v1/password/recovery/requests` | exempt | `RequestPasswordRecoveryV1` → 202 `RequestPasswordRecoveryResponseV1` | `rate_limited` by client address, folded name and server |
 | `GET /v1/password/recovery/instructions` | exempt | → `RecoveryInstructionsV1` with public plain text and host recovery help | — |
 | `GET /v1/password/recovery/requests` | `act_as_members` | → `ListRecoveryRequestsResponseV1` | — |
@@ -765,6 +770,9 @@ non-echoing stdin (`conch login < tokenfile` is the precedent), never in `argv`.
 | `POST /v1/guest/end` | `conch end-visit` | guest banner → **End visit** |
 | `POST /v1/password/mine`, `PUT /v1/password/mine` | `conch password set [--proof]`, `conch password change` | Settings → Password; setup page on a `setup` credential |
 | `POST /v1/password/reset` | `conch password reset <code via stdin>` | reset landing page from the link's fragment (`purpose: reset`) |
+| `GET /v1/password/recovery/codes` | `conch password recovery-codes status` | Settings → Password |
+| `POST /v1/password/recovery/codes` | `conch password recovery-codes generate` | Settings → Password |
+| `POST /v1/password/recovery/codes/redeem` | `conch password reset-code [--totp]` | Forgot password? → Use a recovery code |
 | `POST /v1/reauth` | prompted when a command answers `reauth_required`, then retried | a modal when a call answers `reauth_required`, then retried |
 | `POST /v1/totp/enroll`, `POST /v1/totp/confirm` | `conch totp enroll` (prints the manual setup; no QR dependency) | setup page: secret and manual parameters, hidden while the tab shares |
 | `POST /v1/setup/redeem` | `conch setup <token via stdin>` | setup landing page |

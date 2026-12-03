@@ -59,6 +59,8 @@ describe('the desktop bridge type', () => {
       redeemSignInLink: true,
       redeemSetupToken: true,
       resetPassword: true,
+      redeemRecoveryCode: true,
+      generateRecoveryCodes: true,
       joinAsGuest: true,
       createAccount: true,
       signOut: true,
@@ -87,6 +89,6 @@ describe('the desktop bridge type', () => {
       notificationSupported: true,
       onNotification: true,
     };
-    expect(Object.keys(named)).toHaveLength(40);
+    expect(Object.keys(named)).toHaveLength(42);
   });
 });

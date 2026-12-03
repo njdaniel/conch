@@ -244,6 +244,9 @@ func disablePrincipalTx(ctx context.Context, tx execer, actor string, principalI
 	} else if n != 1 {
 		return false, nil
 	}
+	if err := invalidateRecoveryCodesTx(ctx, tx, principalID); err != nil {
+		return false, err
+	}
 	if err := revokeHeldPrivateCall(ctx, tx, principalID, 0, 0, now); err != nil {
 		return false, err
 	}

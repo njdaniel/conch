@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -176,6 +178,48 @@ func TestListReadsRefuseOversizedBody(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestListPrincipalsReadsPageWithMaxEscapedNamesAndRefs(t *testing.T) {
+	page := schema.ListPrincipalsResponseV1{
+		Principals: make([]schema.PrincipalAdminV1, schema.MaxListPrincipalsLimit),
+		NextBefore: 2,
+	}
+	// Keep names and refs distinct using only characters JSON escapes to six bytes.
+	escapedDigits := strings.NewReplacer("0", "&", "1", "<")
+	createdAt := schema.NewTimestamp(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+	for i := range page.Principals {
+		suffix := escapedDigits.Replace(strconv.FormatInt(int64(i+1), 2))
+		page.Principals[i] = schema.PrincipalAdminV1{
+			ID:          int64(len(page.Principals)-i) + 1,
+			Kind:        schema.PrincipalHuman,
+			Name:        strings.Repeat("&", schema.MaxPrincipalNameLength-len(suffix)) + suffix,
+			Role:        schema.RoleMember,
+			ExternalRef: strings.Repeat("&", schema.MaxExternalRefBytes-len(suffix)) + suffix,
+			CreatedAt:   createdAt,
+		}
+	}
+	body, err := json.Marshal(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	client, err := NewClient(srv.URL, srv.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := client.WithToken("tok").ListPrincipals(context.Background(), PrincipalListFilter{Limit: schema.MaxListPrincipalsLimit})
+	if err != nil {
+		t.Fatalf("list principals with a %d-byte page: %v", len(body), err)
+	}
+	if got.NextBefore != page.NextBefore || !slices.Equal(got.Principals, page.Principals) {
+		t.Errorf("decoded page has %d principals and cursor %d, want all %d principals intact and cursor %d",
+			len(got.Principals), got.NextBefore, len(page.Principals), page.NextBefore)
 	}
 }
 

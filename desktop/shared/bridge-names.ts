@@ -31,6 +31,8 @@ export const BRIDGE_FUNCTIONS = [
   'redeemSignInLink',
   'redeemSetupToken',
   'resetPassword',
+  'redeemRecoveryCode',
+  'generateRecoveryCodes',
   'joinAsGuest',
   'createAccount',
   'signOut',

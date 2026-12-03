@@ -1,0 +1,15 @@
+{
+  "principals": [
+    {
+      "id": 12,
+      "kind": "human",
+      "name": "wren",
+      "role": "member",
+      "external_ref": "provisioner:people/wren",
+      "created_at": "2026-10-15T13:00:00.000Z",
+      "invited_by": 1,
+      "invite_id": 3,
+      "live_credentials": 1
+    }
+  ]
+}

@@ -93,27 +93,9 @@ type TOTPCheck func(sealed []byte, lastStep int64) (int64, error)
 // with no confirmed second factor is ErrLoginStale: it was removed (by a
 // recovery) after the request began.
 func consumeTOTPTx(ctx context.Context, tx execer, principalID int64, check TOTPCheck) error {
-	if check == nil {
-		return ErrSecondFactorRequired
-	}
-	var (
-		sealed   []byte
-		lastStep int64
-	)
-	switch err := tx.QueryRowContext(ctx,
-		"SELECT secret, last_step FROM totp WHERE principal_id = ? AND secret IS NOT NULL AND enrolled_at IS NOT NULL",
-		principalID).Scan(&sealed, &lastStep); {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrLoginStale
-	case err != nil:
-		return fmt.Errorf("store: second factor: %w", err)
-	}
-	step, err := check(sealed, lastStep)
+	step, err := checkTOTPStep(ctx, tx, principalID, check)
 	if err != nil {
 		return err
-	}
-	if step <= lastStep {
-		return ErrSecondFactorWrong
 	}
 	// The guard is the replay refusal: the transaction already serializes
 	// writers, and the update still takes the step only if nothing took it
@@ -128,6 +110,33 @@ func consumeTOTPTx(ctx context.Context, tx execer, principalID int64, check TOTP
 		return ErrSecondFactorWrong
 	}
 	return nil
+}
+
+// checkTOTPStep checks the current second factor without recording the step.
+func checkTOTPStep(ctx context.Context, q execer, principalID int64, check TOTPCheck) (int64, error) {
+	if check == nil {
+		return 0, ErrSecondFactorRequired
+	}
+	var (
+		sealed   []byte
+		lastStep int64
+	)
+	switch err := q.QueryRowContext(ctx,
+		"SELECT secret, last_step FROM totp WHERE principal_id = ? AND secret IS NOT NULL AND enrolled_at IS NOT NULL",
+		principalID).Scan(&sealed, &lastStep); {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, ErrLoginStale
+	case err != nil:
+		return 0, fmt.Errorf("store: second factor: %w", err)
+	}
+	step, err := check(sealed, lastStep)
+	if err != nil {
+		return 0, err
+	}
+	if step <= lastStep {
+		return 0, ErrSecondFactorWrong
+	}
+	return step, nil
 }
 
 // PendingChallenge is a pending login as the TOTP completion first reads
@@ -633,6 +642,9 @@ func (s *Store) RecoverOperator(ctx context.Context, principalID int64, now time
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM totp WHERE principal_id = ?", principalID); err != nil {
 			return fmt.Errorf("store: recover operator: remove second factor: %w", err)
+		}
+		if err := invalidateRecoveryCodesTx(ctx, tx, principalID); err != nil {
+			return err
 		}
 		if _, err := bumpAuthGenerationTx(ctx, tx, hostActor, principalID, "operator_recovered", now); err != nil {
 			return err

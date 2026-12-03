@@ -44,7 +44,10 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
-	"ALTER TABLE channels DROP COLUMN posting", // migration 65 (#2427)
+	"DROP INDEX principals_external_ref_unique",       // migration 67 (issue #2386)
+	"ALTER TABLE principals DROP COLUMN external_ref", // migration 67
+	"DROP TABLE password_recovery_codes",              // migration 66 (issue #2266)
+	"ALTER TABLE channels DROP COLUMN posting",        // migration 65 (#2427)
 	"DROP INDEX account_notices_open_recovery_request",
 	"ALTER TABLE account_notices DROP COLUMN recovery_request_id",
 	"DROP TABLE password_recovery_requests",    // migration 64 (issue #2263)
@@ -151,13 +154,6 @@ func TestDMMigrationRenumbersMessageIDs(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	// Recreate the schema a database has just before migration 58.
-	dropDMObjects(t, s, 52)
-	for i := 52; i < 57; i++ {
-		if err := s.applyMigration(ctx, i); err != nil {
-			t.Fatalf("installing migration %d in the fixture: %v", i+1, err)
-		}
-	}
 	var people [4]int64
 	for i, name := range []string{"alice", "bob", "carol", "dave"} {
 		p, err := s.CreatePrincipal(ctx, PrincipalHuman, name)
@@ -165,6 +161,13 @@ func TestDMMigrationRenumbersMessageIDs(t *testing.T) {
 			t.Fatal(err)
 		}
 		people[i] = p.ID
+	}
+	// Recreate the schema a database has just before migration 58.
+	dropDMObjects(t, s, 52)
+	for i := 52; i < 57; i++ {
+		if err := s.applyMigration(ctx, i); err != nil {
+			t.Fatalf("installing migration %d in the fixture: %v", i+1, err)
+		}
 	}
 	alice, bob, carol, dave := people[0], people[1], people[2], people[3]
 	exec := func(stmt string, args ...any) {

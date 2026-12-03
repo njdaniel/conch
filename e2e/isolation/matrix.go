@@ -329,6 +329,10 @@ func coreMatrixRows() []row {
 		operator("POST /v0/principals", "makes a principal with an A member's name", aMemberName, func(_ *world, s subject) probe {
 			return post("/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalHuman, Name: s.name})
 		}),
+		operator("POST /v0/principals", "makes a principal with an external ref and an A member's name", aMemberName, func(_ *world, s subject) probe {
+			ref := "isolation-provisioner-ref"
+			return post("/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalHuman, Name: s.name, ExternalRef: &ref})
+		}),
 		operator("PUT /v1/principals/{id}/name", "renames an A member", aMember, func(_ *world, s subject) probe {
 			return put("/v1/principals/"+id(s.id)+"/name", schema.RenamePrincipalRequestV1{Name: "renamed"})
 		}),
@@ -373,6 +377,14 @@ func coreMatrixRows() []row {
 			probe: func(_ *world, s subject) probe {
 				return post("/v1/password/reset", schema.ResetPasswordRequestV1{Code: s.name, Password: proberPassword})
 			}},
+		{route: "GET /v1/password/recovery/codes", what: "reads only the count for her own recovery code set",
+			own: true, withoutPassword: answer{http.StatusForbidden, schema.ErrorCodeOwnSignInRequired},
+			probe: func(*world, subject) probe { return get(recoveryCodesPath) }},
+		{route: "POST /v1/password/recovery/codes", what: "tries to replace her recovery code set without a fresh proof",
+			want:         answer{http.StatusForbidden, schema.ErrorCodeOwnSignInRequired},
+			withPassword: answer{http.StatusForbidden, schema.ErrorCodeReauthRequired},
+			probe:        func(*world, subject) probe { return post(recoveryCodesPath, nil) }},
+		recoveryCodeRefusalRow(),
 		{route: "PUT /v1/password/mine", what: "changes her password with a wrong guess at the current one",
 			want:         answer{http.StatusConflict, schema.ErrorCodePasswordNotSet},
 			withPassword: answer{http.StatusUnauthorized, schema.ErrorCodeAuthFailed},
@@ -1050,8 +1062,19 @@ func (w *world) send(a api, p probe) (result, error) {
 		}
 		raw, contentType = encoded, "application/json"
 	}
-	status, body, header, err := a.requestWith(p.method, p.path, contentType, raw, p.headers)
-	return result{status: status, body: body, header: header}, err
+	request := func() (result, error) {
+		status, body, header, err := a.requestWith(p.method, p.path, contentType, raw, p.headers)
+		return result{status: status, body: body, header: header}, err
+	}
+	if p.method == http.MethodPost && (p.path == recoveryCodesPath+"/redeem" || p.path == "/v1/password/reset") {
+		// These attempts spend the caller address's redemption allowance.
+		// Keep the prober's credential, but do not share that allowance with
+		// the other matrix rows or another prober.
+		a.addr = w.newAddr()
+		res, _, _, err := w.retryEntry(a, p.method, p.path, request)
+		return res, err
+	}
+	return request()
 }
 
 // runMatrix runs every row as prober and returns how many requests it made.

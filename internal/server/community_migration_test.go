@@ -85,6 +85,9 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 	for _, stmt := range []string{
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
+		"DROP INDEX principals_external_ref_unique",       // migration 67 (issue #2386)
+		"ALTER TABLE principals DROP COLUMN external_ref", // migration 67
+		"DROP TABLE password_recovery_codes",              // migration 65 (issue #2266)
 		"DROP INDEX account_notices_open_recovery_request",
 		"ALTER TABLE account_notices DROP COLUMN recovery_request_id",
 		"DROP TABLE password_recovery_requests",    // migration 64 (issue #2263)

@@ -648,6 +648,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/guest/convert":                                                               {reauthNone, "a guest makes its own account: no operator acts, and it proves itself with the visit's credential and, when the policy is closed, an operator's permit"},
 	"POST /v1/password/mine":                                                               {reauthNone, "proves itself: a setup token or an enrolment link"},
 	"PUT /v1/password/mine":                                                                {reauthNone, "proves itself: the current password, and a code for an operator"},
+	"POST /v1/password/recovery/codes":                                                     {reauthNone, "the store requires recent auth on the account holder’s own session inside the set replacement transaction"},
 	"POST /v1/reauth":                                                                      {reauthNone, "is the proof"},
 	"POST /v1/totp/enroll":                                                                 {reauthNone, "setup scope only"},
 	"POST /v1/totp/confirm":                                                                {reauthNone, "setup scope only"},

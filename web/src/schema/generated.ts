@@ -3684,11 +3684,13 @@ export const listOwnCredentialsResponseV1 = object<ListOwnCredentialsResponseV1>
 export interface CreatePrincipalRequest {
   kind: PrincipalKind;
   name: string;
+  external_ref?: string;
 }
 
 export const createPrincipalRequest = object<CreatePrincipalRequest>({
   kind: principalKind,
   name: str,
+  external_ref: optional(str),
 });
 
 // schema.CreatePrincipalResponse
@@ -3772,6 +3774,7 @@ export interface PrincipalAdminV1 {
   kind: PrincipalKind;
   name: string;
   role: PrincipalRole;
+  external_ref?: string;
   owner?: boolean;
   created_at: string;
   disabled_at?: string;
@@ -3790,6 +3793,7 @@ export const principalAdminV1 = object<PrincipalAdminV1>({
   kind: principalKind,
   name: str,
   role: principalRole,
+  external_ref: optional(str),
   owner: optional(bool),
   created_at: timestamp,
   disabled_at: optional(timestamp),
@@ -4443,13 +4447,15 @@ export const listOwnSignInLinksResponseV1 = object<ListOwnSignInLinksResponseV1>
 export type KnownAccountNoticeKind =
   | 'password_set_by_link'
   | 'operator_sign_in_kept'
-  | 'recovery_requested';
+  | 'recovery_requested'
+  | 'password_reset_with_recovery_code';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
 export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
   password_set_by_link: true,
   operator_sign_in_kept: true,
   recovery_requested: true,
+  password_reset_with_recovery_code: true,
 });
 
 // schema.AccountNoticeV1
@@ -4540,6 +4546,39 @@ export interface RecoveryResetHandoffV1 {
 export const recoveryResetHandoffV1 = object<RecoveryResetHandoffV1>({
   request_id: int,
   approval_id: int,
+});
+
+// schema.RecoveryCodeSetV1
+export interface RecoveryCodeSetV1 {
+  codes: string[];
+}
+
+export const recoveryCodeSetV1 = object<RecoveryCodeSetV1>({
+  codes: array(str),
+});
+
+// schema.RecoveryCodeStatusV1
+export interface RecoveryCodeStatusV1 {
+  remaining: number;
+}
+
+export const recoveryCodeStatusV1 = object<RecoveryCodeStatusV1>({
+  remaining: int,
+});
+
+// schema.RedeemRecoveryCodeRequestV1
+export interface RedeemRecoveryCodeRequestV1 {
+  name: string;
+  code: string;
+  password: string;
+  totp?: string;
+}
+
+export const redeemRecoveryCodeRequestV1 = object<RedeemRecoveryCodeRequestV1>({
+  name: str,
+  code: str,
+  password: str,
+  totp: optional(str),
 });
 
 // schema.ListRecoveryRequestsResponseV1

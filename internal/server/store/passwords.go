@@ -949,6 +949,11 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 			return nil
 		}
 		if replaced {
+			// A host-issued setup credential can replace an existing password
+			// without proving it when an operator has yet to enroll TOTP.
+			if err := invalidateRecoveryCodesTx(ctx, tx, in.PrincipalID); err != nil {
+				return err
+			}
 			generation, err := bumpAuthGenerationTx(ctx, tx, actor, in.PrincipalID, "password_replaced", now)
 			if err != nil {
 				return err
@@ -1153,6 +1158,33 @@ func (s *Store) CheckResetLink(ctx context.Context, codeHash string, now time.Ti
 // uses one wins. The audit rows are attributed to "sign_in_link:<id>", as
 // a sign-in link's use is.
 func (s *Store) ResetPassword(ctx context.Context, codeHash, record string, now time.Time) (PasswordUpdate, error) {
+	return s.resetPassword(ctx, record, now, func(tx execer, now time.Time) (passwordResetFactor, error) {
+		l, err := usableLinkOfTx(ctx, tx, codeHash, now, schema.SignInLinkPurposeReset)
+		if err != nil {
+			return passwordResetFactor{}, err
+		}
+		if err := spendPasswordLinkTx(ctx, tx, l.id, now); err != nil {
+			return passwordResetFactor{}, err
+		}
+		return passwordResetFactor{
+			principalID: l.principal.ID, actor: signInLinkSubject(l.id),
+			auditDetail: fmt.Sprintf("sign_in_link=%d", l.id), linkMakerID: l.createdBy,
+		}, nil
+	})
+}
+
+type passwordResetFactor struct {
+	principalID int64
+	actor       string
+	auditDetail string
+	linkMakerID int64
+	noticeKind  schema.AccountNoticeKind
+}
+
+// resetPassword commits factor consumption, password replacement, the account
+// notice and all revocations together. The factor callback reads and spends
+// only through this transaction.
+func (s *Store) resetPassword(ctx context.Context, record string, now time.Time, consume func(execer, time.Time) (passwordResetFactor, error)) (PasswordUpdate, error) {
 	now = now.Truncate(time.Millisecond)
 	if !strings.HasPrefix(record, passwordRecordPrefix) {
 		return PasswordUpdate{}, ErrPasswordRecordInvalid
@@ -1163,24 +1195,27 @@ func (s *Store) ResetPassword(ctx context.Context, codeHash, record string, now 
 	)
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		out, runs = PasswordUpdate{}, nil
-		l, err := usableLinkOfTx(ctx, tx, codeHash, now, schema.SignInLinkPurposeReset)
+		factor, err := consume(tx, now)
 		if err != nil {
 			return err
 		}
-		if err := spendPasswordLinkTx(ctx, tx, l.id, now); err != nil {
-			return err
-		}
-		id := l.principal.ID
+		id, actor := factor.principalID, factor.actor
 		replaced, err := setPasswordTx(ctx, tx, id, record, now)
 		if err != nil {
 			return err
 		}
-		if err := noticePasswordSetByLinkTx(ctx, tx, id, l.createdBy, now); err != nil {
+		if err := invalidateRecoveryCodesTx(ctx, tx, id); err != nil {
 			return err
 		}
-		actor := signInLinkSubject(l.id)
+		if factor.noticeKind != "" {
+			if err := noticeSelfServiceResetTx(ctx, tx, id, factor.noticeKind, now); err != nil {
+				return err
+			}
+		} else if err := noticePasswordSetByLinkTx(ctx, tx, id, factor.linkMakerID, now); err != nil {
+			return err
+		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditPasswordReset, principalActor(id),
-			fmt.Sprintf("sign_in_link=%d replaced=%t", l.id, replaced), now); err != nil {
+			fmt.Sprintf("%s replaced=%t", factor.auditDetail, replaced), now); err != nil {
 			return err
 		}
 		if _, err := bumpAuthGenerationTx(ctx, tx, actor, id, "password_reset", now); err != nil {

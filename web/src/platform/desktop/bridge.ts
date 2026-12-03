@@ -18,6 +18,7 @@
 //    shape (decision Q1: these in-process messages carry only existing
 //    pkg/schema types).
 import type {
+  RedeemRecoveryCodeRequestV1,
   VoiceControlBlock,
   VoiceControlCapture,
   VoiceControlErrorCode,
@@ -319,6 +320,8 @@ export interface ConchDesktopBridge {
   redeemSignInLink(request: RedeemSignInLinkRequestV1): Promise<SignInOutcome>;
   redeemSetupToken(request: RedeemSetupTokenRequestV1): Promise<SignInOutcome>;
   resetPassword(request: ResetPasswordRequestV1): Promise<SignInOutcome>;
+  redeemRecoveryCode(request: RedeemRecoveryCodeRequestV1): Promise<SignInOutcome>;
+  generateRecoveryCodes(): Promise<BridgeReply>;
   joinAsGuest(request: JoinGuestRequestV1): Promise<SignInOutcome>;
   createAccount(request: JoinAccountRequestV1): Promise<SignInOutcome>;
   signOut(): Promise<SignOutOutcome>;
