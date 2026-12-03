@@ -156,6 +156,7 @@ type loginLimiter struct {
 	// audits thins login_failed rows, by the rule of denialCoalescer, under
 	// principal 0. Its own, so a flood of sign-ins cannot crowd the invite
 	// refusals out of theirs.
+	// It also thins recovery-code refusals by folded name.
 	audits denialCoalescer
 }
 

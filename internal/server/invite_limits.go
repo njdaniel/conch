@@ -309,11 +309,11 @@ func (s *Server) auditRedeemRefused(r *http.Request, reason string) {
 // auditCodeRefused writes action, thinned, for a well-formed code an
 // anonymous route refused: an invite's, or a sign-in link's (issue #493).
 func (s *Server) auditCodeRefused(r *http.Request, action, reason string) {
-	s.auditCodeRefusedDetail(r, action, "reason="+reason)
+	s.auditCodeRefusedDetail(r, &s.inviteLimits.audits, action, "reason="+reason)
 }
 
-func (s *Server) auditCodeRefusedDetail(r *http.Request, action, detail string) {
-	write, count := s.inviteLimits.audits.admit(0, action+"|"+detail, s.now())
+func (s *Server) auditCodeRefusedDetail(r *http.Request, audits *denialCoalescer, action, detail string) {
+	write, count := audits.admit(0, action+"|"+detail, s.now())
 	if !write {
 		return
 	}
