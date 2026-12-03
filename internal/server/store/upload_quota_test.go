@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"sync"
 	"testing"
 	"time"
@@ -118,6 +119,58 @@ func TestPendingUploadsCountChannelAndDMFilesUntilAttached(t *testing.T) {
 	f.send(t, c, f.alice, "pic", dm.ID)
 	if count, bytes, err = f.s.PendingUploads(ctx, f.alice.ID); err != nil || count != 0 || bytes != 0 {
 		t.Fatalf("pending after attach = %d, %d, %v; want 0, 0", count, bytes, err)
+	}
+}
+
+func TestUploadBytesByPrincipal(t *testing.T) {
+	f := newDMFixture(t)
+	ctx := context.Background()
+	ch, err := f.s.CreateChannel(ctx, "files")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.s.AddChannelMember(ctx, "system", ch.ID, f.alice.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"attached.png", "pending.png"} {
+		file, err := f.s.InsertFile(ctx, NewFile{ChannelID: ch.ID, UploaderID: f.alice.ID,
+			Filename: name, MediaType: "image/png", Size: 3, SHA256: fmt.Sprintf("%064d", 9)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "attached.png" {
+			if _, err := f.s.InsertMessageV1(ctx, ch.ID, f.alice.ID, "channel file", attachment(file.ID)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dm := f.openPair(t, f.alice, f.bob)
+	attached := f.upload(t, dm, f.alice, "attached.png")
+	f.send(t, dm, f.alice, "DM file", attached.ID)
+	f.upload(t, dm, f.alice, "pending.png")
+	f.upload(t, dm, f.bob, "other.png")
+
+	for _, tc := range []struct {
+		name string
+		ids  []int64
+		want map[int64]int64
+	}{
+		{"both uploaders", []int64{f.alice.ID, f.bob.ID}, map[int64]int64{f.alice.ID: 12, f.bob.ID: 3}},
+		{"only selected uploaders", []int64{f.bob.ID, f.carol.ID}, map[int64]int64{f.bob.ID: 3}},
+		{"empty page", nil, map[int64]int64{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := f.s.UploadBytesByPrincipal(ctx, tc.ids)
+			if err != nil || !maps.Equal(got, tc.want) {
+				t.Fatalf("upload bytes = %v, %v; want %v", got, err, tc.want)
+			}
+			for _, id := range tc.ids {
+				total, err := f.s.TotalUploadBytes(ctx, id)
+				if err != nil || got[id] != total {
+					t.Errorf("principal %d: list = %d, quota = %d, %v", id, got[id], total, err)
+				}
+			}
+		})
 	}
 }
 

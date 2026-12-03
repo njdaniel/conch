@@ -31,6 +31,7 @@ import { listActivityResponseV1, type AgentActivityV1 } from './schema/activity'
 import {
   createHookResponse,
   hidePrincipalResponseV1,
+  listPrincipalsResponseV1,
   roleChangeResponseV1,
   voicePermissionResponseV1,
   type CreateHookRequest,
@@ -38,6 +39,7 @@ import {
   type InvitePermissionRequestV1,
   type RoleChangeRequestV1,
   type RoleChangeResponseV1,
+  type UploadStorageV1,
   type VoicePermissionRequestV1,
   type VoicePermissionResponseV1,
 } from './schema/admin';
@@ -2094,6 +2096,25 @@ const maxDirectoryPages = 50;
 // server sent them, and the scope it says it applied.
 export function directoryMembers(): Promise<ApiResult<ServerMembersResponseV1>> {
   return readDirectoryMembers(undefined);
+}
+
+// memberUploadStorage reads the operator list for the Members screen, keyed
+// by the principal IDs it shares with the community directory.
+export async function memberUploadStorage(signal: AbortSignal): Promise<ApiResult<ReadonlyMap<number, UploadStorageV1>>> {
+  const storage = new Map<number, UploadStorageV1>();
+  let before: number | undefined;
+  for (;;) {
+    const query = `state=active&limit=200${before === undefined ? '' : `&before=${String(before)}`}`;
+    const result = await authed(call('listAdminPrincipals', {}, query), listPrincipalsResponseV1, false, signal);
+    if (!result.ok) return result;
+    for (const person of result.value.principals) {
+      if (person.upload_storage !== undefined) storage.set(person.id, person.upload_storage);
+    }
+    const next = result.value.next_before;
+    if (next === undefined) return { ok: true, value: storage };
+    if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
+    before = next;
+  }
 }
 
 // as, when given, is the member whose view of the list is asked for (a

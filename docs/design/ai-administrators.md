@@ -170,7 +170,7 @@ Gate classes: **direct** runs at once; **approval** raises an approval first (§
 
 | Action | Route (existing) | Permission | Gate | Target | Notes |
 | --- | --- | --- | --- | --- | --- |
-| `list_members` | `GET /v1/principals` | `manage_members` | direct | — | With the route's filters as `params`. |
+| `list_members` | `GET /v1/principals` | `manage_members` | direct | — | With the route's filters as `params`. Each principal includes its upload storage usage and cap in bytes. |
 | `create_member` | `POST /v0/principals` | `manage_members` | direct | — | `kind` is forced to `human`; an agent never creates an agent (that is how a second, ungated identity would be made). |
 | `rename_member` | `PUT /v1/principals/{id}/name` | `manage_members` | direct | principal | Owner protection applies in the handler as today. |
 | `set_voice_permission` | `PUT /v1/principals/{id}/voice-permission` | `manage_members` | direct to apply, approval to lift | principal | A brake; reversible. Turning voice off runs at once; turning it on raises an approval (#2307). The catalog lists the stricter gate. |
