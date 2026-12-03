@@ -50,6 +50,7 @@ export const http: HttpTransport = {
       method: body === undefined ? 'GET' : 'POST',
       headers: body === undefined ? { Accept: json } : { Accept: json, 'Content-Type': json },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(call.op === 'redeemRecoveryCode' ? { redirect: 'error' } : {}),
       cache: 'no-store',
       credentials: 'omit',
     });

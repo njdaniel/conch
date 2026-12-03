@@ -142,6 +142,9 @@ func guestRows() []row {
 	}
 	notAllowed := answer{http.StatusForbidden, schema.ErrorCodeGuestNotAllowed}
 	rows := []row{
+		recoveryCodeReadRefusal(notAllowed),
+		recoveryCodeWriteRefusal(notAllowed),
+		recoveryCodeRefusalRow(),
 		{route: "GET /v1/whoami", what: "asks who she is", own: true, inspect: isTheVisit,
 			probe: func(*world, subject) probe { return get("/v1/whoami") }},
 		{route: "GET /v1/channels", what: "lists her channels", own: true, inspect: onlyThePlaza,
@@ -294,6 +297,9 @@ func entryRows() []row {
 	unknownInvite := schema.InviteCodePrefix + strings.Repeat("Q", schema.InviteCodeLength-len(schema.InviteCodePrefix))
 	unknownLink := schema.SignInLinkCodePrefix + strings.Repeat("Q", schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))
 	return []row{
+		recoveryCodeReadRefusal(answer{http.StatusUnauthorized, "unauthenticated"}),
+		recoveryCodeWriteRefusal(answer{http.StatusUnauthorized, "unauthenticated"}),
+		recoveryCodeRefusalRow(),
 		{route: "GET /v1/join", what: "reads the front door", own: true, inspect: offersAccounts,
 			probe: func(*world, subject) probe { return get("/v1/join") }},
 		{route: "POST /v1/join/guest", what: "joins as a guest at the bare address", want: guestsDisabled,

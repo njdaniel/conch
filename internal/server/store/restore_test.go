@@ -354,6 +354,61 @@ func mustPending(t *testing.T, w *loginWorld, now time.Time) PendingLogin {
 	return p
 }
 
+func TestInvalidateRestoredRecoveryCodes(t *testing.T) {
+	ctx := context.Background()
+	src := newRestoreWorld(t)
+	memberCodes, err := src.s.GenerateRecoveryCodes(ctx, src.member.ID, src.memberSession.Credential.ID, src.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorSession, err := src.s.CompleteTOTPLogin(ctx, TOTPLogin{
+		ChallengeHash: src.challenge, AddressMatches: true, Check: stepCheck(src.totpStepB + 1),
+	}, src.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	operatorCodes, err := src.s.GenerateRecoveryCodes(ctx, src.op.ID, operatorSession.Credential.ID, src.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := backup(t, src.s)
+	memberReset := RecoveryCodeReset{
+		Name: src.member.Name, Code: memberCodes.Codes[0], Record: testRecord("new"),
+		PasswordPolicy: func(string) error { return nil },
+	}
+	if _, err := src.s.ResetPasswordWithRecoveryCode(ctx, memberReset, src.now); err != nil {
+		t.Fatalf("spend a member code after the backup: %v", err)
+	}
+	if _, err := src.s.GenerateRecoveryCodes(ctx, src.op.ID, operatorSession.Credential.ID, src.now); err != nil {
+		t.Fatalf("replace the operator's set after the backup: %v", err)
+	}
+
+	r := restored(t, src, path)
+	operatorReset := RecoveryCodeReset{
+		Name: src.op.Name, Code: operatorCodes.Codes[0],
+		SecondFactor: func(int64) TOTPCheck { return stepCheck(totpFloor(src.now) + 1) },
+	}
+	attempts := []RecoveryCodeReset{memberReset, operatorReset}
+	for _, in := range attempts {
+		if _, err := r.s.CheckRecoveryCode(ctx, in); err != nil {
+			t.Fatalf("code for %s was unusable in the backup before invalidation: %v", in.Name, err)
+		}
+	}
+	if _, err := r.s.InvalidateRestored(ctx, r.now); err != nil {
+		t.Fatal(err)
+	}
+	for _, in := range attempts {
+		if _, err := r.s.CheckRecoveryCode(ctx, in); !errors.Is(err, ErrRecoveryCodeInvalid) {
+			t.Errorf("code for %s after invalidation: %v, want ErrRecoveryCodeInvalid", in.Name, err)
+		}
+	}
+	for _, p := range []Principal{r.member, r.op} {
+		if status, err := r.s.RecoveryCodeStatus(ctx, p.ID); err != nil || status.Remaining != 0 {
+			t.Errorf("remaining codes for %s after restore: %d, %v", p.Name, status.Remaining, err)
+		}
+	}
+}
+
 // A restore that fails part-way writes nothing: every credential, visit and
 // token the backup holds is as it was, and nothing says the database was
 // restored, so serve is still not to be started on it. Once the cause is

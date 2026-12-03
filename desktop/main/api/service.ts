@@ -53,6 +53,7 @@ export type SignInStep =
   | 'redeemSignInLink'
   | 'setupRedeem'
   | 'resetPassword'
+  | 'redeemRecoveryCode'
   | 'joinGuest'
   | 'joinAccount';
 
@@ -67,7 +68,7 @@ export type ReplaceStep = 'changePassword' | 'setPassword' | 'convertGuest' | 'r
 // credential, a hook's secret), by the bridge function that sends each (issue
 // #1768). The person has to read or copy it, so unlike a bearer it goes back
 // to the page once, in that call's result (Service.display).
-export type DisplayStep = 'createMemberLink' | 'createSignInLink' | 'totpEnroll' | 'createPrincipalSignInLink' | 'createPrincipalCredential' | 'createHook' | 'issueRecoveryResetLink';
+export type DisplayStep = 'createMemberLink' | 'createSignInLink' | 'totpEnroll' | 'createPrincipalSignInLink' | 'createPrincipalCredential' | 'createHook' | 'issueRecoveryResetLink' | 'generateRecoveryCodes';
 
 // Operations the renderer may invoke that still have their own bridge
 // function, so the generic request refuses them.
@@ -300,7 +301,7 @@ export class Service {
     }
 
     // A reset signs nobody in, whatever the answer holds.
-    if (step === 'resetPassword') return { ok: true, who: null, answer: strip(step, answer) };
+    if (step === 'resetPassword' || step === 'redeemRecoveryCode') return { ok: true, who: null, answer: strip(step, answer) };
 
     const token = answer['token'];
     if (typeof token !== 'string' || token === '') return { ok: false, kind: 'invalid', status: exchange.status };

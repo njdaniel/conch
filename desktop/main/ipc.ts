@@ -638,6 +638,7 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   redeemSignInLink: signIn('redeemSignInLink'),
   redeemSetupToken: signIn('setupRedeem'),
   resetPassword: signIn('resetPassword'),
+  redeemRecoveryCode: signIn('redeemRecoveryCode'),
   joinAsGuest: signIn('joinGuest'),
   createAccount: signIn('joinAccount'),
   signOut: { limit: 120, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.signOut() },
@@ -661,6 +662,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   // server's reply back once for display and copy, nothing kept in main.
   createMemberLink: display('createMemberLink'),
   createSignInLink: display('createSignInLink'),
+  generateRecoveryCodes: {
+    limit: 30,
+    maxBytes: 0,
+    parse: none,
+    run: ({ service, profiles }) => profiles.signInPermitted()
+      ? service.display('generateRecoveryCodes', undefined, undefined)
+      : INCOMPATIBLE_REPLY,
+    gesture: true,
+  },
   totpEnroll: {
     limit: 30,
     maxBytes: 0,

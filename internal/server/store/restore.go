@@ -36,6 +36,8 @@ import (
 // every TOTP step up to the current one and the window after it marked as
 // used, because totp.last_step rolled back with the backup and a code
 // accepted after the backup was taken could otherwise be accepted again.
+// Recovery codes are also deleted because the backup may predate their
+// use or replacement.
 
 // Audit actions of a restore. Neither carries a secret.
 const (
@@ -111,8 +113,9 @@ func (s *Store) OnAuthChanged(fn func([]int64)) { s.authChanged = fn }
 // credential is revoked); every principal's authentication generation moves
 // on (bumpAuthGenerationTx: its pending logins are spent, its open links
 // closed and its proofs cleared, each audited); every setup token is
-// deleted; every recent-auth proof is cleared; every TOTP step up to now and
-// the window after it is marked as used; invites are paused (audited
+// deleted; every recovery-code set is deleted; every recent-auth proof is
+// cleared; every TOTP step up to now and the window after it is marked as
+// used; invites are paused (audited
 // invites_paused, as an operator's pause is, when they were not paused
 // already) and so is guest joining (audited join_settings_changed
 // joining_paused=false->true, as PutJoinSettings audits it, when it was not
@@ -171,6 +174,9 @@ func (s *Store) InvalidateRestored(ctx context.Context, now time.Time) (RestoreR
 		}
 		if out.SetupTokens, err = res.RowsAffected(); err != nil {
 			return fmt.Errorf("store: restore: delete setup tokens: %w", err)
+		}
+		if _, err := tx.ExecContext(ctx, "DELETE FROM password_recovery_codes"); err != nil {
+			return fmt.Errorf("store: restore: delete recovery codes: %w", err)
 		}
 		// The bumps cleared every proof of a principal's credentials; this
 		// says so for every credential there is, whoever's it is.

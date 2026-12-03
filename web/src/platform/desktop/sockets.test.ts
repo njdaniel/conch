@@ -54,6 +54,8 @@ function install(supportsV3 = false): Subscription[] {
     redeemSignInLink: unexpected('redeemSignInLink'),
     redeemSetupToken: unexpected('redeemSetupToken'),
     resetPassword: unexpected('resetPassword'),
+    redeemRecoveryCode: unexpected('redeemRecoveryCode'),
+    generateRecoveryCodes: unexpected('generateRecoveryCodes'),
     joinAsGuest: unexpected('joinAsGuest'),
     createAccount: unexpected('createAccount'),
     signOut: unexpected('signOut'),

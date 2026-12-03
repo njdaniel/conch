@@ -24,6 +24,8 @@ function fakeBridge(overrides: Partial<ConchDesktopBridge>): ConchDesktopBridge 
     redeemSignInLink: unexpected('redeemSignInLink'),
     redeemSetupToken: unexpected('redeemSetupToken'),
     resetPassword: unexpected('resetPassword'),
+    redeemRecoveryCode: unexpected('redeemRecoveryCode'),
+    generateRecoveryCodes: unexpected('generateRecoveryCodes'),
     joinAsGuest: unexpected('joinAsGuest'),
     createAccount: unexpected('createAccount'),
     signOut: unexpected('signOut'),
@@ -219,6 +221,7 @@ describe('the desktop transport: secrets made for someone else (issue #1768)', (
     totpEnroll: { secret },
     createPrincipalSignInLink: { sign_in_link: { id: 1 }, code: secret },
     issueRecoveryResetLink: { sign_in_link: { id: 1 }, code: secret },
+    generateRecoveryCodes: { codes: [secret] },
     createPrincipalCredential: { credential: { id: 1 }, token: secret },
     createHook: { id: 1, token: secret },
   } as const;
@@ -231,6 +234,7 @@ describe('the desktop transport: secrets made for someone else (issue #1768)', (
     ['totpEnroll', call('totpEnroll'), undefined, undefined],
     ['createPrincipalSignInLink', call('createPrincipalSignInLink', { id: 12 }), { purpose: 'sign_in' }, { id: 12, body: { purpose: 'sign_in' } }],
     ['issueRecoveryResetLink', call('issueRecoveryResetLink', { id: 12 }), undefined, 12],
+    ['generateRecoveryCodes', call('generateRecoveryCodes'), undefined, undefined],
     ['createPrincipalCredential', call('createPrincipalCredential', { id: 12 }), { label: 'ci' }, { id: 12, body: { label: 'ci' } }],
     ['createHook', call('createHook'), { channel: 'general', principal: 12 }, { channel: 'general', principal: 12 }],
   ] as const;
@@ -315,9 +319,12 @@ describe('the desktop transport: sign-in', () => {
     expect(signInWithPassword).not.toHaveBeenCalled();
   });
 
-  it('gives a reset’s answer as it is: it signs nobody in and holds no token', async () => {
-    install(fakeBridge({ resetPassword: () => Promise.resolve({ ok: true, who: null, answer: { revoked: 2 } }) }));
-    const body: unknown = await (await http.open(call('resetPassword'), { code: 'c', password: 'p' })).json();
+  it.each(['resetPassword', 'redeemRecoveryCode'] as const)('gives the answer to %s without storing a sign-in', async (step) => {
+    const request = { code: 'c', password: 'p', ...(step === 'redeemRecoveryCode' ? { name: 'ada' } : {}) };
+    const reset = vi.fn((): Promise<SignInOutcome> => Promise.resolve({ ok: true, who: null, answer: { revoked: 2 } }));
+    install(fakeBridge({ [step]: reset }));
+    const body: unknown = await (await http.open(call(step), request)).json();
+    expect(reset).toHaveBeenCalledExactlyOnceWith(request);
     expect(passwordUpdatedResponseV1(body)).toEqual([]);
     expect(body).toEqual({ revoked: 2 });
   });
