@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -28,17 +29,21 @@ import (
 
 // handleListPrincipals serves GET /v1/principals: every principal, newest
 // first, as an operator sees it. ?kind=, ?role=, ?state=, ?invite_id=,
-// ?guest= (a guest state, issue #705) and ?name_prefix= narrow it; ?before= and ?limit= page it. An empty value is as
-// if absent; an unknown one is 400 invalid_request.
+// ?guest= (a guest state, issue #705), ?name_prefix= and ?external_ref= narrow it; ?before= and ?limit= page it.
+// For filters other than external_ref, an empty value is as if absent; an unknown one is 400 invalid_request.
 func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	f, ok := principalFilterFrom(w, r)
 	if !ok {
 		return
 	}
+	_, dispatched := dispatchedHere(r)
+	f.IncludeExternalRef = !dispatched
 	limit := f.Limit
-	// One extra row, so next_before is sent only when there is more.
-	f.Limit++
+	if f.ExternalRef == "" {
+		// One extra row, so next_before is sent only when there is more.
+		f.Limit++
+	}
 	rows, err := s.store.ListPrincipals(ctx, f, s.now())
 	if err != nil {
 		slog.ErrorContext(ctx, "principals: list failed", "error", err)
@@ -46,7 +51,7 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := schema.ListPrincipalsResponseV1{Principals: rows}
-	if len(rows) > limit {
+	if f.ExternalRef == "" && len(rows) > limit {
 		resp.Principals = rows[:limit]
 		resp.NextBefore = resp.Principals[limit-1].ID
 	}
@@ -71,12 +76,24 @@ func (s *Server) handleListPrincipals(w http.ResponseWriter, r *http.Request) {
 // principalFilterFrom reads the list's query. On a bad value it writes 400
 // and returns false.
 func principalFilterFrom(w http.ResponseWriter, r *http.Request) (store.PrincipalFilter, bool) {
-	q := r.URL.Query()
+	q, err := url.ParseQuery(r.URL.RawQuery)
 	bad := func(msg string) (store.PrincipalFilter, bool) {
 		writeError(w, http.StatusBadRequest, "invalid_request", msg)
 		return store.PrincipalFilter{}, false
 	}
+	if err != nil {
+		return bad("query must be valid URL encoding")
+	}
 	f := store.PrincipalFilter{Limit: schema.DefaultListPrincipalsLimit}
+	if refs, present := q["external_ref"]; present {
+		if len(refs) != 1 {
+			return bad("external_ref must have exactly one value")
+		}
+		if err := schema.ValidateExternalRef(refs[0]); err != nil {
+			return bad(err.Error())
+		}
+		f.ExternalRef = refs[0]
+	}
 	switch k := schema.PrincipalKind(q.Get("kind")); k {
 	case "":
 	case schema.PrincipalHuman, schema.PrincipalAgent:

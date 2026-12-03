@@ -78,6 +78,8 @@ type PrincipalAdminV1 struct {
 	Kind PrincipalKind `json:"kind"`
 	Name string        `json:"name"`
 	Role PrincipalRole `json:"role"`
+	// ExternalRef is populated only on direct REST principal lists.
+	ExternalRef string `json:"external_ref,omitempty"`
 	// Owner is true for a server owner (ADR-010, issue #697). Omitted
 	// when false.
 	Owner           bool       `json:"owner,omitempty"`

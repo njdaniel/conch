@@ -1429,6 +1429,12 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 			`CREATE INDEX password_recovery_codes_principal ON password_recovery_codes (principal_id)`,
 		},
 	},
+	// 67: retryable principal provisioning by an immutable external reference (#2386).
+	{name: "principal_external_ref", stmts: []string{
+		`ALTER TABLE principals ADD COLUMN external_ref TEXT COLLATE BINARY`,
+		`CREATE UNIQUE INDEX principals_external_ref_unique
+			ON principals(external_ref) WHERE external_ref IS NOT NULL`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
