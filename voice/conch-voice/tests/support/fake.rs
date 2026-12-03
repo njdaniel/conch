@@ -137,6 +137,8 @@ struct Inner {
     closed: usize,
     /// How long a mute holds the thread it is called on before it takes effect.
     mute_takes: Duration,
+    /// Mutes entered, including one still waiting in `mute_takes`.
+    mutes_started: u64,
     records: Vec<Record>,
     muted: bool,
     enabled: bool,
@@ -382,6 +384,11 @@ impl FakeSdk {
     /// When the track was last muted.
     pub fn last_mute_at(&self) -> Option<Instant> {
         self.lock().last_mute_at
+    }
+
+    /// Mutes entered, including one still holding its thread.
+    pub fn mutes_started(&self) -> u64 {
+        self.lock().mutes_started
     }
 
     /// Whether the track is muted, as LiveKit was told.
@@ -715,7 +722,11 @@ pub struct FakeTrack {
 
 impl MicTrack for FakeTrack {
     fn mute(&self) {
-        let takes = self.inner.lock().unwrap().mute_takes;
+        let takes = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.mutes_started += 1;
+            inner.mute_takes
+        };
         if !takes.is_zero() {
             // On purpose not an await: the call holds its thread, as the SDK's would.
             std::thread::sleep(takes);

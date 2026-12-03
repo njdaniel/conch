@@ -1343,6 +1343,57 @@ async fn the_grant_taken_back_unpublishes_the_track_closes_the_captures_and_says
     assert_eq!(rig.exit_code().await, 0);
 }
 
+/// Leave stops the microphone and share captures before waiting for the SDK. A republish
+/// enables both tracks before the helper is notified, but neither stopped source feeds it
+/// another frame while the room's reconnect settles.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() {
+    let world = ShareWorld::default();
+    world.play(2);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    rig.press_talk();
+    rig.until("microphone frames reaching the track", |rig| {
+        rig.sdk.frames() > 3
+    })
+    .await;
+    wait_for("share frames reaching the track", || {
+        rig.sdk.share_frames() > 3
+    })
+    .await;
+
+    rig.sdk.restart_without_event();
+    rig.sdk.mute_takes(Duration::from_millis(200));
+    let mutes = rig.sdk.mutes_started();
+    rig.send(&v3("leave", 3, json!({})));
+    rig.close();
+    wait_for("Leave reaching the slow SDK mute", || {
+        rig.sdk.mutes_started() > mutes
+    })
+    .await;
+    let microphone = rig.sdk.frames();
+    let share = rig.sdk.share_frames();
+
+    rig.sdk.republish();
+    rig.sdk.republish_share();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    assert_eq!(rig.sdk.frames(), microphone, "microphone frame after Leave");
+    assert_eq!(rig.sdk.share_frames(), share, "share frame after Leave");
+    wait_for("Leave stopping every capture source", || {
+        rig.mic_closed() >= 1 && world.open() == 0
+    })
+    .await;
+    assert!(!rig.has_ended(), "the SDK reconnect still owns the close");
+
+    assert!(rig.sdk.emit(SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.frames(), microphone);
+    assert_eq!(rig.sdk.share_frames(), share);
+}
+
 /// A transient reconnect of the SDK closes the captures and says `not_connected`; the same
 /// room back captures again, on the same track, with its mute applied again after a
 /// republish. A full disconnect keeps nothing for the next connection.
