@@ -13,6 +13,7 @@ func TestPrincipalGoldenFixtures(t *testing.T) {
 	}{
 		{name: "principal", file: "principal-v0.json", new: func() any { return &PrincipalV0{} }},
 		{name: "create request", file: "create-principal-request-v0.json", new: func() any { return &CreatePrincipalRequest{} }},
+		{name: "create request with external ref", file: "create-principal-request-v0-external-ref.json", new: func() any { return &CreatePrincipalRequest{} }},
 		{name: "create response", file: "create-principal-response-v0.json", new: func() any { return &CreatePrincipalResponse{} }},
 		{name: "rename request", file: "rename-principal-request-v1.json", new: func() any { return &RenamePrincipalRequestV1{} }},
 		{name: "rename response", file: "rename-principal-response-v1.json", new: func() any { return &RenamePrincipalResponseV1{} }},

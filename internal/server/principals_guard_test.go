@@ -204,6 +204,7 @@ var principalReads = []principalRead{
 	{"store/permissions.go", "auditLinkSuspensionsTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "initializePermissions", 1, readOwnOrInternal},
 	{"store/queries.go", "ownerProtectedTx", 1, readOwnOrInternal},
+	{"store/queries.go", "principalByExternalRefTx", 1, readOperatorOrMaker},
 	{"store/queries.go", "queryPrincipal", 1, readOwnOrInternal},
 	{"store/reactions.go", "reactionReaderTx", 1, readGated},
 	{"store/rename.go", "Store.serverNameHoldersTx", 1, readOwnOrInternal},

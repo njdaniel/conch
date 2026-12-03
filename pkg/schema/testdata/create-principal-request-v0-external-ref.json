@@ -1,0 +1,5 @@
+{
+  "kind": "agent",
+  "name": "leviathan",
+  "external_ref": "provisioner:agents/leviathan"
+}
