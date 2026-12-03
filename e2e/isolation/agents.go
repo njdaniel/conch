@@ -50,6 +50,12 @@ func coreAgentRows() []row {
 		// the door, before any action, target or approval is looked at.
 		{route: "GET /v1/admin/actions", what: "reads the admin catalog without a grant", want: answer{http.StatusForbidden, "forbidden"},
 			probe: func(*world, subject) probe { return get("/v1/admin/actions") }},
+		byID("GET /v1/principals", "reads A's upload storage directly", aMemberName, operatorOnly, func(_ *world, s subject) probe {
+			return get("/v1/principals?name_prefix=" + url.QueryEscape(s.name))
+		}),
+		byID("POST /v1/admin/actions", "asks the admin door for A's upload storage without a grant", aMemberName, operatorOnly, func(_ *world, s subject) probe {
+			return post("/v1/admin/actions", listUploadStorage(s.name))
+		}),
 		// Voice-only removal (issue #850) is a channel-manager route: an agent
 		// is refused the class before any channel or target is looked at.
 		{route: "DELETE /v1/channels/{channel}/voice/participants/{principal_id}", what: "removes an A member from voice in A's channel", pick: aChannel, want: answer{http.StatusForbidden, "forbidden"},

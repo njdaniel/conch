@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,11 @@ import (
 func disableThrough(id int64) schema.SubmitAdminActionRequestV1 {
 	return schema.SubmitAdminActionRequestV1{Action: schema.AdminActionDisableMember,
 		Target: &schema.AdminTargetV1{Kind: schema.AdminTargetPrincipal, ID: id}}
+}
+
+func listUploadStorage(name string) schema.SubmitAdminActionRequestV1 {
+	return schema.SubmitAdminActionRequestV1{Action: schema.AdminActionListMembers,
+		Params: json.RawMessage(fmt.Sprintf(`{"name_prefix":%q}`, name))}
 }
 
 // adminClassRoute finds the administrative routes of routes.go: the
@@ -103,10 +109,38 @@ func (w *world) aiAdminPhase() (direct, door int, err error) {
 		}
 		door++
 	}
+	if err := w.uploadStorageParity(admin); err != nil {
+		return direct, door, err
+	}
+	door++
 	if err := w.actAsCannotEscalateRow(admin); err != nil {
 		return direct, door, err
 	}
 	return direct, door, nil
+}
+
+func (w *world) uploadStorageParity(admin *member) error {
+	target := w.a.people[0]
+	var direct schema.ListPrincipalsResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/principals?name_prefix="+url.QueryEscape(target.name), nil, &direct); err != nil {
+		return fmt.Errorf("operator reads upload storage: %w", err)
+	}
+	if len(direct.Principals) != 1 || direct.Principals[0].ID != target.id ||
+		direct.Principals[0].UploadStorage == nil || direct.Principals[0].UploadStorage.UsedBytes == 0 {
+		return fmt.Errorf("the operator's upload storage read omitted the seeded upload for principal %d", target.id)
+	}
+	var res schema.AdminActionResultV1
+	if err := admin.api.call(http.MethodPost, "/v1/admin/actions", listUploadStorage(target.name), &res); err != nil {
+		return fmt.Errorf("AI admin reads upload storage: %w", err)
+	}
+	var page schema.ListPrincipalsResponseV1
+	if res.Status != schema.AdminActionRan || res.HTTPStatus != http.StatusOK ||
+		json.Unmarshal(res.Result, &page) != nil || len(page.Principals) != 1 ||
+		page.Principals[0].ID != target.id || page.Principals[0].UploadStorage == nil ||
+		*page.Principals[0].UploadStorage != *direct.Principals[0].UploadStorage {
+		return fmt.Errorf("the AI administrator did not see the operator's upload storage totals for principal %d", target.id)
+	}
+	return nil
 }
 
 // actAsCannotEscalateRow is issue #2286: an operator who holds act_as_members

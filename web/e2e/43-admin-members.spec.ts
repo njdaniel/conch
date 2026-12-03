@@ -219,6 +219,30 @@ test('A1020 at 390×844 the phone opens a sheet from the ⋯ button, and asks be
   expect((await directory(world)).map((m) => m.id)).not.toContain(target.id);
 });
 
+test('A2408 at 390×844 the member’s upload storage and actions fit a long-name row', async ({ meet, world }) => {
+  const name = `storage-${stamp}-${'long'.repeat(20)}`;
+  const target = await person(world, name);
+  try {
+    const { page } = await meet(phone);
+    await signedIn(page, world, world.tokens.operator);
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    await page.getByRole('dialog', { name: 'Settings' }).getByRole('button', { name: 'Members', exact: true }).tap();
+    const row = rowOf(page, name);
+    const storage = row.getByText(/^Upload storage: 0 B (?:of|used · No cap)/);
+    await expect(storage).toBeVisible();
+    await storage.scrollIntoViewIfNeeded();
+    const box = await storage.boundingBox();
+    const nameBox = await row.locator('.community-name').boundingBox();
+    expect(box?.x ?? -1).toBeGreaterThanOrEqual(0);
+    expect((box?.x ?? 390) + (box?.width ?? 1)).toBeLessThanOrEqual(390);
+    expect(box?.y ?? -1).toBeGreaterThanOrEqual((nameBox?.y ?? 0) + (nameBox?.height ?? 0));
+    await expect(row.getByRole('button', { name: `Actions for ${name}` })).toBeVisible();
+    await expectFits(page, '390×844: Members upload storage');
+  } finally {
+    await hide(world, target.id);
+  }
+});
+
 for (const how of ['demotion', 'disable'] as const) {
 test(`A1464 at 1440×900 after a ${how} the owner sees what the operator issued, revokes it all, and it no longer signs in`, async ({ meet, secrets, world }) => {
   const before = await read(world);

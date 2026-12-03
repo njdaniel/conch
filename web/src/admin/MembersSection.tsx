@@ -15,10 +15,12 @@
 // make_member_links. The section is the same for an operator with no member
 // permission at all: it lists the people the server shows them and offers no
 // action.
-import { useCallback, useContext, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
+import { memberUploadStorage } from '../api';
 import { AddPerson, SettingsOpen } from '../joiningSettings';
 import { CommunityMembers } from '../Members';
 import { usePhone } from '../phone';
+import type { UploadStorageV1 } from '../schema/admin';
 import type { WhoAmIResponseV1 } from '../schema/principal';
 import { AddAIAdmin } from './AddAIAdmin';
 import { canDo } from './permissions';
@@ -44,6 +46,30 @@ export function MembersSection({ who, origin, refresh, directoryTick, channelIds
   const phone = usePhone();
   const refreshList = useCallback(() => { setChanged((n) => n + 1); }, []);
   const mayAdd = canDo(who, 'make_member_links') && addPerson !== null;
+  const mayReadStorage = shown && canDo(who, 'manage_members');
+  const [storage, setStorage] = useState<{
+    readonly viewer: number;
+    readonly origin: string;
+    readonly data: ReadonlyMap<number, UploadStorageV1> | 'failed';
+  } | null>(null);
+  const viewer = who.id;
+  useEffect(() => {
+    if (!mayReadStorage) {
+      setStorage(null);
+      return;
+    }
+    const request = new AbortController();
+    void memberUploadStorage(request.signal).then((result) => {
+      if (request.signal.aborted) return;
+      if (!result.ok && result.failure === 'unauthorized') {
+        onUnauthorized();
+        return;
+      }
+      setStorage({ viewer, origin, data: result.ok ? result.value : 'failed' });
+    });
+    return () => { request.abort(); };
+  }, [mayReadStorage, viewer, origin, refresh, directoryTick, changed, onUnauthorized]);
+  const storageData = mayReadStorage && storage?.viewer === viewer && storage.origin === origin ? storage.data : undefined;
   return (
     <CommunityMembers
       viewer={who.id}
@@ -56,6 +82,7 @@ export function MembersSection({ who, origin, refresh, directoryTick, channelIds
       level={4}
       showTitle={!phone}
       active={shown}
+      uploadStorage={storageData === 'failed' ? undefined : storageData}
       onUnauthorized={onUnauthorized}
       header={
         <>
@@ -71,6 +98,7 @@ export function MembersSection({ who, origin, refresh, directoryTick, channelIds
             onChanged={refreshList}
             onUnauthorized={onUnauthorized}
           />
+          {storageData === 'failed' ? <p className="hint" role="status">Could not load upload storage.</p> : null}
         </>
       }
     />
