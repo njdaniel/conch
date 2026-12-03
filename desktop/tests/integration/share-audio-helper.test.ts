@@ -439,8 +439,13 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     await startLiveKit();
   }, 60_000);
   afterAll(() => {
-    stopLiveKit();
-  });
+    const started = Date.now();
+    try {
+      stopLiveKit();
+    } finally {
+      console.log(`share-audio-helper integration: LiveKit stop took ${String(Date.now() - started)} ms`);
+    }
+  }, 130_000);
   beforeEach(async () => {
     s = scratch();
     copyFileSync(binary, join(s.resources, HELPER_NAME));
