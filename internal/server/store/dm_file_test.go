@@ -175,12 +175,6 @@ func TestDMFileMigrationNumbersFilesPerConversation(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = s.Close() })
-	dropDMObjects(t, s, 52)
-	for i := 52; i < 58; i++ { // migrations 53 to 58
-		if err := s.applyMigration(ctx, i); err != nil {
-			t.Fatalf("installing migration %d in the fixture: %v", i+1, err)
-		}
-	}
 	var p [4]int64
 	for i, name := range []string{"alice", "bob", "carol", "dave"} {
 		pr, err := s.CreatePrincipal(ctx, PrincipalHuman, name)
@@ -188,6 +182,12 @@ func TestDMFileMigrationNumbersFilesPerConversation(t *testing.T) {
 			t.Fatal(err)
 		}
 		p[i] = pr.ID
+	}
+	dropDMObjects(t, s, 52)
+	for i := 52; i < 58; i++ { // migrations 53 to 58
+		if err := s.applyMigration(ctx, i); err != nil {
+			t.Fatalf("installing migration %d in the fixture: %v", i+1, err)
+		}
 	}
 	exec := func(stmt string, args ...any) {
 		t.Helper()

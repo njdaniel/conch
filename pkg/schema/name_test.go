@@ -74,6 +74,7 @@ func TestValidateDisplayName(t *testing.T) {
 }
 
 func TestCreatePrincipalRequestValidate(t *testing.T) {
+	ref := func(s string) *string { return &s }
 	tests := []struct {
 		name    string
 		req     CreatePrincipalRequest
@@ -86,6 +87,9 @@ func TestCreatePrincipalRequestValidate(t *testing.T) {
 		{"blank name", CreatePrincipalRequest{Kind: PrincipalHuman, Name: "  "}, true},
 		{"bidi override", CreatePrincipalRequest{Kind: PrincipalHuman, Name: "a\u202eb"}, true},
 		{"over length", CreatePrincipalRequest{Kind: PrincipalHuman, Name: strings.Repeat("a", MaxPrincipalNameLength+1)}, true},
+		{"external ref", CreatePrincipalRequest{Kind: PrincipalAgent, Name: "hal", ExternalRef: ref("provisioner:hal")}, false},
+		{"empty external ref", CreatePrincipalRequest{Kind: PrincipalAgent, Name: "hal", ExternalRef: ref("")}, true},
+		{"oversized external ref", CreatePrincipalRequest{Kind: PrincipalAgent, Name: "hal", ExternalRef: ref(strings.Repeat("x", MaxExternalRefBytes+1))}, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -93,6 +97,40 @@ func TestCreatePrincipalRequestValidate(t *testing.T) {
 				t.Errorf("Validate() = %v, wantErr %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestValidateExternalRef(t *testing.T) {
+	tests := []struct {
+		name    string
+		ref     string
+		wantErr bool
+	}{
+		{name: "shortest", ref: "!", wantErr: false},
+		{name: "printable boundaries and punctuation", ref: "!+&%~", wantErr: false},
+		{name: "longest", ref: strings.Repeat("x", MaxExternalRefBytes), wantErr: false},
+		{name: "empty", ref: "", wantErr: true},
+		{name: "too long", ref: strings.Repeat("x", MaxExternalRefBytes+1), wantErr: true},
+		{name: "space", ref: "has space", wantErr: true},
+		{name: "tab", ref: "has\ttab", wantErr: true},
+		{name: "newline", ref: "has\nnewline", wantErr: true},
+		{name: "control", ref: "has\x1bcontrol", wantErr: true},
+		{name: "DEL", ref: "has\x7fdelete", wantErr: true},
+		{name: "non-ASCII", ref: "caf\u00e9", wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := ValidateExternalRef(tt.ref)
+			if (err != nil) != tt.wantErr {
+				t.Errorf("ValidateExternalRef() = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil && strings.Contains(err.Error(), tt.ref) && tt.ref != "" {
+				t.Errorf("error echoes the refused reference: %q", err)
+			}
+		})
+	}
+	if ErrorCodeExternalRefConflict != "external_ref_conflict" {
+		t.Errorf("conflict code = %q", ErrorCodeExternalRefConflict)
 	}
 }
 

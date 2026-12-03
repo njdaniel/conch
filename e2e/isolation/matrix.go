@@ -329,6 +329,10 @@ func coreMatrixRows() []row {
 		operator("POST /v0/principals", "makes a principal with an A member's name", aMemberName, func(_ *world, s subject) probe {
 			return post("/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalHuman, Name: s.name})
 		}),
+		operator("POST /v0/principals", "makes a principal with an external ref and an A member's name", aMemberName, func(_ *world, s subject) probe {
+			ref := "isolation-provisioner-ref"
+			return post("/v0/principals", schema.CreatePrincipalRequest{Kind: schema.PrincipalHuman, Name: s.name, ExternalRef: &ref})
+		}),
 		operator("PUT /v1/principals/{id}/name", "renames an A member", aMember, func(_ *world, s subject) probe {
 			return put("/v1/principals/"+id(s.id)+"/name", schema.RenamePrincipalRequestV1{Name: "renamed"})
 		}),

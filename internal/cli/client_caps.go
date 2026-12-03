@@ -16,6 +16,9 @@ const (
 	// characters, so 400 bytes of UTF-8) and a few scalars: about 600 bytes at
 	// worst, so 1 KiB is still about twice a real row.
 	listRowBound = 1 << 10
+	// principalRowBound allows for both the name and the external reference,
+	// each of which can take six bytes per character once JSON-escaped.
+	principalRowBound = 2 << 10
 	// guestRowBound bounds a guest row, which carries three strings (handle,
 	// label and tag).
 	guestRowBound = 4 << 10
@@ -43,7 +46,7 @@ const (
 	maxJoinersBody          = listRowCeiling*listRowBound + listSlack
 	maxChannelAuthorsBody   = schema.MaxChannelAuthorIDs*listRowBound + listSlack
 	maxDirectoryMembersBody = schema.MaxListPrincipalsLimit*listRowBound + listSlack
-	maxPrincipalsBody       = schema.MaxListPrincipalsLimit*listRowBound + listSlack
+	maxPrincipalsBody       = schema.MaxListPrincipalsLimit*principalRowBound + listSlack
 	maxGuestsBody           = schema.MaxListGuestsLimit*guestRowBound + listSlack
 	// hookRowBound bounds a hook row, which carries two names (its channel
 	// and its label, each at most 100 characters, escaped up to six bytes a
