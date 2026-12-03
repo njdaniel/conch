@@ -192,6 +192,8 @@ interface StubScreenTrack {
   setDegradationPreference: (preference: RTCDegradationPreference) => Promise<void>;
   source: string;
   stopped: number;
+  frames: number;
+  sendFrame: () => void;
   mediaStreamTrack: { readyState: string; enabled: boolean; contentHint: string; muted: boolean; getConstraints: () => MediaTrackConstraints; removeEventListener: (type: string, fn: () => void) => void; constraints: MediaTrackConstraints[]; getSettings: () => StubSettings; applyConstraints: (constraints: MediaTrackConstraints) => Promise<void>; addEventListener: (type: string, fn: () => void) => void; ended: () => void; mute: () => void; unmute: () => void };
   // What getSettings answers; a test may change it, as a capture can change size.
   settings: StubSettings;
@@ -311,6 +313,10 @@ vi.mock('livekit-client', () => {
     const track: StubScreenTrack = {
       source,
       stopped: 0,
+      frames: 0,
+      sendFrame: () => {
+        if (track.mediaStreamTrack.readyState === 'live' && track.mediaStreamTrack.enabled) track.frames++;
+      },
       attached: [],
       attach: (el) => {
         track.attached.push(el);
@@ -2543,6 +2549,29 @@ describe('sharing a screen', () => {
     await room.pickScreen();
     await room.close();
     expect(state.screenTracks.map((t) => t.stopped > 0)).toEqual([true, true]);
+  });
+
+  it('a Leave stops screen sources before an SDK republish can deliver frames', async () => {
+    const room = await connected();
+    await room.pickScreen();
+    await room.publishScreen();
+    const [video, audio] = state.screenTracks;
+    if (video === undefined || audio === undefined) throw new Error('no screen capture');
+    video.sendFrame();
+    audio.sendFrame();
+    expect([video.frames, audio.frames]).toEqual([1, 1]);
+
+    const closing = room.close();
+    expect([video.stopped, audio.stopped]).toEqual([1, 1]);
+    video.mediaStreamTrack.enabled = true;
+    audio.mediaStreamTrack.enabled = true;
+    state.handlers.get('ltp')?.({ source: 'screen_share', track: video });
+    state.handlers.get('ltp')?.({ source: 'screen_share_audio', track: audio });
+    video.sendFrame();
+    audio.sendFrame();
+    expect([video.frames, audio.frames]).toEqual([1, 1]);
+    await closing;
+    expect([video.frames, audio.frames]).toEqual([1, 1]);
   });
 
   // Issue #516: a renewed room. The capture is taken off the old connection

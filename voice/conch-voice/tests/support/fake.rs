@@ -111,6 +111,8 @@ struct Inner {
     subscriptions: Vec<Subscription>,
     /// The events of the room that is joined now.
     events: Option<mpsc::UnboundedSender<SdkEvent>>,
+    /// Whether the SDK's reconnect owns the engine, whether or not its event was read.
+    reconnecting: bool,
     /// What the next connection attempts fail with; when empty they succeed.
     connect_failures: VecDeque<String>,
     /// How many of the next connection attempts never answer.
@@ -135,6 +137,8 @@ struct Inner {
     closed: usize,
     /// How long a mute holds the thread it is called on before it takes effect.
     mute_takes: Duration,
+    /// Mutes entered, including one still waiting in `mute_takes`.
+    mutes_started: u64,
     records: Vec<Record>,
     muted: bool,
     enabled: bool,
@@ -259,10 +263,22 @@ impl FakeSdk {
 
     /// Reports an event of the joined room. False if no room is joined.
     pub fn emit(&self, event: SdkEvent) -> bool {
-        match self.lock().events.as_ref() {
+        let mut inner = self.lock();
+        match &event {
+            SdkEvent::Reconnecting => inner.reconnecting = true,
+            SdkEvent::Reconnected | SdkEvent::Disconnected(_) => inner.reconnecting = false,
+            _ => {}
+        }
+        match inner.events.as_ref() {
             Some(events) => events.send(event).is_ok(),
             None => false,
         }
+    }
+
+    /// Starts an SDK restart whose event the session has not seen: the live room state already
+    /// says reconnecting, and a close now would return before its Leave was sent.
+    pub fn restart_without_event(&self) {
+        self.lock().reconnecting = true;
     }
 
     /// The SDK's own full reconnect: it publishes the track again, which enables it
@@ -368,6 +384,11 @@ impl FakeSdk {
     /// When the track was last muted.
     pub fn last_mute_at(&self) -> Option<Instant> {
         self.lock().last_mute_at
+    }
+
+    /// Mutes entered, including one still holding its thread.
+    pub fn mutes_started(&self) -> u64 {
+        self.lock().mutes_started
     }
 
     /// Whether the track is muted, as LiveKit was told.
@@ -541,7 +562,10 @@ impl Transport for FakeSdk {
             return Err(SdkError::scrubbed(self.scrubber.scrub(&text).into_owned()));
         }
         let (events, received) = mpsc::unbounded_channel();
-        self.lock().events = Some(events);
+        let mut inner = self.lock();
+        inner.events = Some(events);
+        inner.reconnecting = false;
+        drop(inner);
         let room = FakeRoom {
             inner: Arc::clone(&self.inner),
         };
@@ -559,6 +583,10 @@ impl RoomHandle for FakeRoom {
     type Feed = FakeFeed;
     type ShareTrack = FakeShareTrack;
     type ShareFeed = FakeShareFeed;
+
+    fn is_connected(&self) -> bool {
+        !self.inner.lock().unwrap().reconnecting
+    }
 
     fn publish_share_audio(
         &self,
@@ -622,6 +650,11 @@ impl RoomHandle for FakeRoom {
         let (takes, hold) = {
             let mut inner = self.inner.lock().unwrap();
             inner.calls.push(Call::Close);
+            // livekit 0.9.4 returns here when its reconnect owns the engine: no Leave has
+            // been sent, and the SDK's own close is still the one that might send it.
+            if inner.reconnecting {
+                return;
+            }
             inner.events = None;
             (inner.close_takes, inner.close_hold.take())
         };
@@ -689,7 +722,11 @@ pub struct FakeTrack {
 
 impl MicTrack for FakeTrack {
     fn mute(&self) {
-        let takes = self.inner.lock().unwrap().mute_takes;
+        let takes = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.mutes_started += 1;
+            inner.mute_takes
+        };
         if !takes.is_zero() {
             // On purpose not an await: the call holds its thread, as the SDK's would.
             std::thread::sleep(takes);

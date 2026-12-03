@@ -40,11 +40,12 @@ async fn each_way_of_leaving_sends_a_final_stopped_leaves_the_room_and_ends_clea
         );
         let calls = ended.sdk.control_calls();
         assert_eq!(
-            calls[calls.len() - 2..],
-            [Call::Mute, Call::Close],
-            "{way}: muted, then the room is left: {calls:?}"
+            calls[calls.len() - 3..],
+            [Call::Mute, Call::Disable, Call::Close],
+            "{way}: muted and disabled, then the room is left: {calls:?}"
         );
         assert!(ended.sdk.is_muted(), "{way}");
+        assert!(!ended.sdk.is_enabled(), "{way}");
         let states: Vec<String> = ended
             .out
             .events()
