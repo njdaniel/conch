@@ -94,7 +94,7 @@ jobs:
             awk -v header="  $1-spike:" '/^  [^ ]/ { job = ($0 == header) } job && NF'
           }
           for spike in ios android; do
-            spike_paths=("spikes/mobile/$spike/")
+            spike_paths=("spikes/mobile/$spike/" scripts/ci-mobile-retry.sh)
             if [ "$spike" = android ]; then
               spike_paths+=(scripts/mobile-android-toolchain-test.sh)
             fi
@@ -1099,6 +1099,7 @@ jobs:
       # The script's own test runs first. The CI apt helper's stub test
       # (#2342) runs here too, as in `make invisible-check`.
       # The desktop .deb comparison-base test uses a stubbed gh too (#2392).
+      # The mobile spike retry test feeds canned tool output (#2455).
       - name: invisible characters
         run: |
           ./scripts/invisible-chars-test.sh
@@ -1107,6 +1108,7 @@ jobs:
           ./scripts/ci-deb-touched-test.sh
           ./scripts/ci-gate-verdict-test.sh
           ./scripts/ci-apt-test.sh
+          ./scripts/ci-mobile-retry-test.sh
 
       # The Android device run sheet and its receipt name only rows of the
       # mobile capability matrix, and every row (#2008). Runs on docs-only
@@ -1213,14 +1215,41 @@ jobs:
         with:
           ruby-version: '3.3'
 
+      - name: React Native prebuilt cache key
+        id: rn-prebuilt
+        env:
+          PODFILE_HASH: ${{ hashFiles('spikes/mobile/ios/ios/Podfile') }}
+        run: |
+          version=$(node -p "require('./package-lock.json').packages['node_modules/react-native'].version")
+          echo "prefix=ios-spike-rn-${RUNNER_OS}-${RUNNER_ARCH}-${version}-${PODFILE_HASH}-" >> "$GITHUB_OUTPUT"
+
+      # React Native checks this shared tarball cache during pod install (#2455).
+      # Until Podfile.lock is tracked, restore by React Native version and Podfile.
+      - name: restore React Native prebuilt tarballs
+        id: rn-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/ReactNative
+          key: ${{ steps.rn-prebuilt.outputs.prefix }}${{ hashFiles('spikes/mobile/ios/ios/Podfile.lock') || 'unlocked' }}
+          restore-keys: ${{ hashFiles('spikes/mobile/ios/ios/Podfile.lock') == '' && steps.rn-prebuilt.outputs.prefix || '' }}
+
       - name: install npm and CocoaPods dependencies
         run: |
           npm ci
           bundle install
           bundle exec pod --version
-          (cd ios && bundle exec pod install --repo-update)
+          (cd ios && ../../../../scripts/ci-mobile-retry.sh bundle exec pod install --repo-update)
           test -s ios/Podfile.lock
           node gen-licences.mjs > licences.md
+
+      # Save under the lockfile pod install actually used, including a cold run
+      # where pod install writes it for the first time.
+      - name: save React Native prebuilt tarballs
+        if: steps.rn-cache.outputs.cache-matched-key != format('{0}{1}', steps.rn-prebuilt.outputs.prefix, hashFiles('spikes/mobile/ios/ios/Podfile.lock'))
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/Library/Caches/ReactNative
+          key: ${{ steps.rn-prebuilt.outputs.prefix }}${{ hashFiles('spikes/mobile/ios/ios/Podfile.lock') }}
 
       - name: check dependencies, types, unit tests and Pod licences
         run: |
@@ -1353,6 +1382,17 @@ jobs:
         # check.sh runs npm ci --ignore-scripts, npm test and the Gradle lockfile checks.
         run: ./check.sh
 
+      # Keep Gradle's plugin and dependency downloads and their metadata (#2455).
+      # The npm lockfile also pins the React Native Gradle plugin's included build.
+      - name: Android Gradle dependency cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ${{ env.CONCH_CACHE }}/gradle-home/caches/modules-2
+            !${{ env.CONCH_CACHE }}/gradle-home/caches/modules-2/*.lock
+            !${{ env.CONCH_CACHE }}/gradle-home/caches/modules-2/gc.properties
+          key: android-spike-gradle-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('spikes/mobile/android/android/gradle/wrapper/gradle-wrapper.*', 'spikes/mobile/android/android/**/*gradle.lockfile', 'spikes/mobile/android/package-lock.json') }}
+
       # The spike build type: the release build signed with the committed
       # debug keystore, as com.gankbears.conch.spike (#2348). The release build
       # type needs the release key, which only release.yml's android job has.
@@ -1376,7 +1416,7 @@ jobs:
           java -version 2>&1 | grep -F "build $jdk_version" || fail "java is not version $jdk_version"
           # A package missing from the pinned SDK fails the build instead of
           # being downloaded by the Android Gradle plugin.
-          (cd android && ./gradlew assembleSpike -Pandroid.builder.sdkDownload=false)
+          (cd android && ../../../../scripts/ci-mobile-retry.sh ./gradlew assembleSpike -Pandroid.builder.sdkDownload=false)
 
       - name: check licences.md matches the build's licence inventory
         run: |
