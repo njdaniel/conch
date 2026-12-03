@@ -50,10 +50,10 @@ version. A valid post by a member refused by the announcement rule gets HTTP
 `403` with this ordinary `schema.Error` body, including on the v0 and v1 POSTs.
 
 ```json
-{"code":"channel_posting_restricted","message":"Posting is restricted in this channel. Ask a channel manager or operator if you need to post."}
+{"code":"channel_announcement_only","message":"Posting is restricted in this channel. Ask a channel manager or operator if you need to post."}
 ```
 
-Define `ErrorCodeChannelPostingRestricted` alongside the channel error codes.
+Define `ErrorCodeChannelAnnouncementOnly` alongside the channel error codes.
 Return it only after the caller is entitled to know the channel. Unknown and
 inaccessible channels retain the same `404 channel_not_found`. Keep the
 existing `409 channel_archived` for archived writes and the existing thread
@@ -88,7 +88,7 @@ schema golden tests.
 | `channel-settings-request-v1-posting-everyone.json`, `channel-settings-request-v1-posting-managers.json` | Explicit settings values. The published `channel-settings-request-v1.json` already covers omission. Test `null`, invalid values and empty requests in validation tests. |
 | `channel-settings-response-v1-posting-everyone.json`, `channel-settings-response-v1-posting-managers.json` | Mode in the nested channel of a successful settings response. Existing response fixtures still cover omission, the open-sign-up flag and warnings. |
 | `channel-v0-posting.json`, `channel-listing-v1-posting.json`, `channel-v1-posting.json` | Optional field in the REST channel, directory entry and live channel document. |
-| `error-channel-posting-restricted.json` | Existing error shape with the new code and message. |
+| `error-channel-announcement-only.json` | Existing error shape with the new code and message. |
 | `submit-admin-action-request-v1-set-channel-posting.json`, `admin-catalog-response-v1-set-channel-posting.json`, `admin-action-v1-set-channel-posting.json`, `conch-approval-v1-admin-action-set-channel-posting.json` | If Nick approves the MCP action, cover its submission, gated catalog entry, typed action payload and enclosing approval using the existing versions. |
 
 Add `ChannelPosting` to `pkg/schema/vocabularies.go` and use the existing
@@ -106,7 +106,7 @@ apply `area/schema` and the approval-path requirements in §6.
 
 | Pair | Expected behavior |
 | --- | --- |
-| Old client → new server | Existing settings writes without `posting` succeed under the same conditions and preserve the stored mode. Old REST and events WS readers ignore the unknown optional `posting` key. MCP readers can ignore the additional output field. An old composer may still offer a send. An otherwise valid post refused by the mode gets HTTP `403 channel_posting_restricted` with the message above through the existing error decoder. MCP returns `isError: true` and the same `schema.Error` in `structuredContent` and JSON text. Channel invisibility still yields `404 channel_not_found`, and archived writes still yield `409 channel_archived`. |
+| Old client → new server | Existing settings writes without `posting` succeed under the same conditions and preserve the stored mode. Old REST and events WS readers ignore the unknown optional `posting` key. MCP readers can ignore the additional output field. An old composer may still offer a send. An otherwise valid post refused by the mode gets HTTP `403 channel_announcement_only` with the message above through the existing error decoder. MCP returns `isError: true` and the same `schema.Error` in `structuredContent` and JSON text. Channel invisibility still yields `404 channel_not_found`, and archived writes still yield `409 channel_archived`. |
 | New client → old server | A missing `posting` field on REST, events WS or MCP reads is interpreted as `everyone`. Keep ordinary settings and posting available and hide the mode control when the server omits the field. For an otherwise authorized settings request carrying `posting`, the older server's strict v1 decoder returns HTTP `400 invalid_request` with `request body must be valid JSON`. This applies to `posting: null` and requests that also include a valid legacy setting. The entire write is refused. Surface that response and leave the requested change unapplied. |
 | MCP catalog across versions, if the action ships | The client-tolerant `AdminAction` decoder keeps `set_channel_posting` as a literal string on old clients. A new client treats its absence from `describe_admin_actions` as unavailable. An explicit submission to the old server returns `isError: true` with `admin_action_unknown` in `schema.Error` (HTTP 400 at the REST admin door). |
 
@@ -123,11 +123,13 @@ Apply the following rule after existing authentication and membership checks.
 | Webhook or unauthenticated author | No. A hook is a delegated credential and an auth-off body supplies its own `author_id`. Both still work under their existing rules in `everyone` mode. |
 
 Apply this rule to channel-wide, net and whisper posts, thread replies, body
-edits and channel uploads. A member who loses posting access can still read
-threads and react or remove their own reactions under existing rules. Replies
-default to restricted, and reactions default to allowed. Eligible editors
-still need to own the message and meet the edit window. Moderation, approvals
-and direct messages use their existing rules.
+edits, channel uploads, new runs, intervention requests and approval requests.
+An agent must also meet the existing requirements for its run's audience or
+its approval request. A member who loses posting access can still read threads
+and react or remove their own reactions under existing rules. Replies default
+to restricted, and reactions default to allowed. Eligible editors still need
+to own the message and meet the edit window. Moderation, decisions on existing
+approvals and direct messages use their existing rules.
 
 Changing `posting` uses the existing channel settings gate, `manage_channels`.
 Channel managers get posting standing in their channel. A settings write still
@@ -157,6 +159,8 @@ Spend an agent's existing post budget at most once per attempt.
 | `ws.go` — `handleWS`, `handleWSV1`, `handleWSV2`, `handleWSVersion`; `events_ws.go` — `handleEventsWS`; `keepalive.go` — `keepAlive` | These sockets deliver server events. `CloseRead` handles the client side of the connection. There is no inbound chat send handler. The web composer uses REST. |
 | `store/queries.go` — `InsertMessageV1`, `insertChannelWideTx`; `store/audience.go` — `InsertScopedMessage`, `InsertReplyMessage`, `insertScopedTx` | These transactions cover both channel message INSERTs. Apply the rule before inserting and before `recordUploadsTx` on paths with inline files. Keep `attachFilesTx` in the authorized message transaction. |
 | `store/audience.go` — `EditOwnMessage`; `store/files.go` — `InsertFile`, `insertFileTx`, `InsertMessageWithUploads`, `recordUploadsTx` | Recheck the edit after the caller and target visibility checks and before updating body or revisions. Recheck uploads before any file row, audit or placement. A refused inline upload rolls back with its message. |
+| `store/runs.go` — `CreateRun`; `store/interventions.go` — `CreateIntervention` | Check posting rights after visibility checks and before storing the run or intervention. |
+| `store/approvals.go` — `CreateApproval` | Check posting rights in the approval's channel before storing a request from REST, MCP or the admin action flow. The approvals manager notifies only after the write succeeds. |
 
 Sync the MCP tool definitions in `internal/server` and the REST and WS handler
 docs in the same PR as the schema changes. Document the settings request,
@@ -185,14 +189,14 @@ if the action ships.
   `namedMigrations` in `internal/server/store/store.go` and run
   `go generate ./internal/server/store` to update
   `internal/server/store/migrations.lock`. On the
-  baseline, the generated line is `62 channel_posting unreleased`, after
-  `61 dm_file_expiry unreleased`. If another migration lands first, regenerate
+  baseline, the generated line is `65 channel_posting unreleased`, after
+  `64 password_recovery_requests unreleased`. If another migration lands first, regenerate
   against the new order and keep the existing entries. Add SQLite column
   `posting TEXT NOT NULL DEFAULT 'everyone' CHECK (posting IN ('everyone', 'managers'))`
   to `channels`. The migration advances SQLite `user_version` and keeps old
   rows readable. Existing and newly created rows default to `everyone`.
   The old binary refuses a migrated database with
-  `store: database schema version 62 is newer than this binary (max 61)` on
+  `store: database schema version 65 is newer than this binary (max 64)` on
   the stated baseline.
 - Add `Posting` to `store.Channel` and `ChannelSettingsChange`. Update
   `channelColumns`, `scanChannel`, the explicit projections in
@@ -233,7 +237,7 @@ failed send. Offer retry when posting is available again.
 | Layer | Cases |
 | --- | --- |
 | Schema | Golden round trips and compatibility checks in §1, including both client/server directions. Test omitted and `null` posting, both modes, a bad enum and an empty request. |
-| Store tables | Upgrade a v61 database with existing channels, create a channel, set and restore, combine settings, repeat a no-op and verify the actor, subject and old/new values. Table-test person, manager, operator, guest, agent with/without `post`, hook and auth-off across the write paths. Order a settings or grant revocation before an attempted write to verify the transaction rechecks it. Assert unchanged message, revision and attachment state after refusal. |
+| Store tables | Upgrade a database from immediately before the `channel_posting` migration with existing channels, create a channel, set and restore, combine settings, repeat a no-op and verify the actor, subject and old/new values. Table-test person, manager, operator, guest, agent with/without `post`, hook and auth-off across the write paths. Order a settings or grant revocation before an attempted write to verify the transaction rechecks it. Assert unchanged message, revision and attachment state after refusal. |
 | Handler tables | Cover v0/v1/v2 POSTs, scoped posts, replies to wide and scoped roots, edits, raw uploads, pending files, hooks and MCP inline uploads. Exercise settings writes preserving the mode and switching it in both directions. Assert status and code, no success audit or delivery on refusal, unchanged archive and invisibility errors, reactions by a member, and delivery on success. |
 | Isolation | Add a row in `e2e/isolation/matrix.go` in which a member of B tries the same valid post to A's private announcement channel and to a nonexistent name. Both return the same 404, with no posting-mode disclosure or write. Add a joined non-manager in A who gets the explicit 403, and verify no channel event leaks to B. |
 | Web Playwright | An operator switches a channel to `managers` while a member has it open. Both composers disappear for the member, who can still read and react. The operator and a channel manager can still post. An in-flight denied send keeps its text and shows the explanation. Switching back restores the composers without reload. |
@@ -242,7 +246,8 @@ The process checks require the implementation PR to carry `approval-path`
 because it touches `internal/server/mcp.go`, including if the admin action is
 deferred. Nick merges it personally. Exercise the full approval chain against
 a real `conchd` and verify request → ntfy notify (including degraded delivery)
-→ human resolution → audit. Keep the existing approval rules in both posting
+→ human resolution → audit. Verify that requests in `managers` mode require
+posting rights and that decisions follow the existing approval rules in both
 modes. If the admin action ships, extend the AI-administrator scenario to
 submit, notify, approve, run the stored change once, and verify the audit and
 stored mode in both directions. Also reject a request and verify that the mode
@@ -258,6 +263,8 @@ canary as its last step. A failing dogfood check blocks merge and release.
 - **Q3:** a joined operator may post even with `manage_channels` disabled; changing the setting still needs `manage_channels`.
 - **Q4:** a webhook does not inherit announcement rights; posting needs an authenticated user or agent.
 - **Q5:** AI administrators switch modes only through the existing approval flow, in both directions.
+
+> approval requests restricted like posts, principal's decision on review, 2026-12-02; Nick may overrule
 
 ### The questions as asked
 

@@ -320,7 +320,7 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.SetPathValue("channel", channel.Name)
-	s.postMessage(w, r, post.AuthorID, post.Body, post.Payload, apiV1)
+	s.postMessage(w, r, post.AuthorID, post.Body, post.Payload, apiV1, store.PostingWebhook)
 }
 
 // validUTF8 returns s with each byte that is not part of valid UTF-8 replaced

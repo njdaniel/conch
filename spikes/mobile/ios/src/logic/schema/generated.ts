@@ -265,6 +265,11 @@ export type ChannelVisibility = 'public' | 'private';
 
 export const channelVisibility = vocab<ChannelVisibility>({ public: true, private: true });
 
+// schema.ChannelPosting
+export type ChannelPosting = 'everyone' | 'managers';
+
+export const channelPosting = vocab<ChannelPosting>({ everyone: true, managers: true });
+
 // schema.ChannelV0
 export interface ChannelV0 {
   id: number;
@@ -275,6 +280,7 @@ export interface ChannelV0 {
   default?: boolean;
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelV0 = object<ChannelV0>({
@@ -286,6 +292,7 @@ export const channelV0 = object<ChannelV0>({
   default: optional(bool),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.ListChannelsResponse
@@ -347,6 +354,7 @@ export interface ChannelDocV1 {
   default?: boolean;
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelDocV1 = object<ChannelDocV1>({
@@ -358,6 +366,7 @@ export const channelDocV1 = object<ChannelDocV1>({
   default: optional(bool),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.SetChannelTopicRequestV1
@@ -5179,6 +5188,7 @@ export interface ChannelListingV1 {
   managers?: ChannelAuthorV1[];
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelListingV1 = object<ChannelListingV1>({
@@ -5193,6 +5203,7 @@ export const channelListingV1 = object<ChannelListingV1>({
   managers: optional(array(channelAuthorV1)),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.ChannelDirectoryResponseV1
@@ -5220,12 +5231,14 @@ export interface ChannelSettingsRequestV1 {
   visibility?: ChannelVisibility;
   default?: boolean;
   archived?: boolean;
+  posting?: ChannelPosting;
 }
 
 export const channelSettingsRequestV1 = object<ChannelSettingsRequestV1>({
   visibility: optional(channelVisibility),
   default: optional(bool),
   archived: optional(bool),
+  posting: optional(channelPosting),
 });
 
 // schema.ChannelSettingsResponseV1
@@ -5482,7 +5495,8 @@ export type KnownAdminAction =
   | 'set_channel_topic'
   | 'remove_message'
   | 'list_recovery_requests'
-  | 'issue_recovery_reset_link';
+  | 'issue_recovery_reset_link'
+  | 'set_channel_posting';
 export type AdminAction = KnownAdminAction | (string & {});
 
 export const adminAction = tolerant<KnownAdminAction>({
@@ -5533,6 +5547,7 @@ export const adminAction = tolerant<KnownAdminAction>({
   remove_message: true,
   list_recovery_requests: true,
   issue_recovery_reset_link: true,
+  set_channel_posting: true,
 });
 
 // schema.AgentAdminV1

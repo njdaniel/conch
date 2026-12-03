@@ -155,6 +155,7 @@ const (
 // authorityAllowlist is every site the structural test lets read a role. A
 // new actor-role check is not added here: it asks a permission instead.
 var authorityAllowlist = []authorityAllowed{
+	{"store/channel_posting.go", "checkPostingStanding", kindRoleCompare, 1, "announcement channels grant posting standing to joined operators independently of manage_channels (#2427, accepted design §7)"},
 	// internal/server: handlers.
 	{"auth.go", "isOperator", kindRoleCompare, 1, whyDefinition},
 	{"auth.go", "Server.guard", kindIsOperator, 1, whyFixedOp},

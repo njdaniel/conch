@@ -187,6 +187,7 @@ Gate classes: **direct** runs at once; **approval** raises an approval first (§
 | `create_channel` | `POST /v0/channels` | `manage_channels` | direct | — | Private by default; the agent is **not** added as a member (an admin does not need to read what it makes). |
 | `rename_channel` | `PUT /v1/channels/{id}/name` | `manage_channels` | direct | channel | |
 | `set_channel_topic` | `PUT /v1/channels/{id}/topic` | `manage_channels` | direct | channel | Params exactly `{"topic": "…"}`, `""` clearing it; validated at submit (#1523, [channel-topic.md](channel-topic.md) §4.3). The route's write-rate bound (#1667) holds for the agent. |
+| `set_channel_posting` | `PUT /v1/channels/{id}/settings` | `manage_channels` | approval | channel | Params contain only `posting`, either `everyone` or `managers`. Both directions require approval. |
 | `set_channel_default` | `PUT /v1/channels/{id}/settings` (`default` only) | `manage_channels` | direct | channel | |
 | `set_channel_visibility` | `PUT /v1/channels/{id}/settings` (`visibility` only) | `manage_channels` | **approval** | channel | Private → public exposes content; public → private is gated too, for symmetry and simplicity. |
 | `archive_channel`, `restore_channel` | `PUT /v1/channels/{id}/settings` (`archive`/`restore`) | `manage_channels` | **approval** / direct | channel | |

@@ -257,6 +257,7 @@ var adminCatalog = []adminCatalogEntry{
 		decisionPermission: schema.PermActAsMembers, gate: approval, build: noBody},
 	{action: schema.AdminActionIssueRecoveryResetLink, pattern: "POST /v1/password/recovery/requests/{id}/issue", permission: pMembers,
 		decisionPermission: schema.PermActAsMembers, gate: approval, target: schema.AdminTargetRecoveryRequest, build: noBody},
+	{action: schema.AdminActionSetChannelPosting, pattern: "PUT /v1/channels/{id}/settings", permission: pChannels, gate: approval, target: tChannel, build: buildSetChannelPosting, changesTarget: true},
 }
 
 // adminCatalogByAction indexes adminCatalog.
@@ -544,6 +545,25 @@ func buildSetChannelTopic(ctx context.Context, _ *Server, in adminBuildInput) (a
 	method, path := fillPath(e.pattern, in.target, 0)
 	stored, _ := json.Marshal(req)
 	return adminRequest{method: method, path: path, body: body}, adminTouches{channels: targetChannels(in), params: stored}, nil
+}
+
+// buildSetChannelPosting validates and stores the exact mode the human will approve.
+func buildSetChannelPosting(ctx context.Context, _ *Server, in adminBuildInput) (adminRequest, adminTouches, *adminRefusal) {
+	e := entryOf(ctx)
+	var req schema.ChannelSettingsRequestV1
+	dec := json.NewDecoder(bytes.NewReader(in.params))
+	dec.DisallowUnknownFields()
+	if emptyParams(in.params) || dec.Decode(&req) != nil || req.Posting == nil || !req.Posting.Valid() {
+		return adminRequest{}, adminTouches{}, badParams(e.action, "posting must be everyone or managers")
+	}
+	// Reject even null legacy fields so the action takes only posting.
+	fields, err := paramsObject(in.params)
+	if err != nil || len(fields) != 1 {
+		return adminRequest{}, adminTouches{}, badParams(e.action, "takes only posting")
+	}
+	body, _ := json.Marshal(req)
+	method, path := fillPath(e.pattern, in.target, 0)
+	return adminRequest{method: method, path: path, body: body}, adminTouches{channels: targetChannels(in), params: body}, nil
 }
 
 // memberParams is a channel-member action's params: the member, and for

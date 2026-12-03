@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/njdaniel/conch/e2e/internal/routetable"
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
 func table(t *testing.T, texts ...string) []routetable.Route {
@@ -71,7 +72,7 @@ func TestEveryRouteHasARow(t *testing.T) {
 func TestRowsAskTheirRoute(t *testing.T) {
 	w := &world{tag: "t",
 		a: &group{channels: []string{"alpha-t-camp", "alpha-t-den"}, chanIDs: []int64{1, 2}, people: []*member{{id: 3}, {id: 22}, {id: 23}}, agent: &member{id: 4}, hidden: &member{id: 21, name: "hidden-21"},
-			invites: []int64{5, 6}, netName: "alpha-t-net", root: 7},
+			invites: []int64{5, 6}, netName: "alpha-t-net", root: 7, announcement: schema.ChannelV0{ID: 26, Name: "alpha-t-announcement"}},
 		b: &group{channels: []string{"bravo-t-yard"}, chanIDs: []int64{8}, people: []*member{{id: 9}, {id: 24}, {id: 25}}, approval: 10, agentSession: 11},
 	}
 	w.p = &plaza{channel: "plaza-t-square", chanID: 12, preRoot: 13, preFile: 14, preRun: 15, preIV: 16, preWord: "early-t-x",

@@ -1355,6 +1355,7 @@ func (e *eventsStream) sendRef(ctx context.Context, ref eventRef) bool {
 			Default:    ch.IsDefault,
 			ArchivedAt: archivedAtWire(ch),
 			Topic:      ch.Topic,
+			Posting:    ch.Posting,
 		})
 	}
 	return true
