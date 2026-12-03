@@ -3593,6 +3593,19 @@ describe('the screen companion room (issue #1581)', () => {
     expect(state.published.map((p) => p.source)).toEqual(['screen_share']);
   });
 
+  it('main can stop the companion capture directly, and close removes the hook', async () => {
+    const room = newLiveKitRoom();
+    room.setCompanion?.(true);
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    await room.pickScreen();
+    const stop = Reflect.get(globalThis, '__conchStopScreenCapture') as (() => void) | undefined;
+    expect(stop).toBeDefined();
+    stop?.();
+    expect(state.screenTracks.map((t) => t.stopped > 0)).toEqual([true, true]);
+    await room.close();
+    expect(Reflect.get(globalThis, '__conchStopScreenCapture')).toBeUndefined();
+  });
+
   // Issue #1772: the companion captures and publishes through the same rows as
   // the browser (shareAsk, shareTops, contentHint), so each of the desktop's
   // choices reaches the picker's constraints, the capture's caps and the

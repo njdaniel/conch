@@ -135,6 +135,12 @@ pub enum TxEvent {
         /// How many times the microphone had been changed when this was said.
         changes: u64,
     },
+    /// The microphone was dropped after [`TxCommand::CloseMicrophone`]: its stream has
+    /// closed, rather than the close merely having been queued.
+    MicrophoneClosed {
+        /// How many times the microphone had been changed when the close completed.
+        changes: u64,
+    },
     /// In open mode, the level detector's word, for the push-to-talk machine as
     /// `PttInput::Sound`, if it is current ([`Transmitter::is_current`]).
     Sound {
@@ -756,6 +762,9 @@ impl<F: MicFeed> Task<F> {
                 self.pace = Pace::new(Pacing::Timer);
                 self.mic = None;
                 self.mic_present = false;
+                self.report(TxEvent::MicrophoneClosed {
+                    changes: self.mic_changes,
+                });
             }
             TxCommand::Attach(feed) => self.feed = Some(feed),
             TxCommand::Detach => self.feed = None,
@@ -2355,6 +2364,36 @@ mod tests {
         }
     }
 
+    struct CloseFlag(Arc<AtomicU64>);
+
+    impl MicSource for CloseFlag {
+        fn read(&mut self, _frame: &mut Frame) -> MicRead {
+            MicRead::NotYet
+        }
+    }
+
+    impl Drop for CloseFlag {
+        fn drop(&mut self) {
+            self.0.store(1, Ordering::SeqCst);
+        }
+    }
+
+    #[tokio::test]
+    async fn microphone_closed_is_reported_only_after_the_source_was_dropped() {
+        let dropped = Arc::new(AtomicU64::new(0));
+        let mut transmitter = spawn::<Record>(gate_config(0, Duration::from_secs(60))).unwrap();
+        transmitter.send(TxCommand::Microphone(Box::new(CloseFlag(Arc::clone(
+            &dropped,
+        )))));
+        transmitter.send(TxCommand::CloseMicrophone);
+        let said = tokio::time::timeout(Duration::from_secs(10), transmitter.events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(said, TxEvent::MicrophoneClosed { .. }));
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+    }
+
     /// Issue #655. What the task says of a microphone can be on its way when the session
     /// closes it for a switch: it is then about a microphone that is gone, and is not
     /// current, whether the switch opened another or found none to open.
@@ -2377,6 +2416,10 @@ mod tests {
             !transmitter.is_current_microphone(changes),
             "about a microphone that was closed, with none in its place"
         );
+        assert!(matches!(
+            transmitter.events.recv().await,
+            Some(TxEvent::MicrophoneClosed { .. })
+        ));
         let reads = Arc::new(AtomicU64::new(0));
         transmitter.send(TxCommand::Microphone(Box::new(CountedTone(Arc::clone(
             &reads,
@@ -2417,6 +2460,10 @@ mod tests {
         assert!(transmitter.events.try_recv().is_err(), "said once");
 
         transmitter.send(TxCommand::CloseMicrophone);
+        assert!(matches!(
+            transmitter.events.recv().await,
+            Some(TxEvent::MicrophoneClosed { .. })
+        ));
         transmitter.send(TxCommand::SwitchedMicrophone(Box::new(Absent)));
         let (present, changes) = next(&mut transmitter).await;
         assert!(!present, "one that gives none is not");

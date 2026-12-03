@@ -26,6 +26,7 @@
 
 use std::fmt;
 use std::future::Future;
+use std::sync::atomic::AtomicBool;
 
 use conch_voice_api::Secret;
 use conch_voice_audio::{Frame, GatedFrame, StereoFrame};
@@ -220,7 +221,13 @@ pub trait ShareAudioTrack: Send + 'static {
 /// The way the share's mix reaches its published track.
 pub trait ShareAudioFeed: Send + 'static {
     /// Hands one stereo frame of the mix to the track's audio source.
-    fn send(&mut self, frame: &StereoFrame) -> impl Future<Output = ()> + Send;
+    /// Hands one stereo frame of the mix to the track's audio source unless `leaving` is
+    /// set. Implementations check that flag again at the handover itself.
+    fn send(
+        &mut self,
+        frame: &StereoFrame,
+        leaving: &AtomicBool,
+    ) -> impl Future<Output = ()> + Send;
 }
 
 /// The published microphone track: the layer `conchd` observes. It is not the guarantee

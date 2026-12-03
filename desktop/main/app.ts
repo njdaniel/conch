@@ -578,6 +578,13 @@ export async function start(): Promise<void> {
       if (w !== null && !w.isDestroyed()) await w.webContents.session.closeAllConnections();
     },
     contents: () => live.owned(),
+    stopCapture: (contents, document) => {
+      const w = live.window;
+      if (w === null || w.isDestroyed() || !stillHeldBy({ contents: w.webContents, generation: live.gate.generation }, { contents, document })) return;
+      void w.webContents.executeJavaScript('globalThis.__conchStopScreenCapture?.()', true).catch(() => {
+        log('companion: the display capture could not be stopped directly');
+      });
+    },
     // Only the contents and the document that held the grant (S2 of #1621): a
     // switch to another profile, or a new document, inside the removal's wait
     // is not reloaded.

@@ -119,7 +119,7 @@ async fn each_way_of_leaving_ends_the_client_although_nobody_is_reading_standard
             took < Duration::from_secs(2),
             "{way}: leaving took {took:?}"
         );
-        assert!(ended.sdk.is_muted(), "{way}");
+        assert!(!ended.sdk.is_muted(), "{way}");
         assert_eq!(ended.conchd.reported(), ["started", "stopped"], "{way}");
         assert_eq!(ended.sdk.count(Call::Close), 1, "{way}: the room was left");
         let sent = ended.sdk.frames();

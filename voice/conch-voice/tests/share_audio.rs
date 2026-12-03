@@ -1277,12 +1277,14 @@ async fn owner_loss_closes_the_captures_and_the_track_within_the_bound() {
     rig.send(&share_on(2));
     ack_v3(&rig, 2).await;
     assert_eq!(world.open(), 3);
+    let sent = rig.sdk.share_frames();
     let began = Instant::now();
     rig.close();
     assert_eq!(rig.exit_code().await, 0);
     assert!(began.elapsed() < Duration::from_millis(VOICE_CONTROL_OWNER_LOSS_EXIT_MS));
     assert_eq!(world.open(), 0);
-    assert!(rig.sdk.share_muted(), "silenced at once");
+    assert!(!rig.sdk.share_muted(), "no synchronous SDK mute");
+    assert_eq!(rig.sdk.share_frames(), sent, "no frame after owner loss");
     let last = state_v3(&rig).unwrap();
     assert_eq!(last.phase.as_str(), "stopped");
     assert!(share_is(&last, "off", None, 0));
@@ -1365,17 +1367,22 @@ async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() 
     })
     .await;
 
-    rig.sdk.restart_without_event();
-    rig.sdk.mute_takes(Duration::from_millis(200));
-    let mutes = rig.sdk.mutes_started();
-    rig.send(&v3("leave", 3, json!({})));
-    rig.close();
-    wait_for("Leave reaching the slow SDK mute", || {
-        rig.sdk.mutes_started() > mutes
+    let held = rig.sdk.hold_next_share_send();
+    wait_for("a share frame in flight at the SDK boundary", || {
+        rig.sdk.share_send_waiting()
     })
     .await;
+    rig.sdk.restart_without_event();
+    rig.sdk.mute_takes(Duration::from_secs(3));
+    let asked = Instant::now();
+    rig.send(&v3("leave", 3, json!({})));
+    // Count from the Leave command itself, never from a later SDK mute. The held
+    // share frame is released only after Leave has closed the microphone.
     let microphone = rig.sdk.frames();
     let share = rig.sdk.share_frames();
+    wait_for("Leave closing the microphone", || rig.mic_closed() >= 1).await;
+    held.release();
+    rig.close();
 
     rig.sdk.republish();
     rig.sdk.republish_share();
@@ -1390,6 +1397,11 @@ async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() 
 
     assert!(rig.sdk.emit(SdkEvent::Reconnected));
     assert_eq!(rig.exit_code().await, 0);
+    assert!(
+        asked.elapsed() < Duration::from_millis(2500),
+        "a synchronous SDK mute overran Leave: {:?}",
+        asked.elapsed()
+    );
     assert_eq!(rig.sdk.frames(), microphone);
     assert_eq!(rig.sdk.share_frames(), share);
 }

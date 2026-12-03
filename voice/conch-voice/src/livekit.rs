@@ -36,6 +36,7 @@
 //! runs behind `docs/design/conch-voice.md` §13.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use conch_voice_api::{Secret, VoiceSessionResponseV1};
@@ -840,7 +841,7 @@ pub struct LiveKitShareFeed {
 
 impl ShareAudioFeed for LiveKitShareFeed {
     /// The one place the share's mix is handed to the SDK.
-    async fn send(&mut self, frame: &StereoFrame) {
+    async fn send(&mut self, frame: &StereoFrame, leaving: &AtomicBool) {
         for (out, sample) in self.samples.iter_mut().zip(frame) {
             // Truncation is the point: the product is within an i16 after the clamp.
             *out = (sample.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
@@ -851,6 +852,9 @@ impl ShareAudioFeed for LiveKitShareFeed {
             num_channels: SHARE_CHANNELS,
             samples_per_channel: FRAME_LEN as u32,
         };
+        if leaving.load(Ordering::SeqCst) {
+            return;
+        }
         match self.source.capture_frame(&frame).await {
             Ok(()) => self.failed = false,
             Err(error) if !self.failed => {

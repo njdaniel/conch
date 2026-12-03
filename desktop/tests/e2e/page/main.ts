@@ -63,6 +63,16 @@ signedIn(true);
 const restored = restore();
 
 const rooms: LiveKitRoom[] = [];
+const peerConnections: RTCPeerConnection[] = [];
+const PeerConnection = window.RTCPeerConnection;
+const countedPeerConnection = function (this: unknown, ...args: ConstructorParameters<typeof RTCPeerConnection>) {
+  const pc = new PeerConnection(...args);
+  peerConnections.push(pc);
+  return pc;
+} as unknown as typeof RTCPeerConnection;
+countedPeerConnection.prototype = PeerConnection.prototype;
+Object.setPrototypeOf(countedPeerConnection, PeerConnection);
+window.RTCPeerConnection = countedPeerConnection;
 
 // Every room the SDK makes is kept, so the test can read its publications.
 // The adapter (web/src/voice/sdk.ts) holds its room privately, and the SDK's
@@ -81,11 +91,14 @@ Object.defineProperty(LiveKitRoom.prototype, 'on', {
 });
 
 const displayMedia = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+const captureTracks: MediaStreamTrack[] = [];
 let captures = 0;
 navigator.mediaDevices.getDisplayMedia = async (options?: DisplayMediaStreamOptions) => {
   if (!(await window.__bridge.capture())) throw new DOMException('the share allowance gives no capture', 'NotAllowedError');
   captures++;
-  return displayMedia(options);
+  const stream = await displayMedia(options);
+  captureTracks.push(...stream.getTracks());
+  return stream;
 };
 
 const endListeners = new Set<(reason: CompanionEndReason) => void>();
@@ -186,6 +199,25 @@ class CompanionPage {
   // main ended the companion (Companion.end told the page).
   mainEnded(reason: CompanionEndReason): void {
     for (const listener of [...endListeners]) listener(reason);
+  }
+
+  captureStates(): string[] {
+    return captureTracks.map((track) => track.readyState);
+  }
+
+  async sentFrames(): Promise<{ readonly video: number; readonly audio: number }> {
+    let video = 0;
+    let audio = 0;
+    for (const pc of peerConnections) {
+      if (pc.signalingState === 'closed') continue;
+      (await pc.getStats()).forEach((report: { type: string; kind?: string; mediaType?: string; framesSent?: number }) => {
+        if (report.type !== 'outbound-rtp') return;
+        const kind = report.kind ?? report.mediaType;
+        if (kind === 'video') video += report.framesSent ?? 0;
+        if (kind === 'audio') audio += report.framesSent ?? 0;
+      });
+    }
+    return { video, audio };
   }
 
   facts(): {

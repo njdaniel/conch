@@ -7,6 +7,7 @@
 //! republished track stays enabled until it is disabled.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,8 @@ struct ShareSide {
     failures: VecDeque<String>,
     /// While set, the next publish waits here after it has published.
     hold: Option<Arc<Notify>>,
+    /// While set, the next frame blocks its thread before the SDK takes it.
+    send_hold: Option<Arc<SendHold>>,
     /// Which track is published now, if one is: its number (see `ids`).
     live: Option<u64>,
     /// Each track's id now, by its number. A republish gives the same track a new id, as
@@ -229,6 +232,22 @@ impl FakeSdk {
         let hold = Arc::new(SendHold::default());
         self.lock().send_hold = Some(Arc::clone(&hold));
         HeldSend(hold)
+    }
+
+    /// Holds the next share-audio frame before the SDK takes it.
+    pub fn hold_next_share_send(&self) -> HeldSend {
+        let hold = Arc::new(SendHold::default());
+        self.lock().share.send_hold = Some(Arc::clone(&hold));
+        HeldSend(hold)
+    }
+
+    /// Whether the held share-audio frame reached the SDK boundary.
+    pub fn share_send_waiting(&self) -> bool {
+        self.lock()
+            .share
+            .send_hold
+            .as_ref()
+            .is_some_and(|hold| hold.waiting())
     }
 
     /// Leaving a room takes this long.
@@ -713,6 +732,10 @@ impl SendHold {
             state = self.changed.wait(state).unwrap();
         }
     }
+
+    fn waiting(&self) -> bool {
+        self.state.lock().unwrap().0
+    }
 }
 
 /// The fake's published track.
@@ -822,7 +845,15 @@ pub struct FakeShareFeed {
 }
 
 impl ShareAudioFeed for FakeShareFeed {
-    async fn send(&mut self, frame: &StereoFrame) {
+    async fn send(&mut self, frame: &StereoFrame, leaving: &AtomicBool) {
+        let hold = self.inner.lock().unwrap().share.send_hold.clone();
+        if let Some(hold) = hold {
+            // On purpose not an await: aborting the feeder cannot interrupt this call.
+            hold.wait();
+        }
+        if leaving.load(Ordering::SeqCst) {
+            return;
+        }
         let mut inner = self.inner.lock().unwrap();
         let share = &mut inner.share;
         share.frames += 1;

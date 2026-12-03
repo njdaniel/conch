@@ -1183,6 +1183,7 @@ class LiveKitAdapter implements Room {
   // The desktop's screen companion (issue #1581): it publishes a screen and
   // nothing else, asks for no sound with it, and subscribes to no voice.
   private companion = false;
+  private desktopStopCapture: (() => void) | null = null;
   private readonly remoteCameras = new Map<number, RemoteTrack>();
   private readonly cameraViews = new Map<number, HTMLVideoElement>();
   // Each played camera's PiP sizing (sizePictureInPicture, issue #1954), by
@@ -2117,6 +2118,13 @@ class LiveKitAdapter implements Room {
   // first track. It cannot be undone on this room.
   setCompanion(on: boolean): void {
     this.companion = on;
+    if (this.desktopStopCapture !== null && Reflect.get(globalThis, '__conchStopScreenCapture') === this.desktopStopCapture) Reflect.deleteProperty(globalThis, '__conchStopScreenCapture');
+    this.desktopStopCapture = on
+      ? () => {
+          void this.stopScreen();
+        }
+      : null;
+    if (this.desktopStopCapture !== null) Reflect.set(globalThis, '__conchStopScreenCapture', this.desktopStopCapture);
   }
 
   setWatches(watched: ReadonlySet<number>, focused: number | null): void {
@@ -2535,6 +2543,8 @@ class LiveKitAdapter implements Room {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    if (this.desktopStopCapture !== null && Reflect.get(globalThis, '__conchStopScreenCapture') === this.desktopStopCapture) Reflect.deleteProperty(globalThis, '__conchStopScreenCapture');
+    this.desktopStopCapture = null;
     this.wantSending = false;
     // A share's or a camera's publish waiting for a grant stops waiting.
     this.wakeGrant();
