@@ -172,6 +172,9 @@ class Desk {
   readonly companion: Companion;
   context: BrowserContext | null = null;
   page: Page | null = null;
+  deliverEnds = true;
+  removeGate: Promise<void> | null = null;
+  leaveFrames: { readonly video: number; readonly audio: number } | null = null;
 
   // The person this desktop is (A unless the owner was made for another).
   readonly who: Who;
@@ -181,7 +184,14 @@ class Desk {
     const session = new Session();
     session.setOrigin(world.origin);
     session.adopt(this.who.token);
-    this.client = new Client({ fetch: globalThis.fetch, session });
+    this.client = new Client({
+      fetch: async (input, init) => {
+        const target = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+        if (this.removeGate !== null && init?.method === 'DELETE' && target.includes('/voice/companion')) await this.removeGate;
+        return globalThis.fetch(input, init);
+      },
+      session,
+    });
     this.service = new Service({ client: this.client, session, now: Date.now, log: (line) => this.logs.push(line) });
     this.companion = new Companion({
       voice: owner.service,
@@ -191,14 +201,28 @@ class Desk {
       tell: (_document: number, event: CompanionEvent) => {
         this.ends.push(event.reason);
         // The page may be closed by the time the owner is torn down.
-        void this.page
-          ?.evaluate((reason) => {
-            (window as unknown as { companionPage: { mainEnded: (r: string) => void } }).companionPage.mainEnded(reason);
-          }, event.reason)
-          .catch(() => undefined);
+        if (this.deliverEnds) {
+          void this.page
+            ?.evaluate((reason) => {
+              (window as unknown as { companionPage: { mainEnded: (r: string) => void } }).companionPage.mainEnded(reason);
+            }, event.reason)
+            .catch(() => undefined);
+        }
       },
       log: (line) => this.logs.push(line),
       contents: () => this.contents,
+      stopCapture: () => {
+        void this.page
+          ?.evaluate(async () => {
+            const atLeave = await window.companionPage.sentFrames();
+            window.companionPage.mainStopCapture();
+            return atLeave;
+          })
+          .then((atLeave) => {
+            this.leaveFrames = atLeave;
+          })
+          .catch(() => undefined);
+      },
       granted: (contents, document) => {
         this.allowance.confirmGrant(contents, document);
       },
@@ -259,6 +283,14 @@ class Desk {
 
   facts(): Promise<PageFacts> {
     return this.p.evaluate(() => (window as unknown as { companionPage: { facts: () => PageFacts } }).companionPage.facts());
+  }
+
+  captureStates(): Promise<string[]> {
+    return this.p.evaluate(() => (window as unknown as { companionPage: { captureStates: () => string[] } }).companionPage.captureStates());
+  }
+
+  sentFrames(): Promise<{ readonly video: number; readonly audio: number }> {
+    return this.p.evaluate(() => (window as unknown as { companionPage: { sentFrames: () => Promise<{ readonly video: number; readonly audio: number }> } }).companionPage.sentFrames());
   }
 
   // The Share button: its click arms the allowance, then the page joins the
@@ -567,7 +599,11 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     await a.open();
     expect(await a.setQuality({ resolution: '1080p', frameRate: 60 })).toEqual({ resolution: '1080p', frameRate: 60 });
     await startShare(a);
-    const readout = await a.readout();
+    let readout: { readonly asked: string; readonly sending: string | null } = { asked: '', sending: null };
+    await eventually(async () => {
+      readout = await a.readout();
+      return readout.sending !== null;
+    }, 20_000, 'the companion stats to produce a Sending line');
     expect(readout.asked).toBe('Asked 1080p · 60 fps');
     expect(readout.sending, 'the companion’s stats give a Sending line').toMatch(/^\d+×\d+ · \d+ fps/);
     note('1080p60 readout checked');
@@ -672,6 +708,31 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     expect((await a.facts()).captures).toBe(0);
     await sleep(1_000);
     expect(await listed(idOf(world.a, '.screen')), 'no companion was made').toBeNull();
+  });
+
+  it('Leave stops screen capture without waiting for the renderer end event, with no frames from Leave', async () => {
+    const a = desk(owner({ name: 'desk-a', who: world.a }));
+    await a.owner.join();
+    await a.open();
+    await startShare(a);
+    await eventually(async () => (await a.sentFrames()).video > 10, 20_000, 'the companion to send screen frames');
+    a.deliverEnds = false;
+    let releaseRemoval = (): void => undefined;
+    a.removeGate = new Promise((resolve) => {
+      releaseRemoval = resolve;
+    });
+    const ending = a.companion.end('leave');
+    await eventually(() => Promise.resolve(a.leaveFrames !== null), 5_000, 'main to deliver Leave before the direct stop unpublishes');
+    const atLeave = a.leaveFrames;
+    if (atLeave === null) throw new Error('main did not record the counters at Leave');
+    await eventually(async () => (await a.captureStates()).every((state) => state === 'ended'), 5_000, 'main to stop every captured track directly');
+    expect(await a.captureStates(), 'main stopped every captured track directly').toEqual(['ended']);
+    await eventually(async () => (await a.facts()).publications.every((p) => !p.local), 5_000, 'the direct stop to unpublish every local source');
+    await sleep(500);
+    expect(await a.sentFrames(), 'screen video or audio sent after Leave').toEqual(atLeave);
+    releaseRemoval();
+    await ending;
+    expect(a.ends).toEqual(['leave']);
   });
 
   it("the page's own end removes p<A>.screen and never p<A>; the person's Leave ends the room", async () => {

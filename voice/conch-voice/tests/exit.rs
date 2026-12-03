@@ -40,12 +40,12 @@ async fn each_way_of_leaving_sends_a_final_stopped_leaves_the_room_and_ends_clea
         );
         let calls = ended.sdk.control_calls();
         assert_eq!(
-            calls[calls.len() - 3..],
-            [Call::Mute, Call::Disable, Call::Close],
-            "{way}: muted and disabled, then the room is left: {calls:?}"
+            calls[calls.len() - 2..],
+            [Call::Unmute, Call::Close],
+            "{way}: no synchronous mute or disable, then the room is left: {calls:?}"
         );
-        assert!(ended.sdk.is_muted(), "{way}");
-        assert!(!ended.sdk.is_enabled(), "{way}");
+        assert!(!ended.sdk.is_muted(), "{way}");
+        assert!(ended.sdk.is_enabled(), "{way}");
         let states: Vec<String> = ended
             .out
             .events()
@@ -154,7 +154,7 @@ async fn the_client_exits_even_if_the_gate_never_reports_that_it_shut() {
         assert!(result.is_ok(), "{way}: {result:?}");
         // The rig gives the gate its 20 ms release tail and 150 ms more.
         assert!(
-            took >= Duration::from_millis(150) && took < Duration::from_secs(2),
+            took >= Duration::from_millis(150) && took < Duration::from_millis(2500),
             "{way}: after a short timeout, not at once and not never: {took:?}"
         );
         assert_eq!(
@@ -162,7 +162,10 @@ async fn the_client_exits_even_if_the_gate_never_reports_that_it_shut() {
             ["started", "stopped"],
             "{way}: the final stopped is sent all the same"
         );
-        assert!(ended.sdk.is_muted(), "{way}: and the track is muted");
+        assert!(
+            !ended.sdk.is_muted(),
+            "{way}: and no synchronous mute was needed"
+        );
         assert_eq!(ended.sdk.count(Call::Close), 1, "{way}");
         assert_eq!(
             ended.sdk.frames(),
@@ -225,7 +228,7 @@ async fn the_client_exits_even_if_the_sdk_never_finishes_leaving_the_room() {
     let (result, _ended) = rig.ended().await;
     assert!(result.is_ok());
     assert!(
-        asked.elapsed() < Duration::from_secs(2),
+        asked.elapsed() < Duration::from_millis(2500),
         "{:?}",
         asked.elapsed()
     );

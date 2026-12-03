@@ -48,7 +48,7 @@ use conch_voice_api::{
     VoiceControlShareAudioProblem, VoiceShareAudioScope,
 };
 use conch_voice_audio::StereoFrame;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
@@ -252,6 +252,12 @@ pub struct ShareAudio<R: RoomHandle> {
     /// track's source at all. This is the helper's own guarantee, apart from LiveKit's mute,
     /// which a full reconnect's republish does not keep (it enables the same track again).
     mute_flag: Arc<AtomicBool>,
+    /// Closed by Leave, checked at every frame's send boundary.
+    leave_flag: Arc<AtomicBool>,
+    /// The atomic Leave gate and the lock under which the SDK handoff begins.
+    leave_lock: crate::transmit::TrackLock,
+    /// Closed by Leave, watched before every frame and while its send is in flight.
+    leaving: watch::Sender<bool>,
     /// The application name of the request in force, while one is.
     wanted: Option<String>,
     track: Option<R::ShareTrack>,
@@ -277,12 +283,18 @@ impl<R: RoomHandle> ShareAudio<R> {
     #[must_use]
     pub fn new(source: ShareSource) -> Self {
         let (reporting, reports) = mpsc::unbounded_channel();
+        let (leaving, _) = watch::channel(false);
+        let leave_lock = crate::transmit::TrackLock::new();
+        leave_lock.reopen();
         Self {
             source,
             status: Status::Off,
             muted: false,
             revoked_while_publishing: false,
             mute_flag: Arc::default(),
+            leave_flag: Arc::default(),
+            leave_lock,
+            leaving,
             wanted: None,
             track: None,
             frames: None,
@@ -463,11 +475,7 @@ impl<R: RoomHandle> ShareAudio<R> {
         // A publish still under way is let go of: its task takes back what it publishes.
         if let Some(track) = self.track.take() {
             // Silent at once, before anything else.
-            track.mute();
-            track.disable();
-            if unpublish {
-                tokio::spawn(unpublish_within(track));
-            }
+            tokio::spawn(stop_track(track, unpublish));
         }
         self.frames = None;
         if let Some(feeder) = self.feeder.take() {
@@ -599,11 +607,15 @@ impl<R: RoomHandle> ShareAudio<R> {
                 if self.muted {
                     track.mute();
                 }
+                self.leave_lock.on_close(feed.leave_handle());
                 let (frames, feeding) = mpsc::channel(FRAME_QUEUE);
                 self.feeder = Some(tokio::spawn(feed_mix(
                     feed,
                     feeding,
                     Arc::clone(&self.mute_flag),
+                    Arc::clone(&self.leave_flag),
+                    self.leave_lock.clone(),
+                    self.leaving.subscribe(),
                 )));
                 self.frames = Some(frames);
                 self.track = Some(track);
@@ -788,6 +800,9 @@ impl<R: RoomHandle> ShareAudio<R> {
 
     /// The session is leaving, or its owner is gone: everything closes.
     pub fn leave(&mut self) {
+        self.leave_lock.close_for_leave();
+        self.leave_flag.store(true, Ordering::SeqCst);
+        self.leaving.send_replace(true);
         self.wanted = None;
         // Sources stop before any track operation: a republished or re-enabled track then
         // has no frames even if its mute, disable or unpublish is slow.
@@ -798,7 +813,9 @@ impl<R: RoomHandle> ShareAudio<R> {
         if let Some(engine) = &self.engine {
             engine.stop();
         }
-        self.stop(After::Off, false);
+        // The per-frame gate, not a synchronous SDK mute, is Leave's send cutoff.
+        self.track = None;
+        self.close_engine(After::Off);
     }
 
     /// Waits, at most `limit`, until the captures are closed, as leaving does. A link with
@@ -831,7 +848,7 @@ impl<R: RoomHandle> ShareAudio<R> {
 fn abandon<R: RoomHandle>(published: &mut oneshot::Receiver<Published<R>>) {
     published.close();
     if let Ok(Ok((track, _feed))) = published.try_recv() {
-        track.mute();
+        // Its feed is dropped here; Leave does not make a synchronous mute call.
         tokio::spawn(unpublish_within(track));
     }
 }
@@ -850,6 +867,28 @@ async fn unpublish_within<T: ShareAudioTrack>(track: T) {
     }
 }
 
+/// Mutes and disables on a bounded blocking task, then unpublishes if asked. The session
+/// loop never waits for a synchronous SDK call while a share-stop and Leave arrive together.
+async fn stop_track<T: ShareAudioTrack>(track: T, unpublish: bool) {
+    let silenced = tokio::task::spawn_blocking(move || {
+        track.mute();
+        track.disable();
+        track
+    });
+    match tokio::time::timeout(UNPUBLISH_LIMIT, silenced).await {
+        Ok(Ok(track)) => {
+            if unpublish {
+                unpublish_within(track).await;
+            }
+        }
+        Ok(Err(_)) => log::warn!("share audio: the track's mute or disable was interrupted"),
+        Err(_) => log::warn!(
+            "share audio: the track's mute or disable took longer than {} ms",
+            UNPUBLISH_LIMIT.as_millis()
+        ),
+    }
+}
+
 /// Hands each mixed frame to the track's audio source, until the engine and the share let go
 /// of the queue. While the share is muted nothing is handed over: the frame is taken from the
 /// queue, so that the engine is never held up, and let go.
@@ -857,10 +896,26 @@ async fn feed_mix<F: ShareAudioFeed>(
     mut feed: F,
     mut frames: mpsc::Receiver<StereoFrame>,
     muted: Arc<AtomicBool>,
+    leave_flag: Arc<AtomicBool>,
+    leave_lock: crate::transmit::TrackLock,
+    mut leaving: watch::Receiver<bool>,
 ) {
     while let Some(frame) = frames.recv().await {
+        if leave_flag.load(Ordering::SeqCst) || *leaving.borrow() {
+            break;
+        }
         if !muted.load(Ordering::SeqCst) {
-            feed.send(&frame).await;
+            // Leave wins a race with a send already in flight: the pending future is
+            // dropped here rather than being allowed to hand its frame over later.
+            tokio::select! {
+                biased;
+                changed = leaving.changed() => {
+                    if changed.is_err() || *leaving.borrow_and_update() {
+                        break;
+                    }
+                }
+                () = feed.send(&frame, &leave_lock) => {}
+            }
         }
     }
 }
@@ -933,8 +988,10 @@ mod tests {
     }
 
     impl ShareAudioFeed for Feed {
-        async fn send(&mut self, _frame: &StereoFrame) {
-            self.0.lock().unwrap().frames += 1;
+        async fn send(&mut self, _frame: &StereoFrame, leaving: &crate::transmit::TrackLock) {
+            leaving
+                .hand_over(|| async { self.0.lock().unwrap().frames += 1 })
+                .await;
         }
     }
 
@@ -945,7 +1002,13 @@ mod tests {
         fn disable(&self) {}
     }
     impl MicFeed for NoMic {
-        async fn send(&mut self, _frame: conch_voice_audio::GatedFrame<'_>) {}
+        async fn send(
+            &mut self,
+            _frame: conch_voice_audio::GatedFrame<'_>,
+            _leaving: &crate::transmit::TrackLock,
+        ) -> bool {
+            false
+        }
     }
 
     impl RoomHandle for Room {

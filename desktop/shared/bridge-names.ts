@@ -206,6 +206,10 @@ export const VOICE_EVENTS = 'conch:voice';
 // main asks conchd to remove the companion.
 export const COMPANION_EVENTS = 'conch:companion';
 
+// Main's fixed, argument-free command to stop the held display capture. The
+// preload alone receives it; no page callback or script is named by main.
+export const COMPANION_STOP_CAPTURE = 'conch:companion-stop-capture';
+
 // Another channel main sends on: the installed state, an InstalledView as
 // the message, when it changes. Same targets and gate as VOICE_EVENTS.
 export const UPDATE_EVENTS = 'conch:update';

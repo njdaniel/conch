@@ -2093,6 +2093,24 @@ describe('sharing a screen', () => {
     expect(state.calls).toEqual(['pick', 'constrain']);
   });
 
+  it('a Leave while the picker is open stops its late tracks and never installs or publishes them', async () => {
+    const room = await connected();
+    const gate = deferred<undefined>();
+    state.pickGate = gate;
+    const picked = room.pickScreen().then(
+      () => 'picked',
+      () => 'left',
+    );
+    await settle();
+    await room.stopScreen();
+    gate.resolve(undefined);
+    expect(await picked).toBe('left');
+    expect(state.screenTracks).toHaveLength(2);
+    expect(state.screenTracks.every((track) => track.stopped > 0)).toBe(true);
+    await room.publishScreen();
+    expect(state.published).toEqual([]);
+  });
+
   it('uses motion for the default and detail for a 15 fps choice', () => {
     expect(captureOptions()).toEqual({
       video: true,
@@ -3591,6 +3609,16 @@ describe('the screen companion room (issue #1581)', () => {
     expect(state.screenTracks.map((t) => t.source)).toEqual(['screen_share', 'screen_share_audio']);
     await room.publishScreen();
     expect(state.published.map((p) => p.source)).toEqual(['screen_share']);
+  });
+
+  it('stops every captured companion track when main ends the capture', async () => {
+    const room = newLiveKitRoom();
+    room.setCompanion?.(true);
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    await room.pickScreen();
+    await room.stopScreen();
+    expect(state.screenTracks.map((t) => t.stopped > 0)).toEqual([true, true]);
+    await room.close();
   });
 
   // Issue #1772: the companion captures and publishes through the same rows as

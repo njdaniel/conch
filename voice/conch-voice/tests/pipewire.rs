@@ -490,12 +490,16 @@ fn by_hand_playback_to_the_default_follows_it_when_the_default_changes() {
 struct CountingFeed(Arc<std::sync::atomic::AtomicU64>);
 
 impl conch_voice::sdk::MicFeed for CountingFeed {
-    fn send(
+    async fn send(
         &mut self,
         _frame: conch_voice_audio::GatedFrame<'_>,
-    ) -> impl std::future::Future<Output = ()> + Send {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        async {}
+        leaving: &conch_voice::transmit::TrackLock,
+    ) -> bool {
+        leaving
+            .hand_over(|| async {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })
+            .await
     }
 }
 

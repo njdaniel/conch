@@ -369,6 +369,14 @@ async fn wait_for(what: &str, met: impl Fn() -> bool) {
     }
 }
 
+async fn wait_while_holding_audio(what: &str, met: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !met() {
+        assert!(Instant::now() < deadline, "never: {what}");
+        tokio::task::yield_now().await;
+    }
+}
+
 // ------------------------------------------------------------- the v3 transcripts
 
 /// One step of a session, in the order the owner saw it.
@@ -1277,12 +1285,14 @@ async fn owner_loss_closes_the_captures_and_the_track_within_the_bound() {
     rig.send(&share_on(2));
     ack_v3(&rig, 2).await;
     assert_eq!(world.open(), 3);
+    let sent = rig.sdk.share_frames();
     let began = Instant::now();
     rig.close();
     assert_eq!(rig.exit_code().await, 0);
     assert!(began.elapsed() < Duration::from_millis(VOICE_CONTROL_OWNER_LOSS_EXIT_MS));
     assert_eq!(world.open(), 0);
-    assert!(rig.sdk.share_muted(), "silenced at once");
+    assert!(!rig.sdk.share_muted(), "no synchronous SDK mute");
+    assert_eq!(rig.sdk.share_frames(), sent, "no frame after owner loss");
     let last = state_v3(&rig).unwrap();
     assert_eq!(last.phase.as_str(), "stopped");
     assert!(share_is(&last, "off", None, 0));
@@ -1346,7 +1356,7 @@ async fn the_grant_taken_back_unpublishes_the_track_closes_the_captures_and_says
 /// Leave stops the microphone and share captures before waiting for the SDK. A republish
 /// enables both tracks before the helper is notified, but neither stopped source feeds it
 /// another frame while the room's reconnect settles.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() {
     let world = ShareWorld::default();
     world.play(2);
@@ -1365,21 +1375,47 @@ async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() 
     })
     .await;
 
+    let held = rig.sdk.hold_next_share_send();
+    wait_while_holding_audio("a share frame in flight at the SDK boundary", || {
+        rig.sdk.share_send_waiting()
+    })
+    .await;
+    let early_mic = rig.sdk.hold_next_send();
+    wait_while_holding_audio("a microphone frame in flight", || early_mic.reached()).await;
+
+    // Pause the owner pipe before its line terminator. A frame can legally enqueue
+    // after the owner writes the Leave bytes and before the session handles the command.
+    let leave = v3("leave", 3, json!({})).to_string();
+    rig.write_partial(leave.as_bytes());
+    let before_cutoff = rig.sdk.frames();
+    let mic_hold = rig.sdk.hold_next_send();
+    early_mic.release();
+    wait_while_holding_audio("the next microphone frame in flight", || mic_hold.reached()).await;
+    assert_eq!(rig.sdk.frames(), before_cutoff + 1);
+
     rig.sdk.restart_without_event();
-    rig.sdk.mute_takes(Duration::from_millis(200));
-    let mutes = rig.sdk.mutes_started();
-    rig.send(&v3("leave", 3, json!({})));
-    rig.close();
-    wait_for("Leave reaching the slow SDK mute", || {
-        rig.sdk.mutes_started() > mutes
+    rig.sdk.mute_takes(Duration::from_secs(3));
+    let mic_flushes = rig.sdk.mic_flushes();
+    let share_flushes = rig.sdk.share_flushes();
+    let asked = Instant::now();
+    rig.write_partial(b"\n");
+    // Count from the Leave command itself, never from a later SDK mute. The held
+    // share frame is released only after Leave has closed the microphone.
+    // The Leave flushes run after the enqueue locks close. Both frames are still held.
+    wait_while_holding_audio("Leave closing both enqueue locks", || {
+        rig.sdk.mic_flushes() > mic_flushes && rig.sdk.share_flushes() > share_flushes
     })
     .await;
     let microphone = rig.sdk.frames();
     let share = rig.sdk.share_frames();
+    mic_hold.release();
+    wait_while_holding_audio("Leave closing the microphone", || rig.mic_closed() >= 1).await;
+    rig.close();
 
     rig.sdk.republish();
     rig.sdk.republish_share();
-    tokio::time::sleep(Duration::from_millis(60)).await;
+    held.release();
+    wait_while_holding_audio("the held share send returning", || held.finished()).await;
     assert_eq!(rig.sdk.frames(), microphone, "microphone frame after Leave");
     assert_eq!(rig.sdk.share_frames(), share, "share frame after Leave");
     wait_for("Leave stopping every capture source", || {
@@ -1390,8 +1426,66 @@ async fn leave_stops_mic_and_share_sources_before_either_track_is_republished() 
 
     assert!(rig.sdk.emit(SdkEvent::Reconnected));
     assert_eq!(rig.exit_code().await, 0);
+    assert!(
+        asked.elapsed() < Duration::from_millis(2500),
+        "a synchronous SDK mute overran Leave: {:?}",
+        asked.elapsed()
+    );
     assert_eq!(rig.sdk.frames(), microphone);
     assert_eq!(rig.sdk.share_frames(), share);
+}
+
+/// Frames already in either native source's buffer at Leave are discarded, not drained to
+/// the room while the helper finishes its bounded shutdown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_flushes_mic_and_share_frames_buffered_at_leave() {
+    let world = ShareWorld::default();
+    world.play(1);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    rig.press_talk();
+    rig.until("microphone frames buffered at Leave", |rig| {
+        rig.sdk.mic_buffered() > 2
+    })
+    .await;
+    wait_for("share frames buffered at Leave", || {
+        rig.sdk.share_buffered() > 2
+    })
+    .await;
+
+    rig.send(&v3("leave", 3, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.mic_buffered(), 0);
+    assert_eq!(rig.sdk.share_buffered(), 0);
+    assert!(rig.sdk.mic_flushes() >= 1);
+    assert!(rig.sdk.share_flushes() >= 1);
+}
+
+/// A desktop share-stop just before Leave moves its synchronous SDK mute off the session
+/// loop: that mute cannot consume the helper's Leave deadline.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn share_stop_before_leave_does_not_stall_leave_on_a_synchronous_mute() {
+    let world = ShareWorld::default();
+    world.play(1);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&share_on(2));
+    ack_v3(&rig, 2).await;
+    rig.sdk.share_mute_takes(Duration::from_secs(3));
+
+    rig.send(&share_off(3));
+    let asked = Instant::now();
+    rig.send(&v3("leave", 4, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+    assert!(
+        asked.elapsed() < Duration::from_millis(2500),
+        "share-stop's synchronous mute stalled Leave: {:?}",
+        asked.elapsed()
+    );
 }
 
 /// A transient reconnect of the SDK closes the captures and says `not_connected`; the same

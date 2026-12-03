@@ -88,6 +88,9 @@ test.describe('the packaged shell', () => {
         // The screen companion (#1579): its grant, its end and its event; and
         // the share allowance's arming (#1580).
         'companionGrant', 'companionEnd', 'shareArm', 'onCompanion',
+        // Main's argument-free order to stop the screen capture at Leave
+        // (#2452): a listener the page registers, never a call it makes.
+        'onCompanionStopCapture',
         // The share's sound on Linux (#1854). Named here whatever the switch
         // says: main refuses each with 'disabled', before taking any act,
         // unless CONCH_LINUX_SHARE_AUDIO=1 gave the family a handler.

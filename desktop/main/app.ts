@@ -56,7 +56,7 @@ import { Lifecycle } from './lifecycle.ts';
 import { LinuxLifecycle } from './lifecycle-linux.ts';
 import { WindowsLifecycle } from './lifecycle-windows.ts';
 import { executable, Portal, runFile } from './portal.ts';
-import { COMPANION_EVENTS } from '../shared/bridge-names.ts';
+import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE } from '../shared/bridge-names.ts';
 import { Autostart } from './autostart.ts';
 import { Notifications } from './notifications.ts';
 import { createSettingsFiles, memorySettingsFiles, SettingsService } from './settings.ts';
@@ -578,6 +578,11 @@ export async function start(): Promise<void> {
       if (w !== null && !w.isDestroyed()) await w.webContents.session.closeAllConnections();
     },
     contents: () => live.owned(),
+    stopCapture: (contents, document) => {
+      const w = live.window;
+      if (w === null || w.isDestroyed() || !stillHeldBy({ contents: w.webContents, generation: live.gate.generation }, { contents, document })) return;
+      w.webContents.send(COMPANION_STOP_CAPTURE);
+    },
     // Only the contents and the document that held the grant (S2 of #1621): a
     // switch to another profile, or a new document, inside the removal's wait
     // is not reloaded.

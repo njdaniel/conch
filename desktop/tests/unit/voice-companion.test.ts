@@ -47,6 +47,7 @@ interface Rig {
   // The owned contents the rig reports, and what granted() was told.
   readonly contents: { value: object | null };
   readonly granted: [object | null, number][];
+  readonly captureStops: [object | null, number][];
   readonly voice: { view: NativeVoiceView; set(view: NativeVoiceView): void };
   readonly document: { value: number };
   // The channel id main learned of the live share (the sound's channelId), and
@@ -79,6 +80,7 @@ function rig(view: NativeVoiceView = running(), share?: () => Promise<'no-portal
   const reloads: Rig['reloads'] = { count: 0, throws: false, seen: [] };
   const contents: Rig['contents'] = { value: win };
   const granted: [object | null, number][] = [];
+  const captureStops: [object | null, number][] = [];
   const id: Rig['id'] = { value: null, asked: 0 };
   const rename: Rig['rename'] = { to: null, code: 'channel_not_found', list: null };
   const client: CompanionClient = {
@@ -100,6 +102,7 @@ function rig(view: NativeVoiceView = running(), share?: () => Promise<'no-portal
     reloads,
     contents,
     granted,
+    captureStops,
     voice,
     document,
     id,
@@ -133,6 +136,7 @@ function rig(view: NativeVoiceView = running(), share?: () => Promise<'no-portal
       },
       contents: () => contents.value,
       granted: (c, d) => granted.push([c, d]),
+      stopCapture: (c, d) => captureStops.push([c, d]),
       reload: (c, d) => {
         reloads.seen.push([c, d]);
         reloads.count++;
@@ -762,6 +766,17 @@ describe('the companion’s end', () => {
     // Nothing is live: a second end tells nobody and calls nothing.
     expect(await r.companion.end(reason)).toBe(false);
     expect(r.steps).toHaveLength(2);
+  });
+
+  it('stops the held capture directly before the companion-end event', async () => {
+    const r = rig();
+    await live(r);
+    r.document.value = 9;
+    expect(await r.companion.end('leave')).toBe(true);
+    expect(r.captureStops).toEqual([[win, 5]]);
+    expect(r.steps[0]).toEqual(['tell', 5, { type: 'end', reason: 'leave' }]);
+    await r.companion.end('leave');
+    expect(r.captureStops).toHaveLength(1);
   });
 
   it.each(reasons)('closes the open connections on %s, after the record is forgotten', async (reason) => {

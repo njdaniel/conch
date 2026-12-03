@@ -870,6 +870,9 @@ export interface DesktopCompanionBridge {
   // why, when given, is logged by main (issue #1992) and changes nothing else.
   companionEnd(why?: CompanionPageEnd): Promise<boolean>;
   onCompanion(listener: (event: CompanionEvent) => void): Unsubscribe;
+  // Main's fixed command to stop the display capture now. It carries no
+  // arguments, event object or replaceable page handler.
+  onCompanionStopCapture(listener: () => void): Unsubscribe;
 }
 
 // The Linux screen share's sound (issue #1854; docs/design/linux-share-audio.md

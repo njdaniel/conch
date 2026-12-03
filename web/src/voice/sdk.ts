@@ -1183,6 +1183,9 @@ class LiveKitAdapter implements Room {
   // The desktop's screen companion (issue #1581): it publishes a screen and
   // nothing else, asks for no sound with it, and subscribes to no voice.
   private companion = false;
+  // Incremented when capture stops or Leave begins. A picker or constraint
+  // change that resumes from an earlier epoch may never install its tracks.
+  private leaveEpoch = 0;
   private readonly remoteCameras = new Map<number, RemoteTrack>();
   private readonly cameraViews = new Map<number, HTMLVideoElement>();
   // Each played camera's PiP sizing (sizePictureInPicture, issue #1954), by
@@ -1768,6 +1771,8 @@ class LiveKitAdapter implements Room {
     this.ensureOpen();
     this.shareQuality = quality;
     await this.stopScreen();
+    this.ensureOpen();
+    const epoch = this.leaveEpoch;
     this.autoResolved = null;
     this.cappedAs = null;
     const made = await this.room.localParticipant.createScreenTracks(captureOptions(quality, !this.companion));
@@ -1775,7 +1780,7 @@ class LiveKitAdapter implements Room {
     // beyond the picture is stopped and never held or published.
     const tracks = this.companion ? made.filter((t) => t.source === Track.Source.ScreenShare) : made;
     if (this.companion) for (const t of made) if (!tracks.includes(t)) t.stop();
-    if (this.closed) {
+    if (this.closed || epoch !== this.leaveEpoch) {
       for (const t of tracks) t.stop();
       throw new ClosedError();
     }
@@ -1789,10 +1794,15 @@ class LiveKitAdapter implements Room {
         // capture as it came only if it was asked for at Auto's size.
         await this.constrainShare(video, await this.settleShare(video, this.shareQuality, quality.resolution === 'auto'));
         this.ensureOpen();
+        if (epoch !== this.leaveEpoch) throw new ClosedError();
       } catch (err) {
         for (const t of tracks) t.stop();
         throw err;
       }
+    }
+    if (epoch !== this.leaveEpoch) {
+      for (const t of tracks) t.stop();
+      throw new ClosedError();
     }
     this.holdScreen(tracks);
     return { audio: tracks.some((t) => t.source === Track.Source.ScreenShareAudio) };
@@ -1834,9 +1844,12 @@ class LiveKitAdapter implements Room {
   private async applyShareQuality(): Promise<void> {
     const track = this.screen.find((t): t is LocalVideoTrack => t.source === Track.Source.ScreenShare);
     if (track === undefined) return;
+    const epoch = this.leaveEpoch;
     const settled = await this.settleShare(track, this.shareQuality);
+    if (epoch !== this.leaveEpoch || !this.screen.includes(track)) return;
     await this.constrainShare(track, settled);
     this.ensureOpen();
+    if (epoch !== this.leaveEpoch || !this.screen.includes(track)) return;
     await this.shapeSender(track, settled);
   }
 
@@ -2089,6 +2102,7 @@ class LiveKitAdapter implements Room {
   }
 
   async stopScreen(): Promise<void> {
+    this.leaveEpoch++;
     this.unwatchScreen?.();
     this.unwatchScreen = null;
     this.letGoShareSelf();
@@ -2535,6 +2549,7 @@ class LiveKitAdapter implements Room {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.leaveEpoch++;
     this.wantSending = false;
     // A share's or a camera's publish waiting for a grant stops waiting.
     this.wakeGrant();
