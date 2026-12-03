@@ -197,7 +197,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/operator_auth.go", "hostOperatorTx", kindRoleCompare, 1, whySignIn},
 	{"store/operator_auth.go", "setupCallerTx", kindRoleCompare, 1, whySignIn},
 	{"store/passwords.go", "Store.ChangePassword", kindRoleCompare, 2, whySignIn},
-	{"store/passwords.go", "Store.EnrollPassword", kindRoleCompare, 1, whySignIn},
+	{"store/passwords.go", "Store.EnrollPassword", kindRoleCompare, 2, whySignIn},
 	{"store/passwords.go", "Store.recordRecentAuth", kindRoleCompare, 1, whySignIn},
 	{"store/permissions.go", "PermissionRoleOf", kindRoleCompare, 1, whyHelper},
 	{"store/permissions.go", "principalHolds", kindRoleSwitch, 1, whyHelper},

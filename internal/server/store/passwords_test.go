@@ -1313,3 +1313,55 @@ func TestRecordRecentAuth(t *testing.T) {
 		})
 	}
 }
+
+// A setup credential is an operator's: it keeps no authority to set or
+// replace a password once its principal is demoted (issue #2440). The
+// refusal is ErrSetupOnHost, audited, and writes nothing else; an operator
+// who is not demoted still replaces the password.
+func TestEnrollPasswordSetupScopeAfterDemotion(t *testing.T) {
+	tests := []struct {
+		name   string
+		demote bool
+		want   error
+	}{
+		{"the operator is not demoted", false, nil},
+		{"the operator is demoted", true, ErrSetupOnHost},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRecoveryWorld(t)
+			if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, RoleOperator, nil); err != nil {
+				t.Fatal(err)
+			}
+			setup, _, err := w.s.CreateCredential(w.ctx, "system", w.alice.ID, "setup", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.exec("UPDATE credentials SET scope = 'setup' WHERE id = ?", setup.ID)
+			in := PasswordEnrollment{PrincipalID: w.alice.ID, CredentialID: setup.ID, Record: testRecord("replaced")}
+			if tt.demote {
+				if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, RoleMember, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+			generation, before := w.generation(w.alice.ID), len(w.audit())
+			_, err = w.s.EnrollPassword(w.ctx, "system", in, w.now)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("EnrollPassword = %v, want %v", err, tt.want)
+			}
+			if tt.want == nil {
+				if w.record(w.alice.ID) != testRecord("replaced") {
+					t.Error("the operator's replacement was not stored")
+				}
+				return
+			}
+			if w.record(w.alice.ID) != testRecord("alice") || w.generation(w.alice.ID) != generation {
+				t.Error("a refused replacement changed the password or the generation")
+			}
+			rows := w.audit()[before:]
+			if len(rows) != 1 || rows[0].Action != AuditSetupRefused || rows[0].Subject != principalActor(w.alice.ID) {
+				t.Errorf("audit after the refusal = %+v, want one %s row", rows, AuditSetupRefused)
+			}
+		})
+	}
+}
