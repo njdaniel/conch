@@ -167,6 +167,6 @@ func (s *Server) writeRecoveryCodeResetError(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) refuseRecoveryCode(w http.ResponseWriter, r *http.Request, key string) {
 	detail := fmt.Sprintf("reason=%s name_key=%q", schema.ErrorCodeRecoveryCodeInvalid, key)
-	s.auditCodeRefusedDetail(r, auditPasswordResetRefused, detail)
+	s.auditCodeRefusedDetail(r, &s.logins.audits, auditPasswordResetRefused, detail)
 	writeError(w, http.StatusNotFound, schema.ErrorCodeRecoveryCodeInvalid, "the recovery details are invalid")
 }
