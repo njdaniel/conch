@@ -620,7 +620,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
       // no voice, no camera, nothing of this person's own (p<id> or
       // p<id>.screen).
       const taken = facts.publications.filter((p) => !p.local && p.subscribed);
-      expect(taken.every((p) => p.who === idOf(other, '.screen') && (p.source === 'screen_share' || p.source === 'screen_share_audio')), JSON.stringify(taken)).toBe(true);
+      expect(taken.every((p) => p.who === idOf(other, '.screen') && (p.source === 'screen_share' || p.source === 'screen_share_audio')), `subscribed=${String(taken.length)} kinds=${taken.map((p) => p.kind).join(',')}`).toBe(true);
       expect(taken.filter((p) => p.who.startsWith(idOf(own))), 'none of this person\'s own tracks').toEqual([]);
       expectNoVoice(facts, 'while watching');
     };
