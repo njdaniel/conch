@@ -1368,3 +1368,41 @@ func TestRoleChangeClearsRecentAuthProof(t *testing.T) {
 		}
 	})
 }
+
+// A setup credential whose principal is no longer an operator is refused
+// before the password is hashed: no Argon2 work, no audit row (issue #2440).
+func TestSetPasswordSetupCallerNotOperatorDoesNoHash(t *testing.T) {
+	tests := []struct {
+		name       string
+		demote     bool
+		wantStatus int
+		wantHashed bool
+	}{
+		{"an operator", false, http.StatusOK, true},
+		{"a demoted operator", true, http.StatusForbidden, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newOperatorFixture(t)
+			setup := f.redeemSetup(t, f.hostSetupToken(t, f.root.ID))
+			if tt.demote {
+				f.exec(t, "UPDATE principals SET role = 'member', owner = 0 WHERE id = ?", f.root.ID)
+			}
+			hashed := false
+			f.srv.beforePasswordWrite = func() { hashed = true }
+			defer func() { f.srv.beforePasswordWrite = nil }()
+			rec := f.send(t, "POST", "/v1/password/mine", setup.Token,
+				inviteJSON(t, schema.SetPasswordRequestV1{Password: "the operator's new and private passphrase"}), "")
+			if rec.Code != tt.wantStatus || hashed != tt.wantHashed {
+				t.Fatalf("set password = %d %s, hashed = %t; want %d, hashed = %t", rec.Code, rec.Body, hashed, tt.wantStatus, tt.wantHashed)
+			}
+			if !tt.demote {
+				return
+			}
+			assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodeSetupOnHost)
+			if rows := auditRows(t, f.authFixture, store.AuditSetupRefused); len(rows) != 0 {
+				t.Errorf("setup_refused rows = %d, want none", len(rows))
+			}
+		})
+	}
+}

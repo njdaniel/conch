@@ -48,6 +48,10 @@ const (
 	// AuditPasswordSet is a password stored for a principal that had none,
 	// or replaced without the current one (detail says how).
 	AuditPasswordSet = "password_set"
+	// AuditSetupRefused is a setup-scoped credential refused a
+	// password write because its principal is no longer an operator: actor
+	// the credential's principal, detail the credential id and the reason.
+	AuditSetupRefused = "setup_refused"
 	// AuditAuthGenerationBumped is the principal's authentication generation
 	// moving on: detail the cause and the new generation.
 	AuditAuthGenerationBumped = "auth_generation_bumped"
@@ -859,11 +863,12 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 		return PasswordUpdate{}, err
 	}
 	var (
-		out  PasswordUpdate
-		runs []EndedRun
+		out     PasswordUpdate
+		runs    []EndedRun
+		refused bool
 	)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
-		out, runs = PasswordUpdate{PrincipalID: in.PrincipalID}, nil
+		out, runs, refused = PasswordUpdate{PrincipalID: in.PrincipalID}, nil, false
 		p, err := passwordPrincipalTx(ctx, tx, in.PrincipalID)
 		if err != nil {
 			return err
@@ -873,6 +878,15 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 			return err
 		}
 		setup := cred.scope == schema.CredentialScopeSetup
+		if setup && p.Role != RoleOperator {
+			// A setup credential is an operator's. Demotion does not end it,
+			// so its authority is read again here, in the write transaction
+			// (issue #2440): the refusal is audited and commits, the
+			// password is not written.
+			refused = true
+			return appendAuditEventTx(ctx, tx, actor, AuditSetupRefused, principalActor(in.PrincipalID),
+				fmt.Sprintf("credential=%d reason=not_operator", in.CredentialID), now)
+		}
 		if setup && cred.totpOnly {
 			// Checked again here, beside the middleware's route check, so two
 			// requests in flight on one credential cannot both set it.
@@ -984,6 +998,9 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 	})
 	if err != nil {
 		return PasswordUpdate{}, err
+	}
+	if refused {
+		return PasswordUpdate{}, ErrSetupOnHost
 	}
 	s.announceRunsEnded(runs)
 	if out.Rotated != 0 {

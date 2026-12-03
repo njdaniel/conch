@@ -197,6 +197,11 @@ func (s *Server) handleSetPassword(w http.ResponseWriter, r *http.Request) {
 			writeEnrollmentProofRequired(w)
 			return
 		}
+	} else if !isOperator(caller) {
+		// A setup credential is an operator's: refused before any hashing.
+		// The store checks it again inside the write (issue #2440).
+		writeSetupOnHost(w)
+		return
 	}
 	proofHash := ""
 	if req.Proof != "" {
