@@ -96,6 +96,18 @@ func ParseOperatorTOTP(raw string, mode Mode) (OperatorTOTP, error) {
 	}
 }
 
+// ParseOperatorKeepSignIn reads CONCHD_OPERATOR_KEEP_SIGNIN. Empty means on.
+func ParseOperatorKeepSignIn(raw string) (bool, error) {
+	switch raw {
+	case "", "on":
+		return true, nil
+	case "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%q is not an operator keep sign-in setting; use off or on (or leave it unset)", raw)
+	}
+}
+
 // PasswordOnlyAllowed reports whether a server of mode with setting lets an
 // operator with no authenticator sign in with a password alone (ADR-012
 // item 2).
@@ -133,6 +145,7 @@ type ModeStart struct {
 	// the browser until they are set up again on the host (ADR-012 item 4);
 	// zero on a start that allows it. conchd warns while it is above zero.
 	OperatorsWithoutAuthenticator int64
+	KeptSignInsRevoked            int64
 }
 
 // modeRevokedReason is the reason of the credential_revoked rows written
@@ -167,6 +180,12 @@ const modeRevokedReason = "password_only_ended"
 // two, or temporary mode with password-only off, is refused before anything
 // is read.
 func (s *Store) StartMode(ctx context.Context, mode Mode, passwordOnly bool, now time.Time) (ModeStart, error) {
+	return s.StartModeWithKeepSignIn(ctx, mode, passwordOnly, true, now)
+}
+
+// StartModeWithKeepSignIn also records the kept operator sign-in policy and
+// revokes kept sign-ins when keeping is disabled or the TOTP policy changes.
+func (s *Store) StartModeWithKeepSignIn(ctx context.Context, mode Mode, passwordOnly, keepSignIn bool, now time.Time) (ModeStart, error) {
 	switch {
 	case mode != ModeNormal && mode != ModeTemporary:
 		return ModeStart{}, fmt.Errorf("store: start mode: %q is not a server mode", mode)
@@ -193,21 +212,31 @@ func (s *Store) StartMode(ctx context.Context, mode Mode, passwordOnly bool, now
 			}
 		}
 		var stored string
-		switch err := tx.QueryRowContext(ctx, "SELECT mode, password_only FROM server_mode WHERE id = 1").Scan(&stored, &out.PreviousPasswordOnly); {
+		var previousKeep bool
+		switch err := tx.QueryRowContext(ctx, "SELECT mode, password_only, keep_operator_signin FROM server_mode WHERE id = 1").
+			Scan(&stored, &out.PreviousPasswordOnly, &previousKeep); {
 		case errors.Is(err, sql.ErrNoRows):
 			out.Changed = true
-			if _, err := tx.ExecContext(ctx, "INSERT INTO server_mode (id, mode, password_only, updated_at) VALUES (1, ?, ?, ?)",
-				string(mode), passwordOnly, now.UnixMilli()); err != nil {
+			if !keepSignIn {
+				if err := endKeptSignInsTx(ctx, tx, &out, "operator_keep_signin_off", now, &runs); err != nil {
+					return err
+				}
+			}
+			if _, err := tx.ExecContext(ctx, "INSERT INTO server_mode (id, mode, password_only, updated_at, keep_operator_signin) VALUES (1, ?, ?, ?, ?)",
+				string(mode), passwordOnly, now.UnixMilli(), keepSignIn); err != nil {
 				return fmt.Errorf("store: start mode: %w", err)
 			}
 			// Every server's trail says what it began with.
-			return appendAuditEventTx(ctx, tx, hostActor, AuditServerMode, "server",
-				fmt.Sprintf("mode=%s password_only=%t first_start=true", mode, passwordOnly), now)
+			detail := fmt.Sprintf("mode=%s password_only=%t first_start=true", mode, passwordOnly)
+			if !keepSignIn {
+				detail += fmt.Sprintf(" operator_keep_signin=false kept_sign_ins_revoked=%d", out.KeptSignInsRevoked)
+			}
+			return appendAuditEventTx(ctx, tx, hostActor, AuditServerMode, "server", detail, now)
 		case err != nil:
 			return fmt.Errorf("store: start mode: %w", err)
 		}
 		out.Previous = Mode(stored)
-		if out.Previous == mode && out.PreviousPasswordOnly == passwordOnly {
+		if out.Previous == mode && out.PreviousPasswordOnly == passwordOnly && previousKeep == keepSignIn {
 			return nil
 		}
 		out.Changed = true
@@ -219,8 +248,20 @@ func (s *Store) StartMode(ctx context.Context, mode Mode, passwordOnly bool, now
 			detail += fmt.Sprintf(" sessions_revoked=%d proofs_cleared=%d pending_logins_spent=%d setup_credentials_revoked=%d operators_without_authenticator=%d",
 				out.SessionsRevoked, out.ProofsCleared, out.PendingLoginsSpent, out.SetupCredentialsRevoked, out.OperatorsWithoutAuthenticator)
 		}
-		if _, err := tx.ExecContext(ctx, "UPDATE server_mode SET mode = ?, password_only = ?, updated_at = ? WHERE id = 1",
-			string(mode), passwordOnly, now.UnixMilli()); err != nil {
+		if !keepSignIn || out.PreviousPasswordOnly != passwordOnly {
+			reason := "operator_totp_policy_changed"
+			if !keepSignIn {
+				reason = "operator_keep_signin_off"
+			}
+			if err := endKeptSignInsTx(ctx, tx, &out, reason, now, &runs); err != nil {
+				return err
+			}
+		}
+		if previousKeep != keepSignIn || out.KeptSignInsRevoked != 0 {
+			detail += fmt.Sprintf(" operator_keep_signin=%t->%t kept_sign_ins_revoked=%d", previousKeep, keepSignIn, out.KeptSignInsRevoked)
+		}
+		if _, err := tx.ExecContext(ctx, "UPDATE server_mode SET mode = ?, password_only = ?, updated_at = ?, keep_operator_signin = ? WHERE id = 1",
+			string(mode), passwordOnly, now.UnixMilli(), keepSignIn); err != nil {
 			return fmt.Errorf("store: start mode: %w", err)
 		}
 		return appendAuditEventTx(ctx, tx, hostActor, AuditServerMode, "server", detail, now)
@@ -230,6 +271,13 @@ func (s *Store) StartMode(ctx context.Context, mode Mode, passwordOnly bool, now
 	}
 	s.announceRunsEnded(runs)
 	return out, nil
+}
+
+func endKeptSignInsTx(ctx context.Context, tx execer, out *ModeStart, reason string, now time.Time, runs *[]EndedRun) error {
+	var err error
+	out.KeptSignInsRevoked, err = revokeMatchingTx(ctx, tx,
+		"SELECT id, principal_id, label FROM credentials WHERE kept = 1 AND revoked_at IS NULL ORDER BY id", reason, now, runs)
+	return err
 }
 
 // endPasswordOnlyTx ends, in the caller's transaction, what a server that
@@ -243,8 +291,8 @@ func endPasswordOnlyTx(ctx context.Context, tx execer, out *ModeStart, now time.
 	// idle-bounded, so it is not one of these.
 	sessions, err := revokeMatchingTx(ctx, tx,
 		`SELECT c.id, c.principal_id, c.label FROM credentials c JOIN principals p ON p.id = c.principal_id
-		 WHERE p.role = 'operator' AND c.revoked_at IS NULL AND c.scope = 'full' AND `+signInSessionSQL+` ORDER BY c.id`,
-		now, runs)
+		 WHERE p.role = 'operator' AND c.revoked_at IS NULL AND c.scope = 'full' AND c.kept = 0 AND `+signInSessionSQL+` ORDER BY c.id`,
+		modeRevokedReason, now, runs)
 	if err != nil {
 		return err
 	}
@@ -268,16 +316,16 @@ func endPasswordOnlyTx(ctx context.Context, tx execer, out *ModeStart, now time.
 	// password-only rule. The operator starts again with a token made on
 	// the host.
 	out.SetupCredentialsRevoked, err = revokeMatchingTx(ctx, tx,
-		"SELECT id, principal_id, label FROM credentials WHERE scope = 'setup' AND revoked_at IS NULL ORDER BY id", now, runs)
+		"SELECT id, principal_id, label FROM credentials WHERE scope = 'setup' AND revoked_at IS NULL ORDER BY id", modeRevokedReason, now, runs)
 	return err
 }
 
 // revokeMatchingTx revokes every credential query selects (id, principal_id,
-// label), each audited credential_revoked with reason password_only_ended
+// label), each audited credential_revoked with the given policy reason
 // and its sessions ended, and returns how many it revoked. The last-operator
 // guard does not apply: an owner still signs in afterwards with a password
 // and a code, or with a setup token made on the host.
-func revokeMatchingTx(ctx context.Context, tx execer, query string, now time.Time, runs *[]EndedRun) (int64, error) {
+func revokeMatchingTx(ctx context.Context, tx execer, query, reason string, now time.Time, runs *[]EndedRun) (int64, error) {
 	type cred struct {
 		id, principalID int64
 		label           string
@@ -306,7 +354,7 @@ func revokeMatchingTx(ctx context.Context, tx execer, query string, now time.Tim
 			return 0, fmt.Errorf("store: start mode: revoke credential: %w", err)
 		}
 		if err := appendAuditEventTx(ctx, tx, hostActor, "credential_revoked", principalActor(c.principalID),
-			credentialDetail(c.id, c.label)+" reason="+modeRevokedReason, now); err != nil {
+			credentialDetail(c.id, c.label)+" reason="+reason, now); err != nil {
 			return 0, err
 		}
 		if err := endCredentialNotificationsTx(ctx, tx, hostActor, c.id, now); err != nil {

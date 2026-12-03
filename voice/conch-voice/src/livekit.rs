@@ -667,6 +667,10 @@ impl RoomHandle for LiveKitRoom {
         Ok((track, feed))
     }
 
+    fn is_connected(&self) -> bool {
+        self.room.connection_state() == livekit::ConnectionState::Connected
+    }
+
     async fn close(self) {
         // Closing a room that is already closed is an error the SDK reports and nobody
         // needs: either way the room is left.

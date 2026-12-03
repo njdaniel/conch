@@ -167,3 +167,6 @@ An approval raised for an AI administrator's gated action carries the registered
 - Delegation ("decide on my behalf"), approval templates, recurring approvals — P2+ if ever, new design doc.
 - Agent-cast decisions. Humans decide; agents request and observe. Revisiting this requires an ADR.
 - Vetoes / weighted quorum. Quorum is a simple count of concurring decisions in P1.
+
+
+The `set_channel_posting` action targets a channel by ID and stores exactly one `posting` value, `everyone` or `managers`, in `params`. Both transitions require `manage_channels` and human approval. Running the approved request writes through the channel settings route and audits the previous and new modes.

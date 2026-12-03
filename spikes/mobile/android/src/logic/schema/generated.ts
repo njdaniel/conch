@@ -8,6 +8,7 @@
 import { array, bool, int, intBetween, json, object, optional, str, tagged, timestamp, tolerant, vocab } from './validate';
 
 // Constants of pkg/schema the client must agree with the server on.
+export const MAX_RECOVERY_INSTRUCTIONS_BYTES = 2048;
 export const EMOJI_VERSION = '18.0';
 export const MAX_REACTION_KEY_BYTES = 64;
 export const MAX_REACTION_KEY_CODE_POINTS = 16;
@@ -156,6 +157,7 @@ export interface AuthStateV1 {
   scope: CredentialScope;
   password_set: boolean;
   totp_enrolled?: boolean;
+  kept?: boolean;
   setup_complete: boolean;
   expires_at?: string;
   idle_expires_at?: string;
@@ -166,6 +168,7 @@ export const authStateV1 = object<AuthStateV1>({
   scope: credentialScope,
   password_set: bool,
   totp_enrolled: optional(bool),
+  kept: optional(bool),
   setup_complete: bool,
   expires_at: optional(timestamp),
   idle_expires_at: optional(timestamp),
@@ -262,6 +265,11 @@ export type ChannelVisibility = 'public' | 'private';
 
 export const channelVisibility = vocab<ChannelVisibility>({ public: true, private: true });
 
+// schema.ChannelPosting
+export type ChannelPosting = 'everyone' | 'managers';
+
+export const channelPosting = vocab<ChannelPosting>({ everyone: true, managers: true });
+
 // schema.ChannelV0
 export interface ChannelV0 {
   id: number;
@@ -272,6 +280,7 @@ export interface ChannelV0 {
   default?: boolean;
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelV0 = object<ChannelV0>({
@@ -283,6 +292,7 @@ export const channelV0 = object<ChannelV0>({
   default: optional(bool),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.ListChannelsResponse
@@ -344,6 +354,7 @@ export interface ChannelDocV1 {
   default?: boolean;
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelDocV1 = object<ChannelDocV1>({
@@ -355,6 +366,7 @@ export const channelDocV1 = object<ChannelDocV1>({
   default: optional(bool),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.SetChannelTopicRequestV1
@@ -3261,6 +3273,8 @@ export interface CredentialV1 {
   renews?: boolean;
   idle_expires_at?: string;
   scope?: CredentialScope;
+  kept?: boolean;
+  device_name?: string;
 }
 
 export const credentialV1 = object<CredentialV1>({
@@ -3273,6 +3287,8 @@ export const credentialV1 = object<CredentialV1>({
   renews: optional(bool),
   idle_expires_at: optional(timestamp),
   scope: optional(credentialScope),
+  kept: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.InviteChannelV1
@@ -3638,6 +3654,8 @@ export interface OwnCredentialV1 {
   current?: boolean;
   idle_expires_at?: string;
   push?: boolean;
+  kept?: boolean;
+  device_name?: string;
 }
 
 export const ownCredentialV1 = object<OwnCredentialV1>({
@@ -3649,6 +3667,8 @@ export const ownCredentialV1 = object<OwnCredentialV1>({
   current: optional(bool),
   idle_expires_at: optional(timestamp),
   push: optional(bool),
+  kept: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.ListOwnCredentialsResponseV1
@@ -4250,22 +4270,34 @@ export const redeemInviteGuestRequestV1 = object<RedeemInviteGuestRequestV1>({
 export interface LoginRequestV1 {
   name: string;
   password: string;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
 }
 
 export const loginRequestV1 = object<LoginRequestV1>({
   name: str,
   password: str,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.TOTPLoginRequestV1
 export interface TOTPLoginRequestV1 {
   challenge: string;
   code: string;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
 }
 
 export const totpLoginRequestV1 = object<TOTPLoginRequestV1>({
   challenge: str,
   code: str,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.SetPasswordRequestV1
@@ -4412,10 +4444,19 @@ export const listOwnSignInLinksResponseV1 = object<ListOwnSignInLinksResponseV1>
 
 // schema.AccountNoticeKind: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownAccountNoticeKind is the known ones.
-export type KnownAccountNoticeKind = 'password_set_by_link';
+export type KnownAccountNoticeKind =
+  | 'password_set_by_link'
+  | 'operator_sign_in_kept'
+  | 'recovery_requested'
+  | 'password_reset_with_recovery_code';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
-export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({ password_set_by_link: true });
+export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
+  password_set_by_link: true,
+  operator_sign_in_kept: true,
+  recovery_requested: true,
+  password_reset_with_recovery_code: true,
+});
 
 // schema.AccountNoticeV1
 export interface AccountNoticeV1 {
@@ -4423,6 +4464,7 @@ export interface AccountNoticeV1 {
   kind: AccountNoticeKind;
   by_name: string;
   at: string;
+  device_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4430,6 +4472,7 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   kind: accountNoticeKind,
   by_name: str,
   at: timestamp,
+  device_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
@@ -4439,6 +4482,112 @@ export interface ListAccountNoticesResponseV1 {
 
 export const listAccountNoticesResponseV1 = object<ListAccountNoticesResponseV1>({
   notices: array(accountNoticeV1),
+});
+
+// schema.RequestPasswordRecoveryV1
+export interface RequestPasswordRecoveryV1 {
+  name: string;
+}
+
+export const requestPasswordRecoveryV1 = object<RequestPasswordRecoveryV1>({
+  name: str,
+});
+
+// schema.RequestPasswordRecoveryResponseV1
+export interface RequestPasswordRecoveryResponseV1 {
+  message: string;
+}
+
+export const requestPasswordRecoveryResponseV1 = object<RequestPasswordRecoveryResponseV1>({
+  message: str,
+});
+
+// schema.RecoveryInstructionsV1
+export interface RecoveryInstructionsV1 {
+  instructions: string;
+  operator_help: string;
+}
+
+export const recoveryInstructionsV1 = object<RecoveryInstructionsV1>({
+  instructions: str,
+  operator_help: str,
+});
+
+// schema.PutRecoveryInstructionsRequestV1
+export interface PutRecoveryInstructionsRequestV1 {
+  instructions: string;
+}
+
+export const putRecoveryInstructionsRequestV1 = object<PutRecoveryInstructionsRequestV1>({
+  instructions: str,
+});
+
+// schema.RecoveryRequestV1
+export interface RecoveryRequestV1 {
+  id: number;
+  name: string;
+  at: string;
+  address: string;
+}
+
+export const recoveryRequestV1 = object<RecoveryRequestV1>({
+  id: int,
+  name: str,
+  at: timestamp,
+  address: str,
+});
+
+// schema.RecoveryResetHandoffV1
+export interface RecoveryResetHandoffV1 {
+  request_id: number;
+  approval_id: number;
+}
+
+export const recoveryResetHandoffV1 = object<RecoveryResetHandoffV1>({
+  request_id: int,
+  approval_id: int,
+});
+
+// schema.RecoveryCodeSetV1
+export interface RecoveryCodeSetV1 {
+  codes: string[];
+}
+
+export const recoveryCodeSetV1 = object<RecoveryCodeSetV1>({
+  codes: array(str),
+});
+
+// schema.RecoveryCodeStatusV1
+export interface RecoveryCodeStatusV1 {
+  remaining: number;
+}
+
+export const recoveryCodeStatusV1 = object<RecoveryCodeStatusV1>({
+  remaining: int,
+});
+
+// schema.RedeemRecoveryCodeRequestV1
+export interface RedeemRecoveryCodeRequestV1 {
+  name: string;
+  code: string;
+  password: string;
+  totp?: string;
+}
+
+export const redeemRecoveryCodeRequestV1 = object<RedeemRecoveryCodeRequestV1>({
+  name: str,
+  code: str,
+  password: str,
+  totp: optional(str),
+});
+
+// schema.ListRecoveryRequestsResponseV1
+export interface ListRecoveryRequestsResponseV1 {
+  requests: RecoveryRequestV1[];
+}
+
+export const listRecoveryRequestsResponseV1 = object<ListRecoveryRequestsResponseV1>({
+  requests: array(recoveryRequestV1),
 });
 
 // schema.HealthVoice
@@ -5043,6 +5192,7 @@ export interface ChannelListingV1 {
   managers?: ChannelAuthorV1[];
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelListingV1 = object<ChannelListingV1>({
@@ -5057,6 +5207,7 @@ export const channelListingV1 = object<ChannelListingV1>({
   managers: optional(array(channelAuthorV1)),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.ChannelDirectoryResponseV1
@@ -5084,12 +5235,14 @@ export interface ChannelSettingsRequestV1 {
   visibility?: ChannelVisibility;
   default?: boolean;
   archived?: boolean;
+  posting?: ChannelPosting;
 }
 
 export const channelSettingsRequestV1 = object<ChannelSettingsRequestV1>({
   visibility: optional(channelVisibility),
   default: optional(bool),
   archived: optional(bool),
+  posting: optional(channelPosting),
 });
 
 // schema.ChannelSettingsResponseV1
@@ -5344,7 +5497,10 @@ export type KnownAdminAction =
   | 'ban_channel_member'
   | 'unban_channel_member'
   | 'set_channel_topic'
-  | 'remove_message';
+  | 'remove_message'
+  | 'list_recovery_requests'
+  | 'issue_recovery_reset_link'
+  | 'set_channel_posting';
 export type AdminAction = KnownAdminAction | (string & {});
 
 export const adminAction = tolerant<KnownAdminAction>({
@@ -5393,6 +5549,9 @@ export const adminAction = tolerant<KnownAdminAction>({
   unban_channel_member: true,
   set_channel_topic: true,
   remove_message: true,
+  list_recovery_requests: true,
+  issue_recovery_reset_link: true,
+  set_channel_posting: true,
 });
 
 // schema.AgentAdminV1
@@ -5459,7 +5618,8 @@ export type KnownAdminTargetKind =
   | 'credential'
   | 'hook'
   | 'invite'
-  | 'report';
+  | 'report'
+  | 'recovery_request';
 export type AdminTargetKind = KnownAdminTargetKind | (string & {});
 
 export const adminTargetKind = tolerant<KnownAdminTargetKind>({
@@ -5469,6 +5629,7 @@ export const adminTargetKind = tolerant<KnownAdminTargetKind>({
   hook: true,
   invite: true,
   report: true,
+  recovery_request: true,
 });
 
 // schema.AdminTargetV1

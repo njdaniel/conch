@@ -70,7 +70,8 @@ func interventionIDFromPath(w http.ResponseWriter, r *http.Request) (int64, bool
 //     what was sent;
 //  4. a well-formed body;
 //  5. the store, which decides again in one transaction: the run is still
-//     visible, the session declared the kind (409 intervention_unsupported,
+//     visible, the requester may post in the run's channel, the session
+//     declared the kind (409 intervention_unsupported,
 //     audited, nothing stored), the run has not ended (409 invalid_transition)
 //     and fewer than store.MaxRequestedInterventions are waiting (429).
 func (s *Server) handleCreateIntervention(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +109,7 @@ func (s *Server) handleCreateIntervention(w http.ResponseWriter, r *http.Request
 		RunID: runID, Kind: req.Kind, Body: req.Body,
 	}, readerFor(r, apiV2), s.now())
 	switch {
-	case errors.Is(err, store.ErrRunNotFound):
+	case errors.Is(err, store.ErrRunNotFound), errors.Is(err, store.ErrNotChannelMember):
 		// The run went out of the caller's sight since the check above.
 		writeRunNotFound(w)
 		return
@@ -126,6 +127,9 @@ func (s *Server) handleCreateIntervention(w http.ResponseWriter, r *http.Request
 		return
 	case errors.Is(err, store.ErrChannelArchived):
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
+		return
+	case errors.Is(err, store.ErrChannelAnnouncementOnly):
+		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 		return
 	case err != nil:
 		slog.ErrorContext(ctx, "interventions: create failed", "principal", caller.ID, "run", runID, "error", err)

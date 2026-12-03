@@ -128,8 +128,12 @@ export async function livePage(browser: Browser, not?: Page): Promise<Page> {
 // where the credential field lives (#1042, F24), and returns the field. As
 // web/e2e/fixtures.ts does for the browser specs.
 export async function credentialField(page: Page): Promise<Locator> {
+  await openOperatorSection(page);
+  return page.getByLabel('Credential');
+}
+
+export async function openOperatorSection(page: Page): Promise<void> {
   const disclosure = page.locator('details.operator-signin');
   await disclosure.waitFor({ state: 'attached' });
   if (!(await disclosure.evaluate((d) => (d as HTMLDetailsElement).open))) await disclosure.locator('summary').click();
-  return page.getByLabel('Credential');
 }

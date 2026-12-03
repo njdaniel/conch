@@ -311,6 +311,9 @@ func walkCases(t *testing.T) []walkCase {
 			return []string{"password", "change", "--server", u}
 		}},
 		{key: "password reset", stdin: walkResetCode + "\n" + walkPassword + "\n", args: func(u, _ string) []string { return []string{"password", "reset", "--server", u} }},
+		{key: "password recovery-codes", quietWhenOK: true, args: func(u, _ string) []string { return []string{"password", "recovery-codes", "status", "--server", u} }},
+		{key: "password reset-code", quietWhenOK: true, stdin: "bob\n" + schema.RecoveryCodePrefix + strings.Repeat("A", 22) + "\n" + walkPassword + "\n",
+			args: func(u, _ string) []string { return []string{"password", "reset-code", "--server", u} }},
 		{key: "reauth", quietWhenOK: true, whoamiOK: true, stdin: walkPassword + "\n", args: func(u, _ string) []string { return []string{"reauth", "--server", u} }},
 		{key: "setup", stdin: walkSetupToken + "\n" + walkPassword + "\n123456\n", args: func(u, _ string) []string { return []string{"setup", "--server", u} }},
 		{key: "device-link create", quietWhenOK: true, args: func(u, _ string) []string { return []string{"device-link", "create", "--server", u} }},
@@ -631,7 +634,9 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			g := walkVisit(ts)
 			g.State, g.EndedAt, g.EndReason, g.Label = schema.GuestStateEnded, &ts, schema.GuestEndVisit, hostile
 			write(w, http.StatusOK, schema.EndVisitResponseV1{Guest: g})
-		case "POST /v1/password/mine", "PUT /v1/password/mine", "POST /v1/password/reset":
+		case "GET /v1/password/recovery/codes":
+			write(w, http.StatusOK, schema.RecoveryCodeStatusV1{Remaining: 10})
+		case "POST /v1/password/mine", "PUT /v1/password/mine", "POST /v1/password/reset", "POST /v1/password/recovery/codes/redeem":
 			write(w, http.StatusOK, schema.PasswordUpdatedResponseV1{Revoked: 1})
 		case "POST /v1/reauth":
 			write(w, http.StatusOK, schema.ReauthResponseV1{Until: ts})

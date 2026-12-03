@@ -82,3 +82,21 @@ export function SecretOnce({ label, value, onDone }: { readonly label: string; r
     </div>
   );
 }
+
+export function SecretPanel({ label, value, note, onDone }: { readonly label: string; readonly value: string; readonly note: string; readonly onDone: () => void }) {
+  return (
+    <div
+      className="person-panel"
+      onKeyDown={(event) => {
+        // Escape must not close Settings and lose the secret: only Done ends it.
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+        }
+      }}
+    >
+      {note === '' ? null : <p className="hint">{note}</p>}
+      <SecretOnce label={label} value={value} onDone={onDone} />
+    </div>
+  );
+}

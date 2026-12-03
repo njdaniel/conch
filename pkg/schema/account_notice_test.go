@@ -8,6 +8,7 @@ func TestAccountNoticeFixtures(t *testing.T) {
 		new  func() any
 	}{
 		{"account-notice-v1.json", func() any { return new(AccountNoticeV1) }},
+		{"account-notice-v1-kept.json", func() any { return new(AccountNoticeV1) }},
 		{"list-account-notices-response-v1.json", func() any { return new(ListAccountNoticesResponseV1) }},
 		{"list-account-notices-response-v1-empty.json", func() any { return new(ListAccountNoticesResponseV1) }},
 	}

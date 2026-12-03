@@ -282,6 +282,10 @@ sign-in no longer allowed signs out every operator's browser session and ends
 every recent re-authentication, pending sign-in and unfinished setup; script
 credentials keep working.
 
+CONCHD_OPERATOR_KEEP_SIGNIN defaults to on. Set it to off to disable kept
+desktop operator sign-ins and revoke any already issued. Changing the operator
+TOTP policy also revokes kept operator sign-ins.
+
 Voice (LiveKit) is all or nothing: set none of the LiveKit settings and voice is
 off; set some but not all and serve refuses to start. The signing key pair is
 read only from the environment, never a flag: CONCHD_LIVEKIT_API_KEY and
@@ -328,6 +332,7 @@ type serveOptions struct {
 	serverName            string
 	mode                  store.Mode
 	operatorTOTP          store.OperatorTOTP
+	operatorKeepSignIn    bool
 }
 
 // parseServeArgs resolves the serve flags and their environment fallbacks.
@@ -525,6 +530,10 @@ func parseServeArgs(args []string) (serveOptions, error) {
 	if err != nil {
 		return serveOptions{}, fmt.Errorf("serve: CONCHD_OPERATOR_TOTP: %w", err)
 	}
+	operatorKeepSignIn, err := store.ParseOperatorKeepSignIn(os.Getenv("CONCHD_OPERATOR_KEEP_SIGNIN"))
+	if err != nil {
+		return serveOptions{}, fmt.Errorf("serve: CONCHD_OPERATOR_KEEP_SIGNIN: %w", err)
+	}
 	if err := store.ValidateVoiceRoomPrefix(*livekitRoomPrefix); err != nil {
 		return serveOptions{}, fmt.Errorf("serve: --livekit-room-prefix: %w", err)
 	}
@@ -568,7 +577,7 @@ func parseServeArgs(args []string) (serveOptions, error) {
 		metricsListen: *metricsListen, metricsRemote: *metricsRemote, relaxInviteLimits: *relaxInviteLimits,
 		pushWebPush: *pushWebPush, pushAllowPrivate: *pushAllowPrivate,
 		pushSubject: *pushSubject, pushMaxPerMinute: *pushMaxPerMinute, pushExpire: *pushExpire,
-		serverName: *serverName, mode: mode, operatorTOTP: operatorTOTP,
+		serverName: *serverName, mode: mode, operatorTOTP: operatorTOTP, operatorKeepSignIn: operatorKeepSignIn,
 		dataDir: *dataDir, listen: *listen, authMode: authMode, mcpTokens: mcpTokens,
 		ntfyServer: *ntfyServer, ntfyTopic: *ntfyTopic, ntfyUrgentTopic: *ntfyUrgentTopic,
 	}, nil
@@ -687,13 +696,15 @@ func runServe(args []string) error {
 	// The mode is recorded before anything is served: a switch back to
 	// normal ends, in the same transaction, what temporary mode made
 	// (ADR-011 item 5).
-	started, err := st.StartMode(ctx, opts.mode, store.PasswordOnlyAllowed(opts.mode, opts.operatorTOTP), time.Now())
+	started, err := st.StartModeWithKeepSignIn(ctx, opts.mode, store.PasswordOnlyAllowed(opts.mode, opts.operatorTOTP), opts.operatorKeepSignIn, time.Now())
 	if err != nil {
 		return err
 	}
 	logServerMode(opts.mode, opts.operatorTOTP, started)
 
 	srv := server.New(server.Config{
+		DisableOperatorKeepSignIn: !opts.operatorKeepSignIn,
+
 		DataDir:               opts.dataDir,
 		Listen:                opts.listen,
 		Version:               buildVersion(),

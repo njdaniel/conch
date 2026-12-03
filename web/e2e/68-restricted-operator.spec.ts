@@ -260,7 +260,7 @@ test('R1669 an operator with manage_members off is offered no removal, disabling
     // The channel's own moderation is manage_channels's, and stays: the
     // channel member panel still offers the four channel-level actions.
     const row = nav(page).locator('li').filter({ has: page.getByRole('button', { name: open, exact: true }) });
-    await expect(await menuOf(row, open)).toHaveText(['Invite people', 'Rename channel…', 'Set topic', 'Leave channel', 'Make private', 'Make default channel', 'Archive channel…', 'Favorite']);
+    await expect(await menuOf(row, open)).toHaveText(['Invite people', 'Rename channel…', 'Set topic', 'Leave channel', 'Restrict posting…', 'Make private', 'Make default channel', 'Archive channel…', 'Favorite']);
     await page.keyboard.press('Escape');
     await row.getByRole('button', { name: open, exact: true }).click();
     const panel = page.getByRole('region', { name: 'Members list' });

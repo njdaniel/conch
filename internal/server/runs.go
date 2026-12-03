@@ -89,8 +89,8 @@ func decodeRunBody(w http.ResponseWriter, r *http.Request, dst any) bool {
 //     answer never says which of them failed: whether a message exists, where
 //     it is and who it is for are not the caller's to learn by asking.
 //
-// The store checks the session, the membership and the message again inside
-// the transaction that stores the run.
+// The store checks the session, the membership and the message again, and
+// checks channel posting permission, inside the transaction that stores the run.
 func (s *Server) handleCreateRun(w http.ResponseWriter, r *http.Request) {
 	caller, credentialID, ok := s.sessionCaller(w, r)
 	if !ok {
@@ -203,6 +203,8 @@ func (s *Server) createRun(ctx context.Context, call sessionCall, sessionID int6
 		return schema.RunV1{}, callSessionOffline
 	case errors.Is(err, store.ErrChannelArchived):
 		return schema.RunV1{}, callChannelArchived
+	case errors.Is(err, store.ErrChannelAnnouncementOnly):
+		return schema.RunV1{}, refuseWith(http.StatusForbidden, errChannelAnnouncementOnly)
 	case err != nil:
 		slog.ErrorContext(ctx, "runs: create failed", "principal", call.caller.ID, "error", err)
 		return schema.RunV1{}, callInternal

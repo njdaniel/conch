@@ -366,7 +366,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 		// guest's, an operator's browser session); opening a socket does
 		// not, and nothing on an open socket does (issue #705, review F5),
 		// so a stolen token kept alive by a ping loop still runs out.
-		if cred.IdleBounded && !isSocketRoute(pattern) {
+		if cred.IdleBounded && !cred.Kept && !isSocketRoute(pattern) {
 			s.store.NoteGuestUse(r.Context(), cred.ID)
 		}
 		ctx := withRequestCredential(withCredentialID(withCaller(r.Context(), principal), cred.ID), cred)
@@ -447,11 +447,20 @@ func (s *Server) guard(rt route) http.Handler {
 			// door dispatched this very route (ai-administrators §3.4 point 2);
 			// a dispatched agent is then judged by can() like anyone, its grant
 			// read as authority.
-			if _, dispatched := dispatchedHere(r); caller.Kind == store.PrincipalAgent && !dispatched {
-				s.denyForbidden(w, r, caller, "forbidden", memberRefusal)
-				return
+			required := perm
+			if caller.Kind == store.PrincipalAgent {
+				d, dispatched := dispatchedHere(r)
+				if !dispatched {
+					s.denyForbidden(w, r, caller, "forbidden", memberRefusal)
+					return
+				}
+				// Recovery actions may use an agent's narrower grant only
+				// after an operator holding the route's permission approves.
+				if e := adminCatalogByAction[d.action]; e.pattern == r.Pattern && e.decisionPermission == perm && d.permission == e.permission && d.approvalID > 0 {
+					required = e.permission
+				}
 			}
-			allowed, ok := s.canOrFail(w, r, caller, perm)
+			allowed, ok := s.canOrFail(w, r, caller, required)
 			if !ok {
 				return
 			}

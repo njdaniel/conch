@@ -14,8 +14,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { CreateAccount, type AccountProblem } from './CreateAccount';
+import { ForgotPassword } from './ForgotPassword';
 import { accountRefusal, heldLine, refusalLine } from './Invite';
 import { platform } from './platform';
+import { forgotPasswordHash } from './route';
 import type { JoinInfoV1 } from './schema/guest';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import { ServerVersion } from './ServerVersion';
@@ -65,7 +67,7 @@ export function SignIn({
   readonly code?: CodeStep;
   readonly onSubmit: (credential: string) => void;
   readonly onPassword: (name: string, password: string) => void;
-  readonly onCode?: (code: string) => void;
+  readonly onCode?: (code: string, keep?: boolean) => void;
   // The code's step given up, by the person or by its time running out
   // (over): the password comes first again.
   readonly onCodeOver?: (over: boolean) => void;
@@ -82,6 +84,10 @@ export function SignIn({
   const nameField = useRef<HTMLInputElement>(null);
   const passwordField = useRef<HTMLInputElement>(null);
   const passwordSubmitted = useRef(false);
+  const forgotLink = useRef<HTMLAnchorElement>(null);
+  const recoveryName = useRef('');
+  const wasInRecovery = useRef(false);
+  const [recovering, setRecovering] = useState(() => window.location.hash === forgotPasswordHash);
   const [info, setInfo] = useState<Info>({ state: 'loading' });
   const [way, setWay] = useState<'account' | null>(null);
   const [busy, setBusy] = useState(false);
@@ -90,6 +96,16 @@ export function SignIn({
   // The disclosure for operators and scripts (F24), folded until opened.
   const [operatorOpen, setOperatorOpen] = useState(false);
   const insecure = needsHttps(origin);
+
+  useEffect(() => {
+    function readRecoveryRoute() {
+      setRecovering(window.location.hash === forgotPasswordHash);
+    }
+    window.addEventListener('hashchange', readRecoveryRoute);
+    return () => {
+      window.removeEventListener('hashchange', readRecoveryRoute);
+    };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -207,6 +223,7 @@ export function SignIn({
   const ready = info.state === 'ready' ? info.info : null;
   const join = ready?.join;
   const passwordLogin = ready === null || ready.password_login;
+  const showRecovery = recovering && passwordLogin && !insecure && code === undefined;
   const shown = line ?? (notice === null ? '' : noticeText(notice));
   // The disclosure stays open where the credential field is the one way in,
   // or an answer about the credential has to be read and acted on.
@@ -217,8 +234,25 @@ export function SignIn({
     if (operatorForced) setOperatorOpen(true);
   }, [operatorForced]);
 
+  useLayoutEffect(() => {
+    if (wasInRecovery.current && !showRecovery) forgotLink.current?.focus();
+    wasInRecovery.current = showRecovery;
+  }, [showRecovery]);
+
   if (code !== undefined) {
     return <CodeSignIn origin={origin} step={code} insecure={insecure} onCode={onCode} onCodeOver={onCodeOver} />;
+  }
+
+  if (showRecovery) {
+    return (
+      <ForgotPassword
+        origin={origin}
+        initialName={recoveryName.current}
+        onBack={() => {
+          window.location.hash = '';
+        }}
+      />
+    );
   }
 
   return (
@@ -282,6 +316,7 @@ export function SignIn({
               id="signin-name"
               name="username"
               ref={nameField}
+              defaultValue={recoveryName.current}
               type="text"
               autoComplete="username"
               autoCapitalize="off"
@@ -298,11 +333,18 @@ export function SignIn({
             {platform.name === 'desktop' ? null : (
               <p className="hint">Your browser’s password manager can save and fill this sign-in.</p>
             )}
-            <p className="hint">
-              Forgot your password? There is no reset here: ask an operator for a link to choose a new one. Without a
-              password yet, ask an operator for a sign-in link.
-            </p>
           </form>
+          <a
+            ref={forgotLink}
+            className="forgot-password-link"
+            href={forgotPasswordHash}
+            onClick={() => {
+              recoveryName.current = nameField.current?.value ?? '';
+            }}
+          >
+            Forgot password?
+          </a>
+          <p className="hint">Without a password yet, ask an operator for a sign-in link.</p>
         </section>
       )}
       <details
@@ -384,7 +426,7 @@ function CodeSignIn({
   readonly origin: string;
   readonly step: CodeStep;
   readonly insecure: boolean;
-  readonly onCode: ((code: string) => void) | undefined;
+  readonly onCode: ((code: string, keep?: boolean) => void) | undefined;
   readonly onCodeOver: ((over: boolean) => void) | undefined;
 }) {
   const field = useRef<HTMLInputElement>(null);
@@ -404,7 +446,7 @@ function CodeSignIn({
     };
   }, [step.until, onCodeOver]);
 
-  function send(event: SyntheticEvent) {
+  function send(event: SyntheticEvent<HTMLFormElement>) {
     event.preventDefault();
     const input = field.current;
     if (input === null || step.checking) return;
@@ -416,7 +458,8 @@ function CodeSignIn({
       return;
     }
     setLocal(null);
-    onCode?.(code);
+    if (platform.name === 'desktop' && new FormData(event.currentTarget).has('keep-signed-in')) onCode?.(code, true);
+    else onCode?.(code);
   }
 
   const until = new Date(step.until);
@@ -452,6 +495,7 @@ function CodeSignIn({
               This step ends at <time dateTime={step.until}>{timeWithSeconds(until)}</time>; after that, sign in with
               your password again. Lost your authenticator? Recovery happens on the server’s host: conchd operator recover.
             </p>
+            {platform.SignInKeep === undefined ? null : <platform.SignInKeep operator checking={step.checking} />}
             <button type="submit" aria-busy={step.checking}>
               {step.checking ? 'Checking…' : 'Sign in'}
             </button>
@@ -468,6 +512,25 @@ function CodeSignIn({
         <p role="alert" className="notice">
           {local ?? step.line ?? ''}
         </p>
+      </section>
+      <ServerVersion className="hint" />
+    </main>
+  );
+}
+
+export function SignInComplete({ origin, line, onContinue }: { readonly origin: string; readonly line: string; readonly onContinue: () => void }) {
+  const button = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    button.current?.focus();
+  }, []);
+  return (
+    <main className="signin">
+      <h1>Conch</h1>
+      <p>Server: <code>{origin}</code></p>
+      <section aria-labelledby="sign-in-complete">
+        <h2 id="sign-in-complete">Signed in</h2>
+        <p id="sign-in-complete-status" role="status" className="notice">{line}</p>
+        <button ref={button} type="button" aria-describedby="sign-in-complete-status" onClick={onContinue}>Continue</button>
       </section>
       <ServerVersion className="hint" />
     </main>

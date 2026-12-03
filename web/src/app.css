@@ -605,6 +605,17 @@ label {
   margin: var(--s3) 0;
 }
 
+.forgot-password-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  color: var(--accent);
+}
+
+.recovery-instructions-text {
+  white-space: pre-wrap;
+}
+
 /* ---------------------------------------------------------------- lobby */
 
 .lobby {
@@ -6019,6 +6030,68 @@ button.link {
   padding: 0;
   color: var(--accent);
   text-decoration: underline;
+}
+
+.recovery-heading,
+.recovery-queue p,
+.recovery-instructions-form p {
+  margin: 0;
+}
+
+.recovery-badge {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0 var(--s2);
+  font-size: var(--small);
+  white-space: nowrap;
+}
+
+.recovery-queue,
+.recovery-rows,
+.recovery-rows li,
+.recovery-queue .person-form,
+.recovery-queue .person-panel,
+.recovery-queue .secret-once,
+.recovery-instructions-form {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+
+.recovery-queue {
+  margin-top: var(--s2);
+}
+
+.recovery-rows {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.recovery-rows li {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: var(--s2);
+}
+
+.recovery-queue .actions,
+.recovery-instructions-form .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.recovery-queue input,
+.recovery-instructions-form textarea {
+  width: 100%;
+  min-width: 0;
+}
+
+@media (max-width: 699px) {
+  .recovery-queue button,
+  .recovery-instructions-form button {
+    min-height: 2.75rem;
+  }
 }
 
 /* Roles and permissions (ADR-014 design §10.2, §10.3, issue #1019): preset

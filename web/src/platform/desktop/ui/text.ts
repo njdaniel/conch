@@ -77,7 +77,10 @@ export function storageLine(storage: StorageStatus, platform: string): string {
 // operator rule and the help link.
 export const keepText = {
   label: 'Keep me signed in on this computer',
-  operator: 'Operator sign-ins are never kept: they last for this window, and the server ends them after 12 hours or an hour idle.',
+  member: 'This choice applies to member sign-ins.',
+  operator: 'Operators can choose to stay signed in on the code step. An authenticator app is required.',
+  operatorProtected: 'If the server allows it, Conch saves this sign-in in your computer’s protected storage.',
+  operatorUnavailable: 'Protected storage is unavailable. This operator sign-in will last only in this window.',
   help: 'How staying signed in works',
   checking: 'Checking whether this computer can keep your sign-in…',
   retry: 'Check again',
@@ -125,7 +128,10 @@ export function canRetryRestore(notice: ProfileNotice | null): boolean {
 // noticeLine below.
 export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-ended'>, string>> = {
   'operator-window-only':
-    'Operator sign-ins aren’t remembered on this computer. They’re kept for this window only, and the server ends them after 12 hours or an hour idle. Use a member account for everyday use.',
+    'This operator sign-in lasts only in this window. The server ends it after 12 hours or an hour idle.',
+  'operator-keep-needs-totp': 'This sign-in lasts only in this window. To stay signed in as an operator, set up an authenticator app first.',
+  'operator-keep-disabled': 'This sign-in lasts only in this window. This server does not allow kept operator sign-ins.',
+  'operator-keep-unavailable': keepText.operatorUnavailable,
   'sign-in-again': 'The saved sign-in for this server could not be read. Choose Check again or sign in again.',
   'sign-in-ended': 'Your saved sign-in for this server has ended: it was signed out elsewhere, revoked or expired. Sign in again.',
   'not-kept': 'Conch couldn’t save this sign-in to protected storage. It lasts only until the app closes.',
@@ -138,6 +144,11 @@ export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-end
   'revocation-unsent': 'Signed out on this computer. The server could not be reached, so the app cannot prove the sign-in was ended there; it was forgotten here.',
   'teardown-slow': 'Something that was using the old sign-in did not stop in time. It was left behind, and the new server was started without it.',
 };
+
+export function operatorKeepCompletion(notice: ProfileNotice | null): string | undefined {
+  if (notice === 'operator-keep-needs-totp' || notice === 'operator-keep-disabled' || notice === 'operator-keep-unavailable') return noticeLines[notice];
+  return undefined;
+}
 
 // Conch could not confirm that a saved sign-in was ended at the server.
 // server is the active profile's host.

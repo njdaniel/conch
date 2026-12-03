@@ -35,7 +35,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		}
 		switch rt.access {
 		case accessPermission:
-			if rt.perm != e.permission {
+			if rt.perm != e.operatorPermission() {
 				t.Errorf("%s: route %q needs %s, the catalog says %s", e.action, e.pattern, rt.perm, e.permission)
 			}
 		case accessChannelManager:
@@ -46,8 +46,13 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		default:
 			t.Errorf("%s: route %q has class %d, which the door never dispatches", e.action, e.pattern, rt.access)
 		}
-		if strings.HasPrefix(e.pattern, "GET ") != (e.gate == schema.AdminGateDirect && strings.HasPrefix(e.pattern, "GET ")) {
-			t.Errorf("%s: a read is never gated", e.action)
+		if strings.HasPrefix(e.pattern, "GET ") && e.gate != direct && e.action != schema.AdminActionListRecoveryRequests {
+			t.Errorf("%s: only a recovery queue read is approval-gated", e.action)
+		}
+		if e.decisionPermission != "" && (e.gate != approval || e.permission != schema.PermManageMembers ||
+			e.decisionPermission != schema.PermActAsMembers ||
+			(e.action != schema.AdminActionListRecoveryRequests && e.action != schema.AdminActionIssueRecoveryResetLink)) {
+			t.Errorf("%s: only the two approval-gated recovery actions have a separate decision permission", e.action)
 		}
 	}
 	for _, a := range schema.AdminActions {
@@ -89,7 +94,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		schema.AdminActionSetChannelMemberRights, schema.AdminActionDisableLinkJoiners, schema.AdminActionDisableInvitees,
 		schema.AdminActionResumeInvites, schema.AdminActionSetJoinSettings, schema.AdminActionSetPermissions,
 		schema.AdminActionBanChannelMember, schema.AdminActionUnbanChannelMember,
-		schema.AdminActionRemoveMessage,
+		schema.AdminActionRemoveMessage, schema.AdminActionListRecoveryRequests, schema.AdminActionIssueRecoveryResetLink,
 	} {
 		if adminCatalogByAction[a].gate != schema.AdminGateApproval {
 			t.Errorf("%s must be gated by approval", a)

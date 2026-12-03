@@ -43,6 +43,9 @@ func coreAgentRows() []row {
 	runNotFound := answer{http.StatusNotFound, "run_not_found"}
 	interNotFound := answer{http.StatusNotFound, "intervention_not_found"}
 	return []row{
+		recoveryCodeReadRefusal(answer{http.StatusForbidden, schema.ErrorCodeHumanRequired}),
+		recoveryCodeWriteRefusal(answer{http.StatusForbidden, schema.ErrorCodeHumanRequired}),
+		recoveryCodeRefusalRow(),
 		// The admin door (issue #1330): an agent with no grant is refused at
 		// the door, before any action, target or approval is looked at.
 		{route: "GET /v1/admin/actions", what: "reads the admin catalog without a grant", want: answer{http.StatusForbidden, "forbidden"},

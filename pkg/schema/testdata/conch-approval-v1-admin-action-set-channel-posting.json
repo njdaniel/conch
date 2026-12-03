@@ -1,0 +1,45 @@
+{
+  "id": 58,
+  "requester_id": 12,
+  "channel_id": 11,
+  "title": "AI admin deploy-admin: set channel posting #progress",
+  "body": "Set #progress posting to managers.",
+  "payload": {
+    "schema": "conch.admin_action.v1",
+    "data": {
+      "action": "set_channel_posting",
+      "route": "PUT /v1/channels/7/settings",
+      "target": {
+        "kind": "channel",
+        "id": 7,
+        "name": "progress"
+      },
+      "params": {
+        "posting": "managers"
+      },
+      "agent_id": 12,
+      "reason": "Keep progress updates readable",
+      "requested_at": "2026-11-05T10:14:00.000Z"
+    }
+  },
+  "options": [
+    {
+      "id": "run",
+      "label": "Run it",
+      "kind": "approve"
+    },
+    {
+      "id": "refuse",
+      "label": "Do not run",
+      "kind": "reject"
+    }
+  ],
+  "deadline": "2026-11-06T10:14:00.000Z",
+  "quorum": 1,
+  "escalation_target": {
+    "kind": "ntfy_topic",
+    "topic": "conch-admin-urgent"
+  },
+  "state": "pending",
+  "created_at": "2026-11-05T10:14:00.000Z"
+}

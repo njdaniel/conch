@@ -15,6 +15,7 @@ import {
   listDMConversationsResponseV1,
   listDMMessagesResponseV1,
   listPrivateCallsResponseV1,
+  listRecoveryRequestsResponseV1,
   openDMRequestV1,
   openDMResponseV1,
   postDMMessageRequestV1,
@@ -23,6 +24,13 @@ import {
   privateCallConflictV1,
   privateCallResponseV1,
   privateCallSessionV1,
+  putRecoveryInstructionsRequestV1,
+  recoveryCodeSetV1,
+  recoveryCodeStatusV1,
+  redeemRecoveryCodeRequestV1,
+  recoveryInstructionsV1,
+  requestPasswordRecoveryResponseV1,
+  requestPasswordRecoveryV1,
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
@@ -207,7 +215,7 @@ export interface Operation {
   // and never returns to the renderer. The exception is a secret made for
   // someone or something else (issue #1768: createMemberLink, createSignInLink,
   // totpEnroll, createPrincipalSignInLink, createPrincipalCredential,
-  // createHook): the person has to see and copy it, so main's one bridge
+  // createHook, issueRecoveryResetLink): the person has to see and copy it, so main's one bridge
   // function for the operation returns it once, in that call's result. The
   // operation stays renderer: false, so the generic request still refuses it.
   readonly credentials?: readonly string[];
@@ -297,6 +305,31 @@ export const operations = {
     credentials: token,
   }),
   resetPassword: op('POST', '/v1/password/reset', 'none', { request: check(resetPasswordRequestV1), response: reply(passwordUpdatedResponseV1), renderer: false, credentials: token }),
+  recoveryCodeStatus: op('GET', '/v1/password/recovery/codes', 'bearer', { response: reply(recoveryCodeStatusV1) }),
+  generateRecoveryCodes: op('POST', '/v1/password/recovery/codes', 'bearer', {
+    response: reply(recoveryCodeSetV1),
+    renderer: false,
+    credentials: ['codes'],
+  }),
+  redeemRecoveryCode: op('POST', '/v1/password/recovery/codes/redeem', 'none', {
+    request: check(redeemRecoveryCodeRequestV1),
+    response: reply(passwordUpdatedResponseV1),
+    renderer: false,
+    credentials: token,
+  }),
+  recoveryInstructions: op('GET', '/v1/password/recovery/instructions', 'none', { response: reply(recoveryInstructionsV1) }),
+  requestPasswordRecovery: op('POST', '/v1/password/recovery/requests', 'none', {
+    request: check(requestPasswordRecoveryV1),
+    response: reply(requestPasswordRecoveryResponseV1),
+  }),
+  listRecoveryRequests: op('GET', '/v1/password/recovery/requests', 'bearer', { response: reply(listRecoveryRequestsResponseV1) }),
+  issueRecoveryResetLink: op('POST', '/v1/password/recovery/requests/{id}/issue', 'bearer', {
+    response: reply(createSignInLinkResponseV1),
+    renderer: false,
+    credentials: ['code'],
+  }),
+  dismissRecoveryRequest: op('DELETE', '/v1/password/recovery/requests/{id}', 'bearer'),
+  putRecoveryInstructions: op('PUT', '/v1/password/recovery/instructions', 'bearer', { request: check(putRecoveryInstructionsRequestV1) }),
   setupRedeem: op('POST', '/v1/setup/redeem', 'none', { request: check(redeemSetupTokenRequestV1), response: reply(redeemSetupTokenResponseV1), renderer: false, credentials: token }),
   // The authenticator's seed and its otpauth URI: a second factor in the clear.
   totpEnroll: op('POST', '/v1/totp/enroll', 'bearer', { response: reply(totpEnrollmentV1), renderer: false, credentials: ['secret', 'uri'] }),

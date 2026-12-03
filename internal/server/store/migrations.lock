@@ -60,4 +60,8 @@
 60 agent_access_sweep v0.1.0-alpha.24
 61 dm_file_expiry unreleased
 62 channel_file_autoincrement unreleased
-63 principal_external_ref unreleased
+63 kept_operator_sign_in unreleased
+64 password_recovery_requests unreleased
+65 channel_posting unreleased
+66 password_recovery_codes unreleased
+67 principal_external_ref unreleased

@@ -116,10 +116,20 @@ func (s *suite) launchRelay(part, runtime, dir string, extra ...string) (*agent,
 		return nil, relaySocket{}, err
 	}
 	sock := relaySocket{path: filepath.Join(dir, "conch-adapter-relay.sock")}
-	if err := s.until("the relay's socket", 10*time.Second, func() (bool, error) {
-		_, err := os.Lstat(sock.path)
-		return err == nil, nil
+	// After a crash, the predecessor's socket can still be there while the
+	// new relay registers its session. Wait for the new relay to answer.
+	var lastErr error
+	if err := s.until("the relay's socket to serve its session", 10*time.Second, func() (bool, error) {
+		var own schema.SessionV1
+		if err := sock.call(http.MethodGet, "/v1/session", nil, &own); err != nil {
+			lastErr = err
+			return false, nil //nolint:nilerr // keep polling and report the last error if the wait expires
+		}
+		return own.ID == a.session, nil
 	}); err != nil {
+		if lastErr != nil {
+			err = fmt.Errorf("%w (last relay error: %w)", err, lastErr)
+		}
 		return nil, relaySocket{}, err
 	}
 	return a, sock, nil

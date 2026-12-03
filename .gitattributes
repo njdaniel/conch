@@ -1,0 +1,2 @@
+# Git Bash runs this script in the Windows desktop workflow.
+scripts/quarantine.sh text eol=lf

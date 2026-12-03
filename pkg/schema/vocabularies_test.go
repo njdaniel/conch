@@ -168,6 +168,7 @@ var validators = map[string]func(string) bool{
 	"AudienceKind":             validOf[AudienceKind](),
 	"Capability":               validOf[Capability](),
 	"ChannelPermission":        validOf[ChannelPermission](),
+	"ChannelPosting":           validOf[ChannelPosting](),
 	"CredentialScope":          validOf[CredentialScope](),
 	"DiagnosticEventKind":      validOf[DiagnosticEventKind](),
 	"DiagnosticSocket":         validOf[DiagnosticSocket](),

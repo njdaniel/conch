@@ -377,6 +377,14 @@ func coreMatrixRows() []row {
 			probe: func(_ *world, s subject) probe {
 				return post("/v1/password/reset", schema.ResetPasswordRequestV1{Code: s.name, Password: proberPassword})
 			}},
+		{route: "GET /v1/password/recovery/codes", what: "reads only the count for her own recovery code set",
+			own: true, withoutPassword: answer{http.StatusForbidden, schema.ErrorCodeOwnSignInRequired},
+			probe: func(*world, subject) probe { return get(recoveryCodesPath) }},
+		{route: "POST /v1/password/recovery/codes", what: "tries to replace her recovery code set without a fresh proof",
+			want:         answer{http.StatusForbidden, schema.ErrorCodeOwnSignInRequired},
+			withPassword: answer{http.StatusForbidden, schema.ErrorCodeReauthRequired},
+			probe:        func(*world, subject) probe { return post(recoveryCodesPath, nil) }},
+		recoveryCodeRefusalRow(),
 		{route: "PUT /v1/password/mine", what: "changes her password with a wrong guess at the current one",
 			want:         answer{http.StatusConflict, schema.ErrorCodePasswordNotSet},
 			withPassword: answer{http.StatusUnauthorized, schema.ErrorCodeAuthFailed},
@@ -402,6 +410,16 @@ func coreMatrixRows() []row {
 		byChannel("POST /v2/channels/{channel}/messages", "posts to A's channel (v2)", func(_ *world, s subject) probe {
 			return post("/v2/channels/"+s.name+"/messages", schema.PostMessageRequestV2{Body: "hello"})
 		}),
+		{route: "POST /v2/channels/{channel}/messages", what: "posts to A's private announcement channel",
+			pick: func(w *world) subject {
+				return subject{kind: "channel", id: w.a.announcement.ID, name: w.a.announcement.Name}
+			},
+			probe: func(_ *world, s subject) probe {
+				return post("/v2/channels/"+s.name+"/messages", schema.PostMessageRequestV2{Body: "announcement probe"})
+			},
+			want:  channelNotFound,
+			after: func(w *world, _ api) error { return w.checkAnnouncementUnwritten() },
+		},
 		byChannel("GET /v2/channels/{channel}/messages", "reads A's channel (v2)", func(_ *world, s subject) probe { return get("/v2/channels/" + s.name + "/messages") }),
 		{route: "GET /v2/channels/{channel}/messages", what: "reads A's thread in A's channel", pick: aChannel, want: channelNotFound,
 			probe: func(w *world, s subject) probe {
@@ -874,6 +892,29 @@ func coreMatrixRows() []row {
 			return put("/v1/invites/settings", schema.InviteSettingsV1{Paused: true})
 		}),
 
+		// Recovery submissions give the same acknowledgment for an A member
+		// and an unknown name. Only an operator can reach the queue.
+		{route: "POST /v1/password/recovery/requests", what: "requests password recovery for an A member", pick: aMemberName,
+			own: true,
+			probe: func(_ *world, s subject) probe {
+				return post("/v1/password/recovery/requests", schema.RequestPasswordRecoveryV1{Name: s.name})
+			}},
+		own("GET /v1/password/recovery/instructions", "reads the public recovery instructions", func(*world, subject) probe {
+			return get("/v1/password/recovery/instructions")
+		}),
+		operator("GET /v1/password/recovery/requests", "lists pending recovery requests", nil, func(*world, subject) probe {
+			return get("/v1/password/recovery/requests")
+		}),
+		operator("POST /v1/password/recovery/requests/{id}/issue", "tries to issue a recovery reset link", nil, func(*world, subject) probe {
+			return post("/v1/password/recovery/requests/1/issue", nil)
+		}),
+		operator("DELETE /v1/password/recovery/requests/{id}", "tries to dismiss a recovery request", nil, func(*world, subject) probe {
+			return del("/v1/password/recovery/requests/1")
+		}),
+		operator("PUT /v1/password/recovery/instructions", "tries to set the public recovery instructions", nil, func(*world, subject) probe {
+			return put("/v1/password/recovery/instructions", schema.PutRecoveryInstructionsRequestV1{})
+		}),
+
 		// Sign-in links (issue #493): an operator's.
 		operator("POST /v1/principals/{id}/sign-in-links", "makes a sign-in link for an A member", aMember, func(_ *world, s subject) probe {
 			return post("/v1/principals/"+id(s.id)+"/sign-in-links", schema.CreateSignInLinkRequestV1{})
@@ -1021,8 +1062,19 @@ func (w *world) send(a api, p probe) (result, error) {
 		}
 		raw, contentType = encoded, "application/json"
 	}
-	status, body, header, err := a.requestWith(p.method, p.path, contentType, raw, p.headers)
-	return result{status: status, body: body, header: header}, err
+	request := func() (result, error) {
+		status, body, header, err := a.requestWith(p.method, p.path, contentType, raw, p.headers)
+		return result{status: status, body: body, header: header}, err
+	}
+	if p.method == http.MethodPost && (p.path == recoveryCodesPath+"/redeem" || p.path == "/v1/password/reset") {
+		// These attempts spend the caller address's redemption allowance.
+		// Keep the prober's credential, but do not share that allowance with
+		// the other matrix rows or another prober.
+		a.addr = w.newAddr()
+		res, _, _, err := w.retryEntry(a, p.method, p.path, request)
+		return res, err
+	}
+	return request()
 }
 
 // runMatrix runs every row as prober and returns how many requests it made.
@@ -1259,6 +1311,51 @@ func (w *world) checkOnBehalf(got result) error {
 	walk(doc)
 	if len(wrong) > 0 {
 		return fmt.Errorf("the request succeeded acting as someone else: %s (the caller is %d)", strings.Join(wrong, ", "), w.prober.id)
+	}
+	return nil
+}
+
+// privateAnnouncementA prepares a private target while B's sockets are open.
+// Only a joined member should learn the posting policy, on a refused write.
+func (w *world) privateAnnouncementA() error {
+	manager, ordinary := w.a.people[0], w.a.people[1]
+	req := schema.CreateChannelRequestV1{Name: w.aName("announcement"), Visibility: schema.ChannelPrivate}
+	var created schema.CreateChannelResponseV1
+	if err := manager.api.call(http.MethodPost, "/v1/channels", req, &created); err != nil {
+		return err
+	}
+	w.a.announcement = created.Channel
+	channel := created.Channel
+	w.marks.str("A's announcement channel name", channel.Name)
+	w.marks.id("channel", "A's announcement channel id", channel.ID)
+	member := ch(subject{name: channel.Name}) + "/members/" + id(ordinary.id)
+	if err := w.op.call(http.MethodPut, member, nil, nil); err != nil {
+		return err
+	}
+	mode := schema.ChannelPostingManagers
+	settings := "/v1/channels/" + id(channel.ID) + "/settings"
+	if err := w.op.call(http.MethodPut, settings, schema.ChannelSettingsRequestV1{Posting: &mode}, nil); err != nil {
+		return err
+	}
+	attempt := post("/v2/channels/"+channel.Name+"/messages", schema.PostMessageRequestV2{Body: "announcement probe"})
+	got, err := w.send(ordinary.api, attempt)
+	if err != nil {
+		return err
+	}
+	if _, err := checkAnswer(got, answer{http.StatusForbidden, schema.ErrorCodeChannelAnnouncementOnly}); err != nil {
+		return err
+	}
+	return w.checkAnnouncementUnwritten()
+}
+
+func (w *world) checkAnnouncementUnwritten() error {
+	path := "/v2/channels/" + w.a.announcement.Name + "/messages"
+	var history schema.ListMessagesResponseV2
+	if err := w.a.people[0].api.call(http.MethodGet, path, nil, &history); err != nil {
+		return err
+	}
+	if len(history.Messages) != 0 {
+		return fmt.Errorf("a refused announcement probe wrote %d messages", len(history.Messages))
 	}
 	return nil
 }

@@ -217,12 +217,13 @@ func TestReactionConstants(t *testing.T) {
 	// Every scalar the web client is generated with is here, with the value
 	// it has.
 	want := map[string]any{
-		"EMOJI_VERSION":                EmojiVersion,
-		"MAX_REACTION_KEY_BYTES":       MaxReactionKeyBytes,
-		"MAX_REACTION_KEY_CODE_POINTS": MaxReactionKeyCodePoints,
-		"MAX_REACTION_BATCH_MESSAGES":  MaxReactionBatchMessages,
-		"DEFAULT_REACTOR_LIMIT":        DefaultReactorLimit,
-		"MAX_REACTOR_LIMIT":            MaxReactorLimit,
+		"MAX_RECOVERY_INSTRUCTIONS_BYTES": MaxRecoveryInstructionsBytes,
+		"EMOJI_VERSION":                   EmojiVersion,
+		"MAX_REACTION_KEY_BYTES":          MaxReactionKeyBytes,
+		"MAX_REACTION_KEY_CODE_POINTS":    MaxReactionKeyCodePoints,
+		"MAX_REACTION_BATCH_MESSAGES":     MaxReactionBatchMessages,
+		"DEFAULT_REACTOR_LIMIT":           DefaultReactorLimit,
+		"MAX_REACTOR_LIMIT":               MaxReactorLimit,
 		// Message editing (issue #845).
 		"MESSAGE_EDIT_WINDOW_SECONDS": MessageEditWindowSeconds,
 		"MAX_MESSAGE_EDITS":           MaxMessageEdits,

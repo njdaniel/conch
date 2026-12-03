@@ -644,6 +644,181 @@ async fn leave_then_the_end_of_input_in_the_same_tick_lets_the_room_close_finish
     assert_eq!(last.reason, Some(VoiceControlReason::Left));
 }
 
+/// Issue #2449: a full reconnect may already be closing the old SDK session. Leave must not
+/// race that close and exit before either close has told LiveKit; it waits for the settled
+/// room, then for that room's close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_during_sdk_reconnect_waits_for_the_settled_room_and_its_close() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !rig.has_ended(),
+        "Leave finished while the SDK was reconnecting"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 0, "the reconnect was raced");
+    assert_eq!(
+        rig.sdk.closed(),
+        0,
+        "Leave was sent before the reconnect settled"
+    );
+
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(
+        rig.sdk.closed(),
+        1,
+        "the settled room close was not awaited"
+    );
+    let last = rig.state().unwrap();
+    assert_eq!(last.phase, VoiceControlPhase::Stopped);
+    assert_eq!(last.reason, Some(VoiceControlReason::Left));
+}
+
+/// The SDK can already own the engine before the session reads `Reconnecting`: the live room
+/// state, not only the event history, must hold Leave until the reconnect has settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_checks_the_live_room_state_when_the_reconnect_event_was_not_seen() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    rig.sdk.restart_without_event();
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !rig.has_ended(),
+        "Leave raced a reconnect known only through the live room state"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 0);
+
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(rig.sdk.closed(), 1, "the settled close did not send Leave");
+}
+
+/// Leave closes capture and disables the microphone before the reconnect wait. The SDK's
+/// republish enables it again even though it is muted; the wait disables it again at once,
+/// and neither side of that republish hands another frame to the track.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_never_transmits_while_waiting_even_across_a_republish() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    let asked = Instant::now();
+    let disabled = rig.sdk.count(Call::Disable);
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    let gate = Duration::from_millis(conch_voice_api::VOICE_CONTROL_GATE_SHUT_MS);
+    within(gate, asked, || {
+        rig.sdk.is_muted() && !rig.sdk.is_enabled() && rig.sdk.count(Call::Disable) > disabled
+    })
+    .await;
+    let capture = Duration::from_millis(conch_voice_api::VOICE_CONTROL_CAPTURE_STOP_MS);
+    within(capture, asked, || rig.mic_closed() >= 1).await;
+    let sent = rig.sdk.frames();
+    let leaked = rig.sdk.frames_while_muted();
+
+    let disabled = rig.sdk.count(Call::Disable);
+    rig.sdk.republish();
+    within(gate, Instant::now(), || {
+        !rig.sdk.is_enabled() && rig.sdk.count(Call::Disable) > disabled
+    })
+    .await;
+    assert!(rig.sdk.is_muted());
+    assert!(
+        !rig.has_ended(),
+        "the reconnect wait ended at the republish"
+    );
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        rig.sdk.frames(),
+        sent,
+        "a frame reached the track after Leave"
+    );
+    assert_eq!(rig.sdk.frames_while_muted(), leaked);
+
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert!(!rig.sdk.is_enabled());
+    assert_eq!(rig.sdk.frames(), sent);
+    assert_eq!(rig.sdk.frames_while_muted(), leaked);
+}
+
+/// Settling at 1.2 s and a close that needs another 1.2 s must not get 2.4 s: the close is
+/// cut at their shared 2 s deadline, strictly before the 2.5 s stdin-EOF watchdog exit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_settle_and_close_share_one_deadline_inside_the_owner_loss_watchdog() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    rig.sdk.close_takes(Duration::from_millis(1200));
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    let asked = Instant::now();
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    let exited = asked.elapsed();
+    assert!(
+        exited >= conch_voice::managed::ROOM_LIMIT,
+        "ended early: {exited:?}"
+    );
+    assert!(
+        exited < Duration::from_millis(VOICE_CONTROL_OWNER_LOSS_EXIT_MS),
+        "the owner-loss watchdog window was exceeded: {exited:?}"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(rig.sdk.closed(), 0, "close received a second full budget");
+}
+
+/// A reconnect that never settles does not hold Leave open: after the bounded settle wait,
+/// the room close still runs to its end before the helper reports stopped.
+/// At the shared deadline the fake still owns the engine, so its close returns before sending
+/// Leave; the bound and the attempted close are what this case checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_during_a_reconnect_that_never_settles_is_bounded_and_closes() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    let asked = Instant::now();
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
+    let exited = asked.elapsed();
+    assert!(
+        exited >= conch_voice::managed::ROOM_LIMIT,
+        "ended early: {exited:?}"
+    );
+    assert!(
+        exited < Duration::from_millis(VOICE_CONTROL_LEAVE_EXIT_MS),
+        "ended late: {exited:?}"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(
+        rig.sdk.closed(),
+        0,
+        "a reconnecting SDK returned before sending Leave"
+    );
+}
+
 /// The end of input with no `leave` is owner loss: the room step is cut at 1 s, the
 /// abandoned leave is logged, and the process ends within the owner-loss bound.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

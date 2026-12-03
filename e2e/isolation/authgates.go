@@ -233,6 +233,14 @@ func (w *world) memberResetRace() (timing, error) {
 	if err := s1.api.call(http.MethodPost, "/v1/reauth", schema.ReauthRequestV1{Password: joinPassword}, nil); err != nil {
 		return timing{}, err
 	}
+	codes, err := w.makeRecoveryCodes(s1.api)
+	if err != nil {
+		return timing{}, err
+	}
+	if err := w.checkRecoveryCodeRefusal(w.newcomer("a recovery code with another account name"), w.p.pia.name+"-other", codes[0], resetPassword); err != nil {
+		return timing{}, err
+	}
+
 	var device schema.CreateSignInLinkResponseV1
 	if err := s1.api.call(http.MethodPost, "/v1/sign-in-links/mine", schema.CreateDeviceLinkRequestV1{Label: "pia's phone"}, &device); err != nil {
 		return timing{}, err
@@ -261,16 +269,13 @@ func (w *world) memberResetRace() (timing, error) {
 	w.h.secret("pia's reset link", reset.Code)
 
 	// The reset, a sign-in with the old password and the device link's
-	// redemption, at once. A reset that succeeds spends the server-wide
-	// redemption allowance, which this run's newcomers have been spending,
-	// so it may be told to wait (entry): the sockets are timed from the
-	// request that was answered.
+	// redemption, at once. The reset and device link spend from their
+	// respective server-wide budgets and may be told to wait (entry). The
+	// sockets are timed from the request that was answered.
 	t := timing{what: "a member's password reset, racing a sign-in with the old password and a device link"}
-	// The redemption and the reset each spend a place under the server-wide
-	// limit when they succeed, which the phase's joins have just used up. It
-	// gives back one place every three seconds (twenty a minute,
-	// invite_limits.go), so after raceRefill both have one and race at once
-	// rather than one after the other; a wait there is said all the same.
+	// Each budget gives back one place every three seconds (twenty a
+	// minute, invite_limits.go). Allow both budgets to refill enough for
+	// the two redemptions to race. The entry helper reports any later wait.
 	if err := sleepUntil(time.Now().Add(raceRefill)); err != nil {
 		return timing{}, err
 	}
@@ -334,6 +339,13 @@ func (w *world) memberResetRace() (timing, error) {
 	if linkWaited > 0 || resetWaited > 0 {
 		t.what += fmt.Sprintf(" (not a race this run: the device link waited %s and the reset %s for the server-wide limit)", linkWaited, resetWaited)
 	}
+	if err := checkRecoveryCodeDeadCredential(s1.api); err != nil {
+		return t, err
+	}
+	if err := w.checkRecoveryCodeRefusal(s1.api, s1.name, codes[0], anotherPassword); err != nil {
+		return t, err
+	}
+
 	if err := w.dead("a credential made before pia's reset", s1.token, loginTok, linkTok); err != nil {
 		return t, err
 	}
@@ -479,10 +491,15 @@ func (w *world) operatorSetup(a api, token string, auth *authenticator) error {
 }
 
 // operatorSignIn signs the operator in from a: the password earns a
-// challenge and nothing else; the code, from a, the session.
-func (w *world) operatorSignIn(a api, name string, id int64, auth *authenticator) (*member, error) {
+// challenge and nothing else; the code, from a, the session. A device
+// name opts in to a kept desktop sign-in.
+func (w *world) operatorSignIn(a api, name string, id int64, auth *authenticator, device string) (*member, error) {
+	req := schema.LoginRequestV1{Name: name, Password: operatorPassword}
+	if device != "" {
+		req.Client, req.Keep, req.DeviceName = schema.SignInClientDesktop, true, device
+	}
 	var first schema.LoginResponseV1
-	if err := a.call(http.MethodPost, "/v1/login", schema.LoginRequestV1{Name: name, Password: operatorPassword}, &first); err != nil {
+	if err := a.call(http.MethodPost, "/v1/login", req, &first); err != nil {
 		return nil, err
 	}
 	w.h.secret("an operator's challenge", first.Challenge)
@@ -501,9 +518,67 @@ func (w *world) operatorSignIn(a api, name string, id int64, auth *authenticator
 	if done.Next != schema.LoginNextSignedIn || done.Principal == nil || done.Principal.ID != id || done.Credential == nil {
 		return nil, fmt.Errorf("the operator's code answered %s", done.Next)
 	}
+	if device != "" && (done.Credential.Kept == nil || !*done.Credential.Kept || done.Credential.DeviceName != device) {
+		return nil, errors.New("the desktop opt-in did not issue a kept sign-in")
+	}
 	m := &member{name: name, id: id, token: done.Token, credID: done.Credential.ID, addr: a.addr, password: true}
 	m.api = w.as(m)
 	return m, nil
+}
+
+// keptOperatorRows exercises the kept credential on the existing auth
+// matrix routes before host recovery revokes it.
+func (w *world) keptOperatorRows(op *member, device string) error {
+	var who schema.WhoAmIResponseV1
+	if err := op.api.call(http.MethodGet, "/v1/whoami", nil, &who); err != nil {
+		return err
+	}
+	if who.Auth == nil || !who.Auth.Kept || who.Auth.RecentAuthUntil != nil {
+		return fmt.Errorf("kept credential restores with auth state %+v", who.Auth)
+	}
+	if err := op.api.call(http.MethodGet, "/v1/channels", nil, nil); err != nil {
+		return err
+	}
+	for _, row := range []struct {
+		method, path string
+		body         any
+		want         answer
+	}{
+		{http.MethodPost, "/v1/reauth", schema.ReauthRequestV1{Password: operatorPassword}, answer{http.StatusUnauthorized, schema.ErrorCodeAuthFailed}},
+		{http.MethodPut, "/v1/join/settings", schema.PutJoinSettingsRequestV1{JoinVoice: ptr(true)}, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired}},
+		{http.MethodPost, fmt.Sprintf("/v1/principals/%d/credentials", op.id), schema.CreateCredentialRequestV1{Label: "isolation-check"}, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired}},
+	} {
+		if err := refusedAs(op.api, row.method, row.path, row.body, row.want, "a kept operator sign-in with no recent proof"); err != nil {
+			return err
+		}
+	}
+	if err := recoveryCodeCount(op.api, schema.RecoveryCodeCount); err != nil {
+		return err
+	}
+	if err := refusedAs(op.api, http.MethodPost, recoveryCodesPath, nil, answer{http.StatusForbidden, schema.ErrorCodeReauthRequired},
+		"a kept operator generates recovery codes without a proof"); err != nil {
+		return err
+	}
+
+	var mine schema.ListOwnCredentialsResponseV1
+	if err := op.api.call(http.MethodGet, "/v1/credentials/mine", nil, &mine); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(mine.Credentials, func(c schema.OwnCredentialV1) bool {
+		return c.ID == op.credID && c.Current && c.Kept && c.DeviceName == device && c.Label == "Kept on "+device
+	}) {
+		return errors.New("kept operator sign-in is missing from Your sign-ins")
+	}
+	var notices schema.ListAccountNoticesResponseV1
+	if err := op.api.call(http.MethodGet, "/v1/notices/mine", nil, &notices); err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(notices.Notices, func(n schema.AccountNoticeV1) bool {
+		return n.Kind == schema.AccountNoticeKindOperatorSignInKept && n.DeviceName == device
+	}) {
+		return errors.New("kept operator sign-in notice is missing")
+	}
+	return nil
 }
 
 // operatorAuth is the operator's half. It returns the recovery's timing,
@@ -577,6 +652,13 @@ func (w *world) operatorAuth() (timing, error) {
 	if err := sess.api.call(http.MethodPut, "/v1/join/settings", change, nil); err != nil {
 		return timing{}, fmt.Errorf("the session changes the joining policy with the sign-in's proof: %w", err)
 	}
+	codes, err := w.makeRecoveryCodes(sess.api)
+	if err != nil {
+		return timing{}, err
+	}
+	if err := w.checkRecoveryCodeRefusal(sess.api, opName, codes[0], resetPassword); err != nil {
+		return timing{}, err
+	}
 	// The proof is the signed-in credential's alone: the session rotated
 	// from it has none, needs one on a sensitive route, and a code is good
 	// once.
@@ -644,6 +726,15 @@ func (w *world) operatorAuth() (timing, error) {
 		return timing{}, fmt.Errorf("the credential the script minted is %+v, want no proof and no idle bound", mw.Auth)
 	}
 
+	const device = "Isolation desktop"
+	kept, err := w.operatorSignIn(w.newcomer("the operator's desktop"), opName, opID, auth, device)
+	if err != nil {
+		return timing{}, err
+	}
+	if err := w.keptOperatorRows(kept, device); err != nil {
+		return timing{}, err
+	}
+
 	// Recovery on the host while the session holds sockets.
 	if err := w.op.call(http.MethodPut, fmt.Sprintf("/v1/channels/%s/members/%d", url.PathEscape(w.p.channel), opID), nil, nil); err != nil {
 		return timing{}, err
@@ -664,7 +755,7 @@ func (w *world) operatorAuth() (timing, error) {
 		return t, err
 	}
 	w.h.secret("a setup token", token)
-	if err := w.dead("a credential of the operator's from before the recovery", sess.token, script.token, minted.Token); err != nil {
+	if err := w.dead("a credential of the operator's from before the recovery", sess.token, script.token, minted.Token, kept.token); err != nil {
 		return t, err
 	}
 	// Until setup is done again, the password signs nobody in (design §9.8:
@@ -697,7 +788,7 @@ func (w *world) operatorAuth() (timing, error) {
 	if err := w.operatorSetup(again, token, auth); err != nil {
 		return t, err
 	}
-	op, err := w.operatorSignIn(again, opName, opID, auth)
+	op, err := w.operatorSignIn(again, opName, opID, auth, "")
 	if err != nil {
 		return t, err
 	}

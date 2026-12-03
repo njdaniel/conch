@@ -392,6 +392,15 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/password/mine", accessAuthenticated, hf(s.handleSetPassword)),
 		rt("PUT /v1/password/mine", accessAuthenticated, hf(s.handleChangePassword)),
 		rt("POST /v1/password/reset", accessExempt, hf(s.handleResetPassword)),
+		rt("GET /v1/password/recovery/codes", accessAuthenticated, hf(s.handleRecoveryCodeStatus)),
+		rt("POST /v1/password/recovery/codes", accessAuthenticated, hf(s.handleGenerateRecoveryCodes)),
+		rt("POST /v1/password/recovery/codes/redeem", accessExempt, hf(s.handleRedeemRecoveryCode)),
+		rt("POST /v1/password/recovery/requests", accessExempt, hf(s.handleRequestPasswordRecovery)),
+		rt("GET /v1/password/recovery/instructions", accessExempt, hf(s.handleGetRecoveryInstructions)),
+		rt("GET /v1/password/recovery/requests", accessPermission, hf(s.handleListRecoveryRequests)).needs(schema.PermActAsMembers),
+		rt("POST /v1/password/recovery/requests/{id}/issue", accessPermission, hf(s.handleIssueRecoveryResetLink)).needs(schema.PermActAsMembers),
+		rt("DELETE /v1/password/recovery/requests/{id}", accessPermission, hf(s.handleDismissRecoveryRequest)).needs(schema.PermActAsMembers),
+		rt("PUT /v1/password/recovery/instructions", accessPermission, hf(s.handlePutRecoveryInstructions)).needs(schema.PermChangeServerSettings),
 		rt("POST /v1/reauth", accessAuthenticated, hf(s.handleReauth)),
 		// Operator administration of invites (issue #438): who joined through
 		// an invite, disabling them or everyone a person invited, the right to
@@ -517,6 +526,8 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
 	"POST /v1/principals/{id}/sign-in-links":                       reauthAlways,
+	"POST /v1/password/recovery/requests/{id}/issue":               reauthAlways,
+	"PUT /v1/password/recovery/instructions":                       reauthAlways,
 	// Guest entry (issue #710): opening or closing joining to guests, and
 	// ending visits, one or in bulk.
 	"PUT /v1/join/settings":    reauthAlways,

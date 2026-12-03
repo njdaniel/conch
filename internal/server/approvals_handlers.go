@@ -32,7 +32,8 @@ func writeApprovalNotFound(w http.ResponseWriter) {
 // With an authenticated caller (issue #92) the requester is the caller — a
 // requester_id naming anyone else is refused — and the caller must be a member
 // of the target channel. The audit actor is therefore the authenticated
-// principal. With no caller (AuthOff) the body is trusted as before.
+// principal. With no caller (AuthOff) the body supplies the requester ID.
+// Announcement channels require a requester with posting rights.
 func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var req schema.CreateApprovalRequestV1
@@ -100,6 +101,7 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		Deadline:    req.Deadline.Time(),
 		Quorum:      quorum,
 		Escalation:  req.EscalationTarget,
+		Origin:      requestPostingOrigin(r),
 	})
 	if errors.Is(err, approvals.ErrInvalid) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
@@ -108,6 +110,14 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, store.ErrChannelArchived) {
 		// Nothing was written and nobody was told (issue #1296).
 		writeError(w, http.StatusConflict, errChannelArchived.Code, errChannelArchived.Message)
+		return
+	}
+	if errors.Is(err, store.ErrNotChannelMember) {
+		writeApprovalChannelNotFound(w)
+		return
+	}
+	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
+		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 		return
 	}
 	if err != nil {
@@ -313,10 +323,14 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 	caller, authed := callerFrom(ctx)
 	if authed {
 		decide = s.approvals.DecideAsMember
-		// The deciding transaction refuses an act-as credential (issue #2287).
-		if credID, ok := credentialIDFrom(ctx); ok {
-			ctx = store.WithDecidingCredential(ctx, credID)
+		// The deciding transaction checks the credential's provenance (issue
+		// #2287) and any recent-auth proof needed for a gated action.
+		credID, ok := credentialIDFrom(ctx)
+		if !ok {
+			writeUnauthenticated(w)
+			return
 		}
+		ctx = store.WithDecidingCredential(ctx, credID, s.now)
 	}
 	decision, resolution, err := decide(ctx, approvalID, req.PrincipalID, req.OptionID, req.Reason)
 	switch {
@@ -328,6 +342,9 @@ func (s *Server) handleCastDecision(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, store.ErrDecisionNeedsPermission):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "this approval gates an action you may not take yourself; only someone who holds its permission can decide it")
+		return
+	case errors.Is(err, store.ErrReauthRequired):
+		s.denyRecentAuth(w, r, caller)
 		return
 	case errors.Is(err, store.ErrSelfDecision):
 		s.denyForbidden(w, r, caller, schema.ErrorCodeDecisionNotPermitted, "you requested this approval, so someone else must decide it")

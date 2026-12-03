@@ -3,15 +3,16 @@
 // storage it starts off, and the reason appears when the person asks to keep
 // their sign-in. Check again retries a skipped saved sign-in and can offer
 // Quit Conch if it needs a new process to use the keyring.
-// The operator rule stays visible. No password passes through here, and
-// nothing is stored by the page.
+// The operator rule stays visible. The operator's choice appears on the code
+// step with protected storage and starts unchecked. No password passes
+// through here, and nothing is stored by the page.
 import { useEffect, useState } from 'react';
 
 import { bridge } from '../access';
 import type { ProfilesView } from '../bridge';
 import { canRetryRestore, keepLine, keepText } from './text';
 
-export function KeepSignIn() {
+export function KeepSignIn({ operator = false, checking = false }: { readonly operator?: boolean; readonly checking?: boolean } = {}) {
   const [view, setView] = useState<ProfilesView | null>(null);
   const [busy, setBusy] = useState(false);
   // The person's click, shown at once until main's answer (its view) says
@@ -59,32 +60,36 @@ export function KeepSignIn() {
   const help = view.keepHelp;
   return (
     <div className="keep-signin">
-      <label>
-        <input
-          type="checkbox"
-          name="keep-signed-in"
-          checked={keep}
-          disabled={busy}
-          aria-describedby="keep-signin-status"
-          onChange={(event) => {
-            const keep = event.currentTarget.checked;
-            const b = bridge();
-            if (b === undefined || busy) return;
-            setClicked(keep);
-            void ask(() => b.profileKeep(keep));
-          }}
-        />
-        {keepText.label}
-      </label>
+      {operator && !kept ? null : (
+        <label>
+          <input
+            type="checkbox"
+            name="keep-signed-in"
+            checked={operator ? undefined : keep}
+            disabled={busy || checking}
+            aria-describedby="keep-signin-status"
+            onChange={operator ? undefined : (event) => {
+              const keep = event.currentTarget.checked;
+              const b = bridge();
+              if (b === undefined || busy) return;
+              setClicked(keep);
+              void ask(() => b.profileKeep(keep));
+            }}
+          />
+          {keepText.label}
+        </label>
+      )}
       <p id="keep-signin-status" className="hint" role="status" aria-label="Staying signed in">
-        {keepLine(view.storage, view.platform, keep)} {keepText.operator}
+        {operator
+          ? (kept ? keepText.operatorProtected : keepText.operatorUnavailable)
+          : `${keepText.member} ${keepLine(view.storage, view.platform, keep)} ${keepText.operator}`}
       </p>
       {view.notice === 'restart-for-keyring' ? (
         <>
           <p id="keep-signin-restart" className="hint">{keepText.restartHelp}</p>
           <button
             type="button"
-            disabled={busy}
+            disabled={busy || checking}
             aria-describedby="keep-signin-restart"
             onClick={() => {
               void bridge()?.keyringQuit().catch(() => undefined);
@@ -93,10 +98,10 @@ export function KeepSignIn() {
             {keepText.restart}
           </button>
         </>
-      ) : (!kept && keep) || canRetryRestore(view.notice) ? (
+      ) : (!kept && (keep || operator)) || canRetryRestore(view.notice) ? (
         <button
           type="button"
-          disabled={busy}
+          disabled={busy || checking}
           onClick={() => {
             const b = bridge();
             if (b !== undefined) void ask(() => b.storageRetry());
@@ -105,7 +110,7 @@ export function KeepSignIn() {
           {keepText.retry}
         </button>
       ) : null}
-      {help === null || (!kept && !keep) ? null : (
+      {help === null || (!kept && (!keep || operator)) ? null : (
         <a className="hint" href={help} target="_blank" rel="noopener noreferrer">
           {keepText.help}
         </a>

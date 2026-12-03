@@ -20,6 +20,7 @@ import type { WhoAmIResponseV1 } from '../schema/principal';
 // in; setupSkipped is the same with no authenticator (ADR-012).
 export type AuthNotice =
   | 'sessionEnded'
+  | 'keptSessionEnded'
   | 'codeOver'
   | 'setupDone'
   | 'setupSkipped'
@@ -48,11 +49,12 @@ export type AuthState =
   // line is why the last one was refused.
   | { readonly phase: 'code'; readonly name: string; readonly until: string; readonly checking: boolean; readonly line?: string }
   | { readonly phase: 'operatorWarning'; readonly principal: WhoAmIResponseV1 }
+  | { readonly phase: 'signInComplete'; readonly principal: WhoAmIResponseV1; readonly line: string }
   | { readonly phase: 'signedIn'; readonly principal: WhoAmIResponseV1 };
 
 export type AuthAction =
   | { readonly type: 'submit' }
-  | { readonly type: 'verified'; readonly principal: WhoAmIResponseV1; readonly own?: boolean }
+  | { readonly type: 'verified'; readonly principal: WhoAmIResponseV1; readonly own?: boolean; readonly completion?: string }
   // held: on restore, an operator credential found kept to last, taken out of
   // storage and held back for the warning (issue #439).
   | { readonly type: 'held'; readonly principal: WhoAmIResponseV1 }
@@ -87,6 +89,9 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
     case 'submit':
       return state.phase === 'signedOut' ? { phase: 'checking' } : state;
     case 'verified':
+      if (action.completion !== undefined && (state.phase === 'checking' || (state.phase === 'code' && state.checking))) {
+        return { phase: 'signInComplete', principal: action.principal, line: action.completion };
+      }
       // The code's step is the operator's own sign-in, a password and a
       // code: no warning, which is for a script's credential (issue #714).
       if (state.phase === 'code' && state.checking) return { phase: 'signedIn', principal: action.principal };
@@ -123,7 +128,7 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
     case 'recheck':
       return state.phase === 'checking' || state.phase === 'signedOut' ? { phase: 'restoring' } : state;
     case 'continue':
-      return state.phase === 'operatorWarning' ? { phase: 'signedIn', principal: state.principal } : state;
+      return state.phase === 'operatorWarning' || state.phase === 'signInComplete' ? { phase: 'signedIn', principal: state.principal } : state;
     case 'signOut':
       return signedOut(action.notice ?? null);
     case 'unauthorized':
@@ -132,8 +137,10 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
       if (state.phase === 'signedIn' && visitOf(state.principal) !== null) return signedOut('visitEnded');
       // An operator's session ends by its bounds (issue #714): that is what
       // the operator is told, and how to come back.
-      if (state.phase === 'signedIn' && operatorSession(state.principal)) return signedOut('sessionEnded');
-      return state.phase === 'signedIn' || state.phase === 'operatorWarning' ? signedOut('expired') : state;
+      if (state.phase === 'signedIn' && operatorSession(state.principal)) {
+        return signedOut(state.principal.auth?.kept === true ? 'keptSessionEnded' : 'sessionEnded');
+      }
+      return state.phase === 'signedIn' || state.phase === 'operatorWarning' || state.phase === 'signInComplete' ? signedOut('expired') : state;
     case 'renamed':
       return state.phase === 'signedIn' ? { phase: 'signedIn', principal: { ...state.principal, name: action.name } } : state;
     case 'refreshed':
@@ -144,6 +151,7 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
 const lines: Record<AuthNotice, string> = {
   sessionEnded:
     'Your operator sign-in has ended. It lasts twelve hours at most, and ends after an hour without use. Sign in again with your password and a code. Anything you were typing is kept for when you are back.',
+  keptSessionEnded: 'Your kept operator sign-in has ended. Sign in again with your password and a code.',
   codeOver: 'That sign-in took too long, or had too many codes that were not right. Sign in again with your name and password.',
   setupDone: 'Setup is complete. Sign in with your name, your password and a code from your authenticator app.',
   setupSkipped: 'Setup is complete. Sign in with your name and your password.',
@@ -180,5 +188,5 @@ export function operatorSession(who: WhoAmIResponseV1): boolean {
 // ended (issue #714): when the credential stopped working rather than the
 // person signing out, so it is there again if they sign back in.
 export function keptAcross(notice: AuthNotice | null): boolean {
-  return notice === 'expired' || notice === 'sessionEnded';
+  return notice === 'expired' || notice === 'sessionEnded' || notice === 'keptSessionEnded';
 }
