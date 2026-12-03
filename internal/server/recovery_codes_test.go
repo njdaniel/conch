@@ -398,6 +398,25 @@ func TestRecoveryCodeRefusalAuditsFoldedNameWithoutSecrets(t *testing.T) {
 	}
 }
 
+func TestRecoveryCodeRefusalsDoNotThinInviteAudit(t *testing.T) {
+	f := newRecoveryFixture(t)
+	req := schema.RedeemRecoveryCodeRequestV1{Code: unknownRecoveryCode, Password: newAlicePassword}
+	// The fixture holds the clock fixed. Fill the named slots and use up
+	// the overflow bucket's initial unthinned rows in the same window.
+	for i := range maxDenialKinds + thinAfter {
+		req.Name = fmt.Sprintf("unregistered-%d", i)
+		assertErrorBody(t, redeemRecoveryCode(t, f.loginFixture, req, ""), http.StatusNotFound, schema.ErrorCodeRecoveryCodeInvalid)
+	}
+	assertErrorBody(t, f.redeemWithPassword(t, fakeInviteCode, "someone"), http.StatusNotFound, schema.ErrorCodeInviteInvalid)
+	rows := auditRows(t, f.authFixture, auditInviteRedeemRefused)
+	if len(rows) != 1 {
+		t.Fatalf("invite refusal audit rows = %d, want 1", len(rows))
+	}
+	if want := "reason=invite_invalid count=1"; rows[0].Detail != want {
+		t.Errorf("invite refusal audit detail = %q, want %q", rows[0].Detail, want)
+	}
+}
+
 func TestRecoveryCodeSharesResetLinkAddressBudget(t *testing.T) {
 	f := newRecoveryFixture(t)
 	f.srv.setInviteLimits(defaultInviteLimits())
