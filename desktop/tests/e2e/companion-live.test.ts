@@ -56,6 +56,7 @@ import { targetOf } from '../../main/api/target.ts';
 import { Session } from '../../main/api/session.ts';
 import { Companion } from '../../main/voice/companion.ts';
 import { ShareAllowance } from '../../main/share-allowance.ts';
+import { expectNoLeakedTokens } from './log-safety.ts';
 import { absent, absentSoon, closeOwners, eventually, inRoom, note, onlyOnce, owner, sleep, world, type Owner, type Who } from './support.ts';
 
 // ---------------------------------------------------------------- the world
@@ -460,13 +461,9 @@ async function askWithoutClick(a: Desk): Promise<{ capture: string; grant: unkno
 async function startShare(a: Desk): Promise<void> {
   if (a.page === null) await a.open();
   await a.share();
-  try {
-    await eventually(async () => (await a.facts()).share === 'sharing', 45_000, 'the companion to be sharing');
-  } catch (error) {
-    // What the page and main said, for finding why (no token is in any of it).
-    const said = JSON.stringify({ facts: await a.facts(), main: a.logs, claims: a.claims, page: a.consoleLines.slice(-40) });
-    throw new Error(`${error instanceof Error ? error.message : 'failed'}: ${said}`);
-  }
+  // The timeout names its step and limit; captured page and main text stays
+  // out of public CI failures.
+  await eventually(async () => (await a.facts()).share === 'sharing', 45_000, 'the companion to be sharing');
 }
 
 // ------------------------------------------------------------------- tests
@@ -552,9 +549,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
 
     // No token appears in a line this test captured.
     const lines = [...a.logs, ...a.consoleLines, ...a.owner.logs.map((l) => l.line), ...w.consoleLines];
-    for (const secret of [world.a.token, v.token, ...a.grants]) {
-      expect(lines.filter((l) => l.includes(secret)), 'a token in a captured log or console line').toEqual([]);
-    }
+    expectNoLeakedTokens(lines, [world.a.token, v.token, ...a.grants]);
     note('share, watch and no voice held');
   });
 
@@ -575,7 +570,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     const readout = await a.readout();
     expect(readout.asked).toBe('Asked 1080p · 60 fps');
     expect(readout.sending, 'the companion’s stats give a Sending line').toMatch(/^\d+×\d+ · \d+ fps/);
-    note(`1080p60 readout: ${readout.asked}; Sending ${readout.sending ?? 'none'}`);
+    note('1080p60 readout checked');
   });
 
   // Issue #1512 (voice-multi-share.md §7.4, §11.6): two desktops in one room,
@@ -625,7 +620,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
       // no voice, no camera, nothing of this person's own (p<id> or
       // p<id>.screen).
       const taken = facts.publications.filter((p) => !p.local && p.subscribed);
-      expect(taken.every((p) => p.who === idOf(other, '.screen') && (p.source === 'screen_share' || p.source === 'screen_share_audio')), JSON.stringify(taken)).toBe(true);
+      expect(taken.every((p) => p.who === idOf(other, '.screen') && (p.source === 'screen_share' || p.source === 'screen_share_audio')), `subscribed=${String(taken.length)} kinds=${taken.map((p) => p.kind).join(',')}`).toBe(true);
       expect(taken.filter((p) => p.who.startsWith(idOf(own))), 'none of this person\'s own tracks').toEqual([]);
       expectNoVoice(facts, 'while watching');
     };
@@ -731,7 +726,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
       expect(a.ends).toContain('leave');
       completed('companionAssertions');
       // #1685: a lost Leave can leave a roughly 21 s ghost. Keep the shorter
-      // polling window and include the helper's redacted diagnostics on failure.
+      // polling window and keep the helper's diagnostics out of failures.
       step = 'polling for p<A> to be gone';
       const pollStarted = Date.now();
       const gone = await absentSoon(world.a);
