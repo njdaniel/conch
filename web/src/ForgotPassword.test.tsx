@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SignIn } from './SignIn';
 import type { RecoveryInstructionsV1 } from './schema/generated';
@@ -94,7 +94,7 @@ describe('Forgot password', () => {
     fireEvent.change(screen.getByLabelText('Type it again'), { target: { value: password } });
     fireEvent.click(screen.getByRole('button', { name: 'Reset password' }));
     const done = await screen.findByRole('heading', { name: 'Password reset' });
-    expect(document.activeElement).toBe(done);
+    await waitFor(() => { expect(document.activeElement).toBe(done); });
     expect(seen).toHaveBeenCalledExactlyOnceWith({
       method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify(body), redirect: 'error', cache: 'no-store', credentials: 'omit',
