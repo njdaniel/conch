@@ -1,5 +1,5 @@
 // The channel list and which channel is open.
-import type { ChannelV0, ChannelVisibility } from '../schema/channel';
+import type { ChannelPosting, ChannelV0, ChannelVisibility } from '../schema/channel';
 
 export interface ChannelsState {
   readonly channels: readonly ChannelV0[];
@@ -42,6 +42,7 @@ export type ChannelsAction =
       readonly id: number;
       readonly visibility: ChannelVisibility | undefined;
       readonly default: boolean | undefined;
+      readonly posting?: ChannelPosting | undefined;
       readonly archivedAt?: string | undefined;
     }
   // The caller's manager grant in one channel, from its accepted member list.
@@ -121,7 +122,8 @@ export function channelsReducer(state: ChannelsState, action: ChannelsAction): C
       if (held === undefined) return state;
       const visibility = action.visibility ?? held.visibility;
       const isDefault = action.default ?? held.default;
-      if (held.visibility === visibility && held.default === isDefault && held.archived_at === action.archivedAt) return state;
+      const posting = action.posting ?? held.posting;
+      if (held.visibility === visibility && held.default === isDefault && held.archived_at === action.archivedAt && held.posting === posting) return state;
       const next: ChannelV0 = {
         id: held.id,
         name: held.name,
@@ -131,6 +133,7 @@ export function channelsReducer(state: ChannelsState, action: ChannelsAction): C
         ...(isDefault === undefined ? {} : { default: isDefault }),
         ...(action.archivedAt === undefined ? {} : { archived_at: action.archivedAt }),
         ...(held.topic === undefined ? {} : { topic: held.topic }),
+        ...(posting === undefined ? {} : { posting }),
       };
       return { ...state, channels: state.channels.map((channel) => (channel.id === action.id ? next : channel)) };
     }

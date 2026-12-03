@@ -789,6 +789,7 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"ActivityKind":      TSStrict,
 	"ApprovalState":     TSStrict,
 	"ChannelVisibility": TSStrict,
+	"ChannelPosting":    TSStrict,
 	"DMAcceptPolicy":    TSStrict,
 	"DMState":           TSStrict,
 	"DMOrder":           TSStrict,

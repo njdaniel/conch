@@ -239,7 +239,8 @@ type agentScope struct {
 	// spent says this call has already used its rate-limit budget. A scope is
 	// one tool call, and await_decision looks the approval up on every poll;
 	// the call is one use, not one per poll.
-	spent bool
+	spent            bool
+	hasInlineUploads bool
 }
 
 // newAgentScope checks the capability gate for tool: the tool must be mapped
@@ -345,13 +346,13 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 	var msg store.Message
 	var err error
 	if uploads != nil {
-		msg, err = g.scope.s.store.InsertMessageWithUploads(ctx, g.channel.ID, g.scope.identity.principalID, body, uploads.forStore(ctx))
+		msg, err = g.scope.s.store.InsertMessageWithUploads(ctx, g.channel.ID, g.scope.identity.principalID, body, uploads.forStore(ctx), store.PostingAuthenticated)
 	} else {
-		msg, err = g.scope.s.store.InsertMessageV1(ctx, g.channel.ID, g.scope.identity.principalID, body, payload)
+		msg, err = g.scope.s.store.InsertMessageV1(ctx, g.channel.ID, g.scope.identity.principalID, body, payload, store.PostingAuthenticated)
 	}
 	if errors.Is(err, store.ErrNotChannelMember) {
-		// Removed from the channel since the scope's lookup. Only the insert
-		// with uploads asks, in its transaction, as an upload does.
+		// Removed from the channel since the scope's lookup. The announcement
+		// and upload guards both check membership in the insert transaction.
 		return store.Message{}, errMembershipRefused
 	}
 	if errors.Is(err, store.ErrFileAttachment) {
@@ -365,6 +366,9 @@ func (g *grantedChannel) insertMessage(ctx context.Context, body string, payload
 	}
 	if errors.Is(err, store.ErrReservedPayload) {
 		return store.Message{}, errReservedPayloadRefused
+	}
+	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
+		return store.Message{}, errAnnouncementRefused
 	}
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The store's archived guard (issue #844): said by the same tools
@@ -435,7 +439,7 @@ func (g *grantedChannel) insertScopedMessage(ctx context.Context, body string, p
 	}
 	return g.scope.s.storeScopedPost(ctx, store.ScopedPost{
 		ChannelID: g.channel.ID, AuthorID: g.scope.identity.principalID, Body: body, Payload: payload, Audience: *g.audience,
-		Uploads: uploads.forStore(ctx),
+		Uploads: uploads.forStore(ctx), Origin: store.PostingAuthenticated,
 	}, g.scope.subject)
 }
 
@@ -458,11 +462,18 @@ func (g *grantedChannel) createApproval(ctx context.Context, req schema.CreateAp
 		Deadline:    deadline,
 		Quorum:      quorum,
 		Escalation:  req.EscalationTarget,
+		Origin:      store.PostingAuthenticated,
 	})
 	if errors.Is(err, store.ErrChannelArchived) {
 		// The channel was archived (issue #1296): nothing was written and
 		// nobody was told.
 		return store.Approval{}, errArchivedRefused
+	}
+	if errors.Is(err, store.ErrNotChannelMember) {
+		return store.Approval{}, errMembershipRefused
+	}
+	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
+		return store.Approval{}, errAnnouncementRefused
 	}
 	return a, err
 }
@@ -481,17 +492,30 @@ func (g *grantedApproval) resolution(ctx context.Context) (schema.ApprovalResolu
 	return g.scope.s.store.ResolutionByApprovalID(ctx, g.approval.ID)
 }
 
+// namedChannel resolves a tool's channel without exposing whether it exists.
+// An inline upload keeps the file-specific denial audit on a missing name.
+func (a *agentScope) namedChannel(ctx context.Context, name string) (store.Channel, *schema.Error) {
+	channel, err := a.s.store.ChannelByName(ctx, name)
+	if errors.Is(err, store.ErrNotFound) {
+		if a.hasInlineUploads {
+			a.s.auditAgentDenial(ctx, a.identity.principalID, a.subject, schema.CapabilityFilesUpload, 0, denyNotMember)
+		}
+		return store.Channel{}, errChannelNotFound
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "authz: find channel failed", "error", err)
+		return store.Channel{}, errInternal
+	}
+	return channel, nil
+}
+
 // channelByName resolves a channel the agent may use with permission. An
 // unknown channel and a channel the agent is not a member of are the same
 // answer.
 func (a *agentScope) channelByName(ctx context.Context, name string, permission schema.ChannelPermission) (*grantedChannel, *schema.Error) {
-	channel, err := a.s.store.ChannelByName(ctx, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, errChannelNotFound
-	}
-	if err != nil {
-		slog.ErrorContext(ctx, "authz: find channel failed", "error", err)
-		return nil, errInternal
+	channel, serr := a.namedChannel(ctx, name)
+	if serr != nil {
+		return nil, serr
 	}
 	if serr := a.channel(ctx, channel, permission, errChannelNotFound); serr != nil {
 		return nil, serr
@@ -514,13 +538,9 @@ func (a *agentScope) reader() store.Reader {
 // later, with the agent's seat, by the store. The capability for the tool was
 // checked when the scope was made.
 func (a *agentScope) channelForAudience(ctx context.Context, name string, aud schema.Audience) (*grantedChannel, *schema.Error) {
-	channel, err := a.s.store.ChannelByName(ctx, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, errChannelNotFound
-	}
-	if err != nil {
-		slog.ErrorContext(ctx, "authz: find channel failed", "error", err)
-		return nil, errInternal
+	channel, serr := a.namedChannel(ctx, name)
+	if serr != nil {
+		return nil, serr
 	}
 	member, err := a.s.store.IsChannelMember(ctx, channel.ID, a.identity.principalID)
 	if err != nil {
@@ -555,13 +575,9 @@ func (a *agentScope) channelForAudience(ctx context.Context, name string, aud sc
 // root's audience, which is not known yet. An unknown channel and one the
 // agent is not a member of are the same answer.
 func (a *agentScope) memberChannel(ctx context.Context, name string) (*replyChannel, *schema.Error) {
-	channel, err := a.s.store.ChannelByName(ctx, name)
-	if errors.Is(err, store.ErrNotFound) {
-		return nil, errChannelNotFound
-	}
-	if err != nil {
-		slog.ErrorContext(ctx, "authz: find channel failed", "error", err)
-		return nil, errInternal
+	channel, serr := a.namedChannel(ctx, name)
+	if serr != nil {
+		return nil, serr
 	}
 	member, err := a.s.store.IsChannelMember(ctx, channel.ID, a.identity.principalID)
 	if err != nil {
@@ -892,7 +908,7 @@ func (s *Server) logAgentsWithoutManifest(ctx context.Context) {
 // audience (a channel-wide root needs the post permission, a net or whisper
 // root its own grant). The store judges the root's visibility again inside the
 // insert transaction.
-func (s *Server) postReplyMCP(ctx context.Context, scope *agentScope, channelName string, rootID int64, body string, payload *schema.Payload, uploads *pendingUploads) (schema.PostMessageResponseV2, *schema.Error) {
+func (s *Server) postReplyMCP(ctx context.Context, scope *agentScope, channelName string, rootID int64, body string, payload *schema.Payload, attachments []mcpAttachmentInput) (schema.PostMessageResponseV2, *schema.Error) {
 	authorID := scope.identity.principalID
 	granted, serr := scope.memberChannel(ctx, channelName)
 	if serr != nil {
@@ -930,6 +946,11 @@ func (s *Server) postReplyMCP(ctx context.Context, scope *agentScope, channelNam
 			return schema.PostMessageResponseV2{}, errForbidden
 		}
 	}
+	uploads, serr := scope.prepareUploads(ctx, granted.channel, attachments)
+	if serr != nil {
+		return schema.PostMessageResponseV2{}, serr
+	}
+	defer uploads.finish()
 	// As on the REST reply: files the agent uploaded earlier take the grant
 	// to upload, now (agentAttachRefusal).
 	if serr := s.agentAttachRefusal(ctx, authorID, scope.subject, granted.channel, payload); serr != nil {

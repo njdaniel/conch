@@ -159,6 +159,10 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusForbidden, errUploadsDisabled.Code, errUploadsDisabled.Message)
 		return
 	}
+	if serr := s.postingRefusal(ctx, channel, caller.ID, store.PostingAuthenticated); serr != nil {
+		writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
+		return
+	}
 	filename, ok := uploadFilename(w, r)
 	if !ok {
 		return
@@ -277,7 +281,7 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	s.blobMu.RLock()
 	defer s.blobMu.RUnlock()
 	stored, err := s.store.InsertFile(ctx, store.NewFile{
-		ChannelID: channel.ID, UploaderID: caller.ID, Filename: filename,
+		ChannelID: channel.ID, UploaderID: caller.ID, Filename: filename, Origin: store.PostingAuthenticated,
 		MediaType: mediaType, Size: staged.size, SHA256: staged.sum, Quota: s.uploadQuota(),
 		Place: func() error {
 			if err := staged.place(); err != nil {
@@ -294,6 +298,9 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNotChannelMember):
 		// Removed from the channel while the body was arriving.
 		writeChannelNotFound(w)
+		return
+	case errors.Is(err, store.ErrChannelAnnouncementOnly):
+		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 		return
 	case errors.Is(err, store.ErrChannelArchived):
 		// The store's archived guard (issue #844): the archived channel

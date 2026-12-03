@@ -1,0 +1,15 @@
+{
+  "action": "set_channel_posting",
+  "route": "PUT /v1/channels/7/settings",
+  "target": {
+    "kind": "channel",
+    "id": 7,
+    "name": "progress"
+  },
+  "params": {
+    "posting": "managers"
+  },
+  "agent_id": 12,
+  "reason": "Keep progress updates readable",
+  "requested_at": "2026-11-05T10:14:00.000Z"
+}

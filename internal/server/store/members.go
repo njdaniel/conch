@@ -167,7 +167,7 @@ func (s *Store) createChannel(ctx context.Context, actor, name string, creatorID
 			}
 			detail += " visibility=" + string(v)
 		}
-		ch = Channel{ID: id, Name: name, CreatedAt: now, Visibility: v}
+		ch = Channel{ID: id, Name: name, CreatedAt: now, Visibility: v, Posting: schema.ChannelPostingEveryone}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelCreated, channelSubject(id), detail, now); err != nil {
 			return err
 		}
@@ -274,7 +274,7 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		if _, err := tx.ExecContext(ctx, "UPDATE channels SET visibility = ? WHERE id = ?", string(req.Visibility), id); err != nil {
 			return fmt.Errorf("store: create channel %d: set visibility: %w", id, err)
 		}
-		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: true}
+		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: true, Posting: schema.ChannelPostingEveryone}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelCreated, channelSubject(id),
 			fmt.Sprintf("name=%q visibility=%s", req.Name, req.Visibility)+detail, now); err != nil {
 			return err
@@ -1209,7 +1209,7 @@ func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]Chan
 // slice when there are none.
 func (s *Store) ListChannelsForPrincipal(ctx context.Context, principalID int64) ([]Channel, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, m.manages FROM channels c
+		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting, m.manages FROM channels c
 		 JOIN `+liveMembers+` m ON m.channel_id = c.id
 		 WHERE m.principal_id = ? ORDER BY c.id ASC`, principalID)
 	if err != nil {

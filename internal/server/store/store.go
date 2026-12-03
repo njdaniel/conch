@@ -1414,6 +1414,10 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 			 ON account_notices (recovery_request_id) WHERE recovery_request_id IS NOT NULL AND dismissed_at IS NULL`,
 		},
 	},
+	// 65: channel posting mode for announcement channels (#2427).
+	{name: "channel_posting", stmts: []string{
+		`ALTER TABLE channels ADD COLUMN posting TEXT NOT NULL DEFAULT 'everyone' CHECK (posting IN ('everyone', 'managers'))`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

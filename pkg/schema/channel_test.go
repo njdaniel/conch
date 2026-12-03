@@ -443,3 +443,48 @@ func TestChannelDocV1ValidateTopic(t *testing.T) {
 		})
 	}
 }
+
+func TestChannelPostingGoldenFixtures(t *testing.T) {
+	tests := []struct {
+		file string
+		new  func() any
+	}{
+		{"channel-settings-request-v1-posting-everyone.json", func() any { return new(ChannelSettingsRequestV1) }},
+		{"channel-settings-request-v1-posting-managers.json", func() any { return new(ChannelSettingsRequestV1) }},
+		{"channel-settings-response-v1-posting-everyone.json", func() any { return new(ChannelSettingsResponseV1) }},
+		{"channel-settings-response-v1-posting-managers.json", func() any { return new(ChannelSettingsResponseV1) }},
+		{"channel-v0-posting.json", func() any { return new(ChannelV0) }},
+		{"channel-listing-v1-posting.json", func() any { return new(ChannelListingV1) }},
+		{"channel-v1-posting.json", func() any { return new(ChannelDocV1) }},
+		{"error-channel-announcement-only.json", func() any { return new(Error) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.file, func(t *testing.T) { assertGoldenFixture(t, tt.file, tt.new) })
+	}
+}
+
+func TestChannelPostingSettingsValidate(t *testing.T) {
+	for _, tt := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"posting":"everyone"}`, true},
+		{`{"posting":"managers"}`, true},
+		{`{"default":false}`, true},
+		{`{"default":false,"posting":null}`, true},
+		{`{"posting":null}`, false},
+		{`{}`, false},
+		{`{"posting":""}`, false},
+		{`{"posting":"members"}`, false},
+	} {
+		t.Run(tt.body, func(t *testing.T) {
+			var req ChannelSettingsRequestV1
+			if err := json.Unmarshal([]byte(tt.body), &req); err != nil {
+				t.Fatal(err)
+			}
+			if err := req.Validate(); (err == nil) != tt.ok {
+				t.Fatalf("Validate() = %v, want valid = %t", err, tt.ok)
+			}
+		})
+	}
+}

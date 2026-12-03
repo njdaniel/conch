@@ -808,7 +808,7 @@ func TestMCPReadChannelCarriesTheTopic(t *testing.T) {
 
 // The published read_channel output schema lists topic as an optional string,
 // so an agent framework knows the field and that it may be missing.
-func TestMCPReadChannelOutputSchemaListsTopic(t *testing.T) {
+func TestMCPReadChannelOutputSchemaListsTopicAndPosting(t *testing.T) {
 	ctx := context.Background()
 	srv := newTestServer(t)
 	agent, err := srv.store.CreatePrincipal(ctx, store.PrincipalAgent, "agent-smith")
@@ -844,22 +844,24 @@ func TestMCPReadChannelOutputSchemaListsTopic(t *testing.T) {
 		if tool.Name != "read_channel" {
 			continue
 		}
-		raw, ok := tool.OutputSchema.Properties["topic"]
-		if !ok {
-			t.Fatalf("read_channel output schema has no topic: %+v", tool.OutputSchema.Properties)
-		}
-		var topic struct {
-			Type any `json:"type"`
-		}
-		if err := json.Unmarshal(raw, &topic); err != nil {
-			t.Fatalf("decode topic schema %s: %v", raw, err)
-		}
-		if fmt.Sprint(topic.Type) != "string" {
-			t.Errorf("topic type = %v, want string", topic.Type)
-		}
-		for _, r := range tool.OutputSchema.Required {
-			if r == "topic" {
-				t.Error("read_channel output requires topic; a channel without one omits it")
+		for _, field := range []string{"topic", "posting"} {
+			raw, ok := tool.OutputSchema.Properties[field]
+			if !ok {
+				t.Fatalf("read_channel output schema has no %s: %+v", field, tool.OutputSchema.Properties)
+			}
+			var property struct {
+				Type string `json:"type"`
+			}
+			if err := json.Unmarshal(raw, &property); err != nil {
+				t.Fatalf("decode %s schema %s: %v", field, raw, err)
+			}
+			if property.Type != "string" {
+				t.Errorf("%s type = %q, want string", field, property.Type)
+			}
+			for _, r := range tool.OutputSchema.Required {
+				if r == field {
+					t.Errorf("read_channel output requires optional field %s", field)
+				}
 			}
 		}
 		return

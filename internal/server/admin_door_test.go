@@ -791,6 +791,7 @@ func TestAdminCatalogParity(t *testing.T) {
 		schema.AdminActionRemoveMessage:          {target: gen, params: fixed(`{"message_id":999}`)},
 		schema.AdminActionListRecoveryRequests:   {},
 		schema.AdminActionIssueRecoveryResetLink: {target: missing(schema.AdminTargetRecoveryRequest)},
+		schema.AdminActionSetChannelPosting:      {target: side, params: fixed(`{"posting":"managers"}`)},
 	}
 	answer := func(status int, body []byte) string {
 		if status < 400 {

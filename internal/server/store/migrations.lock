@@ -62,3 +62,4 @@
 62 channel_file_autoincrement unreleased
 63 kept_operator_sign_in unreleased
 64 password_recovery_requests unreleased
+65 channel_posting unreleased

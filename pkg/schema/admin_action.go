@@ -96,6 +96,7 @@ const (
 
 	AdminActionListRecoveryRequests   AdminAction = "list_recovery_requests"
 	AdminActionIssueRecoveryResetLink AdminAction = "issue_recovery_reset_link"
+	AdminActionSetChannelPosting      AdminAction = "set_channel_posting"
 )
 
 // AdminActions is the catalog in wire order: the order of every list of
@@ -120,7 +121,7 @@ var AdminActions = []AdminAction{
 	AdminActionExportAudit,
 	AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
 	AdminActionSetChannelTopic, AdminActionRemoveMessage,
-	AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink,
+	AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting,
 }
 
 // Valid reports whether a is an action of the catalog.
@@ -145,7 +146,7 @@ func (a AdminAction) Valid() bool {
 		AdminActionExportAudit,
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
 		AdminActionSetChannelTopic, AdminActionRemoveMessage,
-		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink:
+		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting:
 		return true
 	default:
 		return false
