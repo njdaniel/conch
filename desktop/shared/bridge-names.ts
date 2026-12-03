@@ -39,6 +39,7 @@ export const BRIDGE_FUNCTIONS = [
   'createSignInLink',
   'totpEnroll',
   'createPrincipalSignInLink',
+  'issueRecoveryResetLink',
   'createPrincipalCredential',
   'createHook',
   'uploadFile',
