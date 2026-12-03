@@ -9,12 +9,12 @@
 // No form here is shown on a page that is not served over HTTPS (beyond this
 // machine): what it would send could be read on the way.
 //
-// What the page cannot do, it says: there is no reset a person can do
-// themselves. A member's forgotten password comes back through a reset link
-// an operator sends after checking who they are; an operator's password and
-// authenticator are recovered only on the server's host.
+// Recovery codes are managed alongside the password. An operator can still send
+// a reset link after verifying a member's identity. Host recovery can reset an
+// operator's password and authenticator together.
 import { useEffect, useId, useRef, useState, type ReactNode, type RefObject, type SyntheticEvent } from 'react';
 import * as api from './api';
+import { RecoveryCodes } from './RecoveryCodes';
 import { passwordProblem } from './CreateAccount';
 import { serverLine, waitWords } from './Invite';
 import type { WhoAmIResponseV1 } from './schema/principal';
@@ -23,9 +23,9 @@ import { insecureLine } from './transport';
 
 // The limits of recovery, said wherever a password is.
 export const memberRecoveryLine =
-  'Forgot your password? There is no reset you can do yourself: an operator checks that it is you, then sends you a link to choose a new one.';
+  'If you forget your password, use a recovery code or ask an operator for a reset link.';
 export const operatorRecoveryLine =
-  'An operator’s password and authenticator are recovered only on the server’s host (conchd operator recover). No page can reset them.';
+  'An operator needs both a recovery code and their authenticator to reset a password here. For host recovery, use conchd operator recover.';
 
 type Line = { readonly text: string; readonly refused: boolean };
 
@@ -275,6 +275,7 @@ export function PasswordSettings({
       <div id={`${id}-panel`} role="region" aria-label="Password" hidden={!open} className="password-panel">
         {body}
         <p className="hint">{operator ? operatorRecoveryLine : memberRecoveryLine}</p>
+        {open && hasPassword && !insecure ? <RecoveryCodes onUnauthorized={onUnauthorized} /> : null}
         <p role="status" className={line?.refused === true ? 'notice' : 'hint'}>
           {line?.text ?? ''}
         </p>

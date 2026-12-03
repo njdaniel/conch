@@ -110,6 +110,26 @@ func (c *Client) ResetPassword(ctx context.Context, request schema.ResetPassword
 	return result, nil
 }
 
+func (c *Client) GenerateRecoveryCodes(ctx context.Context) (schema.RecoveryCodeSetV1, error) {
+	var result schema.RecoveryCodeSetV1
+	err := c.roundTrip(ctx, "generate recovery codes", http.MethodPost, c.resolve("v1", "password", "recovery", "codes"), nil, &result)
+	return result, err
+}
+
+func (c *Client) RecoveryCodeStatus(ctx context.Context) (schema.RecoveryCodeStatusV1, error) {
+	var result schema.RecoveryCodeStatusV1
+	err := c.roundTrip(ctx, "read recovery code status", http.MethodGet, c.resolve("v1", "password", "recovery", "codes"), nil, &result)
+	return result, err
+}
+
+func (c *Client) RedeemRecoveryCode(ctx context.Context, request schema.RedeemRecoveryCodeRequestV1) error {
+	var result schema.PasswordUpdatedResponseV1
+	public := *c
+	public.token, public.reauth = "", nil
+	return public.roundTrip(ctx, "reset password with a recovery code", http.MethodPost,
+		public.resolve("v1", "password", "recovery", "codes", "redeem"), request, &result)
+}
+
 // Reauth proves the caller's password again (and an operator's code), for
 // the actions that need a recent proof.
 func (c *Client) Reauth(ctx context.Context, request schema.ReauthRequestV1) (schema.ReauthResponseV1, error) {

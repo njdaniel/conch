@@ -44,6 +44,7 @@ var wantDMTables = []string{
 // dmDropStatements removes objects added by migration 53 and later, children before parents,
 // for tests that exercise migrations from a database older than version 53.
 var dmDropStatements = []string{
+	"DROP TABLE password_recovery_codes", // migration 65 (issue #2266)
 	"DROP INDEX account_notices_open_recovery_request",
 	"ALTER TABLE account_notices DROP COLUMN recovery_request_id",
 	"DROP TABLE password_recovery_requests",    // migration 64 (issue #2263)

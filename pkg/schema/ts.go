@@ -478,6 +478,9 @@ var TSTypes = []TSType{
 	{Value: PutRecoveryInstructionsRequestV1{}, Family: "put-recovery-instructions-request-v1"},
 	{Value: RecoveryRequestV1{}, Family: "recovery-request-v1"},
 	{Value: RecoveryResetHandoffV1{}, Family: "recovery-reset-handoff-v1"},
+	{Value: RecoveryCodeSetV1{}, Family: "recovery-code-set-v1"},
+	{Value: RecoveryCodeStatusV1{}, Family: "recovery-code-status-v1"},
+	{Value: RedeemRecoveryCodeRequestV1{}, Family: "redeem-recovery-code-request-v1"},
 	{Value: ListRecoveryRequestsResponseV1{}, Family: "list-recovery-requests-response-v1"},
 
 	// The server's health, which carries its version (the sign-in page shows

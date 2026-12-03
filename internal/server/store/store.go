@@ -1414,6 +1414,16 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 			 ON account_notices (recovery_request_id) WHERE recovery_request_id IS NOT NULL AND dismissed_at IS NULL`,
 		},
 	},
+	{
+		name: "password_recovery_codes",
+		stmts: []string{
+			`CREATE TABLE password_recovery_codes (
+			 code_hash TEXT PRIMARY KEY NOT NULL,
+			 principal_id INTEGER NOT NULL REFERENCES principals (id) ON DELETE CASCADE
+			)`,
+			`CREATE INDEX password_recovery_codes_principal ON password_recovery_codes (principal_id)`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

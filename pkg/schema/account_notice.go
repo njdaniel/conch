@@ -39,12 +39,15 @@ const (
 	// AccountNoticeKindRecoveryRequested alerts an operator to the queue.
 	// ByName is empty. The request details are on the protected queue.
 	AccountNoticeKindRecoveryRequested AccountNoticeKind = "recovery_requested"
+
+	// AccountNoticeKindPasswordResetWithRecoveryCode records self-service recovery.
+	AccountNoticeKindPasswordResetWithRecoveryCode AccountNoticeKind = "password_reset_with_recovery_code"
 )
 
 // Valid reports whether k is a recognized kind.
 func (k AccountNoticeKind) Valid() bool {
 	switch k {
-	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested:
+	case AccountNoticeKindPasswordSetByLink, AccountNoticeKindOperatorSignInKept, AccountNoticeKindRecoveryRequested, AccountNoticeKindPasswordResetWithRecoveryCode:
 		return true
 	default:
 		return false

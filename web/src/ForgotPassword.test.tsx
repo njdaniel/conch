@@ -76,6 +76,33 @@ describe('Forgot password', () => {
     expect(screen.getByLabelText<HTMLInputElement>('Name').value).toBe('Ada');
   });
 
+  it('sends the recovery details anonymously and asks for a normal sign-in after reset', async () => {
+    const seen = vi.fn();
+    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+      if (input === '/v1/password/recovery/instructions') return Promise.resolve(json(help));
+      if (input !== '/v1/password/recovery/codes/redeem') return Promise.resolve(json({}, 404));
+      seen(init);
+      return Promise.resolve(json({ revoked: 2 }));
+    }));
+    await open('Ada');
+    fireEvent.click(screen.getByRole('button', { name: 'Use a recovery code' }));
+    const password = 'new passphrase for the test';
+    const body = { name: 'Ada', code: 'recovery-code', password, totp: '123456' };
+    fireEvent.change(screen.getByLabelText('Recovery code', { exact: true }), { target: { value: body.code } });
+    fireEvent.change(screen.getByLabelText('Authenticator code (operators only)'), { target: { value: body.totp } });
+    fireEvent.change(screen.getByLabelText('New password', { exact: true }), { target: { value: password } });
+    fireEvent.change(screen.getByLabelText('Type it again'), { target: { value: password } });
+    fireEvent.click(screen.getByRole('button', { name: 'Reset password' }));
+    const done = await screen.findByRole('heading', { name: 'Password reset' });
+    expect(document.activeElement).toBe(done);
+    expect(seen).toHaveBeenCalledExactlyOnceWith({
+      method: 'POST', headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body), redirect: 'error', cache: 'no-store', credentials: 'omit',
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Back to sign in' }));
+    expect(await screen.findByRole('link', { name: 'Forgot password?' })).toBeDefined();
+  });
+
   it('leaves a retryable form when the request gets no answer', async () => {
     serve(() => Promise.reject(new TypeError('offline')));
     await open('Ada');

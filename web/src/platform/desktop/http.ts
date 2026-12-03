@@ -13,6 +13,7 @@ import type { JoinAccountRequestV1, JoinGuestRequestV1 } from '../../schema/gues
 import type { CreateInviteRequestV2, RedeemInviteGuestRequestV1, RedeemInviteRequestV2 } from '../../schema/invite';
 import type { CreateCredentialRequestV1 } from '../../schema/credential';
 import type { CreateDeviceLinkRequestV1, CreateSignInLinkRequestV1, RedeemSignInLinkRequestV1 } from '../../schema/signin';
+import type { RedeemRecoveryCodeRequestV1 } from '../../schema/generated';
 import { DESKTOP_UNAVAILABLE, DESKTOP_UPLOAD_MAX_BYTES } from '../../appLimit';
 import { operations, type Call, type OperationId } from '../operations';
 import type { HttpTransport } from '../types';
@@ -138,6 +139,7 @@ const steps: Partial<Record<OperationId, Step>> = {
   redeemSignInLink: (b, body: RedeemSignInLinkRequestV1) => b.redeemSignInLink(body),
   setupRedeem: (b, body: RedeemSetupTokenRequestV1) => b.redeemSetupToken(body),
   resetPassword: (b, body: ResetPasswordRequestV1) => b.resetPassword(body),
+  redeemRecoveryCode: (b, body: RedeemRecoveryCodeRequestV1) => b.redeemRecoveryCode(body),
   joinGuest: (b, body: JoinGuestRequestV1) => b.joinAsGuest(body),
   joinAccount: (b, body: JoinAccountRequestV1) => b.createAccount(body),
 };
@@ -156,6 +158,7 @@ const displayed: Partial<Record<OperationId, Display>> = {
   createMemberLink: (b, _call, body: CreateInviteRequestV2) => b.createMemberLink(body),
   createSignInLink: (b, _call, body: CreateDeviceLinkRequestV1) => b.createSignInLink(body),
   totpEnroll: (b) => b.totpEnroll(),
+  generateRecoveryCodes: (b) => b.generateRecoveryCodes(),
   createPrincipalSignInLink: (b, call, body: CreateSignInLinkRequestV1) => b.createPrincipalSignInLink({ id: principalOf(call), body }),
   issueRecoveryResetLink: (b, call) => b.issueRecoveryResetLink(principalOf(call)),
   createPrincipalCredential: (b, call, body: CreateCredentialRequestV1) => b.createPrincipalCredential({ id: principalOf(call), body }),

@@ -396,6 +396,8 @@ export function createBridge(
     redeemSignInLink: call('redeemSignInLink'),
     redeemSetupToken: call('redeemSetupToken'),
     resetPassword: call('resetPassword'),
+    redeemRecoveryCode: call('redeemRecoveryCode'),
+    generateRecoveryCodes: call('generateRecoveryCodes'),
     joinAsGuest: call('joinAsGuest'),
     createAccount: call('createAccount'),
     signOut: call('signOut'),

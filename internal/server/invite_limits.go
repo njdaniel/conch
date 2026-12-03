@@ -21,10 +21,11 @@ import (
 //
 // Each limit is a token bucket: Burst attempts at once, refilled evenly at
 // Burst per Window. Failed and successful attempts both spend a token, except
-// for the server-wide limit, which counts only redemptions that succeed. Like
-// ratelimit.go the buckets are in memory only: a restart refills them, so the
-// worst case is one extra burst per restart, a deliberate trade for the
-// single-binary deployment.
+// for the server-wide limit, which counts only redemptions that succeed.
+// Password resets share both redemption budgets and refund the server-wide
+// token on failure. Like ratelimit.go the buckets are in memory only: a
+// restart refills them, so the worst case is one extra burst per restart, a
+// deliberate trade for the single-binary deployment.
 //
 // Past a limit the answer is 429 with Retry-After and rate_limited. Refusals
 // are audited as invite_rate_limited, one row per limit and window thinned by
