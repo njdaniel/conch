@@ -410,8 +410,10 @@ func run(h *harness) (summary, error) {
 		return sum, fmt.Errorf("the AI administrator: %w", err)
 	}
 	h.say("ok   AI administrator: B's agent granted every agent-grantable permission was refused on each of %d administrative routes it called directly, exactly as B's ungranted agent was; through the admin door %d of its catalog's reads answered", dn, dr)
-	if err := h.keepSignInOffRows(); err != nil {
-		return sum, fmt.Errorf("the keep-off and recovery rows: %w", err)
+	for _, setting := range []string{"on", "off"} {
+		if err := h.keepSignInRows(setting); err != nil {
+			return sum, fmt.Errorf("the keep sign-in rows with the switch %s: %w", setting, err)
+		}
 	}
 
 	// A column cut closes B's voice sockets. Run it after their final scan.

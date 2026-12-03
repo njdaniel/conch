@@ -553,8 +553,8 @@ func (w *world) operatorLogin(a api, id int64, req schema.LoginRequestV1, auth *
 	return m, nil
 }
 
-func (h *harness) keepSignInOffRows() error {
-	d, err := h.startConchd(nil, "CONCHD_OPERATOR_KEEP_SIGNIN=off", "CONCHD_OPERATOR_TOTP=optional")
+func (h *harness) keepSignInRows(setting string) error {
+	d, err := h.startConchd(nil, "CONCHD_OPERATOR_KEEP_SIGNIN="+setting, "CONCHD_OPERATOR_TOTP=optional")
 	if err != nil {
 		return err
 	}
@@ -585,9 +585,17 @@ func (h *harness) keepSignInOffRows() error {
 	if _, err := w.operatorLogin(w.newcomer("an enrolled operator's browser"), who.ID, web, auth, ""); err != nil {
 		return err
 	}
-	desktop, err := w.operatorLogin(w.newcomer("an enrolled operator's desktop"), who.ID, req, auth, "")
+	wantDevice := ""
+	if setting == "on" {
+		wantDevice = req.DeviceName
+	}
+	desktop, err := w.operatorLogin(w.newcomer("an enrolled operator's desktop"), who.ID, req, auth, wantDevice)
 	if err != nil {
 		return err
+	}
+	if setting == "on" {
+		h.say("ok   keep sign-in on: opted-in sign-ins from an enrolled operator's browser and a password-only operator's desktop received ordinary sessions; the enrolled operator's desktop kept its sign-in")
+		return nil
 	}
 	h.say("ok   keep sign-in off: opted-in sign-ins from an enrolled operator's browser and desktop and a password-only operator's desktop all received ordinary sessions")
 	return w.checkHostRecoveryCodes(desktop, req)

@@ -179,6 +179,9 @@ var logSecretPatterns = []struct {
 	{"a recovery code", logSecretPattern(schema.RecoveryCodePrefix, base64.RawURLEncoding.EncodedLen(schema.RecoveryCodeBytes))},
 	{"a sign-in or reset link secret", logSecretPattern(schema.SignInLinkCodePrefix, schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))},
 	{"a setup token", logSecretPattern(schema.SetupTokenPrefix, schema.SetupTokenLength-len(schema.SetupTokenPrefix))},
+	{"a WebSocket ticket", logSecretPattern(schema.WSTicketPrefix, schema.WSTicketLength-len(schema.WSTicketPrefix))},
+	{"an invite code", logSecretPattern(schema.InviteCodePrefix, schema.InviteCodeLength-len(schema.InviteCodePrefix))},
+	{"a pending login challenge", logSecretPattern(schema.PendingLoginPrefix, schema.PendingLoginLength-len(schema.PendingLoginPrefix))},
 	{"a bearer token", logSecretPattern(schema.CredentialTokenPrefix, schema.CredentialTokenLength-len(schema.CredentialTokenPrefix))},
 }
 

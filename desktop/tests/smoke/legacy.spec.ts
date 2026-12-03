@@ -138,8 +138,8 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
     // Never used as a sign-in: the window asks for a password.
     await expect(signInForm(run.page)).toBeVisible();
     const out = run.app.output();
-    expect(out).toContain('a sign-in saved by an older build (v10): ended');
-    expect(out).not.toContain(token);
+    expect(out.includes('a sign-in saved by an older build (v10): ended'), 'legacy sign-in ended in app output').toBe(true);
+    expect(out.includes(token), 'legacy token in app output').toBe(false);
     await expect(bar(run.page)).not.toContainText('older Conch');
   });
 
@@ -160,7 +160,7 @@ test.describe('a sign-in an older build saved with the built-in key (issue #2217
       { timeout: 30_000 },
     );
     const out = run.app.output();
-    expect(out).toContain('a sign-in saved by an older build (v10): deleted-unreachable');
-    expect(out).not.toContain(token);
+    expect(out.includes('a sign-in saved by an older build (v10): deleted-unreachable'), 'unreachable legacy sign-in deleted in app output').toBe(true);
+    expect(out.includes(token), 'legacy token in app output').toBe(false);
   });
 });

@@ -20,6 +20,9 @@ func TestScanLogsRejectsUnregisteredSecrets(t *testing.T) {
 		{"reset link", "a sign-in or reset link secret", schema.SignInLinkCodePrefix + strings.Repeat("B", schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))},
 		{"bearer", "a bearer token", schema.CredentialTokenPrefix + strings.Repeat("C", schema.CredentialTokenLength-len(schema.CredentialTokenPrefix))},
 		{"setup token", "a setup token", schema.SetupTokenPrefix + strings.Repeat("D", schema.SetupTokenLength-len(schema.SetupTokenPrefix))},
+		{"WebSocket ticket", "a WebSocket ticket", schema.WSTicketPrefix + strings.Repeat("E", schema.WSTicketLength-len(schema.WSTicketPrefix))},
+		{"invite code", "an invite code", schema.InviteCodePrefix + strings.Repeat("F", schema.InviteCodeLength-len(schema.InviteCodePrefix))},
+		{"pending login challenge", "a pending login challenge", schema.PendingLoginPrefix + strings.Repeat("G", schema.PendingLoginLength-len(schema.PendingLoginPrefix))},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
