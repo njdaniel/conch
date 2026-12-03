@@ -464,6 +464,7 @@ impl<R: RoomHandle> ShareAudio<R> {
         if let Some(track) = self.track.take() {
             // Silent at once, before anything else.
             track.mute();
+            track.disable();
             if unpublish {
                 tokio::spawn(unpublish_within(track));
             }
@@ -968,6 +969,10 @@ mod tests {
                 }
                 Ok((Track(Arc::clone(&book)), Feed(book)))
             }
+        }
+
+        fn is_connected(&self) -> bool {
+            true
         }
 
         async fn close(self) {}

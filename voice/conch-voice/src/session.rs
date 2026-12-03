@@ -836,16 +836,25 @@ async fn abandon_if_late<F: Future>(limit: Duration, step: F) {
 /// reconnect can already hold the engine task and be closing its old session: closing here
 /// then returns without waiting for that close, and process exit can cancel its LiveKit Leave
 /// (#2449). Once `Reconnected` arrives the engine task is back and `close` waits for the send.
-async fn reconnect_settled<T: Transport>(live: &mut Live<T>, limit: Duration) {
-    if live.reconnecting_since.is_none() {
+async fn reconnect_settled<T: Transport>(live: &mut Live<T>, deadline: Instant) {
+    if live.reconnecting_since.is_none() && live.room.is_connected() {
         return;
     }
-    let deadline = Instant::now() + limit;
     loop {
         match tokio::time::timeout_at(deadline, live.events.recv()).await {
             Ok(Some(SdkEvent::Reconnected)) => {
                 live.reconnecting_since = None;
-                return;
+                if live.room.is_connected() {
+                    return;
+                }
+            }
+            Ok(Some(SdkEvent::Republished)) => {
+                // Leave has already shut the gate and capture. A republish enables the SDK
+                // track again even when it was muted, so silence it again before waiting longer.
+                if let Some(track) = live.track.as_ref() {
+                    track.mute();
+                    track.disable();
+                }
             }
             Ok(Some(SdkEvent::Disconnected(_))) | Ok(None) | Err(_) => return,
             Ok(Some(_)) => {}
@@ -2081,6 +2090,8 @@ impl<T: Transport> Session<T> {
     fn shut_now(&mut self) {
         self.tell(PttInput::Connected(false));
         self.mute_track();
+        // Muting an already-muted track does not disable it; Leave must cover that state too.
+        self.with_track(MicTrack::disable);
     }
 
     fn ack(&mut self, id: i64, refusal: Option<VoiceControlErrorCode>) {
@@ -2251,17 +2262,21 @@ impl<T: Transport> Session<T> {
         // Leaving closes the microphone's stream: nothing is captured when not joined.
         self.transmitter.send(TxCommand::CloseMicrophone);
         self.mute_track();
+        self.with_track(MicTrack::disable);
 
-        if let Some(live) = self.live.as_mut() {
-            reconnect_settled(live, self.timings.close_limit.min(ROOM_LIMIT)).await;
-        }
         let live = self.live.take();
         let close_limit = self.timings.close_limit;
         let attempt_limit = self.timings.attempt_limit;
         let phase = std::mem::replace(&mut self.phase, Phase::Settled);
         let left = async {
-            if let Some(live) = live {
-                abandon_if_late(close_limit, live.room.close()).await;
+            if let Some(mut live) = live {
+                let deadline = Instant::now() + close_limit.min(ROOM_LIMIT);
+                reconnect_settled(&mut live, deadline).await;
+                abandon_if_late(
+                    deadline.saturating_duration_since(Instant::now()),
+                    live.room.close(),
+                )
+                .await;
             }
             match phase {
                 Phase::Closing(closing, _) => {
@@ -2356,10 +2371,19 @@ impl<T: Transport> Session<T> {
         crate::managed::set_room_leave_under_way(true);
         let room_left = AtomicBool::new(false);
         let joined_during_shutdown = Notify::new();
+        // Settle and close share this 2 s deadline. After Leave and stdin EOF, the 3 s
+        // watchdog starts ordinary exit after its 500 ms grace, at 2.5 s: 2 s is strictly
+        // inside that window, so the watchdog cannot interrupt a close in progress. Without
+        // an explicit Leave, the separate owner-loss cutoff still ends this work after 1 s.
+        let room_deadline = Instant::now() + ROOM_LIMIT;
         let left = async {
             if let Some(mut live) = live {
-                reconnect_settled(&mut live, ROOM_LIMIT).await;
-                abandon_if_late(ROOM_LIMIT, live.room.close()).await;
+                reconnect_settled(&mut live, room_deadline).await;
+                abandon_if_late(
+                    room_deadline.saturating_duration_since(Instant::now()),
+                    live.room.close(),
+                )
+                .await;
             }
             match phase {
                 Phase::Closing(closing, _) => {
@@ -2561,6 +2585,10 @@ mod tests {
             &self,
         ) -> impl Future<Output = Result<(NoTrack, NoFeed), SdkError>> + Send + 'static {
             std::future::pending()
+        }
+
+        fn is_connected(&self) -> bool {
+            true
         }
 
         async fn close(self) {
