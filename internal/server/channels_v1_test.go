@@ -655,7 +655,7 @@ func TestEventsChannelSettings(t *testing.T) {
 		t.Fatalf("settings = %d %s", rec.Code, rec.Body)
 	}
 	want := schema.ChannelDocV1{Schema: schema.ChannelSchemaV1, ChannelID: f.ops.ID, Name: f.ops.Name,
-		CreatedAt: schema.NewTimestamp(f.ops.CreatedAt), Visibility: schema.ChannelPublic, Default: true}
+		CreatedAt: schema.NewTimestamp(f.ops.CreatedAt), Visibility: schema.ChannelPublic, Default: true, Posting: schema.ChannelPostingEveryone}
 	if fr := c.next(); fr.schema != schema.ChannelSchemaV1 || fr.channel != want {
 		t.Fatalf("frame after the change = %v, want %+v", fr, want)
 	}

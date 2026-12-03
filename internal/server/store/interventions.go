@@ -107,6 +107,7 @@ func InterventionMoveAllowed(from, to schema.InterventionState) bool {
 //   - the requester must be an enabled human principal (ErrNotHuman);
 //   - the run must be one reader may see (ErrRunNotFound otherwise, the answer
 //     a missing run gets), whoever reader is: operators get no exemption;
+//   - the requester must be allowed to post in the run's channel;
 //   - the run, and its session, must not have ended (ErrInvalidTransition);
 //   - the run's session must have declared the kind. If it did not, nothing is
 //     stored, intervention_unsupported is audited with the requester (a
@@ -139,7 +140,7 @@ func (s *Store) CreateIntervention(ctx context.Context, actor string, p Interven
 		}
 		// An archived channel takes no new interventions (issue #1296); the
 		// run is visible to the requester by now, so the answer leaks nothing.
-		if err := channelNotArchivedTx(ctx, tx, run.ChannelID); err != nil {
+		if err := channelPostingTx(ctx, tx, run.ChannelID, reader.PrincipalID, PostingAuthenticated); err != nil {
 			return err
 		}
 		sess, err := sessionByIDTx(ctx, tx, run.SessionID)

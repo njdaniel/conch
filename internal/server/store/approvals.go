@@ -157,6 +157,7 @@ type ApprovalParams struct {
 	GraceDeadline time.Time
 	Quorum        int
 	Escalation    *schema.EscalationTarget
+	Origin        PostingOrigin
 	// AdminAction, set only by the admin door (issue #1330), makes this a
 	// gated admin action's approval: see AdminActionRequest.
 	AdminAction *AdminActionRequest
@@ -258,7 +259,8 @@ func principalActor(id int64) string { return fmt.Sprintf("principal:%d", id) }
 
 // CreateApproval persists a new pending approval and its approval_created
 // audit event in one transaction. Validation of the caller-supplied fields is
-// the API layer's job (via schema.ApprovalV1.Validate); the store only encodes.
+// the API layer's job (via schema.ApprovalV1.Validate); the store encodes them
+// and checks whether the requester may post in the channel.
 func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval, error) {
 	optionsJSON, err := json.Marshal(p.Options)
 	if err != nil {
@@ -299,7 +301,7 @@ func (s *Store) CreateApproval(ctx context.Context, p ApprovalParams) (Approval,
 		// shares the insert's transaction, so an archive cannot slip in
 		// between. Approvals already open there are untouched: they can still
 		// be decided, escalate and expire.
-		if err := channelNotArchivedTx(ctx, tx, p.ChannelID); err != nil {
+		if err := channelPostingTx(ctx, tx, p.ChannelID, p.RequesterID, p.Origin); err != nil {
 			return err
 		}
 		// The admin door's payload is the door's alone (F1 of #1328's

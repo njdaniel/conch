@@ -102,6 +102,20 @@ describe('the browser HTTP transport', () => {
     ]);
   });
 
+  it('refuses redirects on recovery code redemption', async () => {
+    const fetchMock = stubFetch();
+    const body = { name: 'ada', code: 'recovery-code', password: 'new-password', totp: '123456' };
+    await http.open(call('redeemRecoveryCode'), body);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/v1/password/recovery/codes/redeem', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      cache: 'no-store',
+      credentials: 'omit',
+    });
+  });
+
   it('a file upload, and a file download', async () => {
     const fetchMock = stubFetch();
     const bytes = new Blob(['png']);

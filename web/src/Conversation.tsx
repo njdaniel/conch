@@ -5,6 +5,7 @@ import { ModerationConfirm, useMayModerate, useMayRemoveOwn, useTombstones } fro
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import * as api from './api';
 import { archivedLine } from './archived';
+import { announcementLine } from './announcement';
 import { ReactionBar, ReactionScope, useReactionPicker } from './Reactions';
 import { Composer } from './Composer';
 import { guestName } from './guestName';
@@ -404,7 +405,7 @@ function Pending({
   readonly me: Person;
   readonly nets: ReadonlyMap<number, string>;
   readonly viewer: number;
-  readonly onRetry: (localId: number) => void;
+  readonly onRetry: ((localId: number) => void) | undefined;
   readonly onDismiss: (localId: number) => void;
 }) {
   const tag =
@@ -430,14 +431,9 @@ function Pending({
         {send.status === 'sending' ? null : (
           <div className="msg-actions">
             {' '}
-            <button
-              type="button"
-              onClick={() => {
-                onRetry(send.localId);
-              }}
-            >
-              Retry
-            </button>{' '}
+            {onRetry === undefined ? null : (
+              <button type="button" onClick={() => { onRetry(send.localId); }}>Retry</button>
+            )}{' '}
             <button
               type="button"
               onClick={() => {
@@ -479,7 +475,7 @@ function continues(before: MessageV2 | undefined, message: MessageV2): boolean {
   return Date.parse(message.created_at) - Date.parse(before.created_at) < sameRun;
 }
 
-function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live, archived, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
+function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
   readonly notices: ReadonlyMap<number, string>;
@@ -492,6 +488,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
   readonly live: LiveStatus;
   // The channel is archived (issue #844): the thread reads, and takes no reply.
   readonly archived: boolean;
+  readonly announcementOnly: boolean;
   readonly people: ReadonlyMap<number, Person>;
   readonly nets: ReadonlyMap<number, string>;
   readonly viewer: number;
@@ -587,7 +584,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
             <Message highlighted={message.id === highlightedId} onJumped={onJumped} message={message} people={people} nets={nets} viewer={viewer} channel={channel} sent={message.id === sentMark} cont={false} onUnauthorized={onUnauthorized} notice={notices.get(message.id) ?? null} editor={editorFor(message, (saved) => { setFetched((previous) => previous.map((held) => held.id === saved.id ? saved : held)); })} />
           </Fragment>
         ))}
-        {pending.map((send, i) => <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? messages.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={onRetrySend} onDismiss={onDismissSend} />)}
+        {pending.map((send, i) => <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? messages.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={announcementOnly ? undefined : onRetrySend} onDismiss={onDismissSend} />)}
       </ol>
       {nextAfter === undefined ? null : (
         <button type="button" disabled={status === 'loading'} onClick={() => {
@@ -596,6 +593,8 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
       )}
       {rootMessage === undefined || rootMessage.removed === true ? null : archived ? (
         <p role="status" className="hint archived-note">{archivedLine}</p>
+      ) : announcementOnly ? (
+        <p role="status" className="hint archived-note">{announcementLine}</p>
       ) : (
         <form className="reply-composer" onSubmit={(event) => {
           event.preventDefault();
@@ -711,6 +710,7 @@ export function Conversation({
   historyBounded = false,
   visibility,
   archived = false,
+  announcementOnly = false,
   density = '',
   openingMark = null,
 }: {
@@ -720,6 +720,7 @@ export function Conversation({
   // The channel is archived (issue #844): it opens read-only. History, search
   // and threads read as before; the composer is replaced by one line.
   readonly archived?: boolean;
+  readonly announcementOnly?: boolean;
   // The chat density in force (issue #1497); a change of it keeps the reader's place.
   readonly density?: string;
   // The viewer's own membership here has a history bound (history_after), so
@@ -900,7 +901,7 @@ export function Conversation({
   }, [edit]);
   // Whether the page still offers Edit on a message beyond who and when
   // (issue #1031): not at ten known edits, nor after a final refusal.
-  const editable = (message: MessageV2, at = now) => canEdit(message, viewer, viewerKind, at) && editsLeft(editsKnown(chat, message.id), chat.final.has(message.id));
+  const editable = (message: MessageV2, at = now) => !announcementOnly && canEdit(message, viewer, viewerKind, at) && editsLeft(editsKnown(chat, message.id), chat.final.has(message.id));
   const note = useCallback((id: number, line: string | null) => {
     setNotices((previous) => {
       if (line === null && !previous.has(id)) return previous;
@@ -973,7 +974,7 @@ export function Conversation({
     return true;
   };
   const editorFor = (message: MessageV2, onSaved?: (saved: MessageV2) => void): ReactNode => {
-    if (edit?.id !== message.id || onEdited === undefined) return undefined;
+    if (announcementOnly || edit?.id !== message.id || onEdited === undefined) return undefined;
     return (
       <MessageEditor
         message={message}
@@ -1431,6 +1432,7 @@ export function Conversation({
                     channel={channel}
                     live={live}
                     archived={archived}
+                    announcementOnly={announcementOnly}
                     people={people}
                     nets={nets}
                     viewer={viewer}
@@ -1452,7 +1454,7 @@ export function Conversation({
             </Fragment>;
           })}
           {pending.map((send, i) => (
-            <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? shown.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={onRetrySend} onDismiss={onDismissSend} />
+            <Pending key={`local-${String(send.localId)}`} send={send} after={pending[i - 1]?.at ?? shown.at(-1)?.created_at} me={me} nets={nets} viewer={viewer} onRetry={announcementOnly ? undefined : onRetrySend} onDismiss={onDismissSend} />
           ))}
         </ol>
       </div>
@@ -1475,6 +1477,8 @@ export function Conversation({
       ) : null}
       {archived ? (
         <p role="status" className="hint archived-note">{archivedLine}</p>
+      ) : announcementOnly ? (
+        <p role="status" className="hint archived-note">{announcementLine}</p>
       ) : (
       <Composer
         channel={channel}

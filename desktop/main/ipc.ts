@@ -15,12 +15,13 @@
 // (registerNotificationSupport), which Electron's ipcMain.on answers through
 // event.returnValue. notificationSupported() runs the same caller, rate and
 // shape checks and returns an Envelope too.
+import { hostname } from 'node:os';
 import { GeometricSampler, type MainLog, type Refusal } from './diagnostics.ts';
 import { windowsKey } from '../../web/src/platform/desktop/windows-keys.ts';
 import type { IpcMain } from 'electron';
 
 import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
-import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
+import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type LoginRequestV1, type TOTPLoginRequestV1, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
 import type { PrivateCalls } from './voice/private-calls.ts';
 import type { PrivateCallIntent } from '../../web/src/platform/desktop/bridge.ts';
@@ -30,7 +31,8 @@ import { operations } from '../../web/src/platform/operations.ts';
 import { channelOf, INVOKED_FUNCTIONS, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type InvokedFunction } from '../shared/bridge-names.ts';
 import { isProfileId } from './profiles/ids.ts';
 import type { Invites } from './invites.ts';
-import { MISMATCH, type ProfilesService } from './profiles/service.ts';
+import { MISMATCH, type OperatorKeep, type ProfilesService } from './profiles/service.ts';
+import { accountFromWhoami } from './profiles/switch.ts';
 import { parseFeedRequest, type Feeds } from './api/feeds.ts';
 import { targetOf, isOperationId, paramOk } from './api/target.ts';
 import { previewable } from './api/target.ts';
@@ -114,7 +116,7 @@ export interface IpcDeps {
 
 export type ProfilesApi = Pick<
   ProfilesService,
-  'view' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'active'
+  'view' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'active'
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
@@ -279,12 +281,29 @@ function signIn(step: SignInStep): Spec {
       const [body] = args;
       return args.length === 1 && isRecord(body) && operations[step].request?.(body).length === 0 ? [body] : null;
     },
-    run: async ({ service, profiles }, [body]) =>
-      profiles.signInPermitted() ? bound(profiles, await service.signIn(step, body as Record<string, unknown>)) : INCOMPATIBLE,
+    run: async ({ service, profiles, currentDocument }, [body]) => {
+      if (!profiles.signInPermitted()) return INCOMPATIBLE;
+      if (step === 'login') {
+        const { name, password } = body as LoginRequestV1;
+        return bound(profiles, await service.signIn(step, { name, password }), 'password');
+      }
+      if (step === 'loginTotp') {
+        const { challenge, code, keep } = body as TOTPLoginRequestV1;
+        const available = keep === true && await profiles.operatorKeepAvailable();
+        if (!currentDocument()) return INCOMPATIBLE;
+        // Main supplies the desktop declaration and device label only after
+        // checking protection. Use the host name with the server's label bound.
+        const request: TOTPLoginRequestV1 = available
+          ? { challenge, code, keep: true, client: 'desktop', device_name: hostname().replace(/[^a-zA-Z0-9.-]/g, '-').slice(0, 100) || 'Desktop' }
+          : { challenge, code };
+        return bound(profiles, await service.signIn(step, { ...request }), keep === true ? (available ? 'requested' : 'unavailable') : undefined);
+      }
+      return bound(profiles, await service.signIn(step, body as Record<string, unknown>));
+    },
   };
 }
 
-// display is the spec of a function that makes one of the six operations whose
+// display is the spec of a function that makes one of the operations whose
 // answer holds a secret for someone else (issue #1768) and hands the page the
 // server's reply once. The body is checked against the operation's own request
 // validator; the operation is fixed by the function, never named by the page.
@@ -331,11 +350,17 @@ function displayFor(step: DisplayStep): Spec {
 
 // The account a sign-in gave is bound to the active profile and its credential
 // kept (or held in memory only); one that belongs to another account is
-// refused, and its credential has been forgotten.
-async function bound(profiles: ProfilesApi, outcome: SignInOutcome): Promise<SignInOutcome> {
+// refused, and its credential has been forgotten. A failed operator seal
+// also ends the local sign-in and says whether revocation was confirmed.
+async function bound(profiles: ProfilesApi, outcome: SignInOutcome, operatorKeep?: OperatorKeep): Promise<SignInOutcome> {
   if (!outcome.ok || outcome.who === null) return outcome;
   const { who } = outcome;
-  const kept = await profiles.signedIn({ id: who.id, name: who.name, lasting: who.role === 'member' && who.guest === undefined, guest: who.guest !== undefined });
+  const kept = await profiles.signedIn(accountFromWhoami(who), undefined, operatorKeep);
+  if (typeof kept === 'object') {
+    return { ok: false, kind: 'invalid', status: 409,
+      code: kept.keepFailure === 'ended' ? 'operator_keep_save_failed' : 'operator_keep_save_unconfirmed',
+    };
+  }
   return kept
     ? outcome
     : {
@@ -613,6 +638,7 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   redeemSignInLink: signIn('redeemSignInLink'),
   redeemSetupToken: signIn('setupRedeem'),
   resetPassword: signIn('resetPassword'),
+  redeemRecoveryCode: signIn('redeemRecoveryCode'),
   joinAsGuest: signIn('joinGuest'),
   createAccount: signIn('joinAccount'),
   signOut: { limit: 120, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.signOut() },
@@ -636,6 +662,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   // server's reply back once for display and copy, nothing kept in main.
   createMemberLink: display('createMemberLink'),
   createSignInLink: display('createSignInLink'),
+  generateRecoveryCodes: {
+    limit: 30,
+    maxBytes: 0,
+    parse: none,
+    run: ({ service, profiles }) => profiles.signInPermitted()
+      ? service.display('generateRecoveryCodes', undefined, undefined)
+      : INCOMPATIBLE_REPLY,
+    gesture: true,
+  },
   totpEnroll: {
     limit: 30,
     maxBytes: 0,
@@ -644,6 +679,17 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     gesture: true,
   },
   createPrincipalSignInLink: displayFor('createPrincipalSignInLink'),
+  issueRecoveryResetLink: {
+    limit: 30,
+    maxBytes: 32,
+    parse: (args) => {
+      const [id] = args;
+      return args.length === 1 && typeof id === 'number' && id > 0 && paramOk(id) ? [id] : null;
+    },
+    run: ({ service, profiles }, [id]) =>
+      profiles.signInPermitted() ? service.display('issueRecoveryResetLink', { id: id as number }, undefined) : INCOMPATIBLE_REPLY,
+    gesture: true,
+  },
   createPrincipalCredential: displayFor('createPrincipalCredential'),
   createHook: display('createHook'),
   // The saved server profiles (issue #945). Ids are 32 hex characters; a

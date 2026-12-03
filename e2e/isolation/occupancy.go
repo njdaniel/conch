@@ -305,10 +305,14 @@ func (s *bSockets) checkOccupancyWhileAIsInVoice(w *world) error {
 	// ann and amy are the two startVoiceA puts in the room (media.go).
 	ann, amy := w.a.people[0], w.a.people[2]
 	camp := w.a.chanIDs[0]
-	// ann's channels: A's, and the public channel she made (communityrows.go).
+	// ann's channels: A's, the public channel she made (communityrows.go),
+	// and the private announcement channel she made (matrix.go, #2427).
 	annsChannels := slices.Clone(w.a.chanIDs)
 	if w.a.publicID != 0 {
 		annsChannels = append(annsChannels, w.a.publicID)
+	}
+	if w.a.announcement.ID != 0 {
+		annsChannels = append(annsChannels, w.a.announcement.ID)
 	}
 	inRoom := []int64{ann.id, amy.id}
 	slices.Sort(inRoom)

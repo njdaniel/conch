@@ -155,6 +155,7 @@ const (
 // authorityAllowlist is every site the structural test lets read a role. A
 // new actor-role check is not added here: it asks a permission instead.
 var authorityAllowlist = []authorityAllowed{
+	{"store/channel_posting.go", "checkPostingStanding", kindRoleCompare, 1, "announcement channels grant posting standing to joined operators independently of manage_channels (#2427, accepted design §7)"},
 	// internal/server: handlers.
 	{"auth.go", "isOperator", kindRoleCompare, 1, whyDefinition},
 	{"auth.go", "Server.guard", kindIsOperator, 1, whyFixedOp},
@@ -168,12 +169,15 @@ var authorityAllowlist = []authorityAllowed{
 	{"password_recovery.go", "Server.authWhoAmI", kindIsOperator, 1, whySignIn},
 	{"password_recovery.go", "Server.handleReauth", kindIsOperator, 3, whySignIn + ": an operator re-authenticates with its second factor"},
 	{"password_recovery.go", "Server.handleChangePassword", kindIsOperator, 3, whySignIn + ": an operator's password change needs its second factor"},
-	{"password_recovery.go", "Server.handleSetPassword", kindIsOperator, 1, whySignIn + ": an operator's password needs its second factor"},
+	{"password_recovery.go", "Server.handleSetPassword", kindIsOperator, 2, whySignIn + ": an operator's password needs its second factor"},
 	{"password_recovery.go", "Server.passwordOnlyOperator", kindIsOperator, 1, whySignIn},
 	{"principals_admin.go", "principalFilterFrom", kindRoleSwitch, 1, whyFilter},
 	{"sign_in_links.go", "Server.deviceLinkCaller", kindIsOperator, 1, whySignIn + ": an operator never signs in by a device link"},
 
 	// internal/server/store.
+	{"store/recovery_codes.go", "recoveryCodeTarget", kindRoleCompare, 1, whySignIn + ": recovering an operator requires their enrolled second factor"},
+	{"store/recovery_requests.go", "Store.RecordRecoveryRequest", kindRoleCompare, 1, whyTarget + ": operators use host recovery and cannot be queued"},
+	{"store/recovery_requests.go", "noticeRecoveryRequestTx", kindRoleSQL, 1, "the recovery notice audience is where the operator column of act_as_members and the owner mark apply; the notice grants nothing"},
 	{"store/directory.go", "directoryKnowersTx", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", kindRoleSQL, 1, "the operator cell of see_member_directory is fixed on (schema.Permission.Fixed), so every operator and the owner is in the audience of the directory signal (design §13.6); it addresses a frame and grants nothing"},
 	{"store/credentials.go", "Store.RotateCredential", kindRoleCompare, 1, whyTarget + ": an owner's credential"},
@@ -195,7 +199,7 @@ var authorityAllowlist = []authorityAllowed{
 	{"store/operator_auth.go", "hostOperatorTx", kindRoleCompare, 1, whySignIn},
 	{"store/operator_auth.go", "setupCallerTx", kindRoleCompare, 1, whySignIn},
 	{"store/passwords.go", "Store.ChangePassword", kindRoleCompare, 2, whySignIn},
-	{"store/passwords.go", "Store.EnrollPassword", kindRoleCompare, 1, whySignIn},
+	{"store/passwords.go", "Store.EnrollPassword", kindRoleCompare, 2, whySignIn},
 	{"store/passwords.go", "Store.recordRecentAuth", kindRoleCompare, 1, whySignIn},
 	{"store/permissions.go", "PermissionRoleOf", kindRoleCompare, 1, whyHelper},
 	{"store/permissions.go", "principalHolds", kindRoleSwitch, 1, whyHelper},

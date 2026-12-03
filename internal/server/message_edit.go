@@ -97,7 +97,7 @@ func writeMessageEditError(w http.ResponseWriter, serr *schema.Error) {
 	switch serr.Code {
 	case errChannelNotFound.Code, errMessageNotFound.Code:
 		status = http.StatusNotFound
-	case schema.ErrorCodeHumanRequired:
+	case schema.ErrorCodeHumanRequired, errChannelAnnouncementOnly.Code:
 		status = http.StatusForbidden
 	case errMessageNotEditable.Code, errMessageEditWindowClosed.Code, errMessageEditLimitReached.Code, errChannelArchived.Code:
 		status = http.StatusConflict
@@ -120,6 +120,8 @@ func messageEditStoreError(r *http.Request, err error) *schema.Error {
 		// Removed from the channel (or disabled) after the gate: the answer
 		// a stranger gets.
 		return errChannelNotFound
+	case errors.Is(err, store.ErrChannelAnnouncementOnly):
+		return errChannelAnnouncementOnly
 	case errors.Is(err, store.ErrChannelArchived):
 		return errChannelArchived
 	case errors.Is(err, store.ErrMessageNotFound):

@@ -12,6 +12,7 @@
 // server; the notice stays until it succeeds. It carries the name of whoever
 // made the link and nothing about anyone else. The text is the page's own,
 // the name is shown as text (never as markup).
+// Recovery requests also leave an account notice for eligible operators.
 import { useCallback, useEffect, useState } from 'react';
 import * as api from './api';
 import { dateTimeOf } from './time';
@@ -28,6 +29,10 @@ export function noticeText(notice: AccountNoticeV1): string {
     const device = notice.device_name ?? 'a desktop device';
     return `A kept sign-in was created on ${device} at ${dateTimeOf(notice.at)}. You can end it in Your sign-ins.`;
   }
+  if (notice.kind === 'password_reset_with_recovery_code') {
+    return `Your password was reset with a recovery code at ${dateTimeOf(notice.at)}.`;
+  }
+  if (notice.kind === 'recovery_requested') return 'A member requested password help. Open Recovery requests in server administration.';
   return `Notice: ${notice.kind}`;
 }
 

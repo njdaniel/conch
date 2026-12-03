@@ -12,6 +12,7 @@ import { setupTokenLine } from './SignIn';
 import { noticeText, operatorSession } from './state/auth';
 import { insecureLine } from './transport';
 import { holdShare } from './voice/heldshare';
+import { platform } from './platform';
 import type { WhoAmIResponseV1 } from './schema/principal';
 
 const origin = 'http://127.0.0.1:8080';
@@ -161,6 +162,28 @@ afterEach(() => {
 });
 
 describe('an operator signs in with a password and then a code', () => {
+  it.each([
+    ['operator_keep_save_failed', 'Conch couldn’t save this sign-in to protected storage and ended it. Sign in again.'],
+    ['operator_keep_save_unconfirmed', 'The sign-in may still be active on the server. Sign in again, then open Settings and choose Your sign-ins to end it.'],
+  ])('returns desktop operators to the password form on %s', async (code, words) => {
+    const original = platform.name;
+    Object.defineProperty(platform, 'name', { value: 'desktop', configurable: true });
+    try {
+      serve(operatorServer({ 'POST /v1/login/totp': () => refusal(409, code) }));
+      render(<App origin={origin} />);
+      await screen.findByRole('heading', { name: 'Sign in' });
+      signInWithPassword();
+      await screen.findByLabelText('Code from your authenticator app');
+      typeCode('123456');
+      await screen.findByLabelText('Password');
+      expect(screen.getByRole('alert').textContent).toContain(words);
+      expect(screen.queryByLabelText('Code from your authenticator app')).toBeNull();
+      expect(statusLine()).toBeNull();
+    } finally {
+      Object.defineProperty(platform, 'name', { value: original, configurable: true });
+    }
+  });
+
   it('a right password alone signs nobody in: the page asks for the code and shows nothing of the server', async () => {
     const calls = serve(operatorServer());
     const { container } = render(<App origin={origin} />);

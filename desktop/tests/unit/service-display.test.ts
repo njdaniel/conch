@@ -1,9 +1,9 @@
-// The six operations whose answer holds a secret made for someone else (issue
+// The operations whose answer holds a secret made for someone else (issue
 // #1768): an invite's link, a sign-in link for another device, the
 // authenticator's seed, a sign-in link for a person, a script's credential, a
-// hook's secret. Each has its own function in main, which makes the request
+// hook's secret, or a reset link from a recovery request. Each has its own function in main, which makes the request
 // with main's bearer and answers once with the server's reply; the generic
-// request still refuses all six.
+// request still refuses them all.
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { invocable, type DisplayStep } from '../../main/api/service.ts';
@@ -45,6 +45,7 @@ const rows: readonly Row[] = [
     answer: { sign_in_link: link, code: SECRET },
   },
   { step: 'createPrincipalCredential', route: 'POST /v1/principals/12/credentials', params: { id: 12 }, body: { label: 'ci' }, answer: { credential, token: SECRET } },
+  { step: 'issueRecoveryResetLink', route: 'POST /v1/password/recovery/requests/12/issue', params: { id: 12 }, answer: { sign_in_link: link, code: SECRET } },
   { step: 'createHook', route: 'POST /v1/hooks', body: { channel: 'general', principal: 12 }, answer: { id: 4, token: SECRET } },
 ];
 

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
+import { platform } from './platform';
 import type { OwnCredentialV1 } from './schema/credential';
 import { dateTimeOf } from './time';
 
@@ -116,7 +117,7 @@ export function YourSignIns({
             {loaded.list.map((c) => (
               <li key={c.id}>
                 <span id={`${id}-label-${String(c.id)}`}>{c.label}</span>
-                {c.current === true ? <strong className="signin-here"> This browser</strong> : null}
+                {c.current === true ? <strong className="signin-here"> {platform.name === 'desktop' ? 'This computer' : 'This browser'}</strong> : null}
                 <span className="hint">
                   {' '}
                   · since <time dateTime={c.created_at}>{dateTimeOf(c.created_at)}</time>

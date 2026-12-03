@@ -192,6 +192,23 @@ func (l *loginLimiter) refundAddress(addr netip.Addr, now time.Time) {
 	l.addrFailures.bucket(limit, limitKey(addr), overflowKey(addr), now).refund(limit, now)
 }
 
+// takeNameFailure reserves from the same failure window as sign-in, for
+// recovery attempts which issue no credential.
+func (l *loginLimiter) takeNameFailure(key string, now time.Time) (inviteLimit, bool, time.Duration) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	limit := l.limits.failuresPerName
+	ok, retry := l.nameFailures.bucket(limit, key, nameOverflowKey(key), now).take(limit, now)
+	return limit, ok, retry
+}
+
+func (l *loginLimiter) refundNameFailure(key string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	limit := l.limits.failuresPerName
+	l.nameFailures.bucket(limit, key, nameOverflowKey(key), now).refund(limit, now)
+}
+
 // takeName reserves one failure and one success of the name key's windows;
 // the outcome then settles which it was (nameFailed, nameSucceeded,
 // nameCancelled). Both are taken before any hashing, so neither window can

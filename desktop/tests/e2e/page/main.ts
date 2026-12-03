@@ -128,7 +128,7 @@ const client = new VoiceClient({
 let last = '';
 client.subscribe(() => {
   const s = client.snapshot();
-  const line = `${s.phase} companion=${String(s.companion)} share=${s.share.kind} why=${s.why ?? ''} refusal=${s.companionRefusal ?? ''}`;
+  const line = `${s.phase} companion=${String(s.companion)} share=${s.share.kind}`;
   if (line !== last) console.log(line);
   last = line;
 });

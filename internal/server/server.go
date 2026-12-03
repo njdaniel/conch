@@ -39,7 +39,7 @@ type Config struct {
 	Broadcaster Broadcaster
 	// MCPBearerTokens maps bearer tokens to agent principal IDs for the MCP endpoint.
 	MCPBearerTokens map[string]int64
-	// Ntfy configures optional approval lifecycle push notifications. When
+	// Ntfy configures optional approval and recovery push notifications. When
 	// unconfigured, notification hooks are silent and append no audit rows.
 	Ntfy approvals.NtfyConfig
 	// AuthMode selects REST/WebSocket authentication. Unset means
@@ -300,6 +300,10 @@ type Server struct {
 	// memory only; its clock is now. Tests replace it with setInviteLimits
 	// before serving.
 	inviteLimits *inviteLimiter
+	// Recovery submissions have their own budgets. They share the anonymous
+	// hashing pool with sign-in and use the ordinary operator ntfy topic.
+	recoveryLimits recoveryRequestLimiter
+	recoveryNtfy   *approvals.NtfyNotifier
 	// diag is each principal's recent request ids and socket closes, and
 	// connLogs thins the connection log (issue #446). Both are in memory
 	// only.
@@ -417,6 +421,9 @@ func New(cfg Config, st *store.Store) *Server {
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
 		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		setupLimits: newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
+	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
+		s.recoveryNtfy = ntfy
+	}
 	// The server's name is a permanent name nobody may take (issue #760):
 	// the store refuses it on every write of a name from here on.
 	st.SetServerName(s.serverName())
@@ -444,7 +451,7 @@ func New(cfg Config, st *store.Store) *Server {
 	// gates a catalog action needs that action's permission.
 	st.OnAdminActionPermission(func(action string) (schema.Permission, bool) {
 		e, ok := adminCatalogByAction[schema.AdminAction(action)]
-		return e.permission, ok
+		return e.operatorPermission(), ok
 	})
 	// A restore run on a store this server holds moves every principal's
 	// authentication generation on (issue #716); what they have open closes

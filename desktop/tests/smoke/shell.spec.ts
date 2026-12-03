@@ -69,7 +69,7 @@ test.describe('the packaged shell', () => {
     expect(await page.evaluate('[typeof conchDesktop, Object.keys(conchDesktop).sort(), Object.values(conchDesktop).every((v) => typeof v === "function")]')).toEqual([
       'object',
       [
-        'createAccount', 'joinAsGuest', 'keepCredential', 'redeemInvite', 'redeemInviteAsGuest', 'redeemSetupToken', 'redeemSignInLink', 'request', 'restore', 'resetPassword',
+        'createAccount', 'issueRecoveryResetLink', 'joinAsGuest', 'keepCredential', 'redeemInvite', 'redeemInviteAsGuest', 'redeemSetupToken', 'redeemSignInLink', 'request', 'restore', 'resetPassword', 'redeemRecoveryCode', 'generateRecoveryCodes',
         'serverAddress', 'signInWithCode', 'signInWithCredential', 'signInWithPassword', 'signOut', 'replaceCredential', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'createPrincipalCredential', 'createHook', 'subscribe', 'uploadFile', 'downloadFile', 'saveFile',
         'profiles', 'profileAdd', 'profileRename', 'profileRemove', 'profileSwitch', 'storageRetry', 'keyringQuit', 'profileKeep', 'profilesRecover',
         // The voice family (#1374): state, commands and its event, and no press,

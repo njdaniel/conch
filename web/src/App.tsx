@@ -21,6 +21,7 @@ import { Lobby } from './Lobby';
 import { ReportProblem } from './Report';
 import { OperatorWarning } from './OperatorWarning';
 import { archivedLine, channelArchived, isArchived } from './archived';
+import { announcementLine, channelAnnouncementOnly, postingRestricted } from './announcement';
 import { ChannelSettingsAsk } from './ChannelSettingsAsk';
 import { RenameChannel } from './RenameChannel';
 import { SetTopic } from './SetTopic';
@@ -30,7 +31,7 @@ import { channelFromHash, messageFromHash, forgetChannel, hashForChannel, rememb
 import type { ChannelDocV1 } from './schema/channel';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import type { ReadStateV1 } from './schema/readstate';
-import { SignIn } from './SignIn';
+import { SignIn, SignInComplete } from './SignIn';
 import { YourSignIns } from './SignIns';
 import { SignInLink } from './SignInLink';
 import { AccountNotices, useAccountNotices } from './AccountNotices';
@@ -522,7 +523,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     (doc: ChannelDocV1) => {
       renamed(doc.channel_id, doc.name);
       dispatchChannels({ type: 'topic', id: doc.channel_id, topic: doc.topic });
-      dispatchChannels({ type: 'settings', id: doc.channel_id, visibility: doc.visibility, default: doc.default, archivedAt: doc.archived_at });
+      dispatchChannels({ type: 'settings', id: doc.channel_id, visibility: doc.visibility, default: doc.default, archivedAt: doc.archived_at, posting: doc.posting });
     },
     [renamed, dispatchChannels],
   );
@@ -970,8 +971,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         // A channel archived under the page: say so in the page's words, and read
         // the list again so the composer gives way (issue #844).
         const archived = result.outcome === 'refused' && result.code === channelArchived;
-        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : result.reason });
-        if (archived) refreshChannels();
+        const announcement = result.outcome === 'refused' && result.code === channelAnnouncementOnly;
+        if (result.outcome === 'refused') dispatchTargets({ type: 'refused', channel: name, line: archived ? archivedLine : announcement ? announcementLine : result.reason });
+        if (archived || announcement) refreshChannels();
         if (result.outcome === 'refused' && result.code === api.channelNotFound) onMissing(send.channelId);
         const uncertainAttachment = result.outcome === 'refused' && result.code === 'invalid_file_attachment';
         dispatchChat({
@@ -1016,10 +1018,14 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       dispatchAttachments({ ...action, type: 'uploadFailed', error });
       return { ...attachment, status: 'failed', attempt, error };
     }
+    if ('code' in result && result.code === channelAnnouncementOnly) {
+      dispatchTargets({ type: 'refused', channel: currentChannel, line: announcementLine });
+      refreshChannels();
+    }
     const error = 'reason' in result ? uploadRefusalLine(attachment.filename, result.code, result.reason) : 'The server refused the upload';
     dispatchAttachments({ ...action, type: 'uploadFailed', error });
     return { ...attachment, status: 'failed', attempt, error };
-  }, [activeSend, nameOf, dispatchAttachments]);
+  }, [activeSend, nameOf, dispatchAttachments, refreshChannels]);
 
   const beginSend = useCallback((send: FrozenSend) => {
     const name = nameOf(send.channelId) ?? send.channel;
@@ -1422,7 +1428,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const [setupGeneration, setSetupGeneration] = useState(0);
   // Whether someone is signed in, for take() below, which outlives renders.
   const signedInNow = useRef(false);
-  signedInNow.current = auth.phase === 'signedIn' || auth.phase === 'operatorWarning';
+  signedInNow.current = auth.phase === 'signedIn' || auth.phase === 'operatorWarning' || auth.phase === 'signInComplete';
   // A setup link is for a signed-out browser. One that waits while someone
   // is signed in (or that sign-in restored under) is dropped, so a stale
   // token is never pre-filled after they sign out.
@@ -1499,12 +1505,17 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     });
   }, []);
 
+  const acceptPasswordSignIn = useCallback(async (who: WhoAmIResponseV1, own: boolean) => {
+    const completion = who.role === 'operator' ? await platform.signInCompletion?.() : undefined;
+    dispatchAuth({ type: 'verified', principal: who, own, ...(completion === undefined ? {} : { completion }) });
+  }, []);
+
   // A returning member signs in with a name and a password (issue #713).
   const submitPassword = useCallback((name: string, password: string) => {
     dispatchAuth({ type: 'submit' });
     void api.signInWithPassword(name, password).then((result) => {
       if (result.ok) {
-        dispatchAuth({ type: 'verified', principal: result.value, own: true });
+        void acceptPasswordSignIn(result.value, true);
         return;
       }
       switch (result.failure) {
@@ -1532,16 +1543,16 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           dispatchAuth({ type: 'refused', line: passwordRefusal(result) });
       }
     });
-  }, []);
+  }, [acceptPasswordSignIn]);
 
   // An operator's code, the second step (issue #714). A code that is not
   // right leaves the step open for the next; a step out of time or of tries
-  // goes back to the password.
-  const submitCode = useCallback((code: string) => {
+  // goes back to the password, as does a kept sign-in that could not be saved.
+  const submitCode = useCallback((code: string, keep?: boolean) => {
     dispatchAuth({ type: 'codeSent' });
-    void api.signInWithCode(code).then((result) => {
+    void api.signInWithCode(code, keep).then((result) => {
       if (result.ok) {
-        dispatchAuth({ type: 'verified', principal: result.value });
+        void acceptPasswordSignIn(result.value, false);
         return;
       }
       switch (result.failure) {
@@ -1561,10 +1572,18 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           dispatchAuth({ type: 'refused', line: 'This browser will not let the page keep your sign-in. Allow this site to keep data, then sign in again.' });
           return;
         default:
+          if (platform.name === 'desktop' && result.code === 'operator_keep_save_failed') {
+            dispatchAuth({ type: 'refused', line: 'Conch couldn’t save this sign-in to protected storage and ended it. Sign in again. To continue without saving, leave “Keep me signed in on this computer” unchecked on the code step.' });
+            return;
+          }
+          if (platform.name === 'desktop' && result.code === 'operator_keep_save_unconfirmed') {
+            dispatchAuth({ type: 'refused', line: 'Conch couldn’t save this sign-in to protected storage. You’re signed out here. The sign-in may still be active on the server. Sign in again, then open Settings and choose Your sign-ins to end it.' });
+            return;
+          }
           dispatchAuth({ type: 'codeRefused', line: codeRefusal(result) });
       }
     });
-  }, []);
+  }, [acceptPasswordSignIn]);
 
   const codeOver = useCallback((over: boolean) => {
     api.cancelCodeSignIn();
@@ -1741,6 +1760,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           }}
         />
       );
+    case 'signInComplete':
+      return <SignInComplete origin={origin} line={auth.line} onContinue={() => { dispatchAuth({ type: 'continue' }); }} />;
     case 'operatorWarning':
       return (
         <OperatorWarning
@@ -2033,7 +2054,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               channel={channel}
               change={change}
               onApplied={(now) => {
-                dispatchChannels({ type: 'settings', id: now.id, visibility: now.visibility, default: now.default, archivedAt: now.archived_at });
+                dispatchChannels({ type: 'settings', id: now.id, visibility: now.visibility, default: now.default, archivedAt: now.archived_at, posting: now.posting });
               }}
               onUnauthorized={onUnauthorized}
               onClose={close}
@@ -2152,6 +2173,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 topic={currentChannel?.topic}
                 {...(currentChannel?.visibility === undefined ? {} : { visibility: currentChannel.visibility })}
                 archived={isArchived(currentChannel)}
+                announcementOnly={postingRestricted(currentChannel ?? undefined, auth.principal, visit !== null)}
                 chat={chatFor(chat, selected)}
                 live={live.status}
                 people={live.people}

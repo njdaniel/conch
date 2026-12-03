@@ -24,7 +24,7 @@ import type { ServerMemberV1, WhoAmIResponseV1 } from '../schema/principal';
 import type { SignInLinkPurpose } from '../schema/signin';
 import { canDo, refusalLine, type Refusal } from './permissions';
 import { AIAdminCard } from './AIAdminCard';
-import { SecretOnce } from './SecretOnce';
+import { SecretPanel } from './SecretOnce';
 import { timeOf } from '../time';
 import { PreviewEntry } from '../preview/entry';
 
@@ -84,9 +84,11 @@ const roleWords: Readonly<Record<Role, string>> = { member: 'a member', operator
 
 const roleOf = (person: ServerMemberV1): Role => (person.owner === true ? 'owner' : person.role === 'operator' ? 'operator' : 'member');
 
+export const resetLinkNote = 'Opening it once lets this person choose a new password.';
+
 const purposes: readonly { readonly value: SignInLinkPurpose; readonly label: string; readonly note: string }[] = [
   { value: 'sign_in', label: 'Sign in as them', note: 'Opening it once signs in as this person.' },
-  { value: 'reset', label: 'Reset their password', note: 'Opening it once lets this person choose a new password.' },
+  { value: 'reset', label: 'Reset their password', note: resetLinkNote },
   { value: 'enrollment', label: 'Set up their account', note: 'Opening it once lets this person set a password and sign in.' },
 ];
 
@@ -444,26 +446,15 @@ export function PersonActions({ who, person, origin, rows, readRows, open, onOpe
       )}
       <AIAdminCard who={who} person={person} onChanged={onChanged} onUnauthorized={onUnauthorized} />
       {secret === null ? null : (
-        <div
-          className="person-panel"
-          onKeyDown={(event) => {
-            // Escape must not close Settings and lose the secret: only Done ends it.
-            if (event.key === 'Escape') {
-              event.preventDefault();
-              event.stopPropagation();
-            }
+        <SecretPanel
+          label={secret.label}
+          value={secret.value}
+          note={secret.note}
+          onDone={() => {
+            setSecret(null);
+            button.current?.focus();
           }}
-        >
-          {secret.note === '' ? null : <p className="hint">{secret.note}</p>}
-          <SecretOnce
-            label={secret.label}
-            value={secret.value}
-            onDone={() => {
-              setSecret(null);
-              button.current?.focus();
-            }}
-          />
-        </div>
+        />
       )}
       {items.length === 0 && line === null ? null : (
         <p role="status" className={`member-line${line?.refused === true ? ' notice' : ''}`}>
@@ -541,38 +532,44 @@ function RoleForm({ name, current, busy, onCancel, onSubmit }: { readonly name: 
   );
 }
 
-function LinkForm({ name, busy, onCancel, onSubmit }: { readonly name: string; readonly busy: boolean; readonly onCancel: () => void; readonly onSubmit: (purpose: SignInLinkPurpose) => void }) {
+export function LinkForm({ name, busy, resetOnly = false, onCancel, onSubmit }: { readonly name: string; readonly busy: boolean; readonly resetOnly?: boolean; readonly onCancel: () => void; readonly onSubmit: (purpose: SignInLinkPurpose) => void }) {
   const id = useId();
   const [purpose, setPurpose] = useState<SignInLinkPurpose>('reset');
   return (
     <form
-      aria-label={`Make a link that signs in as ${name}`}
+      aria-label={resetOnly ? `Issue a reset link for ${name}` : `Make a link that signs in as ${name}`}
       className="person-form"
       onSubmit={(event: SyntheticEvent) => {
         event.preventDefault();
         onSubmit(purpose);
       }}
     >
-      <p>{`Make a link that signs in as ${name}. It works once, and it is recorded in the audit log.`}</p>
-      <label htmlFor={`${id}-purpose`}>What the link does</label>
-      <select
-        id={`${id}-purpose`}
-        value={purpose}
-        onChange={(event) => {
-          setPurpose(event.target.value as SignInLinkPurpose);
-        }}
-      >
-        {purposes.map((p) => (
-          <option key={p.value} value={p.value}>
-            {p.label}
-          </option>
-        ))}
-      </select>
+      {resetOnly ? (
+        <p>Verify {name}’s identity outside Conch before issuing the link. Share it directly with them. It works once.</p>
+      ) : (
+        <>
+          <p>{`Make a link that signs in as ${name}. It works once, and it is recorded in the audit log.`}</p>
+          <label htmlFor={`${id}-purpose`}>What the link does</label>
+          <select
+            id={`${id}-purpose`}
+            value={purpose}
+            onChange={(event) => {
+              setPurpose(event.target.value as SignInLinkPurpose);
+            }}
+          >
+            {purposes.map((p) => (
+              <option key={p.value} value={p.value}>
+                {p.label}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
       <div className="actions">
         <button type="submit" disabled={busy}>
           Make link
         </button>
-        <button type="button" className="cancel" onClick={onCancel}>
+        <button type="button" className="cancel" disabled={resetOnly && busy} onClick={onCancel}>
           Cancel
         </button>
       </div>

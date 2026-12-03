@@ -1313,3 +1313,93 @@ func TestRecordRecentAuth(t *testing.T) {
 		})
 	}
 }
+
+// A setup credential is an operator's: it keeps no authority to set or
+// replace a password once its principal is demoted (issue #2440). The
+// refusal is ErrSetupOnHost, audited, and writes nothing else; an operator
+// who is not demoted still replaces the password.
+func TestEnrollPasswordSetupScopeAfterDemotion(t *testing.T) {
+	tests := []struct {
+		name   string
+		demote bool
+		want   error
+	}{
+		{"the operator is not demoted", false, nil},
+		{"the operator is demoted", true, ErrSetupOnHost},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRecoveryWorld(t)
+			if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, RoleOperator, nil); err != nil {
+				t.Fatal(err)
+			}
+			setup, _, err := w.s.CreateCredential(w.ctx, "system", w.alice.ID, "setup", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w.exec("UPDATE credentials SET scope = 'setup' WHERE id = ?", setup.ID)
+			in := PasswordEnrollment{PrincipalID: w.alice.ID, CredentialID: setup.ID, Record: testRecord("replaced")}
+			if tt.demote {
+				// Written directly: SetRole now ends the setup credential
+				// itself, and this is the check inside the write
+				// transaction, behind it.
+				w.exec("UPDATE principals SET role = 'member', owner = 0 WHERE id = ?", w.alice.ID)
+			}
+			generation, before := w.generation(w.alice.ID), len(w.audit())
+			_, err = w.s.EnrollPassword(w.ctx, "system", in, w.now)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("EnrollPassword = %v, want %v", err, tt.want)
+			}
+			if tt.want == nil {
+				if w.record(w.alice.ID) != testRecord("replaced") {
+					t.Error("the operator's replacement was not stored")
+				}
+				return
+			}
+			if w.record(w.alice.ID) != testRecord("alice") || w.generation(w.alice.ID) != generation {
+				t.Error("a refused replacement changed the password or the generation")
+			}
+			rows := w.audit()[before:]
+			if len(rows) != 1 || rows[0].Action != AuditSetupRefused || rows[0].Subject != principalActor(w.alice.ID) {
+				t.Errorf("audit after the refusal = %+v, want one %s row", rows, AuditSetupRefused)
+			}
+		})
+	}
+}
+
+// Demoting an operator ends their setup credentials and unredeemed setup
+// tokens: promoting them again does not bring either back (issue #2440).
+func TestDemotionEndsSetupAuthority(t *testing.T) {
+	w := newRecoveryWorld(t)
+	if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	issue := func() SetupToken {
+		t.Helper()
+		tok, err := w.s.IssueSetupToken(w.ctx, w.alice.ID, w.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	redeemed, err := w.s.RedeemSetupToken(w.ctx, HashSetupToken(issue().Token), w.now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unredeemed := issue()
+	for _, role := range []Role{RoleMember, RoleOperator} {
+		if _, err := w.s.SetRole(w.ctx, "system", w.op.ID, w.alice.ID, role, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	in := PasswordEnrollment{PrincipalID: w.alice.ID, CredentialID: redeemed.Credential.ID, Record: testRecord("replaced")}
+	if _, err := w.s.EnrollPassword(w.ctx, "system", in, w.now); !errors.Is(err, ErrLoginStale) {
+		t.Errorf("the old setup credential after demote and promote = %v, want ErrLoginStale", err)
+	}
+	if _, err := w.s.RedeemSetupToken(w.ctx, HashSetupToken(unredeemed.Token), w.now); !errors.Is(err, ErrSetupTokenInvalid) {
+		t.Errorf("the old setup token after demote and promote = %v, want ErrSetupTokenInvalid", err)
+	}
+	if w.record(w.alice.ID) != testRecord("alice") {
+		t.Error("the password changed")
+	}
+}

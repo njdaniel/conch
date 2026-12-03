@@ -337,7 +337,7 @@ func runSetup(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 
 func runPassword(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("cli: password requires a subcommand (set, change, reset)")
+		return errors.New("cli: password requires a subcommand (set, change, reset, recovery-codes, reset-code)")
 	}
 	switch args[0] {
 	case "set":
@@ -346,9 +346,13 @@ func runPassword(ctx context.Context, args []string, stdin io.Reader, stdout, st
 		return runPasswordChange(ctx, args[1:], stdin, stdout, stderr)
 	case "reset":
 		return runPasswordReset(ctx, args[1:], stdin, stdout, stderr)
+	case "recovery-codes":
+		return runRecoveryCodes(ctx, args[1:], stdin, stdout, stderr)
+	case "reset-code":
+		return runRecoveryCodeReset(ctx, args[1:], stdin, stdout, stderr)
 	default:
 		// Not repeated: what was typed there may be the password itself.
-		return errors.New("cli: password: unknown subcommand (want set, change or reset)")
+		return errors.New("cli: password: unknown subcommand (want set, change, reset, recovery-codes or reset-code)")
 	}
 }
 
@@ -792,6 +796,10 @@ func runNotices(ctx context.Context, args []string, stdout io.Writer) error {
 		if n.Kind == schema.AccountNoticeKindPasswordSetByLink {
 			line = fmt.Sprintf("%d your password was set through a link made by %s, at %s (conch notices dismiss %d)",
 				n.ID, safeLine(n.ByName), formatTimestamp(n.At), n.ID)
+		}
+		if n.Kind == schema.AccountNoticeKindPasswordResetWithRecoveryCode {
+			line = fmt.Sprintf("%d your password was reset with a recovery code at %s (conch notices dismiss %d)",
+				n.ID, formatTimestamp(n.At), n.ID)
 		}
 		if _, err := fmt.Fprintln(stdout, line); err != nil {
 			return err

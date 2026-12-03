@@ -1394,6 +1394,41 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 			`ALTER TABLE server_mode ADD COLUMN keep_operator_signin INTEGER NOT NULL DEFAULT 1 CHECK (keep_operator_signin IN (0, 1))`,
 		},
 	},
+	// 64: operator-assisted password recovery (issue #2263, ADR-018).
+	{
+		name: "password_recovery_requests",
+		stmts: []string{
+			`CREATE TABLE password_recovery_requests (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	principal_id INTEGER NOT NULL REFERENCES principals (id),
+	address      TEXT    NOT NULL,
+	created_at   INTEGER NOT NULL,
+	closed_at    INTEGER
+)`,
+			`CREATE INDEX password_recovery_requests_open
+			 ON password_recovery_requests (id) WHERE closed_at IS NULL`,
+			`CREATE UNIQUE INDEX password_recovery_requests_open_principal
+			 ON password_recovery_requests (principal_id) WHERE closed_at IS NULL`,
+			`ALTER TABLE account_notices ADD COLUMN recovery_request_id INTEGER REFERENCES password_recovery_requests (id)`,
+			`CREATE INDEX account_notices_open_recovery_request
+			 ON account_notices (recovery_request_id) WHERE recovery_request_id IS NOT NULL AND dismissed_at IS NULL`,
+		},
+	},
+	// 65: channel posting mode for announcement channels (#2427).
+	{name: "channel_posting", stmts: []string{
+		`ALTER TABLE channels ADD COLUMN posting TEXT NOT NULL DEFAULT 'everyone' CHECK (posting IN ('everyone', 'managers'))`,
+	}},
+	// 66: recovery code sets (#2266, ADR-018 B-2).
+	{
+		name: "password_recovery_codes",
+		stmts: []string{
+			`CREATE TABLE password_recovery_codes (
+			 code_hash TEXT PRIMARY KEY NOT NULL,
+			 principal_id INTEGER NOT NULL REFERENCES principals (id) ON DELETE CASCADE
+			)`,
+			`CREATE INDEX password_recovery_codes_principal ON password_recovery_codes (principal_id)`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

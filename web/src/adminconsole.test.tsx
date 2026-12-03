@@ -15,6 +15,7 @@ import { channelsLine } from './admin/InvitesList';
 import { parseEventFrame } from './agents/frames';
 import type { Permission, PermissionsResponseV1 } from './schema/permission';
 import type { WhoAmIResponseV1 } from './schema/principal';
+import type { RecoveryRequestV1 } from './schema/generated';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -170,7 +171,7 @@ function serve(who: WhoAmIResponseV1 | (() => WhoAmIResponseV1), routes: Record<
 async function signedIn(token: string) {
   window.sessionStorage.setItem(key, token);
   const view = render(<App origin={origin} />);
-  fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
+  fireEvent.click(await screen.findByRole('button', { name: /^Settings(?:,|$)/ }));
   return view;
 }
 
@@ -218,6 +219,128 @@ describe('who is shown the console', () => {
     serve(owner);
     await signedIn(ownerToken);
     expect(await screen.findByRole('heading', { name: 'Server administration' })).toBeDefined();
+  });
+});
+
+describe('password recovery administration', () => {
+  const requests = '/v1/password/recovery/requests';
+  const instructions = '/v1/password/recovery/instructions';
+  const pending: RecoveryRequestV1 = { id: 8, name: 'Ada', address: '192.0.2.42', at };
+  const queue = () => screen.getByRole('group', { name: 'Pending recovery requests' });
+
+  it('reads an empty queue on open, refreshes on reopen and shows a pending badge and request details', async () => {
+    let items: RecoveryRequestV1[] = [];
+    const calls = serve(operator, {
+      [`GET ${requests}`]: () => json({ requests: items }),
+      'GET /v1/notices/mine': () => json({ notices: [{ id: 10, kind: 'recovery_requested', by_name: '', at }] }),
+    });
+    await signedIn(operatorToken);
+    expect(await within(queue()).findByText('No pending recovery requests.')).toBeDefined();
+    expect(screen.getAllByText('A member requested password help. Open Recovery requests in server administration.').length).toBeGreaterThan(0);
+    expect(screen.queryByLabelText('Recovery instructions')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: /^Close$/ }));
+    items = [pending];
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    expect(await within(queue()).findByText('Ada')).toBeDefined();
+    expect(within(queue()).getByText(/192\.0\.2\.42/)).toBeDefined();
+    expect(screen.getByText('1 pending')).toBeDefined();
+    expect(calls.filter((call) => call.path === requests)).toHaveLength(2);
+  });
+
+  it('hides the queue and never reads it without act_as_members', async () => {
+    const calls = serve({ ...operator, permissions: ['change_server_settings'] }, {
+      [`GET ${instructions}`]: () => json({ instructions: 'Get in touch', operator_help: '' }),
+    });
+    await signedIn(operatorToken);
+    expect((await screen.findByDisplayValue('Get in touch')).tagName).toBe('TEXTAREA');
+    expect(screen.queryByRole('group', { name: 'Pending recovery requests' })).toBeNull();
+    expect(calls.some((call) => call.path === requests)).toBe(false);
+  });
+
+  it('shows the pending badge on the phone menu and moves focus when opening and leaving the queue', async () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: true, addEventListener: () => undefined, removeEventListener: () => undefined })));
+    serve(operator, { [`GET ${requests}`]: () => json({ requests: [pending] }) });
+    await signedIn(operatorToken);
+    const open = await screen.findByRole('button', { name: 'Recovery requests 1 pending' });
+    fireEvent.click(open);
+    expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Recovery requests' }));
+    expect(await within(queue()).findByText('Ada')).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: 'Back to administration' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Recovery requests/ }));
+  });
+
+  it('confirms identity, reauthenticates and shows the issued reset link only until Done', async () => {
+    let proved = false;
+    const code = 'reset-link-recovery-test';
+    const calls = serve(owner, {
+      [`GET ${requests}`]: () => json({ requests: [pending] }),
+      [`POST ${requests}/8/issue`]: () => proved
+        ? json({ sign_in_link: { id: 22, principal_id: 3, created_by: 1, created_at: at, expires_at: later, purpose: 'reset' }, code }, 201)
+        : refusal(403, 'reauth_required'),
+      'POST /v1/reauth': () => {
+        proved = true;
+        return json({ until: later });
+      },
+    });
+    await signedIn(ownerToken);
+    const open = await within(queue()).findByRole('button', { name: 'Issue reset link for Ada' });
+    fireEvent.click(open);
+    const form = within(queue()).getByRole('form', { name: 'Issue a reset link for Ada' });
+    expect(within(form).getByText(/Verify Ada’s identity outside Conch/)).toBeDefined();
+    const cancel = within(form).getByRole('button', { name: 'Cancel' });
+    expect(document.activeElement).toBe(cancel);
+    fireEvent.click(cancel);
+    expect(document.activeElement).toBe(open);
+    fireEvent.click(open);
+    fireEvent.click(within(queue()).getByRole('button', { name: 'Make link' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' });
+    fireEvent.change(within(dialog).getByLabelText('Your password'), { target: { value: password } });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }));
+    const secret = await within(queue()).findByRole('group', { name: 'Reset link for Ada' });
+    expect(document.body.innerHTML).not.toContain(code);
+    expect(within(queue()).getByText('No pending recovery requests.')).toBeDefined();
+    fireEvent.click(within(secret).getByRole('button', { name: 'Reveal' }));
+    expect(within(secret).getByLabelText<HTMLInputElement>('Reset link for Ada').value).toBe(`${origin}/app/#/signin/${code}`);
+    fireEvent.click(within(secret).getByRole('button', { name: 'Done' }));
+    expect(document.body.innerHTML).not.toContain(code);
+    expect(document.activeElement).toBe(queue());
+    expect(calls.filter((call) => call.path === `${requests}/8/issue`).map((call) => call.body)).toEqual([undefined, undefined]);
+  });
+
+  it('dismisses a request and updates the badge, with no reset link issued', async () => {
+    const calls = serve(operator, {
+      [`GET ${requests}`]: () => json({ requests: [pending] }),
+      [`DELETE ${requests}/8`]: () => new Response(null, { status: 204 }),
+    });
+    await signedIn(operatorToken);
+    fireEvent.click(await within(queue()).findByRole('button', { name: 'Dismiss request for Ada' }));
+    expect(await within(queue()).findByText('Dismissed the request for Ada.')).toBeDefined();
+    expect(within(queue()).getByText('No pending recovery requests.')).toBeDefined();
+    expect(screen.queryByText('1 pending')).toBeNull();
+    expect(calls.filter((call) => call.path.startsWith(`${requests}/`)).map((call) => call.method)).toEqual(['DELETE']);
+  });
+
+  it('edits and clears the public instructions as plain text', async () => {
+    const calls = serve(settingsOperator, {
+      [`GET ${instructions}`]: () => json({ instructions: 'Ask the operator', operator_help: '' }),
+      [`PUT ${instructions}`]: () => new Response(null, { status: 204 }),
+    });
+    await signedIn(operatorToken);
+    const field = await screen.findByDisplayValue('Ask the operator');
+    const save = screen.getByRole<HTMLButtonElement>('button', { name: 'Save recovery instructions' });
+    fireEvent.change(field, { target: { value: '🍀'.repeat(513) } });
+    expect(save.disabled).toBe(true);
+    expect(screen.getByText('Use at most 2048 bytes.')).toBeDefined();
+    const text = 'Use Signal.\n<em>Ask for Ada</em>';
+    fireEvent.change(field, { target: { value: text } });
+    fireEvent.click(save);
+    expect(await screen.findByText('Recovery instructions saved.')).toBeDefined();
+    fireEvent.change(field, { target: { value: '' } });
+    fireEvent.click(save);
+    expect(await screen.findByText('Recovery instructions cleared.')).toBeDefined();
+    expect(calls.filter((call) => call.method === 'PUT' && call.path === instructions).map((call) => call.body)).toEqual([
+      { instructions: text }, { instructions: '' },
+    ]);
   });
 });
 

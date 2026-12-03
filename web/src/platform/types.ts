@@ -274,7 +274,8 @@ export interface Platform {
   // place's storage status (issue #2077), where the place keeps sign-ins
   // itself: the desktop shell. The browser has none; its sign-in follows the
   // browser's own storage, and its password manager.
-  readonly SignInKeep?: ComponentType;
+  readonly SignInKeep?: ComponentType<{ readonly operator?: boolean; readonly checking?: boolean }>;
+  readonly signInCompletion?: () => Promise<string | undefined>;
   readonly privateCallMedia?: Pick<PrivateCallOptions, 'media' | 'MediaControls'>;
   readonly http: HttpTransport;
   readonly sockets: SocketTransport;

@@ -85,6 +85,10 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 	for _, stmt := range []string{
 		// Undo migration 41's DDL (archived_at), then migration 40's: the
 		// database is as a server at 39 held it.
+		"DROP TABLE password_recovery_codes", // migration 65 (issue #2266)
+		"DROP INDEX account_notices_open_recovery_request",
+		"ALTER TABLE account_notices DROP COLUMN recovery_request_id",
+		"DROP TABLE password_recovery_requests",    // migration 64 (issue #2263)
 		"ALTER TABLE credentials DROP COLUMN kept", // migration 63 (issue #2261)
 		"ALTER TABLE credentials DROP COLUMN device_name",
 		"ALTER TABLE credentials DROP COLUMN kept_renewal_audited_at",
@@ -112,7 +116,8 @@ func TestCommunityMigrationApprovalChain(t *testing.T) {
 		"DROP TABLE blocks",                               // migration 51 (issue #1832)
 		"DROP TABLE push_registrations",                   // migration 49 (issue #1714)
 		"DROP TABLE notification_preferences",             // migration 48 (issue #1713)
-		"ALTER TABLE channels DROP COLUMN topic",          // migration 47 (issue #1503)
+		"ALTER TABLE channels DROP COLUMN posting",
+		"ALTER TABLE channels DROP COLUMN topic", // migration 47 (issue #1503)
 		`CREATE TABLE open_channels (channel_id INTEGER PRIMARY KEY REFERENCES channels (id), added_by INTEGER REFERENCES principals (id), added_at INTEGER NOT NULL)`, // migration 46 (issue #998)
 		"DROP TABLE message_removals",                         // migration 45 (issue #849); its triggers go with it
 		"DROP TABLE channel_bans",                             // migration 45 (issue #849)

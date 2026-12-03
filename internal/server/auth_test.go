@@ -156,6 +156,10 @@ var routePermissions = map[string]schema.Permission{
 	"POST /v1/credentials/{credential_id}/renew":                      schema.PermActAsMembers,
 	"POST /v1/hooks":                                                  schema.PermActAsMembers,
 	"POST /v1/principals/{id}/sign-in-links":                          schema.PermActAsMembers,
+	"GET /v1/password/recovery/requests":                              schema.PermActAsMembers,
+	"POST /v1/password/recovery/requests/{id}/issue":                  schema.PermActAsMembers,
+	"DELETE /v1/password/recovery/requests/{id}":                      schema.PermActAsMembers,
+	"PUT /v1/password/recovery/instructions":                          schema.PermChangeServerSettings,
 	"POST /v0/channels":                                               schema.PermManageChannels,
 	"PUT /v1/channels/{id}/settings":                                  schema.PermManageChannels,
 	"POST /v1/channels/{channel}/nets":                                schema.PermManageChannels,
@@ -515,10 +519,19 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/login":          {classExempt, "/v1/login", `{}`, 403},
 	// The password routes (issue #708) take a password too: the same 403
 	// for every caller, before anything is read.
-	"POST /v1/password/mine":  {classAuth, "/v1/password/mine", `{}`, 403},
-	"PUT /v1/password/mine":   {classAuth, "/v1/password/mine", `{}`, 403},
-	"POST /v1/password/reset": {classExempt, "/v1/password/reset", `{}`, 403},
-	"POST /v1/reauth":         {classAuth, "/v1/reauth", `{}`, 403},
+	"POST /v1/password/mine":                         {classAuth, "/v1/password/mine", `{}`, 403},
+	"PUT /v1/password/mine":                          {classAuth, "/v1/password/mine", `{}`, 403},
+	"POST /v1/password/reset":                        {classExempt, "/v1/password/reset", `{}`, 403},
+	"GET /v1/password/recovery/codes":                {classAuth, "/v1/password/recovery/codes", "", 403},
+	"POST /v1/password/recovery/codes":               {classAuth, "/v1/password/recovery/codes", "", 403},
+	"POST /v1/password/recovery/codes/redeem":        {classExempt, "/v1/password/recovery/codes/redeem", `{}`, 403},
+	"POST /v1/password/recovery/requests":            {classExempt, "/v1/password/recovery/requests", `{"name":"alice"}`, 403},
+	"GET /v1/password/recovery/instructions":         {classExempt, "/v1/password/recovery/instructions", "", 200},
+	"GET /v1/password/recovery/requests":             {classPerm, "/v1/password/recovery/requests", "", 200},
+	"POST /v1/password/recovery/requests/{id}/issue": {classPerm, "/v1/password/recovery/requests/9999/issue", "", 404},
+	"DELETE /v1/password/recovery/requests/{id}":     {classPerm, "/v1/password/recovery/requests/9999", "", 404},
+	"PUT /v1/password/recovery/instructions":         {classPerm, "/v1/password/recovery/instructions", `{"instructions":""}`, 204},
+	"POST /v1/reauth":                                {classAuth, "/v1/reauth", `{}`, 403},
 	// Operator administration of invites (issue #438). Each names an invite
 	// or a principal that does not exist, or sets the pause switch to the
 	// value it has, so it changes and audits nothing. Like the routes above,
@@ -707,7 +720,8 @@ func TestRoutesRequireAuth(t *testing.T) {
 		"POST /v1/invites/preview": true, "POST /v1/invites/redeem": true, "POST /v2/invites/redeem": true,
 		"POST /v2/invites/preview": true,
 		"GET /v1/join":             true, "POST /v1/join/guest": true, "POST /v1/invites/redeem-guest": true, "POST /v1/join/account": true,
-		"POST /v1/login": true, "POST /v1/password/reset": true,
+		"POST /v1/login": true, "POST /v1/password/reset": true, "POST /v1/password/recovery/codes/redeem": true,
+		"POST /v1/password/recovery/requests": true, "GET /v1/password/recovery/instructions": true,
 		"POST /v1/sign-in-links/preview": true, "POST /v1/sign-in-links/redeem": true,
 		"POST /v1/login/totp": true, "POST /v1/setup/redeem": true}
 
@@ -942,6 +956,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				}
 				if strings.HasPrefix(rt.pattern, "GET /v1/admin/actions") || strings.HasPrefix(rt.pattern, "POST /v1/admin/actions") {
 					want = http.StatusUnauthorized // like whoami: no one to administer as
+				}
+				if exp.class == classPerm && strings.Contains(rt.pattern, " /v1/password/recovery/") {
+					want = http.StatusUnauthorized // recovery queue and settings require a caller
 				}
 				if isGuestPolicyRoute(rt.pattern) {
 					want = http.StatusForbidden // accounts_require_auth: no guest exists, nor anyone to admit one (design §7.4)

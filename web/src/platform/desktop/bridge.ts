@@ -18,6 +18,7 @@
 //    shape (decision Q1: these in-process messages carry only existing
 //    pkg/schema types).
 import type {
+  RedeemRecoveryCodeRequestV1,
   VoiceControlBlock,
   VoiceControlCapture,
   VoiceControlErrorCode,
@@ -90,6 +91,9 @@ export type StorageStatus =
 // ended at the server (issues #2217 and #2227); the line names that server.
 export type ProfileNotice =
   | 'operator-window-only'
+  | 'operator-keep-needs-totp'
+  | 'operator-keep-disabled'
+  | 'operator-keep-unavailable'
   | 'sign-in-again'
   | 'sign-in-ended'
   | 'not-kept'
@@ -316,6 +320,8 @@ export interface ConchDesktopBridge {
   redeemSignInLink(request: RedeemSignInLinkRequestV1): Promise<SignInOutcome>;
   redeemSetupToken(request: RedeemSetupTokenRequestV1): Promise<SignInOutcome>;
   resetPassword(request: ResetPasswordRequestV1): Promise<SignInOutcome>;
+  redeemRecoveryCode(request: RedeemRecoveryCodeRequestV1): Promise<SignInOutcome>;
+  generateRecoveryCodes(): Promise<BridgeReply>;
   joinAsGuest(request: JoinGuestRequestV1): Promise<SignInOutcome>;
   createAccount(request: JoinAccountRequestV1): Promise<SignInOutcome>;
   signOut(): Promise<SignOutOutcome>;
@@ -340,6 +346,7 @@ export interface ConchDesktopBridge {
   createSignInLink(request: CreateDeviceLinkRequestV1): Promise<BridgeReply>;
   totpEnroll(): Promise<BridgeReply>;
   createPrincipalSignInLink(request: { readonly id: number; readonly body: CreateSignInLinkRequestV1 }): Promise<BridgeReply>;
+  issueRecoveryResetLink(requestId: number): Promise<BridgeReply>;
   createPrincipalCredential(request: { readonly id: number; readonly body: CreateCredentialRequestV1 }): Promise<BridgeReply>;
   createHook(request: CreateHookRequest): Promise<BridgeReply>;
 

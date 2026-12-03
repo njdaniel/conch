@@ -142,7 +142,13 @@ async function startLiveKit(): Promise<void> {
 }
 
 const stopLiveKit = (): void => {
-  docker('stop', CONTAINER);
+  const started = Date.now();
+  const stopped = spawnSync('docker', ['stop', CONTAINER], { encoding: 'utf8', timeout: 120_000, killSignal: 'SIGKILL' });
+  const elapsedMs = Date.now() - started;
+  if (stopped.error || stopped.signal || stopped.status !== 0) {
+    const reason = stopped.error?.message ?? (stopped.signal ? `signal ${stopped.signal}` : `status ${String(stopped.status)}`);
+    throw new Error(`the LiveKit container did not stop after ${String(elapsedMs)} ms: ${reason}`);
+  }
 };
 
 // -------------------------------------------------------------- the rig
@@ -439,8 +445,13 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     await startLiveKit();
   }, 60_000);
   afterAll(() => {
-    stopLiveKit();
-  });
+    const started = Date.now();
+    try {
+      stopLiveKit();
+    } finally {
+      console.log(`share-audio-helper integration: LiveKit stop took ${String(Date.now() - started)} ms`);
+    }
+  }, 130_000);
   beforeEach(async () => {
     s = scratch();
     copyFileSync(binary, join(s.resources, HELPER_NAME));

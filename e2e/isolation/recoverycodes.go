@@ -1,0 +1,117 @@
+package main
+
+import (
+	"fmt"
+	"net/http"
+
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+const recoveryCodesPath = "/v1/password/recovery/codes"
+
+var invalidRecoveryCode = answer{http.StatusNotFound, schema.ErrorCodeRecoveryCodeInvalid}
+
+func recoveryCodeReadRefusal(want answer) row {
+	return row{route: "GET " + recoveryCodesPath, what: "tries to read recovery code status", want: want,
+		probe: func(*world, subject) probe { return get(recoveryCodesPath) }}
+}
+
+func recoveryCodeWriteRefusal(want answer) row {
+	return row{route: "POST " + recoveryCodesPath, what: "tries to generate a recovery code set", want: want,
+		probe: func(*world, subject) probe { return post(recoveryCodesPath, nil) }}
+}
+
+// aRecoveryCodeName spreads failed redemptions over A's other members: the
+// sign-in row spends four failures of the first member's five-failure allowance,
+// and each matrix run makes one redemption under its real name.
+func aRecoveryCodeName(w *world) subject {
+	target := w.a.people[1]
+	if w.prober == w.b.people[2] || w.prober == w.b.agent || (w.p != nil && w.prober == w.p.ola) {
+		target = w.a.people[2]
+	}
+	return subject{kind: "principal", name: target.name}
+}
+
+func recoveryCodeRefusalRow() row {
+	return row{route: "POST " + recoveryCodesPath + "/redeem", what: "guesses a recovery code for an A member", pick: aRecoveryCodeName,
+		want: invalidRecoveryCode,
+		probe: func(w *world, s subject) probe {
+			name := s.name
+			if name == w.ghost().name {
+				// Unknown names have the same five-failure allowance; each
+				// prober's ghost must be a different one.
+				name = fmt.Sprintf("%s-recovery-%d", name, w.prober.id)
+			}
+			return post(recoveryCodesPath+"/redeem", schema.RedeemRecoveryCodeRequestV1{
+				Name: name, Code: schema.RecoveryCodePrefix + "AAAAAAAAAAAAAAAAAAAAAA", Password: proberPassword,
+			})
+		}}
+}
+
+func (w *world) makeRecoveryCodes(a api) ([]string, error) {
+	var set schema.RecoveryCodeSetV1
+	if err := a.call(http.MethodPost, recoveryCodesPath, nil, &set); err != nil {
+		return nil, err
+	}
+	for _, code := range set.Codes {
+		w.h.secret("a recovery code", code)
+	}
+	if len(set.Codes) != schema.RecoveryCodeCount {
+		return nil, fmt.Errorf("generated %d recovery codes, wanted %d", len(set.Codes), schema.RecoveryCodeCount)
+	}
+	if err := recoveryCodeCount(a, len(set.Codes)); err != nil {
+		return nil, err
+	}
+	return set.Codes, nil
+}
+
+func recoveryCodeCount(a api, want int) error {
+	var status schema.RecoveryCodeStatusV1
+	if err := a.call(http.MethodGet, recoveryCodesPath, nil, &status); err != nil {
+		return err
+	}
+	if status.Remaining != want {
+		return fmt.Errorf("recovery code status = %d, want %d", status.Remaining, want)
+	}
+	return nil
+}
+
+func (w *world) checkRecoveryCodeRefusal(a api, name, code, password string) error {
+	req := schema.RedeemRecoveryCodeRequestV1{Name: name, Code: code, Password: password}
+	got, err := w.send(a, post(recoveryCodesPath+"/redeem", req))
+	if err != nil {
+		return err
+	}
+	return checkRefusal(got, invalidRecoveryCode, asked{})
+}
+
+func checkRecoveryCodeDeadCredential(a api) error {
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		if err := refusedAs(a, method, recoveryCodesPath, nil, answer{http.StatusUnauthorized, "unauthenticated"},
+			"a dead credential reaches recovery code settings"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (w *world) checkDisabledRecoveryCodes() error {
+	member, err := w.joinAccount(w.bName("recovery-check"))
+	if err != nil {
+		return err
+	}
+	if err := member.api.call(http.MethodPost, "/v1/reauth", schema.ReauthRequestV1{Password: joinPassword}, nil); err != nil {
+		return err
+	}
+	codes, err := w.makeRecoveryCodes(member.api)
+	if err != nil {
+		return err
+	}
+	if err := w.op.call(http.MethodPost, fmt.Sprintf("/v1/principals/%d/disable", member.id), nil, nil); err != nil {
+		return err
+	}
+	if err := checkRecoveryCodeDeadCredential(member.api); err != nil {
+		return err
+	}
+	return w.checkRecoveryCodeRefusal(member.api, member.name, codes[0], resetPassword)
+}

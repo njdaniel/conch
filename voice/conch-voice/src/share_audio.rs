@@ -464,6 +464,7 @@ impl<R: RoomHandle> ShareAudio<R> {
         if let Some(track) = self.track.take() {
             // Silent at once, before anything else.
             track.mute();
+            track.disable();
             if unpublish {
                 tokio::spawn(unpublish_within(track));
             }
@@ -788,6 +789,15 @@ impl<R: RoomHandle> ShareAudio<R> {
     /// The session is leaving, or its owner is gone: everything closes.
     pub fn leave(&mut self) {
         self.wanted = None;
+        // Sources stop before any track operation: a republished or re-enabled track then
+        // has no frames even if its mute, disable or unpublish is slow.
+        self.frames = None;
+        if let Some(feeder) = self.feeder.take() {
+            feeder.abort();
+        }
+        if let Some(engine) = &self.engine {
+            engine.stop();
+        }
         self.stop(After::Off, false);
     }
 
@@ -968,6 +978,10 @@ mod tests {
                 }
                 Ok((Track(Arc::clone(&book)), Feed(book)))
             }
+        }
+
+        fn is_connected(&self) -> bool {
+            true
         }
 
         async fn close(self) {}

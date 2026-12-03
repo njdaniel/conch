@@ -466,7 +466,15 @@ func TestRunWithoutKeep(t *testing.T) {
 			var out, errb bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &errb
 			if err := cmd.Run(); err != nil {
-				t.Fatalf("p3-local: %v\n%s\n%s", err, out.String(), errb.String())
+				stdout := strings.TrimRight(out.String(), "\n")
+				lastStep := "none reported"
+				for line := range strings.SplitSeq(stdout, "\n") {
+					if title, ok := strings.CutPrefix(line, "== "); ok {
+						lastStep = strings.TrimSuffix(title, " ==")
+					}
+				}
+				t.Fatalf("p3-local: %v (last step: %s)\nstderr:\n%s\nstdout tail:\n%s",
+					err, lastStep, errb.String(), tailLines(stdout, 40))
 			}
 			wants := []string{
 				"read back through the API",

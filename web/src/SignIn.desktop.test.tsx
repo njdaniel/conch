@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConchDesktopBridge, ProfilesView, StorageStatus } from './platform/desktop/bridge';
 import { KeepSignIn } from './platform/desktop/ui/KeepSignIn';
-import { SignIn } from './SignIn';
+import { operatorKeepCompletion } from './platform/desktop/ui/text';
+import { SignIn, SignInComplete } from './SignIn';
 
 vi.mock('./api', () => ({
   joinInfo: () => Promise.resolve({ ok: false, failure: 'unreachable' }),
@@ -50,6 +51,12 @@ function signIn(onPassword = vi.fn()) {
   return onPassword;
 }
 
+function codeSignIn(checking = false) {
+  const onCode = vi.fn();
+  render(<SignIn origin="https://a.example" notice={null} checking={false} code={{ name: 'op', until: new Date(Date.now() + 60_000).toISOString(), checking }} onCode={onCode} onSubmit={vi.fn()} onPassword={vi.fn()} onForget={vi.fn()} onJoined={vi.fn()} />);
+  return onCode;
+}
+
 const keepBox = () => screen.findByRole<HTMLInputElement>('checkbox', { name: 'Keep me signed in on this computer' });
 const status = () => screen.findByRole('status', { name: 'Staying signed in' });
 
@@ -70,7 +77,7 @@ describe('Keep me signed in on this computer', () => {
     expect(within(form as HTMLFormElement).getByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBe(box);
     expect((await status()).textContent).toContain('Your sign-in will be kept in the system keyring.');
     // The operator rule is said before the sign-in, not only after it.
-    expect((await status()).textContent).toContain('Operator sign-ins are never kept');
+    expect((await status()).textContent).toContain('An authenticator app is required.');
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
     expect(screen.queryByText(/password manager/i)).toBeNull();
   });
@@ -208,5 +215,50 @@ describe('Keep me signed in on this computer', () => {
     install(view(), { profiles: () => new Promise<ProfilesView>(() => undefined) });
     render(<KeepSignIn />);
     expect(screen.getByRole('status').textContent).toContain('Checking whether this computer can keep your sign-in');
+  });
+});
+
+describe('keeping an operator sign-in', () => {
+  it('locks the operator choice while the code is being checked', async () => {
+    install(view());
+    codeSignIn(true);
+    expect((await keepBox()).disabled).toBe(true);
+  });
+
+  it.each([false, true])('sends an explicit choice only when the operator ticks the box (%s)', async (checked) => {
+    const { profileKeep } = install(view({ keep: true }));
+    const onCode = codeSignIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(false);
+    if (checked) fireEvent.click(box);
+    fireEvent.change(screen.getByLabelText('Code from your authenticator app'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onCode.mock.calls).toEqual([checked ? ['123456', true] : ['123456']]);
+    expect(profileKeep).not.toHaveBeenCalled();
+  });
+
+  it.each<StorageStatus>([{ kind: 'unavailable' }, { kind: 'session-only', reason: 'no-keyring' }])('hides the operator choice without protected storage (%j)', async (storage) => {
+    install(view({ storage }));
+    const onCode = codeSignIn();
+    expect((await status()).textContent).toContain('Protected storage is unavailable.');
+    expect(screen.queryByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Code from your authenticator app'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onCode).toHaveBeenCalledWith('123456');
+  });
+
+  it.each([
+    ['operator-keep-needs-totp', 'set up an authenticator app first'],
+    ['operator-keep-disabled', 'This server does not allow kept operator sign-ins'],
+  ] as const)('explains %s before continuing from the sign-in form', (notice, reason) => {
+    const onContinue = vi.fn();
+    render(<SignInComplete origin="https://a.example" line={operatorKeepCompletion(notice) ?? ''} onContinue={onContinue} />);
+    const message = screen.getByRole('status');
+    expect(message.textContent).toContain('only in this window');
+    expect(message.textContent).toContain(reason);
+    const button = screen.getByRole('button', { name: 'Continue' });
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    expect(onContinue).toHaveBeenCalledOnce();
   });
 });

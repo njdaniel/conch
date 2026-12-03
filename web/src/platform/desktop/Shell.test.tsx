@@ -39,6 +39,8 @@ function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge>): 
     redeemSignInLink: never,
     redeemSetupToken: never,
     resetPassword: never,
+    redeemRecoveryCode: never,
+    generateRecoveryCodes: never,
     joinAsGuest: never,
     createAccount: never,
     signOut: never,
@@ -47,6 +49,7 @@ function install(overrides: Partial<ConchDesktopBridge & DesktopInviteBridge>): 
     createSignInLink: never,
     totpEnroll: never,
     createPrincipalSignInLink: never,
+    issueRecoveryResetLink: never,
     createPrincipalCredential: never,
     createHook: never,
     profiles: () => Promise.resolve(view()),
@@ -192,13 +195,11 @@ describe('with a server active', () => {
   it('shows the operator sign-in explanation once, including when Servers is open', async () => {
     install({ profiles: () => Promise.resolve({ ...active, notice: 'operator-window-only', storage: { kind: 'session-only', reason: 'unavailable' } }) });
     render(<DesktopShell>{child}</DesktopShell>);
-    const note = await screen.findByText(/Operator sign-ins aren’t remembered on this computer/);
-    expect(note.textContent).toContain('this window only');
+    const note = await screen.findByText(/This operator sign-in lasts only in this window/);
     expect(note.textContent).toContain('12 hours or an hour idle');
-    expect(note.textContent).toContain('member account for everyday use');
     expect(screen.queryByText('sign-in kept until the app closes')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Servers' }));
-    expect(screen.getAllByText(/Operator sign-ins aren’t remembered/)).toHaveLength(1);
+    expect(screen.getAllByText(/This operator sign-in lasts only in this window/)).toHaveLength(1);
   });
 
   it('shows the client under a strip with the host and the account, and restores the stand-in for a sign-in main holds', async () => {

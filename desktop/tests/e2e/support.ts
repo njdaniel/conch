@@ -288,14 +288,25 @@ export class Owner {
 
   get helper(): NonNullable<NativeVoiceView['helper']> {
     const h = this.view.helper;
-    if (h === undefined) throw new Error(`no helper in the view: ${JSON.stringify(this.view)}`);
+    if (h === undefined) throw new Error('no helper in the view');
     return h;
   }
 
   async join(): Promise<NativeVoiceView> {
-    const view = await this.service.join({ channel: world.channel, muted: false, deafened: false });
-    expect(view.status, JSON.stringify({ view, logs: this.logs.map((l) => l.line), diag: this.sup.diagnostics() })).toBe('running');
-    await until(() => this.view.helper?.phase === 'connected' && this.view.helper.ptt === 'ready', 45_000, `${this.o.name} connected with its key ready`);
+    const started = Date.now();
+    let view: NativeVoiceView;
+    try {
+      view = await this.service.join({ channel: world.channel, muted: false, deafened: false });
+    } catch {
+      throw new Error(`${this.o.name} join request failed after ${String(Date.now() - started)} ms`);
+    }
+    expect(view.status, `${this.o.name} join returned after ${String(Date.now() - started)} ms`).toBe('running');
+    const connecting = Date.now();
+    try {
+      await until(() => this.view.helper?.phase === 'connected' && this.view.helper.ptt === 'ready', 45_000, `${this.o.name} connected with its key ready`);
+    } catch {
+      throw new Error(`${this.o.name} connected with its key ready failed after ${String(Date.now() - connecting)} ms`);
+    }
     return view;
   }
 

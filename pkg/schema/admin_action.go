@@ -93,6 +93,10 @@ const (
 	AdminActionSetChannelTopic AdminAction = "set_channel_topic"
 	// Moderator message removal (manage_channels; issue #1967).
 	AdminActionRemoveMessage AdminAction = "remove_message"
+
+	AdminActionListRecoveryRequests   AdminAction = "list_recovery_requests"
+	AdminActionIssueRecoveryResetLink AdminAction = "issue_recovery_reset_link"
+	AdminActionSetChannelPosting      AdminAction = "set_channel_posting"
 )
 
 // AdminActions is the catalog in wire order: the order of every list of
@@ -117,6 +121,7 @@ var AdminActions = []AdminAction{
 	AdminActionExportAudit,
 	AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
 	AdminActionSetChannelTopic, AdminActionRemoveMessage,
+	AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting,
 }
 
 // Valid reports whether a is an action of the catalog.
@@ -140,7 +145,8 @@ func (a AdminAction) Valid() bool {
 		AdminActionListReports, AdminActionGetReport, AdminActionUpdateReport,
 		AdminActionExportAudit,
 		AdminActionListChannelBans, AdminActionBanChannelMember, AdminActionUnbanChannelMember,
-		AdminActionSetChannelTopic, AdminActionRemoveMessage:
+		AdminActionSetChannelTopic, AdminActionRemoveMessage,
+		AdminActionListRecoveryRequests, AdminActionIssueRecoveryResetLink, AdminActionSetChannelPosting:
 		return true
 	default:
 		return false
@@ -182,19 +188,20 @@ func (g AdminGate) Valid() bool {
 type AdminTargetKind string
 
 const (
-	AdminTargetPrincipal  AdminTargetKind = "principal"
-	AdminTargetChannel    AdminTargetKind = "channel"
-	AdminTargetCredential AdminTargetKind = "credential"
-	AdminTargetHook       AdminTargetKind = "hook"
-	AdminTargetInvite     AdminTargetKind = "invite"
-	AdminTargetReport     AdminTargetKind = "report"
+	AdminTargetPrincipal       AdminTargetKind = "principal"
+	AdminTargetChannel         AdminTargetKind = "channel"
+	AdminTargetCredential      AdminTargetKind = "credential"
+	AdminTargetHook            AdminTargetKind = "hook"
+	AdminTargetInvite          AdminTargetKind = "invite"
+	AdminTargetReport          AdminTargetKind = "report"
+	AdminTargetRecoveryRequest AdminTargetKind = "recovery_request"
 )
 
 // Valid reports whether k is a known target kind.
 func (k AdminTargetKind) Valid() bool {
 	switch k {
 	case AdminTargetPrincipal, AdminTargetChannel, AdminTargetCredential,
-		AdminTargetHook, AdminTargetInvite, AdminTargetReport:
+		AdminTargetHook, AdminTargetInvite, AdminTargetReport, AdminTargetRecoveryRequest:
 		return true
 	default:
 		return false

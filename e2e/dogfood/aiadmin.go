@@ -49,7 +49,7 @@ func aiAdminPath(bin binaries) error {
 
 	// 1. The owner makes an AI administrator, with the real CLI, signed in
 	// by the operator's credential. The MCP entry is on stdout, alone.
-	entry, err := conchOut(bin.conch, proc.baseURL, proc.operatorToken, "admin", "ai-admin", "create", "dogfood-admin")
+	entry, err := conchOut(bin.conch, proc.baseURL, proc.operatorToken, "admin", "ai-admin", "create", "--grant", "manage_members,manage_channels", "dogfood-admin")
 	if err != nil {
 		return fmt.Errorf("conch admin ai-admin create: %w", err)
 	}
@@ -250,6 +250,10 @@ func aiAdminPath(bin binaries) error {
 	}
 	fmt.Println("ok  audit: approval_created, admin_action_requested, decision_cast, approval_resolved, principal_disabled, admin_action_ran")
 
+	if err := announcementApprovalPath(ctx, proc, client, ntfy, human, agentID); err != nil {
+		return err
+	}
+
 	// Revoking the AI administrator ends its access at once.
 	if _, err := conchOut(bin.conch, proc.baseURL, proc.operatorToken, "admin", "ai-admin", "revoke", strconv.FormatInt(agentID, 10)); err != nil {
 		return fmt.Errorf("conch admin ai-admin revoke: %w", err)
@@ -317,5 +321,121 @@ func assertAdminAuditChain(proc *conchdProc, approvalID, memberID int64) error {
 	if !reflect.DeepEqual(got, want) {
 		return fmt.Errorf("audit chain = %v, want %v", got, want)
 	}
+	return nil
+}
+
+// announcementApprovalPath verifies both mode transitions and an explicit
+// rejection through the same agent, notifier and human approval channel.
+func announcementApprovalPath(ctx context.Context, proc *conchdProc, client *mcpclient.Client, ntfy *fakeNtfy, human *conchUser, agentID int64) error {
+	op := proc.operator()
+	var created schema.CreateChannelResponseV1
+	req := schema.CreateChannelRequestV1{Name: "dogfood-progress", Visibility: schema.ChannelPrivate}
+	if err := op.call(http.MethodPost, "/v1/channels", req, &created); err != nil {
+		return err
+	}
+	channelID := created.Channel.ID
+	mode := func() (schema.ChannelPosting, error) {
+		var directory schema.ChannelDirectoryResponseV1
+		if err := op.call(http.MethodGet, "/v1/directory/channels?scope=all", nil, &directory); err != nil {
+			return "", err
+		}
+		for _, channel := range directory.Channels {
+			if channel.ID == channelID {
+				return channel.Posting, nil
+			}
+		}
+		return "", fmt.Errorf("announcement channel %d is missing from the operator's directory", channelID)
+	}
+
+	previous := schema.ChannelPostingEveryone
+	for _, step := range []struct {
+		posting schema.ChannelPosting
+		option  string
+	}{
+		{schema.ChannelPostingManagers, "run"},
+		{schema.ChannelPostingEveryone, "refuse"},
+		{schema.ChannelPostingEveryone, "run"},
+	} {
+		raw, err := client.CallTool(ctx, "submit_admin_action", map[string]any{
+			"action": schema.AdminActionSetChannelPosting,
+			"target": schema.AdminTargetV1{Kind: schema.AdminTargetChannel, ID: channelID},
+			"params": schema.ChannelSettingsRequestV1{Posting: &step.posting},
+			"reason": "dogfood announcement posting",
+		})
+		if err != nil {
+			return err
+		}
+		pending, err := mcpclient.Decode[schema.AdminActionResultV1](raw)
+		if err != nil {
+			return err
+		}
+		if pending.Status != schema.AdminActionPendingApproval || pending.ApprovalID == 0 {
+			return fmt.Errorf("set_channel_posting = %+v, want pending_approval", pending)
+		}
+		got, err := mode()
+		if err != nil {
+			return err
+		}
+		if got != previous {
+			return fmt.Errorf("while approval is pending, posting = %q, want %q", got, previous)
+		}
+		id := pending.ApprovalID
+		run := map[string]any{"approval_id": id}
+		if err := expectToolError(client, "run_approved_action", run, schema.ErrorCodeApprovalNotApproved); err != nil {
+			return err
+		}
+		if err := waitNtfyTitle(ntfy, strconv.FormatInt(id, 10)); err != nil {
+			return fmt.Errorf("notify set_channel_posting approval %d: %w", id, err)
+		}
+		if _, err := human.run("", "approve", "--option", step.option, "--reason", "dogfood", strconv.FormatInt(id, 10)); err != nil {
+			return err
+		}
+		if step.option == "refuse" {
+			if err := expectToolError(client, "run_approved_action", run, schema.ErrorCodeApprovalNotApproved); err != nil {
+				return err
+			}
+		} else {
+			raw, err := client.CallTool(ctx, "run_approved_action", run)
+			if err != nil {
+				return err
+			}
+			ran, err := mcpclient.Decode[schema.AdminActionResultV1](raw)
+			if err != nil {
+				return err
+			}
+			if ran.Status != schema.AdminActionRan || ran.HTTPStatus != http.StatusOK {
+				return fmt.Errorf("run set_channel_posting = %+v, want ran with 200", ran)
+			}
+			if err := expectToolError(client, "run_approved_action", run, schema.ErrorCodeApprovalAlreadyRun); err != nil {
+				return err
+			}
+			previous = step.posting
+		}
+		got, err = mode()
+		if err != nil {
+			return err
+		}
+		if got != previous {
+			return fmt.Errorf("after %s, posting = %q, want %q", step.option, got, previous)
+		}
+	}
+	events, err := proc.auditEvents()
+	if err != nil {
+		return err
+	}
+	var transitions []string
+	for _, event := range events {
+		if event.Action == "channel_settings_changed" && event.Subject == fmt.Sprintf("channel:%d", channelID) {
+			if event.Actor != fmt.Sprintf("principal:%d", agentID) {
+				return fmt.Errorf("announcement settings audit actor = %q, want agent %d", event.Actor, agentID)
+			}
+			transitions = append(transitions, event.Detail)
+		}
+	}
+	want := []string{"posting=everyone->managers", "posting=managers->everyone"}
+	if !reflect.DeepEqual(transitions, want) {
+		return fmt.Errorf("announcement settings audit = %v, want %v", transitions, want)
+	}
+	fmt.Println("ok  set_channel_posting notified, required a human decision, ran once in each direction and audited both transitions")
 	return nil
 }

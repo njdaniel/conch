@@ -315,6 +315,19 @@ function ChannelRow({
       },
     });
   }
+  if (mayManage && renderSettings !== undefined && channel.posting !== undefined) {
+    const restrict = channel.posting === 'everyone';
+    items.push({
+      key: 'posting',
+      label: restrict ? 'Restrict posting…' : 'Allow everyone to post…',
+      onSelect: () => {
+        setAskingLeave(false);
+        setLeaveRefusal(null);
+        setRenaming(false);
+        setChange({ kind: 'posting', to: restrict ? 'managers' : 'everyone' });
+      },
+    });
+  }
   if (mayManage && renderSettings !== undefined && archived) {
     items.push({
       key: 'restore',
