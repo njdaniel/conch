@@ -2712,7 +2712,7 @@ mod tests {
         fn publish_share_audio(
             &self,
         ) -> impl Future<Output = Result<(NoTrack, NoFeed), SdkError>> + Send + 'static {
-            std::future::ready(Ok((NoTrack, NoFeed)))
+            std::future::ready(Ok((NoTrack::default(), NoFeed)))
         }
 
         fn is_connected(&self) -> bool {
@@ -2752,11 +2752,22 @@ mod tests {
         }
     }
 
-    struct NoTrack;
+    #[derive(Default)]
+    struct NoTrack {
+        set_muted: Option<Box<dyn Fn(bool) + Send>>,
+    }
 
     impl MicTrack for NoTrack {
-        fn mute(&self) {}
-        fn unmute(&self) {}
+        fn mute(&self) {
+            if let Some(set_muted) = &self.set_muted {
+                set_muted(true);
+            }
+        }
+        fn unmute(&self) {
+            if let Some(set_muted) = &self.set_muted {
+                set_muted(false);
+            }
+        }
         fn disable(&self) {}
     }
 
@@ -2833,6 +2844,97 @@ mod tests {
             companion: false,
         };
         (joined, room_closed)
+    }
+
+    #[tokio::test]
+    async fn ceiling_cut_finishes_mute_before_handling_a_queued_repress() {
+        let limit = Duration::from_secs(5);
+        for timer_first in [false, true] {
+            let session_thread = std::thread::current().id();
+            let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+            session.reports = Reports::disabled();
+            let (inputs, received) = mpsc::unbounded_channel();
+            session.inputs = received;
+            let (muting, at_mute) = std::sync::mpsc::channel();
+            let (queued, wait_for_press) = std::sync::mpsc::channel();
+            let wait_for_press = Mutex::new(Some(wait_for_press));
+            let muted = Arc::new(AtomicBool::new(true));
+            let track = NoTrack {
+                set_muted: Some(Box::new({
+                    let muted = Arc::clone(&muted);
+                    move |mute| {
+                        assert_eq!(std::thread::current().id(), session_thread);
+                        if mute && let Some(wait_for_press) = wait_for_press.lock().unwrap().take()
+                        {
+                            muting.send(()).unwrap();
+                            wait_for_press.recv_timeout(limit).unwrap();
+                        }
+                        muted.store(mute, Ordering::SeqCst);
+                    }
+                })),
+            };
+            let (mut joined, _room_closed) = room_that_closes_after(0);
+            joined.can_publish = true;
+            joined.mic = Some((track, NoFeed));
+            session.connected(joined);
+            session.tell(PttInput::Microphone(true));
+            session.tell(PttInput::Line(LineCommand::Down));
+            assert!(!muted.load(Ordering::SeqCst));
+
+            let gate = session.transmitter.track_lock.clone();
+            let buffer = Arc::new(Mutex::new(vec![1]));
+            gate.on_close({
+                let buffer = Arc::clone(&buffer);
+                Arc::new(move || {
+                    assert_eq!(std::thread::current().id(), session_thread);
+                    buffer.lock().unwrap().clear();
+                })
+            });
+            let owner = std::thread::spawn(move || {
+                at_mute.recv_timeout(limit).unwrap();
+                for command in [LineCommand::Up, LineCommand::Down] {
+                    inputs.send(Input::Line(command)).unwrap();
+                }
+                queued.send(()).unwrap();
+            });
+
+            // Either clock can end the same press. In the timer case, deliver the re-press
+            // before the transmit task's acknowledgment of the forced cut.
+            let cut = TxEvent::GateShut {
+                limit_reached: true,
+            };
+            let deadline = session.ptt.deadline().unwrap();
+            if timer_first {
+                session.start = Instant::now() - deadline;
+                session.tell(PttInput::Tick);
+            } else {
+                session.on_transmit(cut);
+                session.start = Instant::now() - deadline;
+            }
+            owner.join().unwrap();
+            assert!(gate.is_closed());
+            assert!(muted.load(Ordering::SeqCst));
+            assert!(buffer.lock().unwrap().is_empty());
+
+            for _ in 0..2 {
+                let input = session.inputs.try_recv().unwrap();
+                session.on_input(Some(input));
+            }
+            if timer_first {
+                assert!(gate.is_closed());
+                assert!(muted.load(Ordering::SeqCst));
+                session.on_transmit(cut);
+            }
+
+            assert!(
+                gate.hand_over(|| async {
+                    assert!(!muted.load(Ordering::SeqCst));
+                    buffer.lock().unwrap().push(2);
+                })
+                .await
+            );
+            assert_eq!(*buffer.lock().unwrap(), [2]);
+        }
     }
 
     fn slow_share() -> ShareSource {

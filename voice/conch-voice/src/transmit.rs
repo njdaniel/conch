@@ -1770,6 +1770,56 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ceiling_close_finishes_a_stalled_flush_before_a_queued_reopen() {
+        let lock = open_lock();
+        let buffer = Arc::new(Mutex::new(vec![1]));
+        let (flushing, at_flush) = tokio::sync::oneshot::channel();
+        let (repress, repressed) = tokio::sync::oneshot::channel();
+        let (finish_flush, wait_for_finish) = std::sync::mpsc::channel();
+        let flush = Mutex::new(Some((flushing, wait_for_finish)));
+        let limit = Duration::from_secs(5);
+        lock.on_close({
+            let buffer = Arc::clone(&buffer);
+            Arc::new(move || {
+                let (flushing, wait_for_finish) = flush.lock().unwrap().take().unwrap();
+                flushing.send(std::thread::current().id()).unwrap();
+                wait_for_finish.recv_timeout(limit).unwrap();
+                buffer.lock().unwrap().clear();
+            })
+        });
+
+        let session = tokio::spawn({
+            let (lock, buffer) = (lock.clone(), Arc::clone(&buffer));
+            async move {
+                let close_thread = std::thread::current().id();
+                lock.close();
+                assert!(buffer.lock().unwrap().is_empty());
+                repressed.await.unwrap();
+                lock.reopen();
+                assert!(
+                    lock.hand_over(|| async { buffer.lock().unwrap().push(2) })
+                        .await
+                );
+                close_thread
+            }
+        });
+        let flush_thread = tokio::time::timeout(limit, at_flush)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(lock.is_closed());
+        repress.send(()).unwrap();
+        assert!(
+            !lock
+                .hand_over(|| async { panic!("admitted during the ceiling flush") })
+                .await
+        );
+        finish_flush.send(()).unwrap();
+        assert_eq!(session.await.unwrap(), flush_thread);
+        assert_eq!(*buffer.lock().unwrap(), [2]);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn close_does_not_wait_for_a_source_flush_holding_the_sdk_mutex() {
         let lock = open_lock();
         let at_flush = Arc::new(tokio::sync::Notify::new());
