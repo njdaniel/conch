@@ -13,7 +13,7 @@ app refuses plain `http://`.
 
 From <https://github.com/njdaniel/conch/releases>, download
 `conch-android-<tag>.apk` and `checksums.txt` from the same release into one
-folder (for example `conch-android-v0.1.0-alpha.26.apk`). The checks below run
+folder (for example `conch-android-v0.1.0-alpha.27.apk`). The checks below run
 on a computer. If you download on the phone, skip to [Install](#install): Android
 itself refuses an update signed with another key, but only a computer can
 check the first install.
@@ -27,7 +27,7 @@ check the first install.
 2. The build provenance, with the GitHub CLI signed in. It must succeed:
 
    ```sh
-   tag=v0.1.0-alpha.26   # the tag of the APK you downloaded
+   tag=v0.1.0-alpha.27   # the tag of the APK you downloaded
    gh attestation verify "conch-android-$tag.apk" --repo njdaniel/conch \
      --signer-workflow njdaniel/conch/.github/workflows/release.yml \
      --source-ref "refs/tags/$tag"
