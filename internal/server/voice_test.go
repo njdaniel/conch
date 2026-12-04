@@ -635,30 +635,50 @@ func TestVoiceSessionNeedsLiveKitToNameTheRoom(t *testing.T) {
 	}
 }
 
-// A caller who hangs up cancels the LiveKit call. That is not an outage, and
-// any member could otherwise fill the log with lines that look like one.
 func TestVoiceSessionCancelledCallerIsNotLoggedAsAnOutage(t *testing.T) {
-	f := newVoiceFixture(t, voiceOpts{auth: AuthRequired, configured: true})
-	ctx, cancel := context.WithCancel(context.Background())
-	f.lk.onCreateRoom = cancel
-	req := httptest.NewRequest(http.MethodPost, "/v1/channels/ops/voice/session", nil).WithContext(ctx)
-	req.Header.Set("Authorization", "Bearer "+f.tokens["ann"])
-	rec := httptest.NewRecorder()
-	f.srv.Handler().ServeHTTP(rec, req)
-	cancel()
-	if strings.Contains(rec.Body.String(), "eyJ") {
-		t.Errorf("a cancelled request was answered with a token: %s", rec.Body)
-	}
-	if n := len(f.audits(t, store.AuditVoiceSessionIssued)); n != 0 {
-		t.Errorf("voice_session_issued = %d, want 0", n)
-	}
-	if logs := f.logs.buf.String(); strings.Contains(logs, "livekit unavailable") {
-		t.Errorf("a cancelled request is logged as an outage:\n%s", logs)
-	}
-	// And the store is intact: the next caller is served.
-	if res := f.session(t, "ann2", "ops"); res.status != http.StatusOK {
-		t.Errorf("the next session = %d %s", res.status, res.body)
-	}
+	t.Run("channel lookup", func(t *testing.T) {
+		srv := newTestServer(t)
+		logs := captureLogs(t)
+		ctx, cancel := context.WithCancel(withCaller(t.Context(), store.Principal{Kind: store.PrincipalHuman}))
+		cancel()
+		req := httptest.NewRequest(http.MethodPost, "/v1/channels/general/voice/session", nil).WithContext(ctx)
+		rec := httptest.NewRecorder()
+
+		if _, _, ok := srv.voicePresenceChannel(rec, req, "general", nil); ok {
+			t.Fatal("a channel lookup on a cancelled context succeeded")
+		}
+		assertErrorBody(t, rec, http.StatusInternalServerError, "internal_error")
+		got := logs.buf.String()
+		if !strings.Contains(got, `level=DEBUG msg="voice: find channel failed"`) || strings.Contains(got, "level=ERROR") {
+			t.Errorf("logs = %q, want the channel lookup failure at DEBUG only", got)
+		}
+	})
+
+	// A caller who hangs up cancels the LiveKit call. That is not an outage, and
+	// any member could otherwise fill the log with lines that look like one.
+	t.Run("LiveKit call", func(t *testing.T) {
+		f := newVoiceFixture(t, voiceOpts{auth: AuthRequired, configured: true})
+		ctx, cancel := context.WithCancel(context.Background())
+		f.lk.onCreateRoom = cancel
+		req := httptest.NewRequest(http.MethodPost, "/v1/channels/ops/voice/session", nil).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+f.tokens["ann"])
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		cancel()
+		if strings.Contains(rec.Body.String(), "eyJ") {
+			t.Errorf("a cancelled request was answered with a token: %s", rec.Body)
+		}
+		if n := len(f.audits(t, store.AuditVoiceSessionIssued)); n != 0 {
+			t.Errorf("voice_session_issued = %d, want 0", n)
+		}
+		if logs := f.logs.buf.String(); strings.Contains(logs, "livekit unavailable") {
+			t.Errorf("a cancelled request is logged as an outage:\n%s", logs)
+		}
+		// And the store is intact: the next caller is served.
+		if res := f.session(t, "ann2", "ops"); res.status != http.StatusOK {
+			t.Errorf("the next session = %d %s", res.status, res.body)
+		}
+	})
 }
 
 // ---------------------------------------------------------------------------

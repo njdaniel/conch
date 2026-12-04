@@ -503,7 +503,7 @@ func (a *agentScope) namedChannel(ctx context.Context, name string) (store.Chann
 		return store.Channel{}, errChannelNotFound
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "authz: find channel failed", "error", err)
+		logStoreErr(ctx, "authz: find channel failed", err)
 		return store.Channel{}, errInternal
 	}
 	return channel, nil
@@ -624,7 +624,7 @@ func (a *agentScope) channelByID(ctx context.Context, id int64, permission schem
 		return nil, errChannelNotFound
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "authz: find channel failed", "error", err)
+		logStoreErr(ctx, "authz: find channel failed", err)
 		return nil, errInternal
 	}
 	if serr := a.channel(ctx, channel, permission, errChannelNotFound); serr != nil {

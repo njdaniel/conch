@@ -36,7 +36,7 @@ func (s *Server) netChannel(w http.ResponseWriter, r *http.Request) (store.Chann
 		return store.Channel{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(r.Context(), "nets: find channel failed", "error", err)
+		logStoreErr(r.Context(), "nets: find channel failed", err)
 		writeInternalError(w)
 		return store.Channel{}, false
 	}

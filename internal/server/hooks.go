@@ -42,7 +42,7 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 	caller, authed := callerFrom(ctx)
 	channel, err := s.store.ChannelByName(ctx, req.Channel)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		slog.ErrorContext(ctx, "hooks: find channel failed", "error", err)
+		logStoreErr(ctx, "hooks: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -267,7 +267,7 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 	}
 	channel, err := s.store.ChannelByID(ctx, hook.ChannelID)
 	if err != nil {
-		slog.ErrorContext(ctx, "hooks: find channel failed", "error", err)
+		logStoreErr(ctx, "hooks: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}

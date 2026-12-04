@@ -572,7 +572,7 @@ func (s *Server) moderationChannel(w http.ResponseWriter, r *http.Request) (stor
 		return store.Channel{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "reactions: find channel failed", "error", err)
+		logStoreErr(ctx, "reactions: find channel failed", err)
 		writeInternalError(w)
 		return store.Channel{}, false
 	}
@@ -706,7 +706,7 @@ func (a *agentScope) channelForReactionWrite(ctx context.Context, name string) (
 		return store.Channel{}, errChannelNotFound
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "authz: find channel failed", "error", err)
+		logStoreErr(ctx, "authz: find channel failed", err)
 		return store.Channel{}, errInternal
 	}
 	member, err := a.s.store.IsChannelMember(ctx, channel.ID, a.identity.principalID)

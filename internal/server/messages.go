@@ -863,7 +863,7 @@ func (s *Server) channelForScopedPost(w http.ResponseWriter, r *http.Request) (s
 		return store.Channel{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "messages: find channel failed", "error", err)
+		logStoreErr(ctx, "messages: find channel failed", err)
 		writeInternalError(w)
 		return store.Channel{}, false
 	}
