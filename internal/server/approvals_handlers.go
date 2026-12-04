@@ -72,7 +72,7 @@ func (s *Server) handleCreateApproval(w http.ResponseWriter, r *http.Request) {
 		writeApprovalChannelNotFound(w)
 		return
 	} else if err != nil {
-		logStoreErr(ctx, "approvals: find channel failed", err)
+		slog.ErrorContext(ctx, "approvals: find channel failed", "error", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
