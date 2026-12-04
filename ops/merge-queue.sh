@@ -29,7 +29,8 @@
 #   2. Wait for every REQUIRED check of main's branch protection on that head
 #      SHA to pass, and for every OTHER check run on that SHA to finish
 #      without failure, cancellation, timeout, action_required or
-#      startup_failure (skipped and neutral are fine). Non-required voice-macos
+#      startup_failure (skipped and neutral are fine). Only the latest run
+#      of each PR metadata check counts. Non-required voice-macos
 #      and desktop-macos runs are not waited on; their bad conclusions are
 #      logged and ignored, matching the P1.3 gate exclusions. Either name is
 #      still judged and waited on normally if required. Non-required jobs such
@@ -77,6 +78,8 @@ LABEL=merge-queue
 AP_LABEL=approval-path
 # Keep GATE_EXCLUDED in sync with the constant in scripts/ci-gate-verdict-test.sh.
 GATE_EXCLUDED="voice-macos desktop-macos"
+# PR_METADATA_CHECKS must match the check-run names in .github/workflows/process-checks.yml.
+PR_METADATA_CHECKS="issue-reference approval-path-label gate-review-label changelog-fragment"
 BASE=main
 dry=0
 once=0
@@ -210,24 +213,32 @@ get_main_tip() {
 }
 
 # check_verdict SHA: sets cv ("ok", "pending" or "fail") and cv_detail.
-# Every run on SHA counts, with every same-named run: a required check needs
-# all its runs to be success (skipped is not a pass); any other check needs all
-# its runs finished and none failed, cancelled, timed out and so on (skipped
-# and neutral are fine). Non-required GATE_EXCLUDED runs are never waited on;
-# completed bad conclusions are logged and ignored.
+# For each PR_METADATA_CHECKS name, only the latest run by started_at, then
+# id, counts. If that run is unfinished, the check is pending. For all other
+# names, every listed run on SHA counts (the default listing shows the latest
+# attempt of each job in each workflow run).
+# Required runs must succeed. Other runs must finish with success, skipped or
+# neutral. Non-required GATE_EXCLUDED runs are never waited on; completed bad
+# conclusions are logged and ignored.
 # A required name with no run is pending.
 cv="" cv_detail="" cv_ignored="" cv_waiting=""
 check_verdict() {
     local runs line rest waiting
+    # The API's default filter (latest) already hides earlier attempts of a
+    # re-run job within one workflow run, so re-running a flaky job still
+    # works. A PR event (edited, labeled) starts a new workflow run, whose
+    # check runs are all listed; that is what the metadata rule is for.
     runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs") || die "cannot read the checks at ${1:0:12}"
-    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" '
+    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" --arg metadata "$PR_METADATA_CHECKS" '
         def clean: gsub("[`@\n\r\t|]"; " ") | .[0:120];
         ($excluded | split(" ")) as $excluded_names
+        | ($metadata | split(" ")) as $metadata_names
         | [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
         | ($req + [$runs[].name] | unique) as $names
         | [$names[] as $n
-            | ([$runs[] | select(.name == $n)]) as $rs
+            | ([$runs[] | select(.name == $n)]
+               | if ($metadata_names | index($n) != null) then [max_by(.started_at, .id) // empty] else . end) as $rs
             | ($req | index($n) != null) as $isreq
             | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)", i: "", w: ""}
               elif ([$rs[] | select(.status != "completed")] | length) > 0 then
