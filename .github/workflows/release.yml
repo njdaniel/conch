@@ -132,9 +132,10 @@ jobs:
       - name: go test
         # internal/server runs as one package here, and under -race on a
         # runner it now takes over 25 minutes (alpha.23 and alpha.24: 22; the
-        # alpha.26 run timed out at 25). Main's CI splits it into five shards
-        # that add up to about 40 minutes. 60m leaves room; sharding this
-        # step like CI is the next step if it keeps growing (#471, #472).
+        # alpha.26 run timed out at 25). Main's CI splits the package into
+        # four shards (4-7 minutes each, about 23 in all) and runs its
+        # subpackages in a fifth. 60m leaves room; sharding this step like CI
+        # is the next step if it keeps growing (#471, #472, #2495).
         run: go test -race -timeout 60m ./...
 
       # schema-compat is a diff-based PR/main gate; a tag has no base to
