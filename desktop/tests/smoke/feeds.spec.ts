@@ -8,7 +8,7 @@
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
-import { credentialField, launch, livePage, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
 
 const TOKEN_SHAPE = /conch_[A-Za-z0-9_-]{20,}/;
 
@@ -22,7 +22,7 @@ async function say(page: Page, body: string): Promise<void> {
 
 async function signIn(page: Page, name: string, password: string): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(name);
-  await page.getByLabel('Password', { exact: true }).fill(password);
+  await fillSecret(page.getByLabel('Password', { exact: true }), password, 'the password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
 }

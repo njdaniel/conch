@@ -36,7 +36,7 @@ import { listOwnCredentialsResponseV1, type ListOwnCredentialsResponseV1 } from 
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { startConchd, type Disposable } from './conchd.ts';
 import { secretBusMissing, startSecretBus, type SecretBus } from './keyring.ts';
-import { launch, livePage, openOperatorSection, type Launched } from './launch.ts';
+import { fillSecret, launch, livePage, openOperatorSection, type Launched } from './launch.ts';
 
 const missing = secretBusMissing();
 
@@ -129,7 +129,7 @@ async function addServer(run: Run, origin: string): Promise<Page> {
 
 async function signIn(page: Page, name: string, password: string): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(name);
-  await page.getByLabel('Password', { exact: true }).fill(password);
+  await fillSecret(page.getByLabel('Password', { exact: true }), password, 'the password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
 }
@@ -327,10 +327,10 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
 
     await openOperatorSection(page);
     await page.getByRole('button', { name: 'Set up an operator account' }).click();
-    await page.getByLabel('Setup token').fill(await server.operatorSetupToken());
+    await fillSecret(page.getByLabel('Setup token'), await server.operatorSetupToken(), 'the setup token');
     await page.getByRole('button', { name: 'Continue', exact: true }).click();
-    await page.getByLabel('Choose a password').fill(password);
-    await page.getByLabel('Type it again').fill(password);
+    await fillSecret(page.getByLabel('Choose a password'), password, 'the new password');
+    await fillSecret(page.getByLabel('Type it again'), password, 'the confirmation password');
     await page.getByRole('button', { name: 'Set password' }).click();
     await expect(page.getByRole('heading', { name: 'Your authenticator app' })).toBeVisible();
     await expect(page.getByLabel('Authenticator key')).toHaveCount(0);
@@ -339,19 +339,19 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
     await expect(key).toBeVisible();
     const code = authenticator((await key.locator('dd code').textContent()) ?? '');
     await expect(key).toContainText('6 digits, every 30 seconds');
-    await page.getByLabel('Code the app shows now').fill(await code());
+    await fillSecret(page.getByLabel('Code the app shows now'), await code(), 'the authenticator code');
     await page.getByRole('button', { name: 'Finish setup' }).click();
     await expect(page.getByRole('heading', { name: 'Setup is complete' })).toBeVisible();
     await page.getByRole('button', { name: 'Go to sign-in' }).click();
     await expect(page.getByText('Setup is complete. Sign in with your name, your password and a code')).toBeVisible();
 
     await page.getByLabel('Name', { exact: true }).fill('smoke-operator');
-    await page.getByLabel('Password', { exact: true }).fill(password);
+    await fillSecret(page.getByLabel('Password', { exact: true }), password, 'the password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'Sign in: your code' })).toBeVisible();
     await expect(keep(page)).not.toBeChecked();
     await keep(page).check();
-    await page.getByLabel('Code from your authenticator app').fill(await code());
+    await fillSecret(page.getByLabel('Code from your authenticator app'), await code(), 'the authenticator code');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
     const sealed = vaultFiles(userData);
@@ -478,7 +478,7 @@ test.describe('staying signed in across a restart (issue #2077)', () => {
       mkdirSync(join(userData, 'vault'), { recursive: true, mode: 0o700 });
       writeFileSync(join(userData, 'vault', 'profiles'), '', { flag: 'wx', mode: 0o600 });
       await page.getByLabel('Name', { exact: true }).fill(server.member.name);
-      await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+      await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       await proxy.login;
       // Close the window as the window manager's close button does, so main's
