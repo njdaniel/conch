@@ -29,8 +29,11 @@
 #      CHANGELOG.md, both voice/ files and the migration lock are put back as
 #      they were, and no fragment is deleted;
 #   5. stamps the `unreleased` lines of internal/server/store/migrations.lock
-#      with the tag (issue #2370): the migrations this release ships. Part of
-#      the all-or-nothing group above, and a second run finds none left;
+#      with the upcoming tag (issue #2370), which records the first published
+#      release that ships those migrations. If that release never publishes,
+#      restamp those entries by hand with the new tag in the next release PR.
+#      Stamping is part of the all-or-nothing group above, and a second run
+#      finds no `unreleased` entries left;
 #   6. deletes the fragments it assembled, runs scripts/release-version-check.sh,
 #      the check `make check` makes, and prints a summary.
 #

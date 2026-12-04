@@ -1,9 +1,13 @@
 // Command migrationlock writes, or with -check verifies, the store's
-// migrations.lock: one "<number> <name> <first-tag-or-unreleased>" line per
-// schema migration (issue #2370, ADR-019 Decision 7). It runs through
-// `go generate ./internal/server/store`, which sets the working directory to
-// the store package. Tags already in the lock are kept; a new migration gets
-// "unreleased". It reads only the code's migration names and the lock.
+// migrations.lock, with one "<number> <name> <first-published-tag-or-unreleased>"
+// line per schema migration (issue #2370, ADR-019 Decision 7). The third
+// column records the first published release that ships the migration.
+// The command runs through `go generate ./internal/server/store`, which sets
+// the working directory to the store package. It reads only the code's
+// migration names and the lock, preserves existing tags, and gives new
+// migrations "unreleased". Release prep stamps the upcoming tag. If that
+// release never publishes, restamp its migrations by hand in the next release
+// PR with the new tag. The generator preserves those edits.
 package main
 
 import (
