@@ -10,7 +10,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { makePki, sendJson, startHttps, type Fake, type Pki } from '../unit/support.ts';
 import { listedVersion, startConchd, type Disposable } from './conchd.ts';
-import { APP, credentialField, launch, livePage, type Launched } from './launch.ts';
+import { APP, credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
 
 // The helper electron-builder's step in scripts/desktop-voice-helper.sh puts
 // beside the app (issue #1377).
@@ -150,7 +150,7 @@ test.describe('the packaged app against a real conchd', () => {
     // Adding the server makes it the active profile: a new window.
     page = await livePage(browser, page);
     await page.getByLabel('Name', { exact: true }).fill(server.member.name);
-    await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+    await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
@@ -333,15 +333,15 @@ test.describe('the packaged app against a real conchd', () => {
     await page.getByRole('button', { name: 'Continue' }).click();
     page = await livePage(browser, page);
     await page.getByLabel('Name', { exact: true }).fill(server.other.name);
-    await page.getByLabel('Password', { exact: true }).fill(server.other.password);
+    await fillSecret(page.getByLabel('Password', { exact: true }), server.other.password, 'the password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible();
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('button', { name: 'Password', exact: true }).click();
     const form = page.getByRole('form', { name: 'Change your password' });
-    await form.getByLabel('Current password').fill(server.other.password);
-    await form.getByLabel('New password').fill(changed);
-    await form.getByLabel('Type it again').fill(changed);
+    await fillSecret(form.getByLabel('Current password'), server.other.password, 'the current password');
+    await fillSecret(form.getByLabel('New password'), changed, 'the new password');
+    await fillSecret(form.getByLabel('Type it again'), changed, 'the confirmation password');
     await form.getByRole('button', { name: 'Change password' }).click();
     await expect(page.getByText('Your password is changed.')).toBeVisible();
     // Still signed in, as main's rotated bearer.

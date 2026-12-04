@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Locator } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
 import { startConchd } from './conchd.ts';
-import { APP, launch, livePage } from './launch.ts';
+import { APP, fillSecret, launch, livePage } from './launch.ts';
 
 // WAYLAND_DISPLAY is resolved against XDG_RUNTIME_DIR unless it is absolute.
 const waylandAt = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
@@ -89,7 +89,7 @@ test('Voice options keeps the dock in reach in the packaged desktop strip (#2195
         page = await livePage(browser, page);
         await page.setViewportSize({ width: 1215, height: 900 });
         await page.getByLabel('Name', { exact: true }).fill(server.member.name);
-        await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+        await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
         // Give the bridge a real click to start the fake session. The
