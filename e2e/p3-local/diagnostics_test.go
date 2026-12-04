@@ -21,7 +21,9 @@ var diagnosticToken = regexp.MustCompile(regexp.QuoteMeta(schema.CredentialToken
 
 // A build or command failure can also quote a URL or an authorization header.
 var (
-	diagnosticUserinfo = regexp.MustCompile(`://[^/\s"'<>]+@`)
+	// Everything between :// and the last @ before a space or slash: a
+	// password may hold quotes, and Go quotes a bad URL whole in its errors.
+	diagnosticUserinfo = regexp.MustCompile(`://[^/\s]*@`)
 	diagnosticAuth     = regexp.MustCompile(`(?i)(\b(?:Bearer|Basic)[ \t]+)[A-Za-z0-9_./+=-]+`)
 )
 
@@ -67,5 +69,9 @@ func TestRunOutputTail(t *testing.T) {
 	out = runOutputTail("Get https://user:pw@example.test/; Authorization: Basic dXNlcjpwdw==")
 	if strings.Contains(out, "user:pw") || strings.Contains(out, "dXNlcjpwdw==") {
 		t.Error("diagnostic output retained authentication material")
+	}
+	out = runOutputTail(`go: GOPROXY: parse "https://reader:synth'pa"ss@proxy.example:bad-port": invalid port`)
+	if strings.Contains(out, "synth") || strings.Contains(out, "reader") {
+		t.Error("diagnostic output retained a quoted URL password")
 	}
 }

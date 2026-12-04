@@ -93,11 +93,13 @@ func TestOwnedTCPListeners(t *testing.T) {
 		t.Fatalf("owned listeners = %v, want %v", got, want)
 	}
 
-	// A second listener owned by this PID, including a wildcard IPv6 socket,
-	// must be visible to the bind assertion.
-	tcp6 := "0: 00000000000000000000000000000000:B5EF 00000000000000000000000000000000:0000 0A 0:0 0:0 0 1000 0 500\n"
+	// A second listener owned by this PID, on IPv6 loopback, must be visible
+	// to the bind assertion. /proc prints each 32-bit word of the address in
+	// host order, so ::1 is ...01000000 on little-endian Linux: a decoder that
+	// skips the swap reads another address.
+	tcp6 := "0: 00000000000000000000000001000000:B5EF 00000000000000000000000000000000:0000 0A 0:0 0:0 0 1000 0 500\n"
 	must(t, os.WriteFile(filepath.Join(dir, "net", "tcp6"), []byte(tcp6), 0o600))
-	want = append(want, netip.IPv6Unspecified())
+	want = append(want, netip.IPv6Loopback())
 	got, err = ownedTCPListeners(dir, 46575)
 	must(t, err)
 	if !slices.Equal(got, want) {
