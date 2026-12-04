@@ -8,7 +8,9 @@ release that Nick publishes.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.25] - 2026-12-03
+## [0.1.0-alpha.26] - 2026-12-04
+
+`v0.1.0-alpha.25` was tagged on 2026-12-03 but never published: its release run could not record the Android signing approval and was cancelled. Its notes are folded into this release, which also carries the fixes merged since.
 
 This pre-release adds kept operator sign-in on trusted desktops and two ways back into an account after a forgotten password (#2257). It also adds announcement channels and tightens voice privacy when you leave. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server.** A packaged desktop accepts only the server release it was built for.
 
@@ -33,11 +35,13 @@ This pre-release adds kept operator sign-in on trusted desktops and two ways bac
 
 ### Changed
 - **Unsent uploads expire and count toward storage limits** (#2322, #2407). Sending a pending file frees its pending allowance. Its bytes still count toward the total cap. The expiry sweep removes abandoned uploads and audits the cleanup.
-- **More reliable CI for releases** (#2390, #2391, #2397, #2414, #2420, #2380, #2403, #2425, #2466). The merge queue takes approved PRs one at a time on their tested heads and requires a passing dogfood check for approval-path changes. Flaky tests run in a nightly quarantine, with a 14-day release limit unless waived, and download retries are limited to transient failures.
+- **A client that disconnects mid-request is no longer logged as a server error** (#1989, #2485). A cancelled channel lookup logs at debug level; store failures and server-side timeouts still log as errors.
+- **More reliable CI for releases** (#2390, #2391, #2397, #2414, #2420, #2380, #2403, #2425, #2466, #2473, #2477, #2244). The merge queue takes approved PRs one at a time on their tested heads and requires a passing dogfood check for approval-path changes; a PR that has ever carried the approval-path label stays approval-path. Flaky tests run in a nightly quarantine, with a 14-day release limit unless waived, and download retries are limited to transient failures.
 
 ### Fixed
 - **The run list stays current** (#2418). A late snapshot no longer takes a live run back to an older state.
 - **Channel file ids are never reused** (#2407). Deleting a file can no longer make its old id point to a later upload.
+- **Setting a talk or mute key on Windows no longer cancels itself** (#2480). A click on "Set talk key" right as the key setup opened could be undone a moment later, so no key was captured; the capture now stays on.
 - **Desktop Leave finishes cleanly during a reconnect** (#2426, #2451). The voice helper gives the reconnect a bounded time to settle before closing the room, and the app keeps the helper's event connection open until it exits.
 
 ### Security
