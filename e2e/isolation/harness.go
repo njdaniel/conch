@@ -172,23 +172,34 @@ func (k kitHost) Log(what, path string) {
 
 // Match the wire forms as well as the registered values, so the scan also
 // catches an unregistered value such as a guessed recovery code.
+// Check the specific prefixes before the shorter bearer form.
 var logSecretPatterns = []struct {
 	label   string
 	pattern *regexp.Regexp
 }{
-	{"a recovery code", logSecretPattern(schema.RecoveryCodePrefix, base64.RawURLEncoding.EncodedLen(schema.RecoveryCodeBytes))},
-	{"a sign-in or reset link secret", logSecretPattern(schema.SignInLinkCodePrefix, schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))},
-	{"a setup token", logSecretPattern(schema.SetupTokenPrefix, schema.SetupTokenLength-len(schema.SetupTokenPrefix))},
-	{"a WebSocket ticket", logSecretPattern(schema.WSTicketPrefix, schema.WSTicketLength-len(schema.WSTicketPrefix))},
-	{"an invite code", logSecretPattern(schema.InviteCodePrefix, schema.InviteCodeLength-len(schema.InviteCodePrefix))},
-	{"a pending login challenge", logSecretPattern(schema.PendingLoginPrefix, schema.PendingLoginLength-len(schema.PendingLoginPrefix))},
-	{"a bearer token", logSecretPattern(schema.CredentialTokenPrefix, schema.CredentialTokenLength-len(schema.CredentialTokenPrefix))},
+	{"a recovery code", logSecretPattern(schema.RecoveryCodePrefix, schema.RecoveryCodeBytes)},
+	{"a sign-in or reset link secret", logSecretPattern(schema.SignInLinkCodePrefix, schema.SignInLinkCodeRandomBytes)},
+	{"a setup token", logSecretPattern(schema.SetupTokenPrefix, schema.SetupTokenRandomBytes)},
+	{"a WebSocket ticket", logSecretPattern(schema.WSTicketPrefix, schema.WSTicketRandomBytes)},
+	{"an invite code", logSecretPattern(schema.InviteCodePrefix, schema.InviteCodeRandomBytes)},
+	{"a pending login challenge", logSecretPattern(schema.PendingLoginPrefix, schema.PendingLoginRandomBytes)},
+	{"a bearer token", logSecretPattern(schema.CredentialTokenPrefix, schema.CredentialTokenRandomBytes)},
 }
 
-func logSecretPattern(prefix string, suffixLength int) *regexp.Regexp {
-	// A prefix can follow an encoded delimiter such as %3D. At the other
-	// end, do not mistake the beginning of a longer code for a bearer.
-	return regexp.MustCompile(fmt.Sprintf(`%s[A-Za-z0-9_-]{%d}([^A-Za-z0-9_-]|$)`, regexp.QuoteMeta(prefix), suffixLength))
+func logSecretPattern(prefix string, payloadBytes int) *regexp.Regexp {
+	// Match the fixed-length base64url payload with zero unused bits in its
+	// final character. Text can touch either end, as in value%3D<token>_suffix.
+	// A longer identifier with a canonical token substring still counts as a leak.
+	// A fabricated probe value must end on a canonical character too (all of
+	// today's end in A or Q), or this scan cannot see it echoed.
+	lastChars := "A-Za-z0-9_-"
+	switch payloadBytes % 3 {
+	case 1: // 16-byte recovery codes leave four unused bits.
+		lastChars = "AQgw"
+	case 2: // 32-byte tokens leave two unused bits.
+		lastChars = "AEIMQUYcgkosw048"
+	}
+	return regexp.MustCompile(fmt.Sprintf(`%s[A-Za-z0-9_-]{%d}[%s]`, regexp.QuoteMeta(prefix), base64.RawURLEncoding.EncodedLen(payloadBytes)-1, lastChars))
 }
 
 // scanLogs checks that no credential, ticket, token, recovery code or reset

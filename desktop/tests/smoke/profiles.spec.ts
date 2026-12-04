@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
-import { credentialField, launch, livePage, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
 import { delayProxy, type DelayProxy } from './proxy.ts';
 
 const SESSION_ONLY = ['--password-store=basic'] as const;
@@ -35,7 +35,7 @@ function everyFile(dir: string): string[] {
 
 async function signIn(page: Page, name: string, password: string): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(name);
-  await page.getByLabel('Password', { exact: true }).fill(password);
+  await fillSecret(page.getByLabel('Password', { exact: true }), password, 'the password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
 }
@@ -97,7 +97,7 @@ test.describe('saved server profiles', () => {
     await page.getByLabel('Server address').fill(proxyA.origin);
     page = await swap(browser, page, () => page.getByRole('button', { name: 'Continue' }).click());
     await expect(bar(page)).toContainText(hostA);
-    await (await credentialField(page)).fill(a.member.token);
+    await fillSecret(await credentialField(page), a.member.token, 'the credential');
     await page.getByRole('button', { name: 'Use credential' }).click();
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
     // The strip shows the account once the sign-in has bound the profile.
@@ -123,11 +123,17 @@ test.describe('saved server profiles', () => {
 
   test('profiles.json holds no secret, and is 0600', () => {
     const file = join(userData, 'profiles.json');
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect((statSync(file).mode & 0o777) === 0o600, 'profiles.json mode is 0600').toBe(true);
     const text = readFileSync(file, 'utf8');
-    expect(text).not.toContain(a.member.token);
-    expect(text).not.toContain(b.other.password);
-    expect((JSON.parse(text) as { profiles: unknown[] }).profiles).toHaveLength(2);
+    expect(text.includes(a.member.token), 'member token present in profiles.json').toBe(false);
+    expect(text.includes(b.other.password), 'other account password present in profiles.json').toBe(false);
+    let profiles: unknown;
+    try {
+      profiles = (JSON.parse(text) as { profiles?: unknown } | null)?.profiles;
+    } catch {
+      throw new Error('profiles.json contains invalid JSON');
+    }
+    expect(Array.isArray(profiles) && profiles.length === 2, 'profiles.json contains two profiles').toBe(true);
   });
 
   test('switching replaces the window; the first server’s sign-in is still there, from main’s memory', async () => {
@@ -152,7 +158,7 @@ test.describe('saved server profiles', () => {
 
   async function signInRefused(p: Page): Promise<void> {
     await p.getByLabel('Name', { exact: true }).fill(a.other.name);
-    await p.getByLabel('Password', { exact: true }).fill(a.other.password);
+    await fillSecret(p.getByLabel('Password', { exact: true }), a.other.password, 'the password');
     await p.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(bar(p)).toContainText('different account');
   }
@@ -197,14 +203,19 @@ test.describe('saved server profiles', () => {
     await expect(messages(page).getByText('A-late-frame')).toHaveCount(0);
     // A's drafts and preferences are not in B's page.
     expect(await page.evaluate(() => [window.localStorage.length, window.localStorage.getItem('draft:general')])).toEqual([0, null]);
-    expect(app.output()).not.toContain('A-late-frame');
+    expect(app.output().includes('A-late-frame'), 'app output names the late frame').toBe(false);
   });
 
   test('removing a server asks first, then deletes it and its directory; the other is untouched', async () => {
-    const ids = (JSON.parse(readFileSync(join(userData, 'profiles.json'), 'utf8')) as { profiles: { id: string; origin: string }[] }).profiles;
+    let ids: { id: string; origin: string }[];
+    try {
+      ids = (JSON.parse(readFileSync(join(userData, 'profiles.json'), 'utf8')) as { profiles: { id: string; origin: string }[] }).profiles;
+    } catch {
+      throw new Error('profiles.json contains invalid JSON');
+    }
     const bId = ids.find((p) => p.origin === b.origin)?.id ?? '';
     const aId = ids.find((p) => p.origin === proxyA.origin)?.id ?? '';
-    expect(bId).toMatch(/^[0-9a-f]{32}$/);
+    expect(/^[0-9a-f]{32}$/.test(bId), 'second profile has a 32-hex ID').toBe(true);
     expect(existsSync(join(userData, 'profiles', bId))).toBe(true);
     await page.getByRole('button', { name: 'Servers' }).click();
     await page.getByRole('button', { name: `Remove ${hostB}…` }).click();
@@ -216,7 +227,7 @@ test.describe('saved server profiles', () => {
     await expect(page.getByRole('region', { name: 'Servers' })).toContainText(hostA);
     expect(existsSync(join(userData, 'profiles', bId))).toBe(false);
     expect(existsSync(join(userData, 'profiles', aId))).toBe(true);
-    expect(readFileSync(join(userData, 'profiles.json'), 'utf8')).not.toContain(bId);
+    expect(readFileSync(join(userData, 'profiles.json'), 'utf8').includes(bId), 'removed profile ID present in profiles.json').toBe(false);
   });
 
   test('a restart on session-only storage asks to sign in again, says why, and leaves no token bytes under the data root', async () => {
@@ -295,7 +306,7 @@ test.describe('one instance per data root', () => {
       await expect.poll(() => hostile?.output() ?? '', { timeout: 30_000 }).toContain('conch-desktop: refused a conch: link (malformed)');
       expect(hostile.output()).not.toContain('a conch: invite link arrived');
       for (const app of [first, second, hostile]) {
-        for (const secret of ['CANARY', 'canary-host', 'conch://invite', '2130706433']) expect(app.output(), secret).not.toContain(secret);
+        for (const secret of ['CANARY', 'canary-host', 'conch://invite', '2130706433']) expect(app.output().includes(secret), `app output contains ${secret}`).toBe(false);
       }
       expect(first.child.exitCode).toBeNull();
     } finally {
