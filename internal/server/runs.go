@@ -147,7 +147,7 @@ func (s *Server) createRun(ctx context.Context, call sessionCall, sessionID int6
 		return schema.RunV1{}, callChannelMissing
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "runs: find channel failed", "error", err)
+		logStoreErr(ctx, "runs: find channel failed", err)
 		return schema.RunV1{}, callInternal
 	}
 	member, err := s.store.IsChannelMember(ctx, channel.ID, call.caller.ID)

@@ -514,7 +514,7 @@ func (s *Server) guard(rt route) http.Handler {
 				return
 			}
 			if err != nil {
-				slog.ErrorContext(r.Context(), "auth: find channel failed", "error", err)
+				logStoreErr(r.Context(), "auth: find channel failed", err)
 				writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 				return
 			}

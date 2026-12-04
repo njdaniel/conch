@@ -422,7 +422,7 @@ func (s *Server) handleVoiceShareStop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			slog.ErrorContext(ctx, "voice: find channel failed", "error", err)
+			logStoreErr(ctx, "voice: find channel failed", err)
 			writeInternalError(w)
 			return
 		}
@@ -434,7 +434,7 @@ func (s *Server) handleVoiceShareStop(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err != nil {
-			slog.ErrorContext(ctx, "voice: find channel failed", "error", err)
+			logStoreErr(ctx, "voice: find channel failed", err)
 			writeInternalError(w)
 			return
 		}

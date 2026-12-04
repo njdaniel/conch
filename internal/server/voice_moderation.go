@@ -36,7 +36,7 @@ func (s *Server) handleVoiceParticipantRemove(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "voice: find channel failed", "error", err)
+		logStoreErr(ctx, "voice: find channel failed", err)
 		writeInternalError(w)
 		return
 	}
