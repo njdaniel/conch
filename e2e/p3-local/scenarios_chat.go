@@ -511,15 +511,26 @@ func (r *runner) restartServer() error {
 	}
 	r.server = c
 	deadline := time.Now().Add(30 * time.Second)
+	var addr string
 	for time.Now().Before(deadline) {
 		if !c.running() {
 			return fmt.Errorf("conchd exited at once after the restart; its log is %s", c.log)
 		}
-		resp, err := httpClient.Get(r.baseURL() + "/healthz") // #nosec G107 -- this run's own loopback conchd
-		if err == nil {
-			_ = resp.Body.Close()
-			if resp.StatusCode == http.StatusOK {
-				return nil
+		// The old address can be taken while conchd is down. Wait for this
+		// child to bind it before trusting a response from it.
+		if addr == "" {
+			addr = c.listenAddr()
+		}
+		if addr != "" {
+			if addr != r.addr {
+				return fmt.Errorf("conchd restarted on %s, expected %s", addr, r.addr)
+			}
+			resp, err := httpClient.Get(r.baseURL() + "/healthz") // #nosec G107 -- this run's own loopback conchd
+			if err == nil {
+				_ = resp.Body.Close()
+				if resp.StatusCode == http.StatusOK {
+					return nil
+				}
 			}
 		}
 		if err := pause(50 * time.Millisecond); err != nil {
