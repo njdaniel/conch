@@ -91,10 +91,11 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    once the APK has built, it shows "Waiting for review". **Nick approves it
    with the API**, because the run page's **Review deployments** button has
    never registered an approval on this repository (alpha.25, alpha.26 and
-   alpha.27, #2507; alpha.25 was lost to it). Hand him this command, with the
-   run id filled in, to paste with `!`:
+   alpha.27, #2507; alpha.25 was lost to it). Hand him this command, with
+   `<run>` and `<tag>` filled in, to paste with `!`:
    `gh api -X POST repos/njdaniel/conch/actions/runs/<run>/pending_deployments -F 'environment_ids[]=29196800270' -f state=approved -f comment='<tag> android-sign'`.
-   It prints the deployment object when it works; `[]` means nothing was
+   It prints an array holding the approved deployment (`[{…"environment":
+   "release"…}]`) when it works; an empty array, `[]`, means nothing was
    approved. Never run it yourself: the approval is his. Then confirm
    `gh api repos/njdaniel/conch/actions/runs/<run>/approvals` shows
    `approved njdaniel` and `android-sign` has started before saying it went
