@@ -111,7 +111,7 @@ checks() {
     shift $shift_n
     for spec in "$@"; do
         IFS=: read -r n st c started_at <<<"$spec"
-        arr=$(jq --arg n "$n" --arg s "$st" --arg c "$c" --arg started_at "${started_at:-2026-12-01T08:00:00Z}" --argjson i "$id" '. + [{id:$i,name:$n,status:$s,started_at:$started_at,conclusion:(if $c=="" then null else $c end),app:{id:15368}}]' <<<"$arr")
+        arr=$(jq --arg n "$n" --arg s "$st" --arg c "$c" --arg started_at "${started_at:-2026-12-01T08:00:00Z}" --argjson i "$id" '. + [{id:$i,check_suite:{id:$i},name:$n,status:$s,started_at:$started_at,pull_requests:[{number:10}],conclusion:(if $c=="" then null else $c end),app:{id:15368}}]' <<<"$arr")
         id=$((id + 1))
     done
     jq -n --argjson a "$arr" '{check_runs:$a}' >"$GH_STUB/checks-$sha.json"
@@ -541,6 +541,27 @@ checks $S1 check:completed:success gate:completed:success \
 jq '.check_runs |= map(.pull_requests = [{number: 10}])' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
 run
 expect "only this PR on the head: newest metadata run counts" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success \
+    issue-reference:completed:failure issue-reference:completed:success
+jq '.check_runs |= map(.pull_requests = [])' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+run
+expect "runs name no PR (a fork): every metadata run counts" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+# A re-run of an older workflow run: a higher run id in an older suite.
+checks $S1 check:completed:success gate:completed:success \
+    issue-reference:completed:success issue-reference:completed:failure issue-reference:completed:success
+jq '.check_runs[4].check_suite.id = 3' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+run
+expect "re-run of an older workflow run: newest suite decides" not_called "pr merge"
+expect "re-run of an older workflow run: named" called "Check failed on ${S1:0:12}: issue-reference (failure)."
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+# A re-run attempt within the newest suite: its latest attempt decides.
+checks $S1 check:completed:success gate:completed:success \
+    issue-reference:completed:failure issue-reference:completed:success
+jq '.check_runs[3].check_suite.id = 3' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+run
+expect "re-run attempt in the newest suite: latest attempt decides" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 
 # 21. Main moves mid-wait: update again and re-wait, or skip.
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; green $S1; green $S2

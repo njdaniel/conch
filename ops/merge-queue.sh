@@ -214,9 +214,11 @@ get_main_tip() {
 
 # check_verdict SHA [PR]: sets cv ("ok", "pending" or "fail") and cv_detail.
 # For each PR_METADATA_CHECKS name, only the newest
-# run (highest id: GitHub numbers runs as it creates them, and a queued run has
-# no started_at yet) counts, and only when PR is given and no other PR is
-# listed on SHA's runs. If that run is unfinished, the check is pending. For
+# run counts: the newest workflow run (highest check suite id; GitHub numbers
+# them as it creates them, and a queued run has no started_at yet), then its
+# latest attempt (highest run id). Re-running an older workflow run replays
+# its old PR event, so a new attempt in an older suite never wins. That holds
+# only when PR is given and SHA's runs name PR and no other PR. If that run is unfinished, the check is pending. For
 # all other names, every run on SHA counts, including failures before a
 # successful re-run.
 # Required runs must succeed. Other runs must finish with success, skipped or
@@ -237,12 +239,13 @@ check_verdict() {
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
         | ($req + [$runs[].name] | unique) as $names
         # Runs are listed by commit, so another PR with the same head could
-        # pass a metadata check this PR fails: then every run counts.
+        # pass a metadata check this PR fails. Only when the runs name this PR
+        # and no other (a fork PR names none) does the newest run alone count.
         | ([$runs[] | .pull_requests // [] | .[] | .number | tostring] | unique) as $prs
-        | ($pr != "" and ($prs - [$pr] | length) == 0) as $latest_ok
+        | ($pr != "" and $prs == [$pr]) as $latest_ok
         | [$names[] as $n
             | ([$runs[] | select(.name == $n)]
-               | if $latest_ok and ($metadata_names | index($n) != null) then [max_by(.id) // empty] else . end) as $rs
+               | if $latest_ok and ($metadata_names | index($n) != null) then [max_by([.check_suite.id, .id]) // empty] else . end) as $rs
             | ($req | index($n) != null) as $isreq
             | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)", i: "", w: ""}
               elif ([$rs[] | select(.status != "completed")] | length) > 0 then
