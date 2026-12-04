@@ -169,7 +169,18 @@ describe('DM credential capability', () => {
       [`/v1/calls/${ring.call.id}/hangup`]: hangupRequest,
     });
     render(<App origin={origin} />);
+    // The initial channel hashchange closes any open DM. Let it finish
+    // before selecting Grace so it cannot detach the Call button mid-test.
+    const channelReady = new Promise<void>((resolve) => {
+      function onHash(event: HashChangeEvent) {
+        if (new URL(event.newURL).hash !== '#/c/general') return;
+        window.removeEventListener('hashchange', onHash);
+        resolve();
+      }
+      window.addEventListener('hashchange', onHash);
+    });
     signIn();
+    await channelReady;
     const row = await screen.findByRole('button', { name: /^Grace/ });
     const person = await waitFor(() => {
       const socket = sockets.find((candidate) => candidate.url.includes('/v1/events/person/ws'));
@@ -184,7 +195,7 @@ describe('DM credential capability', () => {
     fireEvent.click(callControl);
     expect(requests.mock.calls.some(([input, init]) => requestPath(input) === '/v1/dms/12/calls' && init?.method === 'POST')).toBe(false);
     frame(idle);
-    expect(callControl.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Call' }).disabled).toBe(false);
     frame(ring);
     const answerControl = await screen.findByRole<HTMLButtonElement>('button', { name: 'Answer' });
     fireEvent.click(answerControl);
