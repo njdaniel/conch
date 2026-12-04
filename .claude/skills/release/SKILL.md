@@ -88,9 +88,17 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
 
    **One approval per release, Nick's: `android-sign`.** It is the only job
    in the `release` environment (#2348). About 15 minutes after the tag push,
-   once the APK has built, it shows "Waiting for review". Nick approves it on
-   the run's page: **Review deployments**, tick `release`, then **Approve and
-   deploy**. GitHub also e-mails him. That approval releases the whole build:
+   once the APK has built, it shows "Waiting for review". **Nick approves it
+   with the API**, because the run page's **Review deployments** button has
+   never registered an approval on this repository (alpha.25, alpha.26 and
+   alpha.27, #2507; alpha.25 was lost to it). Hand him this command, with the
+   run id filled in, to paste with `!`:
+   `gh api -X POST repos/njdaniel/conch/actions/runs/<run>/pending_deployments -F 'environment_ids[]=29196800270' -f state=approved -f comment='<tag> android-sign'`.
+   It prints the deployment object when it works; `[]` means nothing was
+   approved. Never run it yourself: the approval is his. Then confirm
+   `gh api repos/njdaniel/conch/actions/runs/<run>/approvals` shows
+   `approved njdaniel` and `android-sign` has started before saying it went
+   through. That approval releases the whole build:
    `attest` needs `android-sign` and `publish` needs `attest`, so nothing is
    published until he approves. Nick chose not to gate `publish` separately
    (#2372, PR #2384 closed). Approve within 7 days: the artifacts are kept
