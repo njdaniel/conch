@@ -185,11 +185,19 @@ describe('with a server active', () => {
   it('shows a persistence failure when the tray brings the window back into focus', async () => {
     let current = active;
     install({ profiles: () => Promise.resolve(current) });
-    render(<DesktopShell>{child}</DesktopShell>);
-    await screen.findByText('the client');
+    // Keep the polling timer idle so the warning requires a focus refresh.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    // The client can appear before the profile bar's effect installs the listener.
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
+    });
     current = { ...active, notice: 'not-kept' };
-    fireEvent.focus(window);
-    expect(await screen.findByText(/couldn’t save this sign-in to protected storage/)).toBeTruthy();
+    await act(() => {
+      fireEvent.focus(window);
+      return Promise.resolve();
+    });
+    expect(screen.getByText(/couldn’t save this sign-in to protected storage/)).toBeTruthy();
   });
 
   it('shows the operator sign-in explanation once, including when Servers is open', async () => {
@@ -232,9 +240,9 @@ describe('with a server active', () => {
     let current = unbound;
     install({ profiles: () => Promise.resolve(current) });
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-    render(<DesktopShell>{child}</DesktopShell>);
-    await vi.waitFor(() => {
-      expect(screen.getByText('the client')).toBeDefined();
+    await act(() => {
+      render(<DesktopShell>{child}</DesktopShell>);
+      return Promise.resolve();
     });
     expect(screen.getByRole('banner', { name: 'Server' }).textContent).toContain('not signed in yet');
     current = active;
@@ -787,10 +795,13 @@ describe('opening an invite link (issue #1591)', () => {
     render(<DesktopShell>{child}</DesktopShell>);
     const field = await screen.findByLabelText('Invite link');
     fireEvent.change(field, { target: { value: LINK } });
-    fireEvent.click(screen.getByRole('button', { name: 'Check link' }));
     const address = screen.getByLabelText('Server address');
-    address.focus();
-    const group = await screen.findByRole('group', { name: 'Open this invite' });
+    await act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Check link' }));
+      address.focus();
+      return Promise.resolve();
+    });
+    const group = screen.getByRole('group', { name: 'Open this invite' });
     expect(document.activeElement).toBe(address);
     expect(group.textContent).toContain('This invite is for https://chat.example.org.');
     expect(inviteCheck).toHaveBeenCalledWith(LINK);
@@ -1002,8 +1013,11 @@ describe('opening an invite link (issue #1591)', () => {
     await waitFor(() => {
       expect(inviteArrived).toHaveBeenCalledTimes(1);
     });
-    tell();
-    const group = await screen.findByRole('group', { name: 'Open this invite' });
+    await act(() => {
+      tell();
+      return Promise.resolve();
+    });
+    const group = screen.getByRole('group', { name: 'Open this invite' });
     expect(document.activeElement).toBe(message);
     expect(group.textContent).toContain('https://chat.example.org');
     tell();
