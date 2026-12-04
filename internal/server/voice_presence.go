@@ -233,11 +233,11 @@ type voiceRoomState struct {
 	// the withdrawal is made, whichever forget won the room's order. Separate from claimDone, which a claim on a retired room
 	// sets and clears for itself (issue #1087). Under voicePoller.mu.
 	withdrawDone chan struct{}
-	// seq counts evictions from this room and evicted records, per principal,
-	// the count at their last one. A pass notes seq before it asks LiveKit
-	// and does not put back anyone evicted after that: without it a pass in
-	// flight when a member is removed would show them again, and audit a
-	// join that never happened.
+	// seq orders evictions and permission withdrawals in this room. evicted
+	// records, per principal, the count at their last eviction. A pass notes
+	// seq before it asks LiveKit and does not put back anyone evicted after
+	// that: without it a pass in flight when a member is removed would show
+	// them again, and audit a join that never happened.
 	seq     uint64
 	evicted map[int64]uint64
 	// transmit is the transmit rule's memory of the room: what each
@@ -268,6 +268,9 @@ type voiceRoomState struct {
 	// counts as present, so two quick requests get one token. Guarded by
 	// voicePoller.mu.
 	screenIssued map[int64]time.Time
+	// screenRemoved records the seq of a confirmed screen companion removal
+	// by principal until a pass starts after it. Guarded by voicePoller.mu.
+	screenRemoved map[int64]uint64
 	// cameras is the room's camera claims by principal (voice_camera.go,
 	// ADR-015). Like share it is changed only under order as well as
 	// voicePoller.mu, and a claim is made or ended only by someone who also
@@ -1241,8 +1244,9 @@ func sameOccupants(old, next map[int64]voiceSeen, wasStale bool) bool {
 // not added. The transmit rule is told nothing about them on this pass.
 // again keeps the room marked for the next pass. since is the room's eviction
 // count when the pass asked LiveKit: anyone evicted after that is left out,
-// because what the pass saw of them is older than their removal. lost names
-// those the pass found no longer entitled.
+// because what the pass saw of them is older than their removal. The same
+// rule applies to a removed screen companion without affecting its parent.
+// lost names those the pass found no longer entitled.
 //
 // The screen share is judged here too (judgeShareLocked), at the same instant
 // and under the same locks, and its rows are written with the pass's. What it
@@ -1282,6 +1286,14 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 			again = true
 		} else {
 			delete(r.evicted, pid)
+		}
+	}
+	for pid, at := range r.screenRemoved {
+		if at > since {
+			delete(fold.screens, pid)
+			again = true
+		} else {
+			delete(r.screenRemoved, pid)
 		}
 	}
 	for pid, part := range seen {

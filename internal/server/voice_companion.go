@@ -97,9 +97,9 @@ func (p *voicePoller) companionIssuedClear(roomName string, principalID int64) {
 
 // companionRemoved takes principalID's companion or viewer out of the poller's
 // memory of the room once conchd has removed it, so that a request that
-// follows is not refused for a participant that is gone. A pass that listed
-// the participant just before the removal can put it back; the next pass
-// corrects that.
+// follows is not refused for a participant that is gone. For a screen
+// companion, record the removal so a pass that started before it cannot put
+// the companion back.
 func (p *voicePoller) companionRemoved(roomName string, principalID int64, role voiceRole) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -109,6 +109,11 @@ func (p *voicePoller) companionRemoved(roomName string, principalID int64, role 
 	}
 	if role == voiceRoleScreen {
 		delete(r.screenIssued, principalID)
+		r.seq++
+		if r.screenRemoved == nil {
+			r.screenRemoved = make(map[int64]uint64)
+		}
+		r.screenRemoved[principalID] = r.seq
 	}
 	c, ok := r.companions[principalID]
 	if !ok {

@@ -321,6 +321,58 @@ func TestVoiceCompanionDeleteFrees(t *testing.T) {
 	})
 }
 
+// TestVoiceCompanionDeleteDuringPass checks that an in-flight list cannot
+// restore a removed screen companion or hide one seen by a later pass.
+func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
+	tests := []struct {
+		name        string
+		query       string
+		alreadyGone bool
+		wantBusy    bool
+	}{
+		{name: "screen removed", query: "?publish=screen"},
+		{name: "screen already gone", alreadyGone: true},
+		{name: "viewer-only delete", query: "?publish=none", wantBusy: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, room := newShareFixture(t)
+			decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
+			f.companionConnects(t, room)
+			screen := f.screenID("ann")
+			p := f.srv.voice
+			entitle := p.entitle
+			var deletion wireResult
+			// DELETE after ListParticipants returned the screen, before the
+			// pass can apply that observation.
+			p.entitle = func(ctx context.Context, identity string, channelID int64) (int64, string, error) {
+				if identity == screen {
+					if tt.alreadyGone {
+						f.lk.drop(room, screen)
+					}
+					deletion = f.removeCompanion(t, "ann", tt.query)
+				}
+				return entitle(ctx, identity, channelID)
+			}
+			f.pass(t)
+			p.entitle = entitle
+			if deletion.status != http.StatusNoContent {
+				t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
+			}
+			res := f.companion(t, "ann", "ops", companionScreen)
+			if !tt.wantBusy {
+				decodeCompanion(t, res)
+				f.companionConnects(t, room)
+				f.clock.Advance(voicePassGapMax) // Only the new observation can make it busy.
+				res = f.companion(t, "ann", "ops", companionScreen)
+			}
+			if res.status != http.StatusConflict || errCode(t, res.body) != schema.ErrorCodeVoiceCompanionBusy {
+				t.Fatalf("screen still present: status %d %s, want 409 voice_companion_busy", res.status, res.body)
+			}
+		})
+	}
+}
+
 // TestVoiceCompanionGrantsTheMember decodes the signed token of each role and
 // compares the whole claim set, and checks the person's own token is as it
 // was.
