@@ -203,7 +203,7 @@ test.describe('saved server profiles', () => {
     await expect(messages(page).getByText('A-late-frame')).toHaveCount(0);
     // A's drafts and preferences are not in B's page.
     expect(await page.evaluate(() => [window.localStorage.length, window.localStorage.getItem('draft:general')])).toEqual([0, null]);
-    expect(app.output()).not.toContain('A-late-frame');
+    expect(app.output().includes('A-late-frame'), 'app output names the late frame').toBe(false);
   });
 
   test('removing a server asks first, then deletes it and its directory; the other is untouched', async () => {
@@ -306,7 +306,7 @@ test.describe('one instance per data root', () => {
       await expect.poll(() => hostile?.output() ?? '', { timeout: 30_000 }).toContain('conch-desktop: refused a conch: link (malformed)');
       expect(hostile.output()).not.toContain('a conch: invite link arrived');
       for (const app of [first, second, hostile]) {
-        for (const secret of ['CANARY', 'canary-host', 'conch://invite', '2130706433']) expect(app.output(), secret).not.toContain(secret);
+        for (const secret of ['CANARY', 'canary-host', 'conch://invite', '2130706433']) expect(app.output().includes(secret), `app output contains ${secret}`).toBe(false);
       }
       expect(first.child.exitCode).toBeNull();
     } finally {

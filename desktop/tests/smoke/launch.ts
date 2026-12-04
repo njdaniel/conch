@@ -152,7 +152,8 @@ export async function credentialField(page: Page): Promise<Locator> {
 
 // fillSecret types a secret into a field. Playwright puts a failed action's
 // value in its call log, which the reporter prints, so a failure here is
-// rethrown with the label alone (#2465).
+// rethrown with the label alone (#2465). Playwright's own debug log
+// (DEBUG=pw:api) still prints the value as it types; CI never sets it.
 export async function fillSecret(field: Locator, secret: string, label: string): Promise<void> {
   try {
     await field.fill(secret);

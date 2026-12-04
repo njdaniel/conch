@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/base64"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +45,13 @@ func TestScanLogsRejectsUnregisteredSecrets(t *testing.T) {
 				// B has nonzero unused bits at the token's final position.
 				{"longer identifier", "value=" + secret.prefix + strings.Repeat("B", length) + "_longer", ""},
 				{"ordinary log", "recovery request refused", ""},
+			}
+			// Every final character a real encoding can end on, followed by text.
+			payload := make([]byte, secret.payloadBytes)
+			for b := 0; b < 256; b++ {
+				payload[len(payload)-1] = byte(b)
+				real := secret.prefix + base64.RawURLEncoding.EncodeToString(payload)
+				tests = append(tests, struct{ name, text, wantError string }{fmt.Sprintf("final byte %d", b), "value=" + real + "_x", want})
 			}
 			for _, tt := range tests {
 				t.Run(tt.name, func(t *testing.T) {
