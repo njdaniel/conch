@@ -46,10 +46,11 @@ func (c *clock) Advance(d time.Duration) {
 }
 
 type observer struct {
-	mu       sync.Mutex
-	wakes    map[string]int
-	failures map[string]int
-	events   []string
+	mu        sync.Mutex
+	wakes     map[string]int
+	failures  map[string]int
+	events    []string
+	afterWake func(string) // set before starting the sender
 }
 
 func newObserver() *observer {
@@ -61,6 +62,9 @@ func (o *observer) Wake(outcome string) {
 	o.wakes[outcome]++
 	o.events = append(o.events, "wake:"+outcome)
 	o.mu.Unlock()
+	if o.afterWake != nil {
+		o.afterWake(outcome)
+	}
 }
 
 func (o *observer) Failure(class string) {
@@ -1057,10 +1061,22 @@ func TestLimiter(t *testing.T) {
 // and an over-budget wake is counted and not sent.
 func TestSenderLimitsThroughTheSender(t *testing.T) {
 	h := newHarness(t, harnessOpts{perMin: 1})
+	// Coalescing must count from the successful send even if time advances
+	// while the observer is being notified.
+	advance := sync.OnceFunc(func() {
+		h.clk.Advance(time.Minute) // past the coalescing window; the budget has refilled
+	})
+	h.obs.afterWake = func(outcome string) {
+		if outcome == OutcomeSent {
+			advance()
+		}
+	}
 	h.start(t)
 	h.sender.Enqueue(post)
-	waitFor(t, "sent", func() bool { return h.obs.wake(OutcomeSent) == 1 })
-	h.clk.Advance(time.Minute) // past the coalescing window; the budget has refilled
+	waitFor(t, "the first wake to finish", h.sender.Idle)
+	if got := h.obs.wake(OutcomeSent); got != 1 {
+		t.Fatalf("sent = %d, want 1", got)
+	}
 	h.sender.Enqueue(post)
 	waitFor(t, "sent again", func() bool { return h.obs.wake(OutcomeSent) == 2 })
 	h.sender.Enqueue(post) // same instant: coalesced
