@@ -8,9 +8,9 @@ release that Nick publishes.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.26] - 2026-12-04
+## [0.1.0-alpha.27] - 2026-12-04
 
-`v0.1.0-alpha.25` was tagged on 2026-12-03 but never published: its release run could not record the Android signing approval and was cancelled. Its notes are folded into this release, which also carries the fixes merged since.
+`v0.1.0-alpha.25` and `v0.1.0-alpha.26` were tagged but never published: alpha.25's release run could not record the Android signing approval and was cancelled, and alpha.26's failed a test timeout in the release build. Their notes are folded into this release, which also carries the fixes merged since.
 
 This pre-release adds kept operator sign-in on trusted desktops and two ways back into an account after a forgotten password (#2257). It also adds announcement channels and tightens voice privacy when you leave. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server.** A packaged desktop accepts only the server release it was built for.
 
@@ -36,7 +36,7 @@ This pre-release adds kept operator sign-in on trusted desktops and two ways bac
 ### Changed
 - **Unsent uploads expire and count toward storage limits** (#2322, #2407). Sending a pending file frees its pending allowance. Its bytes still count toward the total cap. The expiry sweep removes abandoned uploads and audits the cleanup.
 - **A client that disconnects mid-request is no longer logged as a server error** (#1989, #2485). A cancelled channel lookup logs at debug level; store failures and server-side timeouts still log as errors.
-- **More reliable CI for releases** (#2390, #2391, #2397, #2414, #2420, #2380, #2403, #2425, #2466, #2473, #2477, #2244). The merge queue takes approved PRs one at a time on their tested heads and requires a passing dogfood check for approval-path changes; a PR that has ever carried the approval-path label stays approval-path, and after a PR-description fix the newest `issue-reference` and `changelog-fragment` runs decide, so no new commit is needed. The p3-local tests judge a run by its own processes and print a redacted output tail on failure. Flaky tests run in a nightly quarantine, with a 14-day release limit unless waived, and download retries are limited to transient failures.
+- **More reliable CI for releases** (#2390, #2391, #2397, #2414, #2420, #2380, #2403, #2425, #2466, #2473, #2477, #2244, #2457, #2468, #2489, #2493, #2495). The merge queue takes approved PRs one at a time on their tested heads and requires a passing dogfood check for approval-path changes; a PR that has ever carried the approval-path label stays approval-path, and after a PR-description fix the newest `issue-reference` and `changelog-fragment` runs decide, so no new commit is needed. The p3-local tests judge a run by its own processes and print a redacted output tail on failure. Flaky tests run in a nightly quarantine, with a 14-day release limit unless waived, and download retries are limited to transient failures.
 
 ### Fixed
 - **The run list stays current** (#2418). A late snapshot no longer takes a live run back to an older state.
