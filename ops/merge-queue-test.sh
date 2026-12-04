@@ -69,7 +69,8 @@ case "$1 $2" in
                 n=$(basename "$(dirname "$path")")
                 [[ -e $d/update-fails ]] && { echo "merge conflict" >&2; exit 1; }
                 cp "$d/after-update-$n" "$d/head-$n"; echo '{}' ;;
-            */commits/*/check-runs) sha=$(basename "$(dirname "$path")"); cat "$d/checks-$sha.json" ;;
+            */commits/*/check-runs|*/commits/*/check-runs\?filter=all)
+                sha=$(basename "$(dirname "$path")"); cat "$d/checks-$sha.json" ;;
             */commits/*/check-suites)
                 sha=$(basename "$(dirname "$path")")
                 if [[ -e $d/suites-$sha.json ]]; then cat "$d/suites-$sha.json"
@@ -472,6 +473,7 @@ rm -f "$tmp/bad/jq"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:failure check:completed:success:2026-12-01T09:00:00Z gate:completed:success
 run
+expect "same-named runs: every attempt requested" called "api --paginate repos/o/r/commits/$S1/check-runs?filter=all"
 expect "older red same-named required run: not merged" not_called "pr merge"
 expect "older red same-named required run: named" called "Check failed on ${S1:0:12}: check (failure)."
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
@@ -497,33 +499,48 @@ run
 expect "odd check name: not merged" not_called "pr merge"
 expect "odd check name: no mention or backtick in the comment" bash -c "! grep 'pr comment' '$GH_STUB/calls.log' | grep -q '@njdaniel'"
 
-# 20b. PR metadata can change without a push. Use the latest run of each check.
+# 20b. PR metadata can change without a push. Use the newest run (highest id)
+# of each metadata check, unless another PR shares the head.
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
-# The success has a lower ID, so the timestamp must take precedence.
 checks $S1 check:completed:success gate:completed:success \
-    issue-reference:completed:success:2026-12-01T09:00:00Z issue-reference:completed:failure
+    issue-reference:completed:failure issue-reference:completed:success
 run
-expect "later green metadata run: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "newer green metadata run: merged" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
-    changelog-fragment:completed:success changelog-fragment:completed:failure:2026-12-01T09:00:00Z
+    changelog-fragment:completed:success changelog-fragment:completed:failure
 run
-expect "later red metadata run: not merged" not_called "pr merge"
-expect "later red metadata run: named" called "Check failed on ${S1:0:12}: changelog-fragment (failure)."
+expect "newer red metadata run: not merged" not_called "pr merge"
+expect "newer red metadata run: named" called "Check failed on ${S1:0:12}: changelog-fragment (failure)."
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
-# On equal timestamps, pick the higher ID even if it appears first.
+# The newer run has the earlier start time; the id decides.
 checks $S1 check:completed:success gate:completed:success \
-    approval-path-label:completed:failure approval-path-label:completed:success
+    approval-path-label:completed:failure:2026-12-01T09:00:00Z approval-path-label:completed:success:2026-12-01T08:00:00Z
 jq '.check_runs |= reverse' "$GH_STUB/checks-$S1.json" >"$GH_STUB/reversed-checks.json"
 mv "$GH_STUB/reversed-checks.json" "$GH_STUB/checks-$S1.json"
 run
-expect "metadata runs tied on timestamp: higher ID wins" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "metadata runs: higher id wins over start time and order" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
-    gate-review-label:completed:failure gate-review-label:in_progress::2026-12-01T09:00:00Z
+    gate-review-label:completed:success gate-review-label:queued:
+jq '.check_runs[-1].started_at = null' "$GH_STUB/checks-$S1.json" >"$GH_STUB/q.json" && mv "$GH_STUB/q.json" "$GH_STUB/checks-$S1.json"
 run --timeout 0
-expect "latest metadata run in progress: not merged" not_called "pr merge"
-expect "latest metadata run in progress: waited for" called "Timed out after 0s waiting for checks on ${S1:0:12}: gate-review-label."
+expect "newest metadata run queued, no start time: not merged" not_called "pr merge"
+expect "newest metadata run queued: waited for" called "Timed out after 0s waiting for checks on ${S1:0:12}: gate-review-label."
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success \
+    issue-reference:completed:failure issue-reference:completed:success
+jq '.check_runs |= map(.pull_requests = [{number: 10}]) | .check_runs[-1].pull_requests = [{number: 10}, {number: 11}]' \
+    "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+run
+expect "another PR shares the head: every metadata run counts" not_called "pr merge"
+expect "another PR shares the head: named" called "Check failed on ${S1:0:12}: issue-reference (failure)."
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success \
+    issue-reference:completed:failure issue-reference:completed:success
+jq '.check_runs |= map(.pull_requests = [{number: 10}])' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+run
+expect "only this PR on the head: newest metadata run counts" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 
 # 21. Main moves mid-wait: update again and re-wait, or skip.
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; green $S1; green $S2

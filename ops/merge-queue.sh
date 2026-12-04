@@ -212,11 +212,13 @@ get_main_tip() {
     is_sha "$main_tip" || die "bad tip of $BASE: $main_tip"
 }
 
-# check_verdict SHA: sets cv ("ok", "pending" or "fail") and cv_detail.
-# For each PR_METADATA_CHECKS name, only the latest run by started_at, then
-# id, counts. If that run is unfinished, the check is pending. For all other
-# names, every listed run on SHA counts (the default listing shows the latest
-# attempt of each job in each workflow run).
+# check_verdict SHA [PR]: sets cv ("ok", "pending" or "fail") and cv_detail.
+# For each PR_METADATA_CHECKS name, only the newest
+# run (highest id: GitHub numbers runs as it creates them, and a queued run has
+# no started_at yet) counts, and only when PR is given and no other PR is
+# listed on SHA's runs. If that run is unfinished, the check is pending. For
+# all other names, every run on SHA counts, including failures before a
+# successful re-run.
 # Required runs must succeed. Other runs must finish with success, skipped or
 # neutral. Non-required GATE_EXCLUDED runs are never waited on; completed bad
 # conclusions are logged and ignored.
@@ -224,21 +226,23 @@ get_main_tip() {
 cv="" cv_detail="" cv_ignored="" cv_waiting=""
 check_verdict() {
     local runs line rest waiting
-    # The API's default filter (latest) already hides earlier attempts of a
-    # re-run job within one workflow run, so re-running a flaky job still
-    # works. A PR event (edited, labeled) starts a new workflow run, whose
-    # check runs are all listed; that is what the metadata rule is for.
-    runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs") || die "cannot read the checks at ${1:0:12}"
-    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" --arg metadata "$PR_METADATA_CHECKS" '
+    # The API defaults to the latest attempt of each job; filter=all lists the
+    # earlier attempts too, so a re-run's pass does not hide a failure.
+    runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs?filter=all") || die "cannot read the checks at ${1:0:12}"
+    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" --arg metadata "$PR_METADATA_CHECKS" --arg pr "${2:-}" '
         def clean: gsub("[`@\n\r\t|]"; " ") | .[0:120];
         ($excluded | split(" ")) as $excluded_names
         | ($metadata | split(" ")) as $metadata_names
         | [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
         | ($req + [$runs[].name] | unique) as $names
+        # Runs are listed by commit, so another PR with the same head could
+        # pass a metadata check this PR fails: then every run counts.
+        | ([$runs[] | .pull_requests // [] | .[] | .number | tostring] | unique) as $prs
+        | ($pr != "" and ($prs - [$pr] | length) == 0) as $latest_ok
         | [$names[] as $n
             | ([$runs[] | select(.name == $n)]
-               | if ($metadata_names | index($n) != null) then [max_by(.started_at, .id) // empty] else . end) as $rs
+               | if $latest_ok and ($metadata_names | index($n) != null) then [max_by(.id) // empty] else . end) as $rs
             | ($req | index($n) != null) as $isreq
             | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)", i: "", w: ""}
               elif ([$rs[] | select(.status != "completed")] | length) > 0 then
@@ -342,7 +346,7 @@ wait_checks() {
     while :; do
         recheck "$n" "$sha" "$origin"
         [[ $verdict == ok ]] || return 0
-        check_verdict "$sha"
+        check_verdict "$sha" "$n"
         if [[ $cv == fail ]]; then
             verdict=fail
             reason="Check failed on ${sha:0:12}: $cv_detail."
@@ -445,7 +449,7 @@ report_ap() { # report_ap N SHA
         say "#$n [dry-run] approval-path: would report only (needs Nick): $reason"
         return 0
     fi
-    check_verdict "$sha"
+    check_verdict "$sha" "$n"
     if [[ $cv == ok ]]; then
         get_behind "$n" "$sha"
         say "#$n approval-path, READY FOR NICK: head ${sha:0:12}, all checks green, behind $BASE by $behind. Not merged. $reason"
