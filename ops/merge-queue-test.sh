@@ -56,7 +56,12 @@ case "$1 $2" in
             repos/o/r/labels/merge-queue) [[ -e $d/no-label ]] && exit 1; echo '{}' ;;
             */branches/main/protection/required_status_checks) cat "$d/required.json" ;;
             repos/o/r/branches/main) t=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; [[ -e $d/main-tip ]] && t=$(cat "$d/main-tip"); echo "{\"commit\":{\"sha\":\"$t\"}}" ;;
-            */issues/*/timeline) f="$d/timeline-$(basename "$(dirname "$path")")"; [[ -e $f ]] && cat "$f" || echo '[]' ;;
+            */issues/*/timeline)
+                f="$d/timeline-$(basename "$(dirname "$path")")"
+                if [[ -e $f ]]; then
+                    cat "$f" || exit 1
+                    if [[ -e $f-next ]]; then mv "$f-next" "$f"; fi
+                else echo '[]'; fi ;;
             */compare/main...*)
                 sha=${path##*...}; b=0
                 if [[ -e $d/behind-$sha ]]; then
@@ -120,6 +125,12 @@ green() { checks "$1" check:completed:success gate:completed:success; }
 ap_green() { checks "$1" check:completed:success gate:completed:success dogfood-check:completed:success; }
 suites() { jq -n --arg created "$2" '{check_suites:[{id:1,created_at:$created}]}' >"$GH_STUB/suites-$1.json"; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
+removed_ap() { # Append a timeline page recording both approval-path events.
+    cat >>"$1" <<'JSON'
+[{"event":"labeled","label":{"name":"approval-path"},"created_at":"2026-12-01T10:01:00Z"},
+ {"event":"unlabeled","label":{"name":"approval-path"},"created_at":"2026-12-01T10:02:00Z"}]
+JSON
+}
 run() { rc=0; out=$(PATH="$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" "$@" 2>&1) || rc=$?; }
 log() { cat "$GH_STUB/calls.log"; }
 expect() { # expect DESCRIPTION CONDITION...
@@ -143,6 +154,7 @@ expect "green: exit 0" test "$rc" = 0
 expect "green: merged with --match-head-commit $S1" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 expect "green: no re-run" no_rerun
 expect "green: not commented or unlabeled" not_called "pr edit"
+expect "never approval-path: no authorization comment" not_called "pr comment"
 
 # 2. Red check: comment names it, label removed, never merged or re-run; next PR still handled.
 new_world; pr 10 $S1 ""; pr 11 $S2 ""
@@ -179,6 +191,18 @@ new_world; pr 20 $S1 "approval-path"; ap_green $S1; labeled 20 2026-12-01T10:00:
 run --authorized "20@$S1"
 expect "ap authorized: merged pinned" called "pr merge 20 --repo o/r --merge --match-head-commit $S1"
 expect "ap authorized: comment names it" called "--authorized 20@$S1"
+# Removing approval-path leaves a stale green label check and its timeline events.
+new_world; pr 20 $S1 ""; labeled 20 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success approval-path-label:completed:success dogfood-check:completed:success
+removed_ap "$GH_STUB/timeline-20"
+run
+expect "ap removed: exit 0" test "$rc" = 0
+expect "ap removed: reported ready" grep -q "#20 approval-path, READY FOR NICK" <<<"$out"
+expect "ap removed: not merged" not_called "pr merge"
+: >"$GH_STUB/calls.log"
+run --authorized "20@$S1"
+expect "ap removed and authorized: merged pinned" called "pr merge 20 --repo o/r --merge --match-head-commit $S1"
+expect "ap removed and authorized: comment names it" called "explicit authorization of that head (\`--authorized 20@$S1\`"
 # 5b. --authorized for another PR does not authorize this one.
 new_world; pr 20 $S1 "approval-path"; green $S1; labeled 20 2026-12-01T10:00:00Z
 run --authorized "21@$S1"
@@ -457,6 +481,11 @@ expect "bad check suite time: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; green $S1; echo '{"labels":[]}' >"$GH_STUB/timeline-10"
 run
 expect "garbage timeline: exit 1 and not merged" bash -c "[ $rc = 1 ] && ! grep -q 'pr merge' '$GH_STUB/calls.log'"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+: >"$GH_STUB/timeline-10-next"
+run
+expect "empty response at final timeline read: exit 1" test "$rc" = 1
+expect "empty response at final timeline read: not merged" not_called "pr merge"
 # An error in a helper that the old code ran with errexit off: a broken awk, cut, sort or paste.
 new_world; pr 10 $S1 ""; checks $S1 check:completed:failure gate:in_progress:; labeled 10 2026-12-01T10:00:00Z
 mkdir -p "$tmp/bad"
@@ -642,6 +671,26 @@ view 10 3 OPEN $S1 '[{"name":"merge-queue"},{"name":"approval-path"}]'
 run
 expect "approval-path mid-wait: a clear line" grep -q "#10 left alone: the PR carries approval-path" <<<"$out"
 expect "approval-path mid-wait: not merged" not_called "pr merge"
+# A label added and removed during the wait may never appear in a PR view.
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
+removed_ap "$GH_STUB/timeline-10-next"
+run
+expect "approval-path added and removed mid-wait: reported" grep -q "#10 left alone: the PR carries approval-path" <<<"$out"
+expect "approval-path added and removed mid-wait: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
+cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
+removed_ap "$GH_STUB/timeline-10-next"
+run --authorized "10@$S1"
+expect "approval-path found at final read: still requires dogfood-check" called "has no GitHub Actions dogfood-check run with conclusion success"
+expect "approval-path found at final read without dogfood-check: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success dogfood-check:completed:success
+cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
+removed_ap "$GH_STUB/timeline-10-next"
+run --authorized "10@$S1"
+expect "approval-path found at final read, authorized: merged pinned" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "approval-path found at final read, authorized: comment names it" called "explicit authorization of that head (\`--authorized 10@$S1\`"
 
 # 24. Reads retry three times; writes never retry.
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
