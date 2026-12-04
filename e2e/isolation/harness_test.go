@@ -11,37 +11,54 @@ import (
 )
 
 func TestScanLogsRejectsUnregisteredSecrets(t *testing.T) {
-	tests := []struct {
-		name  string
-		label string
-		value string
+	secrets := []struct {
+		name, label, prefix string
+		payloadBytes        int
 	}{
-		{"recovery code", "a recovery code", schema.RecoveryCodePrefix + strings.Repeat("A", base64.RawURLEncoding.EncodedLen(schema.RecoveryCodeBytes))},
-		{"reset link", "a sign-in or reset link secret", schema.SignInLinkCodePrefix + strings.Repeat("B", schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))},
-		{"bearer", "a bearer token", schema.CredentialTokenPrefix + strings.Repeat("C", schema.CredentialTokenLength-len(schema.CredentialTokenPrefix))},
-		{"setup token", "a setup token", schema.SetupTokenPrefix + strings.Repeat("D", schema.SetupTokenLength-len(schema.SetupTokenPrefix))},
-		{"WebSocket ticket", "a WebSocket ticket", schema.WSTicketPrefix + strings.Repeat("E", schema.WSTicketLength-len(schema.WSTicketPrefix))},
-		{"invite code", "an invite code", schema.InviteCodePrefix + strings.Repeat("F", schema.InviteCodeLength-len(schema.InviteCodePrefix))},
-		{"pending login challenge", "a pending login challenge", schema.PendingLoginPrefix + strings.Repeat("G", schema.PendingLoginLength-len(schema.PendingLoginPrefix))},
+		{"recovery code", "a recovery code", schema.RecoveryCodePrefix, schema.RecoveryCodeBytes},
+		{"reset link", "a sign-in or reset link secret", schema.SignInLinkCodePrefix, schema.SignInLinkCodeRandomBytes},
+		{"bearer", "a bearer token", schema.CredentialTokenPrefix, schema.CredentialTokenRandomBytes},
+		{"setup token", "a setup token", schema.SetupTokenPrefix, schema.SetupTokenRandomBytes},
+		{"WebSocket ticket", "a WebSocket ticket", schema.WSTicketPrefix, schema.WSTicketRandomBytes},
+		{"invite code", "an invite code", schema.InviteCodePrefix, schema.InviteCodeRandomBytes},
+		{"pending login challenge", "a pending login challenge", schema.PendingLoginPrefix, schema.PendingLoginRandomBytes},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for _, secret := range secrets {
+		t.Run(secret.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "conchd.log")
 			h := harness{logs: []namedFile{{"conchd's log", path}}}
-			if err := os.WriteFile(path, []byte("recovery request refused\nvalue="+tt.value+"_longer\n"), 0o600); err != nil {
-				t.Fatal(err)
+			length := base64.RawURLEncoding.EncodedLen(secret.payloadBytes)
+			token := secret.prefix + strings.Repeat("A", length)
+			want := "secret leak: " + secret.label + " appears in conchd's log"
+			tests := []struct {
+				name, text, wantError string
+			}{
+				{"hyphen", "value=" + token + "-", want},
+				{"underscore", "value=" + token + "_foo", want},
+				{"alphanumeric", "value=" + token + "abc", want},
+				{"whitespace", "value=" + token + "\n", want},
+				{"punctuation", "value=" + token + ".", want},
+				{"end of text", "value=" + token, want},
+				{"encoded delimiter", "value%3D" + token + "\n", want},
+				{"adjacent text on both ends", "before" + token + "after", want},
+				// B has nonzero unused bits at the token's final position.
+				{"longer identifier", "value=" + secret.prefix + strings.Repeat("B", length) + "_longer", ""},
+				{"ordinary log", "recovery request refused", ""},
 			}
-			if err := h.scanLogs(); err != nil {
-				t.Fatalf("ordinary log output was rejected: %v", err)
-			}
-			want := "secret leak: " + tt.label + " appears in conchd's log"
-			for _, lead := range []string{"value=", "value%3D"} {
-				if err := os.WriteFile(path, []byte(lead+tt.value+"\n"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-				if err := h.scanLogs(); err == nil || err.Error() != want {
-					t.Errorf("scanLogs did not report the %s leak after %q with a redacted error", tt.name, lead)
-				}
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					if err := os.WriteFile(path, []byte(tt.text), 0o600); err != nil {
+						t.Fatal(err)
+					}
+					err := h.scanLogs()
+					if tt.wantError == "" {
+						if err != nil {
+							t.Error("ordinary log output was rejected")
+						}
+					} else if err == nil || err.Error() != tt.wantError {
+						t.Error("scanLogs did not report a label-only leak")
+					}
+				})
 			}
 		})
 	}

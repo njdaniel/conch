@@ -123,11 +123,17 @@ test.describe('saved server profiles', () => {
 
   test('profiles.json holds no secret, and is 0600', () => {
     const file = join(userData, 'profiles.json');
-    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect((statSync(file).mode & 0o777) === 0o600, 'profiles.json mode is 0600').toBe(true);
     const text = readFileSync(file, 'utf8');
-    expect(text).not.toContain(a.member.token);
-    expect(text).not.toContain(b.other.password);
-    expect((JSON.parse(text) as { profiles: unknown[] }).profiles).toHaveLength(2);
+    expect(text.includes(a.member.token), 'member token present in profiles.json').toBe(false);
+    expect(text.includes(b.other.password), 'other account password present in profiles.json').toBe(false);
+    let profiles: unknown;
+    try {
+      profiles = (JSON.parse(text) as { profiles?: unknown } | null)?.profiles;
+    } catch {
+      throw new Error('profiles.json contains invalid JSON');
+    }
+    expect(Array.isArray(profiles) && profiles.length === 2, 'profiles.json contains two profiles').toBe(true);
   });
 
   test('switching replaces the window; the first server’s sign-in is still there, from main’s memory', async () => {
@@ -216,7 +222,7 @@ test.describe('saved server profiles', () => {
     await expect(page.getByRole('region', { name: 'Servers' })).toContainText(hostA);
     expect(existsSync(join(userData, 'profiles', bId))).toBe(false);
     expect(existsSync(join(userData, 'profiles', aId))).toBe(true);
-    expect(readFileSync(join(userData, 'profiles.json'), 'utf8')).not.toContain(bId);
+    expect(readFileSync(join(userData, 'profiles.json'), 'utf8').includes(bId), 'removed profile ID present in profiles.json').toBe(false);
   });
 
   test('a restart on session-only storage asks to sign in again, says why, and leaves no token bytes under the data root', async () => {
