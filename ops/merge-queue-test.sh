@@ -684,6 +684,13 @@ removed_ap "$GH_STUB/timeline-10-next"
 run --authorized "10@$S1"
 expect "approval-path found at final read: still requires dogfood-check" called "has no GitHub Actions dogfood-check run with conclusion success"
 expect "approval-path found at final read without dogfood-check: not merged" not_called "pr merge"
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success dogfood-check:completed:success
+cp "$GH_STUB/timeline-10" "$GH_STUB/timeline-10-next"
+removed_ap "$GH_STUB/timeline-10-next"
+run --authorized "10@$S1"
+expect "approval-path found at final read, authorized: merged pinned" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+expect "approval-path found at final read, authorized: comment names it" called "explicit authorization of that head (\`--authorized 10@$S1\`"
 
 # 24. Reads retry three times; writes never retry.
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
