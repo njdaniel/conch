@@ -150,6 +150,17 @@ export async function credentialField(page: Page): Promise<Locator> {
   return page.getByLabel('Credential');
 }
 
+// fillSecret types a secret into a field. Playwright puts a failed action's
+// value in its call log, which the reporter prints, so a failure here is
+// rethrown with the label alone (#2465).
+export async function fillSecret(field: Locator, secret: string, label: string): Promise<void> {
+  try {
+    await field.fill(secret);
+  } catch {
+    throw new Error(`could not fill ${label}`);
+  }
+}
+
 export async function openOperatorSection(page: Page): Promise<void> {
   const disclosure = page.locator('details.operator-signin');
   await disclosure.waitFor({ state: 'attached' });

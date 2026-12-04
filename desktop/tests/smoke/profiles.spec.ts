@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 
 import { startConchd, type Disposable } from './conchd.ts';
-import { credentialField, launch, livePage, type Launched } from './launch.ts';
+import { credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
 import { delayProxy, type DelayProxy } from './proxy.ts';
 
 const SESSION_ONLY = ['--password-store=basic'] as const;
@@ -35,7 +35,7 @@ function everyFile(dir: string): string[] {
 
 async function signIn(page: Page, name: string, password: string): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(name);
-  await page.getByLabel('Password', { exact: true }).fill(password);
+  await fillSecret(page.getByLabel('Password', { exact: true }), password, 'the password');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
 }
@@ -97,7 +97,7 @@ test.describe('saved server profiles', () => {
     await page.getByLabel('Server address').fill(proxyA.origin);
     page = await swap(browser, page, () => page.getByRole('button', { name: 'Continue' }).click());
     await expect(bar(page)).toContainText(hostA);
-    await (await credentialField(page)).fill(a.member.token);
+    await fillSecret(await credentialField(page), a.member.token, 'the credential');
     await page.getByRole('button', { name: 'Use credential' }).click();
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
     // The strip shows the account once the sign-in has bound the profile.
@@ -158,7 +158,7 @@ test.describe('saved server profiles', () => {
 
   async function signInRefused(p: Page): Promise<void> {
     await p.getByLabel('Name', { exact: true }).fill(a.other.name);
-    await p.getByLabel('Password', { exact: true }).fill(a.other.password);
+    await fillSecret(p.getByLabel('Password', { exact: true }), a.other.password, 'the password');
     await p.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(bar(p)).toContainText('different account');
   }
@@ -207,10 +207,15 @@ test.describe('saved server profiles', () => {
   });
 
   test('removing a server asks first, then deletes it and its directory; the other is untouched', async () => {
-    const ids = (JSON.parse(readFileSync(join(userData, 'profiles.json'), 'utf8')) as { profiles: { id: string; origin: string }[] }).profiles;
+    let ids: { id: string; origin: string }[];
+    try {
+      ids = (JSON.parse(readFileSync(join(userData, 'profiles.json'), 'utf8')) as { profiles: { id: string; origin: string }[] }).profiles;
+    } catch {
+      throw new Error('profiles.json contains invalid JSON');
+    }
     const bId = ids.find((p) => p.origin === b.origin)?.id ?? '';
     const aId = ids.find((p) => p.origin === proxyA.origin)?.id ?? '';
-    expect(bId).toMatch(/^[0-9a-f]{32}$/);
+    expect(/^[0-9a-f]{32}$/.test(bId), 'second profile has a 32-hex ID').toBe(true);
     expect(existsSync(join(userData, 'profiles', bId))).toBe(true);
     await page.getByRole('button', { name: 'Servers' }).click();
     await page.getByRole('button', { name: `Remove ${hostB}…` }).click();

@@ -190,6 +190,8 @@ func logSecretPattern(prefix string, payloadBytes int) *regexp.Regexp {
 	// Match the fixed-length base64url payload with zero unused bits in its
 	// final character. Text can touch either end, as in value%3D<token>_suffix.
 	// A longer identifier with a canonical token substring still counts as a leak.
+	// A fabricated probe value must end on a canonical character too (all of
+	// today's end in A or Q), or this scan cannot see it echoed.
 	lastChars := "A-Za-z0-9_-"
 	switch payloadBytes % 3 {
 	case 1: // 16-byte recovery codes leave four unused bits.

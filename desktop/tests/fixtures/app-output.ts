@@ -2,7 +2,8 @@
 // Match the fixed-length base64url payload with zero unused bits in its final
 // character (four bits for 16-byte codes, two for 32-byte tokens). Text can
 // touch either end, as in value%3D<token>_suffix. A longer identifier with a
-// canonical token substring still counts as a leak.
+// canonical token substring still counts as a leak. A fabricated probe value
+// must end on a canonical character too, or this scan cannot see it.
 const appSecrets = [
   ['a recovery code', /conch_recovery_[A-Za-z0-9_-]{21}[AQgw]/],
   ['a sign-in or reset link secret', /conch_sil_[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]/],
