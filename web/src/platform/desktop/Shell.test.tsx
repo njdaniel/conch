@@ -896,13 +896,17 @@ describe('opening an invite link (issue #1591)', () => {
     const group = await (async () => {
       try {
         render(<DesktopShell>{child}</DesktopShell>);
-        return await screen.findByRole('group', { name: 'Open this invite' });
+        // The choice is in the DOM before the effect focuses and scrolls it.
+        return await waitFor(() => {
+          const choice = screen.getByRole('group', { name: 'Open this invite' });
+          expect(document.activeElement).toBe(choice);
+          return choice;
+        });
       } finally {
         if (original === undefined) Reflect.deleteProperty(prototype, 'scrollIntoView');
         else Object.defineProperty(prototype, 'scrollIntoView', original);
       }
     })();
-    expect(document.activeElement).toBe(group);
     expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: 'nearest' });
     expect(scroll.mock.contexts[0]).toBe(group);
     expect(group.textContent).toContain('This invite is for https://chat.example.org.');
