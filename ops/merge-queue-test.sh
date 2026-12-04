@@ -515,18 +515,18 @@ expect "newer red metadata run: named" called "Check failed on ${S1:0:12}: chang
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 # The newer run has the earlier start time; the id decides.
 checks $S1 check:completed:success gate:completed:success \
-    approval-path-label:completed:failure:2026-12-01T09:00:00Z approval-path-label:completed:success:2026-12-01T08:00:00Z
+    issue-reference:completed:failure:2026-12-01T09:00:00Z issue-reference:completed:success:2026-12-01T08:00:00Z
 jq '.check_runs |= reverse' "$GH_STUB/checks-$S1.json" >"$GH_STUB/reversed-checks.json"
 mv "$GH_STUB/reversed-checks.json" "$GH_STUB/checks-$S1.json"
 run
 expect "metadata runs: higher id wins over start time and order" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
-    gate-review-label:completed:success gate-review-label:queued:
+    changelog-fragment:completed:success changelog-fragment:queued:
 jq '.check_runs[-1].started_at = null' "$GH_STUB/checks-$S1.json" >"$GH_STUB/q.json" && mv "$GH_STUB/q.json" "$GH_STUB/checks-$S1.json"
 run --timeout 0
 expect "newest metadata run queued, no start time: not merged" not_called "pr merge"
-expect "newest metadata run queued: waited for" called "Timed out after 0s waiting for checks on ${S1:0:12}: gate-review-label."
+expect "newest metadata run queued: waited for" called "Timed out after 0s waiting for checks on ${S1:0:12}: changelog-fragment."
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
     issue-reference:completed:failure issue-reference:completed:success
@@ -562,6 +562,19 @@ checks $S1 check:completed:success gate:completed:success \
 jq '.check_runs[3].check_suite.id = 3' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
 run
 expect "re-run attempt in the newest suite: latest attempt decides" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
+
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+# Gate checks stay fail-closed: a stale pass after a label change must not hide a failure.
+checks $S1 check:completed:success gate:completed:success \
+    approval-path-label:completed:failure approval-path-label:completed:success
+run
+expect "gate metadata check: older failure still refuses" not_called "pr merge"
+expect "gate metadata check: named" called "Check failed on ${S1:0:12}: approval-path-label (failure)."
+new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
+checks $S1 check:completed:success gate:completed:success \
+    gate-review-label:completed:failure gate-review-label:completed:success
+run
+expect "gate-review-label: older failure still refuses" not_called "pr merge"
 
 # 21. Main moves mid-wait: update again and re-wait, or skip.
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z; green $S1; green $S2

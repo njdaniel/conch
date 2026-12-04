@@ -78,8 +78,12 @@ LABEL=merge-queue
 AP_LABEL=approval-path
 # Keep GATE_EXCLUDED in sync with the constant in scripts/ci-gate-verdict-test.sh.
 GATE_EXCLUDED="voice-macos desktop-macos"
-# PR_METADATA_CHECKS must match the check-run names in .github/workflows/process-checks.yml.
-PR_METADATA_CHECKS="issue-reference approval-path-label gate-review-label changelog-fragment"
+# PR_METADATA_CHECKS are the process checks in .github/workflows/process-checks.yml
+# whose newest run alone counts (#2473). The gate checks there,
+# approval-path-label and gate-review-label, stay fail-closed: after a label
+# is removed, their last visible run is a stale pass until GitHub runs them
+# again, and that must not let a PR merge.
+PR_METADATA_CHECKS="issue-reference changelog-fragment"
 BASE=main
 dry=0
 once=0
