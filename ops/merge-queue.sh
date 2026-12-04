@@ -29,7 +29,8 @@
 #   2. Wait for every REQUIRED check of main's branch protection on that head
 #      SHA to pass, and for every OTHER check run on that SHA to finish
 #      without failure, cancellation, timeout, action_required or
-#      startup_failure (skipped and neutral are fine). Non-required voice-macos
+#      startup_failure (skipped and neutral are fine). Only the latest run
+#      of each PR metadata check counts. Non-required voice-macos
 #      and desktop-macos runs are not waited on; their bad conclusions are
 #      logged and ignored, matching the P1.3 gate exclusions. Either name is
 #      still judged and waited on normally if required. Non-required jobs such
@@ -77,6 +78,12 @@ LABEL=merge-queue
 AP_LABEL=approval-path
 # Keep GATE_EXCLUDED in sync with the constant in scripts/ci-gate-verdict-test.sh.
 GATE_EXCLUDED="voice-macos desktop-macos"
+# PR_METADATA_CHECKS are the process checks in .github/workflows/process-checks.yml
+# whose newest run alone counts (#2473). The gate checks there,
+# approval-path-label and gate-review-label, stay fail-closed: after a label
+# is removed, their last visible run is a stale pass until GitHub runs them
+# again, and that must not let a PR merge.
+PR_METADATA_CHECKS="issue-reference changelog-fragment"
 BASE=main
 dry=0
 once=0
@@ -209,25 +216,40 @@ get_main_tip() {
     is_sha "$main_tip" || die "bad tip of $BASE: $main_tip"
 }
 
-# check_verdict SHA: sets cv ("ok", "pending" or "fail") and cv_detail.
-# Every run on SHA counts, with every same-named run: a required check needs
-# all its runs to be success (skipped is not a pass); any other check needs all
-# its runs finished and none failed, cancelled, timed out and so on (skipped
-# and neutral are fine). Non-required GATE_EXCLUDED runs are never waited on;
-# completed bad conclusions are logged and ignored.
+# check_verdict SHA [PR]: sets cv ("ok", "pending" or "fail") and cv_detail.
+# For each PR_METADATA_CHECKS name, only the newest
+# run counts: the newest workflow run (highest check suite id; GitHub numbers
+# them as it creates them, and a queued run has no started_at yet), then its
+# latest attempt (highest run id). Re-running an older workflow run replays
+# its old PR event, so a new attempt in an older suite never wins. That holds
+# only when PR is given and SHA's runs name PR and no other PR. If that run is unfinished, the check is pending. For
+# all other names, every run on SHA counts, including failures before a
+# successful re-run.
+# Required runs must succeed. Other runs must finish with success, skipped or
+# neutral. Non-required GATE_EXCLUDED runs are never waited on; completed bad
+# conclusions are logged and ignored.
 # A required name with no run is pending.
 cv="" cv_detail="" cv_ignored="" cv_waiting=""
 check_verdict() {
     local runs line rest waiting
-    runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs") || die "cannot read the checks at ${1:0:12}"
-    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" '
+    # The API defaults to the latest attempt of each job; filter=all lists the
+    # earlier attempts too, so a re-run's pass does not hide a failure.
+    runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs?filter=all") || die "cannot read the checks at ${1:0:12}"
+    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" --arg metadata "$PR_METADATA_CHECKS" --arg pr "${2:-}" '
         def clean: gsub("[`@\n\r\t|]"; " ") | .[0:120];
         ($excluded | split(" ")) as $excluded_names
+        | ($metadata | split(" ")) as $metadata_names
         | [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
         | ($req + [$runs[].name] | unique) as $names
+        # Runs are listed by commit, so another PR with the same head could
+        # pass a metadata check this PR fails. Only when the runs name this PR
+        # and no other (a fork PR names none) does the newest run alone count.
+        | ([$runs[] | .pull_requests // [] | .[] | .number | tostring] | unique) as $prs
+        | ($pr != "" and $prs == [$pr]) as $latest_ok
         | [$names[] as $n
-            | ([$runs[] | select(.name == $n)]) as $rs
+            | ([$runs[] | select(.name == $n)]
+               | if $latest_ok and ($metadata_names | index($n) != null) then [max_by([.check_suite.id, .id]) // empty] else . end) as $rs
             | ($req | index($n) != null) as $isreq
             | if ($rs | length) == 0 then {s: "pending", d: "\($n | clean) (not reported yet)", i: "", w: ""}
               elif ([$rs[] | select(.status != "completed")] | length) > 0 then
@@ -331,7 +353,7 @@ wait_checks() {
     while :; do
         recheck "$n" "$sha" "$origin"
         [[ $verdict == ok ]] || return 0
-        check_verdict "$sha"
+        check_verdict "$sha" "$n"
         if [[ $cv == fail ]]; then
             verdict=fail
             reason="Check failed on ${sha:0:12}: $cv_detail."
@@ -434,7 +456,7 @@ report_ap() { # report_ap N SHA
         say "#$n [dry-run] approval-path: would report only (needs Nick): $reason"
         return 0
     fi
-    check_verdict "$sha"
+    check_verdict "$sha" "$n"
     if [[ $cv == ok ]]; then
         get_behind "$n" "$sha"
         say "#$n approval-path, READY FOR NICK: head ${sha:0:12}, all checks green, behind $BASE by $behind. Not merged. $reason"
