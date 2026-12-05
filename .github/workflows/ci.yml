@@ -1132,6 +1132,9 @@ jobs:
           ./scripts/release-no-cache-check-test.sh
           ./scripts/release-no-cache-check.sh
 
+      - name: droplet credentials check
+        run: make ci-no-droplet-creds
+
       # The issue-claim helper's lifecycle (#831): real local Git remotes,
       # mocked GitHub and model calls, no network.
       - name: agent claims

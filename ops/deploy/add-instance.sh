@@ -128,7 +128,7 @@ valid_name() { [[ $1 =~ ^[a-z][a-z0-9-]{0,25}$ ]] && [[ $1 != *- ]]; }
 # reserved: the names the droplet's shared parts use: DNS names (livekit,
 # turn, www), shared users (conch-backup, conch-drill) and the backup
 # directory's removed/ (and backup.env, which *.env would otherwise match).
-reserved() { case "$1" in livekit | turn | backup | drill | www | removed) return 0 ;; esac; return 1; }
+reserved() { case "$1" in livekit | turn | backup | drill | www | removed | staging) return 0 ;; esac; return 1; }
 valid_domain() {
     [ "${#1}" -le 200 ] && [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
 }
@@ -204,7 +204,7 @@ done
 
 valid_name "$name" ||
     die "bad name '$name': lower-case letters, digits and '-', starting with a letter, not ending in '-', at most 26 characters" 2
-! reserved "$name" || die "'$name' is reserved for the droplet's shared parts (livekit, turn, backup, drill, www, removed); choose another" 2
+! reserved "$name" || die "'$name' is reserved for the droplet's shared parts (livekit, turn, backup, drill, www, removed, staging); choose another" 2
 valid_domain "$domain" || die "bad domain '$domain': lower-case DNS names only, such as example.com" 2
 valid_operator "$operator" ||
     die "bad operator name: letters, digits, space and . _ ' -, starting with a letter or digit, at most 64 characters" 2
@@ -244,6 +244,17 @@ done
 if [ ! -d "$etc" ] || [ -L "$etc" ]; then die "$etc is not a directory"; fi
 exec 9<"$etc"
 flock -n 9 || die "another add-instance.sh or remove-instance.sh is running"
+# Read the label from the droplet itself, including on a direct invocation.
+marker=$etc/environment
+if ! [[ -f $marker && ! -L $marker && $(stat -c %u:%a -- "$marker") = 0:644 ]] ||
+    ! environment=$(cat -- "$marker"); then
+    die "missing or unsafe $marker; see set-environment.sh in docs/deploy.md, The host"
+fi
+case "$environment" in
+    staging | production) ;;
+    *) die "invalid $marker; see set-environment.sh in docs/deploy.md, The host" ;;
+esac
+
 # sysctl: systemctl without the lock's descriptor, so nothing it starts holds it.
 sysctl() { "$systemctl" "$@" 9<&-; }
 # still_enabled <unit>: is it enabled after a disable? is-enabled exits 0 for
@@ -398,7 +409,7 @@ drop_list=none
 [ "${#others[@]}" -eq 0 ] || drop_list=$(printf '%s, ' "${others[@]}")
 drop_list=${drop_list%, }
 {
-    echo "add-instance: plan for $name (https://$host), $mode_text mode:"
+    echo "add-instance: [$environment] plan for $name (https://$host), $mode_text mode:"
     echo "  user      conch-$name (system, no home, no login shell)"
     echo "  data      $data (0700, conch-$name)"
     echo "  LiveKit   a new key $name-<8 hex> appended to $keys"
@@ -426,7 +437,7 @@ if [ "${#others[@]}" -gt 0 ] && [ "$yes" = 0 ]; then
     if ! { exec 8<>/dev/tty; } 2>/dev/null; then
         die "restarting LiveKit drops voice calls on $drop_list; there is no terminal to ask on, so give --yes to go ahead. Nothing was changed."
     fi
-    printf 'Restarting LiveKit drops voice calls on %s for a few seconds. Go ahead? [y/N] ' "$drop_list" >&8
+    printf '[%s] Restarting LiveKit drops voice calls on %s for a few seconds. Go ahead? [y/N] ' "$environment" "$drop_list" >&8
     answer=""
     read -r answer <&8 || true
     exec 8>&-

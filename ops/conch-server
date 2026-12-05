@@ -2,13 +2,13 @@
 # conch-server — create, list and remove Conch servers on the droplet, from
 # the owner's workstation (issue #861; docs/deploy.md, "A second instance").
 #
-#   conch-server new <name> [--temporary] [--operator-totp optional|required]
+#   conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required]
 #                    [--operator <name>] [--port N] [--yes] [--scripts-ref <ref>]
-#   conch-server rm <name> [--force-normal] [--no-backup] [--purge-backups]
+#   conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups]
 #                    [--scripts-ref <ref>]
-#   conch-server list
-#   conch-server upgrade <tag>
-#   conch-server sync [--scripts-ref <ref>]
+#   conch-server --env staging|production list
+#   conch-server --env staging|production upgrade <tag>
+#   conch-server --env staging|production sync [--scripts-ref <ref>]
 #
 # new: copies the droplet's scripts (sync, below); reads the droplet's public
 # addresses from it; refuses a name the droplet already has; creates the A
@@ -33,16 +33,10 @@
 # --scripts-ref takes them from another ref instead (for a droplet whose tag
 # predates these scripts), and says so.
 #
-# Settings: ~/.config/conch/server.env (CONCH_SERVER_CONFIG moves it), which
-# holds no secret. KEY=value lines, # comments:
-#   CONCH_SERVER_HOST=root@203.0.113.7        where ssh goes
-#   CONCH_SERVER_DOMAIN=example.com           the DNS zone, on DigitalOcean
-#   CONCH_SERVER_SSH_KEY=~/.ssh/conch-alpha   the key ssh uses
-#   CONCH_SERVER_DOCTL_CONTEXT=conch          the doctl auth context
-#   CONCH_SERVER_OPERATOR=nick                optional: the first operator's name
-# The file is parsed, never sourced: only these keys, each once, and each
-# value checked (no spaces or shell metacharacters in the host, domain, key
-# path or context). It must not be writable by anyone else.
+# Settings: ~/.config/conch/server-<env>.env and known_hosts-<env>, or
+# the same filenames in CONCH_SERVER_CONFIG_DIR (docs/deploy.md).
+# The first SSH command checks the pinned droplet's /etc/conch/environment
+# before scripts, instances or DNS records are touched.
 #
 # Every argument for the droplet is checked here first and quoted with
 # printf %q for the remote shell. No secret passes through this script: the
@@ -60,7 +54,6 @@ set -euo pipefail
 export LC_ALL=C
 
 here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
-config=${CONCH_SERVER_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/conch/server.env}
 ssh_cmd=${SSH:-ssh}
 doctl_cmd=${DOCTL:-doctl}
 curl_cmd=${CURL:-curl}
@@ -77,11 +70,11 @@ warn() { printf 'conch-server: %s\n' "$*" | clean >&2; }
 die() { printf 'conch-server: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 usage() {
     cat >&2 <<EOF
-usage: conch-server new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--yes] [--scripts-ref <ref>]
-       conch-server rm <name> [--force-normal] [--no-backup] [--purge-backups] [--scripts-ref <ref>]
-       conch-server list
-       conch-server upgrade <tag>
-       conch-server sync [--scripts-ref <ref>]
+usage: conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--yes] [--scripts-ref <ref>]
+       conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups] [--scripts-ref <ref>]
+       conch-server --env staging|production list
+       conch-server --env staging|production upgrade <tag>
+       conch-server --env staging|production sync [--scripts-ref <ref>]
 EOF
     exit 2
 }
@@ -89,45 +82,13 @@ EOF
 # --- the rules, the same as the droplet's scripts ------------------------------
 
 valid_name() { [[ $1 =~ ^[a-z][a-z0-9-]{0,25}$ ]] && [[ $1 != *- ]]; }
-reserved() { case "$1" in livekit | turn | backup | drill | www | removed) return 0 ;; esac; return 1; }
-valid_domain() {
-    [ "${#1}" -le 200 ] && [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
-}
-valid_operator() { [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9\ ._\'-]{0,62}[A-Za-z0-9._\'-])?$ ]]; }
+reserved() { case "$1" in livekit | turn | backup | drill | www | removed | staging) return 0 ;; esac; return 1; }
 valid_tag() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] && [ "$1" != . ] && [ "$1" != .. ]; }
 valid_path() { [[ $1 =~ ^/[A-Za-z0-9._/-]*$ ]]; }
 valid_ipv4() {
     local o
     [[ $1 =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
     for o in ${1//./ }; do [ "$((10#$o))" -le 255 ] || return 1; done
-}
-# ip6_expand: as in add-instance.sh, the full lower-case form, so addresses
-# written differently compare equal.
-ip6_expand() {
-    local a=${1,,} h t g i out=""
-    local -a hg=() tg=() all=()
-    [[ $a =~ ^[0-9a-f:]{2,39}$ ]] || return 1
-    if [[ $a == *::* ]]; then
-        h=${a%%::*} t=${a#*::}
-        [[ $t != *::* ]] || return 1
-        [[ $h != :* && $h != *: && $t != :* && $t != *: ]] || return 1
-        [ -z "$h" ] || IFS=: read -ra hg <<<"$h"
-        [ -z "$t" ] || IFS=: read -ra tg <<<"$t"
-        [ $((${#hg[@]} + ${#tg[@]})) -le 7 ] || return 1
-        all=("${hg[@]}")
-        for ((i = ${#hg[@]} + ${#tg[@]}; i < 8; i++)); do all+=(0); done
-        all+=("${tg[@]}")
-    else
-        [[ $a != :* && $a != *: ]] || return 1
-        IFS=: read -ra all <<<"$a"
-        [ "${#all[@]}" -eq 8 ] || return 1
-    fi
-    for g in "${all[@]}"; do
-        [[ $g =~ ^[0-9a-f]{1,4}$ ]] || return 1
-        printf -v g '%04x' "$((16#$g))"
-        out+=$g:
-    done
-    printf '%s\n' "${out%:}"
 }
 # same_address <type> <a> <b>
 same_address() {
@@ -146,48 +107,32 @@ fi
 
 # --- the settings ------------------------------------------------------------
 
-declare -A cfg=()
+# shellcheck source=ops/deploy/workstation-env.bash
+source "$here/deploy/workstation-env.bash"
+
 read_config() {
-    local line key value mode
-    if [ ! -f "$config" ] || [ -L "$config" ]; then
-        die "no settings file $config: write it with CONCH_SERVER_HOST, CONCH_SERVER_DOMAIN, CONCH_SERVER_SSH_KEY and CONCH_SERVER_DOCTL_CONTEXT (docs/deploy.md, \"A second instance\")"
-    fi
-    [ "$(stat -c %u "$config")" = "$(id -u)" ] || die "$config is not yours; refusing it"
-    mode=$(stat -c %a "$config")
-    if [ $((8#$mode & 8#022)) -ne 0 ]; then die "$config is writable by others (mode $mode); chmod 0600 it"; fi
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in '' | '#'*) continue ;; esac
-        key=${line%%=*}
-        value=${line#*=}
-        case "$key" in
-            CONCH_SERVER_HOST | CONCH_SERVER_DOMAIN | CONCH_SERVER_SSH_KEY | CONCH_SERVER_DOCTL_CONTEXT | CONCH_SERVER_OPERATOR) ;;
-            *) die "$config: a line that is not one of its keys; refusing it" ;;
-        esac
-        if [ "$key" = "$line" ] || [ -n "${cfg[$key]:-}" ]; then die "$config: $key without a value, or twice; refusing it"; fi
-        cfg[$key]=$value
-    done <"$config"
-    for key in CONCH_SERVER_HOST CONCH_SERVER_DOMAIN CONCH_SERVER_SSH_KEY CONCH_SERVER_DOCTL_CONTEXT; do
-        [ -n "${cfg[$key]:-}" ] || die "$config has no $key"
-    done
+    local peer=staging key
+    local -A cfg=() peer_cfg=()
+    [ "$environment" = production ] || peer=production
+    check_config_dir
+    read_server_env "$environment" cfg
     host=${cfg[CONCH_SERVER_HOST]}
-    [[ $host =~ ^([a-z_][a-z0-9_-]*@)?[A-Za-z0-9][A-Za-z0-9.:-]*$ ]] ||
-        die "$config: CONCH_SERVER_HOST must be [user@]host, letters, digits, '.', ':' and '-' only"
     domain=${cfg[CONCH_SERVER_DOMAIN]}
-    valid_domain "$domain" || die "$config: CONCH_SERVER_DOMAIN must be a lower-case DNS name"
     ssh_key=${cfg[CONCH_SERVER_SSH_KEY]}
-    if ! [[ $ssh_key =~ ^(~/)?[A-Za-z0-9._/-]+$ ]] || [[ $ssh_key == -* ]]; then
-        die "$config: CONCH_SERVER_SSH_KEY must be a path of letters, digits, '.', '_', '-' and '/' (~/ allowed at the start)"
-    fi
-    # A literal ~/ at the start means the home directory, as in a shell.
-    # shellcheck disable=SC2088
-    case "$ssh_key" in "~/"*) ssh_key=$HOME/${ssh_key#"~/"} ;; esac
-    if [ ! -f "$ssh_key" ] || [ ! -r "$ssh_key" ]; then die "$config: CONCH_SERVER_SSH_KEY: no readable file $ssh_key"; fi
     context=${cfg[CONCH_SERVER_DOCTL_CONTEXT]}
-    [[ $context =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "$config: CONCH_SERVER_DOCTL_CONTEXT must be letters, digits, '.', '_' and '-'"
     default_operator=${cfg[CONCH_SERVER_OPERATOR]:-}
-    if [ -n "$default_operator" ]; then
-        valid_operator "$default_operator" || die "$config: CONCH_SERVER_OPERATOR: letters, digits, space and . _ ' -, at most 64 characters"
+    if [ -e "$config_dir/server-$peer.env" ] || [ -L "$config_dir/server-$peer.env" ]; then
+        read_server_env "$peer" peer_cfg
+        [ "$(host_address "$host")" != "$(host_address "${peer_cfg[CONCH_SERVER_HOST]}")" ] ||
+            die "$environment and $peer have the same SSH host" 2
+        [ "${context,,}" != "${peer_cfg[CONCH_SERVER_DOCTL_CONTEXT],,}" ] ||
+            die "$environment and $peer share CONCH_SERVER_DOCTL_CONTEXT" 2
+        for key in CONCH_SERVER_DOMAIN key_fingerprint; do
+            [ "${cfg[$key]}" != "${peer_cfg[$key]}" ] ||
+                die "$environment and $peer share $key" 2
+        done
     fi
+    set_ssh_options "$environment" "$host"
 }
 
 # --- the droplet ---------------------------------------------------------------
@@ -206,7 +151,18 @@ rq() {
 remote() {
     local tty=$1
     shift
-    "$ssh_cmd" "$tty" "${ssh_mux[@]}" -i "$ssh_key" -o IdentitiesOnly=yes -- "$host" "$(rq "$@")"
+    "$ssh_cmd" "$tty" "${ssh_options[@]}" "${ssh_mux[@]}" -i "$ssh_key" -- "$host" "$(rq "$@")"
+}
+
+# This first remote command uses only stock host tools, even on an older tag.
+# shellcheck disable=SC2016 # expanded by the remote shell
+marker_probe='[ -f "$1" ] && [ ! -L "$1" ] && [ "$(stat -c %u:%a -- "$1")" = 0:644 ] && cat -- "$1"'
+check_droplet_environment() {
+    local marker
+    marker=$(remote -T sh -c "$marker_probe" sh /etc/conch/environment </dev/null) ||
+        die "could not verify the $environment droplet or its /etc/conch/environment marker; see the set-environment.sh command in docs/deploy.md, The host"
+    [ "$marker" = "$environment" ] ||
+        die "the droplet marker does not match --env $environment; see the set-environment.sh command in docs/deploy.md, The host"
 }
 
 # The remote side of sync: replace <dir>/<file> with stdin, 0755, root,
@@ -233,7 +189,18 @@ in_list() {
     return 1
 }
 
-scripts_ref=""
+scripts_ref="" override_commit=""
+require_environment_scripts() {
+    git -C "$repo" cat-file -e "$1:ops/deploy/set-environment.sh" 2>/dev/null ||
+        die "$2 predates environment-aware droplet scripts; use --scripts-ref <ref> with a newer trusted checkout or upgrade (conch-server --env $environment upgrade <tag>)" 2
+}
+check_scripts_ref() {
+    [ -n "$scripts_ref" ] || return 0
+    [[ $scripts_ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "bad --scripts-ref" 2
+    override_commit=$(git -C "$repo" rev-parse -q --verify "$scripts_ref^{commit}") ||
+        die "$scripts_ref is not a commit in $repo" 2
+    require_environment_scripts "$override_commit" "$scripts_ref"
+}
 sync_scripts() {
     local target tag ref f want n=0
     local -a files=()
@@ -243,16 +210,17 @@ sync_scripts() {
         die "$remote_opt/current on the droplet points at '$target', not a release in $remote_opt/releases"
     fi
     if [ -n "$scripts_ref" ]; then
-        ref=$(git -C "$repo" rev-parse -q --verify "$scripts_ref^{commit}") || die "$scripts_ref is not a commit in $repo"
+        ref=$override_commit
         warn "taking the droplet's scripts from $scripts_ref, not from $tag, which the droplet runs: they may not match its binary"
     else
         ref=$(git -C "$repo" rev-parse -q --verify "refs/tags/$tag^{commit}") ||
             die "the droplet runs $tag, which $repo does not have: run git fetch --tags, then this again"
     fi
+    require_environment_scripts "$ref" "${scripts_ref:-$tag}"
     mapfile -t files < <(git -C "$repo" ls-tree --name-only "$ref" ops/deploy/ | sed -n 's|^ops/deploy/\([A-Za-z0-9._-]*\.sh\)$|\1|p')
     for f in add-instance.sh remove-instance.sh list-instances.sh conch-backup.sh; do
         in_list "$f" "${files[@]}" ||
-            die "${scripts_ref:-$tag} has no ops/deploy/$f: the droplet's release predates conch-server. Upgrade it (conch-server upgrade <tag>), or give --scripts-ref <ref> to take the scripts from a newer commit."
+            die "${scripts_ref:-$tag} has no ops/deploy/$f: the droplet's release predates conch-server. Upgrade it (conch-server --env $environment upgrade <tag>), or give --scripts-ref <ref> to take the scripts from a newer commit."
     done
     remote_hashes
     for f in "${files[@]}"; do
@@ -300,7 +268,12 @@ droplet_names() {
 
 # --- DNS ---------------------------------------------------------------------
 
-doctl_records() { "$doctl_cmd" --context "$context" compute domain records "$@"; }
+doctl_records() (
+    # Do not pass through a token or an alternate API endpoint.
+    local name
+    for name in "${!DIGITALOCEAN_@}"; do unset "$name"; done
+    "$doctl_cmd" --context "$context" compute domain records "$@"
+)
 # records_of <name>: "<id> <type> <data>" for each A and AAAA record of it.
 records_of() {
     doctl_records list "$domain" --format ID,Type,Name,Data --no-header |
@@ -342,7 +315,7 @@ cmd_new() {
     done
     [ -n "$name" ] || usage
     valid_name "$name" || die "bad name '$name': lower-case letters, digits and '-', starting with a letter, not ending in '-', at most 26 characters" 2
-    ! reserved "$name" || die "'$name' is reserved for the droplet's shared parts (livekit, turn, backup, drill, www, removed)" 2
+    ! reserved "$name" || die "'$name' is reserved for the droplet's shared parts (livekit, turn, backup, drill, www, removed, staging)" 2
     case "$operator_totp" in '' | optional | required) ;; *) die "--operator-totp must be optional or required" 2 ;; esac
     if [ "$temporary" = 1 ] && [ "$operator_totp" = required ]; then
         die "--temporary with --operator-totp required is refused: conchd will not start a temporary server that requires the authenticator (ADR-012 item 2)" 2
@@ -351,7 +324,7 @@ cmd_new() {
     if [ -n "$operator" ] && ! valid_operator "$operator"; then
         die "bad operator name: letters, digits, space and . _ ' -, starting with a letter or digit, at most 64 characters" 2
     fi
-    [ -z "$scripts_ref" ] || [[ $scripts_ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "bad --scripts-ref" 2
+    check_scripts_ref
     read_config
     operator=${operator:-$default_operator}
     fqdn=$name.$domain
@@ -361,6 +334,7 @@ cmd_new() {
     # check cannot see a redirect here: refuse it before anything is made.
     [ -t 1 ] || die "the setup link is printed to a terminal only: run conch-server new with its output on a terminal, not a file or a pipe. Nothing was changed." 2
 
+    check_droplet_environment
     sync_scripts
     droplet_addresses
     droplet_names
@@ -413,7 +387,7 @@ cmd_new() {
     case "$status" in
         0)
             say "$name is at https://$fqdn/app/. Next: open the setup link above (once, within ten minutes) in a browser and finish the operator's setup."
-            say "See it with conch-server list; remove it with conch-server rm $name." ;;
+            say "See it with conch-server --env $environment list; remove it with conch-server --env $environment rm $name." ;;
         1 | 2)
             # Refused before any change, or failed and undone completely:
             # nothing of the server is on the droplet, so the records go too.
@@ -429,12 +403,12 @@ cmd_new() {
             warn "$name runs and is kept, but it did not pass its check through Caddy, or was interrupted after it started (see above). The DNS records are kept."
             exit 4 ;;
         5)
-            warn "add-instance.sh failed and could not undo all it made (see above). The DNS records are kept; remove what is left with conch-server rm $name --force-normal."
+            warn "add-instance.sh failed and could not undo all it made (see above). The DNS records are kept; remove what is left with conch-server --env $environment rm $name --force-normal."
             exit 5 ;;
         *)
             # 130 (interrupted), 255 (the connection) or anything else: what
             # is on the droplet is not known, so nothing here is deleted.
-            warn "add-instance.sh on the droplet exited $status, so what it left there is not known. The DNS records are kept; look with conch-server list."
+            warn "add-instance.sh on the droplet exited $status, so what it left there is not known. The DNS records are kept; look with conch-server --env $environment list."
             exit "$status" ;;
     esac
 }
@@ -454,16 +428,17 @@ cmd_rm() {
     [ -n "$name" ] || usage
     valid_name "$name" || die "bad name '$name'" 2
     ! reserved "$name" || die "'$name' is one of the droplet's shared names, not a server" 2
-    [ -z "$scripts_ref" ] || [[ $scripts_ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "bad --scripts-ref" 2
+    check_scripts_ref
     read_config
     fqdn=$name.$domain
+    check_droplet_environment
     sync_scripts
     droplet_addresses
     # A name the droplet does not list is a typo unless it is a half-removed
     # server whose env file is gone; only --force-normal goes on then.
     droplet_names
     if ! in_list "$name" "${names[@]}" && ! in_list --force-normal "${args[@]}"; then
-        die "the droplet lists no server named $name (conch-server list). If it is a half-removed one whose env file is gone, give --force-normal. Nothing was changed."
+        die "the droplet lists no server named $name (conch-server --env $environment list). If it is a half-removed one whose env file is gone, give --force-normal. Nothing was changed."
     fi
 
     status=0
@@ -489,6 +464,7 @@ cmd_rm() {
 cmd_list() {
     [ $# -eq 0 ] || usage
     read_config
+    check_droplet_environment
     remote -T "$remote_bin/list-instances.sh" | clean
 }
 
@@ -497,6 +473,7 @@ cmd_upgrade() {
     local tag=$1
     valid_tag "$tag" || die "bad tag '$tag'" 2
     read_config
+    check_droplet_environment
     droplet_names
     [ "${#names[@]}" -gt 0 ] || die "the droplet lists no instances"
     say "upgrading every instance to $tag, since they share one binary: ${names[*]}"
@@ -511,14 +488,32 @@ cmd_sync() {
         esac
         shift
     done
-    [ -z "$scripts_ref" ] || [[ $scripts_ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "bad --scripts-ref" 2
+    check_scripts_ref
     read_config
+    check_droplet_environment
     sync_scripts
 }
 
-[ $# -ge 1 ] || usage
-command=$1
-shift
+# Select the environment only from argv. Leave the subcommand's arguments
+# in order so its own parser still checks their meaning.
+environment=""
+args=()
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --env)
+            [[ $# -ge 2 && -z $environment ]] || usage
+            case "$2" in staging | production) environment=$2 ;; *) usage ;; esac
+            shift 2 ;;
+        --operator-totp | --operator | --port | --scripts-ref)
+            [[ $# -ge 2 && $2 != --env ]] || usage
+            args+=("$1" "$2")
+            shift 2 ;;
+        *) args+=("$1"); shift ;;
+    esac
+done
+[[ -n $environment && ${#args[@]} -gt 0 ]] || usage
+command=${args[0]}
+set -- "${args[@]:1}"
 
 # One SSH connection for the whole run (issue #927): the droplet's firewall
 # limits ssh (ufw LIMIT refuses a sixth connection within 30 seconds), and a
