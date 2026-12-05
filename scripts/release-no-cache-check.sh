@@ -35,8 +35,11 @@ check_workflow() {
             else empty end
         elif $name == "golangci/golangci-lint-action" then
             if ($inputs["skip-cache"] | tostring) != "true" then "set skip-cache: true" else empty end
+        elif $name == "actions/download-artifact" then
+            if $inputs | has("run-id") or has("repository") or has("github-token") then
+                "download artifacts from this run only; remove run-id, repository and github-token"
+            else empty end
         elif $name == "actions/checkout" or $name == "actions/upload-artifact" or
-             $name == "actions/download-artifact" or
              $name == "actions/attest-build-provenance" or $name == "actions/cache/save" then
             empty
         else

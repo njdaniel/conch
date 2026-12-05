@@ -114,11 +114,13 @@ jobs:
             [[ $status = 404 ]]
             headers=$(request --fail --request POST --dump-header - --output /dev/null "$endpoint/blobs/uploads/")
             location=$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")
-            case $location in
-              /v2/"$repository"/blobs/uploads/*) location="$registry$location" ;;
-              https://ghcr.io/v2/"$repository"/blobs/uploads/*) ;;
-              *) echo 'Unexpected GHCR upload location' >&2; exit 1 ;;
-            esac
+            if [[ $location == /* ]]; then location="$registry$location"; fi
+            upload_path=${location#"$endpoint"}
+            if [[ $upload_path == "$location" ||
+                  ! $upload_path =~ ^/blobs/uploads?/[A-Za-z0-9_-]+(\?[^#[:space:]]*)?$ ]]; then
+              echo 'Unexpected GHCR upload location' >&2
+              exit 1
+            fi
             status=$(request --upload-file "$blob" --header 'Content-Type: application/octet-stream' \
               --url-query "digest=$digest" --output /dev/null --write-out '%{http_code}' "$location")
             [[ $status = 201 ]]

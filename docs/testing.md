@@ -598,9 +598,14 @@ says so (CLAUDE.md, rule 6): never skip or delete a failing test silently.
 
 The publisher in `.github/workflows/ci-image.yml` builds the Linux x64 CI image
 from a pinned Ubuntu 24.04 base. The `build` target contains packaging and voice
-tools and the checked Electron zip. The published `test` target adds
-Playwright's Chromium and Firefox, Xvfb and PulseAudio. The build log prints
-each target's inventory from `/usr/local/share/conch-ci/package-manifest.tsv`.
+tools and the checked Electron zip. The publisher produces one image from the
+`test` target, which adds Playwright's Chromium and Firefox, Xvfb and PulseAudio.
+All direct downloads, including the browsers, are pinned by SHA-256. Ubuntu
+packages are verified against signed apt metadata. PR B will use this same
+image for CI and release `desktop-deb`, so one attested subject covers both.
+
+The build log prints each target's inventory from
+`/usr/local/share/conch-ci/package-manifest.tsv`.
 The publisher records the attested digest, source commit and run ID. The first
 build requires Nick's reviewed digests for the placeholders in `ci/image/pins.sh`.
 The `sha-<commit>` and `weekly-<date>` tags help browse the package.
