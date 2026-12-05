@@ -85,6 +85,7 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    release (the run or a job of it): tag a new version. `attest` asserts the
    exact file set and `publish` verifies every attestation before it creates
    the release.
+   If a tag never published, restamp its migrations by hand in `internal/server/store/migrations.lock` with the new tag in the next release PR.
 
    **One approval per release, Nick's: `android-sign`.** It is the only job
    in the `release` environment (#2348). About 15 minutes after the tag push,
