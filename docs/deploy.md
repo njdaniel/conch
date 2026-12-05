@@ -146,25 +146,53 @@ Later, `conch-server` keeps `/opt/conch/bin` matched to the tag the droplet runs
 
 ## 3. Install conchd
 
-Release assets are named `conchd_<tag>_<os>_<arch>`, with a `checksums.txt`, and have the web client built in. The upgrade script does the download and the checksum check; for the first install do the same by hand. The steps run in a subshell with `set -e`, so a checksum that does not match stops them before anything is installed:
+Release assets are named `conchd_<tag>_<os>_<arch>` and have the web client built in. Before a first install, use the deployment workstation’s GitHub CLI to verify the Linux executable for the droplet’s architecture. Authenticate to `github.com` with an account that can read the repository’s release assets and attestations. The repository, signer workflow and source tag match the pins used by the release workflow’s publish job.
+
+```sh
+(
+  set -euo pipefail
+  tag=v0.1.0
+  arch=amd64            # arm64 on an ARM droplet
+  asset=conchd_${tag}_linux_$arch
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cd "$work"
+  export GH_HOST=github.com
+  gh release download "$tag" --repo njdaniel/conch --pattern "$asset"
+  gh attestation verify "$asset" --repo njdaniel/conch \
+    --signer-workflow njdaniel/conch/.github/workflows/release.yml \
+    --source-ref "refs/tags/$tag"
+  sha256sum <"$asset"
+)
+```
+
+On the droplet, enter the 64-character SHA-256 printed on the workstation. Both the verified digest and the entry in `checksums.txt` must match the droplet’s download before installation.
 
 ```sh
 (
   set -euo pipefail
   tag=v0.1.0            # the release you are installing
   arch=amd64            # arm64 on an ARM droplet
+  asset=conchd_${tag}_linux_$arch
   base=https://github.com/njdaniel/conch/releases/download/$tag
-  cd "$(mktemp -d)"
-  curl -fsSLO "$base/conchd_${tag}_linux_$arch" -O "$base/checksums.txt"
-  grep " ./conchd_${tag}_linux_$arch\$" checksums.txt | sha256sum -c -
+  read -r -p 'Attestation-verified SHA-256: ' verified_sha
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  cd "$work"
+  curl -fsSLO "$base/$asset" -O "$base/checksums.txt"
+  listed=$(awk -v a="./$asset" -v b="$asset" '$2 == a || $2 == b { print $1 }' checksums.txt)
+  downloaded=$(sha256sum <"$asset")
+  downloaded=${downloaded%% *}
+  if [[ $downloaded != "$listed" || $downloaded != "$verified_sha" ]]; then
+    echo 'The executable does not match both expected hashes.' >&2
+    exit 1
+  fi
   install -d /opt/conch/releases/$tag
-  install -m 0755 conchd_${tag}_linux_$arch /opt/conch/releases/$tag/conchd
+  install -m 0755 "$asset" /opt/conch/releases/$tag/conchd
   ln -sfn /opt/conch/releases/$tag /opt/conch/current
   /opt/conch/current/conchd version          # prints the tag and "web: embedded"
 )
 ```
-
-`checksums.txt` comes from the same release as the binary, so it catches a corrupted or truncated download, not a tampered release: whoever could replace the binary on the release could replace the checksum too. The trust root is GitHub, over HTTPS, and the accounts that can publish releases on the repository.
 
 `/opt/conch/current` is a symlink; the unit starts `/opt/conch/current/conchd`, so an upgrade or a rollback is repointing it.
 
@@ -650,17 +678,22 @@ messages before editing or removing them. Rollback uses the pre-upgrade
 backup described below, which restores the previous IDs. Reload DM clients
 after rollback as well.
 
-Releases are tagged, built by `.github/workflows/release.yml`, and name themselves: `conchd version` and `/healthz` report the tag. `conch-upgrade.sh <tag> <instance>...`, as root (name **every** instance on the droplet: they share one binary, so one left out would start on the new release at its next restart, with no pre-upgrade backup; `conch-server --env production upgrade <tag>` on your workstation names them all):
+Run `conch-server --env production upgrade <tag>` from the deployment workstation. It checks the pinned droplet and its environment marker, reads its CPU architecture, and names every instance because they share one executable. If the droplet’s upgrade script predates attestation verification, run `conch-server --env production sync --scripts-ref <reviewed-ref>` with a trusted ref containing the updated scripts first.
 
-1. downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`, and refuses unless they match (the same limit as step 3: corruption, not tampering);
-2. unpacks it to `/opt/conch/releases/<tag>/`;
-3. takes a pre-upgrade backup of each instance (`pre-upgrade-<tag>-<instance>-<time>.tar.gz`, see [Retention](#8-backups)), and checks **every** one **before stopping anything**: the path the backup names must be exactly that name in `/var/backups/conch/<instance>/`, and the archive, checked as `conch-backup`, must be a regular file (not a symlink) matching its `.sha256`. If one is not, it stops there, says that nothing was stopped, and tells you what to check;
-4. records each instance's schema version (`PRAGMA user_version`) in `/opt/conch/state/<instance>`, stops the instances, repoints `/opt/conch/current`, starts them. That record is never sourced: `--rollback` parses it, accepts only the keys the upgrade writes, checks every value as the upgrade did, and refuses anything else before stopping anything;
-5. checks each `/healthz` answers `ok` and reports `<tag>`, and otherwise stops and tells you the rollback command.
+1. The workstation uses its authenticated `gh` to download the exact Linux asset into a mode-0700 temporary directory. It verifies the attestation with the repository, signer workflow and tag pins from step 3, then hashes the verified file. GitHub credentials and verification tools stay on the workstation.
+2. The droplet downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`. It requires the executable to match both the listed checksum and the attestation-verified digest before installing to `/opt/conch/releases/<tag>/`, taking backups or changing any service or pointer.
+3. It takes a pre-upgrade backup for each instance and verifies **every** backup **before stopping anything**. The archive must be a regular file named `pre-upgrade-<tag>-<instance>-<time>.tar.gz` in `/var/backups/conch/<instance>/`. The `conch-backup` user verifies the archive against its `.sha256` and rejects symlinks for both files.
+4. It records each instance’s schema version (`PRAGMA user_version`) and rollback information in `/opt/conch/state/<instance>`, stops the instances, repoints `/opt/conch/current` and starts them. Rollback parses the per-instance record, validating each key and value before stopping services.
+5. It checks that each `/healthz` answers `ok` and reports the tag. A failed health check prints the rollback command.
+
+For a direct upgrade on the droplet, verify the asset on the workstation as in step 3 and supply the resulting digest. Name **every** instance.
 
 ```sh
-/opt/conch/bin/conch-upgrade.sh v0.2.0 alpha
+read -r -p 'Attestation-verified SHA-256: ' verified_sha
+/opt/conch/bin/conch-upgrade.sh --verified-sha256 "$verified_sha" v0.2.0 alpha
 ```
+
+The droplet appends one JSON line per instance to the root-owned, mode-0600 `/opt/conch/state/deploys.jsonl`. Each line includes the environment, instance, from and to tags, destination executable SHA-256, schema versions, backup filename and verified SHA-256, health status and version, operator login, and UTC timestamp. The `result` is `upgraded`, `failed` or `rolled_back`. Failures after the upgrade’s verification checks are recorded with `null` for measurements the attempt did not reach. A rejected download or attestation leaves the droplet unchanged. The workstation supplies its system login as the operator. Direct commands use the sudo caller or current login, and direct upgrades accept `--operator <login>`. The `verified_by` value is `github-attestation` for upgrades. Rollback records the hash of the previously installed executable and uses `null` for `verified_by`. Rollback preserves earlier lines.
 
 **Rollback without a migration** (the schema version is unchanged): `conch-upgrade.sh --rollback alpha` repoints `current` at the previous release and restarts. The data is kept as it is, including what was written since the upgrade.
 
@@ -929,7 +962,7 @@ CONCH_SERVER_OPERATOR=your-name
 
 Use `server-staging.env` with `CONCH_SERVER_ENV=staging`, a different droplet, private key and doctl context, and a zone with a `staging` DNS label, for example `staging.example.test`. Production’s zone cannot contain that label. Use separate scoped DigitalOcean tokens when running `doctl auth init --context conch-production` and `doctl auth init --context conch-staging`. The settings accept literal values and whole-line comments. Set `CONCH_SERVER_CONFIG_DIR` to use a different private directory with the same filenames. The former `CONCH_SERVER_CONFIG` file override is retired.
 
-**Migrate from `server.env`.** On the workstation, set the configuration directory to mode 0700. Rename `server.env` to `server-production.env`, set mode 0600, and add `CONCH_SERVER_ENV=production`. Replace a relative or tilde key path with the full absolute path and use a named production doctl context. From a trusted droplet console, verify the host key and record it in `known_hosts-production`. A pin line has the configured host without the SSH login, followed by the key type and public key from the console’s `/etc/ssh/ssh_host_ed25519_key.pub`. For staging, create `known_hosts-staging` from that droplet’s own verified host key. Make each pin file mode 0600. Run [the marker initialization command](#identify-the-droplet) on each existing droplet and verify from the workstation with `ops/conch-server --env production list`. If using the nightly backup pull, [migrate its destination](#off-site-option-b-pull-to-a-workstation) and restart its timer after a successful production pull.
+**Migrate from `server.env`.** On the workstation, set the configuration directory to mode 0700. Rename `server.env` to `server-production.env`, set mode 0600, and add `CONCH_SERVER_ENV=production`. Replace a relative or tilde key path with the full absolute path and use a named production doctl context. From a trusted droplet console, verify the host key and record it in `known_hosts-production`. A pin line has the configured host without the SSH login, followed by the key type and public key from the console’s `/etc/ssh/ssh_host_ed25519_key.pub`. For staging, create `known_hosts-staging` from that droplet’s own verified host key. Make each pin file mode 0600. Run [the marker initialization command](#identify-the-droplet) on each existing droplet and verify from the workstation with `ops/conch-server --env production list`. A droplet still running a tag from before the environment split (v0.1.0-alpha.27 or older) has a `conch-upgrade.sh` that predates `--verified-sha256` and refuses the next upgrade: first install the current scripts with `ops/conch-server --env production sync --scripts-ref <a reviewed commit on main>`, then upgrade. If using the nightly backup pull, [migrate its destination](#off-site-option-b-pull-to-a-workstation) and restart its timer after a successful production pull.
 
 When both settings files exist, the workstation checks both for distinct hosts, DNS zones, doctl contexts and SSH key fingerprints. If staging has been torn down, you can remove its workstation settings. The production domain rule, host pin and droplet marker still apply. SSH ignores workstation SSH configuration and agent identities, and doctl receives no `DIGITALOCEAN_*` environment variables.
 
@@ -967,7 +1000,7 @@ Before enabling staging and production deployments:
 The other commands:
 
 - `conch-server --env production list`: every server's name, port, mode, operator setting, whether `conchd@<name>` is active, and what its `/healthz` answers.
-- `conch-server --env production upgrade <tag>`: `conch-upgrade.sh <tag>` with every instance on the droplet named, since they share one binary (step 11).
+- `conch-server --env production upgrade <tag>` verifies the release attestation on the workstation and upgrades every instance on the selected droplet (step 11).
 - `conch-server --env production rm <name>`: [Removing a server](#removing-a-server).
 
 On the droplet, as root, once the records resolve, the same is:

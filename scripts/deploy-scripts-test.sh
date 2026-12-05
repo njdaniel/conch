@@ -33,6 +33,7 @@
 #                     from the backup step, and a rollback record with an
 #                     injected line, are refused and nothing in them runs;
 #                     and two instances upgraded and rolled back together
+#                     with their verified hashes and outcomes in deploys.jsonl
 #   add-instance.sh   (issue #861) every refusal (bad, reserved or taken name,
 #                     taken port, unresolved or wrong DNS, a wrong domain,
 #                     --temporary with --operator-totp required, no terminal
@@ -49,7 +50,8 @@
 #                     before the add, apart from the archive in removed/
 #   list-instances.sh, ops/conch-server  against stand-ins for ssh (which
 #                     runs the remote side here, so the quoting is real),
-#                     doctl and DNS-over-HTTPS: new, list, upgrade, rm, sync;
+#                     doctl, DNS-over-HTTPS and gh: new, list, upgrade, rm,
+#                     sync; pinned attestation and fail-closed upgrades;
 #                     no secret in their logs
 #
 # It runs as one user, so the split between root, conch-<instance> and
@@ -57,9 +59,9 @@
 # than root, the scripts do every step as that user.
 #
 # It also runs shellcheck on every script and systemd-analyze verify on the
-# units. sqlite3 is a host prerequisite of the scripts and of this test; it
-# fails, naming it, rather than skipping. shellcheck and systemd-analyze are
-# skipped with a line when absent, and are a failure when CI is set.
+# units. sqlite3 is a host prerequisite and jq parses the test's deployment
+# records. The test fails if either is missing. shellcheck and systemd-analyze
+# are skipped with a line when absent, and are a failure when CI is set.
 # The ls calls name files this test made; "A && B || fail" is the test idiom.
 # shellcheck disable=SC2012,SC2015
 set -euo pipefail
@@ -74,8 +76,8 @@ skip() {
     echo "deploy-scripts-test: skipped: $1 is not installed"
 }
 
-for tool in sqlite3 curl tar sha256sum script setsid ssh-keygen; do
-    command -v "$tool" >/dev/null || fail "$tool is required (apt install sqlite3 curl)"
+for tool in sqlite3 curl tar sha256sum script setsid ssh-keygen jq; do
+    command -v "$tool" >/dev/null || fail "$tool is required"
 done
 
 work=$(mktemp -d)
@@ -560,10 +562,26 @@ pids=()
 
 opt=$work/opt etc=$work/etc rel=$work/release up_data=$work/updata
 mkdir -p "$opt/releases/v0.0.1" "$etc" "$rel/v0.0.2" "$work/pids" "$up_data/beta"
+printf 'production\n' >"$etc/environment"
+chmod 0644 "$etc/environment"
+mkdir "$work/marker-tools"
+# The fixture is unprivileged; only its marker's owner stands in for root.
+cat >"$work/marker-tools/stat" <<'STANDIN'
+#!/usr/bin/env bash
+if [ "$*" = "-c %u:%a -- $CONCH_ETC/environment" ]; then
+    mode=$(/usr/bin/stat -c %a -- "$CONCH_ETC/environment") || exit 1
+    printf '0:%s\n' "$mode"
+else
+    exec /usr/bin/stat "$@"
+fi
+STANDIN
+chmod +x "$work/marker-tools/stat"
 install -m 0755 "$work/bin/conchd-v0.0.1" "$opt/releases/v0.0.1/conchd"
 ln -s "$opt/releases/v0.0.1" "$opt/current"
 cp "$work/bin/conchd-v0.0.2" "$rel/v0.0.2/conchd_v0.0.2_linux_$arch"
 (cd "$rel/v0.0.2" && sha256sum "./conchd_v0.0.2_linux_$arch" >checksums.txt)
+upgrade_sha=$(cut -d' ' -f1 "$rel/v0.0.2/checksums.txt")
+journal=$opt/state/deploys.jsonl
 
 # A stand-in for systemctl that runs the instance as a child of this test.
 # Every call is logged, so a test can say nothing was stopped. Units other
@@ -646,19 +664,39 @@ has() { api "$bport" "$btoken" GET /v2/channels/ops/messages | grep -q "$1"; }
 version() { curl -fsS "http://127.0.0.1:$bport/healthz" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }
 post "before upgrade"
 
-up() { # args to conch-upgrade.sh
+upgrade_script() { # args to conch-upgrade.sh
     SYSTEMCTL=$work/systemctl CONCH_OPT=$opt CONCH_ETC=$etc CONCH_DATA_ROOT=$up_data CONCH_BACKUP_DIR=$work/upbackups \
-        CONCH_RELEASE_URL=file://$rel "$deploy/conch-upgrade.sh" "$@"
+        PATH=$work/marker-tools:$PATH CONCH_RELEASE_URL=file://$rel "$deploy/conch-upgrade.sh" "$@"
+}
+
+up() {
+    if [ "$1" = --rollback ]; then upgrade_script "$@"
+    else upgrade_script --verified-sha256 "$upgrade_sha" --operator deploy.tester "$@"
+    fi
 }
 
 # A release that does not match checksums.txt is refused before anything changes.
 mkdir -p "$rel/v0.0.9"
 printf 'not a binary' >"$rel/v0.0.9/conchd_v0.0.9_linux_$arch"
 (cd "$rel/v0.0.9" && printf '%s  ./conchd_v0.0.9_linux_%s\n' "$(printf 'something else' | sha256sum | cut -d' ' -f1)" "$arch" >checksums.txt)
+calls=$(wc -l <"$work/systemctl.calls")
 if up v0.0.9 beta >"$work/bad.out" 2>&1; then fail "a release that fails its checksum was installed"; fi
 grep -q 'does not match checksums.txt' "$work/bad.out" || fail "bad checksum: wrong reason: $(cat "$work/bad.out")"
+[ ! -e "$opt/releases/v0.0.9" ] && [ ! -e "$opt/state" ] && [ ! -e "$work/upbackups" ] &&
+    [ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] || fail "a refused checksum attempted to deploy"
 [ "$(readlink "$opt/current")" = "$opt/releases/v0.0.1" ] && [ "$(version)" = v0.0.1 ] || fail "a refused upgrade changed the install"
 ok "upgrade: checksum mismatch refused, nothing changed"
+
+if upgrade_script v0.0.2 beta >"$work/bad.out" 2>&1; then fail "the upgrade went ahead without a verified digest"; fi
+if upgrade_script --verified-sha256 aabb v0.0.2 beta >"$work/bad.out" 2>&1; then fail "the upgrade accepted a malformed digest"; fi
+grep -q '64 hexadecimal characters' "$work/bad.out" || fail "malformed digest: wrong reason: $(cat "$work/bad.out")"
+if upgrade_script --verified-sha256 "$upgrade_sha" --operator 'bad"name' v0.0.2 beta >"$work/bad.out" 2>&1; then
+    fail "the upgrade accepted an operator who could inject JSON"
+fi
+grep -q 'invalid deploying operator' "$work/bad.out" || fail "bad operator: wrong reason: $(cat "$work/bad.out")"
+[ ! -e "$opt/releases/v0.0.2" ] && [ ! -e "$opt/state" ] && [ ! -e "$work/upbackups" ] &&
+    [ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] || fail "unverified upgrade arguments changed the droplet"
+ok "upgrade: missing or malformed attestation digest and unsafe operator refused before deployment"
 
 # A pre-upgrade backup that is missing, or does not match its .sha256, stops
 # the upgrade before any instance is stopped, and the error says what to do.
@@ -696,7 +734,14 @@ for stand_in in nobackup badsum; do
     [ ! -e "$opt/state/beta" ] || fail "$stand_in: a rollback state was written"
 done
 rm -f "$badsum_archive" "$badsum_archive.sha256"
-ok "upgrade: a missing or corrupt pre-upgrade backup stops it before anything is stopped"
+jq -es --arg sha "$upgrade_sha" --arg bad "${badsum_archive##*/}" '
+    length == 2 and all(.[]; .result == "failed" and .instance == "beta" and .environment == "production"
+        and .from_tag == "v0.0.1" and .to_tag == "v0.0.2" and .executable_sha256 == $sha
+        and .operator == "deploy.tester" and .verified_by == "github-attestation"
+        and .backup_sha256 == null and .schema_after == null and .healthz == null)
+    and .[0].backup_filename == null and .[1].backup_filename == $bad
+' "$journal" >/dev/null || fail "the failed backup attempts were not recorded correctly: $(cat "$journal")"
+ok "upgrade: a missing or corrupt pre-upgrade backup records a failure before anything is stopped"
 
 # The archive path comes from the conch-backup user, who can write anything
 # there and a matching .sha256 beside it. A path that is not exactly this
@@ -911,20 +956,6 @@ ok "rollback: a conchd restore that fails leaves beta stopped and unservable; ru
 
 export CONCH_TEST_WORK=$work
 sb=$work/standins
-printf 'production\n' >"$etc/environment"
-chmod 0644 "$etc/environment"
-mkdir "$work/marker-tools"
-# The fixture is unprivileged; only its marker's owner stands in for root.
-cat >"$work/marker-tools/stat" <<'STANDIN'
-#!/usr/bin/env bash
-if [ "$*" = "-c %u:%a -- $CONCH_ETC/environment" ]; then
-    mode=$(/usr/bin/stat -c %a -- "$CONCH_ETC/environment") || exit 1
-    printf '0:%s\n' "$mode"
-else
-    exec /usr/bin/stat "$@"
-fi
-STANDIN
-chmod +x "$work/marker-tools/stat"
 mkdir -p "$sb" "$work/caddy" "$work/tmpfiles" "$work/metadata/interfaces/public/0/ipv4" \
     "$work/metadata/interfaces/public/0/ipv6"
 caddyfile=$work/caddy/Caddyfile
@@ -1477,11 +1508,44 @@ if grep -q 'holding the lock descriptor' "$work/add-delta.out"; then fail "the b
 grep -qx 'enable conch-backup@delta.timer' "$work/systemctl.calls" || fail "a normal server got no backup timer"
 if grep -q '^CONCHD_MODE=' "$etc/delta.env"; then fail "a normal server's env file sets CONCHD_MODE"; fi
 dversion() { curl -fsS "http://127.0.0.1:$dport/healthz" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }
+cp "$journal" "$work/deploys-before-two"
+history_lines=$(wc -l <"$journal")
+beta_schema=$(sqlite3 "$up_data/beta/conch.db" 'PRAGMA user_version')
+delta_schema=$(sqlite3 "$up_data/delta/conch.db" 'PRAGMA user_version')
+previous_sha=$(sha256sum <"$opt/current/conchd")
+previous_sha=${previous_sha%% *}
 up v0.0.2 beta delta >"$work/up-two.out" 2>&1 || fail "the upgrade of beta and delta failed: $(cat "$work/up-two.out")"
 [ "$(version)" = v0.0.2 ] && [ "$(dversion)" = v0.0.2 ] || fail "after the upgrade of two: beta $(version), delta $(dversion)"
+[ "$(wc -l <"$journal")" = "$((history_lines + 2))" ] || fail "upgrading two instances did not append two records"
+for i in beta delta; do
+    schema_before=$beta_schema
+    [ "$i" != delta ] || schema_before=$delta_schema
+    schema_after=$(sqlite3 "$up_data/$i/conch.db" 'PRAGMA user_version')
+    archive=$(sed -n 's/^backup_before=//p' "$opt/state/$i")
+    digest=$(sha256sum <"$archive")
+    tail -n 2 "$journal" | jq -es --arg instance "$i" --arg sha "$upgrade_sha" --arg backup "${archive##*/}" \
+        --arg backup_sha "${digest%% *}" --argjson before "$schema_before" --argjson after "$schema_after" '
+        map(select(.instance == $instance)) | length == 1 and (.[0] |
+            .environment == "production" and .from_tag == "v0.0.1" and .to_tag == "v0.0.2"
+            and .result == "upgraded" and .verified_by == "github-attestation" and .operator == "deploy.tester"
+            and .executable_sha256 == $sha and .schema_before == $before and .schema_after == $after
+            and .backup_filename == $backup and .backup_sha256 == $backup_sha
+            and .healthz == {status: "ok", version: "v0.0.2"}
+            and (.timestamp | fromdateiso8601 > 0))
+    ' >/dev/null || fail "bad deployment record for $i: $(tail -n 2 "$journal")"
+done
+cp "$journal" "$work/deploys-after-two"
 up --rollback beta delta >"$work/rb-two.out" 2>&1 || fail "the rollback of beta and delta failed: $(cat "$work/rb-two.out")"
 [ "$(version)" = v0.0.1 ] && [ "$(dversion)" = v0.0.1 ] || fail "after the rollback of two: beta $(version), delta $(dversion)"
-ok "conch-upgrade: two instances, one made by add-instance, upgraded and rolled back together"
+[ "$(wc -l <"$journal")" = "$((history_lines + 4))" ] || fail "rolling back two instances did not append two records"
+head -n "$history_lines" "$journal" | cmp -s "$work/deploys-before-two" - || fail "the upgrade changed earlier records"
+head -n "$((history_lines + 2))" "$journal" | cmp -s "$work/deploys-after-two" - || fail "the rollback changed earlier records"
+tail -n 2 "$journal" | jq -es --arg sha "$previous_sha" '
+    map(.instance) == ["beta", "delta"] and all(.[]; .result == "rolled_back" and .verified_by == null
+        and .from_tag == "v0.0.2" and .to_tag == "v0.0.1" and .executable_sha256 == $sha
+        and .healthz == {status: "ok", version: "v0.0.1"})
+' >/dev/null || fail "bad rollback records: $(tail -n 2 "$journal")"
+ok "conch-upgrade: two instances upgraded and rolled back together, with measured deployment records appended"
 CONCH_DATA_ROOT=$up_data CONCH_BACKUP_DIR=$work/upbackups "$deploy/conch-backup.sh" delta --local-only >/dev/null 2>&1 ||
     fail "a backup of delta failed"
 typed delta "$work/remove-instance" delta >"$work/rm-delta-normal.out" 2>&1 && fail "delta, a normal server, was removed without --force-normal"
@@ -1545,7 +1609,7 @@ cp "$deploy"/*.sh "$repo/ops/deploy/"
 fixture_git add ops
 fixture_git commit -q --no-verify -m environment-fixture
 fixture_git tag v0.0.1
-for t in ssh doctl; do
+for t in ssh doctl gh; do
     printf '#!/bin/sh\ntouch %q\nexit 99\n' "$work/real-$t-called" >"$sb/never/$t"
 done
 cat >"$sb/ssh" <<'STANDIN'
@@ -1579,6 +1643,36 @@ if [ "$FIXTURE_ZONE" = staging.example.test ]; then export CONCH_ETC=$w/staging-
 # Map the real marker's path to the fixture's /etc/conch.
 command=${*//\/etc\/conch\/environment/$CONCH_ETC/environment}
 exec bash -c "$command"
+STANDIN
+cat >"$sb/gh" <<'STANDIN'
+#!/usr/bin/env bash
+set -euo pipefail
+w=$CONCH_TEST_WORK
+mode=${CONCH_TEST_GH_MODE:-ok}
+printf '%s\n' "$*" >>"$w/gh.calls"
+[[ $# -eq 9 && $4 = --repo && $5 = njdaniel/conch && $GH_HOST = github.com ]] || exit 9
+case "$1 $2" in
+    "release download")
+        [[ $3 = v0.0.9 && $6 = --pattern && $7 = "conchd_${3}_linux_"* && $8 = --dir ]] || exit 9
+        [ "$(stat -c %a -- "$9")" = 700 ] || exit 9
+        printf '%s\n' "$9" >>"$w/gh.dirs"
+        file=$w/bin/conchd-v0.0.2
+        [ "$mode" != altered ] || file=$w/release/$3/$7
+        cp -- "$file" "$9/$7"
+        ;;
+    "attestation verify")
+        [[ $6 = --signer-workflow && $8 = --source-ref ]] || exit 9
+        signer=njdaniel/conch/.github/workflows/release.yml
+        ref=refs/tags/v0.0.9
+        case "$mode" in
+            wrong-workflow) signer=njdaniel/conch/.github/workflows/other.yml ;;
+            wrong-ref) ref=refs/tags/v0.0.8 ;;
+            unavailable) exit 1 ;;
+        esac
+        [[ $7 = "$signer" && $9 = "$ref" ]] && cmp -s -- "$3" "$w/bin/conchd-v0.0.2"
+        ;;
+    *) exit 9 ;;
+esac
 STANDIN
 cat >"$sb/doctl" <<'STANDIN'
 #!/usr/bin/env bash
@@ -1649,10 +1743,12 @@ done
 chmod 0600 "$work/settings"/*
 cp "$work/settings/"* "$work/bad-settings/"
 # $work/cs: conch-server with the stand-ins, as one command (so it can run
-# under script(1)); CS_CONFIG names another configuration directory.
+# under script(1)); CS_CONFIG selects another configuration directory, and
+# CS_GH selects a different gh fixture.
 cat >"$work/cs" <<EOF
 #!/usr/bin/env bash
 export CONCH_SERVER_CONFIG_DIR=\${CS_CONFIG:-$work/settings} SSH=$sb/ssh DOCTL=$sb/doctl CURL=$sb/doh CONCH_SERVER_REPO=$repo
+export GH=\${CS_GH:-$sb/gh}
 export CONCH_SERVER_REMOTE_OPT=$(readlink -f "$opt") CONCH_SERVER_REMOTE_BIN=$work/remote-bin
 export CONCH_SERVER_DOH='https://one.test/dns-query https://two.test/resolve' CONCH_SERVER_DNS_TIMEOUT=5 CONCH_SERVER_DNS_INTERVAL=0
 export PATH=$sb/never:\$PATH
@@ -1814,14 +1910,56 @@ if grep -q installed "$work/cs-sync.out"; then fail "conch-server sync copied sc
 [ ! -e "$work/doctl-inherited-env" ] || fail "doctl inherited DIGITALOCEAN_*"
 ok "conch-server new kappa: scripts installed from the tag, A and AAAA made and seen, add-instance run quoted over ssh -t, the setup link shown once and no secret logged"
 
-# list and upgrade: every instance, all named.
+# list and upgrade: every instance, all named. The signed asset held by gh
+# and the droplet downloads are independent so either can be tampered with.
 cs list >"$work/cs-list.out" 2>&1 || fail "conch-server list failed: $(cat "$work/cs-list.out")"
 grep -Eq '^kappa +[0-9]+ +temporary +optional +active +ok v0\.0\.1$' "$work/cs-list.out" &&
     grep -Eq '^beta .* ok v0\.0\.1$' "$work/cs-list.out" || fail "conch-server list: $(cat "$work/cs-list.out")"
+calls=$(wc -l <"$work/systemctl.calls")
+cp "$journal" "$work/deploys-before-refusals"
+find "$work/upbackups" -printf '%p %s %T@\n' | sort >"$work/backups-before-refusals"
+no_deployment_changes() {
+    [ ! -e "$opt/releases/v0.0.9" ] && [ "$(version)" = v0.0.1 ] &&
+        [ "$(readlink "$opt/current")" = "$opt/releases/v0.0.1" ] &&
+        [ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] &&
+        cmp -s "$work/deploys-before-refusals" "$journal" &&
+        find "$work/upbackups" -printf '%p %s %T@\n' | sort | cmp -s "$work/backups-before-refusals" - ||
+        fail "a verification refusal changed the droplet: $(cat "$work/cs-up.out")"
+}
+
+for mode in wrong-workflow wrong-ref unavailable altered missing-gh; do
+    : >"$work/ssh.calls"
+    gh_tool=$sb/gh reason='could not verify the release attestation'
+    if [ "$mode" = missing-gh ]; then
+        gh_tool=$work/missing-gh
+        reason='gh is required'
+    fi
+    if CS_GH=$gh_tool CONCH_TEST_GH_MODE=$mode cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then
+        fail "the upgrade succeeded when verification was refused ($mode)"
+    fi
+    grep -qF "$reason" "$work/cs-up.out" || fail "wrong verification refusal ($mode): $(cat "$work/cs-up.out")"
+    if grep -qF 'conch-upgrade.sh' "$work/ssh.calls"; then fail "a verification refusal ran the remote upgrade ($mode)"; fi
+    if [ "$mode" = missing-gh ] && [ -s "$work/ssh.calls" ]; then fail "conch-server connected without gh"; fi
+    no_deployment_changes
+done
+grep -qF -- '--repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml --source-ref refs/tags/v0.0.9' \
+    "$work/gh.calls" || fail "conch-server did not pin the repo, signer workflow and source tag"
+ok "conch-server: altered asset, wrong signer, wrong source ref, unavailable attestation and missing gh refused before any deploy"
+
 if cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then fail "an upgrade to a release that fails its checksum went ahead"; fi
-grep -qF 'conch-upgrade.sh v0.0.9 alpha beta kappa' "$work/ssh.calls" || fail "conch-server upgrade did not name every instance: $(tail -n 2 "$work/ssh.calls")"
-grep -q 'does not match checksums.txt' "$work/cs-up.out" && [ "$(version)" = v0.0.1 ] || fail "conch-server upgrade v0.0.9: $(cat "$work/cs-up.out")"
-ok "conch-server list shows every instance with its mode and health; upgrade names every instance"
+grep -q 'does not match checksums.txt' "$work/cs-up.out" || fail "conch-server upgrade v0.0.9: $(cat "$work/cs-up.out")"
+no_deployment_changes
+(cd "$rel/v0.0.9" && sha256sum "./conchd_v0.0.9_linux_$arch" >checksums.txt)
+if cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then fail "the altered binary was accepted with its altered checksum"; fi
+grep -qF "conch-upgrade.sh --verified-sha256 $upgrade_sha --operator $(id -un) v0.0.9 alpha beta kappa" "$work/ssh.calls" ||
+    fail "conch-server did not send the verified digest, operator and every instance: $(tail -n 2 "$work/ssh.calls")"
+grep -qF 'does not match the attestation-verified SHA-256' "$work/cs-up.out" ||
+    fail "the mismatching verified digest was refused for the wrong reason: $(cat "$work/cs-up.out")"
+no_deployment_changes
+while IFS= read -r dir; do
+    [ ! -e "$dir" ] || fail "the workstation left behind the attestation directory $dir"
+done <"$work/gh.dirs"
+ok "conch-server: the verified digest reaches the droplet for every instance, and an altered binary with a matching checksum is refused"
 
 # One SSH connection per run (issue #927): every call of a run shares one
 # master through one control socket in a private directory, which is gone
@@ -1909,7 +2047,9 @@ if grep -q ' kappa ' "$work/dns-records"; then fail "kappa's DNS records were no
 for s in "$ksecret" "$ktotp" "$klink"; do
     if grep -qF -- "$s" "$work/ssh.calls" "$work/doctl.calls" "$work/cs-rm.out"; then fail "a secret is in the logs after rm"; fi
 done
-[ ! -e "$work/real-ssh-called" ] && [ ! -e "$work/real-doctl-called" ] || fail "a real ssh or doctl was run"
+for t in ssh doctl gh; do
+    [ ! -e "$work/real-$t-called" ] || fail "conch-server tried to run $t outside the fixture"
+done
 grep -qF '[production] Type the name of the server to remove it (kappa)' "$work/cs-rm.out" ||
     fail "production removal prompt missed the droplet marker"
 ok "conch-server rm kappa: removed on the droplet after the typed name, then its A and AAAA records deleted"
