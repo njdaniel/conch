@@ -215,14 +215,14 @@ func verifyPriorDirectory(git, gh runner, main, tag, work string, records []revi
 		return err
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
-	base, err := verifyPublishedRoot(gh, tag, dir, records[0].record)
+	root, err := verifyPublishedRoot(gh, tag, dir, records[0].record)
 	if err != nil {
 		return evidenceDefect{err}
 	}
-	if base.Base == nil {
-		err = verifySeed(dir, tag, records)
+	if root.base.Base == nil {
+		err = verifySeed(git, main, dir, tag, root.seedSourceCommits, records)
 	} else {
-		err = verifyBaseCommit(git, main, base)
+		err = verifyBaseCommit(git, main, root.base)
 	}
 	if err != nil {
 		return evidenceDefect{err}
@@ -232,7 +232,14 @@ func verifyPriorDirectory(git, gh runner, main, tag, work string, records []revi
 
 var seedChecksumLine = regexp.MustCompile(`^([a-fA-F0-9]{64})  (.+)$`)
 
-func verifySeed(dir, tag string, records []reviewedRecord) error {
+func verifySeed(git runner, main, dir, tag string, sourceCommits []string, records []reviewedRecord) error {
+	commit, err := verifyTagOnMain(git, main, tag)
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(sourceCommits, commit) {
+		return fmt.Errorf("seed tag %s commit %s does not match an attestation certificate source commit (found %v)", tag, commit, sourceCommits)
+	}
 	contents, err := readLimited(filepath.Join(dir, checksumsFile), schema.ReleaseEvidenceMaxBytes)
 	if err != nil {
 		return err

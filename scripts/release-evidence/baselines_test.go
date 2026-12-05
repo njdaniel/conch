@@ -365,6 +365,8 @@ func TestPreEvidenceTagRefusesDeployment(t *testing.T) {
 func TestFirstUseSeed(t *testing.T) {
 	for _, tc := range []struct{ mode, warning string }{
 		{"seed-valid", ""},
+		{"seed-off-main", "must be on main"},
+		{"seed-wrong-source-commit", "does not match an attestation certificate source commit"},
 		{"seed-edited-assets", ""},
 		{"seed-unattested", "attestation for checksums.txt"},
 		{"seed-wrong-ref", "attestation for checksums.txt"},
@@ -383,7 +385,23 @@ func TestFirstUseSeed(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t, tc.mode)
-			f.gitRun("tag", seedTag, olderTag)
+			commit := f.gitRun("rev-parse", olderTag)
+			attestedCommit := commit
+			warning := tc.warning
+			switch tc.mode {
+			case "seed-off-main":
+				f.gitRun("switch", "-q", "--detach", candidate)
+				f.gitRun("commit", "-qm", "off-main seed", "--allow-empty")
+				commit = f.gitRun("rev-parse", "HEAD")
+				attestedCommit = commit
+				f.gitRun("switch", "-q", "main")
+				warning = fmt.Sprintf("tag %s commit %s %s", seedTag, commit, warning)
+			case "seed-wrong-source-commit":
+				commit = f.commit
+				warning = fmt.Sprintf("seed tag %s commit %s %s (found [%s])", seedTag, commit, warning, attestedCommit)
+			}
+			f.gitRun("tag", seedTag, commit)
+			f.attestSeedSource(attestedCommit)
 			candidateLink := f.addRecords(tc.mode)
 			f.check(t, "production instance alpha has no confirmed deployment baseline")
 
@@ -448,7 +466,7 @@ func TestFirstUseSeed(t *testing.T) {
 			}
 			base := f.gitRun("rev-parse", "HEAD")
 			f.save("reviewed alpha.27 baseline seeds")
-			if tc.warning == "" {
+			if warning == "" {
 				if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err != nil {
 					t.Fatal(err)
 				}
@@ -495,10 +513,27 @@ func TestFirstUseSeed(t *testing.T) {
 				}
 			} else {
 				out := f.check(t, "production instance alpha has no confirmed deployment baseline")
-				if !strings.Contains(out, tc.warning) {
-					t.Fatalf("missing %q from output:\n%s", tc.warning, out)
+				if !strings.Contains(out, warning) {
+					t.Fatalf("missing %q from output:\n%s", warning, out)
 				}
 			}
 		})
 	}
+}
+
+func (f fixture) attestSeedSource(commit string) {
+	f.t.Helper()
+	// Keep the existing fixture's verification and add the seed's certificate source commit.
+	stub := filepath.Join(f.root, "bin", "attest-seed")
+	put(f.t, stub, []byte(`#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 = attestation && $2 = verify && $9 = refs/tags/`+seedTag+` ]]; then
+    "$FIXTURE_DIR/bin/gh" "$@" | jq --arg commit "$FIXTURE_SEED_SOURCE_COMMIT" \
+        '.[].verificationResult.signature.certificate.sourceRepositoryDigest = $commit'
+else
+    exec "$FIXTURE_DIR/bin/gh" "$@"
+fi
+`), 0o700)
+	f.t.Setenv("GH", stub)
+	f.t.Setenv("FIXTURE_SEED_SOURCE_COMMIT", commit)
 }
