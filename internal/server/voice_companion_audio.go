@@ -333,7 +333,7 @@ func (p *voicePoller) grantCompanionAudio(ctx context.Context, room store.VoiceR
 		// to the pass.
 		p.mu.Unlock()
 		r.order.Unlock()
-		if p.withdrawCompanionSources(ctx, r, principalID, voiceRoleScreen, false) {
+		if p.withdrawCompanionSources(ctx, r, principalID, voiceRoleScreen, false, true) {
 			p.withdrawConfirmed(r, key)
 		}
 		return schema.VoiceCompanionAudioV1{}, errVoiceShareRoomGone
@@ -355,7 +355,7 @@ func (p *voicePoller) grantCompanionAudio(ctx context.Context, room store.VoiceR
 		// taken back at once, and if LiveKit will not take that, the passes
 		// retry it, quietly.
 		undo()
-		if p.withdrawCompanionSources(ctx, r, principalID, voiceRoleScreen, true) {
+		if p.withdrawCompanionSources(ctx, r, principalID, voiceRoleScreen, true, true) {
 			p.withdrawConfirmed(r, key)
 		}
 		return schema.VoiceCompanionAudioV1{}, fmt.Errorf("voice: audit voice_share_audio_started: %w", err)

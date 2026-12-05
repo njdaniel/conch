@@ -1445,7 +1445,7 @@ func (p *voicePoller) withdrawCameras(ctx context.Context, r *voiceRoomState, li
 				done = err == nil
 				cancel()
 			} else {
-				done = p.withdrawCompanionSources(ctx, r, w.principalID, w.role, share)
+				done = p.withdrawCompanionSources(ctx, r, w.principalID, w.role, share, false)
 			}
 			if done {
 				p.camWithdrawConfirmed(r, key)

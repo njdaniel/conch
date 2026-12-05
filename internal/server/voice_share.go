@@ -1580,7 +1580,7 @@ func (p *voicePoller) withdrawShares(ctx context.Context, r *voiceRoomState, lis
 		if w.role == voiceRolePerson {
 			done = p.withdrawLocked(ctx, r, w.principalID, w.canPublish)
 		} else {
-			done = p.withdrawCompanionSources(ctx, r, w.principalID, w.role, w.audioOnly)
+			done = p.withdrawCompanionSources(ctx, r, w.principalID, w.role, w.audioOnly, false)
 		}
 		if done {
 			p.withdrawConfirmed(r, key)
@@ -1601,10 +1601,10 @@ func (p *voicePoller) withdrawShares(ctx context.Context, r *voiceRoomState, lis
 }
 
 // withdrawCompanionSources takes back publishing sources while leaving the
-// current subscription grant. A failed lookup uses canSubscribe false, as
-// withdrawCompanionNow does, so a failed read cannot block a revocation.
-// The caller holds the room's claims.
-func (p *voicePoller) withdrawCompanionSources(ctx context.Context, r *voiceRoomState, principalID int64, role voiceRole, keepScreen bool) bool {
+// current subscription grant. On a failed lookup, a pass retries without a
+// permission write. An immediate rollback uses canSubscribe false so a
+// failed read cannot block the revocation. The caller holds the room's claims.
+func (p *voicePoller) withdrawCompanionSources(ctx context.Context, r *voiceRoomState, principalID int64, role voiceRole, keepScreen, immediate bool) bool {
 	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
 	defer cancel()
 	part, found, err := p.s.lk.GetParticipant(lctx, r.name, voiceParticipantIdentity(principalID, role))
@@ -1612,6 +1612,10 @@ func (p *voicePoller) withdrawCompanionSources(ctx context.Context, r *voiceRoom
 		return true
 	}
 	if err != nil {
+		if !immediate {
+			slog.WarnContext(lctx, "voice: looking up a companion for a withdrawal failed; passes retry", "channel", r.channelID, "principal", principalID, "participant", role.label(), "error", err)
+			return false
+		}
 		slog.WarnContext(lctx, "voice: looking up a companion for a withdrawal failed; withdrawing without its subscribe permission", "channel", r.channelID, "principal", principalID, "participant", role.label(), "error", err)
 	}
 	// Conch's companion grants name the screen whenever they name either
