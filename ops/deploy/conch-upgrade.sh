@@ -2,6 +2,7 @@
 # conch-upgrade.sh [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...
 # conch-upgrade.sh --rollback <instance>...
 # conch-upgrade.sh --migrate-pointers
+# conch-upgrade.sh --check-pointers <new-instance>
 #
 # Upgrade: download conchd_<tag>_linux_<arch> from the GitHub release, check it
 # against checksums.txt and the digest verified on the workstation, install
@@ -91,7 +92,7 @@ report_failure() { printf 'conch-upgrade: FAIL: %s\n' "$*" | clean >&2; }
 warn() { printf 'conch-upgrade: WARNING: %s\n' "$*" | clean >&2; }
 fail() { report_failure "$@"; exit 1; }
 usage() {
-    printf 'usage: %s [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...\n       %s --rollback <instance>...\n       %s --migrate-pointers\n' "$0" "$0" "$0" >&2
+    printf 'usage: %s [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...\n       %s --rollback <instance>...\n       %s --migrate-pointers\n       %s --check-pointers <new-instance>\n' "$0" "$0" "$0" "$0" >&2
     exit 2
 }
 
@@ -221,12 +222,16 @@ read_archive() {
     as_backup bash -c '[ ! -L "$1" ] && exec cat -- "$1"' read-archive "$1"
 }
 
+validate_name() {
+    [[ $1 =~ ^[a-z][a-z0-9-]{0,25}$ && $1 != *- ]] || fail "bad instance name $1"
+    case "$1" in livekit | turn | backup | drill | www | removed | staging) fail "bad instance name $1" ;; esac
+}
+
 validate_names() {
     local i
     local -A seen=()
     for i in "$@"; do
-        [[ $i =~ ^[a-z][a-z0-9-]{0,25}$ && $i != *- ]] || fail "bad instance name $i"
-        case "$i" in livekit | turn | backup | drill | www | removed | staging) fail "bad instance name $i" ;; esac
+        validate_name "$i"
         [ -z "${seen[$i]:-}" ] || fail "instance $i was named twice"
         seen[$i]=1
         [[ -f $etc/$i.env && ! -L $etc/$i.env ]] || fail "no regular instance file $etc/$i.env"
@@ -438,6 +443,11 @@ finish_deploy() {
 # shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap
 cleanup() {
     local status=$? i
+    for i in "${!unstopped_staged_records[@]}"; do
+        if ! rm -f -- "$state/$i.new" || ! rm -f -- "$instance_root/$i/rollback-pending"; then
+            warn "could not remove the staged rollback record or pending marker for $i"
+        fi
+    done
     if [ "$status" -ne 0 ]; then
         for i in "${instances[@]}"; do
             if [ -n "${pending[$i]:-}" ]; then
@@ -463,6 +473,7 @@ check_health() {
 
 rollback=0
 migrate=0
+new_instance=""
 verified_by=""
 operator=${SUDO_USER:-$(id -un)}
 case "$1" in
@@ -475,6 +486,12 @@ case "$1" in
     [ $# -eq 1 ] || usage
     migrate=1
     shift
+    ;;
+--check-pointers)
+    [ $# -eq 2 ] || usage
+    validate_name "$2"
+    new_instance=$2
+    shift 2
     ;;
 --verified-sha256)
     [ $# -ge 4 ] || usage
@@ -514,9 +531,12 @@ case "$environment" in staging | production) ;; *) fail "invalid deployment envi
 # Serialize pointer migration, upgrades, rollbacks, and instance add/remove.
 # The lock itself writes no droplet state.
 [[ -d $etc && ! -L $etc ]] || fail "$etc is not a directory"
-command -v flock >/dev/null || fail "flock is required"
-exec 9<"$etc"
-flock -n 9 || fail "another deployment or instance change is running"
+# The read-only check can run while add-instance holds the lock.
+if [ -z "$new_instance" ]; then
+    command -v flock >/dev/null || fail "flock is required"
+    exec 9<"$etc"
+    flock -n 9 || fail "another deployment or instance change is running"
+fi
 [[ -d $opt/releases && ! -L $opt/releases ]] || fail "$opt/releases is not a real directory"
 releases_real=$(readlink -f -- "$opt/releases")
 if [[ -L $instance_root || ( -e $instance_root && ! -d $instance_root ) ]]; then fail "$instance_root is not a real directory"; fi
@@ -524,8 +544,10 @@ if [ "$migrate" = 1 ]; then
     migrate_pointers
     exit 0
 fi
-for tool in curl sha256sum sqlite3 setsid; do command -v "$tool" >/dev/null || fail "$tool is required"; done
-validate_names "$@"
+if [ -z "$new_instance" ]; then
+    for tool in curl sha256sum sqlite3 setsid; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+    validate_names "$@"
+fi
 if [[ -e $opt/current || -L $opt/current ]]; then
     pointer_release "$opt/current" >/dev/null
 fi
@@ -539,6 +561,11 @@ for i in "${host_instances[@]}"; do
     previous[$i]=$(current_release "$i") || exit 1
 done
 for i in "${host_instances[@]}"; do require_instance_unit "$i"; done
+if [ -n "$new_instance" ]; then
+    require_instance_unit "$new_instance"
+    exit 0
+fi
+declare -A unstopped_staged_records=()
 work="" staged_release="" journal_append_failed=0
 trap cleanup EXIT
 trap 'exit 129' HUP
@@ -747,7 +774,11 @@ echo "conch-upgrade: every pre-upgrade backup is there and matches its .sha256"
 # Records are written with %q (the values need no quoting) and never sourced.
 for i in "$@"; do schema_before[$i]=$(user_version "$i"); done
 for i in "$@"; do
-    ln -sfnT -- "$release_dir" "$instance_root/$i/rollback-pending" ||
+    pending_record=$instance_root/$i/rollback-pending
+    # An earlier interrupted stop may still need its pending marker.
+    marker_existed=0
+    if [[ -e $pending_record || -L $pending_record ]]; then marker_existed=1; fi
+    ln -sfnT -- "$release_dir" "$pending_record" ||
         fail "could not mark $i's rollback record as pending. Nothing was stopped."
     if ! rm -f -- "$state/$i.new" || ! (
         set -C
@@ -757,9 +788,12 @@ for i in "$@"; do
     ); then
         fail "could not write $state/$i.new. Nothing was stopped."
     fi
+    if [ "$marker_existed" = 0 ]; then unstopped_staged_records[$i]=1; fi
     read_state "$i" "$state/$i.new"
 done
 for i in "$@"; do
+    # Once requested, a stop may take effect even if systemctl is interrupted.
+    unset "unstopped_staged_records[$i]"
     "$systemctl" stop "conchd@$i" 9<&-
     mv -T -- "$state/$i.new" "$state/$i"
     rm -- "$instance_root/$i/rollback-pending"

@@ -1222,6 +1222,24 @@ peer_unchanged "after retrying beta restore rollback"
 if tail -n +"$((peer_calls + 1))" "$work/systemctl.calls" | grep -E '^(start|stop) conchd@peer$' >/dev/null; then
     fail "a beta deployment started or stopped its peer"
 fi
+
+# v0.0.3 contains the v0.0.2 binary, so beta restarts but fails the version
+# check. The peer's record is staged before beta stops, and then discarded.
+if up v0.0.3 beta peer >"$work/up-first-unhealthy.out" 2>&1; then
+    fail "two-instance upgrade succeeded despite beta reporting the wrong version"
+fi
+grep -Fq 'beta did not report v0.0.3 as healthy (reported v0.0.2)' "$work/up-first-unhealthy.out" ||
+    fail "two-instance upgrade failed for the wrong reason: $(cat "$work/up-first-unhealthy.out")"
+refuses_deployment 'no upgrade recorded for peer' --rollback peer
+for f in "$opt/state/peer.new" "$opt/instances/peer/rollback-pending"; do
+    [[ ! -e $f && ! -L $f ]] || fail "the unstopped peer still has $f"
+done
+peer_unchanged "after beta failed health in a two-instance upgrade"
+up --rollback beta >"$work/rb-first-unhealthy.out" 2>&1 ||
+    fail "beta lost its rollback record after failing health: $(cat "$work/rb-first-unhealthy.out")"
+[ "$(version)" = v0.0.1 ] || fail "beta did not return to v0.0.1 after failing health"
+ok "upgrade: an unhealthy first instance can roll back, and the unstopped peer has no staged rollback files"
+
 "$work/systemctl" stop conchd@peer
 rm "$etc/peer.env" "$peer_pointer"
 rmdir "$opt/instances/peer"
@@ -1438,6 +1456,17 @@ printf '7 A theta 203.0.113.7\n' >>"$work/dns-records"
 refuse 1 'does not resolve to this droplet' theta example.test --yes
 refuse 1 'uses CONCHD_LIVEKIT_URL=wss://livekit.example.test' gamma example.org --yes
 ok "add-instance: bad, reserved and taken names, taken ports, unresolved or wrong DNS, a wrong domain and --temporary with --operator-totp required are refused before any change"
+
+printf '%s\n' '/opt/conch/current/conchd' >"$work/exec-start"
+refuse 1 'does not use its own release pointer' gamma example.test --release v0.0.1 --yes
+printf '%s\n' '/opt/conch/instances/%i/current/conchd' >"$work/exec-start"
+alpha_pointer=$opt/instances/alpha/current
+mv "$alpha_pointer" "$alpha_pointer.saved"
+tree >"$work/t0"
+refuse 1 "$alpha_pointer does not point at an installed release" gamma example.test --release v0.0.1 --yes
+mv "$alpha_pointer.saved" "$alpha_pointer"
+tree >"$work/t0"
+ok "add-instance: a legacy loaded unit and a half-migrated host are refused before any change"
 
 # --dry-run: every check, the plan, and nothing else. The default port skips
 # 8081 (listening) and is not pushed past 8082 by the stray backup files.
