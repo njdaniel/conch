@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -96,7 +97,7 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := verifyMigration(git, commit, previous[0], migration); err != nil {
+	if err := verifyMigration(git, main, tag, commit, records, migration); err != nil {
 		return err
 	}
 	if err := verifyMatrix(gh, out, work, tag, commit, previous, published, matrix.RunID, base.Base.Assets); err != nil {
@@ -328,27 +329,120 @@ func verifySmoke(smoke *schema.ReleaseEvidenceSmokeV1, migration *schema.Release
 	return nil
 }
 
-func verifyMigration(git runner, commit, previous string, migration *schema.ReleaseEvidenceMigrationV1) error {
-	if migration.PreviousTag != previous {
-		return fmt.Errorf("migration evidence must name previous published release %s", previous)
-	}
-	if migration.Result == "pass" {
-		return nil
-	}
-	priorCommit, err := fetchTag(git, previous)
+func verifyMigration(git runner, main, tag, commit string, records []record, latest *schema.ReleaseEvidenceMigrationV1) error {
+	baselines, err := productionBaselines(git, main, tag, records)
 	if err != nil {
 		return err
 	}
-	oldLock, err := git.command("show", priorCommit+":"+migrationLock)
-	if err != nil {
-		return fmt.Errorf("previous release's migrations.lock: %w", err)
+	migrations := make(map[string]string)
+	for _, r := range records {
+		if m := r.doc.Migration; m != nil {
+			migrations[m.PreviousTag] = m.Result
+		}
 	}
-	newLock, err := git.command("show", commit+":"+migrationLock)
-	if err != nil {
-		return fmt.Errorf("candidate's migrations.lock: %w", err)
+	// Check the reported schema-unchanged result even if its baseline is no
+	// longer deployed. Verify each distinct production baseline only once.
+	needed := make(map[string]string)
+	if latest.Result == "schema-unchanged" {
+		needed[latest.PreviousTag] = "migration record"
 	}
-	if len(oldLock) == 0 || !bytes.Equal(oldLock, newLock) {
-		return fmt.Errorf("schema-unchanged requires identical migrations.lock in the candidate and %s", previous)
+	for _, instance := range slices.Sorted(maps.Keys(baselines)) {
+		from := baselines[instance].tag
+		if from == "" {
+			return fmt.Errorf("production instance %s has no confirmed deployment baseline; record its deployed tag and rehearse from it", instance)
+		}
+		needed[from] = "production instance " + instance
+	}
+	var newLock []byte
+	for _, from := range slices.Sorted(maps.Keys(needed)) {
+		switch migrations[from] {
+		case "pass":
+			continue
+		case "fail":
+			return fmt.Errorf("migration rehearsal failed from %s (%s)", from, needed[from])
+		}
+		if newLock == nil {
+			newLock, err = git.command("show", commit+":"+migrationLock)
+			if err != nil {
+				return fmt.Errorf("candidate's migrations.lock: %w", err)
+			}
+		}
+		priorCommit, err := fetchTag(git, from)
+		if err != nil {
+			return fmt.Errorf("migration baseline %s (%s): %w", from, needed[from], err)
+		}
+		oldLock, err := git.command("show", priorCommit+":"+migrationLock)
+		if err != nil || len(oldLock) == 0 || !bytes.Equal(oldLock, newLock) {
+			return fmt.Errorf("migration from %s (%s) requires a passing rehearsal: cannot confirm identical migrations.lock", from, needed[from])
+		}
 	}
 	return nil
+}
+
+type deploymentBaseline struct {
+	tag  string
+	time string
+}
+
+func productionBaselines(git runner, main, candidate string, records []record) (map[string]deploymentBaseline, error) {
+	// Include each target from the production rollout in docs/deploy.md, even
+	// when its first deployment record has yet to be added. Records can also
+	// identify additional production targets.
+	baselines := map[string]deploymentBaseline{"alpha": {}, "conch": {}, "opctl": {}}
+	collect := func(records []record) {
+		for _, r := range records {
+			d := r.doc.Deployment
+			if d == nil || d.Environment != "production" {
+				continue
+			}
+			from := d.ToTag
+			if d.Result == "failed" {
+				// An attempted upgrade can have switched the pointer before failing.
+				from = ""
+			} else if d.ToTag == candidate {
+				// Keep the pre-upgrade baseline when rechecking during a rollout.
+				from = d.FromTag
+				if from == candidate {
+					// A retry of the installed candidate establishes no earlier baseline.
+					if _, exists := baselines[d.Instance]; !exists {
+						baselines[d.Instance] = deploymentBaseline{}
+					}
+					continue
+				}
+			}
+			old := baselines[d.Instance]
+			// The schema requires canonical UTC timestamps, which sort as strings.
+			switch {
+			case d.Time > old.time:
+				baselines[d.Instance] = deploymentBaseline{tag: from, time: d.Time}
+			case d.Time == old.time && old.tag != from:
+				baselines[d.Instance] = deploymentBaseline{time: d.Time}
+			}
+		}
+	}
+	collect(records)
+	files, err := git.command("ls-tree", "-r", "--name-only", "-z", main, "--", evidenceRoot)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{candidate: true}
+	for _, file := range nulFields(files) {
+		if !strings.HasSuffix(file, "-deployment.json") {
+			continue
+		}
+		tag := path.Base(path.Dir(file))
+		if seen[tag] || !schema.ValidReleaseEvidenceTag(tag) {
+			continue
+		}
+		seen[tag] = true
+		history, err := readRecords(git, main, tag)
+		if err != nil {
+			return nil, err
+		}
+		if err := verifyHistory(git, main, tag, history); err != nil {
+			return nil, err
+		}
+		collect(history)
+	}
+	return baselines, nil
 }
