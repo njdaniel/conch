@@ -69,11 +69,12 @@ check_config_file() {
 
 # A copied key or a symlink to a key has the same fingerprint.
 key_fingerprint() {
-    local key_file=$1 fingerprint
+    local key_file=$1 fingerprint key_info
     if ! valid_config_path "$key_file" ||
         [ ! -f "$key_file" ] || [ ! -r "$key_file" ] ||
-        [ "$(stat -Lc '%u:%a' -- "$key_file")" != "$(id -u):600" ]; then
-        echo "$key_file must be your readable SSH key, mode 0600, with an absolute path and no '..' components" >&2
+        ! key_info=$(stat -Lc '%u:%a' -- "$key_file") ||
+        [ "${key_info%:*}" != "$(id -u)" ] || ((8#${key_info#*:} & 8#066)); then
+        echo "$key_file must be your readable SSH key with no group or other read/write permissions (use mode 0400 or 0600), with an absolute path and no '..' components" >&2
         return 1
     fi
     # An adjacent .pub file can override ssh-keygen's result for a path.

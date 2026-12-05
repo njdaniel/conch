@@ -6,7 +6,7 @@ set -euo pipefail
 check_workflow() {
     local file=$1 json violations
     if [[ $yq_version == *mikefarah/yq* ]]; then
-        json=$(yq -o=json 'explode(.)' <"$file") || return 2
+        json=$(yq eval --output-format=json 'explode(.)' - <"$file") || return 2
     else
         json=$(yq '.' <"$file") || return 2
     fi

@@ -65,7 +65,8 @@
 #
 # The selected workstation settings and SSH host pins are the same as
 # conch-server's. A remote --host must name the configured host. The pull
-# needs its own --key, checked against the selected deployment key.
+# needs its own --key, checked against the configured deployment keys.
+# When both environments are configured, their SSH hosts must differ.
 # Paths on the droplet are relative to rrsync's directory; an alternate
 # read-only login can set --remote-dir /var/backups/conch. A --host that
 # starts with / is a local backup source, marked with .conch-environment.
@@ -140,19 +141,29 @@ settings_helper=$here/conch-workstation-env.bash
 # shellcheck source=ops/deploy/workstation-env.bash
 source "$settings_helper"
 
-declare -A cfg=()
+declare -A cfg=() peer_cfg=()
 check_config_dir
 read_server_env "$environment" cfg
 fingerprint=$(key_fingerprint "$key") || die "invalid --key" 2
 [ "$fingerprint" != "${cfg[key_fingerprint]}" ] ||
     die "--key is the $environment deploy key; use the dedicated read-only pull key" 2
 
+peer=staging
+[ "$environment" = production ] || peer=production
+configured_host=${cfg[CONCH_SERVER_HOST]}
+if [ -e "$config_dir/server-$peer.env" ] || [ -L "$config_dir/server-$peer.env" ]; then
+    read_server_env "$peer" peer_cfg
+    [ "$(host_address "$configured_host")" != "$(host_address "${peer_cfg[CONCH_SERVER_HOST]}")" ] ||
+        die "$environment and $peer have the same SSH host" 2
+    [ "$fingerprint" != "${peer_cfg[key_fingerprint]}" ] ||
+        die "--key is the $peer deploy key; use the dedicated read-only pull key" 2
+fi
+
 matching_marker() {
     [ -f "$1" ] && [ ! -L "$1" ] && cmp -s -- "$1" <(printf '%s\n' "$environment")
 }
 
 local_src=0
-configured_host=${cfg[CONCH_SERVER_HOST]}
 case "$host" in
     /*)
         local_src=1

@@ -65,8 +65,10 @@ EOF
         >"$CONCH_SERVER_CONFIG_DIR/known_hosts-$target"
 done
 chmod 0600 "$CONCH_SERVER_CONFIG_DIR"/*
-# A production pull must work even if staging's settings and key are gone.
-rm "$work/staging-key" "$CONCH_SERVER_CONFIG_DIR/known_hosts-staging"
+chmod 0400 "$work/pull-key"
+# A production pull must work even if staging's settings are absent.
+peer_settings=$CONCH_SERVER_CONFIG_DIR/server-staging.env
+mv "$peer_settings" "$work/staging-settings"
 pull_production=("$pull" --env production --key "$work/pull-key")
 mark_source() { printf '%s\n' "${2:-production}" >"$1/.conch-environment"; }
 mark_source "$remote"
@@ -116,7 +118,8 @@ out=$("${pull_production[@]}" --host "$remote" --dest "$dest" --dry-run 2>&1) ||
 [ ! -e "$dest" ] || fail "--dry-run wrote $dest"
 case "$out" in *"alpha: would pull $a_ok"*) ;; *) fail "--dry-run did not say it would pull $a_ok: $out" ;; esac
 [ "$status" -eq 3 ] || fail "--dry-run exited $status, want 3 (gamma is stale): $out"
-ok "--dry-run says what it would pull and writes nothing"
+mv "$work/staging-settings" "$peer_settings"
+ok "--dry-run accepts a mode-0400 key without peer settings, says what it would pull and writes nothing"
 
 # --- the first pull ---------------------------------------------------------------
 
@@ -406,6 +409,26 @@ cp -p "$work/deploy-key" "$work/copied-deploy-key"
 cp "$work/pull-key.pub" "$work/copied-deploy-key.pub"
 rejected_pull "$pull" --env production --key "$work/copied-deploy-key" --dest "$work/dest-ssh"
 case "$out" in *"deploy key"*) ;; *) fail "deploy key fingerprint was not checked: $out" ;; esac
+
+cp -p "$peer_settings" "$work/staging-settings"
+sed -i 's/^CONCH_SERVER_HOST=.*/CONCH_SERVER_HOST=other@DROPLET.test./' "$peer_settings"
+rejected_pull "${pull_production[@]}" --dest "$work/dest-ssh"
+case "$out" in *"production and staging have the same SSH host"*) ;; *) fail "peer host was not checked: $out" ;; esac
+mv "$work/staging-settings" "$peer_settings"
+ok "the same SSH host in both environments is refused without SSH"
+
+cp -p "$work/staging-key" "$work/copied-staging-key"
+rejected_pull "$pull" --env production --key "$work/copied-staging-key" --dest "$work/dest-ssh"
+case "$out" in *"staging deploy key"*) ;; *) fail "peer deploy key fingerprint was not checked: $out" ;; esac
+ok "a copy of the peer deploy key is refused without SSH"
+
+for mode in 0640 0604 0620 0602; do
+    chmod "$mode" "$work/pull-key"
+    rejected_pull "${pull_production[@]}" --dest "$work/dest-ssh"
+    case "$out" in *"invalid --key"*) ;; *) fail "pull key mode $mode was not refused: $out" ;; esac
+done
+chmod 0400 "$work/pull-key"
+ok "pull keys with group or other read or write permission are refused without SSH"
 [ ! -e "$work/dest-ssh" ] || fail "a refused SSH pull created the destination"
 
 # A destination for staging cannot be read, relabelled or rotated by

@@ -496,7 +496,7 @@ conch-backup-pull --env production --key ~/.ssh/conch-backup-pull \
     --dest ~/.local/share/conch/backups --dry-run
 ```
 
-Install the verified `known_hosts-production` pin before the dry run. The unit uses the explicit production destination and read-only key and unsets `SSH_AUTH_SOCK`. It fails on a copy, hash or freshness problem as before.
+Install the verified `known_hosts-production` pin before the dry run. Use mode 0400 or 0600 for the dedicated pull key. When both environments are configured, the pull checks that their SSH hosts differ and refuses either environment’s deployment key. The unit uses the explicit production destination and read-only key and unsets `SSH_AUTH_SOCK`. It fails on a copy, hash or freshness problem as before.
 
 **3. Switch the timer on, and wait for a green run.** The timer runs nightly at about 04:30 local time, after the droplet's 03:15 UTC backups, with `Persistent=true`, so a night the workstation was off runs at its next start. It runs while your user manager does (`loginctl enable-linger` for nights you are logged out).
 
@@ -915,7 +915,7 @@ ops/conch-server --env staging new demo --temporary     # a short-lived one (Tem
 
 ### Workstation settings and credential custody
 
-Run deployments on Nick’s workstation or under his recorded authorization. The client needs OpenSSH, doctl, curl and the repository’s release tags (`git fetch --tags`). Its production settings are in `~/.config/conch/server-production.env`. Use a mode-0700 configuration directory, a mode-0600 settings file and an absolute path to the mode-0600 private key.
+Run deployments on Nick’s workstation or under his recorded authorization. The client needs OpenSSH, doctl, curl and the repository’s release tags (`git fetch --tags`). Its production settings are in `~/.config/conch/server-production.env`. Use a mode-0700 configuration directory, a mode-0600 settings file and an absolute path to a private key with mode 0400 or 0600.
 
 ```sh
 CONCH_SERVER_ENV=production

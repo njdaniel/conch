@@ -1353,6 +1353,7 @@ unchanged "$work/t1" "a second add of gamma"
 ok "add-instance: a second run for the same name is refused and changes nothing"
 
 # list-instances: every instance, its mode and health; not the stray files.
+cp -p "$etc/alpha.env" "$etc/staging.env"
 "$work/list-instances" >"$work/list.out" 2>&1 || fail "list-instances failed: $(cat "$work/list.out")"
 grep -Eq '^gamma +[0-9]+ +temporary +optional +active +ok v0\.0\.1$' "$work/list.out" &&
     grep -Eq '^beta +[0-9]+ +normal +required +active +ok v0\.0\.1$' "$work/list.out" &&
@@ -1361,7 +1362,8 @@ grep -Eq '^gamma +[0-9]+ +temporary +optional +active +ok v0\.0\.1$' "$work/list
 [ "$("$work/list-instances" --names | tr '\n' ' ')" = 'alpha beta gamma ' ] || fail "list-instances --names: $("$work/list-instances" --names)"
 [ "$("$work/list-instances" --addresses | tr '\n' ' ')" = 'ipv4 203.0.113.7 ipv6 2001:db8::7 ' ] ||
     fail "list-instances --addresses: $("$work/list-instances" --addresses)"
-ok "list-instances: each instance with port, mode, TOTP setting, unit and /healthz; not backup.env or alpha.env.bak-alpha2"
+rm "$etc/staging.env"
+ok "list-instances: each instance with port, mode, TOTP setting, unit and /healthz; excludes backup.env, staging.env and alpha.env.bak-alpha2"
 
 # remove-instance refusals, each before any change.
 ri_refuse() { # <reason> <command>...
