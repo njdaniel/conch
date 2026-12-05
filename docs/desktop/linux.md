@@ -28,6 +28,10 @@ Download these files from the Conch release page into one empty folder:
 - `conch-desktop_<version>_amd64.deb`
 - `checksums.txt`
 
+For a tag such as `v0.1.0-alpha.28`, GitHub serves
+`conch-desktop_0.1.0.alpha.28_amd64.deb`. The Debian Version inside the
+package is `0.1.0~alpha.28`.
+
 The release page is <https://github.com/njdaniel/conch/releases>.
 
 > **Availability.** The `.deb`, the checksums and the attestations are
@@ -40,11 +44,13 @@ Check the file is the one that was published:
 sha256sum -c --ignore-missing checksums.txt
 ```
 
-You should see `conch-desktop_<version>_amd64.deb: OK`. If you see `FAILED`,
-stop. Do not install the file. Download it again.
+Proceed only if the command succeeds and prints an `OK` line for the `.deb`
+you downloaded, such as `conch-desktop_0.1.0.alpha.28_amd64.deb: OK`.
+`--ignore-missing` can skip files and still exit successfully. If the command
+fails or the `.deb`'s `OK` line is missing, stop and download the files again.
 
 Then check where it was built. This needs the GitHub CLI (`gh`), signed in (`gh auth login`). Replace `<tag>`
-with the release tag, for example `v0.1.0-alpha.19`:
+with the release tag, for example `v0.1.0-alpha.28`:
 
 ```sh
 gh attestation verify conch-desktop_*_amd64.deb --repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml --source-ref refs/tags/<tag>

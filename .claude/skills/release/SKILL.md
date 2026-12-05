@@ -85,6 +85,7 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    release (the run or a job of it): tag a new version. `attest` asserts the
    exact file set and `publish` verifies every attestation before it creates
    the release.
+   If a tag never published, restamp its migrations by hand in `internal/server/store/migrations.lock` with the new tag in the next release PR.
 
    **One approval per release, Nick's: `android-sign`.** It is the only job
    in the `release` environment (#2348). About 15 minutes after the tag push,
@@ -109,9 +110,13 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    db), note the dogfood-check run in the release notes, hand the draft to
    Nick to publish (a pre-release is already published: check its notes and tester checklist).
 6. Verify the desktop `.deb` the way a tester does, from a directory holding
-   the release's files:
+   the release's files. For a tag such as `v0.1.0-alpha.28`, GitHub serves
+   `conch-desktop_0.1.0.alpha.28_amd64.deb`. Run
    `sha256sum -c --ignore-missing checksums.txt` (the one `checksums.txt`
-   covers every file), then `gh attestation verify conch-desktop_*_amd64.deb
+   covers every file). Confirm the command succeeds and prints the downloaded
+   `.deb`'s `OK` line, for example `conch-desktop_0.1.0.alpha.28_amd64.deb: OK`.
+   `--ignore-missing` can skip files and still exit successfully. Then run
+   `gh attestation verify conch-desktop_*_amd64.deb
    --repo njdaniel/conch --signer-workflow
    njdaniel/conch/.github/workflows/release.yml --source-ref
    refs/tags/<tag>`. With the two pinning flags it checks that this

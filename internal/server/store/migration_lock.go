@@ -9,22 +9,23 @@ import (
 )
 
 // migrations.lock (RelEng P1.4, issue #2370, ADR-019 Decision 7) records each
-// migration's number, its name and the first release that shipped it, one
-// line each:
+// migration's number, its name and the tag of the first published release
+// that ships it. Each line has this format.
 //
-//	<number> <name> <first-tag-or-unreleased>
+//	<number> <name> <first-published-tag-or-unreleased>
 //
 // The lock is written from the code by `go generate ./internal/server/store`
 // (cmd/migrationlock) and checked by TestMigrationLockCurrent, which `make
 // check` runs. A new migration appends a line ending in "unreleased", so two
 // branches that each append one conflict on the same line in git instead of
 // both taking number 62. scripts/release-prep.sh replaces "unreleased" with
-// the tag being released.
+// the upcoming tag. If that release never publishes, restamp its migrations
+// by hand with the new tag in the next release PR. Generation keeps the edits.
 
 // migrationLockFile is the lock's name, in this package's directory.
 const migrationLockFile = "migrations.lock"
 
-// unreleasedTag marks a migration no release has shipped yet.
+// unreleasedTag marks a migration awaiting its release stamp.
 const unreleasedTag = "unreleased"
 
 var (
@@ -74,7 +75,7 @@ func parseMigrationLock(text string) ([]lockLine, error) {
 	for i, raw := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
 		f := strings.Split(raw, " ")
 		if len(f) != 3 {
-			return nil, fmt.Errorf("line %d: %q is not \"<number> <name> <first-tag-or-unreleased>\"", i+1, raw)
+			return nil, fmt.Errorf("line %d: %q is not \"<number> <name> <first-published-tag-or-unreleased>\"", i+1, raw)
 		}
 		n, err := strconv.Atoi(f[0])
 		if err != nil || n != i+1 {
