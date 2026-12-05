@@ -59,7 +59,7 @@ check() {
         require($build_job.steps[0] == checkout and
                 $build_job.steps[1] == {name:"Build the image and print its package manifest", id:"image", shell:"bash",
                   run:"digest=$(bash ci/image/build.sh \"$RUNNER_TEMP/ci-image-oci\")\nprintf \u0027digest=%s\\n\u0027 \"$digest\" >> \"$GITHUB_OUTPUT\"\n"} and
-                . as $workflow | ([$workflow | .. | strings] | all(test("\\$\\{\\{\\s*(inputs|vars|secrets|github\\.event\\.)") | not));
+                ([.. | strings] | all(test("\\$\\{\\{\\s*(inputs|vars|secrets|github\\.event\\.)") | not));
                 "build must use the event checkout without persisted credentials or supplied inputs"),
         require((keys == ["jobs","name","on","permissions"]) and (.jobs | keys == ["build","publish"]) and
                 .permissions == {contents:"read"} and
