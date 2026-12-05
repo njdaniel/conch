@@ -1332,6 +1332,47 @@ For password-only operators on a normal server, use `CONCHD_OPERATOR_TOTP=option
 
 To switch back, set `CONCHD_MODE=normal` and restart; configure off-site backups and complete the restore drill (steps 8 and 9), then enable the backup timer. Under [ADR-012 item 4](adr/ADR-012-optional-operator-totp.md#decision), revocation happens only when password-only operator sign-in stops being allowed: normal mode with `CONCHD_OPERATOR_TOTP=required` (or unset). At that start, every operator browser session is revoked, all recent-authentication proofs are cleared, and every pending login and unfinished setup credential is spent. Operators without authenticators must finish setup with a host-issued token. Switching to normal with `optional` keeps sessions and proofs. Script credentials survive either switch.
 
+## Same-host staging
+
+Run staging at `staging.gankbears.com` on the production droplet after Nick
+approves the infrastructure change. The droplet keeps its `production` marker.
+Staging has its own database, credentials, service and release pointer. It uses
+the shared LiveKit with its own key. Schedule creation and removal for a quiet
+time because applying the LiveKit key change briefly interrupts voice calls.
+
+In `server-staging.env`, set `CONCH_SERVER_TOPOLOGY=same-host`, use the same SSH
+host as production, and set `CONCH_SERVER_DOMAIN=staging.gankbears.com`. Use a
+distinct, pinned staging SSH key and a staging doctl context for DNS records in
+the production zone. Sync the reviewed deployment scripts using
+`conch-server --env production sync --scripts-ref <reviewed-ref>` before enabling
+the staging key. While production runs an older release, pass that reviewed ref
+to production operations that sync the shared scripts. Restrict the staging
+key's `authorized_keys` entry to
+`restrict,pty,command="/opt/conch/bin/staging-dispatch.sh"` so it can show setup
+and removal prompts on a terminal. Keep both environments' credentials on the
+deployment workstation.
+
+```sh
+conch-server --env staging new staging --release <installed-tag>
+conch-server --env staging upgrade <candidate-tag> staging
+conch-server --env staging smoke staging
+conch-server --env staging stop staging
+conch-server --env staging start staging
+conch-server --env staging rollback staging
+conch-server --env staging rm staging
+```
+
+Use synthetic accounts and data for the smoke and migration rehearsal. Use the
+reviewed smoke and rehearsal records from [promotion evidence](#promotion-evidence)
+to approve the candidate before promoting it. Creation and start report CPU
+count, load, available memory and production RSS. Staging is capped at 512 MiB
+and half a CPU, with CPU weight 50. Stop it while idle. Rollback backups stay on
+the droplet. Removal deletes the staging instance and its matching A and AAAA
+records, and revokes its LiveKit key.
+
+The [Staging runbook below](#staging) describes the future separate-droplet mode,
+which remains the default when the topology setting is omitted.
+
 ## Staging
 
 Bring up one droplet to smoke-test a published alpha, then tear it down. Get Nick's authorization before starting the billable walkthrough and record it. Use a dedicated staging DNS zone. If both doctl contexts use the same DigitalOcean team, record Nick's acceptance of shared DNS authority as described in [workstation settings](#workstation-settings-and-credential-custody). Use synthetic accounts, messages, files and screen content. Never copy a production archive to staging. Keep production archives on the [approved drill path](#9-the-restore-drill-before-testers-join), including any separate migration rehearsal under [§11](#promotion-evidence).

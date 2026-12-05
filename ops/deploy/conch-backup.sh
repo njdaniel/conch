@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# conch-backup.sh <instance> [--local-only] [--pre-upgrade <tag>]
+# conch-backup.sh [--instance-class production|staging] <instance> [--local-only] [--pre-upgrade <tag>]
 # — back up one conchd instance.
 #
 # Makes one dated archive of the instance's database and uploaded files, with
@@ -73,9 +73,18 @@ set -euo pipefail
 # Character classes such as [0-9] mean ASCII only in the C locale.
 export LC_ALL=C
 
-usage() { echo "usage: $0 <instance> [--local-only] [--pre-upgrade <tag>]" >&2; exit 2; }
+usage() { echo "usage: $0 [--instance-class production|staging] <instance> [--local-only] [--pre-upgrade <tag>]" >&2; exit 2; }
 die() { echo "conch-backup: $1" >&2; exit "${2:-1}"; }
 
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=ops/deploy/instance-class.sh
+source "$here/instance-class.sh"
+instance_class=production
+if [ "${1:-}" = --instance-class ]; then
+    if ! [[ $# -ge 3 ]] || ! valid_instance_class "$2"; then usage; fi
+    instance_class=$2
+    shift 2
+fi
 instance=""
 local_only=0
 pre_upgrade=""
@@ -95,6 +104,9 @@ done
 case "$instance" in
     *[!a-z0-9-]* | -*) die "instance must be lower-case letters, digits and '-'" 2 ;;
 esac
+if [[ $instance = staging && $instance_class != staging && -z $step ]]; then
+    die "staging is reserved for the staging instance class" 2
+fi
 if [ -n "$pre_upgrade" ]; then
     case "$pre_upgrade" in *[!A-Za-z0-9._-]* | -*) die "bad tag $pre_upgrade" 2 ;; esac
     local_only=1
@@ -139,7 +151,7 @@ snapshot() {
 store() {
     local env_file mode owner
     env_file=${CONCH_BACKUP_ENV:-/etc/conch/backup.env}
-    if [ -e "$env_file" ]; then
+    if [[ $instance_class = production && -e $env_file ]]; then
         mode=$(stat -c %a "$env_file")
         owner=$(stat -c %u "$env_file")
         [ "$mode" = 600 ] || die "$env_file is mode $mode; it holds credentials, make it 0600" 2
@@ -169,6 +181,9 @@ store() {
 
     umask 077
     out_dir=$backup_dir/$instance
+    if [[ $instance_class = staging && ( -L $backup_dir || -L $out_dir ) ]]; then
+        die "staging backup path is a symlink"
+    fi
     mkdir -p "$out_dir"
     stamp=$(date -u +%Y%m%dT%H%M%SZ)
     if [ -n "$pre_upgrade" ]; then
@@ -232,7 +247,10 @@ store() {
 
 case "$step" in
     snapshot) snapshot; exit 0 ;;
-    store) store; exit 0 ;;
+    store)
+        if [ "$instance_class" = staging ]; then local_only=1; fi
+        store
+        exit 0 ;;
 esac
 
 # Only the coordinating step (root in the unit, the invoking user in tests)
@@ -259,7 +277,16 @@ env_mode() {
     if [ "$n" -gt 0 ]; then echo temporary; else echo normal; fi
 }
 instance_env=${CONCH_ETC:-/etc/conch}/$instance.env
-if [ "$(env_mode "$instance_env")" = temporary ]; then
+if [[ $instance_class = staging || -e $instance_env || -L $instance_env ]]; then
+    require_instance_class "$instance_env" "$instance_class" || exit 1
+fi
+if [ "$instance_class" = staging ]; then
+    # Keep even manual staging archives outside the production pull inventory.
+    export CONCH_BACKUP_DIR=${CONCH_BACKUP_DIR:-/var/backups/conch}/.staging
+    [ ! -L "$CONCH_BACKUP_DIR" ] || die "staging backup directory is a symlink"
+    local_only=1
+    echo "conch-backup: staging instance: local-only backup"
+elif [ "$(env_mode "$instance_env")" = temporary ]; then
     local_only=1
     echo "conch-backup: temporary instance: local-only backup, by ADR-011 item 2.2"
 fi
@@ -267,7 +294,9 @@ fi
 # The whole backup: the snapshot into a file only this process can read, then
 # the store step reading it on stdin.
 self=$(readlink -f "$0")
-store_args=("$instance" --step=store)
+store_args=()
+if [ "$instance_class" = staging ]; then store_args=(--instance-class staging); fi
+store_args+=("$instance" --step=store)
 [ "$local_only" = 0 ] || store_args+=(--local-only)
 [ -z "$pre_upgrade" ] || store_args+=(--pre-upgrade "$pre_upgrade")
 

@@ -49,6 +49,14 @@ host_address() {
     printf '%s\n' "${address,,}"
 }
 
+# The two logins may differ, but same-host staging uses the production
+# droplet and a single staging label in the production DNS zone.
+check_same_host_pair() {
+    [ "$(host_address "$1")" = "$(host_address "$3")" ] ||
+        die "same-host staging must use the production SSH host" 2
+    [ "$2" = "staging.$4" ] || die "same-host staging must use staging.$4" 2
+}
+
 # Keep SSH options literal, including when rsync builds the SSH argv.
 config_dir=${CONCH_SERVER_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/conch}
 
@@ -99,7 +107,7 @@ read_server_env() {
         key=${line%%=*}
         value=${line#*=}
         case "$key" in
-            CONCH_SERVER_ENV | CONCH_SERVER_HOST | CONCH_SERVER_DOMAIN | CONCH_SERVER_SSH_KEY | CONCH_SERVER_DOCTL_CONTEXT | CONCH_SERVER_OPERATOR) ;;
+            CONCH_SERVER_ENV | CONCH_SERVER_HOST | CONCH_SERVER_DOMAIN | CONCH_SERVER_SSH_KEY | CONCH_SERVER_DOCTL_CONTEXT | CONCH_SERVER_OPERATOR | CONCH_SERVER_TOPOLOGY) ;;
             *) die "$file: a line that is not one of its keys; refusing it" 2 ;;
         esac
         if [ "$key" = "$line" ] || [ "${settings[$key]+set}" ]; then
@@ -112,6 +120,11 @@ read_server_env() {
         [ -n "${settings[$required]:-}" ] || die "$file has no $required" 2
     done
     [ "${settings[CONCH_SERVER_ENV]}" = "$selected" ] || die "$file: CONCH_SERVER_ENV must be $selected" 2
+    # The separate-droplet settings are the default and remain valid as written.
+    case "$selected:${settings[CONCH_SERVER_TOPOLOGY]-separate-droplet}" in
+        production:separate-droplet | staging:separate-droplet | staging:same-host) ;;
+        *) die "$file: CONCH_SERVER_TOPOLOGY must be separate-droplet, or same-host for staging" 2 ;;
+    esac
     valid_host "${settings[CONCH_SERVER_HOST]}" || die "$file: CONCH_SERVER_HOST must be [user@]host" 2
     value=${settings[CONCH_SERVER_DOMAIN]}
     valid_domain "$value" || die "$file: CONCH_SERVER_DOMAIN must be a lower-case DNS name" 2

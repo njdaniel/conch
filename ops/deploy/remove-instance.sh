@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# remove-instance.sh <name> [--force-normal] [--no-backup] [--purge-backups]
+# remove-instance.sh [--instance-class production|staging] <name> [--force-normal] [--no-backup] [--purge-backups]
 # — remove one Conch server (a conchd instance) from this droplet (issue
 # #861), by the guardrails of ADR-011 item 2.4.
 #
@@ -56,7 +56,17 @@ set -euo pipefail
 # Character classes such as [0-9] mean ASCII only in the C locale.
 export LC_ALL=C
 
-usage() { echo "usage: $0 <name> [--force-normal] [--no-backup] [--purge-backups]" >&2; exit 2; }
+usage() { echo "usage: $0 [--instance-class production|staging] <name> [--force-normal] [--no-backup] [--purge-backups]" >&2; exit 2; }
+
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=ops/deploy/instance-class.sh
+source "$here/instance-class.sh"
+instance_class=production
+if [ "${1:-}" = --instance-class ]; then
+    if ! [[ $# -ge 3 ]] || ! valid_instance_class "$2"; then usage; fi
+    instance_class=$2
+    shift 2
+fi
 
 # The name is checked before anything else is read: the rule of
 # add-instance.sh, and none of the shared names.
@@ -77,19 +87,32 @@ if ! [[ $name =~ ^[a-z][a-z0-9-]{0,25}$ ]] || [[ $name == *- ]]; then
     exit 2
 fi
 case "$name" in
-    livekit | turn | backup | drill | www | removed | staging)
+    livekit | turn | backup | drill | www | removed)
         echo "remove-instance: '$name' is one of the droplet's shared names, not an instance" >&2
         exit 2 ;;
 esac
+if [ "$instance_class" = staging ]; then
+    force_normal=1
+    no_backup=1
+    purge=1
+fi
+if [[ $name = staging && $instance_class != staging ]]; then
+    echo "remove-instance: staging is reserved for the staging instance class" >&2
+    exit 2
+fi
 
 opt=${CONCH_OPT:-/opt/conch}
 etc=${CONCH_ETC:-/etc/conch}
 data_root=${CONCH_DATA_ROOT:-/var/lib/conch}
 backup_dir=${CONCH_BACKUP_DIR:-/var/backups/conch}
 caddyfile=${CONCH_CADDYFILE:-/etc/caddy/Caddyfile}
-here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+archive_root=$backup_dir
+if [ "$instance_class" = staging ]; then backup_dir+=/.staging; fi
 backup_script=${CONCH_BACKUP_SCRIPT:-$here/conch-backup.sh}
 systemctl=${SYSTEMCTL:-systemctl}
+systemd_dir=${CONCH_SYSTEMD_DIR:-/etc/systemd/system}
+caps_dir=$systemd_dir/conchd@$name.service.d
+caps_file=$caps_dir/50-conch-staging.conf
 caddy=${CADDY:-caddy}
 userdel=${USERDEL:-userdel}
 getent=${GETENT:-getent}
@@ -139,6 +162,13 @@ case "$environment" in
     *) die "invalid $marker; see set-environment.sh in docs/deploy.md, The host" ;;
 esac
 
+# A missing class receipt can only be used for legacy production recovery.
+if [[ $instance_class = staging || -e $env_file || -L $env_file ]]; then
+    require_instance_class "$env_file" "$instance_class" || exit 1
+fi
+if [[ $instance_class = staging && ( -L $backup_dir || -L $systemd_dir || -L $caps_dir || -L $caps_file ) ]]; then
+    die "staging backup or systemd path is a symlink; refusing to remove anything"
+fi
 for p in "$opt/instances" "$pointer_dir"; do
     if [[ -L $p || ( -e $p && ! -d $p ) ]]; then die "$p is not a real directory. Nothing was changed."; fi
 done
@@ -196,6 +226,20 @@ if [ -f "$env_file" ] && [ -r "$env_file" ]; then
     case "$domain" in '' | *[!a-z0-9.-]*) domain="" ;; esac
 fi
 
+env_key=""
+if [ -f "$env_file" ] && [ -r "$env_file" ]; then env_key=$(env_value "$env_file" CONCHD_LIVEKIT_API_KEY || true); fi
+if [ "$instance_class" = staging ]; then
+    env_key=$(sed -n 's/^CONCHD_LIVEKIT_API_KEY=//p' "$env_file")
+    [[ $env_key =~ ^$name-[0-9a-f]{8}$ && -n $domain ]] ||
+        die "could not confirm the staging LiveKit key and DNS domain"
+    for f in "$etc/"*.env; do
+        [[ $f != "$env_file" && -f $f && ! -L $f ]] || continue
+        if grep -Fxq -- "CONCHD_LIVEKIT_API_KEY=$env_key" "$f"; then
+            die "the staging LiveKit key also belongs to another instance"
+        fi
+    done
+fi
+
 # --- the Caddyfile and the key file, worked out and checked first -----------
 
 umask 077
@@ -218,10 +262,22 @@ if [ -e "$caddyfile" ]; then
     cp -p -- "$caddyfile" "$caddy_new"
     # The marked block, and the one empty line add-instance.sh puts before it.
     status=0
-    awk -v b="# conch-instance $name begin" -v e="# conch-instance $name end" '
+    expected_site=""
+    if [ "$instance_class" = staging ]; then expected_site="$name.$domain {"; fi
+    awk -v b="# conch-instance $name begin" -v e="# conch-instance $name end" -v site="$expected_site" '
         $0 == b { if (inb || seen) bad = 1; inb = 1; seen = 1; held = 0; next }
-        $0 == e { if (!inb) bad = 1; inb = 0; next }
-        inb { if ($0 ~ /^# conch-instance /) bad = 1; next }
+        $0 == e { if (!inb || (site != "" && lines != 4)) bad = 1; inb = 0; next }
+        inb {
+            if ($0 ~ /^# conch-instance /) bad = 1
+            if (site != "") {
+                lines++
+                if (lines == 1 && $0 != site) bad = 1
+                if (lines == 2 && $0 != "\theader Strict-Transport-Security \"max-age=31536000\"") bad = 1
+                if (lines == 3 && $0 !~ /^\treverse_proxy 127\.0\.0\.1:[0-9]+$/) bad = 1
+                if (lines == 4 && $0 != "}") bad = 1
+            }
+            next
+        }
         { if (held) print ""; held = 0 }
         $0 == "" { held = 1; next }
         { print }
@@ -267,10 +323,13 @@ if [ -e "$keys" ]; then
     tmps+=("$keys_new")
     cp -p -- "$keys" "$keys_new"
     status=0
-    awk -v n="$name" '
+    exact_key=""
+    if [ "$instance_class" = staging ]; then exact_key=$env_key; fi
+    awk -v n="$name" -v exact="$exact_key" '
         { k = $0; sub(/:.*/, "", k) }
         { s = substr(k, length(n) + 2) }
-        index($0, ":") && substr(k, 1, length(n) + 1) == n "-" && length(s) == 8 && s !~ /[^0-9a-f]/ { found = 1; next }
+        exact != "" && index($0, ":") && k == exact { found = 1; next }
+        exact == "" && index($0, ":") && substr(k, 1, length(n) + 1) == n "-" && length(s) == 8 && s !~ /[^0-9a-f]/ { found = 1; next }
         { print }
         END { exit found ? 0 : 4 }
     ' "$keys" >"$keys_new" || status=$?
@@ -283,8 +342,6 @@ if [ -e "$keys" ]; then
         die "$keys holds a line that is not '<key>: <secret>'; fix it by hand first (its lines are not shown here). Nothing was changed."
     fi
 fi
-env_key=""
-if [ -f "$env_file" ] && [ -r "$env_file" ]; then env_key=$(env_value "$env_file" CONCHD_LIVEKIT_API_KEY || true); fi
 
 user_exists=0
 if "$getent" passwd "$user" >/dev/null 2>&1; then user_exists=1; fi
@@ -307,7 +364,7 @@ for f in "$etc"/*.env; do
     if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
     n=${f##*/}
     n=${n%.env}
-    case "$n" in "$name" | livekit | turn | backup | drill | www | removed | staging) continue ;; esac
+    case "$n" in "$name" | livekit | turn | backup | drill | www | removed) continue ;; esac
     if [[ $n =~ ^[a-z][a-z0-9-]{0,25}$ ]] && [[ $n != *- ]]; then others+=("$n"); fi
 done
 drop_list=none
@@ -397,7 +454,7 @@ as_backup() {
 
 if [ "$no_backup" = 0 ]; then
     if [ -f "$data/conch.db" ]; then
-        CONCH_DATA_ROOT=$data_root CONCH_BACKUP_DIR=$backup_dir CONCH_ETC=$etc "$backup_script" "$name" --local-only 9<&- |
+        CONCH_DATA_ROOT=$data_root CONCH_BACKUP_DIR=$archive_root CONCH_ETC=$etc "$backup_script" "$name" --local-only 9<&- |
             clean ||
             die "the final backup of $name failed. $name is stopped; nothing was deleted. Fix the backup and run this again, or give --no-backup to remove it without one."
     else
@@ -438,7 +495,7 @@ gone() { # <rm args>... <path>: delete it, or stop saying what is left
     rm "$@" || die "could not delete ${!#}; delete it by hand"
     say "deleted ${!#}"
 }
-if [ -e "$env_file" ]; then gone -f -- "$env_file"; fi
+if [[ $instance_class = production && -e $env_file ]]; then gone -f -- "$env_file"; fi
 if [ -e "$data" ]; then gone -rf --one-file-system -- "$data"; fi
 for p in "${rolled[@]}"; do gone -rf --one-file-system -- "$p"; done
 if [ -e "$state_file" ]; then gone -f -- "$state_file"; fi
@@ -478,6 +535,18 @@ if [ -e "$backups" ]; then
             die "could not move $backups to $backup_dir/removed/"
         say "moved $backups to $backup_dir/removed/$name-$stamp/; it is deleted after 14 days"
     fi
+fi
+
+# Keep the class receipt until staging teardown has removed all other state,
+# so an interrupted removal can still prove which instance it is retrying.
+if [ "$instance_class" = staging ]; then
+    if [ -e "$caps_file" ]; then
+        gone -f -- "$caps_file"
+        sysctl daemon-reload || die "could not reload systemd after removing $caps_file"
+    fi
+    # Leave any independently managed drop-ins in place.
+    if [[ -d $caps_dir && -z $(ls -A -- "$caps_dir") ]]; then rmdir -- "$caps_dir"; fi
+    gone -f -- "$env_file"
 fi
 
 say "$name is removed."
