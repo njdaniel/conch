@@ -1,0 +1,11 @@
+{
+  "type": "release-evidence",
+  "version": 1,
+  "kind": "instance",
+  "instance": {
+    "environment": "production",
+    "instance": "alpha",
+    "action": "add",
+    "time": "2026-12-05T01:00:00Z"
+  }
+}

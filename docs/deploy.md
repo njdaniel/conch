@@ -774,12 +774,12 @@ for the P2.8 waiver process.
    Cut the candidate tag from a commit containing the matrix cache fix (#2533).
    If the artifact expires, run the matrix again and append the new run ID.
 3. Confirm the deployed release for each production target against the instance
-   pointer and make sure the reviewed deployment records reflect it. The
-   verifier uses the latest recorded production outcome for each of `conch`,
-   `opctl`, `alpha` and any additional recorded production instance. A successful
-   deployment or rollback establishes its destination tag. When rechecking a
-   candidate already deployed, the verifier uses the recorded pre-upgrade tag.
-   Resolve any missing, failed or conflicting outcomes before seeking approval.
+   pointer. Reconcile the droplet with the [reviewed production instance list](#production-instance-list)
+   and deployment records. For the first check, [seed any pre-evidence deployments](#seed-a-pre-evidence-deployment).
+   A successful deployment or rollback establishes its destination tag. When
+   rechecking a candidate already deployed, the verifier uses the recorded
+   pre-upgrade tag. Resolve missing, failed or conflicting outcomes before
+   seeking approval.
    For each deployed tag whose `internal/server/store/migrations.lock` differs
    from the candidate's, rehearse on a disposable copy of an off-site archive
    from that tag. Append a migration record with that tag as `previous_tag`
@@ -789,9 +789,11 @@ for the P2.8 waiver process.
    workstation, run `conch-server --env production evidence-check <tag>` and
    send Nick the output, including the digest and fetched main commit. Obtain
    his production approval for that digest before the first production upgrade.
+   On success, the output lists each active instance's baseline tag, record
+   path and kind, followed by the retired instances.
    The check needs Go, Git and authenticated `gh` on the workstation. It
-   fetches main from GitHub into a temporary repository and verifies every
-   record against its first-parent history. It verifies the release evidence,
+   fetches main from GitHub into a temporary repository and checks the
+   first-parent history. It verifies the release evidence,
    checksum manifest, matching Linux desktop and candidate matrix binaries
    against the release workflow and tag.
 
@@ -814,6 +816,136 @@ A rollback record goes under the candidate it rolled back from. These records
 are reviewed claims merged into main. Their chain and Git history establish
 what was merged. The release attestation establishes the CI base and release
 bytes. Appending records leaves the published assets byte-identical.
+
+### Production instance list
+
+Start the reviewed list by appending an `add` record for each active production
+instance, currently `alpha`, `conch` and `opctl`. Use the
+[instance fixture](../pkg/schema/testdata/release-evidence-instance.v1.json)
+and write `releases/evidence/instances/NN-<name>-<add|retire>.json`. Number
+the directory from `01` across all instances and actions. For example,
+`01-alpha-add.json` records `alpha` in the `production` environment. The
+PR check enforces append-only files, mode 100644, the size limit and the
+closed schema for this directory too.
+
+The verifier checks production instances named by either the list or
+deployment records. Add an instance as part of onboarding and record its
+deployed tag before the next promotion. An added instance with no baseline
+blocks promotion. Once an instance has been removed from production, append
+a `retire` record. Retirement removes its baseline from the check until a
+reviewed `add` returns the instance to production. Record a fresh baseline
+when it returns.
+
+The order of main's first-parent commits determines which outcome is current.
+Files added to the same directory in one commit follow their sequence numbers.
+Conflicting outcomes for one instance in different directories in the same
+commit leave its baseline unknown. Use UTC timestamps with second precision.
+A record timed after main was fetched is refused. The verifier warns when a
+record predates the committer timestamp of the previous first-parent commit
+and still follows commit order.
+
+A defect in the candidate directory or the instance list stops the check.
+A defective historical tag directory leaves the production instances it names
+unknown at that directory's latest change. If any file in any reviewed
+snapshot of that directory yields no instance name, all instances active at
+that change have unknown baselines. Keep the old files and review fresh
+records for the affected instances in a valid tag directory. The check passes
+the baseline gate once every active production instance has a confirmed baseline.
+
+### Seed a pre-evidence deployment
+
+Merge the evidence validator update before opening the seed PR. CI runs the
+version of the validator already on the PR's base. Both the PR validator and
+`evidence-check` allow only `baseline` records in directories for releases
+without a published `release-evidence.json`.
+
+1. On the verified droplet, use the environment marker and each instance's
+   release pointer to confirm the deployed tag. For a running service verify
+   that `/healthz` reports that tag and hash its running executable
+   (`sha256sum /proc/<MainPID>/exe`, with the PID from
+   `systemctl show --property=MainPID --value conchd@<name>`). For a stopped
+   service confirm the executable at its current pointer. Reconcile any
+   disagreement before recording a baseline.
+2. For a tag with no published `release-evidence.json`, download and verify
+   the tag's own `checksums.txt` on the workstation. Require the attested
+   subject to match the filename and bytes, and pin the signer to
+   `njdaniel/conch/.github/workflows/release.yml` and the source to
+   `refs/tags/<deployed-tag>`. A verifiable checksum attestation is required
+   to seed the tag. The manifest must list each of the tag's Linux `conchd`
+   assets, `amd64` and `arm64`, exactly once. Other assets may use legacy names.
+3. Add one [baseline record](../pkg/schema/testdata/release-evidence-baseline.v1.json)
+   per verified production instance under `releases/evidence/<deployed-tag>/`.
+   Set `tag` to the deployed tag and `candidate_sha256` to the hash of its
+   exact `checksums.txt` bytes. Set `executable_sha256` to the measured
+   executable digest after matching it to the manifest entry for the
+   deployed architecture. The first file, `01-baseline.json`, has an empty
+   `prev` represented by an omitted field. Each later file sets `prev` to
+   the SHA-256 of the exact preceding file bytes. Put the initial instance
+   list and these records through PR review before running `evidence-check`.
+
+For example, if `alpha`, `conch` and `opctl` are all on `v0.1.0-alpha.27`
+on an amd64 droplet, this creates their three linked seed files from a clean
+checkout on the workstation. Enter each digest measured in step 1.
+
+```bash
+(
+  set -euo pipefail
+  set -o noclobber
+  umask 022
+  export GH_HOST=github.com
+  tag=v0.1.0-alpha.27
+  repo=njdaniel/conch
+  arch=amd64
+  asset=conchd_${tag}_linux_$arch
+  dir=releases/evidence/$tag
+  work=$(mktemp -d)
+  trap 'rm -rf -- "$work"' EXIT
+  gh release view "$tag" --repo "$repo" --json tagName,assets |
+    jq -e --arg tag "$tag" '
+      .tagName == $tag and all(.assets[]; .name != "release-evidence.json")
+    ' >/dev/null
+  gh release download "$tag" --repo "$repo" --dir "$work" --pattern checksums.txt
+  manifest=$(sha256sum <"$work/checksums.txt")
+  manifest=${manifest%% *}
+  gh attestation verify "$work/checksums.txt" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-ref "refs/tags/$tag" --format json |
+    jq -e --arg sha "$manifest" '
+      any(.[].verificationResult.statement.subject[];
+          .name == "checksums.txt" and .digest.sha256 == $sha)
+    ' >/dev/null
+  for linux_arch in amd64 arm64; do
+    name=conchd_${tag}_linux_$linux_arch
+    sum=$(awk -v name="$name" 'substr($0, 65) == "  " name { print tolower(substr($0, 1, 64)) }' "$work/checksums.txt")
+    [[ $sum =~ ^[0-9a-f]{64}$ ]]
+    if [[ $name == "$asset" ]]; then listed=$sum; fi
+  done
+  for instance in alpha conch opctl; do
+    read -r -p "Measured SHA-256 for $instance: " measured
+    [[ $measured == "$listed" ]]
+  done
+  mkdir -p "$dir"
+  seq=0
+  prev=
+  for instance in alpha conch opctl; do
+    printf -v file '%s/%02d-baseline.json' "$dir" "$((++seq))"
+    jq -n --arg tag "$tag" --arg manifest "$manifest" --arg prev "$prev" \
+      --arg instance "$instance" --arg sha "$listed" --arg time "$(date -u +%FT%TZ)" '
+        {type:"release-evidence", version:1, kind:"baseline", tag:$tag,
+         candidate_sha256:$manifest}
+        + (if $prev == "" then {} else {prev:$prev} end)
+        + {baseline:{instance:$instance, executable_sha256:$sha, time:$time}}
+      ' >"$file"
+    prev=$(sha256sum <"$file")
+    prev=${prev%% *}
+  done
+)
+```
+
+`evidence-check` repeats the checksum attestation and the executable match
+for each seed. It uses seeds only to establish the deployed tags for migration
+verification. The promotion candidate still requires its own attested
+`release-evidence.json` and reviewed promotion records.
 
 ### Production canary rollout
 

@@ -27,20 +27,22 @@ var (
 	releaseEvidenceInstance = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,24}[a-z0-9])?$`)
 )
 
-// ReleaseEvidenceV1 binds a release's checksums.txt digest to the CI base or
-// one reviewed record. Prev hashes the preceding file's exact bytes.
+// ReleaseEvidenceV1 is the CI base or a reviewed record. Tag records bind
+// checksums.txt, and Prev hashes the preceding file's exact bytes.
 type ReleaseEvidenceV1 struct {
 	Type            string                       `json:"type"`
 	Version         int                          `json:"version"`
 	Kind            string                       `json:"kind"`
-	Tag             string                       `json:"tag"`
-	CandidateSHA256 string                       `json:"candidate_sha256"`
+	Tag             string                       `json:"tag,omitempty"`
+	CandidateSHA256 string                       `json:"candidate_sha256,omitempty"`
 	Prev            string                       `json:"prev,omitempty"`
 	Base            *ReleaseEvidenceBaseV1       `json:"base,omitempty"`
 	Matrix          *ReleaseEvidenceMatrixV1     `json:"matrix,omitempty"`
 	Smoke           *ReleaseEvidenceSmokeV1      `json:"smoke,omitempty"`
 	Migration       *ReleaseEvidenceMigrationV1  `json:"migration,omitempty"`
 	Deployment      *ReleaseEvidenceDeploymentV1 `json:"deployment,omitempty"`
+	Instance        *ReleaseEvidenceInstanceV1   `json:"instance,omitempty"`
+	Baseline        *ReleaseEvidenceBaselineV1   `json:"baseline,omitempty"`
 }
 
 type ReleaseEvidenceBaseV1 struct {
@@ -90,6 +92,22 @@ type ReleaseEvidenceDeploymentV1 struct {
 	Result           string `json:"result"`
 	Time             string `json:"time"`
 	Operator         string `json:"operator"`
+}
+
+// ReleaseEvidenceInstanceV1 adds or retires a reviewed production target.
+type ReleaseEvidenceInstanceV1 struct {
+	Environment string `json:"environment"`
+	Instance    string `json:"instance"`
+	Action      string `json:"action"`
+	Time        string `json:"time"`
+}
+
+// ReleaseEvidenceBaselineV1 records the installed server for a tag that
+// predates the CI base. The enclosing record supplies the tag and manifest digest.
+type ReleaseEvidenceBaselineV1 struct {
+	Instance         string `json:"instance"`
+	ExecutableSHA256 string `json:"executable_sha256"`
+	Time             string `json:"time"`
 }
 
 // ValidReleaseEvidenceTag follows the published desktop release tag grammar.
@@ -191,13 +209,13 @@ func readReleaseEvidenceJSON(d *json.Decoder, depth int) (any, error) {
 }
 
 func (doc ReleaseEvidenceV1) validate() error {
-	if doc.Type != ReleaseEvidenceType || doc.Version != ReleaseEvidenceVersion ||
-		!ValidReleaseEvidenceTag(doc.Tag) || !releaseEvidenceSHA.MatchString(doc.CandidateSHA256) {
-		return errors.New("invalid release evidence type, version, tag or candidate SHA-256")
+	if doc.Type != ReleaseEvidenceType || doc.Version != ReleaseEvidenceVersion {
+		return errors.New("invalid release evidence type or version")
 	}
 	payloads := map[string]bool{
 		"base": doc.Base != nil, "matrix": doc.Matrix != nil, "smoke": doc.Smoke != nil,
 		"migration": doc.Migration != nil, "deployment": doc.Deployment != nil,
+		"instance": doc.Instance != nil, "baseline": doc.Baseline != nil,
 	}
 	if !payloads[doc.Kind] {
 		return errors.New("missing release evidence payload for kind")
@@ -207,13 +225,25 @@ func (doc ReleaseEvidenceV1) validate() error {
 			return errors.New("release evidence requires a single payload")
 		}
 	}
+	if doc.Kind == "instance" {
+		i := doc.Instance
+		if doc.Tag != "" || doc.CandidateSHA256 != "" || doc.Prev != "" ||
+			i.Environment != "production" || !releaseEvidenceInstance.MatchString(i.Instance) ||
+			(i.Action != "add" && i.Action != "retire") || !validReleaseEvidenceTime(i.Time) {
+			return errors.New("invalid production instance record")
+		}
+		return nil
+	}
+	if !ValidReleaseEvidenceTag(doc.Tag) || !releaseEvidenceSHA.MatchString(doc.CandidateSHA256) {
+		return errors.New("invalid release evidence tag or candidate SHA-256")
+	}
 	if doc.Kind == "base" {
 		if doc.Prev != "" {
 			return errors.New("release evidence base cannot have prev")
 		}
 		return doc.Base.validate()
 	}
-	if !releaseEvidenceSHA.MatchString(doc.Prev) {
+	if (doc.Kind != "baseline" || doc.Prev != "") && !releaseEvidenceSHA.MatchString(doc.Prev) {
 		return errors.New("invalid release evidence prev SHA-256")
 	}
 	switch doc.Kind {
@@ -243,6 +273,12 @@ func (doc ReleaseEvidenceV1) validate() error {
 		}
 	case "deployment":
 		return doc.Deployment.validate(doc.Tag)
+	case "baseline":
+		b := doc.Baseline
+		if !releaseEvidenceInstance.MatchString(b.Instance) || !releaseEvidenceSHA.MatchString(b.ExecutableSHA256) ||
+			!validReleaseEvidenceTime(b.Time) {
+			return errors.New("invalid production baseline record")
+		}
 	}
 	return nil
 }
@@ -278,8 +314,7 @@ func (d ReleaseEvidenceDeploymentV1) validate(candidate string) error {
 		!ValidReleaseEvidenceTag(d.ToTag) || !releaseEvidenceSHA.MatchString(d.ExecutableSHA256) {
 		return errors.New("invalid deployment record")
 	}
-	timestamp, err := time.Parse(time.RFC3339, d.Time)
-	if err != nil || timestamp.UTC().Format(time.RFC3339) != d.Time {
+	if !validReleaseEvidenceTime(d.Time) {
 		return errors.New("invalid deployment UTC time")
 	}
 	switch d.Result {
@@ -295,4 +330,9 @@ func (d ReleaseEvidenceDeploymentV1) validate(candidate string) error {
 		return errors.New("invalid deployment outcome")
 	}
 	return nil
+}
+
+func validReleaseEvidenceTime(value string) bool {
+	timestamp, err := time.Parse(time.RFC3339, value)
+	return err == nil && timestamp.UTC().Format(time.RFC3339) == value
 }

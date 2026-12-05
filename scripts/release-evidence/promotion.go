@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -32,30 +31,23 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if err := os.Mkdir(repo, 0o700); err != nil {
 		return err
 	}
-	git, main, err := fetchMain(ctx, repo)
+	git, main, fetchedAt, err := fetchMain(ctx, repo)
 	if err != nil {
 		return err
 	}
 	if _, err := fmt.Fprintf(out, "Fetched main %s\n", main); err != nil {
 		return err
 	}
-	records, err := readRecords(git, main, tag)
+	history, err := readReviewHistory(git, main)
 	if err != nil {
 		return err
 	}
-	if err := verifyHistory(git, main, tag, records); err != nil {
+	records, err := reviewedRecords(git, main, tag, history[tag], fetchedAt, out)
+	if err != nil {
 		return err
 	}
 
-	ghBin := os.Getenv("GH")
-	if ghBin == "" {
-		ghBin = "gh"
-	}
-	ghEnv := cleanEnv(func(key string) bool {
-		return !strings.HasPrefix(key, "GIT_") && key != "GH_HOST" && key != "GH_REPO" && key != "GH_PROMPT_DISABLED"
-	})
-	ghEnv = append(ghEnv, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1")
-	gh := runner{ctx: ctx, dir: work, bin: ghBin, env: ghEnv}
+	gh := releaseClient(ctx, work)
 	base, baseHash, err := downloadBase(gh, tag, work)
 	if err != nil {
 		return err
@@ -97,7 +89,11 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := verifyMigration(git, main, tag, commit, records, migration); err != nil {
+	baselines, retired, err := productionBaselines(git, gh, main, tag, work, records, history, fetchedAt, out)
+	if err != nil {
+		return err
+	}
+	if err := verifyMigration(git, commit, records, migration, baselines); err != nil {
 		return err
 	}
 	if err := verifyMatrix(gh, out, work, tag, commit, previous, published, matrix.RunID, base.Base.Assets); err != nil {
@@ -114,6 +110,20 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 		if _, err := verifyAsset(gh, tag, filepath.Join(work, asset), base.Base.Assets[asset]); err != nil {
 			return err
 		}
+	}
+
+	for _, instance := range slices.Sorted(maps.Keys(baselines)) {
+		b := baselines[instance]
+		if _, err := fmt.Fprintf(out, "Production baseline for %s: %s (%s, kind %s)\n", instance, b.tag, b.file, b.kind); err != nil {
+			return err
+		}
+	}
+	retiredNames := strings.Join(retired, ", ")
+	if retiredNames == "" {
+		retiredNames = "(none)"
+	}
+	if _, err := fmt.Fprintf(out, "Retired production instances: %s\n", retiredNames); err != nil {
+		return err
 	}
 
 	_, err = fmt.Fprintf(out, "CI run %d attempt %d passed all required jobs\n"+
@@ -329,11 +339,7 @@ func verifySmoke(smoke *schema.ReleaseEvidenceSmokeV1, migration *schema.Release
 	return nil
 }
 
-func verifyMigration(git runner, main, tag, commit string, records []record, latest *schema.ReleaseEvidenceMigrationV1) error {
-	baselines, err := productionBaselines(git, main, tag, records)
-	if err != nil {
-		return err
-	}
+func verifyMigration(git runner, commit string, records []reviewedRecord, latest *schema.ReleaseEvidenceMigrationV1, baselines map[string]deploymentObservation) error {
 	migrations := make(map[string]string)
 	for _, r := range records {
 		if m := r.doc.Migration; m != nil {
@@ -354,6 +360,7 @@ func verifyMigration(git runner, main, tag, commit string, records []record, lat
 		needed[from] = "production instance " + instance
 	}
 	var newLock []byte
+	var err error
 	for _, from := range slices.Sorted(maps.Keys(needed)) {
 		switch migrations[from] {
 		case "pass":
@@ -377,72 +384,4 @@ func verifyMigration(git runner, main, tag, commit string, records []record, lat
 		}
 	}
 	return nil
-}
-
-type deploymentBaseline struct {
-	tag  string
-	time string
-}
-
-func productionBaselines(git runner, main, candidate string, records []record) (map[string]deploymentBaseline, error) {
-	// Include each target from the production rollout in docs/deploy.md, even
-	// when its first deployment record has yet to be added. Records can also
-	// identify additional production targets.
-	baselines := map[string]deploymentBaseline{"alpha": {}, "conch": {}, "opctl": {}}
-	collect := func(records []record) {
-		for _, r := range records {
-			d := r.doc.Deployment
-			if d == nil || d.Environment != "production" {
-				continue
-			}
-			from := d.ToTag
-			if d.Result == "failed" {
-				// An attempted upgrade can have switched the pointer before failing.
-				from = ""
-			} else if d.ToTag == candidate {
-				// Keep the pre-upgrade baseline when rechecking during a rollout.
-				from = d.FromTag
-				if from == candidate {
-					// A retry of the installed candidate establishes no earlier baseline.
-					if _, exists := baselines[d.Instance]; !exists {
-						baselines[d.Instance] = deploymentBaseline{}
-					}
-					continue
-				}
-			}
-			old := baselines[d.Instance]
-			// The schema requires canonical UTC timestamps, which sort as strings.
-			switch {
-			case d.Time > old.time:
-				baselines[d.Instance] = deploymentBaseline{tag: from, time: d.Time}
-			case d.Time == old.time && old.tag != from:
-				baselines[d.Instance] = deploymentBaseline{time: d.Time}
-			}
-		}
-	}
-	collect(records)
-	files, err := git.command("ls-tree", "-r", "--name-only", "-z", main, "--", evidenceRoot)
-	if err != nil {
-		return nil, err
-	}
-	seen := map[string]bool{candidate: true}
-	for _, file := range nulFields(files) {
-		if !strings.HasSuffix(file, "-deployment.json") {
-			continue
-		}
-		tag := path.Base(path.Dir(file))
-		if seen[tag] || !schema.ValidReleaseEvidenceTag(tag) {
-			continue
-		}
-		seen[tag] = true
-		history, err := readRecords(git, main, tag)
-		if err != nil {
-			return nil, err
-		}
-		if err := verifyHistory(git, main, tag, history); err != nil {
-			return nil, err
-		}
-		collect(history)
-	}
-	return baselines, nil
 }

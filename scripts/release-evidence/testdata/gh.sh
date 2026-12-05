@@ -2,12 +2,18 @@
 set -euo pipefail
 [[ $GH_HOST = github.com && -z ${GH_REPO:-} && $GH_PROMPT_DISABLED = 1 ]]
 release=$FIXTURE_DIR/release
+seed_tag=v0.1.0-alpha.27
 mode=${FIXTURE_MODE:-valid}
 printf '%s\n' "$*" >>"$FIXTURE_DIR/gh-calls"
 
 case "$1 $2" in
     'release download')
-        [[ $3 = "$FIXTURE_TAG" && $4 = --repo && $5 = njdaniel/conch && $6 = --dir ]]
+        [[ $4 = --repo && $5 = njdaniel/conch && $6 = --dir ]]
+        if [[ $3 = "$seed_tag" ]]; then
+            release=$FIXTURE_DIR/seed
+        else
+            [[ $3 = "$FIXTURE_TAG" ]]
+        fi
         dir=$7
         shift 7
         while [[ $# -gt 0 ]]; do
@@ -16,9 +22,26 @@ case "$1 $2" in
             shift 2
         done
         ;;
+    'release view')
+        [[ $# = 7 && $4 = --repo && $5 = njdaniel/conch && $6 = --json && $7 = tagName,assets ]]
+        case "$3" in
+            "$seed_tag") cat "$FIXTURE_DIR/seed/release.json" ;;
+            "$FIXTURE_TAG"|v0.1.0-alpha.28|v0.1.0-alpha.29)
+                jq -n --arg tag "$3" '{tagName:$tag,assets:[{name:"release-evidence.json"},{name:"checksums.txt"}]}'
+                ;;
+            *) exit 9 ;;
+        esac
+        ;;
     'attestation verify')
         signer=njdaniel/conch/.github/workflows/release.yml
         ref=refs/tags/$FIXTURE_TAG
+        if [[ $9 = "refs/tags/$seed_tag" ]]; then
+            release=$FIXTURE_DIR/seed
+            ref=refs/tags/$seed_tag
+            [[ $mode != seed-unattested ]]
+            [[ $mode != seed-wrong-ref ]] || ref=refs/tags/$FIXTURE_TAG
+            [[ $mode != seed-wrong-workflow ]] || signer=njdaniel/conch/.github/workflows/dev-artifacts.yml
+        fi
         [[ $mode != wrong-workflow ]] || signer=njdaniel/conch/.github/workflows/dev-artifacts.yml
         [[ $mode != wrong-ref ]] || ref=refs/heads/main
         [[ $mode != invalid-attestation ]]

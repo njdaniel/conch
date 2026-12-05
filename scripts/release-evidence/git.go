@@ -2,11 +2,14 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -17,14 +20,22 @@ type record struct {
 	doc    schema.ReleaseEvidenceV1
 }
 
+const instancesDir = "instances"
+
+type evidenceDefect struct{ error }
+
 // Read the committed snapshot rather than following paths in a checkout.
-func readRecords(git runner, ref, tag string) ([]record, error) {
-	dir := evidenceRoot + "/" + tag
+// Return decoded records even if the directory is defective, so the
+// production check can identify which instances the defect affects.
+// Keep an entry for files that cannot be decoded so they can also quarantine.
+func scanRecords(git runner, ref, scope string) ([]record, error) {
+	dir := evidenceRoot + "/" + scope
 	data, err := git.command("ls-tree", "-r", "-t", "-l", "-z", ref, "--", dir)
 	if err != nil {
 		return nil, err
 	}
 	var records []record
+	var defects error
 	for _, entry := range nulFields(data) {
 		metadata, file, found := strings.Cut(entry, "\t")
 		fields := strings.Fields(metadata)
@@ -33,26 +44,69 @@ func readRecords(git runner, ref, tag string) ([]record, error) {
 			continue
 		}
 		if !found || path.Dir(file) != dir || len(fields) != 4 || fields[0] != "100644" || fields[1] != "blob" {
-			return nil, fmt.Errorf("%q must be a mode 100644 evidence file directly under %s", file, dir)
+			defects = errors.Join(defects, fmt.Errorf("%q must be a mode 100644 evidence file directly under %s", file, dir))
+		}
+		if found && len(fields) == 4 && fields[1] == "tree" {
+			continue // The recursive listing will account for the files in this directory.
+		}
+		if len(fields) != 4 || fields[1] != "blob" {
+			records = append(records, record{file: file})
+			continue
 		}
 		size, err := strconv.Atoi(fields[3])
 		if err != nil || size <= 0 || size > schema.ReleaseEvidenceMaxBytes {
-			return nil, fmt.Errorf("%q exceeds the size limit or is empty", file)
+			defects = errors.Join(defects, fmt.Errorf("%q exceeds the size limit or is empty", file))
+			records = append(records, record{file: file})
+			continue
 		}
-		contents, err := git.command("show", ref+":"+file)
+		contents, err := git.command("cat-file", "blob", fields[2])
 		if err != nil {
 			return nil, err
 		}
 		doc, err := schema.ParseReleaseEvidenceV1(contents)
 		if err != nil {
-			return nil, fmt.Errorf("%q: %w", file, err)
-		}
-		if doc.Kind == "base" || doc.Tag != tag {
-			return nil, fmt.Errorf("%q must be an appended record for %s", file, tag)
+			defects = errors.Join(defects, fmt.Errorf("%q: %w", file, err))
+			// The strict parser can stop at a shape error before decoding the
+			// instance name. A best-effort decode is only used to quarantine.
+			doc = quarantineRecord(contents)
 		}
 		records = append(records, record{file, digest(contents), doc})
 	}
+	if defects != nil {
+		return records, evidenceDefect{defects}
+	}
+	return records, nil
+}
 
+func quarantineRecord(contents []byte) schema.ReleaseEvidenceV1 {
+	// JSON fields must match exactly, even for a rejected record.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &fields); err != nil {
+		return schema.ReleaseEvidenceV1{}
+	}
+	var doc schema.ReleaseEvidenceV1
+	var deployment, baseline map[string]string
+	if err := json.Unmarshal(fields["deployment"], &deployment); err == nil {
+		doc.Deployment = &schema.ReleaseEvidenceDeploymentV1{Instance: deployment["instance"], Environment: deployment["environment"]}
+	}
+	if err := json.Unmarshal(fields["baseline"], &baseline); err == nil {
+		doc.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: baseline["instance"]}
+	}
+	return doc
+}
+
+func readRecords(git runner, ref, scope string) ([]record, error) {
+	records, err := scanRecords(git, ref, scope)
+	if err != nil {
+		return records, err
+	}
+	if err := validateRecordChain(records, scope); err != nil {
+		return records, evidenceDefect{err}
+	}
+	return records, nil
+}
+
+func validateRecordChain(records []record, scope string) error {
 	// Numeric ordering also handles directories that roll past 99 records.
 	slices.SortFunc(records, func(a, b record) int {
 		seq := func(r record) string {
@@ -66,19 +120,42 @@ func readRecords(git runner, ref, tag string) ([]record, error) {
 		return strings.Compare(x, y)
 	})
 	prevs := make(map[string]bool)
+	seeded := make(map[string]bool)
 	for i, r := range records {
+		if scope == instancesDir {
+			if r.doc.Instance == nil || path.Base(r.file) != fmt.Sprintf("%02d-%s-%s.json", i+1, r.doc.Instance.Instance, r.doc.Instance.Action) {
+				return fmt.Errorf("%q has the wrong sequence, instance or action in its filename", r.file)
+			}
+			continue
+		}
+		if r.doc.Kind == "base" || r.doc.Tag != scope {
+			return fmt.Errorf("%q must be an appended record for %s", r.file, scope)
+		}
 		if path.Base(r.file) != fmt.Sprintf("%02d-%s.json", i+1, r.doc.Kind) {
-			return nil, fmt.Errorf("%q has the wrong sequence or kind in its filename", r.file)
+			return fmt.Errorf("%q has the wrong sequence or kind in its filename", r.file)
+		}
+		if (records[0].doc.Baseline != nil) != (r.doc.Baseline != nil) {
+			return fmt.Errorf("%q mixes baseline records with release evidence rooted in a CI base", r.file)
+		}
+		if r.doc.Baseline != nil {
+			if i == 0 && r.doc.Prev != "" {
+				return fmt.Errorf("%q must start the baseline chain without prev", r.file)
+			}
+			instance := r.doc.Baseline.Instance
+			if seeded[instance] {
+				return fmt.Errorf("%q repeats a baseline for %s", r.file, instance)
+			}
+			seeded[instance] = true
 		}
 		if prevs[r.doc.Prev] {
-			return nil, fmt.Errorf("%q shares a prev SHA-256 with another record", r.file)
+			return fmt.Errorf("%q shares a prev SHA-256 with another record", r.file)
 		}
 		prevs[r.doc.Prev] = true
 		if i > 0 && (r.doc.Prev != records[i-1].digest || r.doc.CandidateSHA256 != records[0].doc.CandidateSHA256) {
-			return nil, fmt.Errorf("%q has a broken chain link or candidate digest", r.file)
+			return fmt.Errorf("%q has a broken chain link or candidate digest", r.file)
 		}
 	}
-	return records, nil
+	return nil
 }
 
 func nulFields(data []byte) []string {
@@ -88,36 +165,54 @@ func nulFields(data []byte) []string {
 	return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00")
 }
 
-func additions(data []byte, scope string) ([]string, error) {
+type fileChange struct {
+	file   string
+	status string
+}
+
+func evidenceChanges(data []byte) ([]fileChange, error) {
 	fields := nulFields(data)
-	var files []string
-	inScope := func(file string) bool {
-		return file == scope || strings.HasPrefix(file, scope+"/")
+	var changes []fileChange
+	add := func(file, status string) {
+		if file == evidenceRoot || strings.HasPrefix(file, evidenceRoot+"/") {
+			changes = append(changes, fileChange{file, status})
+		}
 	}
 	for len(fields) >= 2 {
 		status, file := strings.TrimSpace(fields[0]), fields[1]
 		fields = fields[2:]
+		add(file, status)
 		if strings.HasPrefix(status, "R") || strings.HasPrefix(status, "C") {
 			if len(fields) == 0 {
 				return nil, fmt.Errorf("incomplete evidence history or diff")
 			}
-			if inScope(file) || inScope(fields[0]) {
-				return nil, fmt.Errorf("%q was renamed or copied (evidence is append-only)", file)
-			}
+			add(fields[0], status)
 			fields = fields[1:]
-			continue
-		}
-		if inScope(file) {
-			if status != "A" {
-				return nil, fmt.Errorf("%q was modified, deleted or renamed (evidence is append-only)", file)
-			}
-			files = append(files, file)
 		}
 	}
 	if len(fields) != 0 {
 		return nil, fmt.Errorf("incomplete evidence history or diff")
 	}
-	return files, nil
+	return changes, nil
+}
+
+func (c fileChange) checkAddition() error {
+	if strings.HasPrefix(c.status, "R") || strings.HasPrefix(c.status, "C") {
+		return fmt.Errorf("%q was renamed or copied (evidence is append-only)", c.file)
+	}
+	if c.status != "A" {
+		return fmt.Errorf("%q was modified, deleted or renamed (evidence is append-only)", c.file)
+	}
+	return nil
+}
+
+func evidenceScope(file string) (string, error) {
+	relative, found := strings.CutPrefix(file, evidenceRoot+"/")
+	scope, _, _ := strings.Cut(relative, "/")
+	if !found || (scope != instancesDir && !schema.ValidReleaseEvidenceTag(scope)) {
+		return "", fmt.Errorf("%q must be under releases/evidence/TAG or releases/evidence/instances", file)
+	}
+	return scope, nil
 }
 
 func checkPR(ctx context.Context, repo, base, head string) error {
@@ -129,74 +224,62 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 	if err != nil {
 		return err
 	}
-	files, err := additions(data, evidenceRoot)
+	changes, err := evidenceChanges(data)
 	if err != nil {
 		return err
 	}
-	tags := make(map[string]bool)
-	for _, file := range files {
-		parts := strings.Split(strings.TrimPrefix(file, evidenceRoot+"/"), "/")
-		if len(parts) != 2 || !schema.ValidReleaseEvidenceTag(parts[0]) {
-			return fmt.Errorf("%q must be under releases/evidence/TAG", file)
-		}
-		tags[parts[0]] = true
-	}
-	for tag := range tags {
-		if _, err := readRecords(git, head, tag); err != nil {
+	scopes := make(map[string]bool)
+	now := time.Now()
+	for _, c := range changes {
+		if err := c.checkAddition(); err != nil {
 			return err
 		}
+		scope, err := evidenceScope(c.file)
+		if err != nil {
+			return err
+		}
+		scopes[scope] = true
+	}
+	gh := releaseClient(ctx, ".")
+	for scope := range scopes {
+		records, err := readRecords(git, head, scope)
+		if err != nil {
+			return err
+		}
+		for _, r := range records {
+			if err := checkRecordTime(r, now); err != nil {
+				return err
+			}
+		}
+		if scope != instancesDir && len(records) != 0 {
+			if err := checkPublishedRecordKind(gh, scope, records[0]); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-func verifyHistory(git runner, head, tag string, records []record) error {
-	data, err := git.command("log", "--first-parent", "--full-history", "--diff-merges=first-parent",
-		"--root", "--format=", "--name-status", "--find-renames", "-l0", "--full-diff", "-z", head, "--", evidenceRoot+"/"+tag)
-	if err != nil {
-		return err
-	}
-	files, err := additions(data, evidenceRoot+"/"+tag)
-	if err != nil {
-		return err
-	}
-	seen := make(map[string]bool)
-	for _, file := range files {
-		if seen[file] {
-			return fmt.Errorf("%q was added more than once", file)
-		}
-		seen[file] = true
-	}
-	for _, r := range records {
-		if !seen[r.file] {
-			return fmt.Errorf("%q has no addition on main's first-parent history", r.file)
-		}
-		delete(seen, r.file)
-	}
-	if len(seen) != 0 {
-		return fmt.Errorf("main's first-parent evidence history disagrees with its current tree")
-	}
-	return nil
-}
-
-func fetchMain(ctx context.Context, dir string) (runner, string, error) {
+func fetchMain(ctx context.Context, dir string) (runner, string, time.Time, error) {
 	env := cleanEnv(func(key string) bool { return !strings.HasPrefix(key, "GIT_") })
 	env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
 	git := runner{ctx: ctx, dir: dir, bin: "git", env: env}
 	if _, err := git.command("init", "--bare", "--quiet", "--template=", "--object-format=sha1"); err != nil {
-		return git, "", err
+		return git, "", time.Time{}, err
 	}
 	if err := fetch(git, "refs/heads/main"); err != nil {
-		return git, "", err
+		return git, "", time.Time{}, err
 	}
+	fetchedAt := time.Now()
 	shallow, err := git.command("rev-parse", "--is-shallow-repository")
 	if err != nil {
-		return git, "", err
+		return git, "", time.Time{}, err
 	}
 	if strings.TrimSpace(string(shallow)) != "false" {
-		return git, "", fmt.Errorf("cannot verify evidence in a shallow repository")
+		return git, "", time.Time{}, fmt.Errorf("cannot verify evidence in a shallow repository")
 	}
 	main, err := git.command("rev-parse", "--verify", "refs/heads/main^{commit}")
-	return git, strings.TrimSpace(string(main)), err
+	return git, strings.TrimSpace(string(main)), fetchedAt, err
 }
 
 func fetch(git runner, ref string) error {
