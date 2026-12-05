@@ -47,15 +47,7 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 		return err
 	}
 
-	ghBin := os.Getenv("GH")
-	if ghBin == "" {
-		ghBin = "gh"
-	}
-	ghEnv := cleanEnv(func(key string) bool {
-		return !strings.HasPrefix(key, "GIT_") && key != "GH_HOST" && key != "GH_REPO" && key != "GH_PROMPT_DISABLED"
-	})
-	ghEnv = append(ghEnv, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1")
-	gh := runner{ctx: ctx, dir: work, bin: ghBin, env: ghEnv}
+	gh := releaseClient(ctx, work)
 	base, baseHash, err := downloadBase(gh, tag, work)
 	if err != nil {
 		return err
@@ -97,7 +89,7 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	baselines, err := productionBaselines(git, gh, main, tag, work, records, history, fetchedAt, out)
+	baselines, retired, err := productionBaselines(git, gh, main, tag, work, records, history, fetchedAt, out)
 	if err != nil {
 		return err
 	}
@@ -118,6 +110,20 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 		if _, err := verifyAsset(gh, tag, filepath.Join(work, asset), base.Base.Assets[asset]); err != nil {
 			return err
 		}
+	}
+
+	for _, instance := range slices.Sorted(maps.Keys(baselines)) {
+		b := baselines[instance]
+		if _, err := fmt.Fprintf(out, "Production baseline for %s: %s (%s, kind %s)\n", instance, b.tag, b.file, b.kind); err != nil {
+			return err
+		}
+	}
+	retiredNames := strings.Join(retired, ", ")
+	if retiredNames == "" {
+		retiredNames = "(none)"
+	}
+	if _, err := fmt.Fprintf(out, "Retired production instances: %s\n", retiredNames); err != nil {
+		return err
 	}
 
 	_, err = fmt.Fprintf(out, "CI run %d attempt %d passed all required jobs\n"+
@@ -333,7 +339,7 @@ func verifySmoke(smoke *schema.ReleaseEvidenceSmokeV1, migration *schema.Release
 	return nil
 }
 
-func verifyMigration(git runner, commit string, records []reviewedRecord, latest *schema.ReleaseEvidenceMigrationV1, baselines map[string]string) error {
+func verifyMigration(git runner, commit string, records []reviewedRecord, latest *schema.ReleaseEvidenceMigrationV1, baselines map[string]deploymentObservation) error {
 	migrations := make(map[string]string)
 	for _, r := range records {
 		if m := r.doc.Migration; m != nil {
@@ -347,7 +353,7 @@ func verifyMigration(git runner, commit string, records []reviewedRecord, latest
 		needed[latest.PreviousTag] = "migration record"
 	}
 	for _, instance := range slices.Sorted(maps.Keys(baselines)) {
-		from := baselines[instance]
+		from := baselines[instance].tag
 		if from == "" {
 			return fmt.Errorf("production instance %s has no confirmed deployment baseline; record its deployed tag and rehearse from it", instance)
 		}

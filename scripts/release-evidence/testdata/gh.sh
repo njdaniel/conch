@@ -23,8 +23,14 @@ case "$1 $2" in
         done
         ;;
     'release view')
-        [[ $* = "release view $seed_tag --repo njdaniel/conch --json tagName,assets" ]]
-        cat "$FIXTURE_DIR/seed/release.json"
+        [[ $# = 7 && $4 = --repo && $5 = njdaniel/conch && $6 = --json && $7 = tagName,assets ]]
+        case "$3" in
+            "$seed_tag") cat "$FIXTURE_DIR/seed/release.json" ;;
+            "$FIXTURE_TAG"|v0.1.0-alpha.28|v0.1.0-alpha.29)
+                jq -n --arg tag "$3" '{tagName:$tag,assets:[{name:"release-evidence.json"},{name:"checksums.txt"}]}'
+                ;;
+            *) exit 9 ;;
+        esac
         ;;
     'attestation verify')
         signer=njdaniel/conch/.github/workflows/release.yml

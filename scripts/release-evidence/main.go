@@ -49,6 +49,18 @@ func digest(data []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
 }
 
+func releaseClient(ctx context.Context, dir string) runner {
+	bin := os.Getenv("GH")
+	if bin == "" {
+		bin = "gh"
+	}
+	env := cleanEnv(func(key string) bool {
+		return !strings.HasPrefix(key, "GIT_") && key != "GH_HOST" && key != "GH_REPO" && key != "GH_PROMPT_DISABLED"
+	})
+	env = append(env, "GH_HOST=github.com", "GH_PROMPT_DISABLED=1")
+	return runner{ctx: ctx, dir: dir, bin: bin, env: env}
+}
+
 type runner struct {
 	ctx context.Context
 	dir string

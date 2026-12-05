@@ -7,7 +7,9 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -15,16 +17,19 @@ import (
 
 type deploymentObservation struct {
 	tag   string
+	file  string
+	kind  string
 	retry bool
 }
 
 type productionReview struct {
 	instances   []*schema.ReleaseEvidenceInstanceV1
 	deployments map[string]deploymentObservation
+	allUnknown  bool
 }
 
 func productionBaselines(git, gh runner, main, candidate, work string, records []reviewedRecord,
-	history map[string][]reviewCommit, fetchedAt time.Time, out io.Writer) (map[string]string, error) {
+	history map[string][]reviewCommit, fetchedAt time.Time, out io.Writer) (map[string]deploymentObservation, []string, error) {
 	commits := make(map[int]*productionReview)
 	reviewAt := func(order int) *productionReview {
 		if commits[order] == nil {
@@ -35,7 +40,7 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 
 	instances, err := reviewedRecords(git, main, instancesDir, history[instancesDir], fetchedAt, out)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, r := range instances {
 		review := reviewAt(r.order)
@@ -45,7 +50,7 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 	collect := func(records []reviewedRecord) {
 		byCommit := make(map[int]map[string]deploymentObservation)
 		for _, r := range records {
-			instance, observation := observedDeployment(r.doc, candidate)
+			instance, observation := observedDeployment(r.record, candidate)
 			if instance == "" {
 				continue
 			}
@@ -71,8 +76,12 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 		}
 		commits := history[tag]
 		prior, err := reviewedRecords(git, main, tag, commits, fetchedAt, out)
-		if err == nil && len(prior) != 0 && prior[0].doc.Baseline != nil {
-			err = verifySeed(gh, tag, work, prior)
+		if err == nil && len(prior) != 0 {
+			if kindErr := checkPublishedRecordKind(gh, tag, prior[0].record); kindErr != nil {
+				err = evidenceDefect{kindErr}
+			} else if prior[0].doc.Baseline != nil {
+				err = verifySeed(gh, tag, work, prior)
+			}
 		}
 		if err == nil {
 			collect(prior)
@@ -80,24 +89,25 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 		}
 		var defect evidenceDefect
 		if !errors.As(err, &defect) {
-			return nil, err
+			return nil, nil, err
 		}
-		affected, err := instancesNamedIn(git, tag, commits)
+		affected, unnamed, err := instancesNamedIn(git, tag, commits)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if _, err := fmt.Fprintf(out, "Warning: ignoring defective evidence directory for %s: %v\n", tag, defect); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		// A defect invalidates this directory. A later reviewed record in
 		// another directory can restore each affected instance independently.
 		review := reviewAt(commits[len(commits)-1].order)
+		review.allUnknown = review.allUnknown || unnamed
 		for instance := range affected {
 			review.observe(instance, deploymentObservation{})
 		}
 	}
 
-	baselines := make(map[string]string)
+	baselines := make(map[string]deploymentObservation)
 	retired := make(map[string]bool)
 	for _, order := range slices.Sorted(maps.Keys(commits)) {
 		review := commits[order]
@@ -108,7 +118,7 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 			} else {
 				delete(retired, i.Instance)
 				if _, ok := baselines[i.Instance]; !ok {
-					baselines[i.Instance] = ""
+					baselines[i.Instance] = deploymentObservation{}
 				}
 			}
 		}
@@ -117,14 +127,20 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 				continue
 			}
 			if _, ok := baselines[instance]; !ok || !d.retry {
-				baselines[instance] = d.tag
+				baselines[instance] = d
+			}
+		}
+		if review.allUnknown {
+			// Apply after same-commit adds and deployments have identified active instances.
+			for instance := range baselines {
+				baselines[instance] = deploymentObservation{}
 			}
 		}
 	}
 	if len(baselines) == 0 && len(retired) == 0 {
-		return nil, fmt.Errorf("no production instances found in the reviewed instance list or deployment records")
+		return nil, nil, fmt.Errorf("no production instances found in the reviewed instance list or deployment records")
 	}
-	return baselines, nil
+	return baselines, slices.Sorted(maps.Keys(retired)), nil
 }
 
 func (r *productionReview) observe(instance string, next deploymentObservation) {
@@ -134,15 +150,17 @@ func (r *productionReview) observe(instance string, next deploymentObservation) 
 		}
 		if previous.tag != next.tag {
 			// A first-parent commit does not order records in different directories.
-			next.tag = ""
+			next = deploymentObservation{}
 		}
 	}
 	r.deployments[instance] = next
 }
 
-func observedDeployment(doc schema.ReleaseEvidenceV1, candidate string) (string, deploymentObservation) {
+func observedDeployment(r record, candidate string) (string, deploymentObservation) {
+	doc := r.doc
+	observation := deploymentObservation{tag: doc.Tag, file: r.file, kind: doc.Kind}
 	if b := doc.Baseline; b != nil {
-		return b.Instance, deploymentObservation{tag: doc.Tag}
+		return b.Instance, observation
 	}
 	d := doc.Deployment
 	if d == nil || d.Environment != "production" {
@@ -155,34 +173,45 @@ func observedDeployment(doc schema.ReleaseEvidenceV1, candidate string) (string,
 	if d.ToTag == candidate {
 		// Keep the pre-upgrade baseline when rechecking during a rollout.
 		// A retry of the installed candidate establishes no earlier baseline.
-		return d.Instance, deploymentObservation{tag: d.FromTag, retry: d.FromTag == candidate}
+		observation.tag = d.FromTag
+		observation.retry = d.FromTag == candidate
+	} else {
+		observation.tag = d.ToTag
 	}
-	return d.Instance, deploymentObservation{tag: d.ToTag}
+	return d.Instance, observation
 }
 
-func instancesNamedIn(git runner, tag string, history []reviewCommit) (map[string]bool, error) {
+func instancesNamedIn(git runner, tag string, history []reviewCommit) (map[string]bool, bool, error) {
 	affected := make(map[string]bool)
+	unnamed := false
 	for _, commit := range history {
 		// Inspect earlier snapshots too, so rewrites or deletions cannot hide
 		// the instance that an invalidated record used to name.
 		records, err := scanRecords(git, commit.id, tag)
 		var defect evidenceDefect
 		if err != nil && !errors.As(err, &defect) {
-			return nil, err
+			return nil, false, err
 		}
 		for _, r := range records {
-			if d := r.doc.Deployment; d != nil && d.Environment == "production" && d.Instance != "" {
-				affected[d.Instance] = true
+			named := false
+			if d := r.doc.Deployment; d != nil && d.Instance != "" {
+				named = true
+				if d.Environment != "staging" {
+					affected[d.Instance] = true
+				}
 			}
 			if b := r.doc.Baseline; b != nil && b.Instance != "" {
+				named = true
 				affected[b.Instance] = true
 			}
+			unnamed = unnamed || !named
 		}
 	}
-	return affected, nil
+	return affected, unnamed, nil
 }
 
-func verifySeed(gh runner, tag, work string, records []reviewedRecord) error {
+// Call after validating the chain, which forbids mixing seeds and other kinds.
+func checkPublishedRecordKind(gh runner, tag string, first record) error {
 	var release struct {
 		TagName string `json:"tagName"`
 		Assets  []struct {
@@ -190,18 +219,31 @@ func verifySeed(gh runner, tag, work string, records []reviewedRecord) error {
 		} `json:"assets"`
 	}
 	if err := gh.json(&release, "release", "view", tag, "--repo", releaseRepo, "--json", "tagName,assets"); err != nil {
-		return evidenceDefect{fmt.Errorf("seed release %s: %w", tag, err)}
+		return fmt.Errorf("release metadata for %s: %w", tag, err)
 	}
-	hasManifest := false
+	if release.TagName != tag {
+		return fmt.Errorf("release %s has missing or mismatched release metadata", tag)
+	}
+	hasBase, hasManifest := false, false
 	for _, asset := range release.Assets {
-		if asset.Name == baseFile {
-			return evidenceDefect{fmt.Errorf("cannot seed %s: the release has %s", tag, baseFile)}
-		}
+		hasBase = hasBase || asset.Name == baseFile
 		hasManifest = hasManifest || asset.Name == checksumsFile
 	}
-	if release.TagName != tag || !hasManifest {
-		return evidenceDefect{fmt.Errorf("seed release %s has missing or mismatched release metadata", tag)}
+	if hasBase && first.doc.Baseline != nil {
+		return fmt.Errorf("cannot seed %s: the release has %s", tag, baseFile)
 	}
+	if !hasBase && first.doc.Baseline == nil {
+		return fmt.Errorf("%q: release %s has no %s and allows only baseline records", first.file, tag, baseFile)
+	}
+	if !hasBase && !hasManifest {
+		return fmt.Errorf("seed release %s has missing or mismatched release metadata", tag)
+	}
+	return nil
+}
+
+var seedChecksumLine = regexp.MustCompile(`^([a-fA-F0-9]{64})  (.+)$`)
+
+func verifySeed(gh runner, tag, work string, records []reviewedRecord) error {
 	dir, err := os.MkdirTemp(work, "baseline-")
 	if err != nil {
 		return err
@@ -218,13 +260,30 @@ func verifySeed(gh runner, tag, work string, records []reviewedRecord) error {
 	if err != nil {
 		return evidenceDefect{err}
 	}
-	sums, err := parseChecksums(contents)
-	if err != nil {
-		return evidenceDefect{err}
+	// The attestation binds the whole manifest, which can contain legacy asset names.
+	amd64, arm64 := "conchd_"+tag+"_linux_amd64", "conchd_"+tag+"_linux_arm64"
+	sums := map[string]string{amd64: "", arm64: ""}
+	for _, line := range strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n") {
+		fields := seedChecksumLine.FindStringSubmatch(line)
+		if fields == nil {
+			return evidenceDefect{fmt.Errorf("invalid seed checksums.txt entry")}
+		}
+		name := fields[2]
+		if existing, required := sums[name]; required {
+			if existing != "" {
+				return evidenceDefect{fmt.Errorf("duplicate seed checksums.txt asset %q", name)}
+			}
+			sums[name] = strings.ToLower(fields[1])
+		}
+	}
+	for _, name := range []string{amd64, arm64} {
+		if sums[name] == "" {
+			return evidenceDefect{fmt.Errorf("missing seed checksums.txt asset %q", name)}
+		}
 	}
 	for _, r := range records {
 		sum := r.doc.Baseline.ExecutableSHA256
-		if sum != sums["conchd_"+tag+"_linux_amd64"] && sum != sums["conchd_"+tag+"_linux_arm64"] {
+		if sum != sums[amd64] && sum != sums[arm64] {
 			return evidenceDefect{fmt.Errorf("%q executable SHA-256 does not match a conchd in the attested checksums for %s", r.file, tag)}
 		}
 	}

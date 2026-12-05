@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -115,7 +117,16 @@ func TestProductionInstanceList(t *testing.T) {
 	link := f.addRecords("valid")
 	f.writeRecord(4, f.candidateDeployment("records-only", link))
 	f.save("record a deployment to a target outside the list")
-	f.check(t, "")
+	out := f.check(t, "")
+	for _, line := range []string{
+		"Production baseline for alpha: " + previousTag + " (" + evidenceRoot + "/" + previousTag + "/01-deployment.json, kind deployment)",
+		"Production baseline for records-only: " + previousTag + " (" + evidenceRoot + "/" + candidate + "/04-deployment.json, kind deployment)",
+		"Retired production instances: (none)",
+	} {
+		if !strings.Contains(out, line) {
+			t.Fatalf("missing %q from output:\n%s", line, out)
+		}
+	}
 
 	f.writeInstance(4, "pioneer", "add", "2026-12-05T01:00:00Z")
 	f.save("add a production instance with no deployment records")
@@ -124,7 +135,11 @@ func TestProductionInstanceList(t *testing.T) {
 	f.writeInstance(5, "pioneer", "retire", "2026-12-04T01:00:00Z")
 	f.writeInstance(6, "records-only", "retire", "2026-12-04T01:00:00Z")
 	f.save("retire both instances using an earlier operator timestamp")
-	f.check(t, "")
+	out = f.check(t, "")
+	if !strings.Contains(out, "Retired production instances: pioneer, records-only\n") ||
+		strings.Contains(out, "Production baseline for records-only:") {
+		t.Fatalf("incorrect retired instances:\n%s", out)
+	}
 
 	f.writeInstance(7, "records-only", "add", "2026-12-04T01:00:00Z")
 	f.save("restore an instance to production")
@@ -195,7 +210,7 @@ func TestInstanceHygiene(t *testing.T) {
 }
 
 func TestDefectiveDirectoryRecovery(t *testing.T) {
-	for _, change := range []string{"broken chain", "deleted directory", "malformed replacement", "duplicate field"} {
+	for _, change := range []string{"broken chain", "deleted directory", "duplicate field", "nested record"} {
 		t.Run(change, func(t *testing.T) {
 			f := newFixture(t, "valid")
 			link := f.addRecords("valid")
@@ -211,11 +226,11 @@ func TestDefectiveDirectoryRecovery(t *testing.T) {
 				f.writeRecord(2, d)
 			case "deleted directory":
 				f.gitRun("rm", "--", file)
-			case "malformed replacement":
-				put(t, filepath.Join(f.git.dir, file), []byte("{broken JSON"), 0o644)
 			case "duplicate field":
 				put(t, filepath.Join(f.git.dir, file), []byte(`{"kind":"deployment","deployment":
 					{"environment":"production","instance":"opctl","result":"ok","result":"ok"}}`), 0o644)
+			case "nested record":
+				putJSON(t, filepath.Join(f.git.dir, evidenceRoot, olderTag, "nested", "02-deployment.json"), d)
 			}
 			f.save(change)
 			out := f.check(t, "production instance opctl has no confirmed deployment baseline")
@@ -230,6 +245,73 @@ func TestDefectiveDirectoryRecovery(t *testing.T) {
 	}
 }
 
+func TestDefectiveDirectoryWithUnnamedRecord(t *testing.T) {
+	for _, shape := range []string{"array", "oversize", "misspelled instance", "mis-cased instance", "unparsable"} {
+		t.Run(shape, func(t *testing.T) {
+			f := newFixture(t, "valid")
+			link := f.addRecords("valid")
+			d := f.olderDeployment()
+			d.Prev = f.writeRecord(1, d)
+			f.save("record named deployment")
+			data, err := json.Marshal(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch shape {
+			case "array":
+				data = fmt.Appendf(nil, "[%s]", data)
+			case "oversize":
+				data = append(data, bytes.Repeat([]byte(" "), schema.ReleaseEvidenceMaxBytes)...)
+			case "misspelled instance":
+				data = bytes.ReplaceAll(data, []byte(`"instance"`), []byte(`"instnace"`))
+			case "mis-cased instance":
+				data = bytes.ReplaceAll(data, []byte(`"instance"`), []byte(`"Instance"`))
+			case "unparsable":
+				data = []byte("{broken JSON")
+			}
+			file := filepath.Join(evidenceRoot, olderTag, "02-deployment.json")
+			put(t, filepath.Join(f.git.dir, file), data, 0o644)
+			f.save("append unnamed deployment")
+			f.check(t, "production instance alpha has no confirmed deployment baseline")
+			f.gitRun("rm", "--", file)
+			f.save("remove the unnamed deployment")
+			f.check(t, "production instance alpha has no confirmed deployment baseline")
+
+			link = f.writeRecord(4, f.candidateDeployment("alpha", link))
+			f.save("confirm the first baseline again")
+			f.check(t, "production instance conch has no confirmed deployment baseline")
+			link = f.writeRecord(5, f.candidateDeployment("conch", link))
+			f.save("confirm the second baseline again")
+			f.check(t, "production instance opctl has no confirmed deployment baseline")
+			f.writeRecord(6, f.candidateDeployment("opctl", link))
+			f.save("confirm the last baseline again")
+			f.check(t, "")
+		})
+	}
+}
+
+func TestPreEvidenceTagRefusesDeployment(t *testing.T) {
+	f := newFixture(t, "valid")
+	f.gitRun("tag", seedTag, olderTag)
+	f.addRecords("valid")
+	putJSON(t, filepath.Join(f.root, "seed", "release.json"), map[string]any{
+		"tagName": seedTag, "assets": []map[string]string{{"name": checksumsFile}},
+	})
+	d := f.olderDeployment()
+	d.Tag, d.Deployment.ToTag = seedTag, seedTag
+	base := f.gitRun("rev-parse", "HEAD")
+	f.writeRecord(1, d)
+	f.save("append deployment to a pre-evidence tag")
+	want := "allows only baseline records"
+	if err := run(t.Context(), []string{"hygiene", f.git.dir, base, "HEAD"}, nil); err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("hygiene did not refuse deployment record: %v", err)
+	}
+	out := f.check(t, "production instance opctl has no confirmed deployment baseline")
+	if !strings.Contains(out, want) {
+		t.Fatalf("missing pre-evidence kind refusal:\n%s", out)
+	}
+}
+
 func TestFirstUseSeed(t *testing.T) {
 	for _, tc := range []struct{ mode, warning string }{
 		{"seed-valid", ""},
@@ -237,6 +319,10 @@ func TestFirstUseSeed(t *testing.T) {
 		{"seed-wrong-ref", "attestation for checksums.txt"},
 		{"seed-wrong-workflow", "attestation for checksums.txt"},
 		{"seed-wrong-manifest", "checksums.txt SHA-256 does not match"},
+		{"seed-missing-amd64", "missing seed checksums.txt asset"},
+		{"seed-missing-arm64", "missing seed checksums.txt asset"},
+		{"seed-duplicate-amd64", "duplicate seed checksums.txt asset"},
+		{"seed-duplicate-arm64", "duplicate seed checksums.txt asset"},
 		{"seed-wrong-executable", "executable SHA-256 does not match"},
 		{"seed-mismatched-tag", "missing or mismatched release metadata"},
 		{"seed-has-base", "release has release-evidence.json"},
@@ -252,8 +338,24 @@ func TestFirstUseSeed(t *testing.T) {
 			f.check(t, "production instance alpha has no confirmed deployment baseline")
 
 			seed := filepath.Join(f.root, "seed")
-			exe := digest([]byte("old executable"))
-			checksums := []byte(exe + "  conchd_" + seedTag + "_linux_amd64\n")
+			exe := digest([]byte("old amd64 executable"))
+			armExe := digest([]byte("old arm64 executable"))
+			amd64 := exe + "  conchd_" + seedTag + "_linux_amd64\n"
+			arm64 := strings.ToUpper(armExe) + "  conchd_" + seedTag + "_linux_arm64\n"
+			legacyDesktop := digest([]byte("old deb")) + "  conch-desktop_0.1.0~alpha.27_amd64.deb\n"
+			checksums := []byte(legacyDesktop)
+			if tc.mode != "seed-missing-amd64" {
+				checksums = append(checksums, amd64...)
+			}
+			if tc.mode != "seed-missing-arm64" {
+				checksums = append(checksums, arm64...)
+			}
+			switch tc.mode {
+			case "seed-duplicate-amd64":
+				checksums = append(checksums, amd64...)
+			case "seed-duplicate-arm64":
+				checksums = append(checksums, arm64...)
+			}
 			put(t, filepath.Join(seed, checksumsFile), checksums, 0o644)
 			assets := []map[string]string{{"name": checksumsFile}}
 			if tc.mode == "seed-has-base" {
@@ -284,6 +386,9 @@ func TestFirstUseSeed(t *testing.T) {
 				doc := f.record("baseline", link)
 				doc.Tag, doc.CandidateSHA256 = seedTag, manifest
 				doc.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: instance, ExecutableSHA256: exe, Time: "2026-12-02T01:00:00Z"}
+				if i == 1 && tc.mode == "seed-valid" {
+					doc.Baseline.ExecutableSHA256 = armExe
+				}
 				if i == 1 && tc.mode == "seed-mixed" {
 					doc.Kind, doc.Baseline = "migration", nil
 					doc.Migration = &schema.ReleaseEvidenceMigrationV1{PreviousTag: olderTag, Result: "pass"}
@@ -296,7 +401,14 @@ func TestFirstUseSeed(t *testing.T) {
 				if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err != nil {
 					t.Fatal(err)
 				}
-				f.check(t, "")
+				out := f.check(t, "")
+				want := "Production baseline for alpha: " + seedTag + " (" + evidenceRoot + "/" + seedTag + "/01-baseline.json, kind baseline)"
+				if !strings.Contains(out, want) {
+					t.Fatalf("missing seed baseline from output:\n%s", out)
+				}
+				if _, err := parseChecksums([]byte(legacyDesktop)); err == nil {
+					t.Fatal("candidate parser accepted a legacy checksum manifest")
+				}
 			} else {
 				out := f.check(t, "production instance alpha has no confirmed deployment baseline")
 				if !strings.Contains(out, tc.warning) {

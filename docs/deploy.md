@@ -789,6 +789,8 @@ for the P2.8 waiver process.
    workstation, run `conch-server --env production evidence-check <tag>` and
    send Nick the output, including the digest and fetched main commit. Obtain
    his production approval for that digest before the first production upgrade.
+   On success, the output lists each active instance's baseline tag, record
+   path and kind, followed by the retired instances.
    The check needs Go, Git and authenticated `gh` on the workstation. It
    fetches main from GitHub into a temporary repository and checks the
    first-parent history. It verifies the release evidence,
@@ -844,15 +846,18 @@ and still follows commit order.
 
 A defect in the candidate directory or the instance list stops the check.
 A defective historical tag directory leaves the production instances it names
-unknown at that directory's latest change. Keep the old files and review
-fresh records for the affected instances in a valid tag directory. The check
-passes the baseline gate once every active production instance has a confirmed
-baseline.
+unknown at that directory's latest change. If any file in any reviewed
+snapshot of that directory yields no instance name, all instances active at
+that change have unknown baselines. Keep the old files and review fresh
+records for the affected instances in a valid tag directory. The check passes
+the baseline gate once every active production instance has a confirmed baseline.
 
 ### Seed a pre-evidence deployment
 
 Merge the evidence validator update before opening the seed PR. CI runs the
-version of the validator already on the PR's base.
+version of the validator already on the PR's base. Both the PR validator and
+`evidence-check` allow only `baseline` records in directories for releases
+without a published `release-evidence.json`.
 
 1. On the verified droplet, use the environment marker and each instance's
    release pointer to confirm the deployed tag. For a running service verify
@@ -866,7 +871,8 @@ version of the validator already on the PR's base.
    subject to match the filename and bytes, and pin the signer to
    `njdaniel/conch/.github/workflows/release.yml` and the source to
    `refs/tags/<deployed-tag>`. A verifiable checksum attestation is required
-   to seed the tag.
+   to seed the tag. The manifest must list each of the tag's Linux `conchd`
+   assets, `amd64` and `arm64`, exactly once. Other assets may use legacy names.
 3. Add one [baseline record](../pkg/schema/testdata/release-evidence-baseline.v1.json)
    per verified production instance under `releases/evidence/<deployed-tag>/`.
    Set `tag` to the deployed tag and `candidate_sha256` to the hash of its
@@ -908,8 +914,12 @@ checkout on the workstation. Enter each digest measured in step 1.
       any(.[].verificationResult.statement.subject[];
           .name == "checksums.txt" and .digest.sha256 == $sha)
     ' >/dev/null
-  listed=$(awk -v asset="$asset" '$2 == asset { print $1 }' "$work/checksums.txt")
-  [[ $listed =~ ^[0-9a-f]{64}$ ]]
+  for linux_arch in amd64 arm64; do
+    name=conchd_${tag}_linux_$linux_arch
+    sum=$(awk -v name="$name" 'substr($0, 65) == "  " name { print tolower(substr($0, 1, 64)) }' "$work/checksums.txt")
+    [[ $sum =~ ^[0-9a-f]{64}$ ]]
+    if [[ $name == "$asset" ]]; then listed=$sum; fi
+  done
   for instance in alpha conch opctl; do
     read -r -p "Measured SHA-256 for $instance: " measured
     [[ $measured == "$listed" ]]

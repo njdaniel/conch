@@ -27,6 +27,7 @@ type evidenceDefect struct{ error }
 // Read the committed snapshot rather than following paths in a checkout.
 // Return decoded records even if the directory is defective, so the
 // production check can identify which instances the defect affects.
+// Keep an entry for files that cannot be decoded so they can also quarantine.
 func scanRecords(git runner, ref, scope string) ([]record, error) {
 	dir := evidenceRoot + "/" + scope
 	data, err := git.command("ls-tree", "-r", "-t", "-l", "-z", ref, "--", dir)
@@ -45,12 +46,17 @@ func scanRecords(git runner, ref, scope string) ([]record, error) {
 		if !found || path.Dir(file) != dir || len(fields) != 4 || fields[0] != "100644" || fields[1] != "blob" {
 			defects = errors.Join(defects, fmt.Errorf("%q must be a mode 100644 evidence file directly under %s", file, dir))
 		}
+		if found && len(fields) == 4 && fields[1] == "tree" {
+			continue // The recursive listing will account for the files in this directory.
+		}
 		if len(fields) != 4 || fields[1] != "blob" {
+			records = append(records, record{file: file})
 			continue
 		}
 		size, err := strconv.Atoi(fields[3])
 		if err != nil || size <= 0 || size > schema.ReleaseEvidenceMaxBytes {
 			defects = errors.Join(defects, fmt.Errorf("%q exceeds the size limit or is empty", file))
+			records = append(records, record{file: file})
 			continue
 		}
 		contents, err := git.command("cat-file", "blob", fields[2])
@@ -62,9 +68,7 @@ func scanRecords(git runner, ref, scope string) ([]record, error) {
 			defects = errors.Join(defects, fmt.Errorf("%q: %w", file, err))
 			// The strict parser can stop at a shape error before decoding the
 			// instance name. A best-effort decode is only used to quarantine.
-			if doc.Deployment == nil && doc.Baseline == nil {
-				_ = json.Unmarshal(contents, &doc)
-			}
+			doc = quarantineRecord(contents)
 		}
 		records = append(records, record{file, digest(contents), doc})
 	}
@@ -72,6 +76,23 @@ func scanRecords(git runner, ref, scope string) ([]record, error) {
 		return records, evidenceDefect{defects}
 	}
 	return records, nil
+}
+
+func quarantineRecord(contents []byte) schema.ReleaseEvidenceV1 {
+	// JSON fields must match exactly, even for a rejected record.
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(contents, &fields); err != nil {
+		return schema.ReleaseEvidenceV1{}
+	}
+	var doc schema.ReleaseEvidenceV1
+	var deployment, baseline map[string]string
+	if err := json.Unmarshal(fields["deployment"], &deployment); err == nil {
+		doc.Deployment = &schema.ReleaseEvidenceDeploymentV1{Instance: deployment["instance"], Environment: deployment["environment"]}
+	}
+	if err := json.Unmarshal(fields["baseline"], &baseline); err == nil {
+		doc.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: baseline["instance"]}
+	}
+	return doc
 }
 
 func readRecords(git runner, ref, scope string) ([]record, error) {
@@ -219,6 +240,7 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 		}
 		scopes[scope] = true
 	}
+	gh := releaseClient(ctx, ".")
 	for scope := range scopes {
 		records, err := readRecords(git, head, scope)
 		if err != nil {
@@ -226,6 +248,11 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 		}
 		for _, r := range records {
 			if err := checkRecordTime(r, now); err != nil {
+				return err
+			}
+		}
+		if scope != instancesDir && len(records) != 0 {
+			if err := checkPublishedRecordKind(gh, scope, records[0]); err != nil {
 				return err
 			}
 		}
