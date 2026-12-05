@@ -13,7 +13,7 @@ name: Release
 # (v0.1.0-alpha.1) is published at once as a GitHub pre-release, since
 # pushing that tag is itself Nick's sign-off for a test build.
 #
-# Eight jobs, so that nothing is released unless everything built:
+# Nine jobs, so that nothing is released unless everything built:
 #   release      the gates and the Go binaries (unchanged), uploaded as an
 #                artifact. It no longer writes checksums or the release.
 #   desktop-deb  the guard (the tag is HEAD, the tree is clean, the helper's
@@ -25,7 +25,10 @@ name: Release
 #                environment admits only v* tags and has a required reviewer,
 #                and the release certificate is pinned (#2348).
 #   android      the APK, built unsigned, with no environment or secrets.
-#   android-sign after the guard and android, in the `release` environment,
+#   evidence-gates  reads the required main CI results for the tagged commit
+#                before any release approval. It fails closed on hotfix tags
+#                without main CI until P2.8 defines their waiver.
+#   android-sign after the guard, android and evidence-gates, in the `release` environment,
 #                the only job that reads the Android signing key: on a fresh
 #                runner with its own hash-checked apksigner, it signs the
 #                unsigned APK, checks it against the pinned certificate and
@@ -33,7 +36,8 @@ name: Release
 #   attest       the only job with id-token and attestations: write. It
 #                collects the four release artifacts (the signed APK among
 #                them), writes the one checksums.txt over
-#                all of them and attests every file (GitHub artifact
+#                all of them, writes release-evidence.json with the CI results
+#                and attests every file (GitHub artifact
 #                attestations). Before attesting it asserts the exact file
 #                set: the six Go binaries, one .deb, the installer and the APK
 #                for the tag.
@@ -642,6 +646,31 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  evidence-gates:
+    if: github.event_name == 'push'
+    needs: [release, desktop-deb, desktop-windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    permissions:
+      contents: read # read the tag commit and check main ancestry
+      actions: read # read this commit's CI run and exact attempt's jobs
+    outputs:
+      evidence: ${{ steps.gates.outputs.evidence }}
+    steps:
+      - name: refuse release re-runs
+        run: |
+          [[ $GITHUB_RUN_ATTEMPT = 1 ]] || { echo 'release evidence refuses re-runs'; exit 1; }
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: record main CI results
+        id: gates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG_COMMIT=$(git rev-parse HEAD) ./scripts/release-evidence-gates.sh
+
   android-sign:
     # Signs the android job's APK with the release key (#2348). The only job
     # that reads the key, and a job of its own so that nothing the build ran
@@ -655,8 +684,10 @@ jobs:
     # only v* tags, which needs a reviewer's approval, and which holds the
     # secrets (never repository secrets, so no pull request or branch workflow
     # can read them); android-release-guard checks those settings first.
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [android, android-release-guard]
+    # Re-running a failed sign job can reuse earlier successful dependencies.
+    # Skip its environment on a re-run so it never asks for another approval.
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.run_attempt == 1
+    needs: [android, android-release-guard, evidence-gates]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: release
@@ -757,7 +788,7 @@ jobs:
     # and attests them (Q-D6-4). The only job with the two attestation
     # permissions; it needs nothing else but to read this run's artifacts.
     if: github.event_name == 'push'
-    needs: [release, desktop-deb, desktop-windows, android-sign]
+    needs: [release, desktop-deb, desktop-windows, android-sign, evidence-gates]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -769,8 +800,10 @@ jobs:
       - name: collect the artifacts
         env:
           GH_TOKEN: ${{ github.token }}
+          EVIDENCE_GATES: ${{ needs.evidence-gates.outputs.evidence }}
         run: |
           set -euo pipefail
+          [[ $GITHUB_RUN_ATTEMPT = 1 ]] || { echo 'release attestation refuses re-runs'; exit 1; }
           mkdir -p dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name go-dist --dir dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name desktop-deb --dir dist
@@ -816,6 +849,16 @@ jobs:
           (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt checksums.txt && sha256sum -c checksums.txt)
           cat dist/checksums.txt
 
+          # Bind the exact checksums.txt bytes, preserving its per-asset digests.
+          # Create the evidence only after checksums so it is not self-referential.
+          candidate=$(sha256sum < dist/checksums.txt)
+          assets=$(jq -Rn '[inputs | capture("^(?<value>[0-9a-f]{64})  (?<key>[A-Za-z0-9][A-Za-z0-9._-]*)$")] | from_entries' < dist/checksums.txt)
+          jq -n --arg tag "$GITHUB_REF_NAME" --arg digest "${candidate%% *}" \
+            --argjson assets "$assets" --argjson gate "$EVIDENCE_GATES" '
+            {type: "release-evidence", version: 1, kind: "base", tag: $tag,
+             candidate_sha256: $digest, base: ($gate + {assets: $assets})}
+          ' > dist/release-evidence.json
+
       # A new Action (#1598; Nick signs it off in the PR): GitHub-owned,
       # pinned by full commit SHA. Verify a download as the header says: with
       # --signer-workflow and --source-ref, so only this workflow, run for the
@@ -848,18 +891,30 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ $GITHUB_RUN_ATTEMPT = 1 ]] || { echo 'release publication refuses re-runs'; exit 1; }
           mkdir -p dist
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name release-files --dir dist
-          (cd dist && sha256sum -c checksums.txt)
-          # The converse of `sha256sum -c`: every file in dist, and nothing
-          # but files, is listed in checksums.txt (which does not list itself).
+          # Every file in dist, except the two manifests, is listed in
+          # checksums.txt. Reconstruct the listing from those exact files
+          # before handing any of its paths to sha256sum -c.
           if [ -n "$(find dist -mindepth 1 ! -type f)" ]; then echo "dist holds a non-file"; find dist; exit 1; fi
-          listed=$(sed 's/^[0-9a-f]* [ *]//' dist/checksums.txt)
+          files=()
           for f in dist/*; do
             name=${f#dist/}
-            [ "$name" = checksums.txt ] && continue
-            printf '%s\n' "$listed" | grep -qxF -- "$name" || { echo "$name is not listed in checksums.txt"; exit 1; }
+            case "$name" in
+              checksums.txt|release-evidence.json) continue ;;
+            esac
+            files+=("$name")
           done
+          if ! (cd dist && sha256sum -- "${files[@]}" | cmp -s - checksums.txt); then
+            echo 'release files do not match the exact checksums.txt listing'; exit 1
+          fi
+          (cd dist && sha256sum -c --strict checksums.txt)
+          candidate=$(sha256sum < dist/checksums.txt)
+          jq -es --arg tag "$GITHUB_REF_NAME" --arg digest "${candidate%% *}" '
+            length == 1 and (.[0] | .type == "release-evidence" and .version == 1 and .kind == "base" and
+            .tag == $tag and .candidate_sha256 == $digest)
+          ' dist/release-evidence.json >/dev/null
 
       # The release is created only from files whose attestation can be
       # retrieved and that this workflow signed for this tag.

@@ -1,0 +1,16 @@
+{
+  "type": "release-evidence",
+  "version": 1,
+  "kind": "smoke",
+  "tag": "v0.1.0-alpha.30",
+  "candidate_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "prev": "2222222222222222222222222222222222222222222222222222222222222222",
+  "smoke": {
+    "healthz": "pass",
+    "desktop_sign_in": "pass",
+    "message": "pass",
+    "voice": "pass",
+    "mcp": "pass",
+    "previous_desktop": "exact-tag-refused"
+  }
+}

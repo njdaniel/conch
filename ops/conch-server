@@ -7,7 +7,8 @@
 #   conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups]
 #                    [--scripts-ref <ref>]
 #   conch-server --env staging|production list
-#   conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>]
+#   conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>] [--candidate-sha256 <sha256>]
+#   conch-server --env production evidence-check <tag>
 #   conch-server --env staging|production sync [--scripts-ref <ref>]
 #
 # new: selects an installed release and syncs the droplet's scripts when it
@@ -28,7 +29,9 @@
 # deletes the A and AAAA records of <name> that point at the droplet.
 # list: list-instances.sh. upgrade: verify the target executable's GitHub
 # attestation here, then give its digest to conch-upgrade.sh with each selected
-# instance (all instances when no names are given).
+# instance (all instances when no names are given). With --candidate-sha256,
+# also bind that executable to the approved candidate's attested checksums.txt.
+# evidence-check: verify the candidate and reviewed evidence before approval.
 # sync: the droplet's scripts and migration unit in /opt/conch/bin come from
 # the tag shared by every instance, or an explicit reviewed ref, using
 # `git show <ref>:ops/deploy/<file>` in this checkout. A file is
@@ -76,7 +79,8 @@ usage() {
 usage: conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--release <tag>] [--yes] [--scripts-ref <ref>]
        conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups] [--scripts-ref <ref>]
        conch-server --env staging|production list
-       conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>]
+       conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>] [--candidate-sha256 <sha256>]
+       conch-server --env production evidence-check <tag>
        conch-server --env staging|production sync [--scripts-ref <ref>]
 EOF
     exit 2
@@ -609,39 +613,61 @@ cmd_list() {
 
 # Keep the verifier and its GitHub credentials on the workstation. The
 # directory and everything gh downloads are private to this invocation.
-verified_release_sha256() (
-    local gh_cmd=$1 tag=$2 asset=$3 digest
+verified_release_subject() {
+    local gh_cmd=$1 tag=$2 asset=$3 path=$4 digest=$5
     local release_repo=njdaniel/conch
+    "$gh_cmd" attestation verify "$path/$asset" --repo "$release_repo" \
+        --signer-workflow "$release_repo/.github/workflows/release.yml" \
+        --source-ref "refs/tags/$tag" --format json >"$path/attestation.json" ||
+        die "could not verify the release attestation for $asset"
+    # Both the name and the digest must belong to the same verified subject.
+    jq -e --arg asset "$asset" --arg sha "$digest" '
+        any(.[].verificationResult.statement.subject[]; .name == $asset and .digest.sha256 == $sha)
+    ' "$path/attestation.json" >/dev/null || die "no verified attestation subject matches $asset and its SHA-256"
+}
+
+verified_release_sha256() (
+    local gh_cmd=$1 tag=$2 asset=$3 approved_candidate=${4:-} digest candidate verify_dir
+    local release_repo=njdaniel/conch
+    local -a patterns=(--pattern "$asset")
+    if [[ -n $approved_candidate ]]; then patterns+=(--pattern checksums.txt); fi
     verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/conch-verify.XXXXXX") || die "could not make a private directory for release verification"
     trap 'rm -rf -- "$verify_dir"' EXIT
     chmod 0700 "$verify_dir" || die "could not protect the release verification directory"
     export GH_HOST=github.com GH_PROMPT_DISABLED=1
-    "$gh_cmd" release download "$tag" --repo "$release_repo" --pattern "$asset" --dir "$verify_dir" >&2 ||
+    "$gh_cmd" release download "$tag" --repo "$release_repo" "${patterns[@]}" --dir "$verify_dir" >&2 ||
         die "could not download $asset with gh"
     [[ -f $verify_dir/$asset && ! -L $verify_dir/$asset ]] || die "gh did not download $asset"
     digest=$(sha256sum <"$verify_dir/$asset") || die "could not hash $asset"
     digest=${digest%% *}
     [[ $digest =~ ^[0-9a-f]{64}$ ]] || die "could not read the SHA-256 of $asset"
-    "$gh_cmd" attestation verify "$verify_dir/$asset" --repo "$release_repo" \
-        --signer-workflow "$release_repo/.github/workflows/release.yml" \
-        --source-ref "refs/tags/$tag" --format json >"$verify_dir/attestation.json" ||
-        die "could not verify the release attestation for $asset"
-    # Both the name and the digest must belong to the same verified subject.
-    jq -e --arg asset "$asset" --arg sha "$digest" '
-        any(.[].verificationResult.statement.subject[]; .name == $asset and .digest.sha256 == $sha)
-    ' "$verify_dir/attestation.json" >/dev/null || die "no verified attestation subject matches $asset and its SHA-256"
+    verified_release_subject "$gh_cmd" "$tag" "$asset" "$verify_dir" "$digest"
+    if [[ -n $approved_candidate ]]; then
+        [[ -f $verify_dir/checksums.txt && ! -L $verify_dir/checksums.txt ]] ||
+            die "gh did not download checksums.txt"
+        candidate=$(sha256sum <"$verify_dir/checksums.txt") || die "could not hash checksums.txt"
+        [[ ${candidate%% *} = "$approved_candidate" ]] || die "checksums.txt does not match the approved candidate SHA-256"
+        verified_release_subject "$gh_cmd" "$tag" checksums.txt "$verify_dir" "$approved_candidate"
+        grep -qxF -- "$digest  $asset" "$verify_dir/checksums.txt" ||
+            die "$asset does not match the approved candidate's checksums.txt"
+    fi
     printf '%s\n' "$digest"
 )
 
 cmd_upgrade() {
     [ $# -ge 1 ] || usage
-    local tag=$1 gh_cmd=${GH:-gh} machine arch digest operator name
+    local tag=$1 gh_cmd=${GH:-gh} machine arch digest operator name approved_candidate=""
     local -a selected=() protocol=()
     shift
     valid_tag "$tag" || die "bad tag '$tag'" 2
     while [ $# -gt 0 ]; do
         case "$1" in
             --scripts-ref) [[ $# -ge 2 && -n $2 ]] || usage; scripts_ref=$2; shift 2; continue ;;
+            --candidate-sha256)
+                [[ $# -ge 2 && -z $approved_candidate && $2 =~ ^[0-9a-f]{64}$ ]] || usage
+                approved_candidate=$2
+                shift 2
+                continue ;;
         esac
         name=$1
         if ! valid_name "$name" || reserved "$name"; then die "bad instance name '$name'" 2; fi
@@ -663,7 +689,7 @@ cmd_upgrade() {
         aarch64 | arm64) arch=arm64 ;;
         *) die "no Linux release for droplet architecture '$machine'" ;;
     esac
-    digest=$(verified_release_sha256 "$gh_cmd" "$tag" "conchd_${tag}_linux_$arch") || exit 1
+    digest=$(verified_release_sha256 "$gh_cmd" "$tag" "conchd_${tag}_linux_$arch" "$approved_candidate") || exit 1
     sync_scripts
     if [ "${#selected[@]}" -eq 0 ]; then
         droplet_names
@@ -702,7 +728,7 @@ while [ $# -gt 0 ]; do
             [[ $# -ge 2 && -z $environment ]] || usage
             case "$2" in staging | production) environment=$2 ;; *) usage ;; esac
             shift 2 ;;
-        --operator-totp | --operator | --port | --release | --scripts-ref)
+        --operator-totp | --operator | --port | --release | --scripts-ref | --candidate-sha256)
             [[ $# -ge 2 && $2 != --env ]] || usage
             args+=("$1" "$2")
             shift 2 ;;
@@ -712,6 +738,14 @@ done
 [[ -n $environment && ${#args[@]} -gt 0 ]] || usage
 command=${args[0]}
 set -- "${args[@]:1}"
+
+if [[ $command = evidence-check ]]; then
+    [[ $environment = production && $# -eq 1 ]] || usage
+    # A reviewed checkout and authenticated gh are enough. No droplet
+    # configuration or SSH connection is opened for the promotion check.
+    cd "$here/.."
+    exec go run ./scripts/release-evidence check "$1"
+fi
 
 # One SSH connection for the whole run (issue #927): the droplet's firewall
 # limits ssh (ufw LIMIT refuses a sixth connection within 30 seconds), and a

@@ -1094,6 +1094,27 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: release evidence
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ $EVENT = pull_request ]]; then
+            # The checkout starts shallow. Use the PR merge commit and its base,
+            # then run the base's validator against the merge commit's Git tree.
+            git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+            base=$(git rev-parse HEAD^1)
+            if ! git diff --quiet "$base" "$GITHUB_SHA" -- releases/evidence; then
+              validator=$(mktemp -d)
+              trap 'rm -rf -- "$validator"' EXIT
+              git archive "$base" go.mod pkg/schema scripts/release-evidence | tar -x -C "$validator"
+              (cd "$validator" && GOWORK=off go run ./scripts/release-evidence hygiene "$GITHUB_WORKSPACE" "$base" "$GITHUB_SHA")
+            fi
+          fi
+          ./scripts/release-evidence-workflow-check.sh
+          ./scripts/release-evidence-workflow-check.sh --self-test
+          ./scripts/release-evidence-gates-test.sh
+
       # No tracked text file may hold a bidi control, a line or paragraph
       # separator, or a control character other than tab, LF and CR (#244).
       # The script's own test runs first. The CI apt helper's stub test

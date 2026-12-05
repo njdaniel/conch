@@ -1,0 +1,53 @@
+{
+  "type": "release-evidence",
+  "version": 1,
+  "kind": "base",
+  "tag": "v0.1.0-alpha.30",
+  "candidate_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "base": {
+    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "assets": {
+      "conch-desktop_0.1.0.alpha.30_amd64.deb": "5555555555555555555555555555555555555555555555555555555555555555",
+      "conch_v0.1.0-alpha.30_linux_amd64": "3333333333333333333333333333333333333333333333333333333333333333",
+      "conchd_v0.1.0-alpha.30_linux_amd64": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "ci": {
+      "run_id": 100,
+      "run_attempt": 1,
+      "results": {
+        "check": {
+          "job_id": 200,
+          "conclusion": "success"
+        },
+        "desktop-smoke": {
+          "job_id": 201,
+          "conclusion": "success"
+        },
+        "dogfood-check": {
+          "job_id": 202,
+          "conclusion": "success"
+        },
+        "p2-hardening-check": {
+          "job_id": 203,
+          "conclusion": "success"
+        },
+        "p3-local-check": {
+          "job_id": 204,
+          "conclusion": "success"
+        },
+        "web-e2e (1/3)": {
+          "job_id": 205,
+          "conclusion": "success"
+        },
+        "web-e2e (2/3)": {
+          "job_id": 206,
+          "conclusion": "success"
+        },
+        "web-e2e (3/3)": {
+          "job_id": 207,
+          "conclusion": "success"
+        }
+      }
+    }
+  }
+}

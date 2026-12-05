@@ -2018,12 +2018,20 @@ printf '%s\n' "$*" >>"$w/gh.calls"
 [[ $4 = --repo && $5 = njdaniel/conch && $GH_HOST = github.com ]] || exit 9
 case "$1 $2" in
     "release download")
-        [[ $# -eq 9 && $3 = v0.0.9 && $6 = --pattern && $7 = "conchd_${3}_linux_"* && $8 = --dir ]] || exit 9
-        [ "$(stat -c %a -- "$9")" = 700 ] || exit 9
-        printf '%s\n' "$9" >>"$w/gh.dirs"
+        [[ $3 = v0.0.9 && $6 = --pattern && $7 = "conchd_${3}_linux_"* ]] || exit 9
+        tag=$3 asset=$7
+        shift 7
+        manifest=
+        if [[ $# -eq 4 && $1 = --pattern && $2 = checksums.txt ]]; then
+            manifest=$w/approved-checksums.txt
+            shift 2
+        fi
+        [[ $# -eq 2 && $1 = --dir && "$(stat -c %a -- "$2")" = 700 ]] || exit 9
+        printf '%s\n' "$2" >>"$w/gh.dirs"
         file=$w/bin/conchd-v0.0.2
-        [ "$mode" != altered ] || file=$w/release/$3/$7
-        cp -- "$file" "$9/$7"
+        [ "$mode" != altered ] || file=$w/release/$tag/$asset
+        cp -- "$file" "$2/$asset"
+        if [[ -n $manifest ]]; then cp -- "$manifest" "$2/checksums.txt"; fi
         ;;
     "attestation verify")
         [[ $# -eq 11 && $6 = --signer-workflow && $8 = --source-ref && ${10} = --format && ${11} = json ]] || exit 9
@@ -2034,8 +2042,11 @@ case "$1 $2" in
             wrong-ref) ref=refs/tags/v0.0.8 ;;
             unavailable) exit 1 ;;
         esac
-        [[ $7 = "$signer" && $9 = "$ref" ]] && cmp -s -- "$3" "$w/bin/conchd-v0.0.2" || exit 1
+        [[ $7 = "$signer" && $9 = "$ref" ]] || exit 1
         asset=${3##*/}
+        file=$w/bin/conchd-v0.0.2
+        if [[ $asset = checksums.txt ]]; then file=$w/approved-checksums.txt; fi
+        cmp -s -- "$3" "$file" || exit 1
         subject=$asset
         digest=$(sha256sum <"$3")
         if [ "$mode" = wrong-subject ]; then subject=other-"$asset"; fi
@@ -2430,6 +2441,26 @@ grep -q 'does not match the supplied SHA-256' "$work/cs-up.out" &&
     cmp -s "$deploy/conch-upgrade.sh" "$work/remote-bin/conch-upgrade.sh" ||
     fail "named upgrade did not replace the legacy script before using the verified digest: $(cat "$work/cs-up.out")"
 no_deployment_changes
+printf '%s  %s\n' "$upgrade_sha" "conchd_v0.0.9_linux_$arch" >"$work/approved-checksums.txt"
+approved_candidate=$(sha256sum <"$work/approved-checksums.txt")
+approved_candidate=${approved_candidate%% *}
+: >"$work/ssh.calls"
+if cs upgrade v0.0.9 beta --candidate-sha256 "$(printf '%064d' 0)" >"$work/cs-up.out" 2>&1; then
+    fail "promotion accepted a different manifest digest"
+fi
+grep -qF 'does not match the approved candidate SHA-256' "$work/cs-up.out" &&
+    ! grep -qF 'conch-upgrade.sh' "$work/ssh.calls" ||
+    fail "promotion passed an unapproved manifest: $(cat "$work/cs-up.out")"
+if cs upgrade v0.0.9 beta --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then
+    fail "promotion accepted an altered binary on the droplet"
+fi
+grep -qF 'does not match the supplied SHA-256' "$work/cs-up.out" &&
+    grep -qF 'attestation verify' "$work/gh.calls" &&
+    grep -Eq 'attestation verify .*checksums.txt --repo njdaniel/conch' "$work/gh.calls" ||
+    fail "promotion did not pass the digest bound to the approved manifest: $(cat "$work/cs-up.out")"
+no_deployment_changes
+ok "conch-server: production promotion binds the attested executable to the approved candidate digest"
+
 while IFS= read -r dir; do
     [ ! -e "$dir" ] || fail "the workstation left behind the attestation directory $dir"
 done <"$work/gh.dirs"

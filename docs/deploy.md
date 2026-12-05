@@ -751,21 +751,88 @@ The droplet appends one JSON line per instance to the root-owned, mode-0600 `/op
 
 If the journal cannot be opened, rollback warns and proceeds without recording the attempt. If an append fails after an instance has restarted, the script warns, continues restarting and checking the remaining instances, and exits non-zero at the end.
 
+### Promotion evidence
+
+The candidate is the published tag and the SHA-256 of its exact `checksums.txt`
+bytes. The release workflow attests `release-evidence.json`, `checksums.txt`
+and the release files. The base evidence binds the tag and commit to the candidate
+digest, the per-file digests and the required main CI run, attempt and jobs.
+The workflow reads CI before the one release approval on `android-sign`.
+Tag a new version if the release run fails. Hotfix tags without main CI wait
+for the P2.8 waiver process.
+
+1. Deploy the published tag to staging with the P2.2 workstation verification.
+   Record the `/healthz` version and database check, desktop sign-in, message,
+   voice and authenticated MCP smoke as fixed pass or fail values. Try the
+   previous published desktop and record its exact-tag refusal as expected
+   until #2147 step 3b.
+2. Run `compat-matrix.yml` on the tag after publication. Use that tag for
+   both the workflow ref and the `candidate` input and leave `previous`
+   empty. The verifier reads the run and its `compat-evidence.json` and
+   requires both CLI/server directions against the two most recent published
+   predecessors, including prereleases. If the artifact expires, run the
+   matrix again and append a record with the new run ID.
+3. Rehearse migration from the previous published release on a disposable copy
+   of the off-site archive. Record the result. Use `schema-unchanged` only
+   when `internal/server/store/migrations.lock` is byte-identical at both
+   release tags. The verifier compares the committed files.
+4. Merge the records through a reviewed PR. From a reviewed checkout on the
+   workstation, run `conch-server --env production evidence-check <tag>` and
+   send Nick the output, including the digest and fetched main commit. Obtain
+   his production approval for that digest before the first production upgrade.
+   The check needs Go, Git and authenticated `gh` on the workstation. It
+   fetches main from GitHub into a temporary repository and verifies every
+   record against its first-parent history. It verifies the release evidence,
+   checksum manifest, matching Linux desktop and candidate matrix binaries
+   against the release workflow and tag.
+
+Place records under `releases/evidence/<tag>/NN-<kind>.json`, starting at
+`01`. Use the [v1 fixtures](../pkg/schema/testdata/) for the closed
+`matrix`, `smoke`, `migration` and `deployment` shapes. Set
+`candidate_sha256` to the SHA-256 of the published `checksums.txt`. Set
+`prev` to the SHA-256 of the exact preceding file bytes, starting with the
+published `release-evidence.json`. Add files at mode 100644 and keep each
+within 16 KiB. Append a new record when a check is repeated. The promotion
+check uses the latest matrix, smoke and migration records and verifies the
+whole chain.
+
+As staging and production deploy, append a deployment record for each outcome
+from `/opt/conch/state/deploys.jsonl`. Copy only the environment, instance,
+from and to tags, executable SHA-256, result and timestamp (as `time`).
+Use `workstation` in the public operator field. Keep the raw journal, login,
+backup details, credentials and smoke output on the workstation or droplet.
+A rollback record goes under the candidate it rolled back from. These records
+are reviewed claims merged into main. Their chain and Git history establish
+what was merged. The release attestation establishes the CI base and release
+bytes. Appending records leaves the published assets byte-identical.
+
 ### Production canary rollout
 
-Use the same tag on `conch`, then `opctl`, then `alpha`. Leave at least 24 hours between successful deployments and stop the rollout if any check fails.
+Use the same tag and approved candidate digest on `conch`, then `opctl`,
+then `alpha`. Leave at least 24 hours between successful deployments and
+stop the rollout if any check fails.
 
-Before each deployment, confirm that backup timers are healthy and that a fresh, successful off-site backup exists for each production instance (step 8). Check that the matching desktop build is published and that the AI admin’s MCP client is current and can connect. For a release with a migration, rehearse it using a disposable copy of the off-site archive before production.
+Before each deployment, confirm that backup timers are healthy and that a
+fresh, successful off-site backup exists for each production instance (step 8).
+Confirm the AI admin’s MCP client is current and can connect. Use the digest
+Nick approved in the promotion check. The workstation verifies that the
+attested `checksums.txt` still has that digest and that the target executable
+matches both the manifest and its own attestation.
 
 ```sh
-conch-server --env production upgrade <tag> conch
+conch-server --env production upgrade <tag> conch --candidate-sha256 <approved-digest>
 # Wait at least 24 hours after conch passes its checks.
-conch-server --env production upgrade <tag> opctl --scripts-ref <reviewed-ref>
+conch-server --env production upgrade <tag> opctl --scripts-ref <reviewed-ref> --candidate-sha256 <approved-digest>
 # Wait at least 24 hours after opctl passes its checks.
-conch-server --env production upgrade <tag> alpha --scripts-ref <reviewed-ref>
+conch-server --env production upgrade <tag> alpha --scripts-ref <reviewed-ref> --candidate-sha256 <approved-digest>
 ```
 
-After each deployment, record the instance, tag, time and results in the release issue. Capture `/healthz` with the expected `version` and `db: ok`. Sign in with the published desktop, send a message and join voice. Make one authenticated MCP call as the AI admin and record the tool and outcome. Keep credentials out of the record. Review these results before promoting to the next instance.
+After each deployment, append the public journal record through a reviewed PR.
+Capture `/healthz` with the expected `version` and `db: ok`. Sign in with the
+published desktop, send a message and join voice. Make one authenticated MCP
+call as the AI admin and record the tool and outcome in the release issue.
+Keep credentials out of the record. Review these results before promoting to
+the next instance.
 
 ### Roll back one instance
 
