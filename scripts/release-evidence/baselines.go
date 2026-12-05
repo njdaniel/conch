@@ -77,11 +77,7 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 		commits := history[tag]
 		prior, err := reviewedRecords(git, main, tag, commits, fetchedAt, out)
 		if err == nil && len(prior) != 0 {
-			if kindErr := checkPublishedRecordKind(gh, tag, prior[0].record); kindErr != nil {
-				err = evidenceDefect{kindErr}
-			} else if prior[0].doc.Baseline != nil {
-				err = verifySeed(gh, tag, work, prior)
-			}
+			err = verifyPriorDirectory(git, gh, main, tag, work, prior)
 		}
 		if err == nil {
 			collect(prior)
@@ -99,7 +95,7 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 			return nil, nil, err
 		}
 		// A defect invalidates this directory. A later reviewed record in
-		// another directory can restore each affected instance independently.
+		// a valid directory can restore each affected instance independently.
 		review := reviewAt(commits[len(commits)-1].order)
 		review.allUnknown = review.allUnknown || unnamed
 		for instance := range affected {
@@ -193,6 +189,9 @@ func instancesNamedIn(git runner, tag string, history []reviewCommit) (map[strin
 			return nil, false, err
 		}
 		for _, r := range records {
+			if r.doc.Matrix != nil || r.doc.Smoke != nil || r.doc.Migration != nil {
+				continue // Only the strict parser can identify these non-instance records.
+			}
 			named := false
 			if d := r.doc.Deployment; d != nil && d.Instance != "" {
 				named = true
@@ -210,55 +209,33 @@ func instancesNamedIn(git runner, tag string, history []reviewCommit) (map[strin
 	return affected, unnamed, nil
 }
 
-// Call after validating the chain, which forbids mixing seeds and other kinds.
-func checkPublishedRecordKind(gh runner, tag string, first record) error {
-	var release struct {
-		TagName string `json:"tagName"`
-		Assets  []struct {
-			Name string `json:"name"`
-		} `json:"assets"`
+func verifyPriorDirectory(git, gh runner, main, tag, work string, records []reviewedRecord) error {
+	dir, err := os.MkdirTemp(work, "prior-")
+	if err != nil {
+		return err
 	}
-	if err := gh.json(&release, "release", "view", tag, "--repo", releaseRepo, "--json", "tagName,assets"); err != nil {
-		return fmt.Errorf("release metadata for %s: %w", tag, err)
+	defer func() { _ = os.RemoveAll(dir) }()
+	base, err := verifyPublishedRoot(gh, tag, dir, records[0].record)
+	if err != nil {
+		return evidenceDefect{err}
 	}
-	if release.TagName != tag {
-		return fmt.Errorf("release %s has missing or mismatched release metadata", tag)
+	if base.Base == nil {
+		err = verifySeed(dir, tag, records)
+	} else {
+		err = verifyBaseCommit(git, main, base)
 	}
-	hasBase, hasManifest := false, false
-	for _, asset := range release.Assets {
-		hasBase = hasBase || asset.Name == baseFile
-		hasManifest = hasManifest || asset.Name == checksumsFile
-	}
-	if hasBase && first.doc.Baseline != nil {
-		return fmt.Errorf("cannot seed %s: the release has %s", tag, baseFile)
-	}
-	if !hasBase && first.doc.Baseline == nil {
-		return fmt.Errorf("%q: release %s has no %s and allows only baseline records", first.file, tag, baseFile)
-	}
-	if !hasBase && !hasManifest {
-		return fmt.Errorf("seed release %s has missing or mismatched release metadata", tag)
+	if err != nil {
+		return evidenceDefect{err}
 	}
 	return nil
 }
 
 var seedChecksumLine = regexp.MustCompile(`^([a-fA-F0-9]{64})  (.+)$`)
 
-func verifySeed(gh runner, tag, work string, records []reviewedRecord) error {
-	dir, err := os.MkdirTemp(work, "baseline-")
+func verifySeed(dir, tag string, records []reviewedRecord) error {
+	contents, err := readLimited(filepath.Join(dir, checksumsFile), schema.ReleaseEvidenceMaxBytes)
 	if err != nil {
 		return err
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-	if err := downloadAssets(gh, tag, dir, checksumsFile); err != nil {
-		return evidenceDefect{err}
-	}
-	checksums := filepath.Join(dir, checksumsFile)
-	if _, err := verifyAsset(gh, tag, checksums, records[0].doc.CandidateSHA256); err != nil {
-		return evidenceDefect{err}
-	}
-	contents, err := readLimited(checksums, schema.ReleaseEvidenceMaxBytes)
-	if err != nil {
-		return evidenceDefect{err}
 	}
 	// The attestation binds the whole manifest, which can contain legacy asset names.
 	amd64, arm64 := "conchd_"+tag+"_linux_amd64", "conchd_"+tag+"_linux_arm64"
@@ -266,25 +243,25 @@ func verifySeed(gh runner, tag, work string, records []reviewedRecord) error {
 	for _, line := range strings.Split(strings.TrimSuffix(string(contents), "\n"), "\n") {
 		fields := seedChecksumLine.FindStringSubmatch(line)
 		if fields == nil {
-			return evidenceDefect{fmt.Errorf("invalid seed checksums.txt entry")}
+			return fmt.Errorf("invalid seed checksums.txt entry")
 		}
 		name := fields[2]
 		if existing, required := sums[name]; required {
 			if existing != "" {
-				return evidenceDefect{fmt.Errorf("duplicate seed checksums.txt asset %q", name)}
+				return fmt.Errorf("duplicate seed checksums.txt asset %q", name)
 			}
 			sums[name] = strings.ToLower(fields[1])
 		}
 	}
 	for _, name := range []string{amd64, arm64} {
 		if sums[name] == "" {
-			return evidenceDefect{fmt.Errorf("missing seed checksums.txt asset %q", name)}
+			return fmt.Errorf("missing seed checksums.txt asset %q", name)
 		}
 	}
 	for _, r := range records {
 		sum := r.doc.Baseline.ExecutableSHA256
 		if sum != sums[amd64] && sum != sums[arm64] {
-			return evidenceDefect{fmt.Errorf("%q executable SHA-256 does not match a conchd in the attested checksums for %s", r.file, tag)}
+			return fmt.Errorf("%q executable SHA-256 does not match a conchd in the attested checksums for %s", r.file, tag)
 		}
 	}
 	return nil

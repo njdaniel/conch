@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path"
 	"slices"
 	"strconv"
@@ -120,7 +121,6 @@ func validateRecordChain(records []record, scope string) error {
 		return strings.Compare(x, y)
 	})
 	prevs := make(map[string]bool)
-	seeded := make(map[string]bool)
 	for i, r := range records {
 		if scope == instancesDir {
 			if r.doc.Instance == nil || path.Base(r.file) != fmt.Sprintf("%02d-%s-%s.json", i+1, r.doc.Instance.Instance, r.doc.Instance.Action) {
@@ -137,15 +137,8 @@ func validateRecordChain(records []record, scope string) error {
 		if (records[0].doc.Baseline != nil) != (r.doc.Baseline != nil) {
 			return fmt.Errorf("%q mixes baseline records with release evidence rooted in a CI base", r.file)
 		}
-		if r.doc.Baseline != nil {
-			if i == 0 && r.doc.Prev != "" {
-				return fmt.Errorf("%q must start the baseline chain without prev", r.file)
-			}
-			instance := r.doc.Baseline.Instance
-			if seeded[instance] {
-				return fmt.Errorf("%q repeats a baseline for %s", r.file, instance)
-			}
-			seeded[instance] = true
+		if i == 0 && r.doc.Baseline != nil && r.doc.Prev != "" {
+			return fmt.Errorf("%q must start the baseline chain without prev", r.file)
 		}
 		if prevs[r.doc.Prev] {
 			return fmt.Errorf("%q shares a prev SHA-256 with another record", r.file)
@@ -252,7 +245,12 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 			}
 		}
 		if scope != instancesDir && len(records) != 0 {
-			if err := checkPublishedRecordKind(gh, scope, records[0]); err != nil {
+			dir, err := os.MkdirTemp("", "conch-release-evidence-hygiene-")
+			if err != nil {
+				return err
+			}
+			defer func() { _ = os.RemoveAll(dir) }()
+			if _, err := verifyPublishedRoot(gh, scope, dir, records[0]); err != nil {
 				return err
 			}
 		}

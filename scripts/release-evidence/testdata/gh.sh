@@ -9,11 +9,12 @@ printf '%s\n' "$*" >>"$FIXTURE_DIR/gh-calls"
 case "$1 $2" in
     'release download')
         [[ $4 = --repo && $5 = njdaniel/conch && $6 = --dir ]]
-        if [[ $3 = "$seed_tag" ]]; then
-            release=$FIXTURE_DIR/seed
-        else
-            [[ $3 = "$FIXTURE_TAG" ]]
-        fi
+        case "$3" in
+            "$seed_tag") release=$FIXTURE_DIR/seed ;;
+            "$FIXTURE_TAG") ;;
+            v0.1.0-alpha.28|v0.1.0-alpha.29) release=$FIXTURE_DIR/prior/$3 ;;
+            *) exit 9 ;;
+        esac
         dir=$7
         shift 7
         while [[ $# -gt 0 ]]; do
@@ -23,7 +24,8 @@ case "$1 $2" in
         done
         ;;
     'release view')
-        [[ $# = 7 && $4 = --repo && $5 = njdaniel/conch && $6 = --json && $7 = tagName,assets ]]
+        [[ $# = 7 && $4 = --repo && $5 = njdaniel/conch && $6 = --json ]]
+        [[ $7 = tagName || $7 = tagName,assets ]]
         case "$3" in
             "$seed_tag") cat "$FIXTURE_DIR/seed/release.json" ;;
             "$FIXTURE_TAG"|v0.1.0-alpha.28|v0.1.0-alpha.29)
@@ -41,6 +43,13 @@ case "$1 $2" in
             [[ $mode != seed-unattested ]]
             [[ $mode != seed-wrong-ref ]] || ref=refs/tags/$FIXTURE_TAG
             [[ $mode != seed-wrong-workflow ]] || signer=njdaniel/conch/.github/workflows/dev-artifacts.yml
+        elif [[ $9 = refs/tags/v0.1.0-alpha.28 || $9 = refs/tags/v0.1.0-alpha.29 ]]; then
+            ref=$9
+            release=$FIXTURE_DIR/prior/${9#refs/tags/}
+            if [[ ${3##*/} = release-evidence.json && $9 = refs/tags/v0.1.0-alpha.28 ]]; then
+                [[ $mode != prior-wrong-ref ]] || ref=refs/heads/main
+                [[ $mode != prior-wrong-workflow ]] || signer=njdaniel/conch/.github/workflows/dev-artifacts.yml
+            fi
         fi
         [[ $mode != wrong-workflow ]] || signer=njdaniel/conch/.github/workflows/dev-artifacts.yml
         [[ $mode != wrong-ref ]] || ref=refs/heads/main
@@ -50,9 +59,16 @@ case "$1 $2" in
         file=$3 name=${3##*/}
         cmp -s -- "$file" "$release/$name"
         sum=$(sha256sum <"$file")
+        base=
+        if [[ $name = checksums.txt && -f $release/attested-base ]]; then
+            read -r base <"$release/attested-base"
+        fi
         [[ $mode != wrong-subject ]] || name=another-file
-        jq -n --arg name "$name" --arg sum "${sum%% *}" '
-            [{verificationResult:{statement:{subject:[{name:$name,digest:{sha256:$sum}}]}}}]'
+        jq -n --arg name "$name" --arg sum "${sum%% *}" --arg base "$base" '
+            [{verificationResult:{statement:{subject:(
+                [{name:$name,digest:{sha256:$sum}}] +
+                if $base == "" then [] else [{name:"release-evidence.json",digest:{sha256:$base}}] end
+            )}}}]'
         ;;
     'api --paginate')
         [[ $# = 4 && $3 = --slurp && $4 = 'repos/njdaniel/conch/releases?per_page=100' ]]
