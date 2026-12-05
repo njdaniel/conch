@@ -322,17 +322,19 @@ func TestVoiceCompanionDeleteFrees(t *testing.T) {
 }
 
 // TestVoiceCompanionDeleteDuringPass checks that an in-flight list cannot
-// restore a removed screen companion or hide one seen by a later pass.
+// restore a removed screen companion or hide its replacement.
 func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 	tests := []struct {
-		name        string
-		query       string
-		alreadyGone bool
-		wantBusy    bool
+		name              string
+		query             string
+		alreadyGone       bool
+		reissueBeforeList bool
+		wantBusy          bool
 	}{
 		{name: "screen removed", query: "?publish=screen"},
 		{name: "screen already gone", alreadyGone: true},
 		{name: "viewer-only delete", query: "?publish=none", wantBusy: true},
+		{name: "screen reissued before listing", query: "?publish=screen", reissueBeforeList: true, wantBusy: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -341,23 +343,54 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 			f.companionConnects(t, room)
 			screen := f.screenID("ann")
 			p := f.srv.voice
-			entitle := p.entitle
-			var deletion wireResult
-			// DELETE after ListParticipants returned the screen, before the
-			// pass can apply that observation.
-			p.entitle = func(ctx context.Context, identity string, channelID int64) (int64, string, error) {
-				if identity == screen {
-					if tt.alreadyGone {
-						f.lk.drop(room, screen)
-					}
-					deletion = f.removeCompanion(t, "ann", tt.query)
+			if tt.reissueBeforeList {
+				// The pass has recorded since, but LiveKit has yet to take its
+				// snapshot. Remove the original and connect its replacement.
+				hold := make(chan struct{})
+				f.lk.setHoldList(hold)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					p.runPass(ctx)
+				}()
+				defer func() {
+					cancel()
+					<-done
+				}()
+				select {
+				case <-f.lk.entered:
+				case <-done:
+					t.Fatal("pass finished without reaching the held ListParticipants")
 				}
-				return entitle(ctx, identity, channelID)
-			}
-			f.pass(t)
-			p.entitle = entitle
-			if deletion.status != http.StatusNoContent {
-				t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
+				if deletion := f.removeCompanion(t, "ann", tt.query); deletion.status != http.StatusNoContent {
+					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
+				}
+				decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
+				f.lk.setRoom(room, mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2"),
+					fakeParticipant{identity: screen, joinedMs: 4_000, shareGranted: true})
+				close(hold)
+				<-done
+				f.clock.Advance(voicePassGapMax) // Only the new observation can make it busy.
+			} else {
+				entitle := p.entitle
+				var deletion wireResult
+				// DELETE after ListParticipants returned the screen, before the
+				// pass can apply that observation.
+				p.entitle = func(ctx context.Context, identity string, channelID int64) (int64, string, error) {
+					if identity == screen {
+						if tt.alreadyGone {
+							f.lk.drop(room, screen)
+						}
+						deletion = f.removeCompanion(t, "ann", tt.query)
+					}
+					return entitle(ctx, identity, channelID)
+				}
+				f.pass(t)
+				p.entitle = entitle
+				if deletion.status != http.StatusNoContent {
+					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
+				}
 			}
 			res := f.companion(t, "ann", "ops", companionScreen)
 			if !tt.wantBusy {

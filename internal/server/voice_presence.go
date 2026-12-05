@@ -269,7 +269,8 @@ type voiceRoomState struct {
 	// voicePoller.mu.
 	screenIssued map[int64]time.Time
 	// screenRemoved records the seq of a confirmed screen companion removal
-	// by principal until a pass starts after it. Guarded by voicePoller.mu.
+	// by principal. A pass that starts after the removal clears it, as does
+	// signing a new screen token. Guarded by voicePoller.mu.
 	screenRemoved map[int64]uint64
 	// cameras is the room's camera claims by principal (voice_camera.go,
 	// ADR-015). Like share it is changed only under order as well as
@@ -1245,7 +1246,8 @@ func sameOccupants(old, next map[int64]voiceSeen, wasStale bool) bool {
 // again keeps the room marked for the next pass. since is the room's eviction
 // count when the pass asked LiveKit: anyone evicted after that is left out,
 // because what the pass saw of them is older than their removal. The same
-// rule applies to a removed screen companion without affecting its parent.
+// rule applies to a removed screen companion without affecting its parent,
+// until a new screen token is signed.
 // lost names those the pass found no longer entitled.
 //
 // The screen share is judged here too (judgeShareLocked), at the same instant

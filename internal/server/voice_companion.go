@@ -84,6 +84,7 @@ func (p *voicePoller) companionIssued(room store.VoiceRoom, principalID int64) {
 		r.screenIssued = map[int64]time.Time{}
 	}
 	r.screenIssued[principalID] = p.now()
+	delete(r.screenRemoved, principalID)
 }
 
 // companionIssuedClear forgets a note made by companionIssued.
@@ -99,7 +100,7 @@ func (p *voicePoller) companionIssuedClear(roomName string, principalID int64) {
 // memory of the room once conchd has removed it, so that a request that
 // follows is not refused for a participant that is gone. For a screen
 // companion, record the removal so a pass that started before it cannot put
-// the companion back.
+// the companion back before another screen token is signed.
 func (p *voicePoller) companionRemoved(roomName string, principalID int64, role voiceRole) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
