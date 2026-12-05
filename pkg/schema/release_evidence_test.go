@@ -9,7 +9,7 @@ import (
 )
 
 func TestReleaseEvidenceGolden(t *testing.T) {
-	for _, kind := range []string{"base", "matrix", "smoke", "migration", "deployment"} {
+	for _, kind := range []string{"base", "matrix", "smoke", "migration", "deployment", "instance", "baseline"} {
 		t.Run(kind, func(t *testing.T) {
 			name := "release-evidence-" + kind + ".v1.json"
 			assertGoldenFixture(t, name, func() any { return new(ReleaseEvidenceV1) })
@@ -19,6 +19,35 @@ func TestReleaseEvidenceGolden(t *testing.T) {
 			}
 			if _, err := ParseReleaseEvidenceV1(golden); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestReleaseEvidenceProductionRecordShapes(t *testing.T) {
+	for _, tc := range []struct{ kind, old, replacement string }{
+		{"instance", `"production"`, `"staging"`},
+		{"instance", `"add"`, `"remove"`},
+		{"instance", `"alpha"`, `"alpha/other"`},
+		{"instance", `"2026-12-05T01:00:00Z"`, `"2026-12-05T01:00:00+00:00"`},
+		{"instance", `"kind": "instance",`, `"kind": "instance", "tag": "v0.1.0-alpha.27",`},
+		{"instance", `"kind": "instance",`, `"kind": "instance", "prev": "",`},
+		{"baseline", `"alpha"`, `"alpha/other"`},
+		{"baseline", `"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"`, `"not-a-digest"`},
+		{"baseline", `"2026-12-05T01:00:00Z"`, `"2026-12-05T01:00:00.1Z"`},
+		{"baseline", `"kind": "baseline",`, `"kind": "baseline", "prev": "",`},
+	} {
+		t.Run(tc.kind+"/"+tc.replacement, func(t *testing.T) {
+			golden, err := os.ReadFile(filepath.Join("testdata", "release-evidence-"+tc.kind+".v1.json")) // #nosec G304 -- fixed fixture names
+			if err != nil {
+				t.Fatal(err)
+			}
+			mutated := strings.Replace(string(golden), tc.old, tc.replacement, 1)
+			if mutated == string(golden) {
+				t.Fatal("fixture mutation did not apply")
+			}
+			if _, err := ParseReleaseEvidenceV1([]byte(mutated)); err == nil {
+				t.Fatal("invalid evidence was accepted")
 			}
 		})
 	}

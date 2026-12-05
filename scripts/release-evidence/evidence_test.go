@@ -229,8 +229,13 @@ func (f fixture) addPreviousDeployments(mode string) {
 		sequence[tag]++
 		links[tag] = f.writeRecord(sequence[tag], d)
 	}
-	for _, instance := range []string{"alpha", "conch", "opctl"} {
+	for i, instance := range []string{"alpha", "conch", "opctl"} {
+		if mode != "seed-empty" {
+			f.writeInstance(i+1, instance, "add", "2026-12-02T01:00:00Z")
+		}
 		switch {
+		case strings.HasPrefix(mode, "seed-"):
+			continue
 		case mode == "unknown-baseline" && instance == "opctl":
 			continue
 		case strings.HasPrefix(mode, "skipped-release") && instance == "opctl":
@@ -242,7 +247,9 @@ func (f fixture) addPreviousDeployments(mode string) {
 	if mode == "rollback-baseline" {
 		appendDeployment(previousTag, "opctl", previousTag, olderTag, "rolled_back", "2026-12-04T01:00:00Z")
 	}
-	f.save("reviewed production deployments")
+	if mode != "seed-empty" {
+		f.save("reviewed production deployments")
+	}
 }
 
 func (f fixture) addRecords(mode string) string {
@@ -359,7 +366,7 @@ func TestHistoryAndHygiene(t *testing.T) {
 	for _, change := range []string{"modified", "deleted", "renamed", "renamed-into-scope", "symlink", "gitlink", "executable", "oversize"} {
 		t.Run(change, func(t *testing.T) {
 			f := newFixture(t, "valid")
-			link := f.addRecords("valid")
+			f.addRecords("valid")
 			first := filepath.Join(evidenceRoot, candidate, "01-matrix.json")
 			tail := filepath.Join(evidenceRoot, candidate, "03-migration.json")
 			added := filepath.Join(evidenceRoot, candidate, "04-deployment.json")
@@ -407,9 +414,7 @@ func TestHistoryAndHygiene(t *testing.T) {
 				f.check(t, "evidence is append-only")
 			}
 			if change == "renamed-into-scope" {
-				if err := verifyHistory(f.git, head, candidate, nil); err == nil || !strings.Contains(err.Error(), "was renamed") {
-					t.Fatalf("history rename check: %v (original chain tip %s)", err, link)
-				}
+				f.check(t, "was renamed")
 			}
 		})
 	}

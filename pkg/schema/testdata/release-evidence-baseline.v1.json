@@ -1,0 +1,12 @@
+{
+  "type": "release-evidence",
+  "version": 1,
+  "kind": "baseline",
+  "tag": "v0.1.0-alpha.27",
+  "candidate_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "baseline": {
+    "instance": "alpha",
+    "executable_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "time": "2026-12-05T01:00:00Z"
+  }
+}
