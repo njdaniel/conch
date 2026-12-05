@@ -1325,6 +1325,10 @@ To switch back, set `CONCHD_MODE=normal` and restart; configure off-site backups
 
 ## Staging
 
+There are two staging modes. **Same-host staging** is the current default: a staging-class instance, `staging.gankbears.com`, on the existing droplet. It is set up with `conch-server --env staging` in same-host mode ([#2553](https://github.com/njdaniel/conch/issues/2553)). **Separate-droplet staging**, described in this section, runs on its own droplet in a separate DigitalOcean team. It is kept, tested and supported. It becomes the default once the billing issue is resolved, or when a change to the host-wide ops scripts needs testing that same-host staging cannot give.
+
+### Separate-droplet staging
+
 Bring up one droplet to smoke-test a published alpha, then tear it down. Get Nick's authorization for the billable walkthrough and record it before starting. Use synthetic accounts, messages, files and screen content. Keep production archives on the [approved drill path](#9-the-restore-drill-before-testers-join), including any separate migration rehearsal under [§11](#promotion-evidence).
 
 Run [`ops/conch-staging`](../ops/conch-staging) on the deployment workstation. Keep the droplet SSH keys, doctl tokens and Space keys out of CI and runner accounts. LiveKit is required for the walkthrough's voice and share checks. The `conchd` core still runs without an external process.
