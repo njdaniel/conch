@@ -1323,6 +1323,249 @@ For password-only operators on a normal server, use `CONCHD_OPERATOR_TOTP=option
 
 To switch back, set `CONCHD_MODE=normal` and restart; configure off-site backups and complete the restore drill (steps 8 and 9), then enable the backup timer. Under [ADR-012 item 4](adr/ADR-012-optional-operator-totp.md#decision), revocation happens only when password-only operator sign-in stops being allowed: normal mode with `CONCHD_OPERATOR_TOTP=required` (or unset). At that start, every operator browser session is revoked, all recent-authentication proofs are cleared, and every pending login and unfinished setup credential is spent. Operators without authenticators must finish setup with a host-issued token. Switching to normal with `optional` keeps sessions and proofs. Script credentials survive either switch.
 
+## Staging
+
+Bring up one droplet to smoke-test a published alpha, then tear it down. Get Nick's authorization before starting the billable walkthrough and record it. Use a dedicated staging DNS zone. If both doctl contexts use the same DigitalOcean team, record Nick's acceptance of shared DNS authority as described in [workstation settings](#workstation-settings-and-credential-custody). Use synthetic accounts, messages, files and screen content. Never copy a production archive to staging. Keep production archives on the [approved drill path](#9-the-restore-drill-before-testers-join), including any separate migration rehearsal under [§11](#promotion-evidence).
+
+Run the cloud and release commands on the deployment workstation. Keep droplet SSH keys, doctl tokens and Space keys out of CI and runner accounts. LiveKit is needed for this smoke test's voice and share checks. The `conchd` core still runs without an external process.
+
+### Provision the droplet and DNS
+
+1. Use the production starting size `s-2vcpu-4gb` for LiveKit. Use a fresh scoped DigitalOcean token for `conch-staging` and a fresh SSH key. In a fresh Bash session, clear any `DIGITALOCEAN_*` overrides. Keep the variables and the private walkthrough directory for the remaining steps. Choose a unique droplet name and write down the SSH key ID, droplet ID and public IPv4. This walkthrough provisions IPv4 only.
+
+   ```bash
+   for var in "${!DIGITALOCEAN_@}"; do unset "$var"; done
+   doctl auth init --context conch-staging
+   do_staging() { doctl --context conch-staging "$@"; }
+   work=$(mktemp -d)
+   droplet_name=conch-staging-20261205  # Choose a fresh name
+   ssh_key=$work/droplet-key
+
+   # Read the available regions and their sizes before picking one.
+   do_staging compute region list -o json
+   do_staging compute image list-distribution --format Distribution,Slug
+   region=nyc1                        # Confirm s-2vcpu-4gb is offered here
+   image=ubuntu-24-04-x64              # Confirm the Ubuntu 24.04 x86-64 slug
+   ssh-keygen -t ed25519 -f "$ssh_key"
+   do_staging compute ssh-key import "$droplet_name" --public-key-file "$ssh_key.pub"
+   read -r -p 'Staging SSH key ID: ' ssh_key_id
+   do_staging compute droplet create "$droplet_name" --region "$region" \
+     --size s-2vcpu-4gb --image "$image" --ssh-keys "$ssh_key_id" --wait \
+     --format ID,Name,PublicIPv4,PublicIPv6
+   read -r -p 'Staging droplet ID: ' droplet_id
+   read -r -p 'Staging public IPv4: ' ipv4
+   ```
+
+2. In the control panel, apply the [§7 Cloud Firewall rules](#7-start-it-services-caddy-firewall) to a dedicated staging firewall attached only to that droplet ID. Record the firewall ID. From the trusted droplet console, pin the SSH host key as in [workstation settings](#workstation-settings-and-credential-custody). Use `server-staging.env` and `known_hosts-staging`, with the new key's absolute path, `root@<staging IPv4>`, the dedicated staging zone as `CONCH_SERVER_DOMAIN`, and `conch-staging`. SSH by IP with the staging pin and key.
+
+   ```bash
+   # Use the verified key from the console in this pin file.
+   pins=${CONCH_SERVER_CONFIG_DIR:-$HOME/.config/conch}/known_hosts-staging
+   ssh -F none -o "UserKnownHostsFile=$pins" -o GlobalKnownHostsFile=none \
+     -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o IdentityAgent=none \
+     -o ForwardAgent=no -o IdentitiesOnly=yes -o PreferredAuthentications=publickey \
+     -i "$ssh_key" "root@$ipv4"
+   ```
+
+3. Create three records in the dedicated staging zone with relative names `alpha`, `livekit` and `turn`. Take the zone from `CONCH_SERVER_DOMAIN` in `server-staging.env` and write it in the provision record. Create and delete these records only through `conch-staging`. `ops/conch-server --env staging list` and [§11 upgrades](#11-upgrading-and-rolling-back) work with the pinned host and staging marker.
+
+   ```bash
+   read -r -p 'Staging zone (CONCH_SERVER_DOMAIN in server-staging.env): ' staging_zone
+   # Inspect the staging zone first. Stop if any of the three names exists.
+   do_staging compute domain records list "$staging_zone" --format ID,Type,Name,Data
+   for name in alpha livekit turn; do
+     do_staging compute domain records create "$staging_zone" --record-type A \
+       --record-name "$name" --record-data "$ipv4" --record-ttl 300 \
+       --format ID,Type,Name,Data || break
+   done
+   ```
+
+   Record each created record ID. If creation stops partway through, list the zone again before creating the missing records. Once they exist, follow [§1](#1-dns) to check that all three names resolve to the staging IPv4 before requesting certificates.
+
+### Verify, install and smoke-test the candidate
+
+1. Download the exact published alpha with `release-evidence.json`. Use the workstation's authenticated GitHub CLI and the pins from [§3](#3-install-conchd), [§11](#promotion-evidence) and [the release workflow](../.github/workflows/release.yml). A failed checksum, attestation or subject check stops the install.
+
+   ```bash
+   (
+     set -euo pipefail
+     export GH_HOST=github.com
+     cd "$work"
+     read -r -p 'Published alpha tag: ' tag
+     [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
+     repo=njdaniel/conch
+     server=conchd_${tag}_linux_amd64
+     version=${tag#v}
+     desktop=conch-desktop_${version/-/.}_amd64.deb
+     gh release download "$tag" --repo "$repo" --pattern "$server" \
+       --pattern "$desktop" --pattern checksums.txt --pattern release-evidence.json
+     for file in checksums.txt release-evidence.json "$server" "$desktop"; do
+       sha=$(sha256sum <"$file")
+       sha=${sha%% *}
+       gh attestation verify "$file" --repo "$repo" \
+         --signer-workflow "$repo/.github/workflows/release.yml" \
+         --source-ref "refs/tags/$tag" --format json |
+         jq -e --arg asset "$file" --arg sha "$sha" '
+           any(.[].verificationResult.statement.subject[];
+               .name == $asset and .digest.sha256 == $sha)
+         ' >/dev/null
+       case "$file" in
+         checksums.txt) candidate_sha=$sha ;;
+         release-evidence.json)
+           jq -e --arg tag "$tag" --arg sha "$candidate_sha" \
+             '.tag == $tag and .candidate_sha256 == $sha' "$file" >/dev/null ;;
+         *)
+           # Require one manifest entry for this filename and the measured hash.
+           listed=$(awk -v name="$file" '$2 == name { print $1 }' checksums.txt)
+           [[ $listed == "$sha" ]]
+           jq -e --arg asset "$file" --arg sha "$sha" \
+             '.base.assets[$asset] == $sha' release-evidence.json >/dev/null
+           printf '%s  %s\n' "$sha" "$file" ;;
+       esac
+     done
+     printf '%s  checksums.txt (candidate digest for %s)\n' "$candidate_sha" "$tag"
+   )
+   ```
+
+2. Follow [§2](#2-the-host) on the pinned droplet with the exact tag and set its marker with `/opt/conch/bin/set-environment.sh staging`. Follow the droplet half of [§3](#3-install-conchd) with that tag, `amd64` and the verified **server** digest. Use the recorded staging zone everywhere §§4–7 substitute the domain, including the Caddy names, LiveKit signalling URL and TURN certificate paths. Generate the LiveKit key pair and `CONCHD_TOTP_KEY` fresh with [§4](#4-livekit) and [§5](#5-conchd-configuration-and-its-user). Keep the normal mode and required operator TOTP defaults. Bootstrap a synthetic owner with [§6](#6-the-first-operator), start with [§7](#7-start-it-services-caddy-firewall) and finish the owner's authenticator setup. Use separate passwords, script credentials, browser profiles and authenticator entries for staging.
+
+3. Follow the [encrypted Space procedure in §8](#off-site-an-encrypted-rclone-remote-on-a-versioned-space). Create a new versioned staging Space, give the droplet a fresh limited key for that bucket only, and use `remote = spaces:<staging-bucket>/staging` in the crypt remote. Use a fresh workstation management key in an AWS CLI profile named `conch-staging` for the §8 commands and teardown. Make fresh crypt passwords. Record the bucket, endpoint, prefix and key IDs. Give the [AI administrator](#an-ai-administrator-from-the-host) a fresh staging credential and a distinct MCP client entry for `https://alpha.<staging-zone>/mcp`.
+
+4. Install the verified `.deb` on an amd64 Linux desktop with a working Wayland ScreenCast portal, following [Install](desktop/linux.md#install). Sign in as the staging owner and create a public smoke channel. On a second client, use a [member link](#member-links-and-the-invite-brake) to sign in as a synthetic member and join that channel. Record each result in the walkthrough below.
+
+   - Run `curl -fsS "https://alpha.$staging_zone/healthz"` from the workstation. Check the exact tag, `db: ok` and `voice: ok`. Sign in to the staging URL with the packaged app.
+   - Send a channel message and a DM. Confirm the second account receives each, then reply from it.
+   - Join voice from both accounts and check audio in both directions. Share a synthetic window from the desktop and confirm moving content reaches the second client.
+   - In the staging MCP client, call `submit_admin_action` with `{"action":"list_channels"}`. Check for `status: ran`, `http_status: 200` and the synthetic channel.
+   - With the desktop open, run `systemctl restart conchd@alpha` on the pinned staging host. Check `/healthz` again and confirm the existing desktop session reconnects and receives a new message. Confirm both accounts can rejoin voice and start a new share.
+   - For the [§11 promotion check](#promotion-evidence), [verify the previous published desktop](desktop/linux.md#download-and-verify) against its own tag and try it against this staging server from a separate test machine or VM. Record the observed exact-tag refusal.
+   - Run the §8 backup with the synthetic data and check for `copied off-site`.
+
+### Tear down staging
+
+1. Finish collecting the smoke results. On the workstation, capture the production zone's records and the production droplets before teardown. Use `CONCH_SERVER_DOMAIN` from `server-production.env` for the production zone. Use the `conch-production` context for these read-only listings. If both contexts use the same team, the droplet listing also includes staging, so omit the recorded staging droplet ID from the comparison. Stop if either listing fails.
+
+   ```bash
+   read -r -p 'Production zone (CONCH_SERVER_DOMAIN in server-production.env): ' production_zone
+   snapshot_production() (
+     set -euo pipefail
+     inventory="$work/production-$1"
+     mkdir -p "$inventory"
+     doctl --context conch-production compute domain records list "$production_zone" -o json |
+       jq -S 'sort_by(.id)' >"$inventory/dns.json"
+     doctl --context conch-production compute droplet list -o json |
+       jq -S --argjson staging_id "$droplet_id" \
+         'map(select(.id != $staging_id)) | sort_by(.id)' >"$inventory/droplets.json"
+   )
+   snapshot_production before
+   ```
+
+2. Recheck the pinned host's `/etc/conch/environment` for `staging` and match the droplet ID, name and public addresses to the provision record. Revoke the [staging AI admin](#an-ai-administrator-from-the-host) and the staging script credentials (`conch admin credential revoke <id>` with `CONCH_SERVER` set to the staging URL and the staging `CONCH_TOKEN`). Sign out of the staging clients and stop writes to the Space.
+
+   ```bash
+   # On the staging droplet, as root. Check the marker first.
+   cat /etc/conch/environment
+   systemctl disable --now conch-backup@alpha.timer
+   systemctl stop conch-backup@alpha.service conchd@alpha
+   ```
+
+3. On the workstation, verify that `staging_zone` matches the provision record and `CONCH_SERVER_DOMAIN` in `server-staging.env`. List that zone through `conch-staging` and enter the recorded staging DNS IDs. Each ID must identify an `A` record whose data matches the recorded staging IPv4.
+
+   ```bash
+   (
+     set -euo pipefail
+     [[ -n $staging_zone && $staging_zone != "$production_zone" ]]
+     do_staging compute domain records list "$staging_zone" -o json >"$work/staging-dns-before.json"
+     read -r -a dns_ids -p 'Recorded staging DNS IDs, separated by spaces: '
+     [[ ${#dns_ids[@]} -gt 0 ]]
+     for id in "${dns_ids[@]}"; do
+       [[ $id =~ ^[0-9]+$ ]]
+       jq -e --argjson id "$id" --arg ip "$ipv4" '
+         any(.[]; .id == $id and .type == "A" and .data == $ip)
+       ' "$work/staging-dns-before.json" >/dev/null
+     done
+     do_staging compute domain records delete "$staging_zone" "${dns_ids[@]}"
+     do_staging compute domain records list "$staging_zone" -o json >"$work/staging-dns-after.json"
+     for id in "${dns_ids[@]}"; do
+       jq -e --argjson id "$id" 'all(.[]; .id != $id)' "$work/staging-dns-after.json" >/dev/null
+     done
+   )
+   ```
+
+   The DNS check passes when the recorded staging IDs are absent. Inspect the full before and after listings for any unrelated staging record changes. Keep the zone and any other records. If a check fails, reconcile the live records before continuing.
+
+4. Delete the one verified droplet by ID. Remove the dedicated Cloud Firewall in the control panel after checking its ID and attachments. Check that the staging droplet is gone.
+
+   ```bash
+   do_staging compute droplet get "$droplet_id" --format ID,Name,PublicIPv4,PublicIPv6
+   do_staging compute droplet list --format ID,Name,PublicIPv4,PublicIPv6
+   # Confirm the staging ID and addresses before answering the prompt.
+   do_staging compute droplet delete "$droplet_id"
+   do_staging compute droplet list --format ID,Name,PublicIPv4,PublicIPv6
+   do_staging compute ssh-key delete "$ssh_key_id"
+   ```
+
+5. Revoke the staging bucket key in the control panel. With the staging workstation management key and regional endpoint from §8, empty the **recorded staging bucket**. In a versioned Space a plain delete leaves old data behind. List versions and delete markers across the bucket, confirm each key is under `staging/`, and delete each by its key and version ID. If an upload was interrupted, list and abort its multipart upload by key and upload ID. Stop if the listing contains another prefix or the bucket is the production bucket.
+
+   ```bash
+   # Enter the endpoint and bucket from the provision record.
+   read -r -p 'Staging Space HTTPS endpoint: ' ep
+   read -r -p 'Staging bucket: ' staging_bucket
+   aws --profile conch-staging s3api list-object-versions --endpoint-url "$ep" --bucket "$staging_bucket"
+   aws --profile conch-staging s3api list-multipart-uploads --endpoint-url "$ep" --bucket "$staging_bucket"
+   ```
+
+   ```bash
+   # Repeat for each listed version and delete marker, using its Key and VersionId.
+   read -r -p 'Staging object key: ' object_key
+   read -r -p 'Version ID: ' version_id
+   [[ $object_key == staging/* && -n $version_id ]] &&
+     aws --profile conch-staging s3api delete-object --endpoint-url "$ep" --bucket "$staging_bucket" \
+       --key "$object_key" --version-id "$version_id"
+   ```
+
+   ```bash
+   # Use the Key and UploadId from the multipart listing, if any.
+   read -r -p 'Staging upload key: ' object_key
+   read -r -p 'Upload ID: ' upload_id
+   [[ $object_key == staging/* && -n $upload_id ]] &&
+     aws --profile conch-staging s3api abort-multipart-upload --endpoint-url "$ep" --bucket "$staging_bucket" \
+       --key "$object_key" --upload-id "$upload_id"
+   ```
+
+   Repeat both listings and confirm they are empty, then delete the staging Space in the control panel and verify the production Space is still present. Revoke the staging management key and staging API token in the control panel. Run `doctl auth remove --context conch-staging`. Remove the staging SSH key files, `known_hosts-staging`, `server-staging.env`, any local Space credential profile and local synthetic archives. Remove the staging MCP entry, desktop and browser sessions, authenticator entry, passwords, TOTP key and crypt passwords from their local stores. Verify production `/healthz` and the latest successful off-site backup as in [§8](#8-backups).
+
+6. Capture the same production listings after teardown and diff them against the before snapshots. Record the result for both DNS and droplets. A difference requires reconciliation before recording a pass.
+
+   ```bash
+   snapshot_production after && diff -ru "$work/production-before" "$work/production-after"
+   ```
+
+### Staging walkthrough evidence
+
+Fill this in on the workstation during the authorized run. Keep secrets, setup links, authenticator material and raw client output out of the record.
+
+```text
+Authorization, shared DNS acceptance if applicable, operator and UTC run window:
+Droplet name, ID, region, size and addresses:
+SSH key ID, Cloud Firewall ID, staging DNS zone and record IDs:
+Space name, regional endpoint, prefix and key IDs:
+Candidate tag, checksums.txt SHA-256, server and desktop filenames and SHA-256s:
+Pinned attestation checks (server, desktop, checksums, release evidence):
+Healthz (version, db, voice):
+Packaged desktop sign-in, channel message and DM (pass/fail each):
+Two-way voice and screen share (pass/fail each):
+MCP tool, action and result (pass/fail):
+Restart and desktop reconnect, message delivery and voice rejoin (pass/fail):
+Previous desktop tag and exact-tag refusal:
+Synthetic off-site backup result:
+Staging DNS IDs absent and production DNS and droplet before/after diffs:
+Droplet, firewall, storage and credential removal checks:
+Production health and backup checks:
+```
+
+For promotion, append a reviewed [v1 smoke record](../pkg/schema/testdata/release-evidence-smoke.v1.json) under `releases/evidence/<tag>/NN-smoke.json` using [§11's digest and chain rules](#promotion-evidence). Keep the DM, share, reconnect and teardown outcomes in the walkthrough. If this run used the upgrade path, record the deployment journal outcome as in §11. The first-install commands in §3 create no upgrade journal entry.
+
 ## A member who forgot their password
 
 Recovery email is unavailable. Run `conchd` without a mail service.
