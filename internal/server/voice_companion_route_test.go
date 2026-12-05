@@ -321,6 +321,145 @@ func TestVoiceCompanionDeleteFrees(t *testing.T) {
 	})
 }
 
+// TestVoiceCompanionDeleteDuringPass checks a pass that asked LiveKit before
+// a screen companion was removed (issue #2481): it never writes what it saw of
+// that .screen into the companion memory, whether that was the removed
+// connection or a replacement, so a following request is not refused for a
+// companion that is gone and the companion memory never holds the removed
+// connection's permissions for a replacement (the share and camera
+// withdrawal paths are #2524). A token signed after the removal still counts as
+// present until a pass that began after the removal has listed the room.
+func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
+	tests := []struct {
+		name  string
+		query string
+		// alreadyGone: LiveKit has already dropped the .screen when conchd
+		// removes it.
+		alreadyGone bool
+		// reissue: a publish-only token is signed after the DELETE and
+		// before the stale pass applies; staleListsOld makes that pass's
+		// list show the removed connection, otherwise the replacement.
+		reissue, staleListsOld bool
+		// What the companion memory holds after the stale pass.
+		wantScreen, wantSubscribe bool
+	}{
+		{name: "screen removed", query: "?publish=screen"},
+		{name: "screen already gone", alreadyGone: true},
+		{name: "replacement listed after reissue", query: "?publish=screen", reissue: true},
+		{name: "removed connection listed after reissue", query: "?publish=screen", reissue: true, staleListsOld: true},
+		{name: "viewer-only delete", query: "?publish=none", wantScreen: true, wantSubscribe: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, room := newShareFixture(t)
+			decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
+			f.companionConnects(t, room)
+			screen := f.screenID("ann")
+			ann, ann2 := mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2")
+			replacement := fakeParticipant{identity: screen, joinedMs: 4_000, shareGranted: true, noSubscribe: true}
+			p := f.srv.voice
+			if tt.reissue {
+				// The pass has recorded since; LiveKit has yet to take its
+				// snapshot when the DELETE and the new token happen.
+				f.lk.setKeepAfterRemove(tt.staleListsOld)
+				hold := make(chan struct{})
+				f.lk.setHoldList(hold)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					p.runPass(ctx)
+				}()
+				defer func() {
+					cancel()
+					<-done
+				}()
+				select {
+				case <-f.lk.entered:
+				case <-done:
+					t.Fatal("pass finished without reaching the held ListParticipants")
+				}
+				if deletion := f.removeCompanion(t, "ann", tt.query); deletion.status != http.StatusNoContent {
+					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
+				}
+				decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
+				if !tt.staleListsOld {
+					f.lk.setRoom(room, ann, ann2, replacement)
+				}
+				// The stale pass applies just before the new token's own
+				// issuance window would end.
+				f.clock.Advance(voicePassGapMax - time.Millisecond)
+				close(hold)
+				<-done
+				f.lk.setHoldList(nil)
+				f.lk.setKeepAfterRemove(false)
+			} else {
+				entitle := p.entitle
+				var deletion wireResult
+				// DELETE after ListParticipants returned the screen, before the
+				// pass can apply that observation.
+				p.entitle = func(ctx context.Context, identity string, channelID int64) (int64, string, error) {
+					if identity == screen {
+						if tt.alreadyGone {
+							f.lk.drop(room, screen)
+						}
+						deletion = f.removeCompanion(t, "ann", tt.query)
+					}
+					return entitle(ctx, identity, channelID)
+				}
+				f.pass(t)
+				p.entitle = entitle
+				if deletion.status != http.StatusNoContent {
+					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
+				}
+			}
+			observed := func() voiceCompanion {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.rooms[room].companions[f.ids["ann"]]
+			}
+			if c := observed(); c.screen != tt.wantScreen || c.screenSubscribes != tt.wantSubscribe {
+				t.Errorf("after the stale pass: screen = %t, can subscribe = %t; want %t, %t", c.screen, c.screenSubscribes, tt.wantScreen, tt.wantSubscribe)
+			}
+			busy := func(when string) {
+				t.Helper()
+				res := f.companion(t, "ann", "ops", companionPublish)
+				if res.status != http.StatusConflict || errCode(t, res.body) != schema.ErrorCodeVoiceCompanionBusy {
+					t.Fatalf("%s: status %d %s, want 409 voice_companion_busy", when, res.status, res.body)
+				}
+			}
+			switch {
+			case tt.reissue:
+				// The stale pass wrote nothing, but the token signed after the
+				// removal still holds the slot past its own window: no second
+				// token until a fresh pass has listed the room.
+				f.clock.Advance(2 * time.Millisecond)
+				busy("after the stale pass, past the token's own window")
+				// A pass that began after the removal lists the replacement,
+				// with its own permissions.
+				f.lk.drop(room, screen)
+				f.lk.setRoom(room, ann, ann2, replacement)
+				f.pass(t)
+				if c := observed(); !c.screen || c.screenSubscribes {
+					t.Errorf("after a fresh pass: screen = %t, can subscribe = %t; want true, false", c.screen, c.screenSubscribes)
+				}
+			case tt.wantScreen:
+				// Viewer-only: the screen is still there.
+			default:
+				// The #2481 race: the next request is not refused.
+				f.clock.Advance(voicePassGapMax + time.Millisecond)
+				decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
+				f.lk.setRoom(room, ann, ann2, replacement)
+				f.clock.Advance(voicePassGapMax + time.Millisecond)
+				f.pass(t)
+			}
+			// Past the issuance guard, busy must come from an observation.
+			f.clock.Advance(voicePassGapMax + time.Millisecond)
+			busy("screen present")
+		})
+	}
+}
+
 // TestVoiceCompanionGrantsTheMember decodes the signed token of each role and
 // compares the whole claim set, and checks the person's own token is as it
 // was.

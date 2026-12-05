@@ -233,11 +233,11 @@ type voiceRoomState struct {
 	// the withdrawal is made, whichever forget won the room's order. Separate from claimDone, which a claim on a retired room
 	// sets and clears for itself (issue #1087). Under voicePoller.mu.
 	withdrawDone chan struct{}
-	// seq counts evictions from this room and evicted records, per principal,
-	// the count at their last one. A pass notes seq before it asks LiveKit
-	// and does not put back anyone evicted after that: without it a pass in
-	// flight when a member is removed would show them again, and audit a
-	// join that never happened.
+	// seq orders evictions and permission withdrawals in this room. evicted
+	// records, per principal, the count at their last eviction. A pass notes
+	// seq before it asks LiveKit and does not put back anyone evicted after
+	// that: without it a pass in flight when a member is removed would show
+	// them again, and audit a join that never happened.
 	seq     uint64
 	evicted map[int64]uint64
 	// transmit is the transmit rule's memory of the room: what each
@@ -268,6 +268,11 @@ type voiceRoomState struct {
 	// counts as present, so two quick requests get one token. Guarded by
 	// voicePoller.mu.
 	screenIssued map[int64]time.Time
+	// screenRemoved records the seq of a confirmed screen companion removal
+	// by principal until a pass starts after it: a pass that began before it
+	// does not write that principal's screen into companions (applyRoom).
+	// Guarded by voicePoller.mu.
+	screenRemoved map[int64]uint64
 	// cameras is the room's camera claims by principal (voice_camera.go,
 	// ADR-015). Like share it is changed only under order as well as
 	// voicePoller.mu, and a claim is made or ended only by someone who also
@@ -1241,8 +1246,10 @@ func sameOccupants(old, next map[int64]voiceSeen, wasStale bool) bool {
 // not added. The transmit rule is told nothing about them on this pass.
 // again keeps the room marked for the next pass. since is the room's eviction
 // count when the pass asked LiveKit: anyone evicted after that is left out,
-// because what the pass saw of them is older than their removal. lost names
-// those the pass found no longer entitled.
+// because what the pass saw of them is older than their removal. A screen
+// companion removed after that is left out of the companion memory only
+// (staleScreens below); its parent and the share rule are unaffected.
+// lost names those the pass found no longer entitled.
 //
 // The screen share is judged here too (judgeShareLocked), at the same instant
 // and under the same locks, and its rows are written with the pass's. What it
@@ -1282,6 +1289,30 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 			again = true
 		} else {
 			delete(r.evicted, pid)
+		}
+	}
+	// staleScreens are principals whose screen companion conchd removed after
+	// this pass asked LiveKit (issue #2481). What the pass saw of their
+	// .screen may be the removed connection, or may be a replacement: it
+	// cannot tell which, so it puts neither into r.companions and looks again
+	// at once. The share and camera rules still judge what LiveKit listed,
+	// and a withdrawal they plan from it can still carry the listed
+	// connection's CanSubscribe (#2524). A token signed since the
+	// removal keeps counting as present until a pass that began after the
+	// removal has listed the room, so a second request is still refused.
+	var staleScreens map[int64]struct{}
+	for pid, at := range r.screenRemoved {
+		if at <= since {
+			delete(r.screenRemoved, pid)
+			continue
+		}
+		if staleScreens == nil {
+			staleScreens = make(map[int64]struct{})
+		}
+		staleScreens[pid] = struct{}{}
+		again = true
+		if _, issued := r.screenIssued[pid]; issued {
+			r.screenIssued[pid] = now
 		}
 	}
 	for pid, part := range seen {
@@ -1420,7 +1451,7 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	if r.stale && len(next) > 0 {
 		changed = true
 	}
-	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone)
+	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone, staleScreens)
 	r.participants = next
 	r.stale = false
 	r.marked = again
@@ -1458,7 +1489,7 @@ type voiceOrphan struct {
 // voiceCompanionGrace. A person whose entitlement could not be read keeps what
 // was known of them; one evicted since the pass asked is not looked at. A
 // viewer is never an orphan: it needs no p<id>. The caller holds p.mu.
-func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fold voiceFold, keep map[int64]struct{}, gone map[int64]bool) []voiceOrphan {
+func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fold voiceFold, keep map[int64]struct{}, gone map[int64]bool, staleScreens map[int64]struct{}) []voiceOrphan {
 	old := r.companions
 	next := make(map[int64]voiceCompanion, len(fold.screens)+len(fold.views))
 	for pid := range keep {
@@ -1483,6 +1514,13 @@ func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fol
 		}
 		screen, hasScreen := fold.screens[pid]
 		_, hasView := fold.views[pid]
+		if _, stale := staleScreens[pid]; stale {
+			// Removed after this pass asked LiveKit: see applyRoom.
+			screen, hasScreen = livekit.Participant{}, false
+			if !hasView {
+				continue
+			}
+		}
 		c := voiceCompanion{screen: hasScreen, view: hasView, screenSubscribes: screen.CanSubscribe}
 		if hasScreen && !fold.direct[pid] {
 			c.orphanSince = old[pid].orphanSince
