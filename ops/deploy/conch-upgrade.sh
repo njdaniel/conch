@@ -298,7 +298,7 @@ finish_deploy() {
     unset "pending[$1]"
 }
 
-# shellcheck disable=SC2317 # invoked by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap
 cleanup() {
     local status=$? i
     if [ "$status" -ne 0 ]; then
