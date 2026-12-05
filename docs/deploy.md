@@ -2095,7 +2095,7 @@ Keep the record, pinned SSH settings and private credential files until the clou
        [[ $(cat "$checkpoint") == "$targets" ]]
        return
      fi
-     staging_ssh -T 'test "$(cat /etc/conch/environment)" = staging'
+     staging_ssh -T 'test "$(cat /etc/conch/environment)" = staging' </dev/null
      [[ $(lookup_dns alpha) == true ]]
      credential_state() {
        staging_conch admin credential list --json "$principal_id" |
@@ -2110,7 +2110,7 @@ Keep the record, pinned SSH settings and private credential files until the clou
      }
      entries=$(jq -c '.script_credentials[]' <<<"$targets")
      if [[ -n $entries ]]; then
-       while IFS= read -r entry; do
+       while IFS= read -r -u 3 entry; do
          principal_id=$(jq -er '.principal_id' <<<"$entry")
          credential_id=$(jq -er '.id' <<<"$entry")
          state=$(credential_state)
@@ -2118,7 +2118,7 @@ Keep the record, pinned SSH settings and private credential files until the clou
            staging_conch admin credential revoke "$credential_id"
            [[ $(credential_state) == revoked ]]
          fi
-       done <<<"$entries"
+       done 3<<<"$entries"
      fi
 
      ai_id=$(jq -er '.ai_admin.principal_id' <<<"$targets")
@@ -2213,19 +2213,19 @@ Keep the record, pinned SSH settings and private credential files until the clou
      list_space_entries backup
      entries=$(jq -c '.[]' "$attempt/space-versions.json")
      if [[ -n $entries ]]; then
-       while IFS= read -r entry; do
+       while IFS= read -r -u 3 entry; do
          key=$(jq -er '.Key' <<<"$entry")
          version=$(jq -er '.VersionId' <<<"$entry")
          aws_staging backup delete-object --key="$key" --version-id="$version"
-       done <<<"$entries"
+       done 3<<<"$entries"
      fi
      entries=$(jq -c '.[]' "$attempt/space-uploads.json")
      if [[ -n $entries ]]; then
-       while IFS= read -r entry; do
+       while IFS= read -r -u 3 entry; do
          key=$(jq -er '.Key' <<<"$entry")
          upload=$(jq -er '.UploadId' <<<"$entry")
          aws_staging backup abort-multipart-upload --key="$key" --upload-id="$upload"
-       done <<<"$entries"
+       done 3<<<"$entries"
      fi
      require_empty_space backup
      record_update '.space.drained = true'
@@ -2316,7 +2316,7 @@ Keep the record, pinned SSH settings and private credential files until the clou
    }
 
    reverse_stages=$(jq -nr --argjson stages "$stages" '$stages | reverse[]')
-   while IFS= read -r stage; do
+   while IFS= read -r -u 3 stage; do
      if has_stage "$stage"; then
        printf 'Teardown: %s\n' "$stage"
        case "$stage" in
@@ -2337,7 +2337,7 @@ Keep the record, pinned SSH settings and private credential files until the clou
          droplet) if recorded '.ssh_key' || ((droplet_id)); then undo_droplet; fi ;;
        esac
      fi
-   done <<<"$reverse_stages"
+   done 3<<<"$reverse_stages"
    ```
 
 3. Compare production with the original pre-teardown snapshot. In a shared Compute team the expected droplet inventory removes exactly the recorded staging ID, if one was created. A separate production team must have an identical inventory. Preserve both raw diffs and the earlier pre-provision baseline.
