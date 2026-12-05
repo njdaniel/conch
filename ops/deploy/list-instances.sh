@@ -130,7 +130,7 @@ for f in "$etc"/*.env; do
     if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
     n=${f##*/}
     n=${n%.env}
-    case "$n" in livekit | turn | backup | drill | www | removed) continue ;; esac
+    case "$n" in livekit | turn | backup | drill | www | removed | staging) continue ;; esac
     if [[ $n =~ ^[a-z][a-z0-9-]{0,25}$ ]] && [[ $n != *- ]]; then names+=("$n"); fi
 done
 

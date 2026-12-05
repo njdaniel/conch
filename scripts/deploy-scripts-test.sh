@@ -74,7 +74,7 @@ skip() {
     echo "deploy-scripts-test: skipped: $1 is not installed"
 }
 
-for tool in sqlite3 curl tar sha256sum script setsid; do
+for tool in sqlite3 curl tar sha256sum script setsid ssh-keygen; do
     command -v "$tool" >/dev/null || fail "$tool is required (apt install sqlite3 curl)"
 done
 
@@ -96,7 +96,7 @@ trap cleanup EXIT
 # --- static checks ---------------------------------------------------------
 
 if command -v shellcheck >/dev/null; then
-    shellcheck "$deploy"/*.sh ops/conch-server ops/backup-pull.sh scripts/deploy-scripts-test.sh scripts/backup-pull-test.sh scripts/dev-stack.sh || fail "shellcheck"
+    shellcheck -x "$deploy"/*.sh "$deploy"/*.bash ops/conch-server ops/backup-pull.sh scripts/deploy-scripts-test.sh scripts/backup-pull-test.sh scripts/ci-no-droplet-creds.sh scripts/dev-stack.sh || fail "shellcheck"
     ok "shellcheck"
 else
     skip shellcheck
@@ -911,6 +911,20 @@ ok "rollback: a conchd restore that fails leaves beta stopped and unservable; ru
 
 export CONCH_TEST_WORK=$work
 sb=$work/standins
+printf 'production\n' >"$etc/environment"
+chmod 0644 "$etc/environment"
+mkdir "$work/marker-tools"
+# The fixture is unprivileged; only its marker's owner stands in for root.
+cat >"$work/marker-tools/stat" <<'STANDIN'
+#!/usr/bin/env bash
+if [ "$*" = "-c %u:%a -- $CONCH_ETC/environment" ]; then
+    mode=$(/usr/bin/stat -c %a -- "$CONCH_ETC/environment") || exit 1
+    printf '0:%s\n' "$mode"
+else
+    exec /usr/bin/stat "$@"
+fi
+STANDIN
+chmod +x "$work/marker-tools/stat"
 mkdir -p "$sb" "$work/caddy" "$work/tmpfiles" "$work/metadata/interfaces/public/0/ipv4" \
     "$work/metadata/interfaces/public/0/ipv6"
 caddyfile=$work/caddy/Caddyfile
@@ -978,7 +992,7 @@ printf '%s\n' "$*" >>"$w/getent.calls"
 case "$1" in
     passwd) grep "^$2:" "$w/passwd" ;;
     ahostsv4 | ahostsv6)
-        n=${2%.example.test}
+        n=${2%."${FIXTURE_ZONE:-example.test}"}
         [ "$n" != "$2" ] || exit 2
         t=A
         [ "$1" = ahostsv4 ] || t=AAAA
@@ -1022,6 +1036,7 @@ export CONCH_OPT=$opt CONCH_ETC=$etc CONCH_DATA_ROOT=$up_data CONCH_BACKUP_DIR=$
 export CONCH_CADDYFILE=$caddyfile CONCH_TMPFILES_DIR=$work/tmpfiles CONCH_METADATA_URL=file://$work/metadata
 export SYSTEMCTL=$work/systemctl CADDY=$sb/caddy USERADD=$sb/useradd USERDEL=$sb/userdel GETENT=$sb/getent SS=$sb/ss
 export CONCH_PUBLIC_CURL=$sb/public-curl CONCH_RELEASE_URL=file://$rel
+export PATH=$work/marker-tools:\$PATH
 export CONCH_HEALTH_TIMEOUT=\${CONCH_HEALTH_TIMEOUT:-10} CONCH_LOOPBACK_TIMEOUT=\${CONCH_LOOPBACK_TIMEOUT:-120}
 EOF
 for s in add-instance remove-instance list-instances; do
@@ -1338,6 +1353,7 @@ unchanged "$work/t1" "a second add of gamma"
 ok "add-instance: a second run for the same name is refused and changes nothing"
 
 # list-instances: every instance, its mode and health; not the stray files.
+cp -p "$etc/alpha.env" "$etc/staging.env"
 "$work/list-instances" >"$work/list.out" 2>&1 || fail "list-instances failed: $(cat "$work/list.out")"
 grep -Eq '^gamma +[0-9]+ +temporary +optional +active +ok v0\.0\.1$' "$work/list.out" &&
     grep -Eq '^beta +[0-9]+ +normal +required +active +ok v0\.0\.1$' "$work/list.out" &&
@@ -1346,7 +1362,8 @@ grep -Eq '^gamma +[0-9]+ +temporary +optional +active +ok v0\.0\.1$' "$work/list
 [ "$("$work/list-instances" --names | tr '\n' ' ')" = 'alpha beta gamma ' ] || fail "list-instances --names: $("$work/list-instances" --names)"
 [ "$("$work/list-instances" --addresses | tr '\n' ' ')" = 'ipv4 203.0.113.7 ipv6 2001:db8::7 ' ] ||
     fail "list-instances --addresses: $("$work/list-instances" --addresses)"
-ok "list-instances: each instance with port, mode, TOTP setting, unit and /healthz; not backup.env or alpha.env.bak-alpha2"
+rm "$etc/staging.env"
+ok "list-instances: each instance with port, mode, TOTP setting, unit and /healthz; excludes backup.env, staging.env and alpha.env.bak-alpha2"
 
 # remove-instance refusals, each before any change.
 ri_refuse() { # <reason> <command>...
@@ -1517,8 +1534,16 @@ cp "$deploy"/*.sh "$repo/ops/deploy/"
 fixture_git() { git -C "$repo" -c user.name=test -c user.email=test@example.test -c commit.gpgsign=false \
     -c tag.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
 fixture_git init -q
+for f in add-instance.sh remove-instance.sh; do
+    git show "HEAD:ops/deploy/$f" >"$repo/ops/deploy/$f"
+done
+rm "$repo/ops/deploy/set-environment.sh"
 fixture_git add ops
-fixture_git commit -q --no-verify -m fixture
+fixture_git commit -q --no-verify -m pre-environment-fixture
+fixture_git tag v0.0.0
+cp "$deploy"/*.sh "$repo/ops/deploy/"
+fixture_git add ops
+fixture_git commit -q --no-verify -m environment-fixture
 fixture_git tag v0.0.1
 for t in ssh doctl; do
     printf '#!/bin/sh\ntouch %q\nexit 99\n' "$work/real-$t-called" >"$sb/never/$t"
@@ -1532,6 +1557,7 @@ printf '%s\n' "$*" >>"$w/ssh.calls"
 while [ $# -gt 0 ]; do
     case "$1" in
         -t | -T) shift ;;
+        -F) [ "$2" = none ] || exit 255; shift 2 ;;
         -o)
             # The shared connection's control directory, as each call sees it.
             case "$2" in ControlPath=*) d=${2#ControlPath=}; stat -c '%a %n' "${d%/*}" >>"$w/ssh.ctl" ;; esac
@@ -1542,17 +1568,29 @@ while [ $# -gt 0 ]; do
         *) echo "stand-in ssh: unexpected $1" >&2; exit 255 ;;
     esac
 done
-[ "$1" = root@203.0.113.7 ] || exit 255
+case "$1" in
+    root@203.0.113.7) export FIXTURE_ZONE=example.test ;;
+    root@203.0.113.8) export FIXTURE_ZONE=staging.example.test ;;
+    *) exit 255 ;;
+esac
 shift
 . "$w/droplet.env"
-exec bash -c "$*"
+if [ "$FIXTURE_ZONE" = staging.example.test ]; then export CONCH_ETC=$w/staging-etc; fi
+# Map the real marker's path to the fixture's /etc/conch.
+command=${*//\/etc\/conch\/environment/$CONCH_ETC/environment}
+exec bash -c "$command"
 STANDIN
 cat >"$sb/doctl" <<'STANDIN'
 #!/usr/bin/env bash
 # stand-in for doctl on the zone example.test, keeping the test's DNS records
 w=$CONCH_TEST_WORK
 printf '%s\n' "$*" >>"$w/doctl.calls"
-[ "$1 $2" = "--context conch" ] && [ "$3 $4 $5" = "compute domain records" ] && [ "$7" = example.test ] || exit 9
+if [ -n "${!DIGITALOCEAN_*}" ]; then touch "$w/doctl-inherited-env"; exit 9; fi
+case "$1 $2:$7" in
+    "--context conch-production:example.test" | "--context conch-staging:staging.example.test") ;;
+    *) exit 9 ;;
+esac
+[ "$3 $4 $5" = "compute domain records" ] || exit 9
 verb=$6
 shift 7
 case "$verb" in
@@ -1578,76 +1616,181 @@ q=${!#}
 q=${q#*\?name=}
 name=${q%%&*}
 t=${q##*type=}
-awk -v t="$t" -v n="${name%.example.test}" -v q="$name" '
+case "$name" in
+    *.staging.example.test) label=${name%.staging.example.test} ;;
+    *) label=${name%.example.test} ;;
+esac
+awk -v t="$t" -v n="$label" -v q="$name" '
     BEGIN { c = (t == "A") ? 1 : 28; printf "{\"Status\":0,\"Answer\":[" }
     $2 == t && $3 == n { printf "%s{\"name\":\"%s.\",\"type\":%d,\"TTL\":300,\"data\":\"%s\"}", (k++ ? "," : ""), q, c, $4 }
     END { print "]}" }' "$w/dns-records"
 STANDIN
 chmod 0755 "$sb"/*
-touch "$work/id_test"
-cat >"$work/server.env" <<EOF
+ssh-keygen -qt ed25519 -N '' -f "$work/id_production"
+ssh-keygen -qt ed25519 -N '' -f "$work/id_staging"
+mkdir -m 0700 "$work/settings" "$work/bad-settings" "$work/doc-settings"
+cat >"$work/settings/server-production.env" <<EOF
 # conch-server settings for the test
+CONCH_SERVER_ENV=production
 CONCH_SERVER_HOST=root@203.0.113.7
 CONCH_SERVER_DOMAIN=example.test
-CONCH_SERVER_SSH_KEY=$work/id_test
-CONCH_SERVER_DOCTL_CONTEXT=conch
+CONCH_SERVER_SSH_KEY=$work/id_production
+CONCH_SERVER_DOCTL_CONTEXT=conch-production
 CONCH_SERVER_OPERATOR=Nick O'Brien
 EOF
-chmod 0600 "$work/server.env"
+sed -e 's/production/staging/g' -e 's/203.0.113.7/203.0.113.8/' \
+    -e 's/DOMAIN=example.test/DOMAIN=staging.example.test/' \
+    "$work/settings/server-production.env" >"$work/settings/server-staging.env"
+for entry in 'production .7' 'staging .8'; do
+    read -r target octet <<<"$entry"
+    printf '203.0.113%s %s\n' "$octet" "$(cut -d' ' -f1,2 "$work/id_$target.pub")" \
+        >"$work/settings/known_hosts-$target"
+done
+chmod 0600 "$work/settings"/*
+cp "$work/settings/"* "$work/bad-settings/"
 # $work/cs: conch-server with the stand-ins, as one command (so it can run
-# under script(1)); CS_CONFIG names other settings.
+# under script(1)); CS_CONFIG names another configuration directory.
 cat >"$work/cs" <<EOF
 #!/usr/bin/env bash
-export CONCH_SERVER_CONFIG=\${CS_CONFIG:-$work/server.env} SSH=$sb/ssh DOCTL=$sb/doctl CURL=$sb/doh CONCH_SERVER_REPO=$repo
+export CONCH_SERVER_CONFIG_DIR=\${CS_CONFIG:-$work/settings} SSH=$sb/ssh DOCTL=$sb/doctl CURL=$sb/doh CONCH_SERVER_REPO=$repo
 export CONCH_SERVER_REMOTE_OPT=$(readlink -f "$opt") CONCH_SERVER_REMOTE_BIN=$work/remote-bin
 export CONCH_SERVER_DOH='https://one.test/dns-query https://two.test/resolve' CONCH_SERVER_DNS_TIMEOUT=5 CONCH_SERVER_DNS_INTERVAL=0
 export PATH=$sb/never:\$PATH
 exec $(printf %q "$PWD/ops/conch-server") "\$@"
 EOF
 chmod 0755 "$work/cs"
-cs() { CS_CONFIG=${CS_CONFIG:-} "$work/cs" "$@"; }
+cs() { "$work/cs" --env production "$@"; }
 
 # Settings that are not exactly what they should be are refused before
 # anything runs.
-# shellcheck disable=SC2016 # the payloads are literal
-for c in host domain extra twice loose; do
-    cp "$work/server.env" "$work/bad.env"
-    case $c in
-        host) sed -i 's/^CONCH_SERVER_HOST=.*/CONCH_SERVER_HOST=root@203.0.113.7;touch x/' "$work/bad.env" ;;
-        domain) sed -i 's/^CONCH_SERVER_DOMAIN=.*/CONCH_SERVER_DOMAIN=$(id).test/' "$work/bad.env" ;;
-        extra) echo 'PATH=/tmp' >>"$work/bad.env" ;;
-        twice) echo 'CONCH_SERVER_DOMAIN=example.org' >>"$work/bad.env" ;;
-        loose) chmod 0620 "$work/bad.env" ;;
-    esac
-    [ "$c" = loose ] || chmod 0600 "$work/bad.env"
-    if CS_CONFIG=$work/bad.env cs list >"$work/cs-bad.out" 2>&1; then fail "conch-server took settings with a bad $c"; fi
-    [ ! -e "$work/ssh.calls" ] && [ ! -e "$work/doctl.calls" ] || fail "conch-server ran ssh or doctl with a bad $c: $(cat "$work/cs-bad.out")"
+no_calls() {
+    [ ! -s "$work/ssh.calls" ] && [ ! -s "$work/doctl.calls" ] ||
+        fail "conch-server ran ssh or doctl: $(cat "$work/cs-bad.out")"
+}
+rejected() {
+    local status=0
+    "$@" >"$work/cs-bad.out" 2>&1 || status=$?
+    [ "$status" = 2 ] || fail "$*: expected exit 2, got $status: $(cat "$work/cs-bad.out")"
+    no_calls
+}
+for command in 'new beta' 'rm beta' list 'upgrade v0.0.1' sync; do
+    read -ra words <<<"$command"
+    rejected "$work/cs" "${words[@]}"
 done
+rejected "$work/cs" --env test list
+rejected "$work/cs" --env production list --env staging
+CONCH_SERVER_ENV=production rejected "$work/cs" list
+CONCH_SERVER_CONFIG=$work/settings/server-staging.env rejected cs list
+rejected cs new staging
+rejected cs rm staging
+rejected cs new 'kappa;id'
 # shellcheck disable=SC2016 # the payload is literal
-if cs new 'kappa;id' >"$work/cs-bad.out" 2>&1 || cs new kappa --operator '$(id)' >>"$work/cs-bad.out" 2>&1; then
-    fail "conch-server new took a bad name or operator"
-fi
-[ ! -e "$work/ssh.calls" ] || fail "conch-server new ran ssh with a bad name or operator"
-ok "conch-server: bad settings (a host or domain with shell characters, an unknown or repeated key, a file others can write), a bad name or operator are refused before ssh or doctl run"
+rejected cs new kappa --operator '$(id)'
 
-# The settings example in docs/deploy.md, verbatim, is accepted.
-awk '/Its settings are in `~\/.config\/conch\/server.env`/ { f = 1; next }
+bad=$work/bad-settings/server-production.env
+peer=$work/bad-settings/server-staging.env
+# shellcheck disable=SC2016 # the payloads are literal
+for c in host domain extra twice empty-twice loose mismatch staging-zone context key-path copied-host shared-context; do
+    cp -p "$work/settings/server-production.env" "$bad"
+    case $c in
+        host) sed -i 's/^CONCH_SERVER_HOST=.*/CONCH_SERVER_HOST=root@203.0.113.7;touch x/' "$bad" ;;
+        domain) sed -i 's/^CONCH_SERVER_DOMAIN=.*/CONCH_SERVER_DOMAIN=$(id).test/' "$bad" ;;
+        extra) echo 'PATH=/tmp' >>"$bad" ;;
+        twice) echo 'CONCH_SERVER_DOMAIN=example.org' >>"$bad" ;;
+        empty-twice) sed -i '/^CONCH_SERVER_OPERATOR=/i CONCH_SERVER_OPERATOR=' "$bad" ;;
+        loose) chmod 0620 "$bad" ;;
+        mismatch) sed -i 's/ENV=production/ENV=staging/' "$bad" ;;
+        staging-zone) sed -i 's/DOMAIN=example.test/DOMAIN=staging.example.test/' "$bad" ;;
+        context) sed -i 's/CONTEXT=conch-production/CONTEXT=default/' "$bad" ;;
+        key-path) sed -i 's@/id_production@/../id_production@' "$bad" ;;
+        copied-host) sed -i 's/root@203.0.113.7/other@203.0.113.8./' "$bad" ;;
+        shared-context) sed -i 's/CONTEXT=conch-production/CONTEXT=conch-staging/' "$bad" ;;
+    esac
+    CS_CONFIG=$work/bad-settings rejected cs list
+done
+cp -p "$work/settings/server-production.env" "$bad"
+chmod 0644 "$work/id_production"
+CS_CONFIG=$work/bad-settings rejected cs list
+chmod 0600 "$work/id_production"
+chmod 0755 "$work/bad-settings"
+CS_CONFIG=$work/bad-settings rejected cs list
+chmod 0700 "$work/bad-settings"
+
+# Check the actual deploy key even when the adjacent public file differs.
+cp -p "$work/id_production" "$work/copied-key"
+cp "$work/id_staging.pub" "$work/copied-key.pub"
+ln -s "$work/id_production" "$work/linked-key"
+for c in copied-key linked-key; do
+    sed "s|id_staging|$c|" "$work/settings/server-staging.env" >"$peer"
+    CS_CONFIG=$work/bad-settings rejected cs list
+    grep -q 'share key_fingerprint' "$work/cs-bad.out" || fail "did not detect $c"
+done
+chmod 0666 "$peer"
+CS_CONFIG=$work/bad-settings rejected cs list
+rm "$peer"
+mv "$bad" "$work/bad-settings/server.env"
+CS_CONFIG=$work/bad-settings rejected cs list
+mv "$work/bad-settings/server.env" "$bad"
+rm "$work/bad-settings/known_hosts-production"
+CS_CONFIG=$work/bad-settings rejected cs list
+cp "$work/settings/known_hosts-staging" "$work/bad-settings/known_hosts-production"
+CS_CONFIG=$work/bad-settings rejected cs list
+cp "$work/settings/known_hosts-production" "$work/bad-settings/"
+# This explicit old ref is known locally; the running tag needs a remote read.
+rejected cs sync --scripts-ref v0.0.0
+rejected cs rm beta --scripts-ref v0.0.0
+onpty "$work/cs" --env production new legacy --scripts-ref v0.0.0 >"$work/cs-bad.out" 2>&1 &&
+    fail "new accepted pre-split scripts"
+no_calls
+ok "conch-server: unsafe arguments and settings, cross-environment targets and explicit old refs make zero SSH and doctl calls"
+
+# Marker failures need one read-only SSH call. No sync, DNS or other SSH.
+for marker in missing mismatch loose; do
+    rm -f "$work/ssh.calls" "$etc/environment"
+    case "$marker" in
+        mismatch) printf 'staging\n' >"$etc/environment" ;;
+        loose) printf 'production\n' >"$etc/environment"; chmod 0664 "$etc/environment" ;;
+    esac
+    if CS_CONFIG=$work/bad-settings cs sync >"$work/cs-bad.out" 2>&1; then fail "$marker marker was accepted"; fi
+    grep -q 'set-environment.sh' "$work/cs-bad.out" || fail "no marker migration help"
+    [ "$(wc -l <"$work/ssh.calls")" = 1 ] && grep -qF /etc/conch/environment "$work/ssh.calls" &&
+        [ ! -s "$work/doctl.calls" ] || fail "$marker marker allowed calls other than the probe"
+done
+printf 'production\n' >"$etc/environment"
+chmod 0644 "$etc/environment"
+rm -f "$work/ssh.calls"
+ln -sfn "$opt/releases/v0.0.0" "$opt/current"
+if cs sync >"$work/cs-bad.out" 2>&1; then fail "sync accepted the old running tag"; fi
+grep -q 'predates environment-aware' "$work/cs-bad.out" || fail "unexpected old-tag error: $(cat "$work/cs-bad.out")"
+[ "$(wc -l <"$work/ssh.calls")" = 2 ] && grep -qF readlink "$work/ssh.calls" &&
+    [ ! -s "$work/doctl.calls" ] && [ -z "$(ls -A "$work/remote-bin")" ] ||
+    fail "the old running tag allowed more than the marker and tag reads"
+ln -sfn "$opt/releases/v0.0.1" "$opt/current"
+rm -f "$work/ssh.calls"
+ok "conch-server: the first pinned SSH command fails closed on an absent, mismatched or unsafe marker; a pre-split tag cannot sync"
+
+# The settings example is accepted without peer settings. Substitute only
+# the operator's absolute key path for the fixture's.
+awk '/Its production settings are in/ { f = 1; next }
     f && /^```sh$/ { c = 1; next }
     c && /^```$/ { exit }
-    c { print }' docs/deploy.md >"$work/doc-server.env"
-grep -qx 'CONCH_SERVER_OPERATOR=your-name' "$work/doc-server.env" || fail "the settings example was not found in docs/deploy.md: $(cat "$work/doc-server.env")"
-chmod 0600 "$work/doc-server.env"
-mkdir -p "$work/home/.ssh"
-touch "$work/home/.ssh/conch-alpha"
-HOME=$work/home CS_CONFIG=$work/doc-server.env cs sync >"$work/cs-doc.out" 2>&1 ||
+    c { print }' docs/deploy.md | sed "s|^CONCH_SERVER_SSH_KEY=.*|CONCH_SERVER_SSH_KEY=$work/id_production|" \
+    >"$work/doc-settings/server-production.env"
+grep -qx 'CONCH_SERVER_OPERATOR=your-name' "$work/doc-settings/server-production.env" || fail "settings example missing"
+cp "$work/settings/known_hosts-production" "$work/doc-settings/"
+chmod 0600 "$work/doc-settings/server-production.env"
+CS_CONFIG=$work/doc-settings cs sync >"$work/cs-doc.out" 2>&1 ||
     fail "conch-server refuses the settings example in docs/deploy.md: $(cat "$work/cs-doc.out")"
-rm -f "$work/ssh.calls"
-ok "conch-server: the settings example in docs/deploy.md parses as it is written"
+grep -qF -- "-F none -o UserKnownHostsFile=$work/doc-settings/known_hosts-production -o GlobalKnownHostsFile=none -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o IdentityAgent=none -o ForwardAgent=no -o IdentitiesOnly=yes" "$work/ssh.calls" ||
+    fail "the production SSH options did not restrict keys, config and pins"
+rm "$work/ssh.calls"
+ok "conch-server: the production settings and pins work with no staging file"
 
 # new: scripts copied, DNS made and waited for, add-instance run with every
 # argument quoted, the setup link on this terminal only.
 kport=$((gport + 2))
-onpty "$work/cs" new kappa --temporary --port "$kport" --yes >"$work/cs-new.out" 2>&1 || fail "conch-server new kappa failed: $(cat "$work/cs-new.out")"
+DIGITALOCEAN_ACCESS_TOKEN=fixture DIGITALOCEAN_API_URL=https://unexpected.test DIGITALOCEAN_FUTURE=fixture \
+    onpty "$work/cs" --env production new kappa --temporary --port "$kport" --yes >"$work/cs-new.out" 2>&1 || fail "conch-server new kappa failed: $(cat "$work/cs-new.out")"
 for s in add-instance.sh remove-instance.sh list-instances.sh conch-backup.sh conch-upgrade.sh; do
     cmp -s "$deploy/$s" "$work/remote-bin/$s" && [ "$(stat -c %a "$work/remote-bin/$s")" = 755 ] ||
         fail "conch-server new did not install $s 0755 from the tag"
@@ -1668,6 +1811,7 @@ done
 if grep -qF -- "$ksecret" "$work/cs-new.out" || grep -qF -- "$ktotp" "$work/cs-new.out"; then fail "conch-server new printed a secret"; fi
 cs sync >"$work/cs-sync.out" 2>&1 || fail "conch-server sync failed: $(cat "$work/cs-sync.out")"
 if grep -q installed "$work/cs-sync.out"; then fail "conch-server sync copied scripts that already match"; fi
+[ ! -e "$work/doctl-inherited-env" ] || fail "doctl inherited DIGITALOCEAN_*"
 ok "conch-server new kappa: scripts installed from the tag, A and AAAA made and seen, add-instance run quoted over ssh -t, the setup link shown once and no secret logged"
 
 # list and upgrade: every instance, all named.
@@ -1713,12 +1857,12 @@ ok "conch-server new: with its output on a file, it refuses before ssh or doctl 
 # made; an add-instance that refuses has its new records deleted again.
 printf '50 A lambda 198.51.100.9\n' >>"$work/dns-records"
 doctl_before=$(wc -l <"$work/doctl.calls")
-if onpty "$work/cs" new lambda --temporary --yes >"$work/cs-lambda.out" 2>&1; then fail "conch-server new lambda went ahead"; fi
+if onpty "$work/cs" --env production new lambda --temporary --yes >"$work/cs-lambda.out" 2>&1; then fail "conch-server new lambda went ahead"; fi
 grep -q 'not this droplet' "$work/cs-lambda.out" || fail "conch-server new lambda: $(cat "$work/cs-lambda.out")"
 if tail -n +"$((doctl_before + 1))" "$work/doctl.calls" | grep -q create; then fail "conch-server new lambda created a record"; fi
 sed -i '/ lambda /d' "$work/dns-records"
 cp "$work/dns-records" "$work/dns-before-mu"
-if onpty "$work/cs" new mu --temporary --port 8081 --yes >"$work/cs-mu.out" 2>&1; then fail "conch-server new mu went ahead on a taken port"; fi
+if onpty "$work/cs" --env production new mu --temporary --port 8081 --yes >"$work/cs-mu.out" 2>&1; then fail "conch-server new mu went ahead on a taken port"; fi
 grep -q 'port 8081 is taken' "$work/cs-mu.out" && grep -q 'deleted the record' "$work/cs-mu.out" || fail "conch-server new mu: $(cat "$work/cs-mu.out")"
 cmp -s "$work/dns-records" "$work/dns-before-mu" || fail "the records conch-server new mu made were not deleted"
 ok "conch-server new: a record pointing elsewhere is refused before any change; records made for a refused add are deleted"
@@ -1727,7 +1871,7 @@ ok "conch-server new: a record pointing elsewhere is refused before any change; 
 # keeps its DNS records.
 touch "$work/fail-public"
 : >"$work/public-curl.calls"
-onpty "$work/cs" new xi --temporary --port "$((kport + 1))" --yes >"$work/cs-xi.out" 2>&1 &
+onpty "$work/cs" --env production new xi --temporary --port "$((kport + 1))" --yes >"$work/cs-xi.out" 2>&1 &
 xpid=$!
 wait_started=$SECONDS
 while [ $((SECONDS - wait_started)) -lt "$health_wait" ]; do
@@ -1741,7 +1885,7 @@ rm -f "$work/fail-public"
 [ "$status" = 4 ] && grep -q 'The DNS records are kept' "$work/cs-xi.out" || fail "conch-server new xi, interrupted: exit $status: $(cat "$work/cs-xi.out")"
 [ "$(awk '$3 == "xi"' "$work/dns-records" | wc -l)" = 2 ] && kill -0 "$(cat "$work/pids/xi")" ||
     fail "conch-server deleted the records of a server it kept, or the server is gone"
-typed xi "$work/cs" rm xi >"$work/cs-rm-xi.out" 2>&1 || fail "conch-server rm xi failed: $(cat "$work/cs-rm-xi.out")"
+typed xi "$work/cs" --env production rm xi >"$work/cs-rm-xi.out" 2>&1 || fail "conch-server rm xi failed: $(cat "$work/cs-rm-xi.out")"
 ok "conch-server new: an add interrupted after it committed keeps the server and its DNS records (exit 4)"
 
 # rm of a name the droplet does not list: refused, unless --force-normal, and
@@ -1751,14 +1895,14 @@ if cs rm nu >"$work/cs-nu.out" 2>&1; then fail "conch-server rm nu went ahead"; 
 grep -q 'lists no server named nu' "$work/cs-nu.out" || fail "conch-server rm nu: $(cat "$work/cs-nu.out")"
 if grep -q 'remove-instance.sh nu' "$work/ssh.calls"; then fail "conch-server rm nu ran remove-instance"; fi
 status=0
-typed nu "$work/cs" rm nu --force-normal >"$work/cs-nu2.out" 2>&1 || status=$?
+typed nu "$work/cs" --env production rm nu --force-normal >"$work/cs-nu2.out" 2>&1 || status=$?
 [ "$status" = 2 ] && grep -q 'nothing of nu is on this droplet' "$work/cs-nu2.out" || fail "conch-server rm nu --force-normal: exit $status: $(cat "$work/cs-nu2.out")"
 grep -q '^60 A nu ' "$work/dns-records" || fail "conch-server rm deleted the records of a name with nothing on the droplet"
 sed -i '/ nu /d' "$work/dns-records"
 ok "conch-server rm: a name the droplet does not list is refused; with --force-normal, nothing there is refused too, and the records stay"
 
 # rm: typed on the droplet's terminal, then the DNS records go.
-typed kappa "$work/cs" rm kappa >"$work/cs-rm.out" 2>&1 || fail "conch-server rm kappa failed: $(cat "$work/cs-rm.out")"
+typed kappa "$work/cs" --env production rm kappa >"$work/cs-rm.out" 2>&1 || fail "conch-server rm kappa failed: $(cat "$work/cs-rm.out")"
 grep -q "^-t .*remove-instance.sh kappa$" "$work/ssh.calls" || fail "remove-instance did not run with ssh -t: $(tail -n 3 "$work/ssh.calls")"
 if grep -q ' kappa ' "$work/dns-records"; then fail "kappa's DNS records were not deleted: $(cat "$work/dns-records")"; fi
 [ ! -e "$etc/kappa.env" ] && ! grep -q '^conch-kappa:' "$work/passwd" || fail "conch-server rm left kappa on the droplet"
@@ -1766,6 +1910,26 @@ for s in "$ksecret" "$ktotp" "$klink"; do
     if grep -qF -- "$s" "$work/ssh.calls" "$work/doctl.calls" "$work/cs-rm.out"; then fail "a secret is in the logs after rm"; fi
 done
 [ ! -e "$work/real-ssh-called" ] && [ ! -e "$work/real-doctl-called" ] || fail "a real ssh or doctl was run"
+grep -qF '[production] Type the name of the server to remove it (kappa)' "$work/cs-rm.out" ||
+    fail "production removal prompt missed the droplet marker"
 ok "conch-server rm kappa: removed on the droplet after the typed name, then its A and AAAA records deleted"
+
+# Stage a refused new instance to exercise the staging DNS context and the
+# remote confirmation without leaving the test droplet changed.
+cp -a "$etc" "$work/staging-etc"
+printf 'staging\n' >"$work/staging-etc/environment"
+sed -i 's/wss:\/\/livekit\.example\.test/wss:\/\/livekit.staging.example.test/' "$work/staging-etc/"*.env
+cp "$work/dns-records" "$work/dns-before-staging"
+status=0
+typed n "$work/cs" new stageprobe --env staging --temporary --port "$kport" >"$work/cs-staging.out" 2>&1 || status=$?
+[ "$status" = 1 ] && grep -qF '[staging] Restarting LiveKit' "$work/cs-staging.out" &&
+    grep -qF 'not confirmed' "$work/cs-staging.out" &&
+    cmp -s "$work/dns-records" "$work/dns-before-staging" ||
+    fail "staging add confirmation or cleanup: $(cat "$work/cs-staging.out")"
+grep -qF -- "UserKnownHostsFile=$work/settings/known_hosts-staging" "$work/ssh.calls" &&
+    grep -qF -- "-i $work/id_staging -- root@203.0.113.8" "$work/ssh.calls" &&
+    grep -qF -- '--context conch-staging compute domain records list staging.example.test' "$work/doctl.calls" ||
+    fail "staging used the wrong host, pins, key or DNS context"
+ok "conch-server: staging selects its own host key, SSH key, DNS context and remote prompt"
 
 echo "deploy-scripts-test: PASS"

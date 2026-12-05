@@ -8,7 +8,9 @@ One droplet runs three things:
 - Caddy, which holds the public names, gets and renews their certificates, and proxies to `conchd` and to LiveKit's signalling port;
 - LiveKit, in Docker from the digest-pinned image the manual uses, for the audio.
 
-Everything is parameterised by an **instance name** (`alpha` below) and a **domain** (`example.com` below, a placeholder: replace it everywhere). A second server is one command, [`conch-server new`](#a-second-instance), not a new design, and [`conch-server rm`](#removing-a-server) removes it.
+Choose the **environment** (`staging` or `production`) when provisioning the droplet. Each environment has its own SSH key, DNS zone and doctl context. See [workstation settings and credential custody](#workstation-settings-and-credential-custody).
+
+Everything is parameterised by an **instance name** (`alpha` below) and a **domain** (`example.com` below, a placeholder: replace it everywhere). A second server is one command, [`conch-server --env production new`](#a-second-instance), not a new design, and [`conch-server --env production rm`](#removing-a-server) removes it.
 
 **Status.** The scripts, the units and the backup, restore, upgrade and rollback paths are exercised by `scripts/deploy-scripts-test.sh` (run by `make deploy-test` and in CI) against a real `conchd`, with a stand-in for `systemctl`. That test runs as one ordinary user, so the split between root, the instance users and `conch-backup` described below (`runuser`, `setpriv`, the cleared environment) is not part of it; the parsing of the rollback record, the check of the archive path, the refusal of a symlinked archive, the stripping of control characters and `setsid` are. The Caddyfile, LiveKit's TURN/TLS settings, the firewall and the units under a real systemd were **not** run on a droplet when this was written: the first run on the real droplet (issues A15 and A16) is where they are proved, and this page should be corrected from what that finds. `add-instance.sh`, `remove-instance.sh`, `list-instances.sh` and `ops/conch-server` (#861) are exercised by the same test, against a real `conchd`, with stand-ins for `caddy`, `useradd`, `userdel`, `getent`, `ss`, `ssh` and `doctl`; their first run on the droplet is the check of the real ones.
 
@@ -71,7 +73,7 @@ So a compromised `conchd` cannot read another instance, the backups or the off-s
 
 - A DigitalOcean droplet, Ubuntu 24.04, **4 GB RAM / 2 vCPU to start** (decision O7; the final size follows the measurement in A15), with IPv4 (and IPv6 if you want it). Sizes differ by region and change over time: check with `doctl compute region list -o json` before choosing. On 2026-10-27, nyc3 offered no 4 GB size at all, and the alpha droplet is `s-2vcpu-4gb` in nyc1.
 - A domain you control, and permission to add DNS records.
-- A DigitalOcean Space (or any S3-compatible bucket) for off-site backups, with **versioning** turned on (step 8), and two access keys: a full-access one that stays on your workstation, and a limited one for that bucket only, for the droplet.
+- A separate DigitalOcean Space (or other S3-compatible bucket) for each environment that uses off-site uploads, with **versioning** turned on (step 8). Keep the full-access key on the workstation. Give each droplet a separate key limited to its environment’s bucket.
 - A workstation with `ssh`, and somewhere safe (a password manager, for example Bitwarden or KeePassXC) for the operator token, `CONCHD_TOTP_KEY` (step 5), your operator password, and the backup encryption passwords. If they are lost, the backups cannot be decrypted, so keep them somewhere that survives the workstation.
 - An authenticator app on your phone (any TOTP app, for example 2FAS, Aegis or Google Authenticator) for the operator's browser sign-in (step 6).
 
@@ -89,8 +91,8 @@ Caddy cannot get a certificate for a name that does not resolve yet, so wait for
 
 ```sh
 for n in alpha livekit turn; do
-  doctl compute domain records create your.domain --record-type A    --record-name $n --record-data <droplet IPv4> --record-ttl 300
-  doctl compute domain records create your.domain --record-type AAAA --record-name $n --record-data <droplet IPv6> --record-ttl 300
+  doctl --context conch-production compute domain records create your.domain --record-type A    --record-name $n --record-data <droplet IPv4> --record-ttl 300
+  doctl --context conch-production compute domain records create your.domain --record-type AAAA --record-name $n --record-data <droplet IPv6> --record-ttl 300
 done
 ```
 
@@ -127,7 +129,18 @@ git clone --depth 1 --branch v0.1.0 https://github.com/njdaniel/conch.git /root/
 cd /root/conch-src/ops/deploy
 install -m 0755 conch-backup.sh conch-restore.sh conch-upgrade.sh firewall.sh /opt/conch/bin/
 install -m 0755 add-instance.sh remove-instance.sh list-instances.sh /opt/conch/bin/   # tags that have them
+install -m 0755 set-environment.sh /opt/conch/bin/   # tags that have it
 ```
+
+### Identify the droplet
+
+From a reviewed checkout that includes `ops/deploy/set-environment.sh`, run this once as root **on the verified droplet** before running workstation deployment commands. Use `staging` on the staging droplet.
+
+```sh
+/opt/conch/bin/set-environment.sh production
+```
+
+For an existing droplet or an older tag, copy `ops/deploy/set-environment.sh` from the reviewed checkout to the droplet and install it at `/opt/conch/bin/set-environment.sh` first. It writes `/etc/conch/environment` as root with mode 0644 and refuses to overwrite a different marker. The workstation checks that file over pinned SSH before it syncs scripts or runs doctl.
 
 Later, `conch-server` keeps `/opt/conch/bin` matched to the tag the droplet runs ([A second instance](#a-second-instance)).
 
@@ -383,7 +396,7 @@ The default, and the only path this runbook supports end to end, is `rclone` wit
 
    The rule expires a version 90 days after it stopped being the current one; without one, old versions are kept forever. DigitalOcean's lifecycle documentation names only the expiry of objects and of unfinished uploads, not of old versions, so check that the rule reads back. If Spaces refuses it, old versions stay until you delete them, and the bucket grows by one archive per instance per night.
 
-   **For the droplet, a limited key.** In the control panel's Spaces access keys, create a key with **Limited access**, granting **Read/Write/Delete** on this bucket only. Spaces has no write-without-delete permission, so this is the narrowest key a backup can use; its documentation lists bucket configuration (versioning, lifecycle rules) under full access only.
+   **For each droplet, a limited key and a separate bucket.** Staging and production each get their own bucket and access key. A prefix inside a shared bucket does not limit the key’s authority.  In the control panel's Spaces access keys, create a key with **Limited access**, granting **Read/Write/Delete** on this bucket only. Spaces has no write-without-delete permission, so this is the narrowest key a backup can use; its documentation lists bucket configuration (versioning, lifecycle rules) under full access only.
 
    **What versioning gives.** An overwrite or a plain delete made with the droplet's key, by a mistake, a broken script or an intruder who does not look further, leaves the earlier version in place. It does **not** stop someone who holds that key and deletes the old versions by their version IDs: DigitalOcean does not document whether a limited key's Delete covers that, so assume it does. For a copy the droplet cannot touch at all, pull the bucket to another machine on a schedule with a third, **Read**-only limited key, for example weekly from your workstation: `rclone copy spaces-ro:your-bucket /path/to/conch-offsite` (the files stay encrypted; the crypt remote over that copy reads them).
 2. **Make the two crypt passwords on your workstation**, not on the droplet (`openssl rand -base64 32`, twice), and store both in your password manager. That copy is the one that matters: the droplet's copy is lost with the droplet, and **if both are lost, the backups cannot be decrypted by anyone**. The droplet has to hold them too, to encrypt each night; `rclone` keeps them in `rclone.conf` obscured, which is not encryption, so that file is mode 0600 and owned by `conch-backup` alone. The crypt remote protects the off-site copies, not the droplet: root on the droplet can read the live data anyway.
@@ -434,7 +447,17 @@ Instead of, or as well as, the Space, the operator's own workstation can pull th
 
 `ops/backup-pull.sh` runs on the workstation. Over SSH, with rsync, it pulls from `/var/backups/conch/<instance>/` only finished nightly archives: a `conch-<instance>-<time>.tar.gz` with its `.sha256` beside it, both more than a minute old (so a backup still being written is left for the next night). It checks each archive's SHA-256 against its `.sha256` before keeping it; an archive that does not match is deleted on the workstation, named in the log, and fails the run. It never deletes or writes anything on the droplet. It keeps 14 days (`--keep-days`) in `~/.local/share/conch/backups/<instance>/` (`--dest`, mode 0700), never removing an instance's newest archive, and writes `freshness` there: per instance, `ok` or `stale`, the newest archive and its age in hours. It checks freshness for every instance the droplet lists, every one already kept on the workstation and every one named with `--instances` (which limits only what is pulled), so it fails closed: it exits 1 when a copy or a hash check failed, when the droplet lists no instance and none is kept, when an instance vanished from the droplet, or when an archive is named more than a day in the future (it is refused, and never counts as the newest); and 3 when an instance's newest archive is more than 36 hours old (`--max-age-hours`), or it has none. An instance removed on purpose stays stale until its directory on the workstation is moved aside. `--dry-run` says what it would pull and remove and writes nothing.
 
-The host and the key default from `~/.config/conch/server.env`, the file `ops/conch-server` reads: `conch-pull@` the host of `CONCH_SERVER_HOST`, with `CONCH_SERVER_SSH_KEY`. Give the pull a key of its own (`--key`, as the unit below does), so the workstation's timer never holds root's.
+Select the environment with `--env` and pass the dedicated read-only private key with `--key`. For production, the script reads the host from `server-production.env` and checks its SSH key against `known_hosts-production` in the [workstation configuration directory](#workstation-settings-and-credential-custody). It defaults to the `conch-pull` login on that host. A remote `--host` must match the host in the selected settings, and the selected deployment key is refused even if copied or linked. The restricted rsync login verifies the pinned host key without needing a shell.
+
+The production destination stays at `~/.local/share/conch/backups`. Keep staging in a separate destination such as `~/.local/share/conch/backups-staging` and give it its own restricted pull key. Before pulling into a destination, the script requires its `.conch-environment` marker to match the selected environment. It creates the marker in an empty destination on the first real run. For a mounted source passed as `--host /path`, record its verified environment in the source’s `.conch-environment` as well.
+
+**Migrate an existing production backup destination.** Pause the nightly workstation timer while migrating its client and settings. Verify that all archives already in the destination came from production and move any others aside before adding the marker. The pull refuses an unmarked nonempty directory, including on a dry run.
+
+```sh
+systemctl --user stop conch-backup-pull.timer conch-backup-pull.service
+# Only after checking the existing archives and confirming the marker is absent.
+( umask 077; set -C; printf '%s\n' production > "$HOME/.local/share/conch/backups/.conch-environment" )
+```
 
 **Switching it on is in this order, and the flag on the droplet comes last:** first the read-only user (1), then the workstation (2), then the timer and its first green run (3), and only then `CONCH_BACKUP_OFFSITE=pulled` (4). Until step 4 the droplet's nightly unit keeps failing with exit 3, which is right: until the workstation has pulled, nothing is off the droplet, and nothing watches for it.
 
@@ -466,12 +489,14 @@ The pre-upgrade archives in the same directories inherit the default ACL too; th
 ```sh
 ssh-keygen -t ed25519 -N '' -C conch-backup-pull -f ~/.ssh/conch-backup-pull   # no passphrase: the timer runs unattended; it can only read
 install -D -m 0755 ops/backup-pull.sh ~/.local/bin/conch-backup-pull
+install -D -m 0644 ops/deploy/workstation-env.bash ~/.local/bin/conch-workstation-env.bash
 install -D -m 0644 -t ~/.config/systemd/user ops/workstation/conch-backup-pull.service ops/workstation/conch-backup-pull.timer
 systemctl --user daemon-reload
-conch-backup-pull --key ~/.ssh/conch-backup-pull --dry-run     # look first; it writes nothing
+conch-backup-pull --env production --key ~/.ssh/conch-backup-pull \
+    --dest ~/.local/share/conch/backups --dry-run
 ```
 
-Connect once by hand first (`ssh -i ~/.ssh/conch-backup-pull conch-pull@<droplet>`; it prints an rrsync error and closes) if the droplet's host key is not yet in `~/.ssh/known_hosts`: the unit runs with `BatchMode` and does not ask.
+Install the verified `known_hosts-production` pin before the dry run. Use mode 0400 or 0600 for the dedicated pull key. When both environments are configured, the pull checks that their SSH hosts differ and refuses either environment’s deployment key. The unit uses the explicit production destination and read-only key and unsets `SSH_AUTH_SOCK`. It fails on a copy, hash or freshness problem as before.
 
 **3. Switch the timer on, and wait for a green run.** The timer runs nightly at about 04:30 local time, after the droplet's 03:15 UTC backups, with `Persistent=true`, so a night the workstation was off runs at its next start. It runs while your user manager does (`loginctl enable-linger` for nights you are logged out).
 
@@ -625,7 +650,7 @@ messages before editing or removing them. Rollback uses the pre-upgrade
 backup described below, which restores the previous IDs. Reload DM clients
 after rollback as well.
 
-Releases are tagged, built by `.github/workflows/release.yml`, and name themselves: `conchd version` and `/healthz` report the tag. `conch-upgrade.sh <tag> <instance>...`, as root (name **every** instance on the droplet: they share one binary, so one left out would start on the new release at its next restart, with no pre-upgrade backup; `conch-server upgrade <tag>` on your workstation names them all):
+Releases are tagged, built by `.github/workflows/release.yml`, and name themselves: `conchd version` and `/healthz` report the tag. `conch-upgrade.sh <tag> <instance>...`, as root (name **every** instance on the droplet: they share one binary, so one left out would start on the new release at its next restart, with no pre-upgrade backup; `conch-server --env production upgrade <tag>` on your workstation names them all):
 
 1. downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`, and refuses unless they match (the same limit as step 3: corruption, not tampering);
 2. unpacks it to `/opt/conch/releases/<tag>/`;
@@ -884,30 +909,44 @@ To find out for your own droplet, watch **What to watch** (below) while people u
 Every further server on the droplet (plan §3) is one command on your workstation, `ops/conch-server` in a checkout of this repository, with `beta` as the name:
 
 ```sh
-ops/conch-server new beta                 # a normal, long-lived server
-ops/conch-server new demo --temporary     # a short-lived one (Temporary servers, below)
+ops/conch-server --env production new beta                 # a normal, long-lived server
+ops/conch-server --env staging new demo --temporary     # a short-lived one (Temporary servers, below)
 ```
 
-On the workstation it needs `ssh` with the droplet's root key, `doctl` signed in to the account that holds the domain (`doctl auth init --context conch`), `curl`, and this repository's tags (`git fetch --tags`). Its settings are in `~/.config/conch/server.env`, which holds no secret. Make it mode 0600: `conch-server` refuses a file anyone else can write. It is read line by line, never sourced, and each value is checked:
+### Workstation settings and credential custody
+
+Run deployments on Nick’s workstation or under his recorded authorization. The client needs OpenSSH, doctl, curl and the repository’s release tags (`git fetch --tags`). Its production settings are in `~/.config/conch/server-production.env`. Use a mode-0700 configuration directory, a mode-0600 settings file and an absolute path to a private key with mode 0400 or 0600.
 
 ```sh
-# root@ and the droplet's IPv4 (203.0.113.7 stands for it here)
+CONCH_SERVER_ENV=production
 CONCH_SERVER_HOST=root@203.0.113.7
-CONCH_SERVER_DOMAIN=your.domain
-CONCH_SERVER_SSH_KEY=~/.ssh/conch-alpha
-CONCH_SERVER_DOCTL_CONTEXT=conch
-# Optional: the first operator's name
+CONCH_SERVER_DOMAIN=example.test
+CONCH_SERVER_SSH_KEY=/home/your-name/.ssh/conch-production
+CONCH_SERVER_DOCTL_CONTEXT=conch-production
+# Optional first operator name
 CONCH_SERVER_OPERATOR=your-name
 ```
 
-Comments go on lines of their own: a value runs to the end of its line, so anything after it would be part of it.
+Use `server-staging.env` with `CONCH_SERVER_ENV=staging`, a different droplet, private key and doctl context, and a zone with a `staging` DNS label, for example `staging.example.test`. Production’s zone cannot contain that label. Use separate scoped DigitalOcean tokens when running `doctl auth init --context conch-production` and `doctl auth init --context conch-staging`. The settings accept literal values and whole-line comments. Set `CONCH_SERVER_CONFIG_DIR` to use a different private directory with the same filenames. The former `CONCH_SERVER_CONFIG` file override is retired.
 
-`conch-server new <name>` does this, in order:
+**Migrate from `server.env`.** On the workstation, set the configuration directory to mode 0700. Rename `server.env` to `server-production.env`, set mode 0600, and add `CONCH_SERVER_ENV=production`. Replace a relative or tilde key path with the full absolute path and use a named production doctl context. From a trusted droplet console, verify the host key and record it in `known_hosts-production`. A pin line has the configured host without the SSH login, followed by the key type and public key from the console’s `/etc/ssh/ssh_host_ed25519_key.pub`. For staging, create `known_hosts-staging` from that droplet’s own verified host key. Make each pin file mode 0600. Run [the marker initialization command](#identify-the-droplet) on each existing droplet and verify from the workstation with `ops/conch-server --env production list`. If using the nightly backup pull, [migrate its destination](#off-site-option-b-pull-to-a-workstation) and restart its timer after a successful production pull.
 
-1. **The droplet's scripts.** It reads the tag the droplet runs (where `/opt/conch/current` points) and installs that tag's `ops/deploy/*.sh` in `/opt/conch/bin` (0755, root) with `git show <tag>:...`, replacing only a file whose SHA-256 differs, so the scripts match the binary. A tag you have not fetched stops it, and says so. A release from before these scripts has no `add-instance.sh`: `--scripts-ref <ref>` takes the scripts from a newer commit instead, and says that they may not match the binary. `conch-server sync` does this step alone.
+When both settings files exist, the workstation checks both for distinct hosts, DNS zones, doctl contexts and SSH key fingerprints. If staging has been torn down, you can remove its workstation settings. The production domain rule, host pin and droplet marker still apply. SSH ignores workstation SSH configuration and agent identities, and doctl receives no `DIGITALOCEAN_*` environment variables.
+
+Before enabling staging and production deployments:
+
+- Install each deployment public key only on its environment’s droplet in `authorized_keys`. Keep the dedicated read-only production pull key under the `conch-pull` account. Give each environment its own Spaces bucket and limited key as in [Backups](#8-backups). The local `--env` checks guard against mistakes on a shared workstation account. The droplet and provider enforce credential authority.
+- DigitalOcean scopes such as `domain:update` cover a resource type and action. A second doctl context within the same team does not confine its token to the staging zone. Before enabling both deploy paths, delegate `staging.<domain>` to a separate DigitalOcean team or record Nick’s acceptance of shared DNS authority. [DigitalOcean API token scopes](https://docs.digitalocean.com/reference/api/scopes/)
+- Keep SSH keys, doctl tokens and Spaces deploy credentials out of GitHub Actions secrets and runner accounts. Run `make ci-no-droplet-creds`. Compare `gh secret list --app actions` and `gh secret list --env release` with the allowlist in `scripts/ci-no-droplet-creds.sh`. Only the three Android signing secrets belong in the release environment. Check organization-level Actions secrets visible to the repository where applicable, and review the unreferenced repository secret with Nick for removal. [GitHub CLI secret listing](https://cli.github.com/manual/gh_secret_list)
+- Compare the registered Actions runners in the repository and organization settings with the same credential policy. The repository list is also available via `gh api --paginate 'repos/{owner}/{repo}/actions/runners'`. With `HEAVY_RUNNER=local`, some same-repository PR jobs can use self-hosted runners. Check which OS accounts own those runners and any other project’s runner on the deploy workstation. Move them to an account without deployment credentials or record Nick’s decision about that runner custody before enabling local runners.
+- The independent `security-reviewer` assessment for [#2513](https://github.com/njdaniel/conch/issues/2513) returned **Plan needs changes** on 2026-12-05. It found no droplet credential references in the workflows and required the environment checks and credential custody above. Record the independent implementation review pass before merging.
+
+`conch-server --env production new <name>` does this, in order:
+
+1. **The droplet’s scripts.** After verifying the droplet marker, the workstation reads its running tag from `/opt/conch/current`. It installs the tag’s `ops/deploy/*.sh` in `/opt/conch/bin` (0755, root), replacing only files whose SHA-256 differs. If the running tag predates environment-labelled prompts, use `--scripts-ref <ref>` with newer scripts from a reviewed checkout, or first upgrade. An old tag or explicit ref can’t install scripts that omit the environment checks. `conch-server --env production sync` runs this step by itself.
 2. **DNS.** It reads the droplet's public IPv4 and IPv6 from DigitalOcean's metadata service and creates the `A` and `AAAA` records for `beta.your.domain` (TTL 300) with `doctl`. A record that already points at the droplet is kept, and one that points anywhere else stops it before anything is made. Then it waits, up to 15 minutes, until Cloudflare's and Google's resolvers (over HTTPS) both return them; [DNS](#1-dns) explains why a name is not looked up before its record exists.
 3. **`add-instance.sh`** on the droplet, over `ssh -t`, so its question and the setup link reach your terminal only. It checks everything first and changes nothing until every check passes:
-   - the name: lower-case letters, digits and `-`, starting with a letter, not ending in `-`, at most 26 characters (so `conch-<name>` is a valid user name and `<name>-` a valid room prefix), and none of the names the droplet's shared parts use: `livekit`, `turn`, `backup`, `drill`, `www`, `removed`;
+   - the name: lower-case letters, digits and `-`, starting with a letter, not ending in `-`, at most 26 characters (so `conch-<name>` is a valid user name and `<name>-` a valid room prefix), and none of the names the droplet's shared parts use: `livekit`, `turn`, `backup`, `drill`, `www`, `removed`, `staging`;
    - that nothing of that name exists: no `conch-<name>` user, env file, data or backup directory, rollback record, LiveKit key or Caddy block;
    - a free port: the first from 8081 that no env file names and nothing listens on (`--port` chooses one);
    - that the name resolves to the droplet's addresses, and only to them. If not, it prints the records to create.
@@ -921,15 +960,15 @@ Comments go on lines of their own: a value runs to the end of its line, so anyth
 
 **The first operator.** It runs `conchd operator bootstrap --link` (step 6) as `conch-beta`, which prints a **setup link** once, on your terminal and nowhere else: not in a file or the journal. Open it in a browser within ten minutes, press the button, and choose a password. That is the only step left. The operator is named by `--operator`, else `CONCH_SERVER_OPERATOR`, else `operator`. No script credential is made; make one in the browser afterwards if you want `conch admin` from your workstation.
 
-**The authenticator.** A normal server asks every operator for an authenticator code (`CONCHD_OPERATOR_TOTP` unset, which is `required`; step 5). `conch-server new beta --operator-totp optional` makes one whose operators may sign in with a password alone, as alpha's do, without the temporary banner and with off-site backups still required ([ADR-012](adr/ADR-012-optional-operator-totp.md)). A temporary server is `optional` already, and `--temporary --operator-totp required` is refused, since `conchd` would not start it.
+**The authenticator.** A normal server asks every operator for an authenticator code (`CONCHD_OPERATOR_TOTP` unset, which is `required`; step 5). `conch-server --env production new beta --operator-totp optional` makes one whose operators may sign in with a password alone, as alpha's do, without the temporary banner and with off-site backups still required ([ADR-012](adr/ADR-012-optional-operator-totp.md)). A temporary server is `optional` already, and `--temporary --operator-totp required` is refused, since `conchd` would not start it.
 
 **Then, for a normal server,** set up its off-site backup and do the restore drill before anyone joins (steps 8 and 9). Its timer is enabled already, and fails loudly until there is an off-site copy.
 
 The other commands:
 
-- `conch-server list`: every server's name, port, mode, operator setting, whether `conchd@<name>` is active, and what its `/healthz` answers.
-- `conch-server upgrade <tag>`: `conch-upgrade.sh <tag>` with every instance on the droplet named, since they share one binary (step 11).
-- `conch-server rm <name>`: [Removing a server](#removing-a-server).
+- `conch-server --env production list`: every server's name, port, mode, operator setting, whether `conchd@<name>` is active, and what its `/healthz` answers.
+- `conch-server --env production upgrade <tag>`: `conch-upgrade.sh <tag>` with every instance on the droplet named, since they share one binary (step 11).
+- `conch-server --env production rm <name>`: [Removing a server](#removing-a-server).
 
 On the droplet, as root, once the records resolve, the same is:
 
@@ -943,13 +982,13 @@ On the droplet, as root, once the records resolve, the same is:
 ## Removing a server
 
 ```sh
-ops/conch-server rm demo                    # a temporary server
-ops/conch-server rm beta --force-normal     # a normal one, and everything its people keep there
+ops/conch-server --env staging rm demo                    # a temporary server
+ops/conch-server --env production rm beta --force-normal     # a normal one, and everything its people keep there
 ```
 
 It runs `remove-instance.sh` on the droplet over `ssh -t`, then deletes the server's `A` and `AAAA` records that point at the droplet (one that points elsewhere is left, and named). `remove-instance.sh <name> [--force-normal] [--no-backup] [--purge-backups]` follows [ADR-011](adr/ADR-011-temporary-servers.md) item 2.4:
 
-- `conch-server rm` refuses a name the droplet does not list, unless `--force-normal` is given (a half-removed server may have lost its env file), and `remove-instance.sh` refuses a name of which nothing is on the droplet, with exit 2, so a typo never deletes the DNS records of that name.
+- `conch-server --env production rm` refuses a name the droplet does not list, unless `--force-normal` is given (a half-removed server may have lost its env file), and `remove-instance.sh` refuses a name of which nothing is on the droplet, with exit 2, so a typo never deletes the DNS records of that name.
 - Before anything changes, it checks the name against the rule above and refuses a data directory, env file, backup directory or rollback record that is a symlink. It reads the mode from the env file only: it is a temporary server only if every line that names `CONCHD_MODE` is exactly `CONCHD_MODE=temporary`. Any other form systemd might read, such as an indented line, spaces around `=` or quotes, and a missing or unreadable file, make it a normal one. A normal server is refused without `--force-normal`. It works out the Caddyfile and LiveKit's key file without the server and checks the Caddyfile with `caddy validate`.
 - It lists what it will delete and asks you to **type the name** back, every time. There is no `--yes`, and with no terminal it refuses.
 - It stops and disables `conchd@<name>` and its backup timer, and checks that nothing of that server still runs, before it deletes anything.
@@ -957,13 +996,13 @@ It runs `remove-instance.sh` on the droplet over `ssh -t`, then deletes the serv
 - It removes the server's Caddy block and reloads Caddy, then its LiveKit key and restarts LiveKit (the other servers' calls drop for a few seconds). Either file is put back, and reloaded or restarted again, if that fails, so no other server is taken down.
 - It deletes the env file, the data directory (and any `<data>.rolled-back-*` beside it), the rollback record and the user `conch-<name>`. It never touches the shared `conch-backup` and `conch-drill` users.
 - It moves `/var/backups/conch/<name>`, holding the final archive and the pre-upgrade ones, to `/var/backups/conch/removed/<name>-<time>/`, as `conch-backup`. There the rule `add-instance.sh` installed, `/etc/tmpfiles.d/conch-removed.conf`, has systemd-tmpfiles delete it after 14 days. `--purge-backups` deletes it at once. Until then it can be restored as in [Restoring for real](#10-restoring-for-real), with the server's `CONCHD_TOTP_KEY` if you kept one.
-- Last, it prints the DNS records to delete (`conch-server rm` deletes them).
+- Last, it prints the DNS records to delete (`conch-server --env production rm` deletes them).
 
 **alpha, and any server set up by hand,** has a Caddy block without the `# conch-instance <name> begin` and `end` lines. `remove-instance.sh` does not guess where such a block ends. If any line that is not a comment still names `<name>.` after the marked block is taken out, it refuses before changing anything and says so. Remove that block by hand (or put the two marker lines around it), run `caddy validate` and `systemctl reload caddy`, and run the removal again.
 
 ## Temporary servers
 
-For a short-lived server holding nothing anyone needs to keep, `conch-server new <name> --temporary` ([A second instance](#a-second-instance)) makes one: its env file says `CONCHD_MODE=temporary`, and it gets no backup timer ([ADR-011](adr/ADR-011-temporary-servers.md), items 2 and 4). To make an existing server temporary, set `CONCHD_MODE=temporary` in its env file, restart `conchd@<name>`, and disable `conch-backup@<name>.timer`. Operators without an enrolled authenticator may sign in with a password alone; those who enrolled still need a code. The sign-in page and lobby show "Temporary server: no backups, and it may be removed. Don't keep anything here you need." If run, backups make a local archive only, even with an off-site destination configured; pre-upgrade backups are unchanged. No restore drill is needed before testers join. `conch-server rm <name>` removes it ([Removing a server](#removing-a-server)). Guest policy, invites, channel isolation, approvals, rate limits, password rules, script credentials and auditing keep their usual rules; members sign in as usual. There are no guests for now.
+For a short-lived server holding nothing anyone needs to keep, `conch-server --env production new <name> --temporary` ([A second instance](#a-second-instance)) makes one: its env file says `CONCHD_MODE=temporary`, and it gets no backup timer ([ADR-011](adr/ADR-011-temporary-servers.md), items 2 and 4). To make an existing server temporary, set `CONCHD_MODE=temporary` in its env file, restart `conchd@<name>`, and disable `conch-backup@<name>.timer`. Operators without an enrolled authenticator may sign in with a password alone; those who enrolled still need a code. The sign-in page and lobby show "Temporary server: no backups, and it may be removed. Don't keep anything here you need." If run, backups make a local archive only, even with an off-site destination configured; pre-upgrade backups are unchanged. No restore drill is needed before testers join. `conch-server --env production rm <name>` removes it ([Removing a server](#removing-a-server)). Guest policy, invites, channel isolation, approvals, rate limits, password rules, script credentials and auditing keep their usual rules; members sign in as usual. There are no guests for now.
 
 For password-only operators on a normal server, use `CONCHD_OPERATOR_TOTP=optional` instead ([ADR-012](adr/ADR-012-optional-operator-totp.md)). It adds no temporary banner and **keeps off-site backups required**.
 

@@ -2,8 +2,8 @@
 # backup-pull.sh — pull the droplet's nightly backups to this workstation
 # (issue #2366; docs/deploy.md §8, "Off-site option B: pull to a workstation").
 #
-#   backup-pull.sh [--instances a,b] [--keep-days N] [--dest DIR] [--dry-run]
-#                  [--host [user@]host | /local/dir] [--key FILE]
+#   backup-pull.sh --env staging|production --key FILE [--instances a,b] [--keep-days N] [--dest DIR] [--dry-run]
+#                  [--host [user@]host | /local/dir]
 #                  [--remote-dir DIR] [--max-age-hours N]
 #                  [--encrypt-to <age-recipient>]
 #
@@ -63,16 +63,14 @@
 # settings error; 3 every copy that was tried is kept, but an instance's
 # newest archive is too old. 1 wins over 3.
 #
-# The droplet: --host [user@]host, else conch-pull@ and the host of
-# CONCH_SERVER_HOST in ~/.config/conch/server.env (CONCH_SERVER_CONFIG moves
-# it), the file ops/conch-server reads. It is parsed, never sourced, and only
-# CONCH_SERVER_HOST and CONCH_SERVER_SSH_KEY are read. --key, else
-# CONCH_SERVER_SSH_KEY, is the key ssh uses; give the pull a key of its own
-# (docs/deploy.md). Paths on the droplet are relative to rrsync's directory;
-# for a login that is not restricted, pass --remote-dir /var/backups/conch.
-# A --host that starts with / is a local directory standing in for
-# /var/backups/conch (a mounted disk, or the tests). Defaults: DIR is
-# ${XDG_DATA_HOME:-~/.local/share}/conch/backups, made mode 0700.
+# The selected workstation settings and SSH host pins are the same as
+# conch-server's. A remote --host must name the configured host. The pull
+# needs its own --key, checked against the configured deployment keys.
+# When both environments are configured, their SSH hosts must differ.
+# Paths on the droplet are relative to rrsync's directory; an alternate
+# read-only login can set --remote-dir /var/backups/conch. A --host that
+# starts with / is a local backup source, marked with .conch-environment.
+# The destination is also marked, and belongs to one environment.
 #
 # For tests, SSH moves the ssh command (default ssh).
 set -euo pipefail
@@ -85,33 +83,38 @@ warn() { printf 'backup-pull: %s\n' "$*" | clean >&2; }
 die() { printf 'backup-pull: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 usage() {
     cat >&2 <<EOF
-usage: backup-pull.sh [--instances a,b] [--keep-days N] [--dest DIR] [--dry-run]
-                      [--host [user@]host | /local/dir] [--key FILE] [--remote-dir DIR]
+usage: backup-pull.sh --env staging|production --key FILE [--instances a,b] [--keep-days N] [--dest DIR] [--dry-run]
+                      [--host [user@]host | /local/dir] [--remote-dir DIR]
                       [--max-age-hours N] [--encrypt-to <age-recipient>]
 EOF
     exit 2
 }
 
-instances_arg="" keep_days=14 dest="" dry_run=0 host="" key="" remote_dir="" max_age_hours=36 encrypt_to=""
+environment="" instances_arg="" keep_days=14 dest="" dry_run=0 host="" key="" remote_dir="" max_age_hours=36 encrypt_to=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --dry-run) dry_run=1; shift; continue ;;
-        --instances | --keep-days | --dest | --host | --key | --remote-dir | --max-age-hours | --encrypt-to)
+        --env | --instances | --keep-days | --dest | --host | --key | --remote-dir | --max-age-hours | --encrypt-to)
             [ $# -ge 2 ] || usage ;;
         *) usage ;;
     esac
     case "$1" in
+        --env)
+            [ -z "$environment" ] || usage
+            case "$2" in staging | production) environment=$2 ;; *) usage ;; esac ;;
         --instances) instances_arg=$2 ;;
         --keep-days) keep_days=$2 ;;
         --dest) dest=$2 ;;
         --host) host=$2 ;;
-        --key) key=$2 ;;
+        --key) [[ -z $key && -n $2 ]] || usage; key=$2 ;;
         --remote-dir) remote_dir=$2 ;;
         --max-age-hours) max_age_hours=$2 ;;
         --encrypt-to) encrypt_to=$2 ;;
     esac
     shift 2
 done
+
+[[ -n $environment && -n $key ]] || usage
 
 if ! [[ $keep_days =~ ^[1-9][0-9]{0,4}$ ]]; then die "--keep-days must be a whole number of days, at least 1" 2; fi
 if ! [[ $max_age_hours =~ ^[1-9][0-9]{0,5}$ ]]; then die "--max-age-hours must be a whole number of hours, at least 1" 2; fi
@@ -131,47 +134,49 @@ fi
 
 # --- the droplet ---------------------------------------------------------------
 
-# read_server_env: CONCH_SERVER_HOST and CONCH_SERVER_SSH_KEY from the file
-# ops/conch-server reads, by its rules (ours, not writable by others), parsed.
-read_server_env() {
-    local config line k v mode
-    config=${CONCH_SERVER_CONFIG:-${XDG_CONFIG_HOME:-$HOME/.config}/conch/server.env}
-    if [ ! -f "$config" ] || [ -L "$config" ]; then
-        die "no --host and no settings file $config (docs/deploy.md, \"Off-site option B\")" 2
-    fi
-    [ "$(stat -c %u "$config")" = "$(id -u)" ] || die "$config is not yours; refusing it" 2
-    mode=$(stat -c %a "$config")
-    if [ $((8#$mode & 8#022)) -ne 0 ]; then die "$config is writable by others (mode $mode); chmod 0600 it" 2; fi
-    while IFS= read -r line || [ -n "$line" ]; do
-        k=${line%%=*} v=${line#*=}
-        case "$k" in
-            CONCH_SERVER_HOST) [ -n "$host" ] || host=conch-pull@${v##*@} ;;
-            CONCH_SERVER_SSH_KEY) [ -n "$key" ] || key=$v ;;
-        esac
-    done <"$config"
-    [ -n "$host" ] || die "$config has no CONCH_SERVER_HOST; pass --host" 2
+here=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+# Use the helper beside an installed backup-pull, or in the checkout.
+settings_helper=$here/conch-workstation-env.bash
+[ -f "$settings_helper" ] || settings_helper=$here/deploy/workstation-env.bash
+# shellcheck source=ops/deploy/workstation-env.bash
+source "$settings_helper"
+
+declare -A cfg=() peer_cfg=()
+check_config_dir
+read_server_env "$environment" cfg
+fingerprint=$(key_fingerprint "$key") || die "invalid --key" 2
+[ "$fingerprint" != "${cfg[key_fingerprint]}" ] ||
+    die "--key is the $environment deploy key; use the dedicated read-only pull key" 2
+
+peer=staging
+[ "$environment" = production ] || peer=production
+configured_host=${cfg[CONCH_SERVER_HOST]}
+if [ -e "$config_dir/server-$peer.env" ] || [ -L "$config_dir/server-$peer.env" ]; then
+    read_server_env "$peer" peer_cfg
+    [ "$(host_address "$configured_host")" != "$(host_address "${peer_cfg[CONCH_SERVER_HOST]}")" ] ||
+        die "$environment and $peer have the same SSH host" 2
+    [ "$fingerprint" != "${peer_cfg[key_fingerprint]}" ] ||
+        die "--key is the $peer deploy key; use the dedicated read-only pull key" 2
+fi
+
+matching_marker() {
+    [ -f "$1" ] && [ ! -L "$1" ] && cmp -s -- "$1" <(printf '%s\n' "$environment")
 }
 
 local_src=0
 case "$host" in
-    /*) local_src=1 ;;
-    "") read_server_env ;;
+    /*)
+        local_src=1
+        if [ ! -d "$host" ] || ! matching_marker "$host/.conch-environment"; then
+            die "--host $host must be a local backup source marked $environment (docs/deploy.md, Off-site option B)" 2
+        fi ;;
+    *)
+        host=${host:-conch-pull@${configured_host##*@}}
+        valid_host "$host" || die "--host must be [user@]host" 2
+        [ "$(host_address "$host")" = "$(host_address "$configured_host")" ] ||
+            die "--host must match the $environment host in $config_dir/server-$environment.env" 2
+        set_ssh_options "$environment" "$host" ;;
 esac
-if [ "$local_src" = 1 ]; then
-    [ -d "$host" ] || die "--host $host: no such directory" 2
-else
-    [[ $host =~ ^([a-z_][a-z0-9_-]*@)?[A-Za-z0-9][A-Za-z0-9.:-]*$ ]] ||
-        die "the host must be [user@]host, letters, digits, '.', ':' and '-' only: $host" 2
-    if [ -n "$key" ]; then
-        # A literal ~/ at the start means the home directory, as in a shell.
-        # shellcheck disable=SC2088
-        case "$key" in "~/"*) key=$HOME/${key#"~/"} ;; esac
-        if ! [[ $key =~ ^[A-Za-z0-9._/-]+$ ]] || [[ $key == -* ]]; then
-            die "the key path must be letters, digits, '.', '_', '-' and '/': $key" 2
-        fi
-        if [ ! -f "$key" ] || [ ! -r "$key" ]; then die "no readable key file $key" 2; fi
-    fi
-fi
 ssh_cmd=${SSH:-ssh}
 [[ $ssh_cmd =~ ^[A-Za-z0-9._/-]+$ ]] || die "SSH must be a plain command or path" 2
 
@@ -181,8 +186,7 @@ rsync_from() {
     if [ "$local_src" = 1 ]; then
         rsync "$@"
     else
-        local e="$ssh_cmd -o BatchMode=yes -o ForwardAgent=no -o ClearAllForwardings=yes"
-        [ -z "$key" ] || e+=" -o IdentitiesOnly=yes -i $key"
+        local e="$ssh_cmd ${ssh_options[*]} -o BatchMode=yes -o ClearAllForwardings=yes -i $key"
         rsync -e "$e" "$@"
     fi
 }
@@ -225,16 +229,35 @@ keep_secs=$((keep_days * 86400))
 
 # --- the destination -------------------------------------------------------------
 
-[ -n "$dest" ] || dest=${XDG_DATA_HOME:-$HOME/.local/share}/conch/backups
-case "$dest" in /*) ;; *) dest=$PWD/$dest ;; esac
+if [ -z "$dest" ]; then
+    dest=${XDG_DATA_HOME:-$HOME/.local/share}/conch/backups
+    [ "$environment" = production ] || dest+=-staging
+fi
+dest=$(realpath -ms -- "$dest")
 umask 077
+[ ! -L "$dest" ] || die "$dest is a symlink; refusing it" 2
+[ "$dry_run" = 1 ] || mkdir -p "$dest"
+if [ -e "$dest" ]; then
+    [[ -d $dest && $(stat -c %u "$dest") = "$(id -u)" ]] ||
+        die "$dest must be your backup directory" 2
+    # Lock the directory itself so a missing marker can be created without
+    # adding files to a destination we have not accepted yet.
+    [ "$dry_run" = 1 ] || {
+        exec 9<"$dest"
+        flock -n 9 || die "another backup-pull is running on $dest" 1
+    }
+    marker=$dest/.conch-environment
+    if [ -e "$marker" ] || [ -L "$marker" ]; then
+        matching_marker "$marker" ||
+            die "$dest is not marked $environment; use a destination for that environment" 2
+    else
+        [ -z "$(find "$dest" -mindepth 1 -maxdepth 1 -print -quit)" ] ||
+            die "$dest is unmarked and nonempty; see the migration step in docs/deploy.md, Off-site option B" 2
+        [ "$dry_run" = 1 ] || (set -C; printf '%s\n' "$environment" >"$marker")
+    fi
+fi
 if [ "$dry_run" = 0 ]; then
-    [ ! -L "$dest" ] || die "$dest is a symlink; refusing it" 2
-    mkdir -p "$dest"
-    [ "$(stat -c %u "$dest")" = "$(id -u)" ] || die "$dest is not yours; refusing it" 2
     chmod 0700 "$dest"
-    exec 9>"$dest/.lock"
-    flock -n 9 || die "another backup-pull is running on $dest" 1
     stage=$dest/.incoming
     runtime_stage=""
     disk_stage_warned=0
@@ -293,10 +316,13 @@ else
     warn "could not list the droplet's backups ($(src ./)); reporting what is kept here"
     rc=1
 fi
-for d in "$dest"/*/; do
+for d in "$dest"/*; do
     [ -d "$d" ] || continue
-    d=${d%/} d=${d##*/}
-    if valid_instance "$d"; then checked[$d]=1; fi
+    i=${d##*/}
+    if valid_instance "$i"; then
+        [ ! -L "$d" ] || die "$d is a symlink; refusing it" 2
+        checked[$i]=1
+    fi
 done
 for i in "${!on_droplet[@]}"; do checked[$i]=1; done
 if [ "${#instances[@]}" -gt 0 ]; then
@@ -313,7 +339,11 @@ mapfile -t instances < <(printf '%s\n' "${!checked[@]}" | sort)
 
 # kept <instance> <name>: the archive is here, verified (its .sha256 is moved
 # in last).
-kept() { [ -f "$dest/$1/$2.sha256" ] && { [ -f "$dest/$1/$2" ] || [ -f "$dest/$1/$2.age" ]; }; }
+regular_archive_file() { [ -f "$1" ] && [ ! -L "$1" ]; }
+kept() {
+    regular_archive_file "$dest/$1/$2.sha256" &&
+        { regular_archive_file "$dest/$1/$2" || regular_archive_file "$dest/$1/$2.age"; }
+}
 
 # pull_one <instance> <name> <listed bytes>: copy, check, keep. Returns 1 if not kept.
 pull_one() {
@@ -361,6 +391,7 @@ pull_one() {
 
 fresh=() t=$'\t'
 for inst in "${instances[@]}"; do
+    [ ! -L "$dest/$inst" ] || die "$dest/$inst is a symlink; refusing it" 2
     # newest: the newest archive kept here, or about to be.
     newest="" newest_at=0
     for f in "$dest/$inst/conch-$inst-"*.tar.gz.sha256; do

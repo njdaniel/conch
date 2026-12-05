@@ -4,6 +4,7 @@
 #
 # Installed DISABLED. Copying these files switches nothing on:
 #   install -D -m 0755 ops/backup-pull.sh ~/.local/bin/conch-backup-pull
+#   install -D -m 0644 ops/deploy/workstation-env.bash ~/.local/bin/conch-workstation-env.bash
 #   install -D -m 0644 -t ~/.config/systemd/user \
 #       ops/workstation/conch-backup-pull.service ops/workstation/conch-backup-pull.timer
 #   systemctl --user daemon-reload
@@ -16,19 +17,19 @@
 # (exit 3); ~/.local/share/conch/backups/freshness says which.
 
 [Unit]
-Description=Pull Conch backups from the droplet to this workstation
+Description=Pull production Conch backups to this workstation
 Wants=network-online.target
 After=network-online.target
 
 [Service]
 Type=oneshot
-# The host and key default from ~/.config/conch/server.env (the file
-# ops/conch-server reads): conch-pull@ the droplet. The pull's own key, the one
-# restricted to rrsync -ro on the droplet:
-ExecStart=%h/.local/bin/conch-backup-pull --key %h/.ssh/conch-backup-pull
+# Read the production host and pin from the workstation settings. Use the
+# dedicated key restricted to rrsync -ro on the production droplet.
+ExecStart=%h/.local/bin/conch-backup-pull --env production --key %h/.ssh/conch-backup-pull --dest %h/.local/share/conch/backups
 # Optional: re-encrypt each archive for an age recipient (needs age):
 #ExecStart=
-#ExecStart=%h/.local/bin/conch-backup-pull --key %h/.ssh/conch-backup-pull --encrypt-to age1...
+#ExecStart=%h/.local/bin/conch-backup-pull --env production --key %h/.ssh/conch-backup-pull --dest %h/.local/share/conch/backups --encrypt-to age1...
+UnsetEnvironment=SSH_AUTH_SOCK
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 # A wedged connection must not hold the next night's run.
 TimeoutStartSec=2h
