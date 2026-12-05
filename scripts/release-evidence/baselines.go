@@ -28,8 +28,16 @@ type productionReview struct {
 	allUnknown  bool
 }
 
-func productionBaselines(git, gh runner, main, candidate, work string, records []reviewedRecord,
-	history map[string][]reviewCommit, fetchedAt time.Time, out io.Writer) (map[string]deploymentObservation, []string, error) {
+type baselineReview struct {
+	baselines           map[string]deploymentObservation
+	retired             []string
+	verifiedDirectories map[string]bool
+}
+
+func productionBaselines(git, gh runner, main string, firstParents map[string]bool, candidate, work string,
+	records []reviewedRecord, history map[string][]reviewCommit, fetchedAt time.Time, out io.Writer) (baselineReview, error) {
+	// The candidate chain and its base commit were verified before this scan.
+	verifiedDirectories := map[string]bool{candidate: true}
 	commits := make(map[int]*productionReview)
 	reviewAt := func(order int) *productionReview {
 		if commits[order] == nil {
@@ -40,7 +48,7 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 
 	instances, err := reviewedRecords(git, main, instancesDir, history[instancesDir], fetchedAt, out)
 	if err != nil {
-		return nil, nil, err
+		return baselineReview{}, err
 	}
 	for _, r := range instances {
 		review := reviewAt(r.order)
@@ -76,23 +84,27 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 		}
 		commits := history[tag]
 		prior, err := reviewedRecords(git, main, tag, commits, fetchedAt, out)
-		if err == nil && len(prior) != 0 {
-			err = verifyPriorDirectory(git, gh, main, tag, work, prior)
+		if err == nil {
+			if len(prior) == 0 {
+				continue
+			}
+			err = verifyPriorDirectory(git, gh, firstParents, tag, work, prior)
 		}
 		if err == nil {
+			verifiedDirectories[tag] = true
 			collect(prior)
 			continue
 		}
 		var defect evidenceDefect
 		if !errors.As(err, &defect) {
-			return nil, nil, err
+			return baselineReview{}, err
 		}
 		affected, unnamed, err := instancesNamedIn(git, tag, commits)
 		if err != nil {
-			return nil, nil, err
+			return baselineReview{}, err
 		}
 		if _, err := fmt.Fprintf(out, "Warning: ignoring defective evidence directory for %s: %v\n", tag, defect); err != nil {
-			return nil, nil, err
+			return baselineReview{}, err
 		}
 		// A defect invalidates this directory. A later reviewed record in
 		// a valid directory can restore each affected instance independently.
@@ -139,9 +151,9 @@ func productionBaselines(git, gh runner, main, candidate, work string, records [
 		}
 	}
 	if len(baselines) == 0 && len(retired) == 0 {
-		return nil, nil, fmt.Errorf("no production instances found in the reviewed instance list or deployment records")
+		return baselineReview{}, fmt.Errorf("no production instances found in the reviewed instance list or deployment records")
 	}
-	return baselines, slices.Sorted(maps.Keys(retired)), nil
+	return baselineReview{baselines: baselines, retired: slices.Sorted(maps.Keys(retired)), verifiedDirectories: verifiedDirectories}, nil
 }
 
 func (r *productionReview) observe(instance string, next deploymentObservation) {
@@ -214,7 +226,7 @@ func instancesNamedIn(git runner, tag string, history []reviewCommit) (map[strin
 	return affected, unnamed, nil
 }
 
-func verifyPriorDirectory(git, gh runner, main, tag, work string, records []reviewedRecord) error {
+func verifyPriorDirectory(git, gh runner, firstParents map[string]bool, tag, work string, records []reviewedRecord) error {
 	dir, err := os.MkdirTemp(work, "prior-")
 	if err != nil {
 		return err
@@ -229,12 +241,12 @@ func verifyPriorDirectory(git, gh runner, main, tag, work string, records []revi
 		for _, r := range records {
 			seedRecords = append(seedRecords, r.record)
 		}
-		if err := verifySeed(git, main, dir, tag, root.seedSourceCommits, seedRecords); err != nil {
+		if err := verifySeed(git, firstParents, dir, tag, root.seedAttestations, seedRecords); err != nil {
 			return evidenceDefect{err}
 		}
 		return nil
 	}
-	if err := verifyBaseCommit(git, main, root.base); err != nil {
+	if err := verifyBaseCommit(git, firstParents, root.base); err != nil {
 		return evidenceDefect{err}
 	}
 	for _, r := range records {
@@ -247,13 +259,13 @@ func verifyPriorDirectory(git, gh runner, main, tag, work string, records []revi
 
 var seedChecksumLine = regexp.MustCompile(`^([a-fA-F0-9]{64})  (.+)$`)
 
-func verifySeed(git runner, main, dir, tag string, sourceCommits []string, records []record) error {
-	commit, err := verifyTagOnMain(git, main, tag)
+func verifySeed(git runner, firstParents map[string]bool, dir, tag string, attestations []assetAttestation, records []record) error {
+	commit, err := verifyTagOnMain(git, firstParents, tag)
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(sourceCommits, commit) {
-		return fmt.Errorf("seed tag %s commit %s does not match an attestation certificate source commit (found %v)", tag, commit, sourceCommits)
+	if err := verifyAttestedSourceCommit(tag, commit, attestations); err != nil {
+		return err
 	}
 	contents, err := readLimited(filepath.Join(dir, checksumsFile), schema.ReleaseEvidenceMaxBytes)
 	if err != nil {

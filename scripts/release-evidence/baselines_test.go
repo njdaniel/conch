@@ -358,10 +358,19 @@ func TestPriorDirectoryAttestation(t *testing.T) {
 		{"prior-wrong-ref", "attestation for release-evidence.json"},
 		{"prior-wrong-workflow", "attestation for release-evidence.json"},
 		{"prior-wrong-base-commit", "attested base commit does not match tag"},
+		{"prior-off-main", "must be on main's first-parent history"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t, tc.mode)
 			f.addRecords(tc.mode)
+			warning := tc.warning
+			if tc.mode == "prior-off-main" {
+				commit := f.offMainCommit(olderTag)
+				f.gitRun("tag", "-f", olderTag, commit)
+				// Keep the attested base and tag in agreement, isolating the ancestry check.
+				f.prior[olderTag] = f.makePriorRelease(olderTag)
+				warning = fmt.Sprintf("tag %s commit %s %s", olderTag, commit, warning)
+			}
 			d := f.olderDeployment()
 			base := filepath.Join(f.root, "prior", olderTag, baseFile)
 			switch tc.mode {
@@ -379,8 +388,8 @@ func TestPriorDirectoryAttestation(t *testing.T) {
 			f.writeRecord(1, d)
 			f.save("review prior deployment")
 			out := f.check(t, "production instance opctl has no confirmed deployment baseline")
-			if !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) || !strings.Contains(out, tc.warning) {
-				t.Fatalf("missing prior directory refusal %q:\n%s", tc.warning, out)
+			if !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) || !strings.Contains(out, warning) {
+				t.Fatalf("missing prior directory refusal %q:\n%s", warning, out)
 			}
 		})
 	}
@@ -433,7 +442,8 @@ func TestPreEvidenceTagRefusesDeployment(t *testing.T) {
 func TestFirstUseSeed(t *testing.T) {
 	for _, tc := range []struct{ mode, warning string }{
 		{"seed-valid", ""},
-		{"seed-off-main", "must be on main"},
+		{"seed-off-main", "must be on main's first-parent history"},
+		{"seed-off-first-parent", "must be on main's first-parent history"},
 		{"seed-wrong-source-commit", "does not match an attestation certificate source commit"},
 		{"seed-edited-assets", ""},
 		{"seed-unattested", "attestation for checksums.txt"},
@@ -458,22 +468,28 @@ func TestFirstUseSeed(t *testing.T) {
 			warning := tc.warning
 			switch tc.mode {
 			case "seed-off-main":
-				f.gitRun("switch", "-q", "--detach", candidate)
-				f.gitRun("commit", "-qm", "off-main seed", "--allow-empty")
+				commit = f.offMainCommit(candidate)
+				attestedCommit = commit
+				warning = fmt.Sprintf("tag %s commit %s %s", seedTag, commit, warning)
+			case "seed-off-first-parent":
+				f.gitRun("switch", "-qc", "seed-topic")
+				f.gitRun("commit", "-qm", "intermediate seed commit", "--allow-empty")
 				commit = f.gitRun("rev-parse", "HEAD")
 				attestedCommit = commit
+				f.gitRun("commit", "-qm", "topic tip", "--allow-empty")
 				f.gitRun("switch", "-q", "main")
+				f.gitRun("merge", "-q", "--no-ff", "--no-edit", "seed-topic")
 				warning = fmt.Sprintf("tag %s commit %s %s", seedTag, commit, warning)
 			case "seed-wrong-source-commit":
 				commit = f.commit
-				warning = fmt.Sprintf("seed tag %s commit %s %s (found [%s])", seedTag, commit, warning, attestedCommit)
+				warning = fmt.Sprintf("tag %s commit %s %s (found [%s])", seedTag, commit, warning, attestedCommit)
 			}
 			f.gitRun("tag", seedTag, commit)
-			f.attestSeedSource(attestedCommit)
 			candidateLink := f.addRecords(tc.mode)
 			f.check(t, "production instance alpha has no confirmed deployment baseline")
 
 			seed := filepath.Join(f.root, "seed")
+			put(t, filepath.Join(seed, "attested-source"), []byte(attestedCommit+"\n"), 0o644)
 			exe := digest([]byte("old amd64 executable"))
 			armExe := digest([]byte("old arm64 executable"))
 			amd64 := exe + "  conchd_" + seedTag + "_linux_amd64\n"
@@ -580,6 +596,11 @@ func TestFirstUseSeed(t *testing.T) {
 					})
 				}
 			} else {
+				if tc.mode == "seed-off-first-parent" {
+					if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err == nil || !strings.Contains(err.Error(), warning) {
+						t.Fatalf("hygiene got %v, want %q", err, warning)
+					}
+				}
 				out := f.check(t, "production instance alpha has no confirmed deployment baseline")
 				if !strings.Contains(out, warning) {
 					t.Fatalf("missing %q from output:\n%s", warning, out)
@@ -675,11 +696,12 @@ func (f fixture) makeSeedRelease() (manifest, executable string) {
 	f.t.Helper()
 	commit := f.gitRun("rev-parse", olderTag)
 	f.gitRun("tag", seedTag, commit)
-	f.attestSeedSource(commit)
 	exe := digest([]byte("seed amd64 executable"))
 	armExe := digest([]byte("seed arm64 executable"))
 	checksums := fmt.Appendf(nil, "%s  conchd_%s_linux_amd64\n%s  conchd_%s_linux_arm64\n", exe, seedTag, armExe, seedTag)
 	seed := filepath.Join(f.root, "seed")
+	// Keep the existing fixture's verification and add the seed's certificate source commit.
+	put(f.t, filepath.Join(seed, "attested-source"), []byte(commit+"\n"), 0o644)
 	put(f.t, filepath.Join(seed, checksumsFile), checksums, 0o644)
 	putJSON(f.t, filepath.Join(seed, "release.json"), map[string]string{"tagName": seedTag})
 	return digest(checksums), exe
@@ -690,21 +712,4 @@ func (f fixture) seedBaseline(instance, link, manifest, executable string) schem
 	d.Tag, d.CandidateSHA256 = seedTag, manifest
 	d.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: instance, ExecutableSHA256: executable, Time: "2026-12-02T01:00:00Z"}
 	return d
-}
-
-func (f fixture) attestSeedSource(commit string) {
-	f.t.Helper()
-	// Keep the existing fixture's verification and add the seed's certificate source commit.
-	stub := filepath.Join(f.root, "bin", "attest-seed")
-	put(f.t, stub, []byte(`#!/usr/bin/env bash
-set -euo pipefail
-if [[ $1 = attestation && $2 = verify && $9 = refs/tags/`+seedTag+` ]]; then
-    "$FIXTURE_DIR/bin/gh" "$@" | jq --arg commit "$FIXTURE_SEED_SOURCE_COMMIT" \
-        '.[].verificationResult.signature.certificate.sourceRepositoryDigest = $commit'
-else
-    exec "$FIXTURE_DIR/bin/gh" "$@"
-fi
-`), 0o700)
-	f.t.Setenv("GH", stub)
-	f.t.Setenv("FIXTURE_SEED_SOURCE_COMMIT", commit)
 }

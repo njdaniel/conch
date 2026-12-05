@@ -251,7 +251,7 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 	}
 	gh := releaseClient(ctx, ".")
 	var seedGit runner
-	var seedMain string
+	var seedFirstParents map[string]bool
 	for scope := range scopes {
 		records, err := readRecords(git, head, scope)
 		if err != nil {
@@ -278,17 +278,22 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 			continue
 		}
 		// CI's shallow checkout cannot establish ancestry for seed tags.
-		if seedMain == "" {
+		if seedFirstParents == nil {
 			seedRepo := filepath.Join(dir, "repo")
 			if err := os.Mkdir(seedRepo, 0o700); err != nil {
 				return err
 			}
+			var seedMain string
 			seedGit, seedMain, _, err = fetchMain(ctx, seedRepo)
 			if err != nil {
 				return err
 			}
+			seedFirstParents, err = mainFirstParents(seedGit, seedMain)
+			if err != nil {
+				return err
+			}
 		}
-		if err := verifySeed(seedGit, seedMain, dir, scope, root.seedSourceCommits, records); err != nil {
+		if err := verifySeed(seedGit, seedFirstParents, dir, scope, root.seedAttestations, records); err != nil {
 			return err
 		}
 	}
