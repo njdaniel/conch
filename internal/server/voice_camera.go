@@ -1158,6 +1158,7 @@ type cameraWithdrawal struct {
 	principalID int64
 	role        voiceRole
 	joinedAt    time.Time
+	since       uint64 // the room's sequence before this pass asked LiveKit
 	published   bool
 	evict       bool
 	// mismatch says a track that is never a claim's is among what was
@@ -1170,9 +1171,8 @@ type cameraWithdrawal struct {
 	// made is preceded by the withdrawal, so that a token LiveKit sends them
 	// does not carry the camera into a rejoin (a claim ended since the plan
 	// whose own withdrawal failed leaves the grant behind).
-	granted      bool
-	reason       string
-	canSubscribe bool
+	granted bool
+	reason  string
 }
 
 // voiceCameraTrackKey names one track of one connection for camTracks: the
@@ -1239,6 +1239,9 @@ func (p *voicePoller) judgeCamerasLocked(r *voiceRoomState, now time.Time, seen 
 	}
 	var withdraw []cameraWithdrawal
 	consider := func(pid int64, role voiceRole, part livekit.Participant) {
+		if role == voiceRoleScreen && r.screenRemoved[pid] > since {
+			return // the next pass lists the connection after the removal
+		}
 		key := voiceWithdrawKey{pid, role}
 		// The person's own connection is the only one a claim covers, pending
 		// or started.
@@ -1247,7 +1250,7 @@ func (p *voicePoller) judgeCamerasLocked(r *voiceRoomState, now time.Time, seen 
 		// Still owed, or confirmed after this pass listed the room: what it
 		// saw is a claim's camera being taken away, not a new one.
 		quiet := owed && (stamp == 0 || stamp > since)
-		w := cameraWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, canSubscribe: part.CanSubscribe, reason: voiceReasonCameraUnclaimed, granted: part.CameraGranted}
+		w := cameraWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, since: since, reason: voiceReasonCameraUnclaimed, granted: part.CameraGranted}
 		// owes says a withdrawal of this participant's is owed and confirmed
 		// (camWithdrawing): for anyone without a claim. A holder's only
 		// withdrawable track would be a camera, which its claim keeps.
@@ -1412,8 +1415,13 @@ func (p *voicePoller) withdrawCameras(ctx context.Context, r *voiceRoomState, li
 		share := p.shareHeldLocked(r, w.principalID)
 		holds := w.role == voiceRolePerson && p.cameraHeldLocked(r, w.principalID)
 		gone := r.retired
+		stale := w.role == voiceRoleScreen && r.screenRemoved[w.principalID] > w.since
 		p.mu.Unlock()
 		if gone || (holds && !w.mismatch) {
+			continue
+		}
+		if stale {
+			again = true
 			continue
 		}
 		// Removed at once: what the pass found is to be removed, or a
@@ -1426,18 +1434,22 @@ func (p *voicePoller) withdrawCameras(ctx context.Context, r *voiceRoomState, li
 		remove := w.evict || (holds && w.mismatch)
 		key, done := voiceWithdrawKey{w.principalID, w.role}, false
 		if !remove || (w.granted && !holds) {
-			lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
-			// Not what LiveKit listed: a listing that lost the person's
-			// canPublish must not turn the withdrawal into a listen-only write.
-			in := publishInput{canSubscribe: w.canSubscribe, share: share, canPublish: w.role == voiceRolePerson}
-			if _, err := p.setPublishPermission(lctx, r, w.principalID, w.role, in); err != nil {
-				slog.WarnContext(lctx, "voice: withdrawing a camera nobody claimed failed; passes retry", "channel", r.channelID, "principal", w.principalID, "participant", w.role.label(), "error", err)
+			if w.role == voiceRolePerson {
+				lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
+				// Every person in a channel-wide room can publish the
+				// microphone, even if the listing lost canPublish.
+				_, err := p.setPublishPermission(lctx, r, w.principalID, w.role, publishInput{share: share, canPublish: true})
+				if err != nil {
+					slog.WarnContext(lctx, "voice: withdrawing a camera nobody claimed failed; passes retry", "channel", r.channelID, "principal", w.principalID, "participant", w.role.label(), "error", err)
+				}
+				done = err == nil
+				cancel()
 			} else {
-				done = true
-				p.camWithdrawConfirmed(r, key)
+				done = p.withdrawCompanionSources(ctx, r, w.principalID, w.role, share, false)
 			}
-			cancel()
-			if !done {
+			if done {
+				p.camWithdrawConfirmed(r, key)
+			} else {
 				again = true
 			}
 		}

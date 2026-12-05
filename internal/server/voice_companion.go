@@ -95,12 +95,12 @@ func (p *voicePoller) companionIssuedClear(roomName string, principalID int64) {
 	}
 }
 
-// companionRemoved takes principalID's companion or viewer out of the poller's
-// memory of the room once conchd has removed it, so that a request that
-// follows is not refused for a participant that is gone. For a screen
-// companion, record the removal so a pass that started before it cannot put
-// the companion back.
-func (p *voicePoller) companionRemoved(roomName string, principalID int64, role voiceRole) {
+// companionRemoved clears the poller's memory of a companion or viewer after
+// LiveKit confirms removal or absence. Clear the screen token's issuance
+// window in both cases so the caller can replace an unused grant. Stamp the
+// removal so a pass that started before it leaves the companion and its
+// grants for a fresh pass to judge.
+func (p *voicePoller) companionRemoved(roomName string, principalID int64, role voiceRole, removed bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.rooms[roomName]
@@ -109,6 +109,13 @@ func (p *voicePoller) companionRemoved(roomName string, principalID int64, role 
 	}
 	if role == voiceRoleScreen {
 		delete(r.screenIssued, principalID)
+		if removed {
+			// These withdrawals belonged to the disconnected participant. If
+			// its token is used again, audit any unclaimed tracks afresh.
+			key := voiceWithdrawKey{principalID, voiceRoleScreen}
+			delete(r.withdrawing, key)
+			delete(r.camWithdrawing, key)
+		}
 		r.seq++
 		if r.screenRemoved == nil {
 			r.screenRemoved = make(map[int64]uint64)
@@ -121,7 +128,7 @@ func (p *voicePoller) companionRemoved(roomName string, principalID int64, role 
 	}
 	switch role {
 	case voiceRoleScreen:
-		c.screen, c.screenSubscribes, c.orphanSince = false, false, time.Time{}
+		c.screen, c.orphanSince = false, time.Time{}
 	case voiceRoleView:
 		c.view = false
 	}
@@ -391,9 +398,22 @@ func (s *Server) handleVoiceCompanionDelete(w http.ResponseWriter, r *http.Reque
 // request must stop.
 func (s *Server) removeCompanion(ctx context.Context, w http.ResponseWriter, channel store.Channel, caller store.Principal, room store.VoiceRoom, role voiceRole) bool {
 	// Not tied to the caller: a removal asked for is seen through, bounded.
-	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
-	defer cancel()
-	removed, err := s.lk.Evict(lctx, room.RoomName, voiceParticipantIdentity(caller.ID, role))
+	removed, err := func() (bool, error) {
+		// Serialize the removal and its sequence stamp with permission writes.
+		// A write that took the claims first finishes before this DELETE can
+		// answer and the caller can request a replacement.
+		if r := s.voice.roomNamed(room.RoomName); r != nil {
+			r.claims.Lock()
+			defer r.claims.Unlock()
+		}
+		lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
+		defer cancel()
+		removed, err := s.lk.Evict(lctx, room.RoomName, voiceParticipantIdentity(caller.ID, role))
+		if err == nil {
+			s.voice.companionRemoved(room.RoomName, caller.ID, role, removed)
+		}
+		return removed, err
+	}()
 	if err != nil {
 		// The text names the LiveKit method and the transport failure; it
 		// carries no token and no secret.
@@ -403,11 +423,6 @@ func (s *Server) removeCompanion(ctx context.Context, w http.ResponseWriter, cha
 		writeError(w, http.StatusServiceUnavailable, schema.ErrorCodeVoiceUnavailable, "voice is temporarily unavailable")
 		return false
 	}
-	// LiveKit has answered that the participant is not in the room, whether
-	// it just removed it or it had gone by itself: either way the poller's
-	// memory of it is out of date, and a request that follows is not to be
-	// refused for a companion that is not there.
-	s.voice.companionRemoved(room.RoomName, caller.ID, role)
 	if !removed {
 		return true
 	}
