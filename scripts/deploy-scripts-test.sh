@@ -54,6 +54,8 @@
 #                     doctl, DNS-over-HTTPS and gh: new, list, upgrade, rm,
 #                     sync; pinned attestation and fail-closed upgrades;
 #                     no secret in their logs
+#   ops/conch-staging  against provider, SSH and Conch fixtures in
+#                     conch-staging-test.sh, with no cloud credentials
 #
 # It runs as one user, so the split between root, conch-<instance> and
 # conch-backup (docs/deploy.md) is not exercised here: run as a user other
@@ -69,6 +71,8 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 deploy=$PWD/ops/deploy
+
+./scripts/conch-staging-test.sh
 
 fail() { echo "deploy-scripts-test: FAIL: $*" >&2; exit 1; }
 ok() { echo "deploy-scripts-test: ok: $*"; }
@@ -100,7 +104,7 @@ trap cleanup EXIT
 # --- static checks ---------------------------------------------------------
 
 if command -v shellcheck >/dev/null; then
-    shellcheck -x "$deploy"/*.sh "$deploy"/*.bash ops/conch-server ops/backup-pull.sh scripts/deploy-scripts-test.sh scripts/backup-pull-test.sh scripts/ci-no-droplet-creds.sh scripts/dev-stack.sh || fail "shellcheck"
+    shellcheck -x "$deploy"/*.sh "$deploy"/*.bash ops/conch-server ops/conch-staging ops/backup-pull.sh scripts/deploy-scripts-test.sh scripts/conch-staging-test.sh scripts/backup-pull-test.sh scripts/ci-no-droplet-creds.sh scripts/dev-stack.sh || fail "shellcheck"
     ok "shellcheck"
 else
     skip shellcheck
