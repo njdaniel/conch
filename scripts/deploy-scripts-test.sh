@@ -2047,12 +2047,20 @@ printf '%s\n' "$*" >>"$w/gh.calls"
 [[ $4 = --repo && $5 = njdaniel/conch && $GH_HOST = github.com ]] || exit 9
 case "$1 $2" in
     "release download")
-        [[ $# -eq 9 && $3 = v0.0.9 && $6 = --pattern && $7 = "conchd_${3}_linux_"* && $8 = --dir ]] || exit 9
-        [ "$(stat -c %a -- "$9")" = 700 ] || exit 9
-        printf '%s\n' "$9" >>"$w/gh.dirs"
+        [[ $3 = v0.0.9 && $6 = --pattern && $7 = "conchd_${3}_linux_"* ]] || exit 9
+        tag=$3 asset=$7
+        shift 7
+        manifest=
+        if [[ $# -eq 4 && $1 = --pattern && $2 = checksums.txt ]]; then
+            manifest=$w/approved-checksums.txt
+            shift 2
+        fi
+        [[ $# -eq 2 && $1 = --dir && "$(stat -c %a -- "$2")" = 700 ]] || exit 9
+        printf '%s\n' "$2" >>"$w/gh.dirs"
         file=$w/bin/conchd-v0.0.2
-        [ "$mode" != altered ] || file=$w/release/$3/$7
-        cp -- "$file" "$9/$7"
+        [ "$mode" != altered ] || file=$w/release/$tag/$asset
+        cp -- "$file" "$2/$asset"
+        if [[ -n $manifest ]]; then cp -- "$manifest" "$2/checksums.txt"; fi
         ;;
     "attestation verify")
         [[ $# -eq 11 && $6 = --signer-workflow && $8 = --source-ref && ${10} = --format && ${11} = json ]] || exit 9
@@ -2063,8 +2071,11 @@ case "$1 $2" in
             wrong-ref) ref=refs/tags/v0.0.8 ;;
             unavailable) exit 1 ;;
         esac
-        [[ $7 = "$signer" && $9 = "$ref" ]] && cmp -s -- "$3" "$w/bin/conchd-v0.0.2" || exit 1
+        [[ $7 = "$signer" && $9 = "$ref" ]] || exit 1
         asset=${3##*/}
+        file=$w/bin/conchd-v0.0.2
+        if [[ $asset = checksums.txt ]]; then file=$w/approved-checksums.txt; fi
+        cmp -s -- "$3" "$file" || exit 1
         subject=$asset
         digest=$(sha256sum <"$3")
         if [ "$mode" = wrong-subject ]; then subject=other-"$asset"; fi
@@ -2382,12 +2393,26 @@ no_deployment_changes() {
         fail "a verification refusal changed the droplet: $(cat "$work/cs-up.out")"
 }
 
+: >"$work/ssh.calls"
+: >"$work/gh.calls"
+status=0
+cs upgrade v0.0.9 beta >"$work/cs-up.out" 2>&1 || status=$?
+[ "$status" = 2 ] && grep -qF 'requires --candidate-sha256' "$work/cs-up.out" &&
+    grep -qF 'conch-server --env production evidence-check v0.0.9' "$work/cs-up.out" &&
+    [ ! -s "$work/ssh.calls" ] && [ ! -s "$work/gh.calls" ] ||
+    fail "production upgrade without an approved candidate: $(cat "$work/cs-up.out")"
+no_deployment_changes
+ok "conch-server: production upgrade requires the candidate digest before contacting the droplet or verifier"
+printf '%s  %s\n' "$upgrade_sha" "conchd_v0.0.9_linux_$arch" >"$work/approved-checksums.txt"
+approved_candidate=$(sha256sum <"$work/approved-checksums.txt")
+approved_candidate=${approved_candidate%% *}
+
 # A partially rolled out host needs a reviewed scripts ref for sync and
 # upgrade, and a separate installed seed release for new.
 ln -sfnT "$opt/releases/v0.0.2" "$alpha_pointer"
 : >"$work/gh.calls"
 dns_before=$(wc -l <"$work/doctl.calls")
-for command in sync 'upgrade v0.0.9 beta'; do
+for command in sync "upgrade v0.0.9 beta --candidate-sha256 $approved_candidate"; do
     read -ra mixed_command <<<"$command"
     if cs "${mixed_command[@]}" >"$work/cs-up.out" 2>&1; then fail "$command inferred scripts on a mixed host"; fi
     grep -q 'alpha=v0.0.2 beta=v0.0.1 kappa=v0.0.1.*--scripts-ref' "$work/cs-up.out" ||
@@ -2406,7 +2431,7 @@ grep -q 'v0.0.9 is not installed' "$work/cs-mixed.out" &&
     [ ! -s "$work/gh.calls" ] ||
     fail "a mixed-host refusal changed DNS, an instance, or contacted the verifier"
 cs sync --scripts-ref v0.0.1 >"$work/cs-sync.out" 2>&1 || fail "mixed sync refused a reviewed ref: $(cat "$work/cs-sync.out")"
-if cs upgrade v0.0.9 beta --scripts-ref v0.0.1 >"$work/cs-up.out" 2>&1; then fail "the mixed upgrade accepted a bad checksum"; fi
+if cs upgrade v0.0.9 beta --scripts-ref v0.0.1 --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then fail "the mixed upgrade accepted a bad checksum"; fi
 grep -q 'scripts and migration unit match v0.0.1' "$work/cs-up.out" && grep -q 'does not match checksums.txt' "$work/cs-up.out" ||
     fail "mixed upgrade did not reach digest verification on the droplet: $(cat "$work/cs-up.out")"
 ln -sfnT "$opt/releases/v0.0.1" "$alpha_pointer"
@@ -2421,7 +2446,7 @@ for mode in wrong-workflow wrong-ref unavailable altered wrong-subject missing-g
         reason='gh is required'
     fi
     if [ "$mode" = wrong-subject ]; then reason='no verified attestation subject matches'; fi
-    if CS_GH=$gh_tool CONCH_TEST_GH_MODE=$mode cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then
+    if CS_GH=$gh_tool CONCH_TEST_GH_MODE=$mode cs upgrade v0.0.9 --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then
         fail "the upgrade succeeded when verification was refused ($mode)"
     fi
     grep -qF "$reason" "$work/cs-up.out" || fail "wrong verification refusal ($mode): $(cat "$work/cs-up.out")"
@@ -2433,11 +2458,11 @@ grep -qF -- '--repo njdaniel/conch --signer-workflow njdaniel/conch/.github/work
     "$work/gh.calls" || fail "conch-server did not pin the repo, signer workflow and source tag"
 ok "conch-server: altered asset, wrong signer, wrong source ref, unavailable attestation, wrong subject and missing gh refused before any deploy"
 
-if cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then fail "an upgrade to a release that fails its checksum went ahead"; fi
+if cs upgrade v0.0.9 --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then fail "an upgrade to a release that fails its checksum went ahead"; fi
 grep -q 'does not match checksums.txt' "$work/cs-up.out" || fail "conch-server upgrade v0.0.9: $(cat "$work/cs-up.out")"
 no_deployment_changes
 (cd "$rel/v0.0.9" && sha256sum "./conchd_v0.0.9_linux_$arch" >checksums.txt)
-if cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then fail "the altered binary was accepted with its altered checksum"; fi
+if cs upgrade v0.0.9 --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then fail "the altered binary was accepted with its altered checksum"; fi
 grep -qF "conch-upgrade.sh --verified-sha256 $upgrade_sha --verified-by workstation --operator $(id -un) v0.0.9 alpha beta kappa" "$work/ssh.calls" ||
     fail "conch-server did not send the verified digest, verifier, operator and every instance: $(tail -n 2 "$work/ssh.calls")"
 grep -qF 'does not match the supplied SHA-256' "$work/cs-up.out" ||
@@ -2445,7 +2470,7 @@ grep -qF 'does not match the supplied SHA-256' "$work/cs-up.out" ||
 no_deployment_changes
 
 : >"$work/ssh.calls"
-if cs upgrade v0.0.9 beta >"$work/cs-up.out" 2>&1; then fail "named upgrade accepted the altered binary"; fi
+if cs upgrade v0.0.9 beta --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then fail "named upgrade accepted the altered binary"; fi
 grep -qE "conch-upgrade.sh --per-instance --verified-sha256 $upgrade_sha --verified-by workstation --operator $(id -un) v0.0.9 beta$" "$work/ssh.calls" ||
     fail "the named workstation upgrade did not pass only beta with the verified digest"
 grep -qF 'does not match the supplied SHA-256' "$work/cs-up.out" || fail "named upgrade failed for the wrong reason"
@@ -2454,11 +2479,29 @@ no_deployment_changes
 # A named request from the new workstation installs the per-instance script
 # before running an upgrade on a droplet that still has the legacy script.
 printf '#!/bin/sh\necho "legacy upgrade script ran" >&2\nexit 1\n' >"$work/remote-bin/conch-upgrade.sh"
-if cs upgrade v0.0.9 beta >"$work/cs-up.out" 2>&1; then fail "a named upgrade accepted the altered binary"; fi
+if cs upgrade v0.0.9 beta --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then fail "a named upgrade accepted the altered binary"; fi
 grep -q 'does not match the supplied SHA-256' "$work/cs-up.out" &&
     cmp -s "$deploy/conch-upgrade.sh" "$work/remote-bin/conch-upgrade.sh" ||
     fail "named upgrade did not replace the legacy script before using the verified digest: $(cat "$work/cs-up.out")"
 no_deployment_changes
+: >"$work/ssh.calls"
+: >"$work/gh.calls"
+if cs upgrade v0.0.9 beta --candidate-sha256 "$(printf '%064d' 0)" >"$work/cs-up.out" 2>&1; then
+    fail "promotion accepted a different manifest digest"
+fi
+grep -qF 'does not match the approved candidate SHA-256' "$work/cs-up.out" &&
+    ! grep -qF 'conch-upgrade.sh' "$work/ssh.calls" ||
+    fail "promotion passed an unapproved manifest: $(cat "$work/cs-up.out")"
+if cs upgrade v0.0.9 beta --candidate-sha256 "$approved_candidate" >"$work/cs-up.out" 2>&1; then
+    fail "promotion accepted an altered binary on the droplet"
+fi
+grep -qF 'does not match the supplied SHA-256' "$work/cs-up.out" &&
+    grep -qF 'attestation verify' "$work/gh.calls" &&
+    grep -Eq 'attestation verify .*checksums.txt --repo njdaniel/conch' "$work/gh.calls" ||
+    fail "promotion did not pass the digest bound to the approved manifest: $(cat "$work/cs-up.out")"
+no_deployment_changes
+ok "conch-server: production promotion binds the attested executable to the approved candidate digest"
+
 while IFS= read -r dir; do
     [ ! -e "$dir" ] || fail "the workstation left behind the attestation directory $dir"
 done <"$work/gh.dirs"
@@ -2574,5 +2617,14 @@ grep -qF -- "UserKnownHostsFile=$work/settings/known_hosts-staging" "$work/ssh.c
     grep -qF -- '--context conch-staging compute domain records list staging.example.test' "$work/doctl.calls" ||
     fail "staging used the wrong host, pins, key or DNS context"
 ok "conch-server: staging selects its own host key, SSH key, DNS context and remote prompt"
+
+: >"$work/gh.calls"
+if CONCH_TEST_GH_MODE=wrong-ref "$work/cs" --env staging upgrade v0.0.9 beta --scripts-ref v0.0.1 >"$work/cs-up.out" 2>&1; then
+    fail "staging upgrade accepted an executable attestation with the wrong ref"
+fi
+grep -qF 'could not verify the release attestation' "$work/cs-up.out" &&
+    grep -qF 'attestation verify' "$work/gh.calls" && ! grep -qF 'checksums.txt' "$work/gh.calls" ||
+    fail "staging upgrade did not reach executable verification without a candidate digest: $(cat "$work/cs-up.out")"
+ok "conch-server: staging upgrade verifies the executable when no candidate digest is supplied"
 
 echo "deploy-scripts-test: PASS"
