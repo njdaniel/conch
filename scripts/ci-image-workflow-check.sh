@@ -163,6 +163,9 @@ self_test() (
             "$work/pins.sh" "$work/install.sh" "$work/ci.yml" >"$work/result" 2>&1 || ! grep -Fq "$message" "$work/result"; then
             printf 'expected CI image fixture to fail: %s %s\n' "$input" "$mutation" >&2
             cat "$work/result" >&2
+            # Show what the parser produced, since yq flavours differ.
+            printf 'yq: %s\n' "$yq_version" >&2
+            workflow_json "$work/$input" | jq -c '.jobs | map_values(.steps[0]?)' >&2 || true
             exit 1
         fi
     done <<'FIXTURES'
