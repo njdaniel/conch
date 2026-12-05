@@ -17,6 +17,8 @@
 #     nothing listens on) is free;
 #   - the requested release is already installed. With no --release, all
 #     existing instances must point at the same release;
+#   - the host has completed pointer migration, and systemd will use the
+#     new instance's own release pointer;
 #   - <name>.<domain> resolves to this droplet's public IPv4, and IPv6 when it
 #     has one, read from the DigitalOcean metadata service. If not, it prints
 #     the records to create and stops;
@@ -88,6 +90,7 @@ public_curl=${CONCH_PUBLIC_CURL:-curl}
 health_timeout=${CONCH_HEALTH_TIMEOUT:-120}
 loopback_timeout=${CONCH_LOOPBACK_TIMEOUT:-30}
 safe_path=/usr/sbin:/usr/bin:/sbin:/bin
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The users below may not be able to enter the directory this was started in.
 cd /
 
@@ -374,6 +377,7 @@ elif [ "$mixed" = 1 ] || [ -z "$common_release" ]; then
 else
     seed_release=$common_release
 fi
+"$here/conch-upgrade.sh" --check-pointers "$name" 9<&- || exit 1
 used_ports=()
 for i in "${others[@]}"; do
     l=$(env_value "$etc/$i.env" CONCHD_LISTEN)
