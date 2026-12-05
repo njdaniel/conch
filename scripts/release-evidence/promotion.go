@@ -52,11 +52,11 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	}
 
 	gh := releaseClient(ctx, work)
-	base, baseHash, err := downloadBase(gh, tag, work)
+	base, baseHash, attestations, err := downloadBase(gh, tag, work)
 	if err != nil {
 		return err
 	}
-	if err := verifyBaseCommit(git, firstParents, base); err != nil {
+	if err := verifyBaseCommit(git, firstParents, base, attestations); err != nil {
 		return err
 	}
 	commit := base.Base.Commit
@@ -141,22 +141,23 @@ func downloadAssets(gh runner, tag, dir string, names ...string) error {
 	return err
 }
 
-func downloadBase(gh runner, tag, dir string) (schema.ReleaseEvidenceV1, string, error) {
+func downloadBase(gh runner, tag, dir string) (schema.ReleaseEvidenceV1, string, []assetAttestation, error) {
 	if err := downloadAssets(gh, tag, dir, baseFile, checksumsFile); err != nil {
-		return schema.ReleaseEvidenceV1{}, "", err
+		return schema.ReleaseEvidenceV1{}, "", nil, err
 	}
-	doc, baseHash, err := readAttestedBase(gh, tag, dir, "")
+	doc, baseHash, attestations, err := readAttestedBase(gh, tag, dir, "")
 	if err != nil {
-		return doc, "", err
+		return doc, "", nil, err
 	}
 	if _, _, err := verifyAsset(gh, tag, filepath.Join(dir, checksumsFile), doc.CandidateSHA256); err != nil {
-		return doc, "", err
+		return doc, "", nil, err
 	}
-	return doc, baseHash, checkBaseManifest(dir, doc)
+	return doc, baseHash, attestations, checkBaseManifest(dir, doc)
 }
 
 type publishedRoot struct {
 	base             schema.ReleaseEvidenceV1
+	baseAttestations []assetAttestation
 	seedAttestations []assetAttestation
 }
 
@@ -211,7 +212,7 @@ func verifyPublishedRoot(gh runner, tag, dir string, first record) (publishedRoo
 	if err := downloadAssets(gh, tag, dir, baseFile); err != nil {
 		return root, err
 	}
-	root.base, _, err = readAttestedBase(gh, tag, dir, baseHash)
+	root.base, _, root.baseAttestations, err = readAttestedBase(gh, tag, dir, baseHash)
 	if err != nil {
 		return root, err
 	}
@@ -221,25 +222,25 @@ func verifyPublishedRoot(gh runner, tag, dir string, first record) (publishedRoo
 	return root, checkBaseManifest(dir, root.base)
 }
 
-func readAttestedBase(gh runner, tag, dir, want string) (schema.ReleaseEvidenceV1, string, error) {
+func readAttestedBase(gh runner, tag, dir, want string) (schema.ReleaseEvidenceV1, string, []assetAttestation, error) {
 	var doc schema.ReleaseEvidenceV1
 	base := filepath.Join(dir, baseFile)
-	baseHash, _, err := verifyAsset(gh, tag, base, want)
+	baseHash, attestations, err := verifyAsset(gh, tag, base, want)
 	if err != nil {
-		return doc, "", err
+		return doc, "", nil, err
 	}
 	contents, err := readLimited(base, schema.ReleaseEvidenceMaxBytes)
 	if err != nil {
-		return doc, "", err
+		return doc, "", nil, err
 	}
 	doc, err = schema.ParseReleaseEvidenceV1(contents)
 	if err != nil {
-		return doc, "", err
+		return doc, "", nil, err
 	}
 	if doc.Kind != "base" || doc.Tag != tag {
-		return doc, "", fmt.Errorf("release evidence base document tag or kind does not match %s", tag)
+		return doc, "", nil, fmt.Errorf("release evidence base document tag or kind does not match %s", tag)
 	}
-	return doc, baseHash, nil
+	return doc, baseHash, attestations, nil
 }
 
 func checkBaseManifest(dir string, doc schema.ReleaseEvidenceV1) error {
@@ -271,7 +272,7 @@ func mainFirstParents(git runner, main string) (map[string]bool, error) {
 	return commits, nil
 }
 
-func verifyBaseCommit(git runner, firstParents map[string]bool, base schema.ReleaseEvidenceV1) error {
+func verifyBaseCommit(git runner, firstParents map[string]bool, base schema.ReleaseEvidenceV1, attestations []assetAttestation) error {
 	commit, err := verifyTagOnMain(git, firstParents, base.Tag)
 	if err != nil {
 		return err
@@ -279,7 +280,7 @@ func verifyBaseCommit(git runner, firstParents map[string]bool, base schema.Rele
 	if commit != base.Base.Commit {
 		return fmt.Errorf("attested base commit does not match tag %s", base.Tag)
 	}
-	return nil
+	return verifyAttestedSourceCommit(base.Tag, commit, attestations)
 }
 
 func verifyDeploymentExecutable(r record, base schema.ReleaseEvidenceV1) error {

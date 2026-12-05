@@ -23,9 +23,10 @@ type deploymentObservation struct {
 }
 
 type productionReview struct {
-	instances   []*schema.ReleaseEvidenceInstanceV1
-	deployments map[string]deploymentObservation
-	allUnknown  bool
+	instances    []*schema.ReleaseEvidenceInstanceV1
+	deployments  map[string]deploymentObservation
+	baselineTags map[string][]string
+	allUnknown   bool
 }
 
 type baselineReview struct {
@@ -41,7 +42,10 @@ func productionBaselines(git, gh runner, main string, firstParents map[string]bo
 	commits := make(map[int]*productionReview)
 	reviewAt := func(order int) *productionReview {
 		if commits[order] == nil {
-			commits[order] = &productionReview{deployments: make(map[string]deploymentObservation)}
+			commits[order] = &productionReview{
+				deployments:  make(map[string]deploymentObservation),
+				baselineTags: make(map[string][]string),
+			}
 		}
 		return commits[order]
 	}
@@ -117,6 +121,7 @@ func productionBaselines(git, gh runner, main string, firstParents map[string]bo
 
 	baselines := make(map[string]deploymentObservation)
 	retired := make(map[string]bool)
+	contradicted := make(map[string]bool)
 	for _, order := range slices.Sorted(maps.Keys(commits)) {
 		review := commits[order]
 		for _, i := range review.instances {
@@ -135,9 +140,21 @@ func productionBaselines(git, gh runner, main string, firstParents map[string]bo
 				continue
 			}
 			previous, exists := baselines[instance]
-			if d.kind == "baseline" && previous.tag != "" && previous.tag != d.tag {
-				// A baseline can confirm an installation but cannot establish a tag change.
+			// A baseline can confirm an installation but cannot establish a tag change.
+			// Check each baseline even when same-commit observations leave the tag unknown.
+			for _, tag := range review.baselineTags[instance] {
+				if previous.tag != "" && previous.tag != tag {
+					contradicted[instance] = true
+					break
+				}
+			}
+			// A contradicted instance stays unknown until a confirmed deployment
+			// or rollback, even after a repeated baseline.
+			if d.kind == "baseline" && contradicted[instance] {
 				d = deploymentObservation{}
+			}
+			if d.kind == "deployment" && !d.retry {
+				delete(contradicted, instance)
 			}
 			if !exists || !d.retry {
 				baselines[instance] = d
@@ -157,6 +174,9 @@ func productionBaselines(git, gh runner, main string, firstParents map[string]bo
 }
 
 func (r *productionReview) observe(instance string, next deploymentObservation) {
+	if next.kind == "baseline" {
+		r.baselineTags[instance] = append(r.baselineTags[instance], next.tag)
+	}
 	if previous, ok := r.deployments[instance]; ok && !previous.retry {
 		if next.retry {
 			return
@@ -164,6 +184,9 @@ func (r *productionReview) observe(instance string, next deploymentObservation) 
 		if previous.tag != next.tag {
 			// A first-parent commit does not order records in different directories.
 			next = deploymentObservation{}
+		} else if previous.kind == "deployment" && next.kind == "baseline" {
+			// A matching deployment can resolve a contradiction in this commit.
+			return
 		}
 	}
 	r.deployments[instance] = next
@@ -246,7 +269,7 @@ func verifyPriorDirectory(git, gh runner, firstParents map[string]bool, tag, wor
 		}
 		return nil
 	}
-	if err := verifyBaseCommit(git, firstParents, root.base); err != nil {
+	if err := verifyBaseCommit(git, firstParents, root.base, root.baseAttestations); err != nil {
 		return evidenceDefect{err}
 	}
 	for _, r := range records {
