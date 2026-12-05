@@ -84,7 +84,6 @@ func (p *voicePoller) companionIssued(room store.VoiceRoom, principalID int64) {
 		r.screenIssued = map[int64]time.Time{}
 	}
 	r.screenIssued[principalID] = p.now()
-	delete(r.screenRemoved, principalID)
 }
 
 // companionIssuedClear forgets a note made by companionIssued.
@@ -99,8 +98,8 @@ func (p *voicePoller) companionIssuedClear(roomName string, principalID int64) {
 // companionRemoved takes principalID's companion or viewer out of the poller's
 // memory of the room once conchd has removed it, so that a request that
 // follows is not refused for a participant that is gone. For a screen
-// companion, record the removal so a pass that started before it cannot put
-// the companion back before another screen token is signed.
+// companion, record its join time so an in-flight pass can discard the
+// removed connection and recognize a replacement.
 func (p *voicePoller) companionRemoved(roomName string, principalID int64, role voiceRole) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -108,21 +107,22 @@ func (p *voicePoller) companionRemoved(roomName string, principalID int64, role 
 	if r == nil {
 		return
 	}
+	c, ok := r.companions[principalID]
 	if role == voiceRoleScreen {
 		delete(r.screenIssued, principalID)
 		r.seq++
 		if r.screenRemoved == nil {
-			r.screenRemoved = make(map[int64]uint64)
+			r.screenRemoved = make(map[int64]voiceScreenRemoval)
 		}
-		r.screenRemoved[principalID] = r.seq
+		r.screenRemoved[principalID] = voiceScreenRemoval{seq: r.seq, joinedAt: c.screenJoinedAt}
 	}
-	c, ok := r.companions[principalID]
 	if !ok {
 		return
 	}
 	switch role {
 	case voiceRoleScreen:
-		c.screen, c.screenSubscribes, c.orphanSince = false, false, time.Time{}
+		c.screen, c.screenSubscribes = false, false
+		c.screenJoinedAt, c.orphanSince = time.Time{}, time.Time{}
 	case voiceRoleView:
 		c.view = false
 	}

@@ -329,12 +329,15 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 		query             string
 		alreadyGone       bool
 		reissueBeforeList bool
+		listReplacement   bool
 		wantBusy          bool
+		wantSubscribe     bool
 	}{
 		{name: "screen removed", query: "?publish=screen"},
 		{name: "screen already gone", alreadyGone: true},
-		{name: "viewer-only delete", query: "?publish=none", wantBusy: true},
-		{name: "screen reissued before listing", query: "?publish=screen", reissueBeforeList: true, wantBusy: true},
+		{name: "replacement listed after reissue", query: "?publish=screen", reissueBeforeList: true, listReplacement: true, wantBusy: true},
+		{name: "removed connection listed after reissue", query: "?publish=screen", reissueBeforeList: true},
+		{name: "viewer-only delete", query: "?publish=none", wantBusy: true, wantSubscribe: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -342,10 +345,14 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 			decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
 			f.companionConnects(t, room)
 			screen := f.screenID("ann")
+			ann, ann2 := mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2")
+			replacement := fakeParticipant{identity: screen, joinedMs: 4_000, shareGranted: true, noSubscribe: true}
 			p := f.srv.voice
 			if tt.reissueBeforeList {
 				// The pass has recorded since, but LiveKit has yet to take its
-				// snapshot. Remove the original and connect its replacement.
+				// snapshot. Either list the replacement or simulate a stale
+				// list by keeping the removed connection in the fake's room.
+				f.lk.setKeepAfterRemove(!tt.listReplacement)
 				hold := make(chan struct{})
 				f.lk.setHoldList(hold)
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -366,12 +373,13 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 				if deletion := f.removeCompanion(t, "ann", tt.query); deletion.status != http.StatusNoContent {
 					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
 				}
-				decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
-				f.lk.setRoom(room, mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2"),
-					fakeParticipant{identity: screen, joinedMs: 4_000, shareGranted: true})
+				decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
+				if tt.listReplacement {
+					f.lk.setRoom(room, ann, ann2, replacement)
+				}
 				close(hold)
 				<-done
-				f.clock.Advance(voicePassGapMax) // Only the new observation can make it busy.
+				f.lk.setHoldList(nil)
 			} else {
 				entitle := p.entitle
 				var deletion wireResult
@@ -392,12 +400,22 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
 				}
 			}
-			res := f.companion(t, "ann", "ops", companionScreen)
+			p.mu.Lock()
+			observed := p.rooms[room].companions[f.ids["ann"]]
+			p.mu.Unlock()
+			if observed.screen != tt.wantBusy || observed.screenSubscribes != tt.wantSubscribe {
+				t.Errorf("observed screen = %t, can subscribe = %t; want %t, %t", observed.screen, observed.screenSubscribes, tt.wantBusy, tt.wantSubscribe)
+			}
+			// Let the issuance guard expire so a busy response requires
+			// a screen observation.
+			f.clock.Advance(voicePassGapMax + time.Millisecond)
+			res := f.companion(t, "ann", "ops", companionPublish)
 			if !tt.wantBusy {
 				decodeCompanion(t, res)
-				f.companionConnects(t, room)
-				f.clock.Advance(voicePassGapMax) // Only the new observation can make it busy.
-				res = f.companion(t, "ann", "ops", companionScreen)
+				f.lk.setRoom(room, ann, ann2, replacement)
+				f.clock.Advance(voicePassGapMax + time.Millisecond)
+				f.pass(t)
+				res = f.companion(t, "ann", "ops", companionPublish)
 			}
 			if res.status != http.StatusConflict || errCode(t, res.body) != schema.ErrorCodeVoiceCompanionBusy {
 				t.Fatalf("screen still present: status %d %s, want 409 voice_companion_busy", res.status, res.body)
