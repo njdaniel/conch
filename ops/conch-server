@@ -29,10 +29,11 @@
 # list: list-instances.sh. upgrade: verify the target executable's GitHub
 # attestation here, then give its digest to conch-upgrade.sh with each selected
 # instance (all instances when no names are given).
-# sync: the droplet's scripts in /opt/conch/bin come from the tag shared by
-# every instance, or from an explicit reviewed ref on a mixed host, using
+# sync: the droplet's scripts and migration unit in /opt/conch/bin come from
+# the tag shared by every instance, or an explicit reviewed ref, using
 # `git show <ref>:ops/deploy/<file>` in this checkout. A file is
-# replaced only when its SHA-256 differs, and is installed 0755, root.
+# replaced when its SHA-256 differs. The unit and its SHA-256 are installed
+# root-owned at mode 0644, and the scripts at 0755.
 # --scripts-ref can also select the updated scripts before pointer migration.
 #
 # Settings: ~/.config/conch/server-<env>.env and known_hosts-<env>, or
@@ -167,20 +168,33 @@ check_droplet_environment() {
         die "the droplet marker does not match --env $environment; see the set-environment.sh command in docs/deploy.md, The host"
 }
 
-# The remote side of sync: replace <dir>/<file> with stdin, 0755, root,
+# The remote side of sync: replace <dir>/<file> with stdin, root-owned,
 # through a temporary file beside it.
 # shellcheck disable=SC2016 # expanded by the remote shell
-install_script='set -e; umask 022; t=$(mktemp "$1/.conch-sync.XXXXXX"); trap '"'"'rm -f "$t"'"'"' EXIT; cat >"$t"; chmod 0755 "$t"; if [ "$(id -u)" = 0 ]; then chown root:root "$t"; fi; mv -f "$t" "$1/$2"; trap - EXIT'
+install_script='set -e; umask 022; t=$(mktemp "$1/.conch-sync.XXXXXX"); trap '"'"'rm -f "$t"'"'"' EXIT; cat >"$t"; chmod "$3" "$t"; if [ "$(id -u)" = 0 ]; then chown root:root "$t"; fi; mv -fT -- "$t" "$1/$2"; trap - EXIT'
 # shellcheck disable=SC2016 # expanded by the remote shell
-hash_scripts='cd "$1" 2>/dev/null && sha256sum -- *.sh 2>/dev/null; true'
+hash_scripts='
+    cd "$1" || exit 1
+    uid=$(id -u)
+    for f in *.sh conchd@.service conchd@.service.sha256; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        case "$f" in
+            conchd@*) [ "$(stat -c "%u:%a" -- "$f")" = "$uid:644" ] || continue ;;
+        esac
+        sha256sum -- "$f" || exit 1
+    done
+'
 
 remote_hashes() {
     declare -gA have=()
-    local h f
+    local listing h f
+    listing=$(remote -T sh -c "$hash_scripts" sh "$remote_bin") ||
+        die "could not hash the deployment files in $remote_bin on the droplet"
     while read -r h f; do
-        if ! [[ $h =~ ^[0-9a-f]{64}$ && $f =~ ^[A-Za-z0-9._-]+\.sh$ ]]; then continue; fi
+        [[ $h =~ ^[0-9a-f]{64}$ ]] || continue
+        [[ $f =~ ^[A-Za-z0-9._-]+\.sh$ || $f = conchd@.service || $f = conchd@.service.sha256 ]] || continue
         have[$f]=$h
-    done < <(remote -T sh -c "$hash_scripts" sh "$remote_bin" | clean)
+    done <<<"$listing"
 }
 
 # in_list <word> <word>...: is the first among the others?
@@ -198,7 +212,7 @@ versions=() installed_tags=()
 # Enumerate instances the same way as list-instances.sh. A missing pointer
 # cannot supply a tag, even if all the other pointers agree.
 read_release_layout() {
-    local listing kind name tag
+    local listing kind name tag extra
     listing=$(remote -T bash -s -- "$remote_opt" <<'LAYOUT'
 set -eu
 export LC_ALL=C
@@ -207,10 +221,11 @@ etc=${CONCH_ETC:-/etc/conch}
 [ -d "$etc" ] && [ ! -L "$etc" ] || exit 1
 exec 9<"$etc"
 flock -sn 9 || exit 1
-releases=$(readlink -f -- "$opt/releases")
+releases=$(realpath -ms -- "$opt/releases")
 installed() {
     local tag=${1##*/}
     [[ $tag =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 = "$releases/$tag" &&
+       ! -L $releases &&
        -d $1 && ! -L $1 && -f $1/conchd && -x $1/conchd && ! -L $1/conchd ]]
 }
 for env_file in "$etc"/*.env; do
@@ -221,7 +236,10 @@ for env_file in "$etc"/*.env; do
     case "$name" in livekit | turn | backup | drill | www | removed | staging) continue ;; esac
     dir=$opt/instances/$name
     if [[ ! -L $opt/instances && ! -L $dir && -L $dir/current ]] &&
-        target=$(readlink -f -- "$dir/current") && installed "$target"; then
+        link=$(readlink -- "$dir/current") &&
+        { [[ $link = /* ]] || link=$dir/$link; } &&
+        target=$(realpath -ms -- "$link") && [[ $(readlink -f -- "$dir/current") = "$target" ]] &&
+        installed "$target"; then
         printf 'instance %s %s\n' "$name" "${target##*/}"
     else
         printf 'instance %s -\n' "$name"
@@ -232,18 +250,28 @@ for dir in "$releases"/*; do
 done
 LAYOUT
     ) || die "could not read the droplet's instance pointers and installed releases"
-    while read -r kind name tag; do
+    while read -r kind name tag extra; do
         case "$kind" in
             instance)
+                if ! valid_name "$name" || reserved "$name" || [ -n "$extra" ]; then
+                    die "the droplet reported an invalid instance name or release entry"
+                fi
                 if [ "$tag" = - ]; then
                     missing=1
                     versions+=("$name=(missing or invalid pointer)")
                 else
+                    valid_tag "$tag" || die "the droplet reported an invalid release tag for $name"
                     versions+=("$name=$tag")
                     if [ -z "$common_tag" ]; then common_tag=$tag; fi
                     if [ "$tag" != "$common_tag" ]; then mixed=1; fi
                 fi ;;
-            installed) installed_tags+=("$name") ;;
+            installed)
+                if ! valid_tag "$name" || [ -n "$tag" ]; then
+                    die "the droplet reported an invalid installed release tag"
+                fi
+                installed_tags+=("$name") ;;
+            '') ;;
+            *) die "the droplet reported an invalid release layout entry" ;;
         esac
     done <<<"$listing"
 }
@@ -254,12 +282,24 @@ require_environment_scripts() {
 }
 check_scripts_ref() {
     [ -n "$scripts_ref" ] || return 0
-    [[ $scripts_ref =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] || die "bad --scripts-ref" 2
-    override_commit=$(git -C "$repo" rev-parse -q --verify "$scripts_ref^{commit}") ||
-        die "$scripts_ref is not a commit in $repo" 2
+    if "$here/../scripts/desktop-version.sh" app "$scripts_ref" >/dev/null 2>&1; then
+        override_commit=$(git -C "$repo" rev-parse -q --verify "refs/tags/$scripts_ref^{commit}") ||
+            die "--scripts-ref $scripts_ref is not a release tag in $repo; fetch tags or supply a commit on origin/main" 2
+    elif [[ $scripts_ref =~ ^[0-9a-fA-F]{7,64}$ ]]; then
+        git -C "$repo" fetch origin main ||
+            die "could not fetch origin/main to verify --scripts-ref $scripts_ref" 2
+        if ! override_commit=$(git -C "$repo" rev-parse -q --verify "$scripts_ref^{commit}") ||
+            [[ $(git -C "$repo" rev-parse --verify FETCH_HEAD) != "$(git -C "$repo" rev-parse --verify refs/remotes/origin/main)" ]] ||
+            ! git -C "$repo" merge-base --is-ancestor "$override_commit" refs/remotes/origin/main; then
+            die "--scripts-ref $scripts_ref must name a commit on the fetched origin/main" 2
+        fi
+    else
+        die "--scripts-ref must be a release tag (v<major>.<minor>.<patch>[-<prerelease>]) or a commit SHA on origin/main" 2
+    fi
     require_environment_scripts "$override_commit" "$scripts_ref"
 }
 select_scripts_ref() {
+    local exec_start
     if [ -n "$scripts_ref" ]; then
         scripts_commit=$override_commit
         scripts_label=$scripts_ref
@@ -277,15 +317,25 @@ select_scripts_ref() {
     fi
     require_environment_scripts "$scripts_commit" "$scripts_label"
     # Never copy scripts that still depend on the shared pointer.
-    if ! git -C "$repo" show "$scripts_commit:ops/deploy/conchd@.service" 2>/dev/null |
-        grep -Fx 'ExecStart=/opt/conch/instances/%i/current/conchd serve' >/dev/null; then
+    if ! exec_start=$(git -C "$repo" show "$scripts_commit:ops/deploy/conchd@.service" 2>/dev/null |
+        sed -n '/^[[:space:]]*ExecStart[[:space:]]*=/p') ||
+        [[ $exec_start != 'ExecStart=/opt/conch/instances/%i/current/conchd serve' ]]; then
         die "$scripts_label predates per-instance release pointers; use --scripts-ref <reviewed-ref> with the updated droplet scripts" 2
     fi
 }
 
+sync_content() {
+    if [ "$1" = conchd@.service.sha256 ]; then
+        printf '%s\n' "$2"
+    else
+        git -C "$repo" show "$scripts_commit:ops/deploy/$1"
+    fi
+}
+
 sync_scripts() {
-    local f want n=0
+    local f mode unit_digest n=0
     local -a files=()
+    local -A want=()
     if [ -z "$scripts_commit" ]; then select_scripts_ref; fi
     if [ -n "$scripts_ref" ]; then warn "taking the droplet's shared scripts from $scripts_ref"; fi
     mapfile -t files < <(git -C "$repo" ls-tree --name-only "$scripts_commit" ops/deploy/ | sed -n 's|^ops/deploy/\([A-Za-z0-9._-]*\.sh\)$|\1|p')
@@ -293,11 +343,15 @@ sync_scripts() {
         in_list "$f" "${files[@]}" ||
             die "$scripts_label has no ops/deploy/$f: the droplet's release predates conch-server. Upgrade it (conch-server --env $environment upgrade <tag>), or give --scripts-ref <ref> to take the scripts from a newer commit."
     done
+    unit_digest=$(sync_content conchd@.service | sha256sum | cut -d' ' -f1)
+    files+=(conchd@.service conchd@.service.sha256)
     remote_hashes
     for f in "${files[@]}"; do
-        want=$(git -C "$repo" show "$scripts_commit:ops/deploy/$f" | sha256sum | cut -d' ' -f1)
-        [ "${have[$f]:-}" != "$want" ] || continue
-        git -C "$repo" show "$scripts_commit:ops/deploy/$f" | remote -T sh -c "$install_script" sh "$remote_bin" "$f" ||
+        want[$f]=$(sync_content "$f" "$unit_digest" | sha256sum | cut -d' ' -f1)
+        [ "${have[$f]:-}" != "${want[$f]}" ] || continue
+        mode=0755
+        case "$f" in conchd@*) mode=0644 ;; esac
+        sync_content "$f" "$unit_digest" | remote -T sh -c "$install_script" sh "$remote_bin" "$f" "$mode" ||
             die "could not install $f in $remote_bin on the droplet"
         n=$((n + 1))
         say "installed $remote_bin/$f from $scripts_label"
@@ -305,11 +359,10 @@ sync_scripts() {
     if [ "$n" -gt 0 ]; then
         remote_hashes
         for f in "${files[@]}"; do
-            want=$(git -C "$repo" show "$scripts_commit:ops/deploy/$f" | sha256sum | cut -d' ' -f1)
-            [ "${have[$f]:-}" = "$want" ] || die "$remote_bin/$f on the droplet does not match $scripts_label after copying it"
+            [ "${have[$f]:-}" = "${want[$f]}" ] || die "$remote_bin/$f on the droplet does not match $scripts_label after copying it"
         done
     fi
-    say "the droplet's scripts match $scripts_label"
+    say "the droplet's scripts and migration unit match $scripts_label"
 }
 
 ipv4="" ipv6=""
@@ -332,7 +385,7 @@ droplet_names() {
     names=()
     while read -r n; do
         [ -n "$n" ] || continue
-        valid_name "$n" || die "the droplet listed an instance name that is not one"
+        if ! valid_name "$n" || reserved "$n"; then die "the droplet listed an instance name that is not one"; fi
         names+=("$n")
     done <<<"$out"
 }
@@ -379,7 +432,7 @@ cmd_new() {
             --port) [ $# -ge 2 ] || usage; port=$2; shift ;;
             --release) [[ $# -ge 2 && -n $2 ]] || usage; release=$2; shift ;;
             --yes) yes=1 ;;
-            --scripts-ref) [ $# -ge 2 ] || usage; scripts_ref=$2; shift ;;
+            --scripts-ref) [[ $# -ge 2 && -n $2 ]] || usage; scripts_ref=$2; shift ;;
             -*) usage ;;
             *) [ -z "$name" ] || usage; name=$1 ;;
         esac
@@ -505,7 +558,7 @@ cmd_rm() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --force-normal | --no-backup | --purge-backups) args+=("$1") ;;
-            --scripts-ref) [ $# -ge 2 ] || usage; scripts_ref=$2; shift ;;
+            --scripts-ref) [[ $# -ge 2 && -n $2 ]] || usage; scripts_ref=$2; shift ;;
             -*) usage ;;
             *) [ -z "$name" ] || usage; name=$1 ;;
         esac
@@ -628,7 +681,7 @@ cmd_upgrade() {
 cmd_sync() {
     while [ $# -gt 0 ]; do
         case "$1" in
-            --scripts-ref) [ $# -ge 2 ] || usage; scripts_ref=$2; shift ;;
+            --scripts-ref) [[ $# -ge 2 && -n $2 ]] || usage; scripts_ref=$2; shift ;;
             *) usage ;;
         esac
         shift

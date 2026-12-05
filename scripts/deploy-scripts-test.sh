@@ -567,6 +567,13 @@ pids=()
 
 opt=$work/opt etc=$work/etc rel=$work/release up_data=$work/updata
 mkdir -p "$opt/releases/v0.0.1" "$etc" "$rel/v0.0.2" "$work/pids" "$up_data/beta" "$work/systemd"
+synced_bin=$opt/bin
+mkdir "$synced_bin"
+cp "$deploy"/{conch-upgrade,conch-backup,list-instances}.sh "$synced_bin"
+unit=$synced_bin/conchd@.service
+install -m 0644 "$deploy/conchd@.service" "$unit"
+sha256sum <"$unit" | cut -d' ' -f1 >"$unit.sha256"
+chmod 0644 "$unit.sha256"
 printf 'production\n' >"$etc/environment"
 chmod 0644 "$etc/environment"
 mkdir "$work/marker-tools"
@@ -591,7 +598,8 @@ upgrade_sha=$(cut -d' ' -f1 "$rel/v0.0.2/checksums.txt")
 journal=$opt/state/deploys.jsonl
 
 # A stand-in for systemctl that runs the instance as a child of this test.
-# Every call is logged, so a test can say nothing was stopped. Units other
+# Every call except the read-only ExecStart query is logged, so a test can
+# say nothing was stopped. Units other
 # than conchd@<instance> are only logged; reload or restart of one fails
 # once if $work/fail-reload-<unit> or $work/fail-restart-<unit> exists. Once
 # each: $work/fail-start-conchd@<i> starts a process that never answers, and
@@ -600,10 +608,11 @@ journal=$opt/state/deploys.jsonl
 cat >"$work/systemctl" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
-echo "\$*" >>"$work/systemctl.calls"
+[ "\$1" = show ] || echo "\$*" >>"$work/systemctl.calls"
 verb=\$1
 shift
-[ "\${1:-}" != --quiet ] || shift
+quiet=0
+if [ "\${1:-}" = --quiet ]; then quiet=1; shift; fi
 unit=\${1:-}
 inst=""
 case "\$unit" in conchd@*) inst=\${unit#conchd@} ;; esac
@@ -640,7 +649,13 @@ start)
             mkdir -p "$work/upbackups/\${b%.timer}" ;;
         esac
     fi ;;
-is-active) [ -n "\$inst" ] && [ -f "\$pidfile" ] && kill -0 "\$(cat "\$pidfile")" 2>/dev/null ;;
+is-active)
+    if [ -n "\$inst" ] && [ -f "\$pidfile" ] && kill -0 "\$(cat "\$pidfile")" 2>/dev/null; then
+        if [ "\$quiet" = 0 ]; then echo active; fi
+    else
+        if [ "\$quiet" = 0 ]; then echo inactive; fi
+        exit 3
+    fi ;;
 daemon-reload)
     [ -L "$opt/current" ] && [ -L "$opt/instances/beta/current" ] && [ -L "$opt/instances/peer/current" ] ||
         { echo "migration reloaded before seeding both pointers or removed the legacy link too early" >&2; exit 1; }
@@ -693,13 +708,33 @@ post "before upgrade"
 
 upgrade_script() { # args to conch-upgrade.sh
     SYSTEMCTL=$work/systemctl CONCH_OPT=$opt CONCH_ETC=$etc CONCH_DATA_ROOT=$up_data CONCH_BACKUP_DIR=$work/upbackups \
-        PATH=$work/marker-tools:$PATH CONCH_RELEASE_URL=file://$rel CONCH_SYSTEMD_DIR=$work/systemd "$deploy/conch-upgrade.sh" "$@"
+        PATH=$work/marker-tools:$PATH CONCH_RELEASE_URL=file://$rel CONCH_SYSTEMD_DIR=$work/systemd "$synced_bin/conch-upgrade.sh" "$@"
 }
 
 up() {
     if [[ $1 = --rollback || $1 = --migrate-pointers ]]; then upgrade_script "$@"
     else upgrade_script --verified-sha256 "$upgrade_sha" --operator deploy.tester "$@"
     fi
+}
+
+deployment_snapshot() {
+    find "$opt" "$work/systemd" "$work/pids" -printf '%p\t%y\t%l\n' | sort
+    for f in "$opt/state/beta" "$journal" "$work/systemd/conchd@.service" "$work/systemctl.calls"; do
+        if [ -f "$f" ]; then sha256sum -- "$f"; fi
+    done
+    if [ -d "$work/upbackups" ]; then
+        find "$work/upbackups" -printf '%p\t%y\t%l\t%s\n' | sort
+    fi
+}
+refuses_deployment() { # <error fragment> <up arguments>...
+    local reason=$1 before running
+    shift
+    before=$(deployment_snapshot)
+    running=$(version)
+    if up "$@" >"$work/refused.out" 2>&1; then fail "$* accepted an unsafe deployment"; fi
+    grep -qF -- "$reason" "$work/refused.out" || fail "$*: expected $reason: $(cat "$work/refused.out")"
+    [ "$(deployment_snapshot)" = "$before" ] && [ "$(version)" = "$running" ] ||
+        fail "$* changed the droplet before refusing: $(cat "$work/refused.out")"
 }
 
 # A second instance starts on the shared pointer. Resume a partially seeded
@@ -725,6 +760,34 @@ peer_pointer=$opt/instances/peer/current
 mkdir -p "${beta_pointer%/*}" "${peer_pointer%/*}"
 ln -s "$opt/releases/v0.0.1" "$beta_pointer"
 ln -s "$opt/releases/v0.0.1" "$peer_pointer.new"
+refuses_deployment "$peer_pointer is missing or invalid" v0.0.2 beta
+refuses_deployment "$peer_pointer is missing or invalid" --rollback beta
+
+# A resumed cutover refuses a different seed and names both releases.
+mkdir "$opt/releases/other"
+ln "$opt/releases/v0.0.1/conchd" "$opt/releases/other/conchd"
+ln -sfnT "$opt/releases/other" "$beta_pointer"
+refuses_deployment "names other, but $opt/current names v0.0.1" --migrate-pointers
+ln -sfnT "$opt/releases/v0.0.1" "$beta_pointer"
+rm -r "$opt/releases/other"
+
+# The reviewed copy includes the unprivileged user and the sandbox settings.
+cp "$unit.sha256" "$work/unit.sha256"
+sed -i '/^User=/d; /^ProtectSystem=/d' "$unit"
+refuses_deployment 'does not match the SHA-256 recorded by conch-server sync' --migrate-pointers
+{
+    cat "$deploy/conchd@.service"
+    printf '%s\n' 'ExecStart=/opt/conch/current/conchd serve'
+} >"$unit"
+sha256sum <"$unit" | cut -d' ' -f1 >"$unit.sha256"
+refuses_deployment 'does not have exactly the per-instance ExecStart' --migrate-pointers
+cp "$deploy/conchd@.service" "$unit"
+cp "$work/unit.sha256" "$unit.sha256"
+refuses_deployment 'usage:' --migrate-pointers "$deploy/conchd@.service"
+
+# A configured instance whose service was deliberately stopped still gets
+# a pointer, but the cutover never starts it or probes its health.
+sed '/^CONCHD_LISTEN=/d' "$etc/peer.env" >"$etc/idle.env"
 beta_inode=$(stat -c %i "$beta_pointer")
 old_peer_pid=$(cat "$work/pids/peer")
 touch "$work/fail-restart-conchd@peer"
@@ -738,6 +801,13 @@ up --migrate-pointers >>"$work/migrate.out" 2>&1 || fail "pointer migration did 
 grep -q 'beta is healthy on v0.0.1 after the pointer migration' "$work/migrate.out" &&
     grep -q 'peer is healthy on v0.0.1 after the pointer migration' "$work/migrate.out" ||
     fail "migration did not check both instance health endpoints"
+cmp -s "$unit" "$work/systemd/conchd@.service" || fail "migration installed a different unit"
+grep -q 'conchd@idle is inactive; skipping restart' "$work/migrate.out" &&
+    [ "$(readlink "$opt/instances/idle/current")" = "$opt/releases/v0.0.1" ] &&
+    ! grep -Eq '^(start|restart) conchd@idle$' "$work/systemctl.calls" ||
+    fail "migration did not leave the inactive instance stopped"
+rm "$etc/idle.env" "$opt/instances/idle/current"
+rmdir "$opt/instances/idle"
 calls=$(wc -l <"$work/systemctl.calls")
 up --migrate-pointers >>"$work/migrate.out" 2>&1 || fail "completed pointer migration was not repeatable"
 [ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] || fail "a completed migration restarted a service"
@@ -753,7 +823,7 @@ peer_unchanged() {
         fail "the peer lost a write: $1"
 }
 peer_unchanged "after pointer migration"
-ok "pointer migration: partial seeding and a failed restart resume; both instances restart healthy and the legacy pointer is removed"
+ok "pointer migration: mismatched seeds and unsafe units are refused unchanged; active instances resume healthy, the inactive instance stays stopped, and the legacy link is removed"
 
 # A release that does not match checksums.txt is refused before anything changes.
 mkdir -p "$rel/v0.0.9"
@@ -930,16 +1000,54 @@ cmp -s "$opt/state/beta" "$work/first-upgrade.state" && cmp -s "$journal" "$work
     [ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] || fail "an upgrade to the current version changed rollback state, journal or service"
 ok "upgrade: /healthz reports v0.0.2, data intact and the peer keeps serving; repeating the tag keeps rollback state"
 
-# A successful upgrade also cleans up a leftover legacy link, once the
-# converted unit is loaded and every env file has a pointer.
+# Upgrade and rollback both refuse unsafe pointers, directories, names,
+# or a legacy unit even after the migration link has been removed.
+refuses_upgrade_and_rollback() { # <error fragment> [instance]
+    refuses_deployment "$1" v0.0.2 "${2:-beta}"
+    refuses_deployment "$1" --rollback "${2:-beta}"
+}
+printf '%s\n' '/opt/conch/current/conchd' >"$work/exec-start"
+refuses_upgrade_and_rollback 'does not use its own release pointer'
+printf '%s\n' '/opt/conch/instances/%i/current/conchd' >"$work/exec-start"
+refuses_upgrade_and_rollback 'bad instance name' '../beta'
+
+ln -s "$opt/releases/v0.0.2" "$opt/releases/alias"
+mkdir "$work/non-release"
+ln "$opt/releases/v0.0.2/conchd" "$work/non-release/conchd"
+for invalid_target in "$opt/releases/alias" "$work/non-release"; do
+    ln -sfnT "$invalid_target" "$beta_pointer"
+    refuses_upgrade_and_rollback "$beta_pointer does not point directly at an installed release"
+    ln -sfnT "$opt/releases/v0.0.2" "$beta_pointer"
+    ln -s "$invalid_target" "$opt/current"
+    refuses_upgrade_and_rollback "$opt/current does not point directly at an installed release"
+    refuses_deployment "$opt/current does not point directly at an installed release" --migrate-pointers
+    rm "$opt/current"
+done
+rm "$opt/releases/alias"
+
+for invalid_dir in "${beta_pointer%/*}" "$opt/instances"; do
+    mv "$invalid_dir" "$invalid_dir.saved"
+    ln -s "$invalid_dir.saved" "$invalid_dir"
+    refuses_upgrade_and_rollback "$invalid_dir"
+    refuses_deployment "$invalid_dir" --migrate-pointers
+    rm "$invalid_dir"
+    mv "$invalid_dir.saved" "$invalid_dir"
+done
+ok "upgrade and rollback: traversal names, unsafe pointers and directories, and a legacy unit without the legacy link are refused before changes"
+
+# A successful upgrade cleans up a leftover legacy link once the converted
+# unit is loaded and every env file has a pointer. A half-migrated host is
+# refused even when the selected instance has a valid rollback record.
 ln -s "$opt/releases/v0.0.1" "$opt/current"
 mv "$peer_pointer" "$peer_pointer.saved"
-up v0.0.2 beta >"$work/up-legacy.out" 2>&1 || fail "upgrade with a leftover legacy pointer failed: $(cat "$work/up-legacy.out")"
-[ -L "$opt/current" ] || fail "upgrade removed the legacy link while an instance lacked a pointer"
+refuses_upgrade_and_rollback "$peer_pointer is missing or invalid"
 mv "$peer_pointer.saved" "$peer_pointer"
 up v0.0.2 beta >"$work/up-legacy.out" 2>&1 || fail "upgrade could not clean up the legacy pointer: $(cat "$work/up-legacy.out")"
 [ ! -L "$opt/current" ] || fail "upgrade left the legacy link after every instance had a pointer"
-ok "upgrade: the legacy link is removed once all instance pointers are present"
+mv "$peer_pointer" "$peer_pointer.saved"
+refuses_upgrade_and_rollback "$peer_pointer is missing or invalid"
+mv "$peer_pointer.saved" "$peer_pointer"
+ok "upgrade and rollback: a half-migrated host is refused unchanged; upgrade cleans up a valid leftover legacy link after all instances are converted"
 
 pre=$(ls -1 "$work"/upbackups/beta/pre-upgrade-v0.0.2-beta-*.tar.gz)
 [ -f "$pre" ] && [ -f "$pre.sha256" ] || fail "no pre-upgrade-v0.0.2-beta-* archive"
@@ -993,6 +1101,28 @@ for c in extra-line bare-command value-subst value-semicolon other-archive twice
 done
 cp "$work/state.good" "$opt/state/beta"
 ok "rollback: a rollback record with an injected line or value is refused, and nothing in it runs"
+
+# The existing record would otherwise let rollback take v0.0.2 back to
+# v0.0.1. Make the state directory read-only during an attempt at v0.0.3.
+mkdir "$rel/v0.0.3"
+cp "$rel/v0.0.2/conchd_v0.0.2_linux_$arch" "$rel/v0.0.3/conchd_v0.0.3_linux_$arch"
+(cd "$rel/v0.0.3" && sha256sum "./conchd_v0.0.3_linux_$arch" >checksums.txt)
+calls=$(wc -l <"$work/systemctl.calls")
+bpid=$(cat "$work/pids/beta")
+chmod 0500 "$opt/state"
+status=0
+up v0.0.3 beta >"$work/state-write-failed.out" 2>&1 || status=$?
+chmod 0700 "$opt/state"
+[ "$status" -ne 0 ] && grep -qF "could not write $opt/state/beta.new. Nothing was stopped." "$work/state-write-failed.out" ||
+    fail "upgrade with a read-only state directory: $(cat "$work/state-write-failed.out")"
+cmp -s "$work/state.good" "$opt/state/beta" && [ "$(readlink "$beta_pointer")" = "$opt/releases/v0.0.2" ] &&
+    [ "$(version)" = v0.0.2 ] && [ "$(cat "$work/pids/beta")" = "$bpid" ] &&
+    [ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] ||
+    fail "a failed record write changed the running instance, its pointer, or its old rollback record"
+refuses_deployment 'has an unfinished upgrade record' --rollback beta
+# Restore the fixture for the successful rollback cases below.
+rm "$opt/instances/beta/rollback-pending"
+ok "upgrade: a failed rollback record write leaves the instance running, preserves the pointer and record, and refuses a stale rollback"
 
 post "after upgrade, no migration"
 up --rollback beta >"$work/rb1.out" 2>&1 || { cat "$work/rb1.out" >&2; fail "rollback failed"; }
@@ -1757,11 +1887,14 @@ CONCH_DATA_ROOT=$up_data CONCH_BACKUP_DIR=$work/upbackups "$deploy/conch-backup.
     fail "a backup of delta failed"
 releases_before=$(sha256sum "$opt"/releases/*/conchd)
 beta_before=$(stat -c '%i %N' "$beta_pointer")
+touch "$opt/state/delta.new"
+ln -s "$opt/releases/v0.0.2" "$opt/instances/delta/rollback-pending"
 typed delta "$work/remove-instance" delta >"$work/rm-delta-normal.out" 2>&1 && fail "delta, a normal server, was removed without --force-normal"
 typed delta "$work/remove-instance" delta --force-normal --purge-backups >"$work/rm-delta.out" 2>&1 ||
     fail "remove-instance delta failed: $(cat "$work/rm-delta.out")"
 [ ! -e "$work/upbackups/delta" ] && [ ! -e "$opt/state/delta" ] && [ ! -e "$etc/delta.env" ] && [ ! -e "$up_data/delta" ] ||
     fail "delta's backups, rollback record, env file or data were left"
+[ ! -e "$opt/state/delta.new" ] || fail "delta's staged rollback record was left"
 [ ! -e "$opt/instances/delta" ] && [ "$(stat -c '%i %N' "$beta_pointer")" = "$beta_before" ] &&
     [ "$(sha256sum "$opt"/releases/*/conchd)" = "$releases_before" ] || fail "delta removal left a pointer or changed another pointer or release"
 for t in "$work"/upbackups/removed/delta-*; do
@@ -1810,7 +1943,7 @@ cp "$deploy"/*.sh "$repo/ops/deploy/"
 # HEAD, so these checks still cover legacy layouts after the change lands.
 fixture_git() { git -C "$repo" -c user.name=test -c user.email=test@example.test -c commit.gpgsign=false \
     -c tag.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
-fixture_git init -q
+fixture_git init -q -b fixture
 rm "$repo/ops/deploy/set-environment.sh"
 fixture_git add ops
 fixture_git commit -q --no-verify -m pre-environment-fixture
@@ -1820,10 +1953,19 @@ sed 's|^ExecStart=.*|ExecStart=/opt/conch/current/conchd serve|' "$deploy/conchd
 fixture_git add ops
 fixture_git commit -q --no-verify -m shared-pointer-fixture
 fixture_git tag shared-pointer
+fixture_git tag v0.0.0-alpha.1
 cp "$deploy/conchd@.service" "$repo/ops/deploy/"
 fixture_git add ops
 fixture_git commit -q --no-verify -m per-instance-fixture
 fixture_git tag v0.0.1
+main_ancestor=$(fixture_git rev-parse HEAD)
+fixture_git commit -q --no-verify --allow-empty -m main-tip
+fixture_git branch -f main HEAD
+git clone -q --bare "$repo" "$work/scripts-origin"
+fixture_git remote add origin "$work/scripts-origin"
+fixture_git commit -q --no-verify --allow-empty -m unreviewed
+unreviewed=$(fixture_git rev-parse HEAD)
+fixture_git tag v0.0.1-rc.1
 for t in ssh doctl gh; do
     printf '#!/bin/sh\ntouch %q\nexit 99\n' "$work/real-$t-called" >"$sb/never/$t"
 done
@@ -1857,6 +1999,14 @@ shift
 if [ "$FIXTURE_ZONE" = staging.example.test ]; then export CONCH_ETC=$w/staging-etc; fi
 # Map the real marker's path to the fixture's /etc/conch.
 command=${*//\/etc\/conch\/environment/$CONCH_ETC/environment}
+if [[ $command = 'bash -s -- '* && -n ${CONCH_TEST_LAYOUT:-} ]]; then
+    printf '%s\n' "$CONCH_TEST_LAYOUT"
+    exit 0
+fi
+if [[ $command = *' conchd@.service 0644' && -n ${CONCH_TEST_CORRUPT_UNIT:-} ]]; then
+    bash -c "$command" && sed -i '/^User=/d' "$CONCH_TEST_CORRUPT_UNIT"
+    exit $?
+fi
 exec bash -c "$command"
 STANDIN
 cat >"$sb/gh" <<'STANDIN'
@@ -2063,6 +2213,11 @@ rejected cs rm beta --scripts-ref v0.0.0
 onpty "$work/cs" --env production new legacy --scripts-ref v0.0.0 >"$work/cs-bad.out" 2>&1 &&
     fail "new accepted pre-split scripts"
 no_calls
+rejected cs sync --scripts-ref shared-pointer
+grep -qF 'must be a release tag' "$work/cs-bad.out" || fail "invalid scripts tag refusal: $(cat "$work/cs-bad.out")"
+rejected cs sync --scripts-ref "$unreviewed"
+grep -qF 'must name a commit on the fetched origin/main' "$work/cs-bad.out" ||
+    fail "non-ancestor scripts ref refusal: $(cat "$work/cs-bad.out")"
 ok "conch-server: unsafe arguments and settings, cross-environment targets and explicit old refs make zero SSH and doctl calls"
 
 # Marker failures need one read-only SSH call. No sync, DNS or other SSH.
@@ -2092,10 +2247,21 @@ rm "$opt/current"
 rm -f "$work/ssh.calls"
 ok "conch-server: the first pinned SSH command fails closed on an absent, mismatched or unsafe marker; sync does not fall back when an instance pointer is missing"
 
-if cs sync --scripts-ref shared-pointer >"$work/cs-bad.out" 2>&1; then fail "sync installed shared-pointer scripts on a converted host"; fi
+if cs sync --scripts-ref v0.0.0-alpha.1 >"$work/cs-bad.out" 2>&1; then fail "sync installed shared-pointer scripts on a converted host"; fi
 grep -q 'predates per-instance release pointers' "$work/cs-bad.out" || fail "unexpected shared-pointer sync error: $(cat "$work/cs-bad.out")"
 [ -z "$(ls -A "$work/remote-bin")" ] || fail "refusing legacy scripts changed the installed scripts"
 rm -f "$work/ssh.calls"
+
+for layout in 'instance ../beta v0.0.1' 'instance beta ../v0.0.1' 'installed ../v0.0.1'; do
+    if CONCH_TEST_LAYOUT=$layout cs sync >"$work/cs-bad.out" 2>&1; then
+        fail "sync accepted an unsafe droplet report: $layout"
+    fi
+    grep -q 'the droplet reported an invalid' "$work/cs-bad.out" &&
+        [ "$(wc -l <"$work/ssh.calls")" = 2 ] && [ -z "$(ls -A "$work/remote-bin")" ] ||
+        fail "sync failed to validate the remote report before copying: $(cat "$work/cs-bad.out")"
+    rm "$work/ssh.calls"
+done
+ok "conch-server: malformed droplet-reported instance names and release tags are refused before sync"
 
 # The settings example is accepted without peer settings. Substitute only
 # the operator's absolute key path for the fixture's.
@@ -2113,6 +2279,26 @@ grep -qF -- "-F none -o UserKnownHostsFile=$work/doc-settings/known_hosts-produc
     fail "the production SSH options did not restrict keys, config and pins"
 rm "$work/ssh.calls"
 ok "conch-server: the production settings and pins work with no staging file"
+
+synced_unit=$work/remote-bin/conchd@.service
+cmp -s "$deploy/conchd@.service" "$synced_unit" &&
+    [ "$(stat -c '%a' "$synced_unit")" = 644 ] && [ "$(stat -c '%a' "$synced_unit.sha256")" = 644 ] &&
+    [ "$(sha256sum <"$synced_unit" | cut -d' ' -f1)" = "$(cat "$synced_unit.sha256")" ] ||
+    fail "sync did not ship the repo unit and its SHA-256"
+sed -i '/^ProtectSystem=/d' "$synced_unit"
+if CONCH_TEST_CORRUPT_UNIT=$synced_unit cs sync --scripts-ref "$main_ancestor" >"$work/cs-bad.out" 2>&1; then
+    fail "sync accepted corruption while transferring the unit"
+fi
+grep -qF 'does not match' "$work/cs-bad.out" || fail "sync corruption refusal: $(cat "$work/cs-bad.out")"
+cs sync --scripts-ref "$main_ancestor" >"$work/cs-ref.out" 2>&1 ||
+    fail "sync refused an ancestor of origin/main: $(cat "$work/cs-ref.out")"
+cmp -s "$deploy/conchd@.service" "$synced_unit" &&
+    grep -qF "installed $synced_unit from $main_ancestor" "$work/cs-ref.out" ||
+    fail "sync did not repair the unit"
+cs sync --scripts-ref v0.0.1-rc.1 >"$work/cs-ref.out" 2>&1 ||
+    fail "sync refused a release tag outside origin/main: $(cat "$work/cs-ref.out")"
+if grep -q installed "$work/cs-ref.out"; then fail "sync recopied files with matching hashes"; fi
+ok "conch-server: sync verifies and repairs the unit by SHA-256; accepts release tags and origin/main ancestors and refuses unreviewed refs"
 
 # new: a selected release on a mixed host, DNS made and waited for,
 # add-instance run with every argument quoted, and the setup link on this
@@ -2192,7 +2378,7 @@ grep -q 'v0.0.9 is not installed' "$work/cs-mixed.out" &&
     fail "a mixed-host refusal changed DNS, an instance, or contacted the verifier"
 cs sync --scripts-ref v0.0.1 >"$work/cs-sync.out" 2>&1 || fail "mixed sync refused a reviewed ref: $(cat "$work/cs-sync.out")"
 if cs upgrade v0.0.9 beta --scripts-ref v0.0.1 >"$work/cs-up.out" 2>&1; then fail "the mixed upgrade accepted a bad checksum"; fi
-grep -q 'scripts match v0.0.1' "$work/cs-up.out" && grep -q 'does not match checksums.txt' "$work/cs-up.out" ||
+grep -q 'scripts and migration unit match v0.0.1' "$work/cs-up.out" && grep -q 'does not match checksums.txt' "$work/cs-up.out" ||
     fail "mixed upgrade did not reach digest verification on the droplet: $(cat "$work/cs-up.out")"
 ln -sfnT "$opt/releases/v0.0.1" "$alpha_pointer"
 no_deployment_changes

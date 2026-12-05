@@ -125,8 +125,8 @@ install -d -m 0700 -o conch-backup -g conch-backup /var/backups/conch
 Get the scripts and unit files at the tag you are installing. They are not in the release assets, so clone the repository (it is public) and copy them:
 
 ```sh
-git clone --depth 1 --branch v0.1.0 https://github.com/njdaniel/conch.git /root/conch-src   # your tag
-cd /root/conch-src/ops/deploy
+git clone --depth 1 --branch v0.1.0 https://github.com/njdaniel/conch.git "$HOME/conch-src"   # your tag
+cd "$HOME/conch-src/ops/deploy"
 install -m 0755 conch-backup.sh conch-restore.sh conch-upgrade.sh firewall.sh /opt/conch/bin/
 install -m 0755 add-instance.sh remove-instance.sh list-instances.sh /opt/conch/bin/   # tags that have them
 install -m 0755 set-environment.sh /opt/conch/bin/   # tags that have it
@@ -204,16 +204,16 @@ Release directories are immutable and shared. Each service starts `/opt/conch/in
 
 ### Convert an existing droplet to per-instance pointers
 
-Use the scripts and unit from the same reviewed main commit or tag. Finish any in-progress deployment first and pause instance creation, removal, upgrades and rollbacks until migration succeeds. Each instance restarts once during a successful cutover.
+Use the scripts and unit from the same reviewed main commit or release tag. Finish any in-progress deployment first and pause instance creation, removal, upgrades and rollbacks until migration succeeds. Each active instance restarts once during a successful cutover.
 
-1. From the workstation, install the updated scripts with `conch-server --env production sync --scripts-ref <reviewed-ref>` (use `staging` on the staging droplet).
-2. On the droplet as root, run migration with the reviewed unit. With the deployment lock held, it seeds each missing `/opt/conch/instances/<name>/current` from the legacy `/opt/conch/current` and validates existing pointers without changing them. Once every pointer is ready, it installs the unit, runs `systemctl daemon-reload`, and restarts the instances one at a time. It checks that each `/healthz` reports the release in that instance's pointer before continuing. It removes the legacy pointer after all checks pass.
+1. From the workstation, run `conch-server --env production sync --scripts-ref <reviewed-ref>` (use `staging` on the staging droplet). Sync copies the deployment scripts and `conchd@.service` to `/opt/conch/bin`, verifies their SHA-256 against the selected Git ref, and records the unit's SHA-256 there.
+2. On the droplet as root, run migration. With the deployment lock held, it verifies the synced unit's SHA-256 and exact per-instance `ExecStart`. It checks that any pointers already seeded name the same release as the legacy `/opt/conch/current`, then seeds the missing pointers. Once every pointer is ready, it installs the synced unit, runs `systemctl daemon-reload`, and restarts the active instances one at a time. It reports inactive instances and leaves them stopped. It checks that each restarted instance's `/healthz` reports the release in its pointer before continuing. It removes the legacy pointer after all checks pass.
 
    ```sh
-   /opt/conch/bin/conch-upgrade.sh --migrate-pointers /root/conch-src/ops/deploy/conchd@.service
+   /opt/conch/bin/conch-upgrade.sh --migrate-pointers
    ```
 
-3. If migration stops partway through, fix the reported problem and rerun the same command. It keeps any valid pointers already seeded. After it completes, check `systemctl cat conchd@conch` and `conch-server --env production list` before the first canary.
+3. If migration stops partway through, fix the reported problem and rerun the same command. If a seeded pointer disagrees with the legacy link, migration reports both releases for the operator to resolve. After it completes, check `systemctl cat conchd@conch` and `conch-server --env production list` before the first canary.
 
 ### Development artifacts
 
@@ -266,7 +266,7 @@ echo "key: $key"                     # the secret stays in the file; copy both v
 Install LiveKit's settings (no secret in them) and its units, editing the domain:
 
 ```sh
-cd /root/conch-src/ops/deploy
+cd "$HOME/conch-src/ops/deploy"
 sed 's/example\.com/your.domain/g' livekit.yaml > /etc/conch/livekit.yaml
 sed 's/example\.com/your.domain/g' livekit.service > /etc/systemd/system/livekit.service
 sed 's/example\.com/your.domain/g' livekit-cert.path > /etc/systemd/system/livekit-cert.path
@@ -294,7 +294,7 @@ useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nolo
 One env file per instance, mode 0600, root-owned (systemd reads it as root, before it hides `/etc/conch` from the service). The format is `KEY=value`, one per line, no quotes or trailing spaces. It holds the LiveKit secret, so never put its values in a unit file, a Caddyfile, a command line or the repository:
 
 ```sh
-install -m 0600 -o root -g root /root/conch-src/ops/deploy/instance.env.example /etc/conch/alpha.env
+install -m 0600 -o root -g root "$HOME/conch-src/ops/deploy/instance.env.example" /etc/conch/alpha.env
 editor /etc/conch/alpha.env
 ```
 
@@ -395,7 +395,7 @@ It revokes **every** credential of that operator, including kept sign-ins and sc
 ## 7. Start it: services, Caddy, firewall
 
 ```sh
-cd /root/conch-src/ops/deploy
+cd "$HOME/conch-src/ops/deploy"
 cp 'conchd@.service' 'conch-backup@.service' 'conch-backup@.timer' /etc/systemd/system/
 systemctl daemon-reload
 
@@ -735,7 +735,7 @@ Run `conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <rev
 1. The workstation uses its authenticated `gh` to download the exact Linux asset into a mode-0700 temporary directory. It verifies the attestation with the repository, signer workflow and tag pins from step 3, then uses `jq` to require a verified subject with the expected asset name and the downloaded file’s SHA-256. GitHub credentials and verification tools stay on the workstation.
 2. The workstation syncs the shared deployment scripts and passes the verified digest to the droplet. The droplet downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`. It requires the executable to match both the listed checksum and the attestation-verified digest before installing to `/opt/conch/releases/<tag>/`, taking backups or changing any service or pointer.
 3. It takes a pre-upgrade backup for each instance and verifies **every** backup **before stopping anything**. The archive must be a regular file named `pre-upgrade-<tag>-<instance>-<time>.tar.gz` in `/var/backups/conch/<instance>/`. The `conch-backup` user verifies the archive against its `.sha256` and rejects symlinks for both files.
-4. It reads each instance’s schema version (`PRAGMA user_version`). For each selected instance, it stops `conchd@<instance>`, saves the rollback record under `/opt/conch/state/<instance>`, atomically moves `/opt/conch/instances/<instance>/current`, then starts that same unit. One unit serves each SQLite file. Rollback parses the per-instance record and validates each key and value before stopping services.
+4. It records each instance’s schema version (`PRAGMA user_version`) and rollback information in `/opt/conch/state/<instance>.new` and validates every record before stopping any instance. For each selected instance, it stops `conchd@<instance>`, renames the rollback record into place, atomically moves `/opt/conch/instances/<instance>/current`, and starts that same unit. If writing the staged record fails, rerun the upgrade to replace it before using rollback. Rollback parses the per-instance record, validating each key and value before stopping services.
 5. It checks that each `/healthz` answers `ok` and reports the tag. A failed health check prints the affected instance’s rollback command. Repeating an upgrade skips an instance already healthy on that tag and retains its rollback record.
 
 Before running a direct upgrade on the droplet, verify the target asset’s attestation yourself on the workstation using step 3. Use the tag and Linux architecture you intend to deploy, then enter the SHA-256 printed by that verification. Name the instances you intend to change.
@@ -1050,7 +1050,7 @@ Before enabling staging and production deployments:
 
 `conch-server --env production new <name> [--release <tag>]` does this, in order:
 
-1. **The release and scripts.** After verifying the droplet marker, the workstation checks every instance's pointer. If they all name the same release, `new` defaults to that release and syncs the shared scripts from its tag. On a mixed-version host, `new` requires `--release <tag>` and lists installed releases if you omit it. It uses the host's existing shared scripts unless you give `--scripts-ref <reviewed-ref>`. The seed release must already exist in `/opt/conch/releases/`. Use the attestation-verified upgrade path to install another release after creation. `conch-server --env production sync [--scripts-ref <reviewed-ref>]` installs just the scripts into `/opt/conch/bin` (0755, root), replacing only files whose SHA-256 differs. Supply a reviewed ref when the inferred tag predates per-instance pointers.
+1. **The release and scripts.** After verifying the droplet marker, the workstation checks every instance's pointer. If they all name the same release, `new` defaults to that release and syncs the shared scripts from its tag. On a mixed-version host, `new` requires `--release <tag>` and lists installed releases if you omit it. It uses the host's existing shared scripts unless you give `--scripts-ref <reviewed-ref>`. The seed release must already exist in `/opt/conch/releases/`. Use the attestation-verified upgrade path to install another release after creation. `conch-server --env production sync [--scripts-ref <reviewed-ref>]` installs the scripts (0755) and the migration unit and its SHA-256 (0644) into `/opt/conch/bin` as root. It compares SHA-256 before copying. Supply an existing release tag or the SHA of a commit on the freshly fetched `origin/main` when the inferred tag predates per-instance pointers.
 2. **DNS.** It reads the droplet's public IPv4 and IPv6 from DigitalOcean's metadata service and creates the `A` and `AAAA` records for `beta.your.domain` (TTL 300) with `doctl`. A record that already points at the droplet is kept, and one that points anywhere else stops it before anything is made. Then it waits, up to 15 minutes, until Cloudflare's and Google's resolvers (over HTTPS) both return them; [DNS](#1-dns) explains why a name is not looked up before its record exists.
 3. **`add-instance.sh`** on the droplet, over `ssh -t`, so its question and the setup link reach your terminal only. It checks everything first and changes nothing until every check passes:
    - the name: lower-case letters, digits and `-`, starting with a letter, not ending in `-`, at most 26 characters (so `conch-<name>` is a valid user name and `<name>-` a valid room prefix), and none of the names the droplet's shared parts use: `livekit`, `turn`, `backup`, `drill`, `www`, `removed`, `staging`;
