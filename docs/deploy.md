@@ -201,6 +201,39 @@ On the droplet, enter the 64-character SHA-256 printed on the workstation. Both 
 
 `/opt/conch/current` is a symlink; the unit starts `/opt/conch/current/conchd`, so an upgrade or a rollback is repointing it.
 
+### Development artifacts
+
+After a push to `main` passes CI and its `check` job, the **Dev artifacts**
+workflow uploads `dev-<full-sha>` for 14 days. It contains `conchd` with the web
+client embedded and `conch` for Linux amd64 and arm64. Use it for development
+testing. Tagged alpha builds supply production promotion candidates.
+
+Use the **Dev artifacts** run ID and the full commit SHA that passed CI. From
+an empty directory, download the artifact and verify each file, including the
+record of which commit and CI attempt produced it.
+
+```bash
+(
+  set -euo pipefail
+  run_id='DEV_ARTIFACTS_RUN_ID'
+  sha='FULL_COMMIT_SHA'
+  repo=njdaniel/conch
+  gh run download "$run_id" --repo "$repo" --name "dev-$sha"
+  for file in conch{,d}_"dev-${sha}"_linux_{amd64,arm64} checksums.txt provenance.json; do
+    gh attestation verify "$file" --repo "$repo" \
+      --signer-workflow njdaniel/conch/.github/workflows/dev-artifacts.yml \
+      --source-ref refs/heads/main
+  done
+  sha256sum -c checksums.txt
+  jq -e --arg sha "$sha" 'select(.sha == $sha)' provenance.json
+)
+```
+
+The workflow identity is for the default branch. `provenance.json` records the
+exact commit that was built, along with the CI run ID, attempt and link to its
+passing `check` job. After verification, use `chmod +x` on the binaries you
+want to run. Actions artifact downloads drop executable permissions.
+
 ## 4. LiveKit
 
 LiveKit runs in Docker, from the image the manual pins by digest (`livekit/livekit-server:v1.13.7@sha256:...`). The version is named in `ops/deploy/livekit.service` and in the manual: change both together, after reading the release notes.
