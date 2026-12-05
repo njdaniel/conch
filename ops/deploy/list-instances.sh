@@ -6,7 +6,7 @@
 #                setting, whether conchd@<name> is active, and what /healthz
 #                on its loopback port answers (status and version)
 #   --names      the instance names, one per line (conch-server upgrade
-#                passes them all to conch-upgrade.sh)
+#                passes them all to conch-upgrade.sh when no names are given)
 #   --addresses  this droplet's public addresses, "ipv4 <a>" and "ipv6 <a>",
 #                from the DigitalOcean metadata service (conch-server new
 #                makes the DNS records from them)

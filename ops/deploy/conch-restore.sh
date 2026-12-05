@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# conch-restore.sh <archive> <scratch-dir> — the restore drill.
+# conch-restore.sh [--instance <name>] <archive> <scratch-dir> — the restore drill.
 #
 # Unpacks a conch-backup.sh archive into <scratch-dir>/data and proves it is a
 # working Conch database: the archive matches its SHA-256, the database passes
@@ -21,17 +21,26 @@
 # docs/deploy.md: the drill's unpacked data, after conchd restore, is the same
 # thing you would put in /var/lib/conch/<instance>.
 #
-# CONCHD is the binary to run (default /opt/conch/current/conchd);
+# --instance selects its current/conchd under /opt/conch/instances. Set
+# CONCHD to override it with the release being rehearsed.
+# CONCH_OPT is the release and instance root (default: /opt/conch).
 # CONCH_RESTORE_PORT is the loopback port to use (default: any free port,
 # chosen by conchd).
 set -euo pipefail
 # Character classes such as [0-9] mean ASCII only in the C locale.
 export LC_ALL=C
 
-[ $# -eq 2 ] || { echo "usage: $0 <archive> <scratch-dir>" >&2; exit 2; }
+usage() { echo "usage: $0 [--instance <name>] <archive> <scratch-dir> (give --instance or set CONCHD)" >&2; exit 2; }
+instance=""
+if [ "${1:-}" = --instance ]; then
+    [[ $# -eq 4 && $2 =~ ^[a-z][a-z0-9-]{0,25}$ && $2 != *- ]] || usage
+    instance=$2
+    shift 2
+fi
+[[ $# -eq 2 && ( -n $instance || -n ${CONCHD:-} ) ]] || usage
 archive=$1
 scratch=$2
-conchd=${CONCHD:-/opt/conch/current/conchd}
+conchd=${CONCHD:-${CONCH_OPT:-/opt/conch}/instances/$instance/current/conchd}
 
 fail() { echo "conch-restore: FAIL: $*" >&2; exit 1; }
 for tool in sqlite3 tar sha256sum curl; do

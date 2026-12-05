@@ -3,14 +3,15 @@
 # the owner's workstation (issue #861; docs/deploy.md, "A second instance").
 #
 #   conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required]
-#                    [--operator <name>] [--port N] [--yes] [--scripts-ref <ref>]
+#                    [--operator <name>] [--port N] [--release <tag>] [--yes] [--scripts-ref <ref>]
 #   conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups]
 #                    [--scripts-ref <ref>]
 #   conch-server --env staging|production list
-#   conch-server --env staging|production upgrade <tag>
+#   conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>]
 #   conch-server --env staging|production sync [--scripts-ref <ref>]
 #
-# new: copies the droplet's scripts (sync, below); reads the droplet's public
+# new: selects an installed release and syncs the droplet's scripts when it
+# can infer a ref or one was supplied; reads the droplet's public
 # addresses from it; refuses a name the droplet already has; creates the A
 # (and, with IPv6, AAAA) record for <name>.<domain> with doctl, or keeps one
 # that already points at the droplet, and refuses one that points elsewhere;
@@ -26,14 +27,13 @@
 # over `ssh -t` (the name is typed back there; there is no --yes), then
 # deletes the A and AAAA records of <name> that point at the droplet.
 # list: list-instances.sh. upgrade: verify the target executable's GitHub
-# attestation here, then give its digest to conch-upgrade.sh with every
-# instance the droplet has, since they share one binary.
-# sync: the droplet's scripts in /opt/conch/bin are made those of the tag the
-# droplet runs (where /opt/conch/current points), from this checkout with
-# `git show <tag>:ops/deploy/<file>`, so they match the binary. A file is
+# attestation here, then give its digest to conch-upgrade.sh with each selected
+# instance (all instances when no names are given).
+# sync: the droplet's scripts in /opt/conch/bin come from the tag shared by
+# every instance, or from an explicit reviewed ref on a mixed host, using
+# `git show <ref>:ops/deploy/<file>` in this checkout. A file is
 # replaced only when its SHA-256 differs, and is installed 0755, root.
-# --scripts-ref takes them from another ref instead (for a droplet whose tag
-# predates these scripts), and says so.
+# --scripts-ref can also select the updated scripts before pointer migration.
 #
 # Settings: ~/.config/conch/server-<env>.env and known_hosts-<env>, or
 # the same filenames in CONCH_SERVER_CONFIG_DIR (docs/deploy.md).
@@ -72,10 +72,10 @@ warn() { printf 'conch-server: %s\n' "$*" | clean >&2; }
 die() { printf 'conch-server: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 usage() {
     cat >&2 <<EOF
-usage: conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--yes] [--scripts-ref <ref>]
+usage: conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--release <tag>] [--yes] [--scripts-ref <ref>]
        conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups] [--scripts-ref <ref>]
        conch-server --env staging|production list
-       conch-server --env staging|production upgrade <tag>
+       conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>]
        conch-server --env staging|production sync [--scripts-ref <ref>]
 EOF
     exit 2
@@ -191,7 +191,63 @@ in_list() {
     return 1
 }
 
-scripts_ref="" override_commit=""
+scripts_ref="" override_commit="" scripts_commit="" scripts_label=""
+common_tag="" mixed=0 missing=0
+versions=() installed_tags=()
+# Use stock tools so sync works before any deployment scripts are installed.
+# Enumerate instances the same way as list-instances.sh. A missing pointer
+# cannot supply a tag, even if all the other pointers agree.
+read_release_layout() {
+    local listing kind name tag
+    listing=$(remote -T bash -s -- "$remote_opt" <<'LAYOUT'
+set -eu
+export LC_ALL=C
+opt=$1
+etc=${CONCH_ETC:-/etc/conch}
+[ -d "$etc" ] && [ ! -L "$etc" ] || exit 1
+exec 9<"$etc"
+flock -sn 9 || exit 1
+releases=$(readlink -f -- "$opt/releases")
+installed() {
+    local tag=${1##*/}
+    [[ $tag =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && $1 = "$releases/$tag" &&
+       -d $1 && ! -L $1 && -f $1/conchd && -x $1/conchd && ! -L $1/conchd ]]
+}
+for env_file in "$etc"/*.env; do
+    [[ -f $env_file && ! -L $env_file ]] || continue
+    name=${env_file##*/}
+    name=${name%.env}
+    [[ $name =~ ^[a-z][a-z0-9-]{0,25}$ && $name != *- ]] || continue
+    case "$name" in livekit | turn | backup | drill | www | removed | staging) continue ;; esac
+    dir=$opt/instances/$name
+    if [[ ! -L $opt/instances && ! -L $dir && -L $dir/current ]] &&
+        target=$(readlink -f -- "$dir/current") && installed "$target"; then
+        printf 'instance %s %s\n' "$name" "${target##*/}"
+    else
+        printf 'instance %s -\n' "$name"
+    fi
+done
+for dir in "$releases"/*; do
+    if installed "$dir"; then printf 'installed %s\n' "${dir##*/}"; fi
+done
+LAYOUT
+    ) || die "could not read the droplet's instance pointers and installed releases"
+    while read -r kind name tag; do
+        case "$kind" in
+            instance)
+                if [ "$tag" = - ]; then
+                    missing=1
+                    versions+=("$name=(missing or invalid pointer)")
+                else
+                    versions+=("$name=$tag")
+                    if [ -z "$common_tag" ]; then common_tag=$tag; fi
+                    if [ "$tag" != "$common_tag" ]; then mixed=1; fi
+                fi ;;
+            installed) installed_tags+=("$name") ;;
+        esac
+    done <<<"$listing"
+}
+
 require_environment_scripts() {
     git -C "$repo" cat-file -e "$1:ops/deploy/set-environment.sh" 2>/dev/null ||
         die "$2 predates environment-aware droplet scripts; use --scripts-ref <ref> with a newer trusted checkout or upgrade (conch-server --env $environment upgrade <tag>)" 2
@@ -203,44 +259,57 @@ check_scripts_ref() {
         die "$scripts_ref is not a commit in $repo" 2
     require_environment_scripts "$override_commit" "$scripts_ref"
 }
-sync_scripts() {
-    local target tag ref f want n=0
-    local -a files=()
-    target=$(remote -T readlink -f -- "$remote_opt/current" | clean) || die "could not read $remote_opt/current on the droplet"
-    tag=${target#"$remote_opt/releases/"}
-    if [ "$target" != "$remote_opt/releases/$tag" ] || ! valid_tag "$tag"; then
-        die "$remote_opt/current on the droplet points at '$target', not a release in $remote_opt/releases"
-    fi
+select_scripts_ref() {
     if [ -n "$scripts_ref" ]; then
-        ref=$override_commit
-        warn "taking the droplet's scripts from $scripts_ref, not from $tag, which the droplet runs: they may not match its binary"
+        scripts_commit=$override_commit
+        scripts_label=$scripts_ref
     else
-        ref=$(git -C "$repo" rev-parse -q --verify "refs/tags/$tag^{commit}") ||
-            die "the droplet runs $tag, which $repo does not have: run git fetch --tags, then this again"
+        if [ "${#versions[@]}" -eq 0 ]; then read_release_layout; fi
+        if [ "$mixed" = 1 ]; then
+            die "the droplet runs mixed releases (${versions[*]}); give --scripts-ref <reviewed-ref> for its shared scripts" 2
+        fi
+        if [ "$missing" = 1 ] || [ -z "$common_tag" ]; then
+            die "could not infer a release from the instance pointers (${versions[*]:-no instances}); give --scripts-ref <reviewed-ref>" 2
+        fi
+        scripts_label=$common_tag
+        scripts_commit=$(git -C "$repo" rev-parse -q --verify "refs/tags/$common_tag^{commit}") ||
+            die "the droplet runs $common_tag, which $repo does not have: run git fetch --tags, then this again"
     fi
-    require_environment_scripts "$ref" "${scripts_ref:-$tag}"
-    mapfile -t files < <(git -C "$repo" ls-tree --name-only "$ref" ops/deploy/ | sed -n 's|^ops/deploy/\([A-Za-z0-9._-]*\.sh\)$|\1|p')
+    require_environment_scripts "$scripts_commit" "$scripts_label"
+    # Never copy scripts that still depend on the shared pointer.
+    if ! git -C "$repo" show "$scripts_commit:ops/deploy/conchd@.service" 2>/dev/null |
+        grep -Fx 'ExecStart=/opt/conch/instances/%i/current/conchd serve' >/dev/null; then
+        die "$scripts_label predates per-instance release pointers; use --scripts-ref <reviewed-ref> with the updated droplet scripts" 2
+    fi
+}
+
+sync_scripts() {
+    local f want n=0
+    local -a files=()
+    if [ -z "$scripts_commit" ]; then select_scripts_ref; fi
+    if [ -n "$scripts_ref" ]; then warn "taking the droplet's shared scripts from $scripts_ref"; fi
+    mapfile -t files < <(git -C "$repo" ls-tree --name-only "$scripts_commit" ops/deploy/ | sed -n 's|^ops/deploy/\([A-Za-z0-9._-]*\.sh\)$|\1|p')
     for f in add-instance.sh remove-instance.sh list-instances.sh conch-backup.sh; do
         in_list "$f" "${files[@]}" ||
-            die "${scripts_ref:-$tag} has no ops/deploy/$f: the droplet's release predates conch-server. Upgrade it (conch-server --env $environment upgrade <tag>), or give --scripts-ref <ref> to take the scripts from a newer commit."
+            die "$scripts_label has no ops/deploy/$f: the droplet's release predates conch-server. Upgrade it (conch-server --env $environment upgrade <tag>), or give --scripts-ref <ref> to take the scripts from a newer commit."
     done
     remote_hashes
     for f in "${files[@]}"; do
-        want=$(git -C "$repo" show "$ref:ops/deploy/$f" | sha256sum | cut -d' ' -f1)
+        want=$(git -C "$repo" show "$scripts_commit:ops/deploy/$f" | sha256sum | cut -d' ' -f1)
         [ "${have[$f]:-}" != "$want" ] || continue
-        git -C "$repo" show "$ref:ops/deploy/$f" | remote -T sh -c "$install_script" sh "$remote_bin" "$f" ||
+        git -C "$repo" show "$scripts_commit:ops/deploy/$f" | remote -T sh -c "$install_script" sh "$remote_bin" "$f" ||
             die "could not install $f in $remote_bin on the droplet"
         n=$((n + 1))
-        say "installed $remote_bin/$f from ${scripts_ref:-$tag}"
+        say "installed $remote_bin/$f from $scripts_label"
     done
     if [ "$n" -gt 0 ]; then
         remote_hashes
         for f in "${files[@]}"; do
-            want=$(git -C "$repo" show "$ref:ops/deploy/$f" | sha256sum | cut -d' ' -f1)
-            [ "${have[$f]:-}" = "$want" ] || die "$remote_bin/$f on the droplet does not match ${scripts_ref:-$tag} after copying it"
+            want=$(git -C "$repo" show "$scripts_commit:ops/deploy/$f" | sha256sum | cut -d' ' -f1)
+            [ "${have[$f]:-}" = "$want" ] || die "$remote_bin/$f on the droplet does not match $scripts_label after copying it"
         done
     fi
-    say "the droplet's scripts match ${scripts_ref:-$tag}"
+    say "the droplet's scripts match $scripts_label"
 }
 
 ipv4="" ipv6=""
@@ -301,13 +370,14 @@ resolves_everywhere() {
 # --- the commands --------------------------------------------------------------
 
 cmd_new() {
-    local name="" temporary=0 operator_totp="" operator="" port="" yes=0 status
+    local name="" temporary=0 operator_totp="" operator="" port="" release="" yes=0 status
     while [ $# -gt 0 ]; do
         case "$1" in
             --temporary) temporary=1 ;;
             --operator-totp) [ $# -ge 2 ] || usage; operator_totp=$2; shift ;;
             --operator) [ $# -ge 2 ] || usage; operator=$2; shift ;;
             --port) [ $# -ge 2 ] || usage; port=$2; shift ;;
+            --release) [[ $# -ge 2 && -n $2 ]] || usage; release=$2; shift ;;
             --yes) yes=1 ;;
             --scripts-ref) [ $# -ge 2 ] || usage; scripts_ref=$2; shift ;;
             -*) usage ;;
@@ -326,6 +396,7 @@ cmd_new() {
     if [ -n "$operator" ] && ! valid_operator "$operator"; then
         die "bad operator name: letters, digits, space and . _ ' -, starting with a letter or digit, at most 64 characters" 2
     fi
+    [ -z "$release" ] || valid_tag "$release" || die "bad release tag '$release'" 2
     check_scripts_ref
     read_config
     operator=${operator:-$default_operator}
@@ -337,7 +408,19 @@ cmd_new() {
     [ -t 1 ] || die "the setup link is printed to a terminal only: run conch-server new with its output on a terminal, not a file or a pipe. Nothing was changed." 2
 
     check_droplet_environment
-    sync_scripts
+    read_release_layout
+    [ "$missing" = 0 ] || die "finish the pointer migration before adding an instance (${versions[*]})" 2
+    if [ -z "$release" ]; then
+        if [ "$mixed" = 1 ] || [ -z "$common_tag" ]; then
+            die "no single instance release to use; give --release <tag>. Installed releases: ${installed_tags[*]:-none}" 2
+        fi
+    else
+        in_list "$release" "${installed_tags[@]}" ||
+            die "$release is not installed under $remote_opt/releases. Installed releases: ${installed_tags[*]:-none}" 2
+    fi
+    # On a mixed host, an explicit seed release selects the new instance's
+    # binary. It says nothing about which shared scripts to install.
+    if [ -n "$scripts_ref" ] || { [ "$mixed" = 0 ] && [ -n "$common_tag" ]; }; then sync_scripts; fi
     droplet_addresses
     droplet_names
     if in_list "$name" "${names[@]}"; then die "the droplet already has a server named $name. Nothing was changed."; fi
@@ -383,6 +466,7 @@ cmd_new() {
     [ -z "$operator_totp" ] || args+=(--operator-totp "$operator_totp")
     [ -z "$operator" ] || args+=(--operator "$operator")
     [ -z "$port" ] || args+=(--port "$port")
+    [ -z "$release" ] || args+=(--release "$release")
     [ "$yes" = 0 ] || args+=(--yes)
     status=0
     remote -t "${args[@]}" || status=$?
@@ -497,15 +581,29 @@ verified_release_sha256() (
 )
 
 cmd_upgrade() {
-    [ $# -eq 1 ] || usage
-    local tag=$1 gh_cmd=${GH:-gh} machine arch digest operator
+    [ $# -ge 1 ] || usage
+    local tag=$1 gh_cmd=${GH:-gh} machine arch digest operator name
+    local -a selected=() protocol=()
+    shift
     valid_tag "$tag" || die "bad tag '$tag'" 2
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --scripts-ref) [[ $# -ge 2 && -n $2 ]] || usage; scripts_ref=$2; shift 2; continue ;;
+        esac
+        name=$1
+        if ! valid_name "$name" || reserved "$name"; then die "bad instance name '$name'" 2; fi
+        ! in_list "$name" "${selected[@]}" || die "instance '$name' was named twice" 2
+        selected+=("$name")
+        shift
+    done
+    check_scripts_ref
     read_config
     command -v "$gh_cmd" >/dev/null || die "gh is required for release attestation verification"
     command -v jq >/dev/null || die "jq is required on the workstation for release attestation verification"
     operator=$(id -un) || die "could not determine the workstation operator"
     valid_deploy_operator "$operator" || die "the workstation login is not a valid deploy operator"
     check_droplet_environment
+    select_scripts_ref
     machine=$(remote -T uname -m </dev/null) || die "could not read the droplet architecture"
     case "$machine" in
         x86_64) arch=amd64 ;;
@@ -513,10 +611,18 @@ cmd_upgrade() {
         *) die "no Linux release for droplet architecture '$machine'" ;;
     esac
     digest=$(verified_release_sha256 "$gh_cmd" "$tag" "conchd_${tag}_linux_$arch") || exit 1
-    droplet_names
-    [ "${#names[@]}" -gt 0 ] || die "the droplet lists no instances"
-    say "upgrading every instance to $tag, since they share one binary: ${names[*]}"
-    remote -t "$remote_bin/conch-upgrade.sh" --verified-sha256 "$digest" --verified-by workstation --operator "$operator" "$tag" "${names[@]}"
+    sync_scripts
+    if [ "${#selected[@]}" -eq 0 ]; then
+        droplet_names
+        [ "${#names[@]}" -gt 0 ] || die "the droplet lists no instances"
+        selected=("${names[@]}")
+    else
+        # Legacy droplet scripts reject this switch before they can move
+        # the shared pointer for a request intended for just one instance.
+        protocol=(--per-instance)
+    fi
+    say "upgrading to $tag: ${selected[*]}"
+    remote -t "$remote_bin/conch-upgrade.sh" "${protocol[@]}" --verified-sha256 "$digest" --verified-by workstation --operator "$operator" "$tag" "${selected[@]}"
 }
 
 cmd_sync() {
@@ -543,7 +649,7 @@ while [ $# -gt 0 ]; do
             [[ $# -ge 2 && -z $environment ]] || usage
             case "$2" in staging | production) environment=$2 ;; *) usage ;; esac
             shift 2 ;;
-        --operator-totp | --operator | --port | --scripts-ref)
+        --operator-totp | --operator | --port | --release | --scripts-ref)
             [[ $# -ge 2 && $2 != --env ]] || usage
             args+=("$1" "$2")
             shift 2 ;;

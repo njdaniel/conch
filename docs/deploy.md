@@ -192,14 +192,28 @@ On the droplet, enter the 64-character SHA-256 printed on the workstation. Both 
     echo 'The executable does not match both expected hashes.' >&2
     exit 1
   fi
-  install -d /opt/conch/releases/$tag
+  mkdir /opt/conch/releases/$tag             # a new tag directory only
   install -m 0755 "$asset" /opt/conch/releases/$tag/conchd
-  ln -sfn /opt/conch/releases/$tag /opt/conch/current
-  /opt/conch/current/conchd version          # prints the tag and "web: embedded"
+  install -d -m 0755 /opt/conch/instances/alpha
+  ln -sT /opt/conch/releases/$tag /opt/conch/instances/alpha/current
+  /opt/conch/instances/alpha/current/conchd version   # prints the tag and "web: embedded"
 )
 ```
 
-`/opt/conch/current` is a symlink; the unit starts `/opt/conch/current/conchd`, so an upgrade or a rollback is repointing it.
+Release directories are immutable and shared. Each service starts `/opt/conch/instances/<name>/current/conchd`. An upgrade or rollback moves only the pointers of the selected instances.
+
+### Convert an existing droplet to per-instance pointers
+
+Use the scripts and unit from the same reviewed main commit or tag. Finish any in-progress deployment first and pause instance creation, removal, upgrades and rollbacks until migration succeeds. Each instance restarts once during a successful cutover.
+
+1. From the workstation, install the updated scripts with `conch-server --env production sync --scripts-ref <reviewed-ref>` (use `staging` on the staging droplet).
+2. On the droplet as root, run migration with the reviewed unit. With the deployment lock held, it seeds each missing `/opt/conch/instances/<name>/current` from the legacy `/opt/conch/current` and validates existing pointers without changing them. Once every pointer is ready, it installs the unit, runs `systemctl daemon-reload`, and restarts the instances one at a time. It checks that each `/healthz` reports the release in that instance's pointer before continuing. It removes the legacy pointer after all checks pass.
+
+   ```sh
+   /opt/conch/bin/conch-upgrade.sh --migrate-pointers /root/conch-src/ops/deploy/conchd@.service
+   ```
+
+3. If migration stops partway through, fix the reported problem and rerun the same command. It keeps any valid pointers already seeded. After it completes, check `systemctl cat conchd@conch` and `conch-server --env production list` before the first canary.
 
 ### Development artifacts
 
@@ -302,7 +316,7 @@ Create the first operator **before** the first start, over SSH, with the token g
 
 ```sh
 install -d -m 0700 -o conch-alpha -g conch-alpha /var/lib/conch/alpha
-sudo -u conch-alpha /opt/conch/current/conchd bootstrap-operator --data /var/lib/conch/alpha --name your-name
+sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd bootstrap-operator --data /var/lib/conch/alpha --name your-name
 ```
 
 It prints the token once on stdout. Copy it into your password manager from the terminal; do not redirect it to a file on the droplet, and do not leave it in your scrollback on a shared machine. `bootstrap-operator` refuses to run a second time. From then on you administer the server with `conch admin` from your own machine, using this token (`CONCH_SERVER=https://alpha.your.domain`).
@@ -310,7 +324,7 @@ It prints the token once on stdout. Copy it into your password manager from the 
 That token is a **script credential**: it is as powerful as you are, it has no second factor, and anyone who copies it can act as you until you revoke it. Keep it for `conch admin` and scripts. Signing in **in a browser** is with a password and an authenticator app (any app that does TOTP: six digits, every 30 seconds), set up once from the host after the first start (step 7):
 
 ```sh
-sudo -u conch-alpha /opt/conch/current/conchd operator setup --data /var/lib/conch/alpha 1
+sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd operator setup --data /var/lib/conch/alpha 1
 ```
 
 `1` is the operator's principal id (`conch admin principal list` shows ids). It prints a **setup token** once on stdout and revokes nothing. The token works once, within ten minutes, over HTTPS only: open the server's address, choose **Set up an operator account** under "Operators and scripts", and paste it there (or use `conch setup`, or `POST /v1/setup/redeem` with `{"token": "..."}`); the page takes the password, then shows the authenticator's key behind **Show the key**, and not while that tab shares its screen. What it answers is a setup credential that lives fifteen minutes and can do four things and nothing else: show who you are, set your password (`POST /v1/password/mine`), enrol the authenticator (`POST /v1/totp/enroll`, then `POST /v1/totp/confirm` with a code from the app), and sign itself out (**Skip**, `DELETE /v1/credentials/current`). Where operators may sign in with a password alone (`CONCHD_OPERATOR_TOTP=optional`, or a temporary server) the password completes the setup, and the credential then keeps only the authenticator step and Skip. **The enrolment shows the authenticator's secret once**, as text and as an `otpauth://` link: type it into the app (or let a QR code made from the link on your own machine be scanned), on a screen nobody else is watching and that you are not sharing, and do not keep a copy of it anywhere else. The server never shows it again, and keeps it only encrypted under `CONCHD_TOTP_KEY`. Confirming completes the setup and ends the setup credential. From then on the browser signs you in with your name, your password and a current code; that session lasts twelve hours at most and ends after an hour without use. Actions that create or grant access, or end someone's (making a credential, a link, a hook or a principal, membership, disabling, hiding), ask for your password and a code again if you last gave them more than ten minutes ago. Script credentials are not asked: that is why they must be guarded.
@@ -351,7 +365,7 @@ at startup. Changing the operator TOTP policy also revokes them.
 An AI administrator is an agent that holds a few operator permissions (`manage_members`, `manage_channels`, `make_member_links` by default) and asks the people who decide its approval channel before anything gated; the design is [ai-administrators.md](design/ai-administrators.md). An owner makes one from `conch admin ai-admin create`; on the host, over SSH, with no one signed in, it is:
 
 ```sh
-sudo -u conch-alpha /opt/conch/current/conchd ai-admin create --data /var/lib/conch/alpha --origin https://alpha.example.org robo
+sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd ai-admin create --data /var/lib/conch/alpha --origin https://alpha.example.org robo
 ```
 
 `--origin` is the server's public address, which `conchd` is never told. It makes the agent, its approval channel (`admin`, private, unless `--channel` names one that exists), the seats of the people who decide there, its manifest and one renewable credential (`--credential-days`, default 90, renewed by use), and audits all of it as `system`. Without `--decider <principal id>` (repeatable) every owner who can sign in is seated as a decider; with it, exactly the people named. It **refuses when no owner is able to sign in** (finish `conchd operator setup` first): nobody could decide what the AI asks for. `--grant <permission,...>`, `--require-approval <action,...>`, `--ttl`, `--run-window`, `--quorum` and `--max-pending` are as in the design, and `--client claude-code` prints a `claude mcp add` line in place of the JSON.
@@ -361,7 +375,7 @@ It prints the MCP client entry **once, on stdout, and nowhere else**: the token 
 A running server accepts the new credential at once, with no restart: it keeps no copy of credentials or manifests, and resolves every request's token against the database, the same file this command wrote.
 
 ```sh
-sudo -u conch-alpha /opt/conch/current/conchd ai-admin revoke --data /var/lib/conch/alpha <id>
+sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd ai-admin revoke --data /var/lib/conch/alpha <id>
 ```
 
 `revoke` disables the agent: every credential of it ends, its sessions and sockets with them, and its grant is cleared, so enabling it again gives it nothing back. It audits `principal_disabled` and `ai_admin_revoked`. It refuses a principal that is not an agent, and an agent that holds no grant. Deleting the entry from the AI's client revokes nothing.
@@ -373,7 +387,7 @@ An operator who still has their authenticator and a recovery code can use
 host as the server's service user.
 
 ```sh
-sudo -u conch-alpha /opt/conch/current/conchd operator recover --data /var/lib/conch/alpha <id>
+sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd operator recover --data /var/lib/conch/alpha <id>
 ```
 
 It revokes **every** credential of that operator, including kept sign-ins and script credentials. It also invalidates their recovery codes, removes their authenticator, ends their pending sign-ins, links and re-authentication, audits `operator_recovered`, and prints a setup token, used as above: the password you set through it replaces the old one, and you enrol the authenticator afresh. A running server stops accepting what it revoked at once on REST, and closes open sockets within its re-check interval. Reissue any script credentials the operator needs. The audit trail records `setup_token_issued`, `setup_token_redeemed`, `password_set`, `totp_enrolled` and the revocations, and never a secret, a code or a token.
@@ -594,7 +608,7 @@ With it, `conch-backup.sh` writes the archive and exits **0** after finding the 
 
 ## 9. The restore drill (before testers join)
 
-A backup that has never been restored is a guess. Before anyone else is invited, restore the latest archive into a scratch directory, with the live instance left alone.
+A backup that has never been restored is a guess. Before anyone else is invited, restore the latest archive into a scratch directory, with the live instance left alone. Pass `--instance` to use its current release. Set `CONCHD` to rehearse with a different executable.
 
 The drill runs as `conch-drill` (step 2), in a scratch directory of its own. It unpacks an archive and opens the database in it, so it does not run as root, nor as `conch-backup`, which holds every archive and `rclone.conf`. `conch-backup` only reads the archive out to it, and root opens neither file.
 
@@ -622,7 +636,7 @@ drill() (
   for f in "$2" "$2.sha256"; do
     as conch-backup cat -- "$1/$f" </dev/null | as conch-drill sh -c 'cat >"$1"' sh "$d/$f"
   done
-  as conch-drill /opt/conch/bin/conch-restore.sh "$d/$2" "$d/out" </dev/null | clean
+  as conch-drill /opt/conch/bin/conch-restore.sh --instance alpha "$d/$2" "$d/out" </dev/null | clean
 )
 ```
 
@@ -648,7 +662,7 @@ Once, also check that the crypt passwords in your password manager are the right
 
 ## 10. Restoring for real
 
-Use this when the data is lost or corrupt. The archive's `conch.db` and `files/` go back as the instance's data directory. Restoring onto a new host, check its clock first (`timedatectl` must say `System clock synchronized: yes`): a clock that runs behind lets an authenticator code someone saw before the restore be used again after the minute in which codes are refused (below). With the helpers from step 9 in root's shell:
+Use this when the data is lost or corrupt or when a rollback requires the pre-upgrade backup. Before restoring, tell the instance's users that writes after the archive time will be lost and everyone will be signed out. The archive's `conch.db` and `files/` go back as the instance's data directory. Restoring onto a new host, check its clock first (`timedatectl` must say `System clock synchronized: yes`): a clock that runs behind lets an authenticator code someone saw before the restore be used again after the minute in which codes are refused (below). Use the release the instance will serve, and keep the same unit stopped until the database is safe. With the helpers from step 9 in root's shell:
 
 ```sh
 (
@@ -665,13 +679,13 @@ Use this when the data is lost or corrupt. The archive's `conch.db` and `files/`
   as conch-alpha touch /var/lib/conch/alpha/restore-pending </dev/null
   as conch-backup cat -- "/var/backups/conch/alpha/$a" </dev/null |
     as conch-alpha tar --no-same-owner --no-same-permissions -xzf - -C /var/lib/conch/alpha
-  as conch-alpha /opt/conch/current/conchd restore --data /var/lib/conch/alpha </dev/null | clean
+  as conch-alpha /opt/conch/instances/alpha/current/conchd restore --data /var/lib/conch/alpha </dev/null | clean
   systemctl start conchd@alpha
   curl -fsS https://alpha.your.domain/healthz
 )
 ```
 
-`conch-backup` checks and reads the archive and the instance's user unpacks it from that stream, so root opens no file `conch-backup` owns, no owner or mode is taken from the archive, and nothing needs a `chown` afterwards. Everything written after the archive was made is gone: say so to the people using it. Run the drill on the archive first if there is any doubt about it. Keep the `.broken-*` directory until you are sure; the service cannot see it.
+`conch-backup` checks and reads the archive and the instance's user unpacks it from that stream, so root opens no file `conch-backup` owns, no owner or mode is taken from the archive, and nothing needs a `chown` afterwards. Run the drill on the archive first if there is any doubt about it. Keep the `.broken-*` directory until you are sure; the service cannot see it.
 
 **Restoring signs everyone out.** The backup may be older than a sign-out, a revoked credential, a used or closed link, or the end of a guest's visit, and served as it is it would bring all of them back. So `conchd restore` (offline, as the instance's user, before the first start) makes everything in it that signs someone in stop working: every credential (browser sessions, script credentials and agents' credentials alike), every open sign-in, device, reset or enrollment link, every pending sign-in and recent re-authentication, and every setup token; and it ends every guest visit that was active in the backup, with reason `restore`. It also **pauses invites**, because an invite closed after the backup is open again in it (audited `invites_paused`), and **pauses guest joining** (`joining_paused`, audited `join_settings_changed`), because joining turned off since may be on again in it; whether guests are enabled at all is left as it was. It does it all in one transaction, prints how many principals it signed out, visits it ended and setup tokens it deleted and how many webhook hooks are live, and audits `restore_invalidated`, with one `auth_generation_bumped` (cause `restore`) per principal and one `guest_ended` per visit. Accounts, passwords, authenticators, roles, memberships and messages stay, and a guest's posts keep their guest name.
 
@@ -716,36 +730,54 @@ messages before editing or removing them. Rollback uses the pre-upgrade
 backup described below, which restores the previous IDs. Reload DM clients
 after rollback as well.
 
-Run `conch-server --env production upgrade <tag>` from the deployment workstation. It checks the pinned droplet and its environment marker, reads its CPU architecture, and names every instance because they share one executable. If the droplet’s upgrade script predates `--verified-by`, run `conch-server --env production sync --scripts-ref <reviewed-ref>` with a trusted ref containing the updated scripts first.
+Run `conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <reviewed-ref>]` from the deployment workstation. It verifies the pinned droplet and its environment marker before reading the CPU architecture. With no names it selects every instance on the droplet. On a mixed-version host, both `sync` and `upgrade` require `--scripts-ref` and print each instance's release if you omit it. Use a reviewed main commit or tag. The scripts under `/opt/conch/bin` are shared by the host and use each instance's own pointer across supported releases. Before upgrading an existing droplet, [convert it to per-instance pointers](#convert-an-existing-droplet-to-per-instance-pointers).
 
 1. The workstation uses its authenticated `gh` to download the exact Linux asset into a mode-0700 temporary directory. It verifies the attestation with the repository, signer workflow and tag pins from step 3, then uses `jq` to require a verified subject with the expected asset name and the downloaded file’s SHA-256. GitHub credentials and verification tools stay on the workstation.
-2. The droplet downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`. It requires the executable to match both the listed checksum and the attestation-verified digest before installing to `/opt/conch/releases/<tag>/`, taking backups or changing any service or pointer.
+2. The workstation syncs the shared deployment scripts and passes the verified digest to the droplet. The droplet downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`. It requires the executable to match both the listed checksum and the attestation-verified digest before installing to `/opt/conch/releases/<tag>/`, taking backups or changing any service or pointer.
 3. It takes a pre-upgrade backup for each instance and verifies **every** backup **before stopping anything**. The archive must be a regular file named `pre-upgrade-<tag>-<instance>-<time>.tar.gz` in `/var/backups/conch/<instance>/`. The `conch-backup` user verifies the archive against its `.sha256` and rejects symlinks for both files.
-4. It records each instance’s schema version (`PRAGMA user_version`) and rollback information in `/opt/conch/state/<instance>`, stops the instances, repoints `/opt/conch/current` and starts them. Rollback parses the per-instance record, validating each key and value before stopping services.
-5. It checks that each `/healthz` answers `ok` and reports the tag. A failed health check prints the rollback command.
+4. It reads each instance’s schema version (`PRAGMA user_version`). For each selected instance, it stops `conchd@<instance>`, saves the rollback record under `/opt/conch/state/<instance>`, atomically moves `/opt/conch/instances/<instance>/current`, then starts that same unit. One unit serves each SQLite file. Rollback parses the per-instance record and validates each key and value before stopping services.
+5. It checks that each `/healthz` answers `ok` and reports the tag. A failed health check prints the affected instance’s rollback command. Repeating an upgrade skips an instance already healthy on that tag and retains its rollback record.
 
-Before running a direct upgrade on the droplet, verify the target asset’s attestation yourself on the workstation using step 3. Use the tag and Linux architecture you intend to deploy, then enter the SHA-256 printed by that verification. Name **every** instance.
+Before running a direct upgrade on the droplet, verify the target asset’s attestation yourself on the workstation using step 3. Use the tag and Linux architecture you intend to deploy, then enter the SHA-256 printed by that verification. Name the instances you intend to change.
 
 ```sh
 read -r -p 'Attestation-verified SHA-256: ' verified_sha
 /opt/conch/bin/conch-upgrade.sh --verified-sha256 "$verified_sha" v0.2.0 alpha
 ```
 
-The droplet appends one JSON line per instance to the root-owned, mode-0600 `/opt/conch/state/deploys.jsonl`. Each line includes the environment, instance, from and to tags, destination executable SHA-256, schema versions, backup filename and verified SHA-256, health status and version, operator login, and UTC timestamp. The `result` is `ok`, `failed` or `rolled_back`. Failures after the upgrade’s verification checks are recorded with `null` for measurements the attempt did not reach. A rejected download or attestation leaves the droplet unchanged.
+The droplet appends one JSON line per instance to the root-owned, mode-0600 `/opt/conch/state/deploys.jsonl`. Each line includes the environment, instance, from and to tags, destination executable SHA-256, schema versions, backup filename and verified SHA-256, health status and version, operator login, and UTC timestamp. The `result` is `ok`, `failed` or `rolled_back`. Failures after the upgrade’s verification checks are recorded with `null` for measurements the attempt did not reach. A rejected download or attestation leaves installed releases, instance pointers and data unchanged.
 
 `conch-server` supplies the workstation’s system login as the operator and passes `--verified-by workstation`. Direct commands use the sudo caller or current login, and direct upgrades accept `--operator <login>` and default to `verified_by: operator-supplied`. Rollback records the hash of the previously installed executable, uses `null` for `verified_by` and preserves earlier lines.
 
 If the journal cannot be opened, rollback warns and proceeds without recording the attempt. If an append fails after an instance has restarted, the script warns, continues restarting and checking the remaining instances, and exits non-zero at the end.
 
-**Rollback without a migration** (the schema version is unchanged): `conch-upgrade.sh --rollback alpha` repoints `current` at the previous release and restarts. The data is kept as it is, including what was written since the upgrade.
+### Production canary rollout
 
-**Rollback with a migration** (the schema version went up): the old binary refuses a newer database (`database schema version N is newer than this binary`), so the same command also replaces the instance's data directory with the pre-upgrade backup, unpacked as the instance's user. It checks that backup is there and intact before stopping anything. What was written since the upgrade is lost, and the replaced directory is kept; the script prints its path (`/var/lib/conch/alpha.rolled-back-<time>`) in case something in it is needed. The script says which of the two it did. Check the result with `curl https://alpha.your.domain/healthz`, which must report the old tag.
+Use the same tag on `conch`, then `opctl`, then `alpha`. Leave at least 24 hours between successful deployments and stop the rollout if any check fails.
 
-A backup restored this way is made safe as in step 10 before the instance starts: the script unpacks it with `restore-pending` in place and runs the previous release's `conchd restore` on it, so everyone signs in again afterwards, and the rest of [Restoring for real](#10-restoring-for-real) applies. If `conchd restore` fails, the script stops there, with the instance stopped and its data refusing to start; once the cause is fixed, run the same rollback again: it finds the unfinished restore, runs `conchd restore` on it and starts the instance.
+Before each deployment, confirm that backup timers are healthy and that a fresh, successful off-site backup exists for each production instance (step 8). Check that the matching desktop build is published and that the AI admin’s MCP client is current and can connect. For a release with a migration, rehearse it using a disposable copy of the off-site archive before production.
 
-A previous release from before `conchd restore` cannot make restored data safe, and its `conchd serve` does not know `restore-pending`, so on restored data it would serve every sign-in the backup holds. When a rollback would need the pre-upgrade backup, the script checks first that the previous release's usage names `conchd restore`, and if not it stops with **nothing stopped**: the instance keeps running the new release. The script only goes back to the release it recorded, so then roll back **by hand**: either to a release that has `conchd restore`, following [Restoring for real](#10-restoring-for-real) with that release's binary, or, if it has to be the old release, like this: stop the instances, point `/opt/conch/current` at the old release, and restore the pre-upgrade backup as in [Restoring for real](#10-restoring-for-real), knowing that the old release cannot run its `conchd restore` step. On that path nothing the restore would have done is done: every sign-in in the backup works, and the old release also leaves the authenticator record (`totp.last_step`) rolled back, so a code used since the backup can be used again for about a minute. Keep the instance off the network (stop Caddy for it, or firewall it) until, as an operator, you have signed everyone out with `POST /v1/principals/{id}/credentials/revoke-all` for each principal (which also ends a guest's visit) and paused invites; then remove `restore-pending`, which the old release ignores and the next one would refuse.
+```sh
+conch-server --env production upgrade <tag> conch
+# Wait at least 24 hours after conch passes its checks.
+conch-server --env production upgrade <tag> opctl --scripts-ref <reviewed-ref>
+# Wait at least 24 hours after opctl passes its checks.
+conch-server --env production upgrade <tag> alpha --scripts-ref <reviewed-ref>
+```
 
-A release you installed stays in `/opt/conch/releases/`; remove old ones by hand when you are sure.
+After each deployment, record the instance, tag, time and results in the release issue. Capture `/healthz` with the expected `version` and `db: ok`. Sign in with the published desktop, send a message and join voice. Make one authenticated MCP call as the AI admin and record the tool and outcome. Keep credentials out of the record. Review these results before promoting to the next instance.
+
+### Roll back one instance
+
+**Schema unchanged.** Run `/opt/conch/bin/conch-upgrade.sh --rollback alpha` on the verified droplet as root. It repoints only `alpha` to the previous release and restarts its unit. Writes made since the upgrade are kept.
+
+**Schema changed.** The old binary refuses a newer database (`database schema version N is newer than this binary`). Weigh the value of post-upgrade writes against the time to ship a fix. To keep those writes, fix forward with a new tag tested in staging and deploy it to the affected instance. If you choose to restore, announce that all writes since the pre-upgrade backup will be lost and everyone on that instance will be signed out, then run the same named rollback command. It checks the archive before stopping the service, unpacks it as the instance's user and prints the path of the replaced directory (`/var/lib/conch/alpha.rolled-back-<time>`).
+
+A backup restored this way is made safe before the instance starts. The script unpacks it with `restore-pending` in place and runs the previous release's `conchd restore`. Follow [step 10](#10-restoring-for-real) to reissue script and agent credentials (including the AI admin’s), review restored access settings and deliberately resume paused invites and joining. If `conchd restore` fails, the instance stays stopped and its data refuses to start. Fix the cause and rerun the same rollback to finish the restore. After either rollback, check that `/healthz` reports the previous tag and `db: ok`.
+
+A previous release from before `conchd restore` cannot make restored data safe, and its `conchd serve` does not know `restore-pending`, so on restored data it would serve every sign-in the backup holds. When a rollback would need the pre-upgrade backup, the script checks first that the previous release's usage names `conchd restore`. If it does not, the instance keeps running the new release. To restore by hand, choose a release that can open the archive and run `conchd restore`, then follow [step 10](#10-restoring-for-real) with that release. Stop only the affected unit and repoint only its instance pointer. If the old release is required, keep that instance off the network while you restore it. Every sign-in in the backup works and the authenticator record (`totp.last_step`) is rolled back, so a code used since the backup can be used again for about a minute. Revoke every principal’s credentials with `POST /v1/principals/{id}/credentials/revoke-all` (which also ends guest visits), pause invites and joining, and follow the rest of step 10 before reopening access. Remove `restore-pending` only after those steps on this legacy path.
+
+A release you install stays in `/opt/conch/releases/`. When pruning by hand, keep every release named by an instance pointer or recorded for rollback in `/opt/conch/state/<instance>`.
 
 ## Running a personal or a group server
 
@@ -1004,7 +1036,7 @@ CONCH_SERVER_OPERATOR=your-name
 
 Use `server-staging.env` with `CONCH_SERVER_ENV=staging`, a different droplet, private key and doctl context, and a zone with a `staging` DNS label, for example `staging.example.test`. Production’s zone cannot contain that label. Use separate scoped DigitalOcean tokens when running `doctl auth init --context conch-production` and `doctl auth init --context conch-staging`. The settings accept literal values and whole-line comments. Set `CONCH_SERVER_CONFIG_DIR` to use a different private directory with the same filenames. The former `CONCH_SERVER_CONFIG` file override is retired.
 
-**Migrate from `server.env`.** On the workstation, set the configuration directory to mode 0700. Rename `server.env` to `server-production.env`, set mode 0600, and add `CONCH_SERVER_ENV=production`. Replace a relative or tilde key path with the full absolute path and use a named production doctl context. From a trusted droplet console, verify the host key and record it in `known_hosts-production`. A pin line has the configured host without the SSH login, followed by the key type and public key from the console’s `/etc/ssh/ssh_host_ed25519_key.pub`. For staging, create `known_hosts-staging` from that droplet’s own verified host key. Make each pin file mode 0600. Run [the marker initialization command](#identify-the-droplet) on each existing droplet and verify from the workstation with `ops/conch-server --env production list`. A droplet still running a tag from before the environment split (v0.1.0-alpha.27 or older) has a `conch-upgrade.sh` that predates `--verified-sha256` and refuses the next upgrade: first install the current scripts with `ops/conch-server --env production sync --scripts-ref <a reviewed commit on main>`, then upgrade. If using the nightly backup pull, [migrate its destination](#off-site-option-b-pull-to-a-workstation) and restart its timer after a successful production pull.
+**Migrate from `server.env`.** On the workstation, set the configuration directory to mode 0700. Rename `server.env` to `server-production.env`, set mode 0600, and add `CONCH_SERVER_ENV=production`. Replace a relative or tilde key path with the full absolute path and use a named production doctl context. From a trusted droplet console, verify the host key and record it in `known_hosts-production`. A pin line has the configured host without the SSH login, followed by the key type and public key from the console’s `/etc/ssh/ssh_host_ed25519_key.pub`. For staging, create `known_hosts-staging` from that droplet’s own verified host key. Make each pin file mode 0600. Run [the marker initialization command](#identify-the-droplet) on each existing droplet and verify from the workstation with `ops/conch-server --env production list`. A droplet still running a tag from before the environment split (v0.1.0-alpha.27 or older) needs updated scripts for `--verified-sha256`. Follow [the per-instance pointer migration](#convert-an-existing-droplet-to-per-instance-pointers) before upgrading. If using the nightly backup pull, [migrate its destination](#off-site-option-b-pull-to-a-workstation) and restart its timer after a successful production pull.
 
 When both settings files exist, the workstation checks both for distinct hosts, DNS zones, doctl contexts and SSH key fingerprints. If staging has been torn down, you can remove its workstation settings. The production domain rule, host pin and droplet marker still apply. SSH ignores workstation SSH configuration and agent identities, and doctl receives no `DIGITALOCEAN_*` environment variables.
 
@@ -1016,13 +1048,13 @@ Before enabling staging and production deployments:
 - Compare the registered Actions runners in the repository and organization settings with the same credential policy. The repository list is also available via `gh api --paginate 'repos/{owner}/{repo}/actions/runners'`. With `HEAVY_RUNNER=local`, some same-repository PR jobs can use self-hosted runners. Check which OS accounts own those runners and any other project’s runner on the deploy workstation. Move them to an account without deployment credentials or record Nick’s decision about that runner custody before enabling local runners.
 - The independent `security-reviewer` assessment for [#2513](https://github.com/njdaniel/conch/issues/2513) returned **Plan needs changes** on 2026-12-05. It found no droplet credential references in the workflows and required the environment checks and credential custody above. Record the independent implementation review pass before merging.
 
-`conch-server --env production new <name>` does this, in order:
+`conch-server --env production new <name> [--release <tag>]` does this, in order:
 
-1. **The droplet’s scripts.** After verifying the droplet marker, the workstation reads its running tag from `/opt/conch/current`. It installs the tag’s `ops/deploy/*.sh` in `/opt/conch/bin` (0755, root), replacing only files whose SHA-256 differs. If the running tag predates environment-labelled prompts, use `--scripts-ref <ref>` with newer scripts from a reviewed checkout, or first upgrade. An old tag or explicit ref can’t install scripts that omit the environment checks. `conch-server --env production sync` runs this step by itself.
+1. **The release and scripts.** After verifying the droplet marker, the workstation checks every instance's pointer. If they all name the same release, `new` defaults to that release and syncs the shared scripts from its tag. On a mixed-version host, `new` requires `--release <tag>` and lists installed releases if you omit it. It uses the host's existing shared scripts unless you give `--scripts-ref <reviewed-ref>`. The seed release must already exist in `/opt/conch/releases/`. Use the attestation-verified upgrade path to install another release after creation. `conch-server --env production sync [--scripts-ref <reviewed-ref>]` installs just the scripts into `/opt/conch/bin` (0755, root), replacing only files whose SHA-256 differs. Supply a reviewed ref when the inferred tag predates per-instance pointers.
 2. **DNS.** It reads the droplet's public IPv4 and IPv6 from DigitalOcean's metadata service and creates the `A` and `AAAA` records for `beta.your.domain` (TTL 300) with `doctl`. A record that already points at the droplet is kept, and one that points anywhere else stops it before anything is made. Then it waits, up to 15 minutes, until Cloudflare's and Google's resolvers (over HTTPS) both return them; [DNS](#1-dns) explains why a name is not looked up before its record exists.
 3. **`add-instance.sh`** on the droplet, over `ssh -t`, so its question and the setup link reach your terminal only. It checks everything first and changes nothing until every check passes:
    - the name: lower-case letters, digits and `-`, starting with a letter, not ending in `-`, at most 26 characters (so `conch-<name>` is a valid user name and `<name>-` a valid room prefix), and none of the names the droplet's shared parts use: `livekit`, `turn`, `backup`, `drill`, `www`, `removed`, `staging`;
-   - that nothing of that name exists: no `conch-<name>` user, env file, data or backup directory, rollback record, LiveKit key or Caddy block;
+   - that nothing of that name exists: no `conch-<name>` user, env file, data or backup directory, release pointer directory, rollback record, LiveKit key or Caddy block;
    - a free port: the first from 8081 that no env file names and nothing listens on (`--port` chooses one);
    - that the name resolves to the droplet's addresses, and only to them. If not, it prints the records to create.
 
@@ -1033,7 +1065,7 @@ Before enabling staging and production deployments:
 
 **Restarting LiveKit drops every server's voice calls** for a few seconds, since LiveKit reads its keys only at start. `add-instance.sh` names the servers whose calls drop and asks first. `--yes` answers for it, and with no terminal and no `--yes` it refuses.
 
-**The first operator.** It runs `conchd operator bootstrap --link` (step 6) as `conch-beta`, which prints a **setup link** once, on your terminal and nowhere else: not in a file or the journal. Open it in a browser within ten minutes, press the button, and choose a password. That is the only step left. The operator is named by `--operator`, else `CONCH_SERVER_OPERATOR`, else `operator`. No script credential is made; make one in the browser afterwards if you want `conch admin` from your workstation.
+**The release and first operator.** `add-instance.sh` points `/opt/conch/instances/beta/current` at the selected installed release. It uses that instance pointer for `conchd operator bootstrap --link` (step 6) and the unit uses it to serve. The script runs bootstrap as `conch-beta` and prints a **setup link** once, on your terminal. Open it in a browser within ten minutes, press the button, and choose a password. The operator is named by `--operator`, else `CONCH_SERVER_OPERATOR`, else `operator`. Make a script credential in the browser afterwards if you want `conch admin` from your workstation.
 
 **The authenticator.** A normal server asks every operator for an authenticator code (`CONCHD_OPERATOR_TOTP` unset, which is `required`; step 5). `conch-server --env production new beta --operator-totp optional` makes one whose operators may sign in with a password alone, as alpha's do, without the temporary banner and with off-site backups still required ([ADR-012](adr/ADR-012-optional-operator-totp.md)). A temporary server is `optional` already, and `--temporary --operator-totp required` is refused, since `conchd` would not start it.
 
@@ -1042,7 +1074,7 @@ Before enabling staging and production deployments:
 The other commands:
 
 - `conch-server --env production list`: every server's name, port, mode, operator setting, whether `conchd@<name>` is active, and what its `/healthz` answers.
-- `conch-server --env production upgrade <tag>` verifies the release attestation on the workstation and upgrades every instance on the selected droplet (step 11).
+- `conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <reviewed-ref>]` verifies the release attestation on the workstation and upgrades the named instances. Omit names to upgrade every instance (step 11).
 - `conch-server --env production rm <name>`: [Removing a server](#removing-a-server).
 
 On the droplet, as root, once the records resolve, the same is:
@@ -1069,7 +1101,7 @@ It runs `remove-instance.sh` on the droplet over `ssh -t`, then deletes the serv
 - It stops and disables `conchd@<name>` and its backup timer, and checks that nothing of that server still runs, before it deletes anything.
 - It takes a final local archive (`conch-backup.sh <name> --local-only`) unless `--no-backup`. If that fails, it stops there, with the server stopped and nothing deleted.
 - It removes the server's Caddy block and reloads Caddy, then its LiveKit key and restarts LiveKit (the other servers' calls drop for a few seconds). Either file is put back, and reloaded or restarted again, if that fails, so no other server is taken down.
-- It deletes the env file, the data directory (and any `<data>.rolled-back-*` beside it), the rollback record and the user `conch-<name>`. It never touches the shared `conch-backup` and `conch-drill` users.
+- It deletes the env file, the data directory (and any `<data>.rolled-back-*` beside it), the instance’s release pointer, the rollback record and the user `conch-<name>`. The shared releases and other instances’ pointers, as well as the `conch-backup` and `conch-drill` users, stay in place.
 - It moves `/var/backups/conch/<name>`, holding the final archive and the pre-upgrade ones, to `/var/backups/conch/removed/<name>-<time>/`, as `conch-backup`. There the rule `add-instance.sh` installed, `/etc/tmpfiles.d/conch-removed.conf`, has systemd-tmpfiles delete it after 14 days. `--purge-backups` deletes it at once. Until then it can be restored as in [Restoring for real](#10-restoring-for-real), with the server's `CONCHD_TOTP_KEY` if you kept one.
 - Last, it prints the DNS records to delete (`conch-server --env production rm` deletes them).
 
