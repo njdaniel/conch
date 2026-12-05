@@ -503,7 +503,7 @@ func verifyMigration(git, gh runner, firstParents map[string]bool, commit string
 	for _, instance := range slices.Sorted(maps.Keys(review.baselines)) {
 		from := review.baselines[instance].tag
 		if from == "" {
-			return fmt.Errorf("production instance %s has no confirmed deployment baseline; record its deployed tag and rehearse from it", instance)
+			return fmt.Errorf("production instance %s has no confirmed deployment baseline; record a confirmed deployment or rollback and rehearse from the resulting baseline", instance)
 		}
 		needed[from] = "production instance " + instance
 	}

@@ -125,6 +125,8 @@ func productionBaselines(git, gh runner, main string, firstParents map[string]bo
 	for _, order := range slices.Sorted(maps.Keys(commits)) {
 		review := commits[order]
 		for _, i := range review.instances {
+			// Retirement and re-addition only change membership. A contradiction
+			// survives both until a confirmed deployment or rollback.
 			if i.Action == "retire" {
 				retired[i.Instance] = true
 				delete(baselines, i.Instance)
