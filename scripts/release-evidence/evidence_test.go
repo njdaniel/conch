@@ -30,6 +30,12 @@ type fixture struct {
 	commit   string
 	base     schema.ReleaseEvidenceV1
 	baseHash string
+	prior    map[string]fixtureBase
+}
+
+type fixtureBase struct {
+	manifest string
+	hash     string
 }
 
 func put(t *testing.T, file string, data []byte, mode os.FileMode) {
@@ -102,6 +108,10 @@ func newFixture(t *testing.T, mode string) fixture {
 	f.gitRun("tag", "-am", "candidate release", candidate)
 	f.commit = f.gitRun("rev-parse", "HEAD")
 	f.makeRelease(mode)
+	f.prior = make(map[string]fixtureBase)
+	for _, tag := range []string{olderTag, previousTag} {
+		f.prior[tag] = f.makePriorRelease(tag)
+	}
 	f.makeMatrix()
 	for _, tool := range []string{"git", "gh"} {
 		stub, err := os.ReadFile(filepath.Join("testdata", tool+".sh")) // #nosec G304 -- fixed test fixture names
@@ -142,29 +152,52 @@ func (f *fixture) makeRelease(mode string) {
 		fmt.Fprintf(&checksums, "%s  %s\n", assets[name], name)
 	}
 	put(f.t, filepath.Join(dir, checksumsFile), []byte(checksums.String()), 0o644)
-	jobs := make(map[string]schema.ReleaseEvidenceJobV1)
-	for i, name := range schema.ReleaseEvidenceGateNames() {
-		jobs[name] = schema.ReleaseEvidenceJobV1{JobID: int64(i + 200), Conclusion: "success"}
-	}
 	f.base = schema.ReleaseEvidenceV1{
 		Type: schema.ReleaseEvidenceType, Version: 1, Kind: "base", Tag: candidate,
 		CandidateSHA256: digest([]byte(checksums.String())),
 		Base: &schema.ReleaseEvidenceBaseV1{
 			Commit: f.commit, Assets: assets,
-			CI: schema.ReleaseEvidenceCIV1{RunID: 10, RunAttempt: 2, Results: jobs},
+			CI: schema.ReleaseEvidenceCIV1{RunID: 10, RunAttempt: 2, Results: fixtureCIJobs()},
 		},
 	}
 	switch mode {
 	case "wrong-digest":
 		f.base.CandidateSHA256 = strings.Repeat("0", 64)
 	case "missing-results":
-		delete(jobs, "web-e2e (3/3)")
+		delete(f.base.Base.CI.Results, "web-e2e (3/3)")
 	case "skipped-result":
-		jobs["check"] = schema.ReleaseEvidenceJobV1{JobID: 200, Conclusion: "skipped"}
+		f.base.Base.CI.Results["check"] = schema.ReleaseEvidenceJobV1{JobID: 200, Conclusion: "skipped"}
 	case "doc-tag":
 		f.base.Tag = previousTag
 	}
 	f.baseHash = putJSON(f.t, filepath.Join(dir, baseFile), f.base)
+	put(f.t, filepath.Join(dir, "attested-base"), []byte(f.baseHash+"\n"), 0o644)
+}
+
+func fixtureCIJobs() map[string]schema.ReleaseEvidenceJobV1 {
+	jobs := make(map[string]schema.ReleaseEvidenceJobV1)
+	for i, name := range schema.ReleaseEvidenceGateNames() {
+		jobs[name] = schema.ReleaseEvidenceJobV1{JobID: int64(i + 200), Conclusion: "success"}
+	}
+	return jobs
+}
+
+func (f fixture) makePriorRelease(tag string) fixtureBase {
+	f.t.Helper()
+	dir := filepath.Join(f.root, "prior", tag)
+	asset := "conchd_" + tag + "_linux_amd64"
+	assetHash := digest([]byte("conchd " + tag))
+	checksums := []byte(assetHash + "  " + asset + "\n")
+	put(f.t, filepath.Join(dir, checksumsFile), checksums, 0o644)
+	manifest := digest(checksums)
+	base := schema.ReleaseEvidenceV1{Type: schema.ReleaseEvidenceType, Version: 1, Kind: "base", Tag: tag,
+		CandidateSHA256: manifest, Base: &schema.ReleaseEvidenceBaseV1{
+			Commit: f.gitRun("rev-parse", "refs/tags/"+tag), Assets: map[string]string{asset: assetHash},
+			CI: schema.ReleaseEvidenceCIV1{RunID: 9, RunAttempt: 1, Results: fixtureCIJobs()},
+		}}
+	hash := putJSON(f.t, filepath.Join(dir, baseFile), base)
+	put(f.t, filepath.Join(dir, "attested-base"), []byte(hash+"\n"), 0o644)
+	return fixtureBase{manifest: manifest, hash: hash}
 }
 
 func (f fixture) makeMatrix() {
@@ -216,12 +249,12 @@ func (f fixture) writeRecord(sequence int, doc schema.ReleaseEvidenceV1) string 
 
 func (f fixture) addPreviousDeployments(mode string) {
 	f.t.Helper()
-	links := map[string]string{olderTag: digest([]byte(olderTag)), previousTag: digest([]byte(previousTag))}
+	links := map[string]string{olderTag: f.prior[olderTag].hash, previousTag: f.prior[previousTag].hash}
 	sequence := make(map[string]int)
 	appendDeployment := func(tag, instance, from, to, result, when string) {
 		d := f.record("deployment", links[tag])
 		d.Tag = tag
-		d.CandidateSHA256 = digest([]byte("checksums for " + tag))
+		d.CandidateSHA256 = f.prior[tag].manifest
 		d.Deployment = &schema.ReleaseEvidenceDeploymentV1{
 			Environment: "production", Instance: instance, FromTag: from, ToTag: to, Result: result,
 			ExecutableSHA256: digest([]byte("conchd " + to)), Time: when, Operator: "workstation",
