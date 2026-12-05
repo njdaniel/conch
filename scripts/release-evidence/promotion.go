@@ -65,10 +65,8 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 		}
 		prev = r.digest
 		latest[r.doc.Kind] = r.doc
-		if d := r.doc.Deployment; d != nil && d.ToTag == tag &&
-			d.ExecutableSHA256 != base.Base.Assets["conchd_"+tag+"_linux_amd64"] &&
-			d.ExecutableSHA256 != base.Base.Assets["conchd_"+tag+"_linux_arm64"] {
-			return fmt.Errorf("%q executable SHA-256 does not match a candidate conchd", r.file)
+		if err := verifyDeploymentExecutable(r.record, base); err != nil {
+			return err
 		}
 	}
 
@@ -262,6 +260,16 @@ func verifyBaseCommit(git runner, main string, base schema.ReleaseEvidenceV1) er
 	}
 	if commit != base.Base.Commit {
 		return fmt.Errorf("attested base commit does not match tag %s", base.Tag)
+	}
+	return nil
+}
+
+func verifyDeploymentExecutable(r record, base schema.ReleaseEvidenceV1) error {
+	// The base's manifest describes this release. A rollback names a different destination.
+	if d := r.doc.Deployment; d != nil && d.ToTag == base.Tag &&
+		d.ExecutableSHA256 != base.Base.Assets["conchd_"+base.Tag+"_linux_amd64"] &&
+		d.ExecutableSHA256 != base.Base.Assets["conchd_"+base.Tag+"_linux_arm64"] {
+		return fmt.Errorf("%q executable SHA-256 does not match a conchd for %s", r.file, base.Tag)
 	}
 	return nil
 }
