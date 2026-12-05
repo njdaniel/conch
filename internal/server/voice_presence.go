@@ -1295,8 +1295,9 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	// this pass asked LiveKit (issue #2481). What the pass saw of their
 	// .screen may be the removed connection, or may be a replacement: it
 	// cannot tell which, so it puts neither into r.companions and looks again
-	// at once. The share and camera rules still judge what LiveKit listed;
-	// they order their own withdrawals by seq. A token signed since the
+	// at once. The share and camera rules still judge what LiveKit listed,
+	// and a withdrawal they plan from it can still carry the listed
+	// connection's CanSubscribe (#2524). A token signed since the
 	// removal keeps counting as present until a pass that began after the
 	// removal has listed the room, so a second request is still refused.
 	var staleScreens map[int64]struct{}

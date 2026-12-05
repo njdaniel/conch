@@ -325,8 +325,9 @@ func TestVoiceCompanionDeleteFrees(t *testing.T) {
 // a screen companion was removed (issue #2481): it never writes what it saw of
 // that .screen into the companion memory, whether that was the removed
 // connection or a replacement, so a following request is not refused for a
-// companion that is gone and a replacement never inherits the removed
-// connection's permissions. A token signed after the removal still counts as
+// companion that is gone and the companion memory never holds the removed
+// connection's permissions for a replacement (the share and camera
+// withdrawal paths are #2524). A token signed after the removal still counts as
 // present until a pass that began after the removal has listed the room.
 func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 	tests := []struct {
