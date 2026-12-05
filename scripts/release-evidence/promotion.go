@@ -52,16 +52,10 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	commit, err := fetchTag(git, tag)
-	if err != nil {
+	if err := verifyBaseCommit(git, main, base); err != nil {
 		return err
 	}
-	if commit != base.Base.Commit {
-		return fmt.Errorf("attested base commit does not match tag %s", tag)
-	}
-	if _, err := git.command("merge-base", "--is-ancestor", commit, main); err != nil {
-		return fmt.Errorf("tag commit must be on main: %w", err)
-	}
+	commit := base.Base.Commit
 
 	latest := make(map[string]schema.ReleaseEvidenceV1)
 	prev := baseHash
@@ -107,7 +101,7 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 		if err := downloadAssets(gh, tag, work, asset); err != nil {
 			return err
 		}
-		if _, err := verifyAsset(gh, tag, filepath.Join(work, asset), base.Base.Assets[asset]); err != nil {
+		if _, _, err := verifyAsset(gh, tag, filepath.Join(work, asset), base.Base.Assets[asset]); err != nil {
 			return err
 		}
 	}
@@ -146,12 +140,77 @@ func downloadAssets(gh runner, tag, dir string, names ...string) error {
 }
 
 func downloadBase(gh runner, tag, dir string) (schema.ReleaseEvidenceV1, string, error) {
-	var doc schema.ReleaseEvidenceV1
 	if err := downloadAssets(gh, tag, dir, baseFile, checksumsFile); err != nil {
+		return schema.ReleaseEvidenceV1{}, "", err
+	}
+	doc, baseHash, err := readAttestedBase(gh, tag, dir, "")
+	if err != nil {
 		return doc, "", err
 	}
+	if _, _, err := verifyAsset(gh, tag, filepath.Join(dir, checksumsFile), doc.CandidateSHA256); err != nil {
+		return doc, "", err
+	}
+	return doc, baseHash, checkBaseManifest(dir, doc)
+}
+
+// Call after validating the chain, which forbids mixing seeds and other kinds.
+func verifyPublishedRoot(gh runner, tag, dir string, first record) (schema.ReleaseEvidenceV1, error) {
+	var base schema.ReleaseEvidenceV1
+	if err := downloadAssets(gh, tag, dir, checksumsFile); err != nil {
+		return base, err
+	}
+	manifest, subjects, err := verifyAsset(gh, tag, filepath.Join(dir, checksumsFile), first.doc.CandidateSHA256)
+	if err != nil {
+		return base, err
+	}
+	// release.yml attests dist/* in one statement. An edited asset list
+	// cannot add or remove the base from the attested checksum's subjects.
+	var baseHash string
+	for _, subject := range subjects {
+		if subject.Name != baseFile {
+			continue
+		}
+		hash := subject.Digest["sha256"]
+		if hash == "" || (baseHash != "" && hash != baseHash) {
+			return base, fmt.Errorf("attestation for %s has an invalid or conflicting %s digest", checksumsFile, baseFile)
+		}
+		baseHash = hash
+	}
+	if baseHash == "" {
+		if first.doc.Baseline == nil {
+			return base, fmt.Errorf("%q: release %s allows only baseline records without an attested %s", first.file, tag, baseFile)
+		}
+		var release struct {
+			TagName string `json:"tagName"`
+		}
+		if err := gh.json(&release, "release", "view", tag, "--repo", releaseRepo, "--json", "tagName"); err != nil {
+			return base, fmt.Errorf("release metadata for %s: %w", tag, err)
+		}
+		if release.TagName != tag {
+			return base, fmt.Errorf("seed release %s has missing or mismatched release metadata", tag)
+		}
+		return base, nil
+	}
+	if first.doc.Baseline != nil {
+		return base, fmt.Errorf("cannot seed %s: the release has attested %s", tag, baseFile)
+	}
+	if err := downloadAssets(gh, tag, dir, baseFile); err != nil {
+		return base, err
+	}
+	base, _, err = readAttestedBase(gh, tag, dir, baseHash)
+	if err != nil {
+		return base, err
+	}
+	if base.CandidateSHA256 != manifest || first.doc.Prev != baseHash {
+		return base, fmt.Errorf("%q has a broken chain link or wrong candidate digest for the attested base", first.file)
+	}
+	return base, checkBaseManifest(dir, base)
+}
+
+func readAttestedBase(gh runner, tag, dir, want string) (schema.ReleaseEvidenceV1, string, error) {
+	var doc schema.ReleaseEvidenceV1
 	base := filepath.Join(dir, baseFile)
-	baseHash, err := verifyAsset(gh, tag, base, "")
+	baseHash, _, err := verifyAsset(gh, tag, base, want)
 	if err != nil {
 		return doc, "", err
 	}
@@ -166,22 +225,36 @@ func downloadBase(gh runner, tag, dir string) (schema.ReleaseEvidenceV1, string,
 	if doc.Kind != "base" || doc.Tag != tag {
 		return doc, "", fmt.Errorf("release evidence base document tag or kind does not match %s", tag)
 	}
-	checksums := filepath.Join(dir, checksumsFile)
-	if _, err := verifyAsset(gh, tag, checksums, doc.CandidateSHA256); err != nil {
-		return doc, "", err
-	}
-	contents, err = readLimited(checksums, schema.ReleaseEvidenceMaxBytes)
+	return doc, baseHash, nil
+}
+
+func checkBaseManifest(dir string, doc schema.ReleaseEvidenceV1) error {
+	contents, err := readLimited(filepath.Join(dir, checksumsFile), schema.ReleaseEvidenceMaxBytes)
 	if err != nil {
-		return doc, "", err
+		return err
 	}
 	listing, err := parseChecksums(contents)
 	if err != nil {
-		return doc, "", err
+		return err
 	}
 	if !maps.Equal(doc.Base.Assets, listing) {
-		return doc, "", fmt.Errorf("release evidence assets differ from checksums.txt")
+		return fmt.Errorf("release evidence assets differ from checksums.txt")
 	}
-	return doc, baseHash, nil
+	return nil
+}
+
+func verifyBaseCommit(git runner, main string, base schema.ReleaseEvidenceV1) error {
+	commit, err := fetchTag(git, base.Tag)
+	if err != nil {
+		return err
+	}
+	if commit != base.Base.Commit {
+		return fmt.Errorf("attested base commit does not match tag %s", base.Tag)
+	}
+	if _, err := git.command("merge-base", "--is-ancestor", commit, main); err != nil {
+		return fmt.Errorf("tag commit must be on main: %w", err)
+	}
+	return nil
 }
 
 func parseChecksums(contents []byte) (map[string]string, error) {
@@ -241,38 +314,46 @@ func fileDigest(path string) (string, error) {
 	return fmt.Sprintf("%x", hash.Sum(nil)), nil
 }
 
-func verifyAsset(gh runner, tag, path, want string) (string, error) {
+type attestationSubject struct {
+	Name   string
+	Digest map[string]string
+}
+
+func verifyAsset(gh runner, tag, path, want string) (string, []attestationSubject, error) {
 	got, err := fileDigest(path)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	asset := filepath.Base(path)
 	if want != "" && got != want {
-		return "", fmt.Errorf("%s SHA-256 does not match the candidate evidence", asset)
+		return "", nil, fmt.Errorf("%s SHA-256 does not match the candidate evidence", asset)
 	}
 	var bundles []struct {
 		VerificationResult struct {
 			Statement struct {
-				Subject []struct {
-					Name   string
-					Digest map[string]string
-				}
+				Subject []attestationSubject
 			}
 		}
 	}
 	if err := gh.json(&bundles, "attestation", "verify", path, "--repo", releaseRepo,
 		"--signer-workflow", releaseRepo+"/.github/workflows/release.yml",
 		"--source-ref", "refs/tags/"+tag, "--format", "json"); err != nil {
-		return "", fmt.Errorf("attestation for %s: %w", asset, err)
+		return "", nil, fmt.Errorf("attestation for %s: %w", asset, err)
 	}
+	var subjects []attestationSubject
 	for _, bundle := range bundles {
-		for _, subject := range bundle.VerificationResult.Statement.Subject {
+		statement := bundle.VerificationResult.Statement.Subject
+		for _, subject := range statement {
 			if subject.Name == asset && subject.Digest["sha256"] == got {
-				return got, nil
+				subjects = append(subjects, statement...)
+				break
 			}
 		}
 	}
-	return "", fmt.Errorf("no verified attestation subject matches %s and its SHA-256", asset)
+	if len(subjects) == 0 {
+		return "", nil, fmt.Errorf("no verified attestation subject matches %s and its SHA-256", asset)
+	}
+	return got, subjects, nil
 }
 
 type publishedRelease struct {
