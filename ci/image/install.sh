@@ -155,6 +155,7 @@ install_test() {
         [ -n "$pin" ] || fail "unexpected Playwright download: $browser"
         executable=${executables[$browser]}
         fetch "$url" "$pin" "$work/browser.zip"
+        mkdir -p -- "$dir"
         unzip -q "$work/browser.zip" -d "$dir"
         chmod 755 "$dir/$executable"
         touch "$dir/INSTALLATION_COMPLETE"
