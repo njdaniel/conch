@@ -309,10 +309,19 @@ func TestPriorDirectoryAttestation(t *testing.T) {
 		{"prior-wrong-ref", "attestation for release-evidence.json"},
 		{"prior-wrong-workflow", "attestation for release-evidence.json"},
 		{"prior-wrong-base-commit", "attested base commit does not match tag"},
+		{"prior-off-main", "must be on main's first-parent history"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t, tc.mode)
 			f.addRecords(tc.mode)
+			warning := tc.warning
+			if tc.mode == "prior-off-main" {
+				commit := f.offMainCommit(olderTag)
+				f.gitRun("tag", "-f", olderTag, commit)
+				// Keep the attested base and tag in agreement, isolating the ancestry check.
+				f.prior[olderTag] = f.makePriorRelease(olderTag)
+				warning = fmt.Sprintf("tag %s commit %s %s", olderTag, commit, warning)
+			}
 			d := f.olderDeployment()
 			base := filepath.Join(f.root, "prior", olderTag, baseFile)
 			switch tc.mode {
@@ -330,8 +339,8 @@ func TestPriorDirectoryAttestation(t *testing.T) {
 			f.writeRecord(1, d)
 			f.save("review prior deployment")
 			out := f.check(t, "production instance opctl has no confirmed deployment baseline")
-			if !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) || !strings.Contains(out, tc.warning) {
-				t.Fatalf("missing prior directory refusal %q:\n%s", tc.warning, out)
+			if !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) || !strings.Contains(out, warning) {
+				t.Fatalf("missing prior directory refusal %q:\n%s", warning, out)
 			}
 		})
 	}
@@ -365,6 +374,9 @@ func TestPreEvidenceTagRefusesDeployment(t *testing.T) {
 func TestFirstUseSeed(t *testing.T) {
 	for _, tc := range []struct{ mode, warning string }{
 		{"seed-valid", ""},
+		{"seed-off-main", "must be on main's first-parent history"},
+		{"seed-off-first-parent", "must be on main's first-parent history"},
+		{"seed-wrong-source-commit", "does not match an attestation certificate source commit"},
 		{"seed-edited-assets", ""},
 		{"seed-unattested", "attestation for checksums.txt"},
 		{"seed-wrong-ref", "attestation for checksums.txt"},
@@ -383,11 +395,33 @@ func TestFirstUseSeed(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t, tc.mode)
-			f.gitRun("tag", seedTag, olderTag)
+			commit := f.gitRun("rev-parse", olderTag)
+			attestedCommit := commit
+			warning := tc.warning
+			switch tc.mode {
+			case "seed-off-main":
+				commit = f.offMainCommit(candidate)
+				attestedCommit = commit
+				warning = fmt.Sprintf("tag %s commit %s %s", seedTag, commit, warning)
+			case "seed-off-first-parent":
+				f.gitRun("switch", "-qc", "seed-topic")
+				f.gitRun("commit", "-qm", "intermediate seed commit", "--allow-empty")
+				commit = f.gitRun("rev-parse", "HEAD")
+				attestedCommit = commit
+				f.gitRun("commit", "-qm", "topic tip", "--allow-empty")
+				f.gitRun("switch", "-q", "main")
+				f.gitRun("merge", "-q", "--no-ff", "--no-edit", "seed-topic")
+				warning = fmt.Sprintf("tag %s commit %s %s", seedTag, commit, warning)
+			case "seed-wrong-source-commit":
+				commit = f.commit
+				warning = fmt.Sprintf("tag %s commit %s %s (found [%s])", seedTag, commit, warning, attestedCommit)
+			}
+			f.gitRun("tag", seedTag, commit)
 			candidateLink := f.addRecords(tc.mode)
 			f.check(t, "production instance alpha has no confirmed deployment baseline")
 
 			seed := filepath.Join(f.root, "seed")
+			put(t, filepath.Join(seed, "attested-source"), []byte(attestedCommit+"\n"), 0o644)
 			exe := digest([]byte("old amd64 executable"))
 			armExe := digest([]byte("old arm64 executable"))
 			amd64 := exe + "  conchd_" + seedTag + "_linux_amd64\n"
@@ -448,7 +482,7 @@ func TestFirstUseSeed(t *testing.T) {
 			}
 			base := f.gitRun("rev-parse", "HEAD")
 			f.save("reviewed alpha.27 baseline seeds")
-			if tc.warning == "" {
+			if warning == "" {
 				if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err != nil {
 					t.Fatal(err)
 				}
@@ -495,8 +529,8 @@ func TestFirstUseSeed(t *testing.T) {
 				}
 			} else {
 				out := f.check(t, "production instance alpha has no confirmed deployment baseline")
-				if !strings.Contains(out, tc.warning) {
-					t.Fatalf("missing %q from output:\n%s", tc.warning, out)
+				if !strings.Contains(out, warning) {
+					t.Fatalf("missing %q from output:\n%s", warning, out)
 				}
 			}
 		})
