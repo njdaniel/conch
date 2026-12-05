@@ -1325,1048 +1325,110 @@ To switch back, set `CONCHD_MODE=normal` and restart; configure off-site backups
 
 ## Staging
 
-Bring up one droplet to smoke-test a published alpha, then tear it down. Get Nick's authorization before starting the billable walkthrough and record it. Use a dedicated staging DNS zone. If both doctl contexts use the same DigitalOcean team, record Nick's acceptance of shared DNS authority as described in [workstation settings](#workstation-settings-and-credential-custody). Use synthetic accounts, messages, files and screen content. Never copy a production archive to staging. Keep production archives on the [approved drill path](#9-the-restore-drill-before-testers-join), including any separate migration rehearsal under [§11](#promotion-evidence).
+Bring up one droplet to smoke-test a published alpha, then tear it down. Get Nick's authorization for the billable walkthrough and record it before starting. Use synthetic accounts, messages, files and screen content. Keep production archives on the [approved drill path](#9-the-restore-drill-before-testers-join), including any separate migration rehearsal under [§11](#promotion-evidence).
 
-Run the cloud and release commands on the deployment workstation. Keep droplet SSH keys, doctl tokens and Space keys out of CI and runner accounts. LiveKit is needed for this smoke test's voice and share checks. The `conchd` core still runs without an external process.
+Run [`ops/conch-staging`](../ops/conch-staging) on the deployment workstation. Keep the droplet SSH keys, doctl tokens and Space keys out of CI and runner accounts. LiveKit is required for the walkthrough's voice and share checks. The `conchd` core still runs without an external process.
 
 ### Staging prerequisites and bootstrap
 
 - On the workstation, use `conch`, [doctl 2.0.0 or later](https://github.com/digitalocean/doctl/releases/tag/v2.0.0) for `spaces keys create --show`, AWS CLI v2, OpenSSH, Git, GitHub CLI, curl, jq, OpenSSL, rclone and GNU coreutils.
 - On the desktop, use an amd64 Ubuntu 24.04-class Linux system with AppArmor 4 and a working Wayland ScreenCast portal. See [Desktop requirements](desktop/linux.md#before-you-start).
+- Load the run-specific scoped API tokens from the workstation credential store before starting. The ordinary doctl config holds `conch-staging` for Compute and `conch-production` for read-only production inventory. Use a separate mode-0600 `doctl-staging-spaces.yaml` in the [workstation settings directory](#workstation-settings-and-credential-custody). It holds its own `conch-staging` context for a Spaces team distinct from both Compute teams. Each context needs `account:read` and the scopes for its calls. Keep the contexts in place through teardown. If the Compute contexts use the same team, record Nick's acceptance of shared DNS authority before confirming it at the prompt.
 
-On the workstation, use already authenticated, run-specific scoped API tokens. The ordinary doctl config holds `conch-staging` for Compute and `conch-production` for production reads. A separate mode-0600 doctl config at `$config_dir/doctl-staging-spaces.yaml` holds its own `conch-staging` context for the dedicated Spaces team, even when Compute is shared. Load these contexts from the workstation credential store before starting. Each needs `account:read` and the scopes for its calls. Keep the same contexts until teardown finishes.
-
-Start a dedicated Bash session from the repository root. Choose `provision`, `teardown-fresh` or `teardown-resume` at the prompt. Both teardown modes load the same record and go directly to [Tear down staging](#tear-down-staging). Keep shell tracing off and run one session at a time. On any provisioning or verification failure, including a draft or missing release, leave the failed session and start teardown with this bootstrap. Keep the private work directory and create receipts.
-
-```bash
-set +ax
-set -euo pipefail
-umask 077
-shopt -s inherit_errexit
-for var in "${!DIGITALOCEAN_@}"; do unset "$var"; done
-die() { printf '%s\n' "$1" >&2; exit 1; }
-source ops/deploy/workstation-env.bash
-
-doctl_version=$(doctl version)
-[[ ${doctl_version%%$'\n'*} =~ ^doctl\ version\ v?([1-9][0-9]*)\.[0-9]+\.[0-9]+(-release)?$ &&
-   ${BASH_REMATCH[1]} -ge 2 ]] || die 'Install a released doctl version 2.0.0 or later'
-
-read -r -p 'Mode (provision, teardown-fresh, or teardown-resume): ' mode
-check_config_dir
-record=$config_dir/staging-provision.json
-spaces_config=$config_dir/doctl-staging-spaces.yaml
-stages='["snapshot","droplet","firewall","dns","space","keys","install","credentials","smoke"]'
-private_file() {
-  check_config_file "$1"
-  [[ $(stat -c %a -- "$1") == 600 ]] || die "$1 must be mode 0600"
-}
-case "$mode" in
-  provision)
-    [[ ! -e $record && ! -L $record ]] || die "An earlier provision record is at $record"
-    work=$(mktemp -d "$config_dir/staging-work.XXXXXXXX")
-    ;;
-  teardown-fresh|teardown-resume)
-    private_file "$record"
-    work=$(jq -er '.work | strings' "$record")
-    [[ ${work%/*} == "$config_dir" && ${work##*/} =~ ^staging-work\.[[:alnum:]]{8}$ ]]
-    [[ -d $work && ! -L $work && $(stat -c '%u:%a' -- "$work") == "$(id -u):700" ]]
-    jq -e --argjson stages "$stages" '
-      (.stages | type == "array") and .stages == $stages[:(.stages | length)]
-    ' "$record" >/dev/null
-    ;;
-  *) die 'Choose a mode explicitly' ;;
-esac
-
-record_update() {
-  local next
-  private_file "$record"
-  next=$(mktemp "$config_dir/.staging-provision.XXXXXXXX")
-  jq -e "$@" "$record" >"$next"
-  mv -fT -- "$next" "$record"
-}
-has_stage() { jq -e --arg stage "$1" '.stages | index($stage) != null' "$record" >/dev/null; }
-complete_stage() {
-  record_update --arg stage "$1" --argjson order "$stages" '
-    select($order[.stages | length] == $stage) | .stages += [$stage]
-  '
-}
-recorded() { jq -e "$1 != null" "$record" >/dev/null; }
-
-record_receipt() {
-  local field=$1 file=$2 filter=$3 identity
-  shift 3
-  if recorded "$field" || [[ ! -s $file ]]; then return 0; fi
-  private_file "$file"
-  identity=$(jq -ce "$@" "select(type == \"array\" and length == 1) | .[0] | $filter" "$file")
-  record_update --argjson identity "$identity" "$field = \$identity"
-}
-record_compute_receipts() {
-  local name ipv4 ssh_key=$work/droplet-key
-  local run_name
-  run_name=$(jq -er '.run_name | select(test("^conch-staging-[a-f0-9]{12}$"))' "$record")
-  record_receipt .ssh_key "$work/created-ssh-key.json" '
-    select(.name == $name and (.id | type == "number" and . > 0) and .fingerprint == $fp) |
-    {id, name, fingerprint, path: $path}
-  ' --arg name "$run_name" --arg path "$ssh_key" --arg fp "$(
-    if [[ -s $work/created-ssh-key.json ]]; then
-      ssh-keygen -E md5 -lf "$ssh_key.pub" | awk '{sub(/^MD5:/, "", $2); print $2}'
-    fi
-  )"
-  record_receipt .droplet "$work/created-droplet.json" '
-    select(.name == $name and (.id | type == "number" and . > 0) and
-           (.tags | type == "array" and index("conch-staging") != null)) |
-    [.networks.v4[] | select(.type == "public") | .ip_address] as $ips |
-    select(($ips | length) == 1 and ($ips[0] | test("^[0-9]+(\\.[0-9]+){3}$"))) |
-    {id, name, ipv4: $ips[0]}
-  ' --arg name "$run_name"
-  record_receipt .firewall "$work/created-firewall.json" '
-    select(.name == $name and (.id | test("^[0-9a-f-]{36}$")) and
-           .droplet_ids == [$id] and ((.tags // []) == [])) | {id, name}
-  ' --arg name "$run_name" --argjson id "$(jq -c '.droplet.id' "$record")"
-  ipv4=$(jq -r '.droplet.ipv4 // ""' "$record")
-  for name in alpha livekit turn; do
-    record_receipt ".dns.$name" "$work/created-dns-$name.json" '
-      select(.name == $name and .type == "A" and .data == $ip) |
-      .id | select(type == "number" and . > 0 and floor == .)
-    ' --arg name "$name" --arg ip "$ipv4"
-  done
-}
-
-do_staging() { doctl --context conch-staging "$@"; }
-do_production() { doctl --context conch-production "$@"; }
-do_spaces() { doctl --config "$spaces_config" --context conch-staging "$@"; }
-team_uuid() {
-  "$1" account get -o json |
-    jq -er 'select(type == "array" and length == 1) | .[0].team.uuid |
-      select(type == "string" and test("^[A-Za-z0-9-]+$"))'
-}
-check_team() {
-  local live expected
-  live=$(team_uuid "$1") || return 1
-  expected=$(jq -er ".teams.$2 | strings | select(length > 0)" "$record") || return 1
-  [[ $live == "$expected" ]]
-}
-production_settings() {
-  local -A production=()
-  read_server_env production production
-  [[ ${production[CONCH_SERVER_DOCTL_CONTEXT]} == conch-production ]]
-  production_zone=${production[CONCH_SERVER_DOMAIN]}
-  production_host=${production[CONCH_SERVER_HOST]}
-  production_key=${production[CONCH_SERVER_SSH_KEY]}
-  production_fingerprint=${production[key_fingerprint]}
-}
-check_zones() {
-  local -A staging=()
-  production_settings
-  read_server_env staging staging
-  staging_zone=${staging[CONCH_SERVER_DOMAIN]}
-  [[ ${staging[CONCH_SERVER_DOCTL_CONTEXT]} == conch-staging ]]
-  [[ ${staging[CONCH_SERVER_HOST]} == "root@$(jq -er '.droplet.ipv4' "$record")" ]]
-  [[ ${staging[CONCH_SERVER_SSH_KEY]} == "$(jq -er '.ssh_key.path' "$record")" ]]
-  [[ ${staging[CONCH_SERVER_HOST]##*@} != "${production_host##*@}" ]]
-  [[ ${staging[key_fingerprint]} != "$production_fingerprint" ]]
-  if recorded '.zone'; then
-    [[ $staging_zone == "$(jq -er '.zone' "$record")" ]]
-  fi
-  [[ $production_zone == "$(jq -er '.production_zone' "$record")" ]]
-}
-staging_ssh() {
-  local ip key
-  local -a ssh_options
-  check_zones
-  ip=$(jq -er '.droplet.ipv4' "$record")
-  key=$(jq -er '.ssh_key.path' "$record")
-  set_ssh_options staging "$ip"
-  ssh "${ssh_options[@]}" -i "$key" "$1" "root@$ip" "$2"
-}
-staging_shell() {
-  staging_ssh -t \
-    "bash -euo pipefail -c '[[ \$(cat /etc/conch/environment) == staging ]] || exit 1; exec bash -euo pipefail'"
-}
-production_space() {
-  local -a ssh_options
-  set_ssh_options production "$production_host"
-  ssh "${ssh_options[@]}" -i "$production_key" -T "$production_host" 'bash -euo pipefail -s' <<'REMOTE'
-[[ $(cat /etc/conch/environment) == production ]]
-awk '
-  /^\[/ { section = $0 }
-  section == "[spaces]" && /^endpoint = / { print "https://" $3 }
-  section == "[conch-crypt]" && /^remote = spaces:/ {
-    sub(/^remote = spaces:/, ""); split($0, path, "/"); print path[1]
-  }
-' /etc/conch/rclone.conf
-REMOTE
-}
-snapshot_production() {
-  local inventory=$1
-  mkdir -- "$inventory"
-  do_production compute domain records list "$production_zone" -o json |
-    jq -eS 'select(type == "array") | sort_by(.id)' >"$inventory/dns.json"
-  do_production compute droplet list -o json |
-    jq -eS 'select(type == "array") | sort_by(.id)' >"$inventory/droplets.json"
-}
-seal_snapshot() (
-  cd "$1"
-  sha256sum dns.json droplets.json > SHA256SUMS
-  chmod 0400 dns.json droplets.json SHA256SUMS
-)
-check_snapshot() (
-  [[ -d $1 && ! -L $1 ]]
-  cd "$1"
-  for file in dns.json droplets.json SHA256SUMS; do check_config_file "$file"; done
-  sha256sum --check --strict SHA256SUMS
-)
-
-# The exact HTTP lookup also distinguishes a structured 404 from a CLI failure.
-lookup_do() {
-  local cli=$1 path=$2 filter=$3 token reply status body
-  shift 3
-  token=$("$cli" auth token) || die 'Could not load the named doctl context token'
-  [[ $token =~ ^[A-Za-z0-9_]+$ ]] || die 'Missing named doctl context token'
-  reply=$(printf 'Authorization: Bearer %s\n' "$token" |
-    curl -q -sS --header @- --write-out $'\n%{http_code}' "https://api.digitalocean.com/v2$path") ||
-    die "Could not look up $path"
-  status=${reply##*$'\n'}
-  body=${reply%$'\n'*}
-  case "$status" in
-    200) jq -ce --slurpfile provision "$record" "$@" "$filter" <<<"$body" ;;
-    404) jq -e '.id == "not_found"' <<<"$body" >/dev/null && printf 'gone\n' ;;
-    *) die "Lookup for $path failed with HTTP $status" ;;
-  esac
-}
-check_api_team() {
-  check_team "$1" "$2" || return 1
-  [[ $(lookup_do "$1" /account '.account.team.uuid' | jq -er 'strings') == \
-     "$(jq -er ".teams.$2" "$record")" ]]
-}
-
-load_space() {
-  staging_bucket=$(jq -er '
-    select(.production_space.bucket | strings | length > 0) |
-    select(.space.bucket == .run_name and .space.bucket != .production_space.bucket) |
-    .space.bucket | select(test("^conch-staging-[a-f0-9]{12}$"))
-  ' "$record") || return 1
-  ep=$(jq -er '.space.endpoint | select(test("^https://[a-z0-9-]+\\.digitaloceanspaces\\.com$"))' "$record")
-}
-spaces_key_receipt() {
-  local role=$1 file=$work/spaces-$1.json
-  private_file "$file" || return 1
-  jq -ce --arg name "$staging_bucket-$role" '
-    select(type == "array" and length == 1) | .[0] |
-    select(.name == $name and (.access_key | test("^[A-Za-z0-9]+$")) and
-           (.secret_key | test("^[A-Za-z0-9+/=_-]+$"))) | {name, access_key}
-  ' "$file"
-}
-record_spaces_key() {
-  local role=$1 identity
-  identity=$(spaces_key_receipt "$role")
-  record_update --arg role "$role" --argjson key "$identity" '
-    select(.spaces_keys[$role] == null) | .spaces_keys[$role] = $key
-  '
-}
-create_spaces_key() {
-  local role=$1 grant=$2
-  check_team do_spaces spaces
-  (set -o noclobber
-   do_spaces spaces keys create "$staging_bucket-$role" --grants "$grant" --show -o json \
-     >"$work/spaces-$role.json")
-  record_spaces_key "$role"
-}
-lookup_spaces_key() {
-  local role=$1 expected id reply
-  expected=$(jq -ce --arg role "$role" '.spaces_keys[$role] | objects' "$record") || return 1
-  [[ $(spaces_key_receipt "$role") == "$expected" ]] || die "Credential file mismatch for $role"
-  id=$(jq -er '.access_key' <<<"$expected") || return 1
-  check_team do_spaces spaces || die 'Spaces team mismatch'
-  if reply=$(do_spaces spaces keys get "$id" -o json); then
-    jq -ce --argjson key "$expected" '
-      select(type == "array" and length == 1) | .[0] |
-      select({name, access_key} == $key) | (.grants // [])
-    ' <<<"$reply"
-  else
-    check_api_team do_spaces spaces || die 'Spaces API team mismatch'
-    [[ $(lookup_do do_spaces "/spaces/keys/$id" '.key') == gone ]] ||
-      die "Could not verify Spaces key $role as gone"
-    printf 'gone\n'
-  fi
-}
-load_spaces_key() {
-  local role=$1 grants
-  grants=$(lookup_spaces_key "$role") || return 1
-  case "$role" in
-    backup)
-      jq -e --arg bucket "$staging_bucket" '. == [{bucket: $bucket, permission: "readwrite"}]' \
-        <<<"$grants" >/dev/null ;;
-    setup|probe)
-      jq -e 'length == 1 and .[0].permission == "fullaccess" and (.[0].bucket // "") == ""' \
-        <<<"$grants" >/dev/null ;;
-    *) die 'Unknown Spaces key role' ;;
-  esac || return 1
-  spaces_access=$(jq -er --arg role "$role" '.spaces_keys[$role].access_key' "$record") || return 1
-  spaces_secret=$(jq -er '.[0].secret_key' "$work/spaces-$role.json")
-}
-aws_staging() (
-  local role=$1 operation=$2 ep staging_bucket spaces_access spaces_secret
-  local -a target=()
-  shift 2
-  load_space && load_spaces_key "$role" || die "Could not verify the staging bucket and $role key"
-  if [[ $operation != list-buckets ]]; then target=(--bucket "$staging_bucket"); fi
-  for var in "${!AWS_@}"; do unset "$var"; done
-  export AWS_ACCESS_KEY_ID="$spaces_access" AWS_SECRET_ACCESS_KEY="$spaces_secret"
-  export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null
-  aws --region us-east-1 --endpoint-url "$ep" --output json --no-cli-pager \
-    s3api "$operation" "${target[@]}" "$@"
-)
-revoke_spaces_key() {
-  local role=$1 state id
-  state=$(lookup_spaces_key "$role") || die "Identity check failed for $role"
-  if [[ $state != gone ]]; then
-    id=$(jq -er --arg role "$role" '.spaces_keys[$role].access_key' "$record")
-    do_spaces spaces keys delete "$id"
-    [[ $(lookup_spaces_key "$role") == gone ]]
-  elif [[ $mode != teardown-resume ]]; then
-    jq -e --arg role "$role" '.spaces_revoked[$role] == true' "$record" >/dev/null
-  fi
-  record_update --arg role "$role" '.spaces_revoked[$role] = true'
-}
-staging_conch() {
-  local zone
-  zone=$(jq -er '.zone' "$record")
-  env -u CONCH_TOKEN CONCH_CONFIG_DIR="$work/staging-conch" \
-    CONCH_SERVER="https://alpha.$zone" conch "$@"
-}
-```
+Run one command at a time, with shell tracing off. The script saves `staging-provision.json` and a private work directory in the workstation settings directory. It takes resource IDs and credentials from create receipts, pinned settings and named contexts. Keep these files through teardown. If provisioning or verification fails, proceed to [teardown](#tear-down-staging).
 
 ### Provision the droplet and DNS
 
-1. Capture the production baseline before creating resources. This walkthrough uses the production §8 rclone layout with `[spaces]` and `[conch-crypt]` in `/etc/conch/rclone.conf`. The pinned production SSH check reads only the bucket name and regional endpoint. Confirm that pair in the production control panel. Inspect the region and image listings before creating the IPv4-only droplet.
+```bash
+ops/conch-staging provision
+```
 
-   ```bash
-   [[ $mode == provision ]]
-   private_file "$spaces_config"
-   compute_team=$(team_uuid do_staging)
-   production_team=$(team_uuid do_production)
-   spaces_team=$(team_uuid do_spaces)
-   [[ $spaces_team != "$production_team" && $spaces_team != "$compute_team" ]]
-   team_layout=separate
-   if [[ $compute_team == "$production_team" ]]; then
-     read -r -p 'Shared DNS authority authorized (yes or no): ' accepted
-     [[ $accepted == yes ]]
-     team_layout=shared
-   fi
-   production_settings
-   space_identity=$(production_space)
-   production_ep=${space_identity%%$'\n'*}
-   production_bucket=${space_identity#*$'\n'}
-   [[ $production_ep =~ ^https://[a-z0-9-]+\.digitaloceanspaces\.com$ &&
-      $production_bucket =~ ^[a-z0-9][a-z0-9.-]+[a-z0-9]$ ]]
-   (set -o noclobber; jq -n --arg work "$work" --arg layout "$team_layout" \
-     --arg compute "$compute_team" --arg production "$production_team" --arg spaces "$spaces_team" \
-     --arg zone "$production_zone" --arg bucket "$production_bucket" --arg ep "$production_ep" '
-       {work: $work, team_layout: $layout, stages: [], dns: {}, spaces_keys: {},
-        teams: {compute: $compute, production: $production, spaces: $spaces},
-        production_zone: $zone, production_space: {bucket: $bucket, endpoint: $ep}}
-     ' >"$record")
-   snapshot_production "$work/production-baseline"
-   seal_snapshot "$work/production-baseline"
-   complete_stage snapshot
-   do_staging compute region list -o json
-   do_staging compute image list-distribution --format Distribution,Slug
-   ```
-
-2. Record each returned identity as soon as its create succeeds. Use the production starting size `s-2vcpu-4gb` for LiveKit and the actual workstation or VPN IPv4 CIDR in the Cloud Firewall's SSH rule. The remaining rules match [§7](#7-start-it-services-caddy-firewall).
-
-   ```bash
-   [[ $mode == provision ]]
-   region=nyc1                       # Confirm the size and image in the listings
-   image=ubuntu-24-04-x64
-   read -r -p 'Trusted workstation or VPN IPv4 CIDR for SSH: ' ssh_cidr
-   [[ $ssh_cidr =~ ^[0-9]+(\.[0-9]+){3}/([1-9]|[12][0-9]|3[0-2])$ ]]
-   droplet_name=conch-staging-$(openssl rand -hex 6)
-   ssh_key=$work/droplet-key
-   record_update --arg name "$droplet_name" '.run_name = $name'
-   ssh-keygen -t ed25519 -f "$ssh_key"
-   do_staging compute ssh-key import "$droplet_name" --public-key-file "$ssh_key.pub" -o json \
-     >"$work/created-ssh-key.json"
-   record_compute_receipts
-   ssh_key_id=$(jq -er '.ssh_key.id' "$record")
-
-   cat >"$work/staging-cloud-init.yml" <<'EOF'
-   #cloud-config
-   write_files:
-     - path: /etc/conch/environment
-       owner: root:root
-       permissions: '0644'
-       content: |
-         staging
-   EOF
-   do_staging compute droplet create "$droplet_name" --region "$region" \
-     --size s-2vcpu-4gb --image "$image" --ssh-keys "$ssh_key_id" \
-     --tag-names conch-staging --user-data-file "$work/staging-cloud-init.yml" --wait -o json \
-     >"$work/created-droplet.json"
-   record_compute_receipts
-   recorded '.droplet'
-   complete_stage droplet
-   droplet_id=$(jq -er '.droplet.id' "$record")
-   ipv4=$(jq -er '.droplet.ipv4' "$record")
-
-   public=0.0.0.0/0
-   inbound="protocol:tcp,ports:22,address:$ssh_cidr"
-   for port in 80 443 7881 5349; do inbound+=" protocol:tcp,ports:$port,address:$public"; done
-   for port in 3478 50000-60000; do inbound+=" protocol:udp,ports:$port,address:$public"; done
-   outbound="protocol:tcp,ports:all,address:$public protocol:udp,ports:all,address:$public protocol:icmp,address:$public"
-   do_staging compute firewall create --name "$droplet_name" --droplet-ids "$droplet_id" \
-     --inbound-rules "$inbound" --outbound-rules "$outbound" -o json >"$work/created-firewall.json"
-   record_compute_receipts
-   recorded '.firewall'
-   complete_stage firewall
-   printf 'Configure staging SSH for root@%s with %s\n' "$ipv4" "$ssh_key"
-   ```
-
-3. From the trusted droplet console, verify the SSH host key and pin it in `known_hosts-staging` as in [workstation settings](#workstation-settings-and-credential-custody). Set the dedicated zone as `CONCH_SERVER_DOMAIN` in the new `server-staging.env`. Append the host and key path from the record using the block below. The literal `staging` label must appear in the staging zone and be absent from the production zone in `server-production.env`. The checks use the same settings reader as `ops/conch-server`.
-
-   ```bash
-   set -euo pipefail
-   [[ $mode == provision ]]
-   private_file "$config_dir/server-staging.env"
-   jq -er '
-     "CONCH_SERVER_ENV=staging\nCONCH_SERVER_DOCTL_CONTEXT=conch-staging",
-     "CONCH_SERVER_HOST=root@\(.droplet.ipv4)",
-     "CONCH_SERVER_SSH_KEY=\(.ssh_key.path)"
-   ' "$record" >>"$config_dir/server-staging.env"
-   check_zones
-   do_staging compute domain records list "$staging_zone" -o json >"$work/staging-dns-original.json"
-   jq -e 'type == "array" and
-     all(.[]; .name != "alpha" and .name != "livekit" and .name != "turn")
-   ' "$work/staging-dns-original.json" >/dev/null
-   record_update --arg zone "$staging_zone" --arg production_zone "$production_zone" \
-     '.zone = $zone | .production_zone = $production_zone'
-   for name in alpha livekit turn; do
-     do_staging compute domain records create "$staging_zone" --record-type A \
-       --record-name "$name" --record-data "$ipv4" --record-ttl 300 -o json \
-       >"$work/created-dns-$name.json"
-     record_compute_receipts
-     recorded ".dns.$name"
-   done
-   ```
-
-   Follow [§1](#1-dns) to check that all three names resolve to the recorded IPv4 before requesting certificates, then run `complete_stage dns` on the workstation. Use `staging_shell` for host work. It opens a Bash session only after SSH verifies `known_hosts-staging` and the remote marker reads `staging`. Wait for cloud-init from the trusted console if the marker is missing during initial boot.
-
-4. Create the Space with a fresh setup key. Bucket creation and versioning require full access in the dedicated staging Spaces team. Each `doctl` create writes its JSON response to a private mode-0600 staging credential file. The record takes the key name and ID from that file and leaves the secret there. [Spaces permissions](https://docs.digitalocean.com/reference/api/spaces/#permissions-and-access-levels)
-
-   ```bash
-   [[ $mode == provision ]]
-   record_update --arg ep https://nyc3.digitaloceanspaces.com '
-     .space = {bucket: .run_name, endpoint: $ep}
-   '
-   load_space
-   create_spaces_key setup 'bucket=;permission=fullaccess'
-   aws_staging setup list-buckets | jq -e --arg bucket "$staging_bucket" '
-     .Buckets | type == "array" and all(.[]; .Name != $bucket)
-   ' >/dev/null
-   record_update '.space.create_started = true'
-   aws_staging setup create-bucket --acl private >"$work/created-space.json"
-   # A successful create can return an empty body. Check Location when supplied.
-   jq -es --arg bucket "$staging_bucket" --arg ep "$ep" '
-     (.[0].Location // "") as $location | ($ep | sub("^https://"; "")) as $host |
-     length <= 1 and ($location == "" or $location == ("/" + $bucket) or
-       $location == ("https://" + $bucket + "." + $host) or
-       $location == ("https://" + $bucket + "." + $host + "/"))
-   ' "$work/created-space.json" >/dev/null
-   record_update '.space.created = true'
-   aws_staging setup put-bucket-versioning --versioning-configuration Status=Enabled
-   complete_stage space
-
-   create_spaces_key backup "bucket=$staging_bucket;permission=readwrite"
-   aws_staging backup get-bucket-versioning |
-     jq -e '.Status == "Enabled"' >/dev/null
-   revoke_spaces_key setup
-   complete_stage keys
-   ```
+1. Match the production Space and endpoint printed by the script to the production control panel. The script reads them over pinned SSH from the [§8](#8-backups) rclone layout, then seals a baseline of production DNS and droplets. Review the region and image listings for the IPv4-only `nyc1` droplet, `ubuntu-24-04-x64` and `s-2vcpu-4gb`. Enter the trusted workstation or VPN IPv4 CIDR for the Cloud Firewall's SSH rule. The other ports match [§7](#7-start-it-services-caddy-firewall).
+2. When the script pauses after creating the firewall, verify the droplet's host key from its trusted console and pin it in `known_hosts-staging` as in [workstation settings](#workstation-settings-and-credential-custody). Create the new mode-0600 `server-staging.env` containing only the `CONCH_SERVER_DOMAIN` setting for the dedicated zone. That zone must contain a literal `staging` label. The production zone may not contain that label. The script appends the remaining settings from the record.
+3. After the three A records are created, check their public resolution as in [§1](#1-dns). Confirm that `alpha`, `livekit` and `turn` all resolve to the recorded IPv4 before requesting certificates. The script creates a private, versioned Space in the dedicated team, verifies the bucket-scoped backup key and revokes the full-access setup key. [Spaces permissions](https://docs.digitalocean.com/reference/api/spaces/#permissions-and-access-levels)
 
 ### Verify, install and smoke-test the candidate
 
-1. Download the four files for the exact published alpha and verify them in the workstation Bash session. The pins match [§3](#3-install-conchd), [§11](#promotion-evidence) and [the release workflow](../.github/workflows/release.yml). Install inputs are printed only after GitHub confirms the exact tag is published and all four attestations, both install file checksums and the release evidence pass.
+1. Run verification with the exact published alpha tag. The script prints the install inputs after GitHub confirms the tag is published and the four attestations, both install file checksums and release evidence pass. The pins match [§3](#3-install-conchd), [§11](#promotion-evidence) and the [release workflow](../.github/workflows/release.yml).
 
    ```bash
-   set -euo pipefail
-   export GH_HOST=github.com
-   download=$(mktemp -d "$work/candidate.XXXXXXXX")
-   read -r -p 'Published alpha tag: ' tag
-   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]
-   repo=njdaniel/conch
-   gh release view "$tag" --repo "$repo" --json isDraft,isPrerelease,tagName |
-     jq -es --arg tag "$tag" '
-       length == 1 and (.[0] |
-         .tagName == $tag and .isDraft == false and (.isPrerelease | type == "boolean"))
-     ' >/dev/null
-   server=conchd_${tag}_linux_amd64
-   version=${tag#v}
-   desktop=conch-desktop_${version/-/.}_amd64.deb
-   gh release download "$tag" --repo "$repo" --dir "$download" --pattern "$server" \
-     --pattern "$desktop" --pattern checksums.txt --pattern release-evidence.json
-   declare -A verified=()
-   for file in checksums.txt release-evidence.json "$server" "$desktop"; do
-     sha=$(sha256sum <"$download/$file")
-     sha=${sha%% *}
-     gh attestation verify "$download/$file" --repo "$repo" \
-       --signer-workflow "$repo/.github/workflows/release.yml" \
-       --source-ref "refs/tags/$tag" --format json |
-       jq -e --arg asset "$file" --arg sha "$sha" '
-         any(.[].verificationResult.statement.subject[];
-             .name == $asset and .digest.sha256 == $sha)
-       ' >/dev/null
-     verified[$file]=$sha
-   done
-   candidate_sha=${verified[checksums.txt]}
-   jq -e --arg tag "$tag" --arg sha "$candidate_sha" \
-     '.tag == $tag and .candidate_sha256 == $sha' "$download/release-evidence.json" >/dev/null
-   for file in "$server" "$desktop"; do
-     # Require exactly one entry for this file in the manifest.
-     listed=$(awk -v name="$file" '$2 == name { print $1 }' "$download/checksums.txt")
-     [[ $listed == "${verified[$file]}" ]]
-     jq -e --arg asset "$file" --arg sha "$listed" \
-       '.base.assets[$asset] == $sha' "$download/release-evidence.json" >/dev/null
-   done
-   jq -n --arg tag "$tag" --arg sha "$candidate_sha" \
-     '{tag: $tag, candidate_sha256: $sha}' >"$download/verified-candidate.json"
-   printf 'Verified tag: %s\nDirectory: %s\n' "$tag" "$download"
-   printf '%s  %s\n' "${verified[$server]}" "$server" "${verified[$desktop]}" "$desktop" \
-     "$candidate_sha" checksums.txt
+   ops/conch-staging verify v0.1.0-alpha.24
+   ops/conch-staging verify --shell
    ```
 
-2. Open `staging_shell` and follow [§2](#2-the-host) with the verified tag. The marker was initialized by cloud-init at creation. Follow the droplet half of [§3](#3-install-conchd) with that tag, `amd64` and the verified **server** digest. Use the recorded staging zone everywhere §§4–7 substitute the domain, including the Caddy names, LiveKit signalling URL and TURN certificate paths. Generate the LiveKit key pair and `CONCHD_TOTP_KEY` fresh with [§4](#4-livekit) and [§5](#5-conchd-configuration-and-its-user). Keep the normal mode and required operator TOTP defaults. Bootstrap the synthetic owner before [§7](#7-start-it-services-caddy-firewall). Capture its initial [operator credential](#6-the-first-operator) over pinned SSH in the workstation's private run directory.
+2. In the pinned shell, follow [§2](#2-the-host) and the droplet half of [§3](#3-install-conchd) with the verified tag, `amd64` and the verified **server** digest. The shell checks the `staging` marker set by cloud-init. If it is missing during initial boot, wait for cloud-init from the trusted console. Use the recorded staging zone throughout §§4–7, including the Caddy names, LiveKit signalling URL and TURN certificate paths. Generate fresh LiveKit keys and `CONCHD_TOTP_KEY` with [§4](#4-livekit) and [§5](#5-conchd-configuration-and-its-user). Keep normal mode and required operator TOTP. Before starting services, run this from the workstation to bootstrap the synthetic owner and save its initial credential privately.
 
    ```bash
-   staging_ssh -T 'bash -euo pipefail -s' >"$work/staging-operator.token" <<'REMOTE'
-   [[ $(cat /etc/conch/environment) == staging ]]
-   install -d -m 0700 -o conch-alpha -g conch-alpha /var/lib/conch/alpha
-   sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd bootstrap-operator \
-     --data /var/lib/conch/alpha --name staging-owner
-   REMOTE
-   record_update '.install_started = true'
+   ops/conch-staging verify --bootstrap-owner
    ```
 
-   Start the instance per §7 and leave the backup timer disabled. From the workstation, authenticate the staging CLI from the saved token and open the generated setup link in the staging browser profile.
+   Start the instance per [§7](#7-start-it-services-caddy-firewall) with the backup timer disabled. Run the following to sign in the isolated staging CLI and generate the owner's setup link. Open the link in the staging browser profile and finish the password and authenticator setup with staging-only entries.
 
    ```bash
-   private_file "$work/staging-operator.token"
-   staging_conch login <"$work/staging-operator.token"
-   owner=$(staging_conch whoami)
-   [[ $owner == *$'\nname: staging-owner\n'* && $owner == *$'\nowner: true\n'* ]]
-   owner_id=$(sed -nE 's/^id: ([1-9][0-9]*)$/\1/p' <<<"$owner")
-   [[ $owner_id =~ ^[1-9][0-9]*$ ]]
-   staging_ssh -T "test \"\$(cat /etc/conch/environment)\" = staging &&
-     sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd operator setup \
-       --data /var/lib/conch/alpha --link --origin https://alpha.$staging_zone $owner_id"
+   ops/conch-staging verify --owner-setup
    ```
 
-   Finish the owner's password and authenticator setup in that browser. Use separate passwords, browser profiles and authenticator entries for staging. Back on the workstation, mark the install complete.
+3. Back on the workstation, finish the install. This configures the backup remote over pinned SSH, creates an [AI administrator](#an-ai-administrator-from-the-host) and saves the staging MCP entry privately. Keep the staging CLI login through teardown.
 
    ```bash
-   complete_stage install
+   ops/conch-staging verify --finish-install
    ```
 
-3. Provision the backup remote and the [AI administrator](#an-ai-administrator-from-the-host). Keep the staging CLI login through teardown. The backup configuration is streamed over pinned SSH. Its two crypt passwords are generated on the workstation and kept in the private run directory until cleanup.
+   Import the printed file as a separate staging MCP entry. If a test client needs an additional script credential, issue it with a label and load the printed receipt directly in that client. The command records the credential identity and takes the principal ID from the AI administrator's create result.
 
    ```bash
-   load_space
-   load_spaces_key backup
-   crypt_password=$(openssl rand -hex 32 | rclone obscure -)
-   crypt_salt=$(openssl rand -hex 32 | rclone obscure -)
-   cat >"$work/staging-rclone.conf" <<EOF_CONFIG
-   [spaces]
-   type = s3
-   provider = DigitalOcean
-   access_key_id = $spaces_access
-   secret_access_key = $spaces_secret
-   endpoint = ${ep#https://}
-
-   [conch-crypt]
-   type = crypt
-   remote = spaces:$staging_bucket/staging
-   password = $crypt_password
-   password2 = $crypt_salt
-   EOF_CONFIG
-   unset spaces_access spaces_secret crypt_password crypt_salt
-   staging_ssh -T 'test "$(cat /etc/conch/environment)" = staging &&
-     apt-get install -y rclone </dev/null &&
-     install -m 0600 -o conch-backup -g conch-backup /dev/stdin /etc/conch/rclone.conf' \
-     <"$work/staging-rclone.conf"
-   staging_ssh -T 'test "$(cat /etc/conch/environment)" = staging &&
-     install -m 0600 -o conch-backup -g conch-backup /dev/stdin /etc/conch/backup.env' <<'EOF_CONFIG'
-   RCLONE_CONFIG=/etc/conch/rclone.conf
-   CONCH_BACKUP_RCLONE_DEST=conch-crypt:conch
-   EOF_CONFIG
-
-   ai_name=staging-admin
-   staging_conch admin ai-admin create --entry-name conch-staging "$ai_name" \
-     >"$work/staging-mcp.json" 2>"$work/created-ai-admin.log"
-   ai_id=$(sed -nE "s/^created agent $ai_name \\(id ([1-9][0-9]*)\\)$/\\1/p" "$work/created-ai-admin.log")
-   [[ $ai_id =~ ^[1-9][0-9]*$ ]]
-   record_update --arg name "$ai_name" --argjson id "$ai_id" '
-     .ai_admin = {name: $name, principal_id: $id} | .script_credentials = []
-   '
+   ops/conch-staging verify --issue-credential synthetic-smoke-client
    ```
 
-   Import `staging-mcp.json` as a separate staging-scoped client entry. For any additional Conch script credential, use `staging_conch admin credential issue --json` with the principal ID from the staging create response. Save stdout in a new private file and append its `.credential | {id, principal_id, label}` object to `.script_credentials` using `record_update`. Load that file directly in the client that needs the token. The workstation login is separate from this list.
+4. Copy the verified `.deb`, `checksums.txt`, `verified-candidate.json` and `ops/conch-staging` to one private directory on the desktop. Run the script there to verify the transferred manifest and package before apt. See [desktop installation](desktop/linux.md#install).
 
    ```bash
-   complete_stage credentials
+   ./conch-staging verify --desktop
    ```
 
-4. Copy the verified `.deb`, `checksums.txt` and `verified-candidate.json` to one private directory on the desktop from [Staging prerequisites](#staging-prerequisites-and-bootstrap). Start a dedicated Bash shell there. This checks the transferred manifest and the exact package that goes to apt. See [Install](desktop/linux.md#install) for what apt installs.
+5. Check the staging `/healthz` for the verified tag, `db: ok` and `voice: ok`. Sign in as the owner in the packaged app and create a public smoke channel. On a second client, use a [member link](#member-links-and-the-invite-brake) to sign in as a synthetic member and join that channel.
 
-   ```bash
-   set -euo pipefail
-   tag=$(jq -er '.tag' verified-candidate.json)
-   candidate_sha=$(jq -er '.candidate_sha256' verified-candidate.json)
-   [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ && $candidate_sha =~ ^[0-9a-f]{64}$ ]]
-   printf '%s  checksums.txt\n' "$candidate_sha" | sha256sum --check --strict
-   version=${tag#v}
-   desktop=conch-desktop_${version/-/.}_amd64.deb
-   listed=$(awk -v name="$desktop" '$2 == name { print $1 }' checksums.txt)
-   [[ $listed =~ ^[0-9a-f]{64}$ ]]
-   printf '%s  %s\n' "$listed" "$desktop" | sha256sum --check --strict
-   sudo apt install "./$desktop"
-   ```
-
-5. Sign in as the staging owner and create a public smoke channel. On a second client, use a [member link](#member-links-and-the-invite-brake) to sign in as a synthetic member and join that channel. Record each result below.
-
-   - Check `curl -fsS "https://alpha.$staging_zone/healthz"` from the workstation for the verified tag, `db: ok` and `voice: ok`. Sign in to the staging URL with the packaged app.
-   - Send a channel message and a DM. Confirm the second account receives each, then reply from it.
-   - Join voice from both accounts and check audio in both directions. Share a synthetic window from the desktop and confirm moving content reaches the second client.
-   - In the staging MCP client, call `submit_admin_action` with `{"action":"list_channels"}`. Check for `status: ran`, `http_status: 200` and the synthetic channel.
-   - With the desktop open, restart the service from `staging_shell`, then check `/healthz` again. Confirm the existing desktop session reconnects and receives a new message, both accounts rejoin voice, and a new screen share reaches the second client.
+   - Send a channel message and a DM. Confirm both reach the member and reply from that account.
+   - Join voice on both clients and check audio in both directions. Share a synthetic window from the desktop and confirm moving content reaches the second client.
+   - From the staging MCP client, call `submit_admin_action` with `{"action":"list_channels"}`. Check for `status: ran`, `http_status: 200` and the synthetic channel.
+   - With the desktop open, restart from the workstation. Recheck health, desktop reconnect and message delivery, both clients' ability to rejoin voice, and a fresh screen share.
 
      ```bash
-     set -euo pipefail
-     [[ $(cat /etc/conch/environment) == staging ]] || exit 1
-     systemctl restart conchd@alpha
+     ops/conch-staging smoke-record --restart
      ```
 
-   - For the [§11 promotion check](#promotion-evidence), [verify the previous published desktop](desktop/linux.md#download-and-verify) against its own tag and try it against this staging server from a separate test machine or VM. Record the observed exact-tag refusal.
-   - Run the synthetic backup from the workstation after checking the backup key. Check the journal for `copied off-site`, then mark the stage complete once all smoke checks pass.
+   - For [§11 promotion](#promotion-evidence), [verify the previous published desktop](desktop/linux.md#download-and-verify) against its own tag and try it against staging from a separate test machine or VM. Record the exact-tag refusal.
+   - Once the checks pass, run the synthetic off-site backup and record the smoke stage. The script verifies the backup key and checks the journal for `copied off-site`.
 
-   ```bash
-   load_space
-   load_spaces_key backup
-   unset spaces_access spaces_secret
-   staging_ssh -T 'test "$(cat /etc/conch/environment)" = staging &&
-     systemctl start conch-backup@alpha && journalctl -u conch-backup@alpha -n 5 --no-pager' |
-     grep 'copied off-site'
-   complete_stage smoke
-   ```
+     ```bash
+     ops/conch-staging smoke-record
+     ```
 
 ### Tear down staging
 
-Use a new workstation Bash session with the [bootstrap above](#staging-prerequisites-and-bootstrap). Choose `teardown-fresh` for the first attempt and `teardown-resume` once the original pre-teardown snapshot is saved. A failed release check uses the same teardown. The record's completed stages run in reverse order. Each absent stage prints a skip note. A failed in-progress stage can also have create receipts. Reconcile those effects using their exact identities before moving to the earlier stages.
+Use the same workstation settings and leave the pinned host and private receipts in place. Run the first teardown after the walkthrough or after a partial provision or failed release check.
 
-Keep the record, pinned SSH settings and private credential files until the cloud checks and production comparison pass. After an interruption rerun from step 1. A known resource is gone only on a structured not-found for its exact target in the verified team. A mismatched identity, permissions error or ambiguous response stops the run. [DigitalOcean domain records API](https://docs.digitalocean.com/reference/api/reference/domain-records/)
+```bash
+ops/conch-staging teardown
+```
 
-1. Verify the recorded teams and load the identities available so far. Save the original pre-teardown production DNS and droplet inventories. If creating that snapshot fails before publishing it, use `teardown-fresh` again. On resume, use the original snapshot and its saved hashes.
+The script checks the recorded teams and exact resource identities, then saves the original pre-teardown production inventories. It reverses the recorded stages, including any effects from an interrupted stage with a surviving create receipt. It revokes only the recorded staging credentials, stops the staging services and drains the Space with its bucket-scoped key. The full-access probe key in the dedicated Spaces team checks the exact bucket and deletes it once empty. Both storage inventories must fit on one page and contain only the staging prefix.
 
-   ```bash
-   [[ $mode == teardown-fresh || $mode == teardown-resume ]]
-   private_file "$spaces_config"
-   check_api_team do_staging compute
-   check_api_team do_spaces spaces
-   check_team do_production production
-   jq -e '.teams.spaces != .teams.production and .teams.spaces != .teams.compute and
-     (.team_layout == (if .teams.compute == .teams.production then "shared" else "separate" end))' \
-     "$record" >/dev/null
-   production_settings
-   [[ $production_zone == "$(jq -er '.production_zone' "$record")" ]]
-   before=$work/production-before
-   attempt=$(mktemp -d "$work/teardown.XXXXXXXX")
+If interrupted after the original pre-teardown snapshot is saved, resume with its saved hashes. If the snapshot was never published, use `teardown` again. Resume accepts absence only from an exact-target not-found in the verified team. An identity mismatch, permissions error or ambiguous result stops the run.
 
-   if recorded '.run_name'; then record_compute_receipts; fi
-   if recorded '.space'; then
-     load_space
-     for role in setup backup probe; do
-       if [[ -s $work/spaces-$role.json ]] && ! recorded ".spaces_keys.$role"; then
-         record_spaces_key "$role"
-       fi
-     done
-   fi
+```bash
+ops/conch-staging resume
+```
 
-   droplet_id=$(jq -er '
-     if .droplet == null then 0 else
-       select(.droplet.ipv4 | test("^[0-9]+(\\.[0-9]+){3}$")) |
-       .droplet.id | select(type == "number" and . > 0 and floor == .)
-     end
-   ' "$record")
-   lookup_droplet() {
-     lookup_do do_staging "/droplets/$droplet_id" '
-       $provision[0].droplet as $d | .droplet |
-       select(.id == $d.id and .name == $d.name and (.name | startswith("conch-staging-")) and
-              (.tags | type == "array" and index("conch-staging") != null) and
-              [.networks.v4[] | select(.type == "public") | .ip_address] == [$d.ipv4])
-     '
-   }
-   lookup_firewall() {
-     local id
-     id=$(jq -er '.firewall.id | select(test("^[0-9a-f-]{36}$"))' "$record")
-     lookup_do do_staging "/firewalls/$id" '
-       $provision[0] as $p | .firewall |
-       select(.id == $p.firewall.id and .name == $p.firewall.name and
-              (.name | startswith("conch-staging-")) and .droplet_ids == [$p.droplet.id] and
-              ((.tags // []) == []) and ((.pending_changes // []) == [])) | true
-     '
-   }
-   lookup_ssh_key() {
-     local id
-     id=$(jq -er '.ssh_key.id | select(type == "number" and . > 0 and floor == .)' "$record")
-     lookup_do do_staging "/account/keys/$id" '
-       $provision[0].ssh_key as $k | .ssh_key |
-       select(.id == $k.id and .name == $k.name and (.name | startswith("conch-staging-")) and
-              .fingerprint == $k.fingerprint) | true
-     '
-   }
-   lookup_dns() {
-     local name=$1 id
-     id=$(jq -er --arg name "$name" '.dns[$name] | select(type == "number" and . > 0 and floor == .)' "$record")
-     lookup_do do_staging "/domains/$zone/records/$id" '
-       $provision[0] as $p | .domain_record |
-       select(.id == $p.dns[$name] and .name == $name and
-              .type == "A" and .data == $p.droplet.ipv4) | true
-     ' --arg name "$name"
-   }
-   if recorded '.zone'; then
-     check_zones
-     zone=$staging_zone
-     jq -e '(.dns | keys - ["alpha","livekit","turn"]) == [] and
-       ([.dns[]] | length == (unique | length)) and
-       (if (.stages | index("dns")) != null then (.dns | length) == 3 else true end)' \
-       "$record" >/dev/null
-   fi
-   present_or_resume() {
-     [[ $1 != gone || $mode == teardown-resume ]] ||
-       die 'A recorded resource is missing before the first teardown'
-   }
-   live_droplet=gone
-   if ((droplet_id)); then
-     live_droplet=$(lookup_droplet)
-     present_or_resume "$live_droplet"
-   fi
-   if recorded '.firewall'; then live=$(lookup_firewall); present_or_resume "$live"; fi
-   if recorded '.ssh_key'; then live=$(lookup_ssh_key); present_or_resume "$live"; fi
-   for name in alpha livekit turn; do
-     if recorded ".dns.$name"; then live=$(lookup_dns "$name"); present_or_resume "$live"; fi
-   done
+If a create may have succeeded without a usable receipt, resolve it from the provider's original operation evidence before declaring teardown complete. An empty response file cannot establish ownership.
 
-   if [[ $mode == teardown-fresh ]]; then
-     [[ ! -e $before && ! -L $before ]] || die 'Original snapshot exists. Select teardown-resume.'
-     snapshot_production "$attempt/production-before"
-     jq -e --arg live "$live_droplet" --argjson id "$droplet_id" --slurpfile p "$record" '
-       def identity: {id, name, tags: (.tags | sort),
-         ipv4: [.networks.v4[] | select(.type == "public") | .ip_address]};
-       map(select(.id == $id) | identity) ==
-         (if $p[0].team_layout == "shared" and $live != "gone" then [$live | fromjson | identity] else [] end)
-     ' "$attempt/production-before/droplets.json" >/dev/null
-     seal_snapshot "$attempt/production-before"
-     mv -nT -- "$attempt/production-before" "$before"
-     [[ ! -e $attempt/production-before ]]
-   fi
-   check_snapshot "$before"
-   if has_stage snapshot; then check_snapshot "$work/production-baseline"; fi
-   ```
+Review the saved staging DNS comparison and both raw production diffs. Production DNS must match. With separate Compute teams, production droplets must match too. With shared Compute, the expected diff removes exactly the recorded staging droplet ID. Preserve the pre-provision baseline and the completed teardown attempt. Verify production `/healthz` and its latest successful off-site backup as in [§8](#8-backups). Match the production bucket and endpoint in the control panel to `.production_space` in the provision record.
 
-   If the provider accepted a create but no response or recorded identity survived, resolve that uncertain create through the provider's original operation evidence before declaring teardown complete. An empty response file alone is insufficient to establish ownership. Keep the original snapshot if it already exists.
-
-2. Define the cleanup actions, then run the reverse stage loop. The credential checkpoint lets a retry proceed after Conch has stopped. The bucket-scoped key drains the Space while it still has its original grant. The full-access probe key is created in the same dedicated Spaces team for exact bucket checks and empty-bucket deletion. Every S3 command goes through the same recorded-key check. Both storage inventories must fit on one page and contain only the staging prefix. If either inventory is incomplete, stop before deleting anything.
-
-   ```bash
-   undo_credentials() {
-     local entries entry principal_id credential_id state ai_id ai_name active disabled ai_state
-     local checkpoint=$work/staging-credentials-revoked.json targets
-     [[ $live_droplet != gone ]] || return 0
-     targets=$(jq -ce '
-       def id: type == "number" and . > 0 and floor == .;
-       select((.ai_admin.principal_id | id) and (.ai_admin.name | type == "string" and length > 0) and
-              (.script_credentials | type == "array" and
-               all(.[]; (.id | id) and (.principal_id | id) and (.label | type == "string" and length > 0)) and
-               (map(.id) | length == (unique | length)))) |
-       {droplet_id: .droplet.id, ai_admin, script_credentials}
-     ' "$record")
-     if [[ -e $checkpoint || -L $checkpoint ]]; then
-       [[ $mode == teardown-resume ]]
-       private_file "$checkpoint"
-       [[ $(cat "$checkpoint") == "$targets" ]]
-       return
-     fi
-     staging_ssh -T 'test "$(cat /etc/conch/environment)" = staging' </dev/null
-     [[ $(lookup_dns alpha) == true ]]
-     credential_state() {
-       staging_conch admin credential list --json "$principal_id" |
-         jq -er --argjson expected "$entry" '
-           .credentials | select(type == "array") |
-           map(select(.id == $expected.id)) | select(length == 1) | .[0] |
-           select(.principal_id == $expected.principal_id and .label == $expected.label) |
-           if .revoked_at == null then "active"
-           elif (.revoked_at | type == "string" and length > 0) then "revoked"
-           else error("Invalid revocation timestamp") end
-         '
-     }
-     entries=$(jq -c '.script_credentials[]' <<<"$targets")
-     if [[ -n $entries ]]; then
-       while IFS= read -r -u 3 entry; do
-         principal_id=$(jq -er '.principal_id' <<<"$entry")
-         credential_id=$(jq -er '.id' <<<"$entry")
-         state=$(credential_state)
-         if [[ $state == active ]]; then
-           staging_conch admin credential revoke "$credential_id"
-           [[ $(credential_state) == revoked ]]
-         fi
-       done 3<<<"$entries"
-     fi
-
-     ai_id=$(jq -er '.ai_admin.principal_id' <<<"$targets")
-     ai_name=$(jq -er '.ai_admin.name' <<<"$targets")
-     ai_admin_state() {
-       active=$(staging_conch admin principal list --json --kind agent --state active)
-       disabled=$(staging_conch admin principal list --json --kind agent --state disabled)
-       jq -ers --argjson id "$ai_id" --arg name "$ai_name" '
-         select(length == 2 and all(.[]; .principals | type == "array")) |
-         [.[].principals[] | select(.id == $id)] | select(length == 1) | .[0] |
-         select(.kind == "agent" and .name == $name) |
-         if .disabled_at == null then "active"
-         elif .live_credentials == 0 then "disabled"
-         else error("Disabled agent still has live credentials") end
-       ' <<<"$active"$'\n'"$disabled"
-     }
-     ai_state=$(ai_admin_state)
-     if [[ $ai_state == active ]]; then
-       staging_ssh -T "bash -euo pipefail -s -- $ai_id" <<'REMOTE'
-   [[ $(cat /etc/conch/environment) == staging ]]
-   sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd ai-admin revoke --data /var/lib/conch/alpha "$1"
-   REMOTE
-       [[ $(ai_admin_state) == disabled ]]
-     fi
-     (set -o noclobber; printf '%s\n' "$targets" >"$checkpoint")
-   }
-   undo_install() {
-     [[ $live_droplet != gone ]] || return 0
-     staging_ssh -T 'bash -euo pipefail -s' <<'REMOTE'
-   [[ $(cat /etc/conch/environment) == staging ]]
-   for unit in conch-backup@alpha.timer conch-backup@alpha.service conchd@alpha.service; do
-     state=$(systemctl show --property=LoadState --value "$unit")
-     case "$state" in
-       loaded) systemctl stop "$unit" ;;
-       not-found) ;;
-       *) exit 1 ;;
-     esac
-     [[ $(systemctl show --property=ActiveState --value "$unit") == inactive ]]
-   done
-   if [[ $(systemctl show --property=LoadState --value conch-backup@alpha.timer) == loaded ]]; then
-     systemctl disable conch-backup@alpha.timer
-   fi
-   REMOTE
-   }
-
-   probe_bucket() {
-     local reply
-     if reply=$(aws_staging probe list-object-versions --max-keys 1 --no-paginate 2>&1); then
-       jq -e --arg bucket "$staging_bucket" '.Name == $bucket' <<<"$reply" >/dev/null ||
-         die "Bucket response did not identify $staging_bucket"
-       printf 'present\n'
-     elif [[ $reply == 'An error occurred (NoSuchBucket) when calling the ListObjectVersions operation: '* &&
-             $reply != *$'\n'* ]]; then
-       printf 'gone\n'
-     else
-       die "Bucket lookup failed for $staging_bucket at $ep: $reply"
-     fi
-   }
-   ensure_probe() {
-     load_space
-     if ! recorded '.spaces_keys.probe'; then
-       create_spaces_key probe 'bucket=;permission=fullaccess'
-     fi
-   }
-   list_space_entries() {
-     local role=$1
-     aws_staging "$role" list-object-versions --no-paginate |
-       jq -ce --arg bucket "$staging_bucket" '
-         def clean: type == "string" and length > 0 and all(explode[]; . >= 32 and . != 127);
-         select(type == "object" and .Name == $bucket and .IsTruncated == false and
-                (.CommonPrefixes // []) == [] and
-                ((.Versions // []) | type == "array") and ((.DeleteMarkers // []) | type == "array")) |
-         ((.Versions // []) + (.DeleteMarkers // [])) |
-         select(all(.[]; (.Key | clean and startswith("staging/")) and (.VersionId | clean)))
-       ' >"$attempt/space-versions.json"
-     aws_staging "$role" list-multipart-uploads --no-paginate |
-       jq -ce --arg bucket "$staging_bucket" '
-         def clean: type == "string" and length > 0 and all(explode[]; . >= 32 and . != 127);
-         select(type == "object" and .Bucket == $bucket and .IsTruncated == false and
-                (.CommonPrefixes // []) == [] and ((.Uploads // []) | type == "array")) |
-         (.Uploads // []) |
-         select(all(.[]; (.Key | clean and startswith("staging/")) and (.UploadId | clean)))
-       ' >"$attempt/space-uploads.json"
-   }
-   require_empty_space() {
-     list_space_entries "$1"
-     jq -es 'length == 2 and all(.[]; . == [])' \
-       "$attempt/space-versions.json" "$attempt/space-uploads.json" >/dev/null
-   }
-   drain_space() {
-     local entry key version upload entries
-     list_space_entries backup
-     entries=$(jq -c '.[]' "$attempt/space-versions.json")
-     if [[ -n $entries ]]; then
-       while IFS= read -r -u 3 entry; do
-         key=$(jq -er '.Key' <<<"$entry")
-         version=$(jq -er '.VersionId' <<<"$entry")
-         aws_staging backup delete-object --key="$key" --version-id="$version"
-       done 3<<<"$entries"
-     fi
-     entries=$(jq -c '.[]' "$attempt/space-uploads.json")
-     if [[ -n $entries ]]; then
-       while IFS= read -r -u 3 entry; do
-         key=$(jq -er '.Key' <<<"$entry")
-         upload=$(jq -er '.UploadId' <<<"$entry")
-         aws_staging backup abort-multipart-upload --key="$key" --upload-id="$upload"
-       done 3<<<"$entries"
-     fi
-     require_empty_space backup
-     record_update '.space.drained = true'
-   }
-   undo_keys() {
-     local state bucket_state
-     load_space
-     state=$(lookup_spaces_key backup)
-     if [[ $state == gone ]]; then
-       [[ $mode == teardown-resume ]]
-       jq -e '.space.drained == true or .space.removed == true' "$record" >/dev/null
-     else
-       ensure_probe
-       bucket_state=$(probe_bucket)
-       present_or_resume "$bucket_state"
-       if [[ $bucket_state == present ]]; then
-         drain_space
-       else
-         record_update '.space.removed = true'
-       fi
-     fi
-     revoke_spaces_key backup
-   }
-   undo_space() {
-     local state role
-     load_space
-     if jq -e '.space.create_started == true and .space.removed != true' "$record" >/dev/null; then
-       ensure_probe
-       state=$(probe_bucket)
-       if [[ $state == present ]]; then
-         jq -e '.space.created == true' "$record" >/dev/null ||
-           die "Confirm the successful create receipt for $staging_bucket before deleting it"
-         require_empty_space probe
-         aws_staging probe delete-bucket
-         [[ $(probe_bucket) == gone ]]
-       elif jq -e '.space.created == true' "$record" >/dev/null; then
-         present_or_resume "$state"
-       fi
-       record_update '.space.removed = true'
-     elif recorded '.spaces_keys.probe'; then
-       state=$(lookup_spaces_key probe)
-       if [[ $state != gone ]]; then [[ $(probe_bucket) == gone ]]; fi
-     fi
-     for role in setup probe; do
-       if recorded ".spaces_keys.$role"; then revoke_spaces_key "$role"; fi
-     done
-   }
-   undo_dns() {
-     local name live id
-     check_zones
-     do_staging compute domain records list "$zone" -o json >"$attempt/staging-dns-before.json"
-     jq -e 'type == "array"' "$attempt/staging-dns-before.json" >/dev/null
-     for name in turn livekit alpha; do
-       recorded ".dns.$name" || continue
-       live=$(lookup_dns "$name")
-       present_or_resume "$live"
-       if [[ $live != gone ]]; then
-         id=$(jq -er --arg name "$name" '.dns[$name]' "$record")
-         do_staging compute domain records delete "$zone" "$id"
-         [[ $(lookup_dns "$name") == gone ]]
-       fi
-     done
-     do_staging compute domain records list "$zone" -o json |
-       jq -eS 'select(type == "array") | sort_by(.id)' >"$attempt/staging-dns-after.json"
-     jq -eS --slurpfile p "$record" '
-       ($p[0].dns | [.[]]) as $ids |
-       map(select(.id as $id | $ids | index($id) == null)) | sort_by(.id)
-     ' "$attempt/staging-dns-before.json" >"$attempt/staging-dns-expected.json"
-     diff -u "$attempt/staging-dns-expected.json" "$attempt/staging-dns-after.json"
-   }
-   delete_compute() {
-     local lookup=$1 id=$2 resource=$3 live
-     live=$("$lookup")
-     present_or_resume "$live"
-     if [[ $live != gone ]]; then
-       do_staging compute "$resource" delete "$id"
-       [[ $("$lookup") == gone ]]
-     fi
-   }
-   undo_firewall() {
-     delete_compute lookup_firewall "$(jq -er '.firewall.id' "$record")" firewall
-   }
-   undo_droplet() {
-     if ((droplet_id)); then delete_compute lookup_droplet "$droplet_id" droplet; fi
-     if recorded '.ssh_key'; then
-       delete_compute lookup_ssh_key "$(jq -er '.ssh_key.id' "$record")" ssh-key
-     fi
-   }
-
-   reverse_stages=$(jq -nr --argjson stages "$stages" '$stages | reverse[]')
-   while IFS= read -r -u 3 stage; do
-     if has_stage "$stage"; then
-       printf 'Teardown: %s\n' "$stage"
-       case "$stage" in
-         smoke) printf 'Smoke results preserved for the walkthrough.\n' ;;
-         snapshot) check_snapshot "$work/production-baseline" ;;
-         *) "undo_$stage" ;;
-       esac
-     else
-       printf 'Skipping %s: stage never completed.\n' "$stage"
-       # Compensate only for recorded effects of the interrupted stage.
-       case "$stage" in
-         credentials) if recorded '.ai_admin'; then undo_credentials; fi ;;
-         install) if recorded '.install_started'; then undo_install; fi ;;
-         keys) if recorded '.spaces_keys.backup'; then undo_keys; fi ;;
-         space) if recorded '.space'; then undo_space; fi ;;
-         dns) if jq -e '.dns | length > 0' "$record" >/dev/null; then undo_dns; fi ;;
-         firewall) if recorded '.firewall'; then undo_firewall; fi ;;
-         droplet) if recorded '.ssh_key' || ((droplet_id)); then undo_droplet; fi ;;
-       esac
-     fi
-   done 3<<<"$reverse_stages"
-   ```
-
-3. Compare production with the original pre-teardown snapshot. In a shared Compute team the expected droplet inventory removes exactly the recorded staging ID, if one was created. A separate production team must have an identical inventory. Preserve both raw diffs and the earlier pre-provision baseline.
-
-   ```bash
-   check_team do_production production
-   check_snapshot "$before"
-   after=$attempt/production-after
-   snapshot_production "$after"
-   for inventory in dns droplets; do
-     diff -u "$before/$inventory.json" "$after/$inventory.json" |
-       tee "$attempt/production-$inventory.diff" || [[ ${PIPESTATUS[*]} == '1 0' ]]
-   done
-   [[ ! -s $attempt/production-dns.diff ]]
-   jq -eS --argjson id "$droplet_id" --slurpfile p "$record" '
-     if $id != 0 and $p[0].team_layout == "shared" then
-       select(([.[] | select(.id == $id)] | length) == 1) | map(select(.id != $id))
-     else
-       select(all(.[]; .id != $id))
-     end
-   ' "$before/droplets.json" >"$attempt/production-droplets-expected.json"
-   diff -u "$attempt/production-droplets-expected.json" "$after/droplets.json"
-   ```
-
-   Verify production `/healthz` and the latest successful off-site backup as in [§8](#8-backups). Match the production Space in its control panel to the bucket and endpoint already saved under `.production_space`. Sign out of the staging clients and remove the staging MCP entry and synthetic archives. Revoke the two run-specific staging API tokens after matching them to their configurations. Remove the staging Compute context, the staging Spaces doctl config, recorded staging SSH key pair, `known_hosts-staging`, `server-staging.env` and the private staging credential files and logins. Archive the provision record, snapshots and walkthrough evidence before another run. If interrupted during workstation cleanup, use the completed cloud checks and production diffs from the saved attempt to identify the remaining local files and tokens.
+Sign out of the staging clients and remove the staging MCP entry and synthetic archives. Match the two run-specific staging API tokens to their configurations before revoking them. Remove the staging Compute context, staging Spaces doctl config, recorded staging SSH key pair, `known_hosts-staging`, `server-staging.env` and the private staging credential files and logins. Preserve the non-secret provision record, snapshots and walkthrough evidence before another run. If local cleanup is interrupted, use the completed cloud checks and saved diffs to identify the remaining staging files and tokens.
 
 ### Staging walkthrough evidence
 
-Fill this in on the workstation during the authorized run. Keep secrets, setup links, authenticator material and raw client output out of the record.
+Fill this in during the authorized run. Keep secrets, setup links, authenticator material and raw client output out of the record.
 
 ```text
 Authorization, shared DNS acceptance if applicable, operator and UTC run window:
@@ -2388,7 +1450,7 @@ Droplet, firewall, storage and credential removal checks:
 Production health and backup checks:
 ```
 
-For promotion, append a reviewed [v1 smoke record](../pkg/schema/testdata/release-evidence-smoke.v1.json) under `releases/evidence/<tag>/NN-smoke.json` using [§11's digest and chain rules](#promotion-evidence). Keep the DM, share, reconnect and teardown outcomes in the walkthrough. If this run used the upgrade path, record the deployment journal outcome as in §11. The first-install commands in §3 create no upgrade journal entry.
+For promotion, append a reviewed [v1 smoke record](../pkg/schema/testdata/release-evidence-smoke.v1.json) under `releases/evidence/<tag>/NN-smoke.json` using [§11's digest and chain rules](#promotion-evidence). Keep the DM, share, reconnect and teardown outcomes in the walkthrough. Record the deployment journal outcome if the run used the upgrade path. The first install in §3 creates no upgrade journal entry.
 
 ## A member who forgot their password
 

@@ -24,6 +24,7 @@ test:
 	$(GO) test ./...
 
 lint:
+	shellcheck -x ops/conch-staging scripts/conch-staging-test.sh
 	@./scripts/lint-version.sh $(LINT)
 	$(LINT) run
 
