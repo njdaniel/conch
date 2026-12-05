@@ -804,6 +804,13 @@ jobs:
             echo "have:"; echo "$have"; exit 1
           fi
           if [ -n "$(find dist -mindepth 1 ! -type f)" ]; then echo "dist holds a non-file"; find dist; exit 1; fi
+          # GitHub replaces ~ in release asset names with dots (#2506).
+          # Rename the file before checksumming and attesting it. The Debian
+          # Version inside the package keeps its tilde for pre-release ordering.
+          release_deb=${debs//\~/.}
+          if [ "$debs" != "$release_deb" ]; then
+            mv -- "dist/$debs" "dist/$release_deb"
+          fi
           # One checksums.txt, over the binaries, both installers and the APK, in the form
           # `sha256sum -c` takes from the directory the files are in.
           (cd dist && sha256sum -- * > ../checksums.txt && mv ../checksums.txt checksums.txt && sha256sum -c checksums.txt)
