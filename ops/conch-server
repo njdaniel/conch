@@ -482,12 +482,17 @@ verified_release_sha256() (
     "$gh_cmd" release download "$tag" --repo "$release_repo" --pattern "$asset" --dir "$verify_dir" >&2 ||
         die "could not download $asset with gh"
     [[ -f $verify_dir/$asset && ! -L $verify_dir/$asset ]] || die "gh did not download $asset"
-    "$gh_cmd" attestation verify "$verify_dir/$asset" --repo "$release_repo" \
-        --signer-workflow "$release_repo/.github/workflows/release.yml" \
-        --source-ref "refs/tags/$tag" >&2 || die "could not verify the release attestation for $asset"
     digest=$(sha256sum <"$verify_dir/$asset") || die "could not hash $asset"
     digest=${digest%% *}
     [[ $digest =~ ^[0-9a-f]{64}$ ]] || die "could not read the SHA-256 of $asset"
+    "$gh_cmd" attestation verify "$verify_dir/$asset" --repo "$release_repo" \
+        --signer-workflow "$release_repo/.github/workflows/release.yml" \
+        --source-ref "refs/tags/$tag" --format json >"$verify_dir/attestation.json" ||
+        die "could not verify the release attestation for $asset"
+    # Both the name and the digest must belong to the same verified subject.
+    jq -e --arg asset "$asset" --arg sha "$digest" '
+        any(.[].verificationResult.statement.subject[]; .name == $asset and .digest.sha256 == $sha)
+    ' "$verify_dir/attestation.json" >/dev/null || die "no verified attestation subject matches $asset and its SHA-256"
     printf '%s\n' "$digest"
 )
 
@@ -497,6 +502,7 @@ cmd_upgrade() {
     valid_tag "$tag" || die "bad tag '$tag'" 2
     read_config
     command -v "$gh_cmd" >/dev/null || die "gh is required for release attestation verification"
+    command -v jq >/dev/null || die "jq is required on the workstation for release attestation verification"
     operator=$(id -un) || die "could not determine the workstation operator"
     valid_deploy_operator "$operator" || die "the workstation login is not a valid deploy operator"
     check_droplet_environment
@@ -510,7 +516,7 @@ cmd_upgrade() {
     droplet_names
     [ "${#names[@]}" -gt 0 ] || die "the droplet lists no instances"
     say "upgrading every instance to $tag, since they share one binary: ${names[*]}"
-    remote -t "$remote_bin/conch-upgrade.sh" --verified-sha256 "$digest" --operator "$operator" "$tag" "${names[@]}"
+    remote -t "$remote_bin/conch-upgrade.sh" --verified-sha256 "$digest" --verified-by workstation --operator "$operator" "$tag" "${names[@]}"
 }
 
 cmd_sync() {

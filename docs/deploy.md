@@ -146,7 +146,7 @@ Later, `conch-server` keeps `/opt/conch/bin` matched to the tag the droplet runs
 
 ## 3. Install conchd
 
-Release assets are named `conchd_<tag>_<os>_<arch>` and have the web client built in. Before a first install, use the deployment workstation’s GitHub CLI to verify the Linux executable for the droplet’s architecture. Authenticate to `github.com` with an account that can read the repository’s release assets and attestations. The repository, signer workflow and source tag match the pins used by the release workflow’s publish job.
+Release assets are named `conchd_<tag>_<os>_<arch>` and have the web client built in. Before a first install, use `gh` and `jq` on the deployment workstation to verify the Linux executable for the droplet’s architecture. Authenticate to `github.com` with an account that can read the repository’s release assets and attestations. The repository, signer workflow and source tag match the pins used by the release workflow’s publish job. Check that the verified attestation contains a subject with both the expected asset filename and its SHA-256.
 
 ```sh
 (
@@ -159,10 +159,15 @@ Release assets are named `conchd_<tag>_<os>_<arch>` and have the web client buil
   cd "$work"
   export GH_HOST=github.com
   gh release download "$tag" --repo njdaniel/conch --pattern "$asset"
+  digest=$(sha256sum <"$asset")
+  digest=${digest%% *}
   gh attestation verify "$asset" --repo njdaniel/conch \
     --signer-workflow njdaniel/conch/.github/workflows/release.yml \
-    --source-ref "refs/tags/$tag"
-  sha256sum <"$asset"
+    --source-ref "refs/tags/$tag" --format json |
+    jq -e --arg asset "$asset" --arg sha "$digest" '
+      any(.[].verificationResult.statement.subject[]; .name == $asset and .digest.sha256 == $sha)
+    ' >/dev/null
+  printf '%s\n' "$digest"
 )
 ```
 
@@ -678,22 +683,26 @@ messages before editing or removing them. Rollback uses the pre-upgrade
 backup described below, which restores the previous IDs. Reload DM clients
 after rollback as well.
 
-Run `conch-server --env production upgrade <tag>` from the deployment workstation. It checks the pinned droplet and its environment marker, reads its CPU architecture, and names every instance because they share one executable. If the droplet’s upgrade script predates attestation verification, run `conch-server --env production sync --scripts-ref <reviewed-ref>` with a trusted ref containing the updated scripts first.
+Run `conch-server --env production upgrade <tag>` from the deployment workstation. It checks the pinned droplet and its environment marker, reads its CPU architecture, and names every instance because they share one executable. If the droplet’s upgrade script predates `--verified-by`, run `conch-server --env production sync --scripts-ref <reviewed-ref>` with a trusted ref containing the updated scripts first.
 
-1. The workstation uses its authenticated `gh` to download the exact Linux asset into a mode-0700 temporary directory. It verifies the attestation with the repository, signer workflow and tag pins from step 3, then hashes the verified file. GitHub credentials and verification tools stay on the workstation.
+1. The workstation uses its authenticated `gh` to download the exact Linux asset into a mode-0700 temporary directory. It verifies the attestation with the repository, signer workflow and tag pins from step 3, then uses `jq` to require a verified subject with the expected asset name and the downloaded file’s SHA-256. GitHub credentials and verification tools stay on the workstation.
 2. The droplet downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`. It requires the executable to match both the listed checksum and the attestation-verified digest before installing to `/opt/conch/releases/<tag>/`, taking backups or changing any service or pointer.
 3. It takes a pre-upgrade backup for each instance and verifies **every** backup **before stopping anything**. The archive must be a regular file named `pre-upgrade-<tag>-<instance>-<time>.tar.gz` in `/var/backups/conch/<instance>/`. The `conch-backup` user verifies the archive against its `.sha256` and rejects symlinks for both files.
 4. It records each instance’s schema version (`PRAGMA user_version`) and rollback information in `/opt/conch/state/<instance>`, stops the instances, repoints `/opt/conch/current` and starts them. Rollback parses the per-instance record, validating each key and value before stopping services.
 5. It checks that each `/healthz` answers `ok` and reports the tag. A failed health check prints the rollback command.
 
-For a direct upgrade on the droplet, verify the asset on the workstation as in step 3 and supply the resulting digest. Name **every** instance.
+Before running a direct upgrade on the droplet, verify the target asset’s attestation yourself on the workstation using step 3. Use the tag and Linux architecture you intend to deploy, then enter the SHA-256 printed by that verification. Name **every** instance.
 
 ```sh
 read -r -p 'Attestation-verified SHA-256: ' verified_sha
 /opt/conch/bin/conch-upgrade.sh --verified-sha256 "$verified_sha" v0.2.0 alpha
 ```
 
-The droplet appends one JSON line per instance to the root-owned, mode-0600 `/opt/conch/state/deploys.jsonl`. Each line includes the environment, instance, from and to tags, destination executable SHA-256, schema versions, backup filename and verified SHA-256, health status and version, operator login, and UTC timestamp. The `result` is `upgraded`, `failed` or `rolled_back`. Failures after the upgrade’s verification checks are recorded with `null` for measurements the attempt did not reach. A rejected download or attestation leaves the droplet unchanged. The workstation supplies its system login as the operator. Direct commands use the sudo caller or current login, and direct upgrades accept `--operator <login>`. The `verified_by` value is `github-attestation` for upgrades. Rollback records the hash of the previously installed executable and uses `null` for `verified_by`. Rollback preserves earlier lines.
+The droplet appends one JSON line per instance to the root-owned, mode-0600 `/opt/conch/state/deploys.jsonl`. Each line includes the environment, instance, from and to tags, destination executable SHA-256, schema versions, backup filename and verified SHA-256, health status and version, operator login, and UTC timestamp. The `result` is `ok`, `failed` or `rolled_back`. Failures after the upgrade’s verification checks are recorded with `null` for measurements the attempt did not reach. A rejected download or attestation leaves the droplet unchanged.
+
+`conch-server` supplies the workstation’s system login as the operator and passes `--verified-by workstation`. Direct commands use the sudo caller or current login, and direct upgrades accept `--operator <login>` and default to `verified_by: operator-supplied`. Rollback records the hash of the previously installed executable, uses `null` for `verified_by` and preserves earlier lines.
+
+If the journal cannot be opened, rollback warns and proceeds without recording the attempt. If an append fails after an instance has restarted, the script warns, continues restarting and checking the remaining instances, and exits non-zero at the end.
 
 **Rollback without a migration** (the schema version is unchanged): `conch-upgrade.sh --rollback alpha` repoints `current` at the previous release and restarts. The data is kept as it is, including what was written since the upgrade.
 

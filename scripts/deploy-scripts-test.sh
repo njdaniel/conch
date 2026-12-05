@@ -694,9 +694,14 @@ if upgrade_script --verified-sha256 "$upgrade_sha" --operator 'bad"name' v0.0.2 
     fail "the upgrade accepted an operator who could inject JSON"
 fi
 grep -q 'invalid deploying operator' "$work/bad.out" || fail "bad operator: wrong reason: $(cat "$work/bad.out")"
+if upgrade_script --verified-sha256 "$upgrade_sha" --verified-by 'other"verifier' v0.0.2 beta >"$work/bad.out" 2>&1; then
+    fail "the upgrade accepted an unknown verifier"
+fi
+grep -q -- '--verified-by must be workstation or operator-supplied' "$work/bad.out" ||
+    fail "bad verifier: wrong reason: $(cat "$work/bad.out")"
 [ ! -e "$opt/releases/v0.0.2" ] && [ ! -e "$opt/state" ] && [ ! -e "$work/upbackups" ] &&
     [ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] || fail "unverified upgrade arguments changed the droplet"
-ok "upgrade: missing or malformed attestation digest and unsafe operator refused before deployment"
+ok "upgrade: missing or malformed attestation digest, unsafe operator and unknown verifier refused before deployment"
 
 # A pre-upgrade backup that is missing, or does not match its .sha256, stops
 # the upgrade before any instance is stopped, and the error says what to do.
@@ -711,20 +716,39 @@ cat >"$work/badsum.sh" <<STANDIN
 # stand-in for conch-backup.sh whose archive does not match its .sha256
 mkdir -p "$work/upbackups/beta"
 printf 'not an archive' >"$badsum_archive"
-echo "0000000000000000000000000000000000000000000000000000000000000000  \$(basename "$badsum_archive")" >"$badsum_archive.sha256"
+printf '%s  %s\n' "\${CONCH_TEST_BACKUP_DIGEST:-0000000000000000000000000000000000000000000000000000000000000000}" "\$(basename "$badsum_archive")" >"$badsum_archive.sha256"
 echo "conch-backup: wrote $badsum_archive (14 bytes)"
 STANDIN
 chmod +x "$work/nobackup.sh" "$work/badsum.sh"
+# Simulate the unprivileged backup check returning a successful but malformed digest.
+mkdir "$work/bad-digest-tools"
+cat >"$work/bad-digest-tools/sha256sum" <<'STANDIN'
+#!/usr/bin/env bash
+if [ /proc/$$/fd/0 -ef "$CONCH_TEST_BAD_DIGEST_ARCHIVE" ]; then
+    printf '%s  -\n' "$CONCH_TEST_BACKUP_DIGEST"
+else
+    exec "$CONCH_TEST_REAL_SHA256SUM" "$@"
+fi
+STANDIN
+chmod +x "$work/bad-digest-tools/sha256sum"
 bpid=$(cat "$work/pids/beta")
-for stand_in in nobackup badsum; do
+for stand_in in nobackup badsum malformed; do
     calls=$(wc -l <"$work/systemctl.calls")
-    if CONCH_BACKUP_SCRIPT=$work/$stand_in.sh up v0.0.2 beta >"$work/$stand_in.out" 2>&1; then
+    case $stand_in in
+        nobackup) backup_fixture=nobackup; reason='named no archive, which is not' ;;
+        badsum) backup_fixture=badsum; reason='does not match its .sha256' ;;
+        malformed) backup_fixture=badsum; reason='returned an invalid SHA-256' ;;
+    esac
+    backup_path=$PATH backup_digest=""
+    if [ "$stand_in" = malformed ]; then
+        backup_path=$work/bad-digest-tools:$PATH
+        backup_digest='bad"digest'
+    fi
+    if CONCH_TEST_REAL_SHA256SUM=$(command -v sha256sum) CONCH_TEST_BAD_DIGEST_ARCHIVE=$badsum_archive \
+        CONCH_TEST_BACKUP_DIGEST=$backup_digest PATH=$backup_path CONCH_BACKUP_SCRIPT=$work/$backup_fixture.sh \
+        up v0.0.2 beta >"$work/$stand_in.out" 2>&1; then
         fail "$stand_in: an upgrade without a good pre-upgrade backup went ahead"
     fi
-    case $stand_in in
-        nobackup) reason='named no archive, which is not' ;;
-        badsum) reason='does not match its .sha256' ;;
-    esac
     grep -q "$reason" "$work/$stand_in.out" || fail "$stand_in: wrong reason: $(cat "$work/$stand_in.out")"
     grep -q 'Nothing was stopped' "$work/$stand_in.out" && grep -q 'run this upgrade again' "$work/$stand_in.out" ||
         fail "$stand_in: the error does not say what to do: $(cat "$work/$stand_in.out")"
@@ -735,13 +759,13 @@ for stand_in in nobackup badsum; do
 done
 rm -f "$badsum_archive" "$badsum_archive.sha256"
 jq -es --arg sha "$upgrade_sha" --arg bad "${badsum_archive##*/}" '
-    length == 2 and all(.[]; .result == "failed" and .instance == "beta" and .environment == "production"
+    length == 3 and all(.[]; .result == "failed" and .instance == "beta" and .environment == "production"
         and .from_tag == "v0.0.1" and .to_tag == "v0.0.2" and .executable_sha256 == $sha
-        and .operator == "deploy.tester" and .verified_by == "github-attestation"
+        and .operator == "deploy.tester" and .verified_by == "operator-supplied"
         and .backup_sha256 == null and .schema_after == null and .healthz == null)
-    and .[0].backup_filename == null and .[1].backup_filename == $bad
+    and map(.backup_filename) == [null, $bad, $bad]
 ' "$journal" >/dev/null || fail "the failed backup attempts were not recorded correctly: $(cat "$journal")"
-ok "upgrade: a missing or corrupt pre-upgrade backup records a failure before anything is stopped"
+ok "upgrade: missing and corrupt pre-upgrade backups and malformed backup digests record failures before anything is stopped"
 
 # The archive path comes from the conch-backup user, who can write anything
 # there and a matching .sha256 beside it. A path that is not exactly this
@@ -827,6 +851,22 @@ CONCH_DATA_ROOT=$up_data CONCH_BACKUP_DIR=$work/upbackups "$deploy/conch-backup.
     fail "a nightly backup of beta failed"
 [ -e "$work/upbackups/beta/pre-upgrade-v0.0.0-beta-19990102T000000Z.tar.gz" ] || fail "the nightly retention removed a pre-upgrade backup"
 ok "pre-upgrade backup: its own name, kept by count, untouched by the nightly retention"
+
+cp "$pre.sha256" "$work/valid-pre-upgrade.sha256"
+printf '%s  %s\n' 'bad"digest' "${pre##*/}" >"$pre.sha256"
+calls=$(wc -l <"$work/systemctl.calls")
+if CONCH_TEST_REAL_SHA256SUM=$(command -v sha256sum) CONCH_TEST_BAD_DIGEST_ARCHIVE=$pre \
+    CONCH_TEST_BACKUP_DIGEST='bad"digest' PATH=$work/bad-digest-tools:$PATH \
+    up --rollback beta >"$work/rb-bad-digest.out" 2>&1; then
+    fail "a rollback went ahead with a malformed backup digest"
+fi
+mv "$work/valid-pre-upgrade.sha256" "$pre.sha256"
+grep -q 'returned an invalid SHA-256. Nothing was stopped' "$work/rb-bad-digest.out" ||
+    fail "rollback with a malformed digest: $(cat "$work/rb-bad-digest.out")"
+[ "$(wc -l <"$work/systemctl.calls")" = "$calls" ] && [ "$(version)" = v0.0.2 ] || fail "the malformed digest interrupted service"
+tail -n 1 "$journal" | jq -e '.instance == "beta" and .result == "failed" and .backup_sha256 == null' >/dev/null ||
+    fail "the rollback did not record a failure for the malformed digest"
+ok "rollback: a malformed backup digest records a failure before anything is stopped"
 
 # The rollback record is parsed, never sourced: a line it does not write, a
 # value that is not what the upgrade wrote, or a key twice is refused before
@@ -1514,7 +1554,7 @@ beta_schema=$(sqlite3 "$up_data/beta/conch.db" 'PRAGMA user_version')
 delta_schema=$(sqlite3 "$up_data/delta/conch.db" 'PRAGMA user_version')
 previous_sha=$(sha256sum <"$opt/current/conchd")
 previous_sha=${previous_sha%% *}
-up v0.0.2 beta delta >"$work/up-two.out" 2>&1 || fail "the upgrade of beta and delta failed: $(cat "$work/up-two.out")"
+up --verified-by workstation v0.0.2 beta delta >"$work/up-two.out" 2>&1 || fail "the upgrade of beta and delta failed: $(cat "$work/up-two.out")"
 [ "$(version)" = v0.0.2 ] && [ "$(dversion)" = v0.0.2 ] || fail "after the upgrade of two: beta $(version), delta $(dversion)"
 [ "$(wc -l <"$journal")" = "$((history_lines + 2))" ] || fail "upgrading two instances did not append two records"
 for i in beta delta; do
@@ -1527,7 +1567,7 @@ for i in beta delta; do
         --arg backup_sha "${digest%% *}" --argjson before "$schema_before" --argjson after "$schema_after" '
         map(select(.instance == $instance)) | length == 1 and (.[0] |
             .environment == "production" and .from_tag == "v0.0.1" and .to_tag == "v0.0.2"
-            and .result == "upgraded" and .verified_by == "github-attestation" and .operator == "deploy.tester"
+            and .result == "ok" and .verified_by == "workstation" and .operator == "deploy.tester"
             and .executable_sha256 == $sha and .schema_before == $before and .schema_after == $after
             and .backup_filename == $backup and .backup_sha256 == $backup_sha
             and .healthz == {status: "ok", version: "v0.0.2"}
@@ -1546,6 +1586,44 @@ tail -n 2 "$journal" | jq -es --arg sha "$previous_sha" '
         and .healthz == {status: "ok", version: "v0.0.1"})
 ' >/dev/null || fail "bad rollback records: $(tail -n 2 "$journal")"
 ok "conch-upgrade: two instances upgraded and rolled back together, with measured deployment records appended"
+
+# Fail the first append after all instances have stopped. The next instance
+# must still restart, pass its health check and record its own outcome.
+mkdir "$work/fail-append-tools"
+cat >"$work/fail-append-tools/dd" <<'STANDIN'
+#!/usr/bin/env bash
+if [ -e "$CONCH_TEST_FAIL_APPEND" ]; then
+    rm -- "$CONCH_TEST_FAIL_APPEND"
+    exit 1
+fi
+exec "$CONCH_TEST_REAL_DD" "$@"
+STANDIN
+chmod +x "$work/fail-append-tools/dd"
+touch "$work/fail-next-append"
+status=0
+CONCH_TEST_REAL_DD=$(command -v dd) CONCH_TEST_FAIL_APPEND=$work/fail-next-append PATH=$work/fail-append-tools:$PATH \
+    up --verified-by operator-supplied v0.0.2 beta delta >"$work/up-append-fail.out" 2>&1 || status=$?
+[ "$status" -eq 1 ] || fail "append failure: expected exit 1, got $status: $(cat "$work/up-append-fail.out")"
+grep -q 'WARNING: could not record ok for beta' "$work/up-append-fail.out" || fail "the failed append did not warn"
+[ "$(version)" = v0.0.2 ] && [ "$(dversion)" = v0.0.2 ] || fail "the failed append interrupted the restarts"
+[ "$(wc -l <"$journal")" = "$((history_lines + 5))" ] && tail -n 1 "$journal" | jq -e '
+    .instance == "delta" and .result == "ok" and .verified_by == "operator-supplied"
+    and .healthz == {status: "ok", version: "v0.0.2"}
+' >/dev/null || fail "the failed append interrupted later health checks or recorded the wrong outcome"
+ok "conch-upgrade: a failed journal append warns and exits non-zero after both instances are healthy"
+
+# Rollback must work when the journal cannot be opened safely.
+mv "$journal" "$work/saved-journal"
+cp "$work/saved-journal" "$work/deploys-before-unavailable"
+ln -s "$work/saved-journal" "$journal"
+up --rollback beta delta >"$work/rb-no-journal.out" 2>&1 || fail "rollback with an unavailable journal failed: $(cat "$work/rb-no-journal.out")"
+grep -q 'WARNING: deployment journal unavailable' "$work/rb-no-journal.out" || fail "rollback did not warn about the unavailable journal"
+[ "$(version)" = v0.0.1 ] && [ "$(dversion)" = v0.0.1 ] || fail "rollback with an unavailable journal did not restart both instances"
+cmp -s "$work/saved-journal" "$work/deploys-before-unavailable" || fail "rollback appended through the journal symlink"
+rm "$journal"
+mv "$work/saved-journal" "$journal"
+ok "conch-upgrade: an unavailable journal warns and both instances roll back"
+
 CONCH_DATA_ROOT=$up_data CONCH_BACKUP_DIR=$work/upbackups "$deploy/conch-backup.sh" delta --local-only >/dev/null 2>&1 ||
     fail "a backup of delta failed"
 typed delta "$work/remove-instance" delta >"$work/rm-delta-normal.out" 2>&1 && fail "delta, a normal server, was removed without --force-normal"
@@ -1650,10 +1728,10 @@ set -euo pipefail
 w=$CONCH_TEST_WORK
 mode=${CONCH_TEST_GH_MODE:-ok}
 printf '%s\n' "$*" >>"$w/gh.calls"
-[[ $# -eq 9 && $4 = --repo && $5 = njdaniel/conch && $GH_HOST = github.com ]] || exit 9
+[[ $4 = --repo && $5 = njdaniel/conch && $GH_HOST = github.com ]] || exit 9
 case "$1 $2" in
     "release download")
-        [[ $3 = v0.0.9 && $6 = --pattern && $7 = "conchd_${3}_linux_"* && $8 = --dir ]] || exit 9
+        [[ $# -eq 9 && $3 = v0.0.9 && $6 = --pattern && $7 = "conchd_${3}_linux_"* && $8 = --dir ]] || exit 9
         [ "$(stat -c %a -- "$9")" = 700 ] || exit 9
         printf '%s\n' "$9" >>"$w/gh.dirs"
         file=$w/bin/conchd-v0.0.2
@@ -1661,7 +1739,7 @@ case "$1 $2" in
         cp -- "$file" "$9/$7"
         ;;
     "attestation verify")
-        [[ $6 = --signer-workflow && $8 = --source-ref ]] || exit 9
+        [[ $# -eq 11 && $6 = --signer-workflow && $8 = --source-ref && ${10} = --format && ${11} = json ]] || exit 9
         signer=njdaniel/conch/.github/workflows/release.yml
         ref=refs/tags/v0.0.9
         case "$mode" in
@@ -1669,7 +1747,17 @@ case "$1 $2" in
             wrong-ref) ref=refs/tags/v0.0.8 ;;
             unavailable) exit 1 ;;
         esac
-        [[ $7 = "$signer" && $9 = "$ref" ]] && cmp -s -- "$3" "$w/bin/conchd-v0.0.2"
+        [[ $7 = "$signer" && $9 = "$ref" ]] && cmp -s -- "$3" "$w/bin/conchd-v0.0.2" || exit 1
+        asset=${3##*/}
+        subject=$asset
+        digest=$(sha256sum <"$3")
+        if [ "$mode" = wrong-subject ]; then subject=other-"$asset"; fi
+        jq -n --arg subject "$subject" --arg asset "$asset" --arg sha "${digest%% *}" '
+            [{verificationResult: {statement: {subject: [
+                {name: $asset, digest: {sha256: ("0" * 64)}},
+                {name: $subject, digest: {sha256: $sha}}
+            ]}}}]
+        '
         ;;
     *) exit 9 ;;
 esac
@@ -1927,13 +2015,14 @@ no_deployment_changes() {
         fail "a verification refusal changed the droplet: $(cat "$work/cs-up.out")"
 }
 
-for mode in wrong-workflow wrong-ref unavailable altered missing-gh; do
+for mode in wrong-workflow wrong-ref unavailable altered wrong-subject missing-gh; do
     : >"$work/ssh.calls"
     gh_tool=$sb/gh reason='could not verify the release attestation'
     if [ "$mode" = missing-gh ]; then
         gh_tool=$work/missing-gh
         reason='gh is required'
     fi
+    if [ "$mode" = wrong-subject ]; then reason='no verified attestation subject matches'; fi
     if CS_GH=$gh_tool CONCH_TEST_GH_MODE=$mode cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then
         fail "the upgrade succeeded when verification was refused ($mode)"
     fi
@@ -1944,16 +2033,16 @@ for mode in wrong-workflow wrong-ref unavailable altered missing-gh; do
 done
 grep -qF -- '--repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml --source-ref refs/tags/v0.0.9' \
     "$work/gh.calls" || fail "conch-server did not pin the repo, signer workflow and source tag"
-ok "conch-server: altered asset, wrong signer, wrong source ref, unavailable attestation and missing gh refused before any deploy"
+ok "conch-server: altered asset, wrong signer, wrong source ref, unavailable attestation, wrong subject and missing gh refused before any deploy"
 
 if cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then fail "an upgrade to a release that fails its checksum went ahead"; fi
 grep -q 'does not match checksums.txt' "$work/cs-up.out" || fail "conch-server upgrade v0.0.9: $(cat "$work/cs-up.out")"
 no_deployment_changes
 (cd "$rel/v0.0.9" && sha256sum "./conchd_v0.0.9_linux_$arch" >checksums.txt)
 if cs upgrade v0.0.9 >"$work/cs-up.out" 2>&1; then fail "the altered binary was accepted with its altered checksum"; fi
-grep -qF "conch-upgrade.sh --verified-sha256 $upgrade_sha --operator $(id -un) v0.0.9 alpha beta kappa" "$work/ssh.calls" ||
-    fail "conch-server did not send the verified digest, operator and every instance: $(tail -n 2 "$work/ssh.calls")"
-grep -qF 'does not match the attestation-verified SHA-256' "$work/cs-up.out" ||
+grep -qF "conch-upgrade.sh --verified-sha256 $upgrade_sha --verified-by workstation --operator $(id -un) v0.0.9 alpha beta kappa" "$work/ssh.calls" ||
+    fail "conch-server did not send the verified digest, verifier, operator and every instance: $(tail -n 2 "$work/ssh.calls")"
+grep -qF 'does not match the supplied SHA-256' "$work/cs-up.out" ||
     fail "the mismatching verified digest was refused for the wrong reason: $(cat "$work/cs-up.out")"
 no_deployment_changes
 while IFS= read -r dir; do

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# conch-upgrade.sh --verified-sha256 <sha256> [--operator <login>] <tag> <instance>...
+# conch-upgrade.sh --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...
 # conch-upgrade.sh --rollback <instance>...
 #
 # Upgrade: download conchd_<tag>_linux_<arch> from the GitHub release, check it
@@ -47,6 +47,8 @@
 # archive must be exactly this instance's pre-upgrade backup for that tag, in
 # the backup directory.
 # Deployment outcomes are appended separately to /opt/conch/state/deploys.jsonl.
+# A rollback can proceed if this journal is unavailable. A failed append is
+# reported after the affected instance is healthy and does not stop the restart loop.
 # A download refused by either checksum check leaves no state on the droplet.
 #
 # All instances share one binary, so name every instance on the droplet.
@@ -78,9 +80,10 @@ cd /
 clean() { LC_ALL=C tr -cd '\011\012\040-\176'; }
 
 report_failure() { printf 'conch-upgrade: FAIL: %s\n' "$*" | clean >&2; }
+warn() { printf 'conch-upgrade: WARNING: %s\n' "$*" | clean >&2; }
 fail() { report_failure "$@"; exit 1; }
 usage() {
-    printf 'usage: %s --verified-sha256 <sha256> [--operator <login>] <tag> <instance>...\n       %s --rollback <instance>...\n' "$0" "$0" >&2
+    printf 'usage: %s --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...\n       %s --rollback <instance>...\n' "$0" "$0" >&2
     exit 2
 }
 
@@ -185,7 +188,8 @@ user_version() {
 
 # backup_sha256 <archive>: print the verified digest. As conch-backup, so root
 # opens neither file. Both are regular files and not symlinks, and the .sha256
-# must name this archive with the SHA-256 it has.
+# must name this archive with the SHA-256 it has. Callers validate the
+# returned digest before recording it.
 backup_sha256() {
     [ -n "$1" ] || return 1
     # shellcheck disable=SC2016 # expanded by the inner bash
@@ -246,21 +250,25 @@ read_state() {
     fi
 }
 
-# The journal is separate from the rollback records and only written by the
-# deploying user (root on the droplet). An untrusted file must not redirect
-# an append or claim to represent a deployment.
-open_journal() {
+prepare_state_dir() {
     local mode
     if [ ! -e "$state" ] && [ ! -L "$state" ]; then mkdir -m 0700 -- "$state"; fi
     [[ -d $state && ! -L $state && $(stat -c %u -- "$state") = "$uid" ]] ||
         fail "$state must be a directory owned by the deploying user"
     mode=$(stat -c %a -- "$state")
     (( (8#$mode & 8#022) == 0 )) || fail "$state must not be writable by other users"
+}
+
+# The journal is separate from the rollback records and only written by the
+# deploying user (root on the droplet). An untrusted file must not redirect
+# an append or claim to represent a deployment.
+open_journal() {
+    command -v dd >/dev/null || { report_failure "dd is required to append to $journal"; return 1; }
     if [ -e "$journal" ] || [ -L "$journal" ]; then
         [[ -f $journal && ! -L $journal && $(stat -c '%u:%a:%h' -- "$journal") = "$uid:600:1" ]] ||
-            fail "$journal must be a regular file owned by the deploying user, mode 0600"
+            { report_failure "$journal must be a regular file owned by the deploying user, mode 0600"; return 1; }
     fi
-    (umask 077; : >>"$journal") || fail "could not open $journal for appending"
+    (umask 077; : >>"$journal") || { report_failure "could not open $journal for appending"; return 1; }
 }
 
 # All values are validated or fixed. Unknown measurements are JSON null;
@@ -283,10 +291,14 @@ append_deploy() {
 }
 
 finish_deploy() {
-    append_deploy "$1" "$2" || fail "could not record $2 for $1 in $journal"
+    if [ -n "${pending[$1]:-}" ] && ! append_deploy "$1" "$2"; then
+        warn "could not record $2 for $1 in $journal"
+        journal_append_failed=1
+    fi
     unset "pending[$1]"
 }
 
+# shellcheck disable=SC2317 # invoked by the EXIT trap
 cleanup() {
     local status=$? i
     if [ "$status" -ne 0 ]; then
@@ -312,6 +324,7 @@ check_health() {
 }
 
 rollback=0
+verified_by=""
 operator=${SUDO_USER:-$(id -un)}
 case "$1" in
 --rollback)
@@ -323,11 +336,20 @@ case "$1" in
     valid_sha256 "$2" || fail "--verified-sha256 must be 64 hexadecimal characters"
     expected_sha=${2,,}
     shift 2
-    if [ "$1" = --operator ]; then
+    verified_by="operator-supplied"
+    while [[ $1 = --verified-by || $1 = --operator ]]; do
         [ $# -ge 4 ] || usage
-        operator=$2
+        case "$1" in
+            --verified-by)
+                case "$2" in
+                    workstation | operator-supplied) verified_by=$2 ;;
+                    *) fail "--verified-by must be workstation or operator-supplied" ;;
+                esac
+                ;;
+            --operator) operator=$2 ;;
+        esac
         shift 2
-    fi
+    done
     to_tag=$1
     shift
     valid_tag "$to_tag" || fail "bad tag $to_tag"
@@ -343,7 +365,7 @@ if ! [[ -f $marker && ! -L $marker && $(stat -c '%u:%a' -- "$marker") = 0:644 ]]
     fail "could not verify $marker; see set-environment.sh in docs/deploy.md"
 fi
 case "$environment" in staging | production) ;; *) fail "invalid deployment environment in $marker" ;; esac
-for tool in curl sha256sum sqlite3 setsid flock dd; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+for tool in curl sha256sum sqlite3 setsid flock; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
 # Serialize changes to the shared pointer and rollback state with upgrades,
 # rollbacks, and instance add/remove. The lock itself writes no droplet state.
@@ -353,7 +375,7 @@ flock -n 9 || fail "another deployment or instance change is running"
 validate_names "$@"
 declare -A from_tags=() pending=() backups=() backup_hashes=()
 declare -A schema_before=() schema_after=() health_status=() health_versions=()
-work="" verified_by=""
+work="" journal_append_failed=0
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
@@ -374,8 +396,12 @@ if [ "$rollback" = 1 ]; then
     to_tag=$previous_tag
     executable_sha=$(sha256sum <"$prev/conchd") || fail "could not hash the previous release's executable"
     executable_sha=${executable_sha%% *}
-    open_journal
-    for i in "$@"; do pending[$i]=1; done
+    prepare_state_dir
+    if open_journal; then
+        for i in "$@"; do pending[$i]=1; done
+    else
+        warn "deployment journal unavailable at $journal; continuing rollback without recording it"
+    fi
 
     # Before anything is stopped: which instances need their pre-upgrade
     # backup, and is each of those there and intact? conchd migrates only at
@@ -386,8 +412,12 @@ if [ "$rollback" = 1 ]; then
         read_state "$i"
         now=$(user_version "$i")
         schema_before[$i]=$now
-        digest=$(backup_sha256 "$backup_before") || digest=""
-        if [ -n "$digest" ]; then backup_hashes[$i]=$digest; fi
+        if digest=$(backup_sha256 "$backup_before"); then
+            valid_sha256 "$digest" || fail "the pre-upgrade backup of $i ($backup_before) returned an invalid SHA-256. Nothing was stopped."
+            backup_hashes[$i]=$digest
+        else
+            digest=""
+        fi
         if [ "$now" != "$schema_version_before" ]; then
             [ -n "$digest" ] ||
                 fail "$i needs its pre-upgrade backup ($backup_before), which is missing, is a symlink, or does not match its .sha256. Nothing was stopped. Find that archive (off-site copies are nightly ones, not this one) or restore a nightly backup by hand (docs/deploy.md, \"Restoring for real\")."
@@ -454,7 +484,7 @@ if [ "$rollback" = 1 ]; then
         echo "conch-upgrade: $i is back on $previous_tag"
         rm -f "${state:?}/${i:?}"
     done
-    exit 0
+    exit "$journal_append_failed"
 fi
 
 tag=$to_tag
@@ -475,10 +505,9 @@ want=$(awk -v a="./$asset" -v b="$asset" '$2 == a || $2 == b { print $1 }' "$wor
 have=$(sha256sum <"$work/$asset")
 have=${have%% *}
 [ "$want" = "$have" ] || fail "$asset does not match checksums.txt"
-[ "$expected_sha" = "$have" ] || fail "$asset does not match the attestation-verified SHA-256"
-echo "conch-upgrade: $asset matches checksums.txt and the attestation-verified SHA-256"
+[ "$expected_sha" = "$have" ] || fail "$asset does not match the supplied SHA-256"
+echo "conch-upgrade: $asset matches checksums.txt and the supplied SHA-256"
 executable_sha=$have
-verified_by=github-attestation
 
 release_dir=$opt/releases/$tag
 previous_release=$(readlink -f "$opt/current" 2>/dev/null || true)
@@ -488,7 +517,8 @@ previous_tag=$(basename "$previous_release")
 if ! valid_tag "$previous_tag" || [ "$previous_release" != "$(readlink -f "$opt/releases")/$previous_tag" ]; then
     fail "$opt/current points at $previous_release, which is not a release directory in $opt/releases"
 fi
-open_journal
+prepare_state_dir
+open_journal || exit 1
 for i in "$@"; do
     from_tags[$i]=$previous_tag
     pending[$i]=1
@@ -518,8 +548,11 @@ for i in "$@"; do
     pre_upgrade_path "$b" "$i" "$tag" ||
         fail "the pre-upgrade backup of $i named ${b:-no archive}, which is not $backup_dir/$i/pre-upgrade-$tag-$i-<time>.tar.gz. Nothing was stopped; $tag is unpacked in $release_dir but not in use. Check $backup_dir/$i and the backup (run conch-backup.sh $i --local-only as root), then run this upgrade again."
     backups[$i]=$b
-    backup_hashes[$i]=$(backup_sha256 "$b") ||
+    digest=$(backup_sha256 "$b") ||
         fail "the pre-upgrade backup of $i ($b) is missing, is a symlink, or does not match its .sha256. Nothing was stopped; $tag is unpacked in $release_dir but not in use. Check $backup_dir/$i and the backup (run conch-backup.sh $i --local-only as root), then run this upgrade again."
+    valid_sha256 "$digest" ||
+        fail "the pre-upgrade backup of $i ($b) returned an invalid SHA-256. Nothing was stopped; check the backup, then run this upgrade again."
+    backup_hashes[$i]=$digest
 done
 echo "conch-upgrade: every pre-upgrade backup is there and matches its .sha256"
 
@@ -545,7 +578,8 @@ for i in "$@"; do
     "$systemctl" start "conchd@$i" 9<&-
     check_health "$i" || fail "$i did not report $tag as healthy (reported ${health_versions[$i]:-no version}); roll back with: $0 --rollback $*"
     schema_after[$i]=$(user_version "$i")
-    finish_deploy "$i" upgraded
+    finish_deploy "$i" ok
     echo "conch-upgrade: $i runs $tag (schema version ${schema_after[$i]})"
 done
 echo "conch-upgrade: done. To go back: $0 --rollback $*"
+exit "$journal_append_failed"
