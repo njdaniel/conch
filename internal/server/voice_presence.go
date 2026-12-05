@@ -160,9 +160,6 @@ type voiceSeen struct {
 // p<id>.screen with no p<id> in the room, since which pass.
 type voiceCompanion struct {
 	screen, view bool
-	// screenJoinedAt identifies the listed screen connection when LiveKit
-	// reports its join time.
-	screenJoinedAt time.Time
 	// screenSubscribes is whether the listed p<id>.screen may receive: a
 	// grant or a withdrawal leaves it exactly that (a publish-only companion
 	// stays publish-only).
@@ -170,11 +167,6 @@ type voiceCompanion struct {
 	// orphanSince is the first pass in an unbroken run of passes that listed
 	// the companion with no p<id>; zero when the person is there.
 	orphanSince time.Time
-}
-
-type voiceScreenRemoval struct {
-	seq      uint64
-	joinedAt time.Time
 }
 
 // voiceRoomState is the poller's memory of one stored voice room. All fields
@@ -276,13 +268,11 @@ type voiceRoomState struct {
 	// counts as present, so two quick requests get one token. Guarded by
 	// voicePoller.mu.
 	screenIssued map[int64]time.Time
-	// screenRemoved records the seq and LiveKit join time of the last
-	// confirmed screen removal by principal. A pass that started before the
-	// removal can never restore the stale connection. When either join time
-	// is unknown, the replacement may be omitted for one pass and the room
-	// is marked for a fresh pass. A pass that starts after the removal clears
-	// the marker. Guarded by voicePoller.mu.
-	screenRemoved map[int64]voiceScreenRemoval
+	// screenRemoved records the seq of a confirmed screen companion removal
+	// by principal until a pass starts after it: a pass that began before it
+	// does not write that principal's screen into companions (applyRoom).
+	// Guarded by voicePoller.mu.
+	screenRemoved map[int64]uint64
 	// cameras is the room's camera claims by principal (voice_camera.go,
 	// ADR-015). Like share it is changed only under order as well as
 	// voicePoller.mu, and a claim is made or ended only by someone who also
@@ -1256,9 +1246,9 @@ func sameOccupants(old, next map[int64]voiceSeen, wasStale bool) bool {
 // not added. The transmit rule is told nothing about them on this pass.
 // again keeps the room marked for the next pass. since is the room's eviction
 // count when the pass asked LiveKit: anyone evicted after that is left out,
-// because what the pass saw of them is older than their removal. The same
-// rule applies to a removed screen connection without affecting its parent.
-// A screen that joined later can still be included in this pass.
+// because what the pass saw of them is older than their removal. A screen
+// companion removed after that is left out of the companion memory only
+// (staleScreens below); its parent and the share rule are unaffected.
 // lost names those the pass found no longer entitled.
 //
 // The screen share is judged here too (judgeShareLocked), at the same instant
@@ -1301,17 +1291,28 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 			delete(r.evicted, pid)
 		}
 	}
-	for pid, removal := range r.screenRemoved {
-		if removal.seq <= since {
+	// staleScreens are principals whose screen companion conchd removed after
+	// this pass asked LiveKit (issue #2481). What the pass saw of their
+	// .screen may be the removed connection, or may be a replacement: it
+	// cannot tell which, so it puts neither into r.companions and looks again
+	// at once. The share and camera rules still judge what LiveKit listed;
+	// they order their own withdrawals by seq. A token signed since the
+	// removal keeps counting as present until a pass that began after the
+	// removal has listed the room, so a second request is still refused.
+	var staleScreens map[int64]struct{}
+	for pid, at := range r.screenRemoved {
+		if at <= since {
 			delete(r.screenRemoved, pid)
 			continue
 		}
-		joinedAt := fold.screens[pid].JoinedAt
-		if !joinedAt.IsZero() && !removal.joinedAt.IsZero() && joinedAt.After(removal.joinedAt) {
-			continue
+		if staleScreens == nil {
+			staleScreens = make(map[int64]struct{})
 		}
-		delete(fold.screens, pid)
+		staleScreens[pid] = struct{}{}
 		again = true
+		if _, issued := r.screenIssued[pid]; issued {
+			r.screenIssued[pid] = now
+		}
 	}
 	for pid, part := range seen {
 		s := voiceSeen{transmitting: part.Transmitting(), joinedAt: part.JoinedAt, joinedKnown: !part.JoinedAt.IsZero(), viaViewer: fold.viaViewer[pid]}
@@ -1449,7 +1450,7 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	if r.stale && len(next) > 0 {
 		changed = true
 	}
-	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone)
+	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone, staleScreens)
 	r.participants = next
 	r.stale = false
 	r.marked = again
@@ -1487,7 +1488,7 @@ type voiceOrphan struct {
 // voiceCompanionGrace. A person whose entitlement could not be read keeps what
 // was known of them; one evicted since the pass asked is not looked at. A
 // viewer is never an orphan: it needs no p<id>. The caller holds p.mu.
-func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fold voiceFold, keep map[int64]struct{}, gone map[int64]bool) []voiceOrphan {
+func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fold voiceFold, keep map[int64]struct{}, gone map[int64]bool, staleScreens map[int64]struct{}) []voiceOrphan {
 	old := r.companions
 	next := make(map[int64]voiceCompanion, len(fold.screens)+len(fold.views))
 	for pid := range keep {
@@ -1512,12 +1513,14 @@ func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fol
 		}
 		screen, hasScreen := fold.screens[pid]
 		_, hasView := fold.views[pid]
-		c := voiceCompanion{
-			screen:           hasScreen,
-			view:             hasView,
-			screenJoinedAt:   screen.JoinedAt,
-			screenSubscribes: screen.CanSubscribe,
+		if _, stale := staleScreens[pid]; stale {
+			// Removed after this pass asked LiveKit: see applyRoom.
+			screen, hasScreen = livekit.Participant{}, false
+			if !hasView {
+				continue
+			}
 		}
+		c := voiceCompanion{screen: hasScreen, view: hasView, screenSubscribes: screen.CanSubscribe}
 		if hasScreen && !fold.direct[pid] {
 			c.orphanSince = old[pid].orphanSince
 			if c.orphanSince.IsZero() {

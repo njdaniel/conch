@@ -321,23 +321,32 @@ func TestVoiceCompanionDeleteFrees(t *testing.T) {
 	})
 }
 
-// TestVoiceCompanionDeleteDuringPass checks that an in-flight list cannot
-// restore a removed screen companion or hide its replacement.
+// TestVoiceCompanionDeleteDuringPass checks a pass that asked LiveKit before
+// a screen companion was removed (issue #2481): it never writes what it saw of
+// that .screen into the companion memory, whether that was the removed
+// connection or a replacement, so a following request is not refused for a
+// companion that is gone and a replacement never inherits the removed
+// connection's permissions. A token signed after the removal still counts as
+// present until a pass that began after the removal has listed the room.
 func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 	tests := []struct {
-		name              string
-		query             string
-		alreadyGone       bool
-		reissueBeforeList bool
-		listReplacement   bool
-		wantBusy          bool
-		wantSubscribe     bool
+		name  string
+		query string
+		// alreadyGone: LiveKit has already dropped the .screen when conchd
+		// removes it.
+		alreadyGone bool
+		// reissue: a publish-only token is signed after the DELETE and
+		// before the stale pass applies; staleListsOld makes that pass's
+		// list show the removed connection, otherwise the replacement.
+		reissue, staleListsOld bool
+		// What the companion memory holds after the stale pass.
+		wantScreen, wantSubscribe bool
 	}{
 		{name: "screen removed", query: "?publish=screen"},
 		{name: "screen already gone", alreadyGone: true},
-		{name: "replacement listed after reissue", query: "?publish=screen", reissueBeforeList: true, listReplacement: true, wantBusy: true},
-		{name: "removed connection listed after reissue", query: "?publish=screen", reissueBeforeList: true},
-		{name: "viewer-only delete", query: "?publish=none", wantBusy: true, wantSubscribe: true},
+		{name: "replacement listed after reissue", query: "?publish=screen", reissue: true},
+		{name: "removed connection listed after reissue", query: "?publish=screen", reissue: true, staleListsOld: true},
+		{name: "viewer-only delete", query: "?publish=none", wantScreen: true, wantSubscribe: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -348,11 +357,10 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 			ann, ann2 := mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2")
 			replacement := fakeParticipant{identity: screen, joinedMs: 4_000, shareGranted: true, noSubscribe: true}
 			p := f.srv.voice
-			if tt.reissueBeforeList {
-				// The pass has recorded since, but LiveKit has yet to take its
-				// snapshot. Either list the replacement or simulate a stale
-				// list by keeping the removed connection in the fake's room.
-				f.lk.setKeepAfterRemove(!tt.listReplacement)
+			if tt.reissue {
+				// The pass has recorded since; LiveKit has yet to take its
+				// snapshot when the DELETE and the new token happen.
+				f.lk.setKeepAfterRemove(tt.staleListsOld)
 				hold := make(chan struct{})
 				f.lk.setHoldList(hold)
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -374,12 +382,16 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
 				}
 				decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
-				if tt.listReplacement {
+				if !tt.staleListsOld {
 					f.lk.setRoom(room, ann, ann2, replacement)
 				}
+				// The stale pass applies just before the new token's own
+				// issuance window would end.
+				f.clock.Advance(voicePassGapMax - time.Millisecond)
 				close(hold)
 				<-done
 				f.lk.setHoldList(nil)
+				f.lk.setKeepAfterRemove(false)
 			} else {
 				entitle := p.entitle
 				var deletion wireResult
@@ -400,26 +412,49 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 					t.Fatalf("DELETE during the pass = %d %s, want 204", deletion.status, deletion.body)
 				}
 			}
-			p.mu.Lock()
-			observed := p.rooms[room].companions[f.ids["ann"]]
-			p.mu.Unlock()
-			if observed.screen != tt.wantBusy || observed.screenSubscribes != tt.wantSubscribe {
-				t.Errorf("observed screen = %t, can subscribe = %t; want %t, %t", observed.screen, observed.screenSubscribes, tt.wantBusy, tt.wantSubscribe)
+			observed := func() voiceCompanion {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.rooms[room].companions[f.ids["ann"]]
 			}
-			// Let the issuance guard expire so a busy response requires
-			// a screen observation.
-			f.clock.Advance(voicePassGapMax + time.Millisecond)
-			res := f.companion(t, "ann", "ops", companionPublish)
-			if !tt.wantBusy {
-				decodeCompanion(t, res)
+			if c := observed(); c.screen != tt.wantScreen || c.screenSubscribes != tt.wantSubscribe {
+				t.Errorf("after the stale pass: screen = %t, can subscribe = %t; want %t, %t", c.screen, c.screenSubscribes, tt.wantScreen, tt.wantSubscribe)
+			}
+			busy := func(when string) {
+				t.Helper()
+				res := f.companion(t, "ann", "ops", companionPublish)
+				if res.status != http.StatusConflict || errCode(t, res.body) != schema.ErrorCodeVoiceCompanionBusy {
+					t.Fatalf("%s: status %d %s, want 409 voice_companion_busy", when, res.status, res.body)
+				}
+			}
+			switch {
+			case tt.reissue:
+				// The stale pass wrote nothing, but the token signed after the
+				// removal still holds the slot past its own window: no second
+				// token until a fresh pass has listed the room.
+				f.clock.Advance(2 * time.Millisecond)
+				busy("after the stale pass, past the token's own window")
+				// A pass that began after the removal lists the replacement,
+				// with its own permissions.
+				f.lk.drop(room, screen)
+				f.lk.setRoom(room, ann, ann2, replacement)
+				f.pass(t)
+				if c := observed(); !c.screen || c.screenSubscribes {
+					t.Errorf("after a fresh pass: screen = %t, can subscribe = %t; want true, false", c.screen, c.screenSubscribes)
+				}
+			case tt.wantScreen:
+				// Viewer-only: the screen is still there.
+			default:
+				// The #2481 race: the next request is not refused.
+				f.clock.Advance(voicePassGapMax + time.Millisecond)
+				decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
 				f.lk.setRoom(room, ann, ann2, replacement)
 				f.clock.Advance(voicePassGapMax + time.Millisecond)
 				f.pass(t)
-				res = f.companion(t, "ann", "ops", companionPublish)
 			}
-			if res.status != http.StatusConflict || errCode(t, res.body) != schema.ErrorCodeVoiceCompanionBusy {
-				t.Fatalf("screen still present: status %d %s, want 409 voice_companion_busy", res.status, res.body)
-			}
+			// Past the issuance guard, busy must come from an observation.
+			f.clock.Advance(voicePassGapMax + time.Millisecond)
+			busy("screen present")
 		})
 	}
 }
