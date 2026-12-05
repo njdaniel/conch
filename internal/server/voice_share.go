@@ -1058,10 +1058,7 @@ func (p *voicePoller) grantCompanion(ctx context.Context, r *voiceRoomState, roo
 	if !c.screen {
 		return
 	}
-	// Its own canSubscribe, as the pass listed it: LiveKit replaces the
-	// permission whole, and a publish-only companion must not be handed the
-	// right to receive everyone's voice by being given its screen.
-	if _, err := p.setPublishPermission(ctx, r, principalID, voiceRoleScreen, publishInput{canSubscribe: c.screenSubscribes, share: true, audio: audio}); err != nil {
+	if _, err := p.setCompanionPermission(ctx, r, principalID, voiceRoleScreen, publishInput{share: true, audio: audio}); err != nil {
 		slog.WarnContext(ctx, "voice: granting the screen to a companion failed; the passes retry what it may still hold", "channel", room.ChannelID, "principal", principalID, "error", err)
 		if !audio {
 			// The write may have been refused with an earlier grant's
@@ -1075,6 +1072,21 @@ func (p *voicePoller) grantCompanion(ctx context.Context, r *voiceRoomState, roo
 			p.mu.Unlock()
 		}
 	}
+}
+
+// setCompanionPermission uses the current connection's subscription grant.
+// LiveKit replaces the whole permission, and the identity may have belonged
+// to a subscribing connection when a pass listed it. The caller holds the
+// room's claims. If the connection is gone, there is no permission to write.
+// LiveKit addresses both requests by identity, so these claims serialize
+// Conch's removals and writes but cannot serialize a reconnect in LiveKit.
+func (p *voicePoller) setCompanionPermission(ctx context.Context, r *voiceRoomState, principalID int64, role voiceRole, in publishInput) (bool, error) {
+	part, found, err := p.s.lk.GetParticipant(ctx, r.name, voiceParticipantIdentity(principalID, role))
+	if err != nil || !found {
+		return false, err
+	}
+	in.canSubscribe = part.CanSubscribe
+	return p.setPublishPermission(ctx, r, principalID, role, in)
 }
 
 // withdrawCompanion takes everything away from principalID's participant in
@@ -1304,12 +1316,12 @@ type shareWithdrawal struct {
 	principalID int64
 	// role is which of the person's participants it is: the person, their
 	// companion (whose sources are withdrawn to nothing), or a viewer.
-	role         voiceRole
-	joinedAt     time.Time
-	sharing      bool
-	unclaimed    bool
-	canPublish   bool
-	canSubscribe bool
+	role       voiceRole
+	joinedAt   time.Time
+	since      uint64 // the room's sequence before this pass asked LiveKit
+	sharing    bool
+	unclaimed  bool
+	canPublish bool
 	// audioOnly is the holder's own companion holding or publishing the
 	// share's sound without a consent naming it (issue #898): only
 	// screen_share_audio is withdrawn, the screen is kept, and it is made
@@ -1381,6 +1393,9 @@ func (p *voicePoller) judgeShareLocked(r *voiceRoomState, now time.Time, seen ma
 	// screen-share sources granted or published that its person does not hold
 	// the share for.
 	consider := func(pid int64, role voiceRole, part livekit.Participant) {
+		if role == voiceRoleScreen && r.screenRemoved[pid] > since {
+			return // the next pass lists the connection after the removal
+		}
 		key := voiceWithdrawKey{pid, role}
 		stamp, owed := r.withdrawing[key]
 		// Still owed, or confirmed after this pass listed the room: what it
@@ -1414,13 +1429,13 @@ func (p *voicePoller) judgeShareLocked(r *voiceRoomState, now time.Time, seen ma
 					// no sound is published, so it is retried, quietly, on
 					// every pass until LiveKit takes it. Not sharing: a
 					// failure removes no one, as there is no sound to stop.
-					withdraw = append(withdraw, shareWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, canSubscribe: part.CanSubscribe, audioOnly: true})
+					withdraw = append(withdraw, shareWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, since: since, audioOnly: true})
 				} else if !quiet {
 					delete(r.withdrawing, key) // nothing left to withdraw
 				}
 				return
 			}
-			w := shareWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, sharing: true, canSubscribe: part.CanSubscribe, audioOnly: true}
+			w := shareWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, since: since, sharing: true, audioOnly: true}
 			if !quiet {
 				w.unclaimed = true
 				events = append(events, voiceEvent{
@@ -1440,7 +1455,7 @@ func (p *voicePoller) judgeShareLocked(r *voiceRoomState, now time.Time, seen ma
 			}
 			return
 		}
-		w := shareWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, sharing: part.Sharing(), canPublish: part.CanPublish, canSubscribe: part.CanSubscribe}
+		w := shareWithdrawal{principalID: pid, role: role, joinedAt: part.JoinedAt, since: since, sharing: part.Sharing(), canPublish: part.CanPublish}
 		if part.Sharing() && !quiet {
 			// A share nobody granted: impossible through conchd, unless a
 			// restart dropped the claim or the client rejoined on a token
@@ -1541,8 +1556,13 @@ func (p *voicePoller) withdrawShares(ctx context.Context, r *voiceRoomState, lis
 		holds := w.role != voiceRoleView && sh != nil
 		consented := holds && sh.companionAudio()
 		gone := r.retired
+		stale := w.role == voiceRoleScreen && r.screenRemoved[w.principalID] > w.since
 		p.mu.Unlock()
 		if gone {
+			continue
+		}
+		if stale {
+			again = true
 			continue
 		}
 		if w.audioOnly {
@@ -1555,14 +1575,12 @@ func (p *voicePoller) withdrawShares(ctx context.Context, r *voiceRoomState, lis
 		} else if holds {
 			continue
 		}
-		key, done := voiceWithdrawKey{w.principalID, w.role}, false
-		switch {
-		case w.audioOnly:
-			done = p.withdrawCompanionAudio(ctx, r, w.principalID, w.canSubscribe)
-		case w.role == voiceRolePerson:
+		key := voiceWithdrawKey{w.principalID, w.role}
+		var done bool
+		if w.role == voiceRolePerson {
 			done = p.withdrawLocked(ctx, r, w.principalID, w.canPublish)
-		default:
-			done = p.withdrawCompanion(ctx, r, w.principalID, w.role, w.canSubscribe)
+		} else {
+			done = p.withdrawCompanionSources(ctx, r, w.principalID, w.role, w.audioOnly, false)
 		}
 		if done {
 			p.withdrawConfirmed(r, key)
@@ -1580,4 +1598,33 @@ func (p *voicePoller) withdrawShares(ctx context.Context, r *voiceRoomState, lis
 		p.removeObserved(ctx, r, part, w.principalID, reason)
 	}
 	return again
+}
+
+// withdrawCompanionSources takes back publishing sources while leaving the
+// current subscription grant. On a failed lookup, a pass retries without a
+// permission write. An immediate rollback uses canSubscribe false so a
+// failed read cannot block the revocation. The caller holds the room's claims.
+func (p *voicePoller) withdrawCompanionSources(ctx context.Context, r *voiceRoomState, principalID int64, role voiceRole, keepScreen, immediate bool) bool {
+	lctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
+	defer cancel()
+	part, found, err := p.s.lk.GetParticipant(lctx, r.name, voiceParticipantIdentity(principalID, role))
+	if err == nil && !found {
+		return true
+	}
+	if err != nil {
+		if !immediate {
+			slog.WarnContext(lctx, "voice: looking up a companion for a withdrawal failed; passes retry", "channel", r.channelID, "principal", principalID, "participant", role.label(), "error", err)
+			return false
+		}
+		slog.WarnContext(lctx, "voice: looking up a companion for a withdrawal failed; withdrawing without its subscribe permission", "channel", r.channelID, "principal", principalID, "participant", role.label(), "error", err)
+	}
+	// Conch's companion grants name the screen whenever they name either
+	// share source. Keep it for a holder only when it is still granted, or
+	// when a failed lookup leaves the existing grant unknown.
+	in := publishInput{canSubscribe: err == nil && part.CanSubscribe, share: keepScreen && (err != nil || part.ShareSourcesGranted)}
+	if _, err := p.setPublishPermission(lctx, r, principalID, role, in); err != nil {
+		slog.WarnContext(lctx, "voice: withdrawing companion publish sources failed; passes retry", "channel", r.channelID, "principal", principalID, "participant", role.label(), "error", err)
+		return false
+	}
+	return true
 }

@@ -325,10 +325,9 @@ func TestVoiceCompanionDeleteFrees(t *testing.T) {
 // a screen companion was removed (issue #2481): it never writes what it saw of
 // that .screen into the companion memory, whether that was the removed
 // connection or a replacement, so a following request is not refused for a
-// companion that is gone and the companion memory never holds the removed
-// connection's permissions for a replacement (the share and camera
-// withdrawal paths are #2524). A token signed after the removal still counts as
-// present until a pass that began after the removal has listed the room.
+// companion that is gone. A token signed after the
+// removal still counts as present until a pass that began after the removal
+// has listed the room.
 func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -341,13 +340,13 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 		// list show the removed connection, otherwise the replacement.
 		reissue, staleListsOld bool
 		// What the companion memory holds after the stale pass.
-		wantScreen, wantSubscribe bool
+		wantScreen bool
 	}{
 		{name: "screen removed", query: "?publish=screen"},
 		{name: "screen already gone", alreadyGone: true},
 		{name: "replacement listed after reissue", query: "?publish=screen", reissue: true},
 		{name: "removed connection listed after reissue", query: "?publish=screen", reissue: true, staleListsOld: true},
-		{name: "viewer-only delete", query: "?publish=none", wantScreen: true, wantSubscribe: true},
+		{name: "viewer-only delete", query: "?publish=none", wantScreen: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -418,8 +417,8 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 				defer p.mu.Unlock()
 				return p.rooms[room].companions[f.ids["ann"]]
 			}
-			if c := observed(); c.screen != tt.wantScreen || c.screenSubscribes != tt.wantSubscribe {
-				t.Errorf("after the stale pass: screen = %t, can subscribe = %t; want %t, %t", c.screen, c.screenSubscribes, tt.wantScreen, tt.wantSubscribe)
+			if c := observed(); c.screen != tt.wantScreen {
+				t.Errorf("after the stale pass: screen = %t, want %t", c.screen, tt.wantScreen)
 			}
 			busy := func(when string) {
 				t.Helper()
@@ -435,19 +434,17 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 				// token until a fresh pass has listed the room.
 				f.clock.Advance(2 * time.Millisecond)
 				busy("after the stale pass, past the token's own window")
-				// A pass that began after the removal lists the replacement,
-				// with its own permissions.
+				// A pass that began after the removal lists the replacement.
 				f.lk.drop(room, screen)
 				f.lk.setRoom(room, ann, ann2, replacement)
 				f.pass(t)
-				if c := observed(); !c.screen || c.screenSubscribes {
-					t.Errorf("after a fresh pass: screen = %t, can subscribe = %t; want true, false", c.screen, c.screenSubscribes)
+				if c := observed(); !c.screen {
+					t.Error("a fresh pass did not record the replacement screen")
 				}
 			case tt.wantScreen:
 				// Viewer-only: the screen is still there.
 			default:
 				// The #2481 race: the next request is not refused.
-				f.clock.Advance(voicePassGapMax + time.Millisecond)
 				decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
 				f.lk.setRoom(room, ann, ann2, replacement)
 				f.clock.Advance(voicePassGapMax + time.Millisecond)
@@ -457,6 +454,299 @@ func TestVoiceCompanionDeleteDuringPass(t *testing.T) {
 			f.clock.Advance(voicePassGapMax + time.Millisecond)
 			busy("screen present")
 		})
+	}
+}
+
+// TestVoiceCompanionDeleteAfterPassApplied holds a pass in an orphan removal,
+// after it has planned the withdrawals and before it can write them.
+func TestVoiceCompanionDeleteAfterPassApplied(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		share, camera bool
+	}{
+		{name: "share", share: true},
+		{name: "camera", camera: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, room := newShareFixture(t)
+			ann := mustParticipant(t, f, room, "ann")
+			orphan := fakeParticipant{identity: f.screenID("ann2"), joinedMs: 3_000}
+			f.lk.setRoom(room, ann, orphan)
+			f.at(100)
+			f.pass(t)
+
+			screen := fakeParticipant{identity: f.screenID("ann"), joinedMs: 4_000, shareGranted: tt.share, cameraGranted: tt.camera}
+			f.lk.setRoom(room, ann, orphan, screen)
+			f.clock.Advance(voiceCompanionGrace)
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			removing, release := make(chan struct{}), make(chan struct{})
+			f.lk.setOnRemove(func(_, identity string) {
+				if identity == orphan.identity {
+					close(removing)
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+			})
+			p := f.srv.voice
+			r := p.roomNamed(room)
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				p.runPass(ctx)
+			}()
+			defer func() {
+				cancel()
+				<-done
+			}()
+			select {
+			case <-removing:
+			case <-done:
+				t.Fatal("the pass finished without reaching the orphan removal")
+			}
+			p.mu.Lock()
+			marked := r.marked
+			p.mu.Unlock()
+			if marked {
+				t.Fatal("the room was already marked when the orphan removal began")
+			}
+			if res := f.removeCompanion(t, "ann", "?publish=screen"); res.status != http.StatusNoContent {
+				t.Fatalf("DELETE = %d %s, want 204", res.status, res.body)
+			}
+			screen.joinedMs, screen.noSubscribe = 5_000, true
+			f.lk.setRoom(room, ann, orphan, screen)
+			close(release)
+			<-done
+			if ups := f.lk.updatesFor(screen.identity); len(ups) != 0 {
+				t.Errorf("the stale withdrawal wrote %+v, want no updates", ups)
+			}
+			p.mu.Lock()
+			marked = r.marked
+			p.mu.Unlock()
+			if !marked {
+				t.Error("the stale withdrawal did not mark the room for another pass")
+			}
+			f.pass(t)
+			if ups := f.lk.updatesFor(screen.identity); len(ups) != 1 || ups[0].canSubscribe || ups[0].canPublish {
+				t.Errorf("fresh pass updates = %+v, want one withdrawal preserving publish-only", ups)
+			}
+		})
+	}
+}
+
+func TestVoiceCompanionDeleteAuditsReconnectedPublisher(t *testing.T) {
+	f, room := newShareFixture(t)
+	ann, ann2 := mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2")
+	screen := fakeParticipant{identity: f.screenID("ann"), joinedMs: 3_000, shareGranted: true, cameraGranted: true}
+	f.lk.setRoom(room, ann, ann2, screen)
+	// A pass leaves both withdrawals owed when it cannot update the idle
+	// companion's permissions.
+	f.lk.setUpdateFail(screen.identity, true)
+	f.pass(t)
+	if ups := f.lk.updatesFor(screen.identity); len(ups) != 2 {
+		t.Fatalf("updates before DELETE = %+v, want failed share and camera withdrawals", ups)
+	}
+	if res := f.removeCompanion(t, "ann", "?publish=screen"); res.status != http.StatusNoContent {
+		t.Fatalf("DELETE = %d %s, want 204", res.status, res.body)
+	}
+	// The old token reconnects and publishes before the next pass.
+	f.lk.setUpdateFail(screen.identity, false)
+	screen.joinedMs, screen.screen, screen.camera = 4_000, true, true
+	f.lk.setRoom(room, ann, ann2, screen)
+	f.pass(t)
+
+	wantShare := fmt.Sprintf("channel=%d sources=screen_share participant=screen source=observed", f.ops.ID)
+	if rows := f.audits(t, store.AuditVoiceShareUnclaimed); len(rows) != 1 || rows[0].Detail != wantShare {
+		t.Errorf("unclaimed share rows = %+v, want one with detail %q", rows, wantShare)
+	}
+	wantCamera := fmt.Sprintf("channel=%d source=observed track_source=camera track_type=video participant=screen", f.ops.ID)
+	if rows := f.audits(t, store.AuditVoiceCameraUnclaimed); len(rows) != 1 || rows[0].Detail != wantCamera {
+		t.Errorf("unclaimed camera rows = %+v, want one with detail %q", rows, wantCamera)
+	}
+}
+
+func TestVoiceCompanionPassWithdrawalRetriesFailedLookup(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		share, camera bool
+	}{
+		{name: "share", share: true},
+		{name: "camera", camera: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, room := newShareFixture(t)
+			screen := fakeParticipant{identity: f.screenID("ann"), joinedMs: 3_000, shareGranted: tt.share, cameraGranted: tt.camera}
+			f.lk.setRoom(room, mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2"), screen)
+			f.lk.setGetStatus(http.StatusInternalServerError)
+			f.pass(t)
+			if got := f.lk.count("GetParticipant"); got != 1 {
+				t.Errorf("GetParticipant calls = %d, want 1", got)
+			}
+			if got := f.lk.count("UpdateParticipant"); got != 0 {
+				t.Errorf("UpdateParticipant calls after a failed lookup = %d, want 0", got)
+			}
+			if part, found := f.lk.participant(room, screen.identity); !found || part.noSubscribe {
+				t.Errorf("companion after failed lookup = %+v (found=%t), want it to keep CanSubscribe", part, found)
+			}
+
+			f.lk.setGetStatus(0)
+			f.pass(t)
+			if ups := f.lk.updatesFor(screen.identity); len(ups) != 1 || !ups[0].canSubscribe || ups[0].canPublish {
+				t.Errorf("retry updates = %+v, want one publishing withdrawal preserving CanSubscribe", ups)
+			}
+		})
+	}
+}
+
+// TestVoiceCompanionWithdrawalAfterReplacement holds a list across a DELETE,
+// then replaces the listed companion before the pass can judge it. Without a
+// DELETE, the pass must still use the replacement's subscription permission.
+func TestVoiceCompanionWithdrawalAfterReplacement(t *testing.T) {
+	for _, tt := range []struct {
+		name                string
+		share, camera, held bool
+	}{
+		{name: "share", share: true},
+		{name: "camera", camera: true},
+		{name: "camera beside a held share", camera: true, held: true},
+	} {
+		for _, deleted := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/delete=%t", tt.name, deleted), func(t *testing.T) {
+				f, room := newShareFixture(t)
+				if tt.held {
+					f.mustClaim(t, "ann")
+				}
+				decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
+				id := f.screenID("ann")
+				ann, ann2 := mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2")
+				old := fakeParticipant{identity: id, joinedMs: 3_000, shareGranted: tt.share, cameraGranted: tt.camera}
+				f.lk.setRoom(room, ann, ann2, old)
+
+				p := f.srv.voice
+				entitle := p.entitle
+				listed, apply := make(chan struct{}), make(chan struct{})
+				p.entitle = func(ctx context.Context, identity string, channelID int64) (int64, string, error) {
+					if identity == id {
+						close(listed)
+						select {
+						case <-apply:
+						case <-ctx.Done():
+						}
+					}
+					return entitle(ctx, identity, channelID)
+				}
+				hold := make(chan struct{})
+				f.lk.setHoldList(hold)
+				f.lk.setKeepAfterRemove(true)
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					p.runPass(ctx)
+				}()
+				defer func() {
+					cancel()
+					<-done
+					p.entitle = entitle
+				}()
+				select {
+				case <-f.lk.entered:
+				case <-done:
+					t.Fatal("pass finished without reaching ListParticipants")
+				}
+				if deleted {
+					if res := f.removeCompanion(t, "ann", "?publish=screen"); res.status != http.StatusNoContent {
+						t.Fatalf("DELETE = %d %s, want 204", res.status, res.body)
+					}
+					decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
+				}
+				close(hold)
+				select {
+				case <-listed:
+				case <-done:
+					t.Fatal("pass finished without listing the old companion")
+				}
+				replacement := old
+				replacement.joinedMs, replacement.noSubscribe = 4_000, true
+				f.lk.setRoom(room, ann, ann2, replacement)
+				close(apply)
+				<-done
+				p.entitle = entitle
+				f.lk.setHoldList(nil)
+				f.lk.setKeepAfterRemove(false)
+
+				if deleted {
+					if ups := f.lk.updatesFor(id); len(ups) != 0 {
+						t.Errorf("the stale pass wrote %+v, want no updates", ups)
+					}
+					f.at(500)
+					f.pass(t)
+				}
+				if ups := f.lk.updatesFor(id); len(ups) != 1 || ups[0].canSubscribe || ups[0].canPublish || len(ups[0].sources) != 0 {
+					t.Errorf("companion updates = %+v, want one withdrawal preserving publish-only", ups)
+				}
+				if part, found := f.lk.participant(room, id); !found || !part.noSubscribe || part.shareGranted || part.cameraGranted {
+					t.Errorf("companion after withdrawal = %+v (found=%t)", part, found)
+				}
+			})
+		}
+	}
+}
+
+// TestVoiceCompanionGrantAfterLingeringList uses a fresh pass that can still
+// list the removed companion while LiveKit closes the connection.
+func TestVoiceCompanionGrantAfterLingeringList(t *testing.T) {
+	for _, tt := range []struct {
+		name        string
+		audio       bool
+		wantSources []string
+	}{
+		{name: "share", wantSources: screenOnly},
+		{name: "share audio", audio: true, wantSources: screenAndAudio},
+	} {
+		for _, gone := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/gone=%t", tt.name, gone), func(t *testing.T) {
+				f, room := newShareFixture(t)
+				f.companionConnects(t, room)
+				var share schema.VoiceShareV1
+				if tt.audio {
+					share = f.mustClaim(t, "ann")
+				}
+				f.lk.setKeepAfterRemove(true)
+				if res := f.removeCompanion(t, "ann", "?publish=screen"); res.status != http.StatusNoContent {
+					t.Fatalf("DELETE = %d %s, want 204", res.status, res.body)
+				}
+				decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
+				f.at(500)
+				f.pass(t)
+				id := f.screenID("ann")
+				if gone {
+					f.lk.drop(room, id)
+				} else {
+					f.lk.setRoom(room, mustParticipant(t, f, room, "ann"), mustParticipant(t, f, room, "ann2"),
+						fakeParticipant{identity: id, joinedMs: 4_000, noSubscribe: true, shareGranted: true})
+				}
+				before := len(f.lk.updatesFor(id))
+				if !tt.audio {
+					f.mustClaim(t, "ann")
+				} else if gone {
+					if res := f.companionAudio(t, "ann", audioApplication); res.status != http.StatusConflict || errCode(t, res.body) != schema.ErrorCodeVoiceNoSession {
+						t.Errorf("audio grant with no companion = %d %s, want 409 voice_no_session", res.status, res.body)
+					}
+				} else {
+					f.mustConsent(t, audioApplication, share)
+				}
+				ups := f.lk.updatesFor(id)[before:]
+				if gone {
+					if len(ups) != 0 {
+						t.Errorf("a missing companion received updates: %+v", ups)
+					}
+				} else if len(ups) != 1 || ups[0].canSubscribe || !ups[0].canPublish || !slices.Equal(ups[0].sources, tt.wantSources) {
+					t.Errorf("grant updates = %+v, want one publish-only grant with %v", ups, tt.wantSources)
+				}
+			})
+		}
 	}
 }
 
@@ -743,8 +1033,9 @@ func TestVoiceCompanionSuccessorRoomIsNotSigned(t *testing.T) {
 
 // TestVoiceCompanionQuickSecondRequest: a companion token just signed counts
 // as present for one pass gap, so two quick requests get one token and one
-// 409, without waiting for a pass to list the companion. DELETE and the
-// passing of the gap free the slot; a viewer is never held back.
+// 409, without waiting for a pass to list the companion. A successful
+// DELETE that clears the companion or the passing of the gap frees the slot;
+// a viewer is never held back.
 func TestVoiceCompanionQuickSecondRequest(t *testing.T) {
 	t.Run("second is busy", func(t *testing.T) {
 		f, _ := newShareFixture(t)
@@ -766,13 +1057,22 @@ func TestVoiceCompanionQuickSecondRequest(t *testing.T) {
 		f.clock.Advance(voicePassGapMax + time.Millisecond)
 		decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
 	})
-	t.Run("DELETE frees it", func(t *testing.T) {
+	t.Run("DELETE frees it after removing a connection", func(t *testing.T) {
+		f, room := newShareFixture(t)
+		decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
+		f.companionConnects(t, room)
+		if res := f.removeCompanion(t, "ann", "?publish=screen"); res.status != http.StatusNoContent {
+			t.Fatalf("DELETE = %d %s, want 204", res.status, res.body)
+		}
+		decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
+	})
+	t.Run("DELETE frees the slot for an unused token", func(t *testing.T) {
 		f, _ := newShareFixture(t)
 		decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
-		if res := f.removeCompanion(t, "ann", ""); res.status != http.StatusNoContent {
-			t.Fatalf("DELETE = %d", res.status)
+		if res := f.removeCompanion(t, "ann", "?publish=screen"); res.status != http.StatusNoContent {
+			t.Fatalf("DELETE = %d %s, want 204", res.status, res.body)
 		}
-		decodeCompanion(t, f.companion(t, "ann", "ops", companionScreen))
+		decodeCompanion(t, f.companion(t, "ann", "ops", companionPublish))
 	})
 	t.Run("a failed audit write does not hold the slot", func(t *testing.T) {
 		f, _ := newShareFixture(t)

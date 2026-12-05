@@ -160,10 +160,6 @@ type voiceSeen struct {
 // p<id>.screen with no p<id> in the room, since which pass.
 type voiceCompanion struct {
 	screen, view bool
-	// screenSubscribes is whether the listed p<id>.screen may receive: a
-	// grant or a withdrawal leaves it exactly that (a publish-only companion
-	// stays publish-only).
-	screenSubscribes bool
 	// orphanSince is the first pass in an unbroken run of passes that listed
 	// the companion with no p<id>; zero when the person is there.
 	orphanSince time.Time
@@ -270,8 +266,10 @@ type voiceRoomState struct {
 	screenIssued map[int64]time.Time
 	// screenRemoved records the seq of a confirmed screen companion removal
 	// by principal until a pass starts after it: a pass that began before it
-	// does not write that principal's screen into companions (applyRoom).
-	// Guarded by voicePoller.mu.
+	// does not record that screen in companions or withdraw from it. A
+	// successful RemoveParticipant may still leave a closing connection
+	// visible to a later pass, so permission writes also look up the
+	// participant at write time. Guarded by voicePoller.mu.
 	screenRemoved map[int64]uint64
 	// cameras is the room's camera claims by principal (voice_camera.go,
 	// ADR-015). Like share it is changed only under order as well as
@@ -1295,9 +1293,8 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	// this pass asked LiveKit (issue #2481). What the pass saw of their
 	// .screen may be the removed connection, or may be a replacement: it
 	// cannot tell which, so it puts neither into r.companions and looks again
-	// at once. The share and camera rules still judge what LiveKit listed,
-	// and a withdrawal they plan from it can still carry the listed
-	// connection's CanSubscribe (#2524). A token signed since the
+	// at once. The share and camera withdrawal rules also defer this screen
+	// to the next pass (issue #2524). A token signed since the
 	// removal keeps counting as present until a pass that began after the
 	// removal has listed the room, so a second request is still refused.
 	var staleScreens map[int64]struct{}
@@ -1521,7 +1518,7 @@ func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fol
 				continue
 			}
 		}
-		c := voiceCompanion{screen: hasScreen, view: hasView, screenSubscribes: screen.CanSubscribe}
+		c := voiceCompanion{screen: hasScreen, view: hasView}
 		if hasScreen && !fold.direct[pid] {
 			c.orphanSince = old[pid].orphanSince
 			if c.orphanSince.IsZero() {
