@@ -77,7 +77,7 @@ if ! [[ $name =~ ^[a-z][a-z0-9-]{0,25}$ ]] || [[ $name == *- ]]; then
     exit 2
 fi
 case "$name" in
-    livekit | turn | backup | drill | www | removed)
+    livekit | turn | backup | drill | www | removed | staging)
         echo "remove-instance: '$name' is one of the droplet's shared names, not an instance" >&2
         exit 2 ;;
 esac
@@ -126,6 +126,17 @@ done
 if [ ! -d "$etc" ] || [ -L "$etc" ]; then die "$etc is not a directory"; fi
 exec 9<"$etc"
 flock -n 9 || die "another add-instance.sh or remove-instance.sh is running"
+# Read the label from the droplet itself, including on a direct invocation.
+marker=$etc/environment
+if ! [[ -f $marker && ! -L $marker && $(stat -c %u:%a -- "$marker") = 0:644 ]] ||
+    ! environment=$(cat -- "$marker"); then
+    die "missing or unsafe $marker; see set-environment.sh in docs/deploy.md, The host"
+fi
+case "$environment" in
+    staging | production) ;;
+    *) die "invalid $marker; see set-environment.sh in docs/deploy.md, The host" ;;
+esac
+
 sysctl() { "$systemctl" "$@" 9<&-; }
 # still_enabled <unit>: is it enabled after a disable? is-enabled exits 0 for
 # a static unit too (conch-backup@.service has no [Install]), so its answer
@@ -285,7 +296,7 @@ for f in "$etc"/*.env; do
     if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
     n=${f##*/}
     n=${n%.env}
-    case "$n" in "$name" | livekit | turn | backup | drill | www | removed) continue ;; esac
+    case "$n" in "$name" | livekit | turn | backup | drill | www | removed | staging) continue ;; esac
     if [[ $n =~ ^[a-z][a-z0-9-]{0,25}$ ]] && [[ $n != *- ]]; then others+=("$n"); fi
 done
 drop_list=none
@@ -295,7 +306,7 @@ drop_list=${drop_list%, }
 # --- what will go, and the typed confirmation --------------------------------
 
 {
-    echo "remove-instance: removing $name, a $mode server$([ "$mode" = temporary ] || echo " (--force-normal)"). This deletes:"
+    echo "remove-instance: [$environment] removing $name, a $mode server$([ "$mode" = temporary ] || echo " (--force-normal)"). This deletes:"
     echo "  conchd@$name and conch-backup@$name.timer: stopped and disabled"
     if [ "$no_backup" = 1 ]; then
         echo "  no final archive (--no-backup)"
@@ -324,7 +335,7 @@ drop_list=${drop_list%, }
 if ! { exec 8<>/dev/tty; } 2>/dev/null; then
     die "removal is confirmed by typing the name on a terminal, and there is none (ssh -t). Nothing was changed."
 fi
-printf 'Type the name of the server to remove it (%s): ' "$name" >&8
+printf '[%s] Type the name of the server to remove it (%s): ' "$environment" "$name" >&8
 answer=""
 read -r answer <&8 || true
 exec 8>&-

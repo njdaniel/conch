@@ -15,8 +15,8 @@
 # newest; the freshness file, and exit 3 when an instance is stale; --dry-run
 # writes nothing; --encrypt-to without age is refused, and with a stand-in
 # age keeps only the encrypted file, stages no plaintext in the destination
-# even when age fails, and warns on disk fallback; the host and key default from
-# server.env; and the droplet's directory is the same after every run, and
+# even when age fails, and warns on disk fallback; SSH uses the selected host
+# pin and an explicit read-only key; and the droplet's directory is the same after every run, and
 # the forced command refuses a write.
 # "A && B || fail" is the test idiom.
 # shellcheck disable=SC2015
@@ -28,7 +28,7 @@ pull=$PWD/ops/backup-pull.sh
 fail() { echo "backup-pull-test: FAIL: $*" >&2; exit 1; }
 ok() { echo "backup-pull-test: ok: $*"; }
 
-for tool in rsync sha256sum flock; do
+for tool in rsync sha256sum flock ssh-keygen; do
     command -v "$tool" >/dev/null || fail "$tool is required (apt install rsync)"
 done
 
@@ -37,6 +37,39 @@ case "$work" in *[[:space:]*?[]*) fail "the test's work directory must be a plai
 trap 'rm -rf "${work:?}"' EXIT
 remote=$work/remote
 mkdir -p "$remote/removed"
+
+# Stand-in sources and credentials are confined to this test.
+export CONCH_SERVER_CONFIG_DIR=$work/settings
+mkdir -m 0700 "$CONCH_SERVER_CONFIG_DIR"
+unset CONCH_SERVER_CONFIG
+ssh-keygen -qt ed25519 -N '' -f "$work/deploy-key"
+ssh-keygen -qt ed25519 -N '' -f "$work/pull-key"
+ssh-keygen -qt ed25519 -N '' -f "$work/staging-key"
+for target in production staging; do
+    target_host=droplet.test
+    target_domain=example.test
+    deploy_key=$work/deploy-key
+    if [ "$target" = staging ]; then
+        target_host=other.test
+        target_domain=staging.example.test
+        deploy_key=$work/staging-key
+    fi
+    cat >"$CONCH_SERVER_CONFIG_DIR/server-$target.env" <<EOF
+CONCH_SERVER_ENV=$target
+CONCH_SERVER_HOST=root@$target_host
+CONCH_SERVER_DOMAIN=$target_domain
+CONCH_SERVER_SSH_KEY=$deploy_key
+CONCH_SERVER_DOCTL_CONTEXT=$target
+EOF
+    printf '%s %s\n' "$target_host" "$(cut -d' ' -f1,2 "$deploy_key.pub")" \
+        >"$CONCH_SERVER_CONFIG_DIR/known_hosts-$target"
+done
+chmod 0600 "$CONCH_SERVER_CONFIG_DIR"/*
+# A production pull must work even if staging's settings and key are gone.
+rm "$work/staging-key" "$CONCH_SERVER_CONFIG_DIR/known_hosts-staging"
+pull_production=("$pull" --env production --key "$work/pull-key")
+mark_source() { printf '%s\n' "${2:-production}" >"$1/.conch-environment"; }
+mark_source "$remote"
 
 # stamp <hours ago>: the UTC name stamp of that time.
 stamp() { date -u -d "@$(($(date +%s) - $1 * 3600))" +%Y%m%dT%H%M%SZ; }
@@ -79,7 +112,7 @@ before=$(snapshot)
 
 dest=$work/dest
 status=0
-out=$("$pull" --host "$remote" --dest "$dest" --dry-run 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$remote" --dest "$dest" --dry-run 2>&1) || status=$?
 [ ! -e "$dest" ] || fail "--dry-run wrote $dest"
 case "$out" in *"alpha: would pull $a_ok"*) ;; *) fail "--dry-run did not say it would pull $a_ok: $out" ;; esac
 [ "$status" -eq 3 ] || fail "--dry-run exited $status, want 3 (gamma is stale): $out"
@@ -88,7 +121,7 @@ ok "--dry-run says what it would pull and writes nothing"
 # --- the first pull ---------------------------------------------------------------
 
 status=0
-out=$("$pull" --host "$remote" --dest "$dest" 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$remote" --dest "$dest" 2>&1) || status=$?
 [ "$status" -eq 1 ] || fail "a run with a hash mismatch exited $status, want 1: $out"
 [ "$(stat -c %a "$dest")" = 700 ] || fail "the destination is mode $(stat -c %a "$dest"), want 700"
 for n in "$a_ok" "$a_old_newest" "$b_good" "$g_stale"; do
@@ -123,24 +156,25 @@ case "$out" in *"gamma: STALE"*) ;; *) fail "the stale instance was not said: $o
 ok "freshness file: newest archive and its age per instance; removed/ is not an instance"
 
 status=0
-out=$("$pull" --host "$remote" --dest "$dest" --instances alpha,gamma 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$remote" --dest "$dest" --instances alpha,gamma 2>&1) || status=$?
 [ "$status" -eq 3 ] || fail "a stale instance exited $status, want 3: $out"
 case "$out" in *kept*) fail "an archive kept already was pulled again: $out" ;; esac
 status=0
-out=$("$pull" --host "$remote" --dest "$dest" --instances alpha 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$remote" --dest "$dest" --instances alpha 2>&1) || status=$?
 [ "$status" -eq 3 ] || fail "--instances alpha, with gamma stale on the droplet, exited $status, want 3: $out"
 grep -q '^alpha	ok	' "$dest/freshness" && grep -q '^gamma	stale	' "$dest/freshness" ||
     fail "--instances limited the freshness check: $(cat "$dest/freshness")"
 status=0
-out=$("$pull" --host "$remote" --dest "$dest" --instances delta 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$remote" --dest "$dest" --instances delta 2>&1) || status=$?
 [ "$status" -eq 1 ] && grep -q '^delta	stale	-	-$' "$dest/freshness" || fail "an instance the droplet does not have: exit $status: $out"
 ok "staleness exits 3; nothing is pulled twice; --instances limits the pull, not the freshness check; a missing instance is stale and fails"
 
 # Only fresh instances: exit 0.
 mkdir -p "$work/remote-ok"
+mark_source "$work/remote-ok"
 into=$work/remote-ok archive omega 3 >/dev/null
 status=0
-out=$("$pull" --host "$work/remote-ok" --dest "$work/dest-ok" 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$work/remote-ok" --dest "$work/dest-ok" 2>&1) || status=$?
 [ "$status" -eq 0 ] && grep -q '^omega	ok	' "$work/dest-ok/freshness" || fail "a fresh instance exited $status, want 0: $out"
 ok "every instance fresh: exit 0"
 
@@ -148,13 +182,15 @@ ok "every instance fresh: exit 0"
 # good night: exit 1. An instance kept here that vanished from the droplet is
 # reported stale, and fails the run.
 mkdir -p "$work/remote-empty/removed"
+mark_source "$work/remote-empty"
 status=0
-out=$("$pull" --host "$work/remote-empty" --dest "$work/dest-empty" 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$work/remote-empty" --dest "$work/dest-empty" 2>&1) || status=$?
 [ "$status" -eq 1 ] || fail "an empty listing exited $status, want 1: $out"
 case "$out" in *"NO INSTANCES"*) ;; *) fail "an empty listing was not said: $out" ;; esac
 mkdir -p "$work/remote-gone/removed"
+mark_source "$work/remote-gone"
 status=0
-out=$("$pull" --host "$work/remote-gone" --dest "$work/dest-ok" 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$work/remote-gone" --dest "$work/dest-ok" 2>&1) || status=$?
 [ "$status" -eq 1 ] || fail "a vanished instance exited $status, want 1: $out"
 grep -q '^omega	stale	conch-omega-' "$work/dest-ok/freshness" || fail "the vanished instance is not stale: $(cat "$work/dest-ok/freshness")"
 ok "an empty listing exits 1; an instance that vanished from the droplet is stale and fails"
@@ -162,18 +198,19 @@ ok "an empty listing exits 1; an instance that vanished from the droplet is stal
 # A name more than a day in the future is not pulled, is not counted as the
 # newest, and does not stop real archives from rotating out.
 mkdir -p "$work/remote-future"
+mark_source "$work/remote-future"
 into=$work/remote-future archive tau 2 >/dev/null
 fut=conch-tau-20991231T000000Z.tar.gz
 (cd "$work/remote-future/tau" && head -c 64 /dev/urandom >"$fut" && sha256sum "$fut" >"$fut.sha256" && touch -d '-2 hours' "$fut" "$fut.sha256")
 status=0
-out=$("$pull" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || status=$?
 [ "$status" -eq 1 ] && [ ! -e "$work/dest-future/tau/$fut" ] || fail "a future-named archive: exit $status, or it was pulled: $out"
 grep -q '^tau	ok	conch-tau-2026\|^tau	ok	conch-tau-20[0-9][0-9]' "$work/dest-future/freshness" && ! grep -q 2099 "$work/dest-future/freshness" ||
     fail "freshness counted the future archive: $(cat "$work/dest-future/freshness")"
 old_tau=conch-tau-$(stamp 400).tar.gz
 for f in "$fut" "$fut.sha256" "$old_tau" "$old_tau.sha256"; do printf x >"$work/dest-future/tau/$f"; done
 rm "$work/remote-future/tau/$fut" "$work/remote-future/tau/$fut.sha256"
-out=$("$pull" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || fail "after the future archive went: $out"
+out=$("${pull_production[@]}" --host "$work/remote-future" --dest "$work/dest-future" 2>&1) || fail "after the future archive went: $out"
 [ ! -e "$work/dest-future/tau/$old_tau" ] || fail "a planted future archive kept a real one from rotating: $out"
 ! grep -q 2099 "$work/dest-future/freshness" || fail "a planted future archive here counted as the newest: $(cat "$work/dest-future/freshness")"
 ok "names more than a day in the future: not pulled (exit 1), not counted as newest, retention unaffected"
@@ -190,7 +227,7 @@ mkdir -p "$dest/zeta"
 printf x >"$dest/zeta/$lone"
 printf x >"$dest/zeta/$lone.sha256"
 status=0
-out=$("$pull" --host "$remote" --dest "$dest" --instances alpha,zeta --keep-days 14 2>&1) || status=$?
+out=$("${pull_production[@]}" --host "$remote" --dest "$dest" --instances alpha,zeta --keep-days 14 2>&1) || status=$?
 [ "$status" -eq 1 ] || fail "zeta, not on the droplet, did not fail the run (exit $status): $out"
 [ ! -e "$dest/alpha/$old" ] && [ ! -e "$dest/alpha/$old.sha256" ] || fail "an archive past the retention was kept: $out"
 [ -e "$dest/alpha/$other" ] || fail "retention removed a file that is not this instance's archive"
@@ -207,7 +244,7 @@ for t in rsync sha256sum flock date stat mkdir chmod rm mv head sort tr cat id; 
     ln -s "$(command -v "$t")" "$work/noage/$t"
 done
 status=0
-out=$(PATH=$work/noage "$(command -v bash)" "$pull" --host "$remote" --dest "$work/dest-enc" --encrypt-to "$recipient" 2>&1) || status=$?
+out=$(PATH=$work/noage "$(command -v bash)" "${pull_production[@]}" --host "$remote" --dest "$work/dest-enc" --encrypt-to "$recipient" 2>&1) || status=$?
 [ "$status" -eq 2 ] && [ ! -e "$work/dest-enc" ] || fail "--encrypt-to without age: exit $status: $out"
 case "$out" in *"needs age"*) ;; *) fail "--encrypt-to without age: wrong reason: $out" ;; esac
 mkdir "$work/fakebin"
@@ -251,7 +288,7 @@ chmod +x "$work/fakebin/age" "$work/fakebin/runtime-stat"
 mkdir -m 0700 "$work/runtime"
 status=0
 out=$(XDG_RUNTIME_DIR=$work/runtime CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_RUNTIME=$work/runtime AGE_NO_PLAINTEXT_UNDER=$work/dest-enc AGE_PLAINTEXT_MARK=$work/plaintext-found \
-    PATH=$work/fakebin:$PATH "$pull" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+    PATH=$work/fakebin:$PATH "${pull_production[@]}" --host "$remote" --dest "$work/dest-enc" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
 [ "$status" -eq 3 ] || fail "--encrypt-to with age: exit $status, want 3 (gamma is stale): $out"
 [ -f "$work/dest-enc/alpha/$a_ok.age" ] && [ -f "$work/dest-enc/alpha/$a_ok.sha256" ] && [ ! -e "$work/dest-enc/alpha/$a_ok" ] ||
     fail "--encrypt-to kept the wrong files: $(ls "$work/dest-enc/alpha")"
@@ -263,13 +300,14 @@ tail -n +2 "$work/dest-enc/alpha/$a_ok.age" | cmp -s - "$remote/alpha/$a_ok" || 
 ok "--encrypt-to: refused without age; runtime staging keeps plaintext out of the destination and removes it after encryption"
 
 mkdir -p "$work/remote-fail"
+mark_source "$work/remote-fail"
 into=$work/remote-fail e_ok=$(archive epsilon 2)
 into=$remote
 mkdir -m 0700 "$work/runtime-fail"
 status=0
 out=$(XDG_RUNTIME_DIR=$work/runtime-fail CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_RUNTIME=$work/runtime-fail AGE_NO_PLAINTEXT_UNDER=$work/dest-enc-fail AGE_PLAINTEXT_MARK=$work/plaintext-fail-found \
     AGE_FAIL=1 AGE_FAIL_MARK=$work/age-failed PATH=$work/fakebin:$PATH \
-    "$pull" --host "$work/remote-fail" --dest "$work/dest-enc-fail" --encrypt-to "$recipient" 2>&1) || status=$?
+    "${pull_production[@]}" --host "$work/remote-fail" --dest "$work/dest-enc-fail" --encrypt-to "$recipient" 2>&1) || status=$?
 [ "$status" -eq 1 ] || fail "an age failure exited $status, want 1: $out"
 [ -e "$work/age-failed" ] || fail "the age stand-in did not fail"
 [ ! -e "$work/plaintext-fail-found" ] || fail "plaintext appeared under the destination before age failed"
@@ -290,7 +328,7 @@ chmod +x "$work/fakebin/df"
 mkdir -m 0700 "$work/runtime-low"
 status=0
 out=$(XDG_RUNTIME_DIR=$work/runtime-low CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_DISK=$work/dest-enc-low PATH=$work/fakebin:$PATH \
-    "$pull" --host "$remote" --dest "$work/dest-enc-low" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+    "${pull_production[@]}" --host "$remote" --dest "$work/dest-enc-low" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
 rm "$work/fakebin/df"
 [ "$status" -eq 3 ] || fail "the low-space disk fallback exited $status, want 3 (gamma is stale): $out"
 [ -f "$work/dest-enc-low/alpha/$a_ok.age" ] && [ ! -e "$work/dest-enc-low/alpha/$a_ok" ] || fail "the disk fallback kept the wrong files: $out"
@@ -303,7 +341,7 @@ ok "insufficient runtime space falls back to .incoming with one warning, and the
 mkdir -m 0700 "$work/runtime-nontmpfs"
 status=0
 out=$(XDG_RUNTIME_DIR=$work/runtime-nontmpfs RUNTIME_FS_TYPE=ext4 CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_DISK=$work/dest-enc-nontmpfs PATH=$work/fakebin:$PATH \
-    "$pull" --host "$remote" --dest "$work/dest-enc-nontmpfs" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
+    "${pull_production[@]}" --host "$remote" --dest "$work/dest-enc-nontmpfs" --instances alpha --encrypt-to "$recipient" 2>&1) || status=$?
 [ "$status" -eq 3 ] || fail "the non-tmpfs disk fallback exited $status, want 3 (gamma is stale): $out"
 [ -f "$work/dest-enc-nontmpfs/alpha/$a_ok.age" ] && [ ! -e "$work/dest-enc-nontmpfs/alpha/$a_ok" ] || fail "the non-tmpfs fallback kept the wrong files: $out"
 [ "$(printf '%s\n' "$out" | grep -c 'WARNING: plaintext archives are staged on disk.*not RAM-backed.*removed after encryption')" -eq 1 ] ||
@@ -315,7 +353,7 @@ ok "non-tmpfs runtime storage falls back to .incoming with one warning, and the 
 mkdir -m 0700 "$work/runtime-term"
 XDG_RUNTIME_DIR=$work/runtime-term CONCH_BACKUP_PULL_STAT=$work/fakebin/runtime-stat AGE_EXPECT_RUNTIME=$work/runtime-term \
     AGE_BLOCK_MARK=$work/age-started AGE_BLOCK_RELEASE=$work/age-release PATH=$work/fakebin:$PATH \
-    "$pull" --host "$remote" --dest "$work/dest-enc-term" --instances alpha --encrypt-to "$recipient" >"$work/term.out" 2>&1 &
+    "${pull_production[@]}" --host "$remote" --dest "$work/dest-enc-term" --instances alpha --encrypt-to "$recipient" >"$work/term.out" 2>&1 &
 term_pid=$!
 term_wait=0
 while [ ! -e "$work/age-started" ] && [ "$term_wait" -lt 200 ]; do
@@ -340,7 +378,6 @@ ok "TERM mid-run removes runtime-staged plaintext and exits 130"
 
 # --- over ssh, with the forced command ----------------------------------------------------
 
-touch "$work/pull-key"
 cat >"$work/ssh" <<EOF
 #!/bin/sh
 # stand-in for ssh, and for sshd running the authorized_keys line
@@ -353,36 +390,75 @@ done
 SSH_ORIGINAL_COMMAND="\$*" exec rrsync -ro "$remote"
 EOF
 chmod +x "$work/ssh"
-printf 'CONCH_SERVER_HOST=root@droplet.test\nCONCH_SERVER_DOMAIN=example.com\nCONCH_SERVER_SSH_KEY=%s\nCONCH_SERVER_DOCTL_CONTEXT=x\n' \
-    "$work/pull-key" >"$work/server.env"
-chmod 0600 "$work/server.env"
+export SSH=$work/ssh
+
+rejected_pull() {
+    local status=0
+    out=$("$@" 2>&1) || status=$?
+    [ "$status" = 2 ] && [ ! -s "$work/ssh.calls" ] ||
+        fail "expected exit 2 and no SSH for $*: exit $status: $out"
+}
+rejected_pull "$pull" --env production --dest "$work/dest-ssh"
+rejected_pull "$pull" --key "$work/pull-key" --dest "$work/dest-ssh"
+rejected_pull "$pull" --env production --env staging --key "$work/pull-key" --dest "$work/dest-ssh"
+rejected_pull "${pull_production[@]}" --host conch-pull@other.test --dest "$work/dest-ssh"
+cp -p "$work/deploy-key" "$work/copied-deploy-key"
+cp "$work/pull-key.pub" "$work/copied-deploy-key.pub"
+rejected_pull "$pull" --env production --key "$work/copied-deploy-key" --dest "$work/dest-ssh"
+case "$out" in *"deploy key"*) ;; *) fail "deploy key fingerprint was not checked: $out" ;; esac
+[ ! -e "$work/dest-ssh" ] || fail "a refused SSH pull created the destination"
+
+# A destination for staging cannot be read, relabelled or rotated by
+# production. Neither can an existing directory whose origin is unknown.
+mkdir -p "$work/staging-dest/alpha" "$work/unmarked"
+mark_source "$work/staging-dest" staging
+printf 'keep me\n' >"$work/staging-dest/alpha/$old"
+printf 'staging freshness\n' >"$work/staging-dest/freshness"
+printf 'existing archive\n' >"$work/unmarked/archive"
+rejected_pull "${pull_production[@]}" --dest "$work/staging-dest"
+rejected_pull "${pull_production[@]}" --dest "$work/staging-dest" --dry-run
+rejected_pull "${pull_production[@]}" --dest "$work/unmarked"
+rejected_pull "${pull_production[@]}" --host "$work/staging-dest" --dest "$dest"
+grep -qx staging "$work/staging-dest/.conch-environment" &&
+    grep -qx 'keep me' "$work/staging-dest/alpha/$old" &&
+    grep -qx 'staging freshness' "$work/staging-dest/freshness" &&
+    grep -qx production "$dest/.conch-environment" &&
+    [ ! -e "$work/unmarked/.conch-environment" ] || fail "a refused pull changed the backup destination"
+ok "explicit environment and separate key required; wrong host, mixed destination and unmarked archives are refused without SSH"
+
+# A settings file others can write is refused, as ops/conch-server refuses it.
+chmod 0666 "$CONCH_SERVER_CONFIG_DIR/server-production.env"
+rejected_pull "${pull_production[@]}" --dest "$work/dest-loose"
+chmod 0600 "$CONCH_SERVER_CONFIG_DIR/server-production.env"
+[ ! -e "$work/dest-loose" ] || fail "an unsafe configuration created the destination"
+ok "a production settings file writable by others is refused"
+
 if command -v rrsync >/dev/null && command -v python3 >/dev/null; then
     status=0
-    out=$(SSH=$work/ssh CONCH_SERVER_CONFIG=$work/server.env "$pull" --dest "$work/dest-ssh" --instances alpha 2>&1) || status=$?
+    out=$("${pull_production[@]}" --dest "$work/dest-ssh" --instances alpha 2>&1) || status=$?
     [ "$status" -eq 3 ] && [ -f "$work/dest-ssh/alpha/$a_ok" ] || fail "the pull through rrsync -ro: exit $status, want 3 (gamma is stale): $out"
     grep -q '^alpha	ok	' "$work/dest-ssh/freshness" || fail "over ssh: $(cat "$work/dest-ssh/freshness")"
-    grep -q -- "-o ForwardAgent=no -o ClearAllForwardings=yes -o IdentitiesOnly=yes -i $work/pull-key -l conch-pull droplet.test rsync --server --sender" "$work/ssh.calls" ||
-        fail "the host and key did not default from server.env: $(cat "$work/ssh.calls")"
+    grep -qF -- "-F none -o UserKnownHostsFile=$CONCH_SERVER_CONFIG_DIR/known_hosts-production -o GlobalKnownHostsFile=none -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o IdentityAgent=none -o ForwardAgent=no -o IdentitiesOnly=yes" "$work/ssh.calls" &&
+        grep -qF -- "-i $work/pull-key -l conch-pull droplet.test rsync --server --sender" "$work/ssh.calls" &&
+        ! grep -Eq 'staging|other.test|deploy-key' "$work/ssh.calls" ||
+        fail "production used the wrong host, key or pins: $(cat "$work/ssh.calls")"
     printf x >"$work/evil"
     if rsync -e "$work/ssh" "$work/evil" conch-pull@droplet.test:alpha/ >/dev/null 2>&1; then fail "rrsync -ro took a write"; fi
     [ "$(snapshot)" = "$before" ] || fail "the droplet's directory changed"
-    ok "over ssh with rrsync -ro: pulled; host and key from server.env; a write is refused"
+    ok "over ssh with rrsync -ro: production host, pins and dedicated key used; a write is refused"
 else
     echo "backup-pull-test: skipped: rrsync (or python3) is not installed, so the forced-command leg did not run"
 fi
-
-# A settings file others can write is refused, as ops/conch-server refuses it.
-chmod 0666 "$work/server.env"
-status=0
-out=$(SSH=$work/ssh CONCH_SERVER_CONFIG=$work/server.env "$pull" --dest "$work/dest-loose" 2>&1) || status=$?
-[ "$status" -eq 2 ] && [ ! -e "$work/dest-loose" ] || fail "a server.env writable by others: exit $status: $out"
-ok "a server.env writable by others is refused"
 
 # The workstation units: valid, nightly at 04:30 local, Persistent=true.
 # systemd-analyze verify reads only them and the distribution's units; the
 # binary the service names is on the workstation only, the one complaint
 # allowed.
 units=ops/workstation
+grep -qx 'ExecStart=%h/.local/bin/conch-backup-pull --env production --key %h/.ssh/conch-backup-pull --dest %h/.local/share/conch/backups' \
+    "$units/conch-backup-pull.service" &&
+    grep -qx 'UnsetEnvironment=SSH_AUTH_SOCK' "$units/conch-backup-pull.service" ||
+    fail "the service does not explicitly use the production destination and dedicated key"
 grep -qx 'OnCalendar=\*-\*-\* 04:30:00' "$units/conch-backup-pull.timer" &&
     grep -qx 'Persistent=true' "$units/conch-backup-pull.timer" || fail "the timer is not nightly at 04:30 with Persistent=true"
 if command -v systemd-analyze >/dev/null; then
