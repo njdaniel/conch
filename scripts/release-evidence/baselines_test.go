@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -31,9 +32,9 @@ func (f fixture) candidateDeployment(instance, link string) schema.ReleaseEviden
 }
 
 func (f fixture) olderDeployment() schema.ReleaseEvidenceV1 {
-	d := f.record("deployment", digest([]byte(olderTag)))
+	d := f.record("deployment", f.prior[olderTag].hash)
 	d.Tag = olderTag
-	d.CandidateSHA256 = digest([]byte("checksums for " + olderTag))
+	d.CandidateSHA256 = f.prior[olderTag].manifest
 	d.Deployment = &schema.ReleaseEvidenceDeploymentV1{
 		Environment: "production", Instance: "opctl", FromTag: previousTag, ToTag: olderTag,
 		ExecutableSHA256: digest([]byte("conchd " + olderTag)), Result: "ok", Operator: "workstation", Time: "2026-12-02T01:00:00Z",
@@ -63,7 +64,7 @@ func TestProductionRecordOrder(t *testing.T) {
 		tail := filepath.Join(evidenceRoot, previousTag, "03-deployment.json")
 		d := f.record("deployment", digest([]byte(f.gitRun("show", "HEAD:"+tail)+"\n")))
 		d.Tag = previousTag
-		d.CandidateSHA256 = digest([]byte("checksums for " + previousTag))
+		d.CandidateSHA256 = f.prior[previousTag].manifest
 		d.Deployment = f.olderDeployment().Deployment
 		d.Deployment.Result = "rolled_back"
 		f.writeRecord(4, d)
@@ -215,15 +216,23 @@ func TestDefectiveDirectoryRecovery(t *testing.T) {
 			f := newFixture(t, "valid")
 			link := f.addRecords("valid")
 			d := f.olderDeployment()
+			sequence := 1
+			if change == "broken chain" {
+				matrix := d
+				matrix.Kind, matrix.Deployment = "matrix", nil
+				matrix.Matrix = &schema.ReleaseEvidenceMatrixV1{RunID: 12}
+				d.Prev = f.writeRecord(sequence, matrix)
+				sequence++
+			}
 			if change != "duplicate field" {
-				f.writeRecord(1, d)
+				f.writeRecord(sequence, d)
 				f.save("reviewed evidence affecting only opctl")
 			}
-			file := filepath.Join(evidenceRoot, olderTag, "01-deployment.json")
+			file := filepath.Join(evidenceRoot, olderTag, fmt.Sprintf("%02d-deployment.json", sequence))
 			switch change {
 			case "broken chain":
 				d.Prev = digest([]byte("wrong prev"))
-				f.writeRecord(2, d)
+				f.writeRecord(sequence+1, d)
 			case "deleted directory":
 				f.gitRun("rm", "--", file)
 			case "duplicate field":
@@ -246,7 +255,7 @@ func TestDefectiveDirectoryRecovery(t *testing.T) {
 }
 
 func TestDefectiveDirectoryWithUnnamedRecord(t *testing.T) {
-	for _, shape := range []string{"array", "oversize", "misspelled instance", "mis-cased instance", "unparsable"} {
+	for _, shape := range []string{"array", "oversize", "misspelled instance", "mis-cased instance", "unparsable", "invalid matrix"} {
 		t.Run(shape, func(t *testing.T) {
 			f := newFixture(t, "valid")
 			link := f.addRecords("valid")
@@ -268,6 +277,8 @@ func TestDefectiveDirectoryWithUnnamedRecord(t *testing.T) {
 				data = bytes.ReplaceAll(data, []byte(`"instance"`), []byte(`"Instance"`))
 			case "unparsable":
 				data = []byte("{broken JSON")
+			case "invalid matrix":
+				data = []byte(`{"kind":"matrix","matrix":{"run_id":0}}`)
 			}
 			file := filepath.Join(evidenceRoot, olderTag, "02-deployment.json")
 			put(t, filepath.Join(f.git.dir, file), data, 0o644)
@@ -290,6 +301,51 @@ func TestDefectiveDirectoryWithUnnamedRecord(t *testing.T) {
 	}
 }
 
+func TestPriorDirectoryAttestation(t *testing.T) {
+	for _, tc := range []struct{ mode, warning string }{
+		{"prior-unanchored", "broken chain link or wrong candidate digest for the attested base"},
+		{"prior-missing-base", "release-evidence.json"},
+		{"prior-wrong-base-bytes", "release-evidence.json SHA-256 does not match"},
+		{"prior-wrong-ref", "attestation for release-evidence.json"},
+		{"prior-wrong-workflow", "attestation for release-evidence.json"},
+		{"prior-wrong-base-commit", "attested base commit does not match tag"},
+		{"prior-off-main", "must be on main's first-parent history"},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			f := newFixture(t, tc.mode)
+			f.addRecords(tc.mode)
+			warning := tc.warning
+			if tc.mode == "prior-off-main" {
+				commit := f.offMainCommit(olderTag)
+				f.gitRun("tag", "-f", olderTag, commit)
+				// Keep the attested base and tag in agreement, isolating the ancestry check.
+				f.prior[olderTag] = f.makePriorRelease(olderTag)
+				warning = fmt.Sprintf("tag %s commit %s %s", olderTag, commit, warning)
+			}
+			d := f.olderDeployment()
+			base := filepath.Join(f.root, "prior", olderTag, baseFile)
+			switch tc.mode {
+			case "prior-unanchored":
+				d.Prev = digest([]byte("a different base"))
+			case "prior-missing-base":
+				if err := os.Remove(base); err != nil {
+					t.Fatal(err)
+				}
+			case "prior-wrong-base-bytes":
+				put(t, base, []byte("replacement base\n"), 0o644)
+			case "prior-wrong-base-commit":
+				f.gitRun("tag", "-f", olderTag, candidate)
+			}
+			f.writeRecord(1, d)
+			f.save("review prior deployment")
+			out := f.check(t, "production instance opctl has no confirmed deployment baseline")
+			if !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) || !strings.Contains(out, warning) {
+				t.Fatalf("missing prior directory refusal %q:\n%s", warning, out)
+			}
+		})
+	}
+}
+
 func TestPreEvidenceTagRefusesDeployment(t *testing.T) {
 	f := newFixture(t, "valid")
 	f.gitRun("tag", seedTag, olderTag)
@@ -299,6 +355,9 @@ func TestPreEvidenceTagRefusesDeployment(t *testing.T) {
 	})
 	d := f.olderDeployment()
 	d.Tag, d.Deployment.ToTag = seedTag, seedTag
+	checksums := []byte("legacy manifest")
+	put(t, filepath.Join(f.root, "seed", checksumsFile), checksums, 0o644)
+	d.CandidateSHA256 = digest(checksums)
 	base := f.gitRun("rev-parse", "HEAD")
 	f.writeRecord(1, d)
 	f.save("append deployment to a pre-evidence tag")
@@ -315,6 +374,10 @@ func TestPreEvidenceTagRefusesDeployment(t *testing.T) {
 func TestFirstUseSeed(t *testing.T) {
 	for _, tc := range []struct{ mode, warning string }{
 		{"seed-valid", ""},
+		{"seed-off-main", "must be on main's first-parent history"},
+		{"seed-off-first-parent", "must be on main's first-parent history"},
+		{"seed-wrong-source-commit", "does not match an attestation certificate source commit"},
+		{"seed-edited-assets", ""},
 		{"seed-unattested", "attestation for checksums.txt"},
 		{"seed-wrong-ref", "attestation for checksums.txt"},
 		{"seed-wrong-workflow", "attestation for checksums.txt"},
@@ -325,19 +388,40 @@ func TestFirstUseSeed(t *testing.T) {
 		{"seed-duplicate-arm64", "duplicate seed checksums.txt asset"},
 		{"seed-wrong-executable", "executable SHA-256 does not match"},
 		{"seed-mismatched-tag", "missing or mismatched release metadata"},
-		{"seed-has-base", "release has release-evidence.json"},
+		{"seed-has-base", "release has attested release-evidence.json"},
 		{"seed-initial-prev", "must start the baseline chain without prev"},
 		{"seed-later-empty-prev", "shares a prev SHA-256"},
-		{"seed-repeat", "repeats a baseline for"},
 		{"seed-mixed", "mixes baseline records"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			f := newFixture(t, tc.mode)
-			f.gitRun("tag", seedTag, olderTag)
-			f.addRecords(tc.mode)
+			commit := f.gitRun("rev-parse", olderTag)
+			attestedCommit := commit
+			warning := tc.warning
+			switch tc.mode {
+			case "seed-off-main":
+				commit = f.offMainCommit(candidate)
+				attestedCommit = commit
+				warning = fmt.Sprintf("tag %s commit %s %s", seedTag, commit, warning)
+			case "seed-off-first-parent":
+				f.gitRun("switch", "-qc", "seed-topic")
+				f.gitRun("commit", "-qm", "intermediate seed commit", "--allow-empty")
+				commit = f.gitRun("rev-parse", "HEAD")
+				attestedCommit = commit
+				f.gitRun("commit", "-qm", "topic tip", "--allow-empty")
+				f.gitRun("switch", "-q", "main")
+				f.gitRun("merge", "-q", "--no-ff", "--no-edit", "seed-topic")
+				warning = fmt.Sprintf("tag %s commit %s %s", seedTag, commit, warning)
+			case "seed-wrong-source-commit":
+				commit = f.commit
+				warning = fmt.Sprintf("tag %s commit %s %s (found [%s])", seedTag, commit, warning, attestedCommit)
+			}
+			f.gitRun("tag", seedTag, commit)
+			candidateLink := f.addRecords(tc.mode)
 			f.check(t, "production instance alpha has no confirmed deployment baseline")
 
 			seed := filepath.Join(f.root, "seed")
+			put(t, filepath.Join(seed, "attested-source"), []byte(attestedCommit+"\n"), 0o644)
 			exe := digest([]byte("old amd64 executable"))
 			armExe := digest([]byte("old arm64 executable"))
 			amd64 := exe + "  conchd_" + seedTag + "_linux_amd64\n"
@@ -358,8 +442,12 @@ func TestFirstUseSeed(t *testing.T) {
 			}
 			put(t, filepath.Join(seed, checksumsFile), checksums, 0o644)
 			assets := []map[string]string{{"name": checksumsFile}}
-			if tc.mode == "seed-has-base" {
+			if tc.mode == "seed-edited-assets" {
 				assets = append(assets, map[string]string{"name": baseFile})
+				put(t, filepath.Join(seed, baseFile), []byte("asset added after publication\n"), 0o644)
+			}
+			if tc.mode == "seed-has-base" {
+				put(t, filepath.Join(seed, "attested-base"), []byte(digest([]byte("removed base"))+"\n"), 0o644)
 			}
 			tag := seedTag
 			if tc.mode == "seed-mismatched-tag" {
@@ -380,9 +468,6 @@ func TestFirstUseSeed(t *testing.T) {
 				if i == 1 && tc.mode == "seed-later-empty-prev" {
 					link = ""
 				}
-				if i == 1 && tc.mode == "seed-repeat" {
-					instance = "alpha"
-				}
 				doc := f.record("baseline", link)
 				doc.Tag, doc.CandidateSHA256 = seedTag, manifest
 				doc.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: instance, ExecutableSHA256: exe, Time: "2026-12-02T01:00:00Z"}
@@ -397,7 +482,7 @@ func TestFirstUseSeed(t *testing.T) {
 			}
 			base := f.gitRun("rev-parse", "HEAD")
 			f.save("reviewed alpha.27 baseline seeds")
-			if tc.warning == "" {
+			if warning == "" {
 				if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err != nil {
 					t.Fatal(err)
 				}
@@ -409,10 +494,43 @@ func TestFirstUseSeed(t *testing.T) {
 				if _, err := parseChecksums([]byte(legacyDesktop)); err == nil {
 					t.Fatal("candidate parser accepted a legacy checksum manifest")
 				}
+				if tc.mode == "seed-valid" {
+					t.Run("reconfirm after failed upgrade", func(t *testing.T) {
+						f.t = t
+						d := f.candidateDeployment("alpha", candidateLink)
+						d.Deployment.FromTag, d.Deployment.Result = seedTag, "failed"
+						f.writeRecord(4, d)
+						f.save("record failed production upgrade")
+						f.check(t, "production instance alpha has no confirmed deployment baseline")
+
+						doc := f.record("baseline", link)
+						doc.Tag, doc.CandidateSHA256 = seedTag, manifest
+						doc.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: "alpha", ExecutableSHA256: exe, Time: "2026-12-04T01:00:00Z"}
+						base := f.gitRun("rev-parse", "HEAD")
+						doc.Prev = f.writeRecord(4, doc)
+						f.save("reconfirm alpha on the seeded tag")
+						if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err != nil {
+							t.Fatal(err)
+						}
+						out := f.check(t, "")
+						want := "Production baseline for alpha: " + seedTag + " (" + evidenceRoot + "/" + seedTag + "/04-baseline.json, kind baseline)"
+						if !strings.Contains(out, want) {
+							t.Fatalf("missing reconfirmed baseline:\n%s", out)
+						}
+
+						doc.Baseline.ExecutableSHA256 = digest([]byte("different executable"))
+						f.writeRecord(5, doc)
+						f.save("append seed with unverified executable")
+						out = f.check(t, "production instance alpha has no confirmed deployment baseline")
+						if !strings.Contains(out, "executable SHA-256 does not match") {
+							t.Fatalf("missing reconfirmation digest refusal:\n%s", out)
+						}
+					})
+				}
 			} else {
 				out := f.check(t, "production instance alpha has no confirmed deployment baseline")
-				if !strings.Contains(out, tc.warning) {
-					t.Fatalf("missing %q from output:\n%s", tc.warning, out)
+				if !strings.Contains(out, warning) {
+					t.Fatalf("missing %q from output:\n%s", warning, out)
 				}
 			}
 		})

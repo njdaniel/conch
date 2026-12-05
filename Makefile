@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check release-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check release-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -37,7 +37,7 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check merge-queue-test web-check desktop-check
+check: fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check merge-queue-test web-check desktop-check
 	$(MAKE) quarantine-check
 
 # The flake quarantine (issue #2367): ci/quarantine.yml's entries are well
@@ -88,6 +88,11 @@ ci-no-droplet-creds:
 dev-artifacts-check:
 	./scripts/dev-artifacts-check.sh
 	./scripts/dev-artifacts-check.sh --self-test
+
+# The CI image publisher's trust boundary and negative fixtures (#2519).
+ci-image-check:
+	./scripts/ci-image-workflow-check.sh
+	./scripts/ci-image-workflow-check.sh --self-test
 
 # Real local Git remotes and mocked gh/model calls; no network or AI account.
 # ops/worktree-gc.sh (issue #2355) is tested the same way, with a stubbed gh.

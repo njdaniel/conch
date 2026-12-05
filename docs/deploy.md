@@ -845,19 +845,25 @@ record predates the committer timestamp of the previous first-parent commit
 and still follows commit order.
 
 A defect in the candidate directory or the instance list stops the check.
+A historical release with `release-evidence.json` in its verified `checksums.txt`
+attestation must start its reviewed chain at that base's SHA-256 and match its
+candidate digest. The verifier checks the base with the same release workflow
+and tag pins it uses for the candidate, and checks the base's commit against the
+tag on main. An unavailable or unverifiable base makes the directory defective.
 A defective historical tag directory leaves the production instances it names
-unknown at that directory's latest change. If any file in any reviewed
-snapshot of that directory yields no instance name, all instances active at
-that change have unknown baselines. Keep the old files and review fresh
-records for the affected instances in a valid tag directory. The check passes
-the baseline gate once every active production instance has a confirmed baseline.
+unknown at that directory's latest change. Valid matrix, smoke and migration
+records are exempt from instance naming. If any other file in any reviewed
+snapshot yields no instance name, all instances active at that change have
+unknown baselines. Keep the old files and review fresh records for the affected
+instances in a valid tag directory. The check passes the baseline gate once every
+active production instance has a confirmed baseline.
 
 ### Seed a pre-evidence deployment
 
 Merge the evidence validator update before opening the seed PR. CI runs the
 version of the validator already on the PR's base. Both the PR validator and
 `evidence-check` allow only `baseline` records in directories for releases
-without a published `release-evidence.json`.
+whose verified checksum attestation has no `release-evidence.json` subject.
 
 1. On the verified droplet, use the environment marker and each instance's
    release pointer to confirm the deployed tag. For a running service verify
@@ -866,10 +872,10 @@ without a published `release-evidence.json`.
    `systemctl show --property=MainPID --value conchd@<name>`). For a stopped
    service confirm the executable at its current pointer. Reconcile any
    disagreement before recording a baseline.
-2. For a tag with no published `release-evidence.json`, download and verify
-   the tag's own `checksums.txt` on the workstation. Require the attested
-   subject to match the filename and bytes, and pin the signer to
-   `njdaniel/conch/.github/workflows/release.yml` and the source to
+2. Download and verify the tag's own `checksums.txt` on the workstation.
+   Require the attested checksum subject to match the filename and bytes,
+   check that its statement has no `release-evidence.json` subject, and pin the
+   signer to `njdaniel/conch/.github/workflows/release.yml` and the source to
    `refs/tags/<deployed-tag>`. A verifiable checksum attestation is required
    to seed the tag. The manifest must list each of the tag's Linux `conchd`
    assets, `amd64` and `arm64`, exactly once. Other assets may use legacy names.
@@ -882,6 +888,10 @@ without a published `release-evidence.json`.
    `prev` represented by an omitted field. Each later file sets `prev` to
    the SHA-256 of the exact preceding file bytes. Put the initial instance
    list and these records through PR review before running `evidence-check`.
+   If a seeded instance's baseline later becomes unknown and the instance is
+   still on the same tag, repeat the verification and append a fresh baseline to
+   that tag's valid chain. Main's first-parent history determines when the new
+   record takes effect.
 
 For example, if `alpha`, `conch` and `opctl` are all on `v0.1.0-alpha.27`
 on an amd64 droplet, this creates their three linked seed files from a clean
@@ -900,10 +910,8 @@ checkout on the workstation. Enter each digest measured in step 1.
   dir=releases/evidence/$tag
   work=$(mktemp -d)
   trap 'rm -rf -- "$work"' EXIT
-  gh release view "$tag" --repo "$repo" --json tagName,assets |
-    jq -e --arg tag "$tag" '
-      .tagName == $tag and all(.assets[]; .name != "release-evidence.json")
-    ' >/dev/null
+  gh release view "$tag" --repo "$repo" --json tagName |
+    jq -e --arg tag "$tag" '.tagName == $tag' >/dev/null
   gh release download "$tag" --repo "$repo" --dir "$work" --pattern checksums.txt
   manifest=$(sha256sum <"$work/checksums.txt")
   manifest=${manifest%% *}
@@ -911,8 +919,9 @@ checkout on the workstation. Enter each digest measured in step 1.
     --signer-workflow "$repo/.github/workflows/release.yml" \
     --source-ref "refs/tags/$tag" --format json |
     jq -e --arg sha "$manifest" '
-      any(.[].verificationResult.statement.subject[];
-          .name == "checksums.txt" and .digest.sha256 == $sha)
+      [.[].verificationResult.statement.subject
+        | select(any(.[]; .name == "checksums.txt" and .digest.sha256 == $sha))]
+      | length > 0 and all(.[][]; .name != "release-evidence.json")
     ' >/dev/null
   for linux_arch in amd64 arm64; do
     name=conchd_${tag}_linux_$linux_arch
