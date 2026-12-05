@@ -24,8 +24,10 @@
 # rm: refuses a name the droplet does not list, unless --force-normal (a
 # half-removed server may have lost its env file); then remove-instance.sh
 # over `ssh -t` (the name is typed back there; there is no --yes), then
-# deletes the A and AAAA records of <name> that point at the droplet. list: list-instances.sh. upgrade: conch-upgrade.sh <tag> with
-# every instance the droplet has, since they share one binary.
+# deletes the A and AAAA records of <name> that point at the droplet.
+# list: list-instances.sh. upgrade: verify the target executable's GitHub
+# attestation here, then give its digest to conch-upgrade.sh with every
+# instance the droplet has, since they share one binary.
 # sync: the droplet's scripts in /opt/conch/bin are made those of the tag the
 # droplet runs (where /opt/conch/current points), from this checkout with
 # `git show <tag>:ops/deploy/<file>`, so they match the binary. A file is
@@ -44,7 +46,7 @@
 # this terminal through ssh.
 #
 # For tests, the commands and the droplet's paths can be moved:
-#   SSH (ssh)  DOCTL (doctl)  CURL (curl, for the DNS-over-HTTPS checks)
+#   SSH (ssh)  DOCTL (doctl)  CURL (curl, for the DNS-over-HTTPS checks)  GH (gh)
 #   CONCH_SERVER_REPO (the checkout this script is in)
 #   CONCH_SERVER_REMOTE_OPT (/opt/conch)  CONCH_SERVER_REMOTE_BIN (/opt/conch/bin)
 #   CONCH_SERVER_DOH (the resolvers, space-separated URLs)
@@ -468,16 +470,53 @@ cmd_list() {
     remote -T "$remote_bin/list-instances.sh" | clean
 }
 
+# Keep the verifier and its GitHub credentials on the workstation. The
+# directory and everything gh downloads are private to this invocation.
+verified_release_sha256() (
+    local gh_cmd=$1 tag=$2 asset=$3 digest
+    local release_repo=njdaniel/conch
+    verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/conch-verify.XXXXXX") || die "could not make a private directory for release verification"
+    trap 'rm -rf -- "$verify_dir"' EXIT
+    chmod 0700 "$verify_dir" || die "could not protect the release verification directory"
+    export GH_HOST=github.com GH_PROMPT_DISABLED=1
+    "$gh_cmd" release download "$tag" --repo "$release_repo" --pattern "$asset" --dir "$verify_dir" >&2 ||
+        die "could not download $asset with gh"
+    [[ -f $verify_dir/$asset && ! -L $verify_dir/$asset ]] || die "gh did not download $asset"
+    digest=$(sha256sum <"$verify_dir/$asset") || die "could not hash $asset"
+    digest=${digest%% *}
+    [[ $digest =~ ^[0-9a-f]{64}$ ]] || die "could not read the SHA-256 of $asset"
+    "$gh_cmd" attestation verify "$verify_dir/$asset" --repo "$release_repo" \
+        --signer-workflow "$release_repo/.github/workflows/release.yml" \
+        --source-ref "refs/tags/$tag" --format json >"$verify_dir/attestation.json" ||
+        die "could not verify the release attestation for $asset"
+    # Both the name and the digest must belong to the same verified subject.
+    jq -e --arg asset "$asset" --arg sha "$digest" '
+        any(.[].verificationResult.statement.subject[]; .name == $asset and .digest.sha256 == $sha)
+    ' "$verify_dir/attestation.json" >/dev/null || die "no verified attestation subject matches $asset and its SHA-256"
+    printf '%s\n' "$digest"
+)
+
 cmd_upgrade() {
     [ $# -eq 1 ] || usage
-    local tag=$1
+    local tag=$1 gh_cmd=${GH:-gh} machine arch digest operator
     valid_tag "$tag" || die "bad tag '$tag'" 2
     read_config
+    command -v "$gh_cmd" >/dev/null || die "gh is required for release attestation verification"
+    command -v jq >/dev/null || die "jq is required on the workstation for release attestation verification"
+    operator=$(id -un) || die "could not determine the workstation operator"
+    valid_deploy_operator "$operator" || die "the workstation login is not a valid deploy operator"
     check_droplet_environment
+    machine=$(remote -T uname -m </dev/null) || die "could not read the droplet architecture"
+    case "$machine" in
+        x86_64) arch=amd64 ;;
+        aarch64 | arm64) arch=arm64 ;;
+        *) die "no Linux release for droplet architecture '$machine'" ;;
+    esac
+    digest=$(verified_release_sha256 "$gh_cmd" "$tag" "conchd_${tag}_linux_$arch") || exit 1
     droplet_names
     [ "${#names[@]}" -gt 0 ] || die "the droplet lists no instances"
     say "upgrading every instance to $tag, since they share one binary: ${names[*]}"
-    remote -t "$remote_bin/conch-upgrade.sh" "$tag" "${names[@]}"
+    remote -t "$remote_bin/conch-upgrade.sh" --verified-sha256 "$digest" --verified-by workstation --operator "$operator" "$tag" "${names[@]}"
 }
 
 cmd_sync() {

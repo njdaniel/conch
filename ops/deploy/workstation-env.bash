@@ -6,6 +6,9 @@ valid_domain() {
     [ "${#1}" -le 200 ] && [[ $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
 }
 valid_operator() { [[ $1 =~ ^[A-Za-z0-9]([A-Za-z0-9\ ._\'-]{0,62}[A-Za-z0-9._\'-])?$ ]]; }
+# Deployment records identify the initiating system login, not the Conch
+# operator set by CONCH_SERVER_OPERATOR when bootstrapping an instance.
+valid_deploy_operator() { [[ $1 =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}$ ]]; }
 valid_config_path() { [[ $1 =~ ^/[A-Za-z0-9._/-]+$ && "$1/" != */../* ]]; }
 
 # ip6_expand: as in add-instance.sh, the full lower-case form, so addresses
