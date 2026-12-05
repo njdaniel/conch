@@ -38,6 +38,9 @@ interface Device {
   readonly grants: string[];
   // The status of every call-session answer, for a failed join's message.
   readonly sessions: string[];
+  // Chromium's resource error omits the request. Keep the method and path
+  // of each conchd conflict for the console assertion.
+  readonly conflicts: readonly string[];
   // Resolves once every call-session answer seen so far has been read and its
   // token and room name added to the world's secrets.
   readonly settled: () => Promise<void>;
@@ -151,9 +154,13 @@ test.describe('private calls over real LiveKit', () => {
       const watch = await watchPage(page, vw);
       const grants: string[] = [];
       const sessions: string[] = [];
+      const conflicts: string[] = [];
       const reads: Promise<void>[] = [];
       page.on('response', (res) => {
-        if (!/^\/v1\/calls\/[^/]+\/session$/.test(new URL(res.url()).pathname)) return;
+        const url = new URL(res.url());
+        if (url.origin !== vw.origin) return;
+        if (res.status() === 409) conflicts.push(`${res.request().method()} ${url.pathname} 409`);
+        if (!/^\/v1\/calls\/[^/]+\/session$/.test(url.pathname)) return;
         sessions.push(String(res.status()));
         reads.push(res.json().then((body: unknown) => {
           const { token, room } = body as { token?: unknown; room?: unknown };
@@ -171,7 +178,7 @@ test.describe('private calls over real LiveKit', () => {
       const credential = await page.evaluate(() => window.localStorage.getItem('conch.web.token') ?? '');
       expect(credential, 'the signed-in page stores a credential').not.toBe('');
       vw.addLiveKitToken(credential);
-      return { human, page, context, watch, credential, grants, sessions, settled: async () => { await Promise.all(reads); }, close: () => closeAll(context) };
+      return { human, page, context, watch, credential, grants, sessions, conflicts, settled: async () => { await Promise.all(reads); }, close: () => closeAll(context) };
     } catch (err) {
       await closeAll(context);
       throw err;
@@ -189,7 +196,8 @@ test.describe('private calls over real LiveKit', () => {
     await Promise.all(devices.map((d) => d.settled()));
     for (const d of devices) {
       await expectClean(vw, { page: d.page, watch: d.watch, member: { token: d.credential } });
-      expect(d.watch.console.filter((line) => /^(error|pageerror): /.test(line)), `${d.human.name} console errors`).toEqual([]);
+      const conflicts = d.conflicts.length === 0 ? '' : ` (HTTP conflicts: ${d.conflicts.join(', ')})`;
+      expect(d.watch.console.filter((line) => /^(error|pageerror): /.test(line)), `${d.human.name} console errors${conflicts}`).toEqual([]);
     }
   }
 
@@ -441,9 +449,13 @@ test.describe('private calls over real LiveKit', () => {
       const listed = await mustAnswer(vw.participants());
       expect(listed).not.toContain(carolId);
       expect(listed).toHaveLength(2);
+      // LiveKit can list both people before conchd's poller makes the call
+      // active. Wait for that revision on the caller's page before hanging up.
+      await expect(ctl(a.page)).toContainText('Call in progress', { timeout: 20_000 });
       await button(a.page, 'Hang up').click();
       await within(Date.now(), 'the room is gone', 30_000, async () => (await rooms()) === 0);
       await scan([a, b, c]);
+      expect(c.sessions, "call grant responses on the outsider's page").toEqual([]);
     } finally {
       await Promise.all([a.close(), b.close(), c.close()]);
     }
