@@ -42,6 +42,7 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
       ios: ${{ steps.spikes.outputs.ios }}
       android: ${{ steps.spikes.outputs.android }}
+      ci-image-build: ${{ steps.image.outputs.changed }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -110,6 +111,38 @@ jobs:
             fi
             echo "$spike=$changed" >> "$GITHUB_OUTPUT"
           done
+
+      - name: check for CI image input changes
+        id: image
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          changed=false
+          if [ "$EVENT" = pull_request ]; then
+            # The same input paths as the publisher's main push trigger.
+            paths=$(git diff --name-only --no-renames HEAD^1 HEAD -- \
+              .github/workflows/ci-image.yml ci/image/ \
+              scripts/ci-apt.sh scripts/ci-voice-apt.sh scripts/voice-cache.sh \
+              scripts/voice-pins.sh scripts/voice-toolchain.sh scripts/desktop-pins.sh \
+              desktop/package-lock.json web/package-lock.json voice/rust-toolchain.toml)
+            if [ -n "$paths" ]; then changed=true; fi
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
+  ci-image-build:
+    needs: changes
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.changes.outputs.ci-image-build != 'false' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the CI image locally
+        run: bash ci/image/build.sh "$RUNNER_TEMP/ci-image-oci"
 
   # The repository checks, as parallel jobs on GitHub-hosted runners (#1318).
   # They used to be one job on the self-hosted runners (#1286), which the
@@ -1073,13 +1106,14 @@ jobs:
   #   c  desktop-deb-touched: push only; skipped on a pull request.
   #   d  dogfood-check: push, or a pull request labelled approval-path.
   #   e  desktop-deb: manual runs and pushes with no explicit build=false.
+  #      ci-image-build uses class b on pull requests only.
   # A cancelled job fails the verdict, and so does a job not in the table: a
   # new job must be added to the table and to this needs list, so it cannot
   # escape the gate. web-e2e, desktop-smoke and desktop-voice-check were gated
   # first (#2343): web-e2e alone caused 14 of the 37 red main runs in the two
   # weeks to 2026-12-01 while this check stayed green.
   check:
-    needs: [changes, go, go-test-server, go-test, rust, voice-windows, web, desktop, desktop-windows,
+    needs: [changes, ci-image-build, go, go-test-server, go-test, rust, voice-windows, web, desktop, desktop-windows,
             web-e2e, desktop-smoke, desktop-voice-check, ios-spike, android-spike,
             desktop-deb-touched, desktop-deb, web-embedded, rust-advisories, web-advisories,
             dogfood-check, nets-check, conch-bot-check, p2-hardening-check, p3-local-check,
@@ -1155,6 +1189,9 @@ jobs:
         run: |
           ./scripts/release-no-cache-check-test.sh
           ./scripts/release-no-cache-check.sh
+
+      - name: CI image publisher contract
+        run: make ci-image-check
 
       - name: droplet credentials check
         run: make ci-no-droplet-creds

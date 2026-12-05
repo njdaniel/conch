@@ -1,0 +1,154 @@
+name: Linux CI image
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/ci-image.yml
+      - ci/image/**
+      - scripts/ci-apt.sh
+      - scripts/ci-voice-apt.sh
+      - scripts/voice-cache.sh
+      - scripts/voice-pins.sh
+      - scripts/voice-toolchain.sh
+      - scripts/desktop-pins.sh
+      - desktop/package-lock.json
+      - web/package-lock.json
+      - voice/rust-toolchain.toml
+  schedule:
+    - cron: '37 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      digest: ${{ steps.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Build the image and print its package manifest
+        id: image
+        shell: bash
+        run: |
+          digest=$(bash ci/image/build.sh "$RUNNER_TEMP/ci-image-oci")
+          printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+      - name: Hand off the OCI layout
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ci-image-oci
+          path: ${{ runner.temp }}/ci-image-oci
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 1
+
+  publish:
+    if: github.repository == 'njdaniel/conch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download this run's OCI layout
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ci-image-oci
+          path: ${{ runner.temp }}/ci-image-oci
+
+      # The artifact is data. Read and check the OCI manifest and send its
+      # blobs to GHCR without loading the image or checking out the repository.
+      - name: Push the exact built digest
+        shell: bash
+        id: push
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+          BUILT_DIGEST: ${{ needs.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          [[ $BUILT_DIGEST =~ ^sha256:[0-9a-f]{64}$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]]
+          cd "$RUNNER_TEMP/ci-image-oci"
+          manifest="blobs/sha256/${BUILT_DIGEST#sha256:}"
+          manifest_type=application/vnd.oci.image.manifest.v1+json
+          [[ -f $manifest && ! -L $manifest ]]
+          printf '%s  %s\n' "${BUILT_DIGEST#sha256:}" "$manifest" | sha256sum --check --strict
+          descriptors=$(jq -er --arg type "$manifest_type" '
+            def descriptor:
+              (.digest | test("^sha256:[0-9a-f]{64}$")) and
+              (.size | type == "number" and . > 0 and . == floor) and (has("urls") | not);
+            select(.schemaVersion == 2 and .mediaType == $type and
+              .config.mediaType == "application/vnd.oci.image.config.v1+json" and
+              (.layers | type == "array" and length > 0 and
+                all(.[]; .mediaType == "application/vnd.oci.image.layer.v1.tar+gzip")))
+            | [.config, .layers[]] | select(all(.[]; descriptor)) | unique_by(.digest)[]
+            | [.digest, .size] | @tsv
+          ' "$manifest")
+
+          repository=njdaniel/conch-ci-linux
+          registry=https://ghcr.io
+          endpoint="$registry/v2/$repository"
+          # The attestation action also writes to GHCR using this login.
+          printf '%s\n' "$REGISTRY_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          token=$(curl -q --fail --silent --show-error --user "$GITHUB_ACTOR:$REGISTRY_TOKEN" \
+            --get --data-urlencode service=ghcr.io --data-urlencode "scope=repository:$repository:pull,push" \
+            "$registry/token" | jq -er '.token | select(test("^[A-Za-z0-9._=+/-]+$"))')
+          echo "::add-mask::$token"
+          request() {
+            curl -q --silent --show-error --header "Authorization: Bearer $token" "$@"
+          }
+          while IFS=$'\t' read -r digest size; do
+            blob="blobs/sha256/${digest#sha256:}"
+            [[ -f $blob && ! -L $blob && $(stat -c %s "$blob") == "$size" ]]
+            printf '%s  %s\n' "${digest#sha256:}" "$blob" | sha256sum --check --strict
+            status=$(request --head --output /dev/null --write-out '%{http_code}' "$endpoint/blobs/$digest")
+            if [ "$status" = 200 ]; then continue; fi
+            [[ $status = 404 ]]
+            headers=$(request --fail --request POST --dump-header - --output /dev/null "$endpoint/blobs/uploads/")
+            location=$(awk 'tolower($1) == "location:" { sub(/\r$/, "", $2); print $2 }' <<< "$headers")
+            case $location in
+              /v2/"$repository"/blobs/uploads/*) location="$registry$location" ;;
+              https://ghcr.io/v2/"$repository"/blobs/uploads/*) ;;
+              *) echo 'Unexpected GHCR upload location' >&2; exit 1 ;;
+            esac
+            status=$(request --upload-file "$blob" --header 'Content-Type: application/octet-stream' \
+              --url-query "digest=$digest" --output /dev/null --write-out '%{http_code}' "$location")
+            [[ $status = 201 ]]
+          done <<< "$descriptors"
+
+          put_manifest() {
+            status=$(request --upload-file "$manifest" --header "Content-Type: $manifest_type" \
+              --dump-header "$RUNNER_TEMP/ci-image-response" --output /dev/null \
+              --write-out '%{http_code}' "$endpoint/manifests/$1")
+            served=$(awk 'tolower($1) == "docker-content-digest:" { sub(/\r$/, "", $2); print $2 }' \
+              "$RUNNER_TEMP/ci-image-response")
+            [[ $status = 201 && $served = "$BUILT_DIGEST" ]]
+          }
+          put_manifest "$BUILT_DIGEST"
+          # These are aliases for browsing the package. The subject and the
+          # rotation record both use the digest.
+          put_manifest "sha-$GITHUB_SHA"
+          if [ "$GITHUB_EVENT_NAME" = schedule ]; then put_manifest "weekly-$(date -u +%F)"; fi
+          printf 'digest=%s\n' "$BUILT_DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Attest the pushed image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/njdaniel/conch-ci-linux
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Record the attested digest for rotation
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          printf 'ghcr.io/njdaniel/conch-ci-linux@%s\nSource commit %s\nPublish run %s\n' \
+            "$DIGEST" "$GITHUB_SHA" "$GITHUB_RUN_ID" | tee -a "$GITHUB_STEP_SUMMARY"
