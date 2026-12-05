@@ -2,6 +2,7 @@
 
 - **Issue:** #2337 (parent #2331). **Inputs:** `01-branching.md` (R1), `02-versioning.md` (R2), `03-ci-cd.md` (R3), `04-deploy-and-distribution.md` (R4, R5), the #2147 audit, `.claude/skills/release/SKILL.md`, ADR-000.
 - **Checked at:** `335a2c28`, 2026-12-01.
+- **Staging topology revised:** 2026-12-05, by Nick (§3.4, decision 13).
 - **Status:** proposed. This document authorizes nothing. No branch, ruleset, CI change, deploy or release follows until Nick signs the decisions in §4.
 
 ## 1. Summary
@@ -13,10 +14,10 @@
 5. **Make release prep a checked script.** It assembles CHANGELOG fragments and sets the voice version, and CI checks the compat list. Migrations get names and a lock file instead of slot reservations (R2 §6).
 6. **Versioning follows #2147's audit order, unchanged:** matrix, then discovery, then shadow and negotiated admission, then component tags, then rollout. Until negotiated admission ships, every server release ships with its desktop (R2 §4–5).
 7. **Separate the environments and the production instances.** That means:
-   - an on-demand staging droplet;
+   - an on-demand staging instance on the existing droplet;
    - per-instance release pointers, so the public server can be a canary ahead of Nick's;
    - upgrades that verify the attestation, and a record of each deployment;
-   - working off-site backups;
+   - working off-site backups for production;
    - a rehearsal of every migration (R4 A2–A5).
 8. **Channels and signed update metadata come last,** once component artifacts exist. Clients trust only a compiled-in source and a key held outside CI (R5 B2–B3).
 
@@ -138,7 +139,7 @@ R3 orders gating after the quarantine work. But `mergequeue.sh` already waits on
 - **R3's build-on-`main`:** it starts as `dev-<sha>` artifacts (nightly, staging smoke). Full build-once promotion and the nightly reproducibility diff come later.
 
 **Evidence and index signing** (R2 §5, R3 §4.5, R4 A3/A6, R5 B3). The four proposals overlap, and they collapse into two `pkg/schema` types:
-1. **A release-evidence document per candidate digest.** It records CI gates, matrix run IDs, the staging smoke, the rehearsal, and deployment records appended from `deploys.jsonl`. It is attested by the workflow.
+1. **A release-evidence document per candidate digest.** It records CI gates, matrix run IDs, the staging smoke, the rehearsal, and deployment records appended from `deploys.jsonl`. `evidence-check` counts staging-class records as staging evidence and excludes them from production targets, even on the production droplet. The workflow attests the document.
 2. **`release-index.json`,** which is the update metadata. R5's `channel.json` becomes a channel field of the index, not a separate file.
 
 Attestation proves which workflow built a file. It does not stop a stolen workflow token from producing a new attested release, and clients cannot easily verify Sigstore offline. **Recommendation:** attest the index *and* sign it with a key held outside CI. Both types go through the schema-change skill.
@@ -147,21 +148,29 @@ Attestation proves which workflow built a file. It does not stop a stolen workfl
 
 ### 3.4 Environments, promotion, backups, rollback and migrations (R4)
 
-**Staging** runs on its own droplet, created for a release window and destroyed afterwards. It has its own DNS, secrets and Space prefix.
+**Staging** runs at `staging.gankbears.com` on the existing droplet. It has its own SQLite database, credentials, service config and release pointer, so it can run a different tag from production. `CONCH_INSTANCE_CLASS=staging` identifies the instance, and the host keeps its `production` marker. Before creating staging, fix upgrade-all so an upgrade with no names only touches instances in the selected class.
 
-**Credential split.** `ops/conch-server --env staging|production` refuses the other environment's hosts. CI holds no droplet credential.
+**Same-host mode.** Check available CPU and memory before creating or starting staging. Set systemd `MemoryMax` and `CPUQuota`, give staging lower `CPUWeight`, and stop it while idle. Staging has its own key on the shared LiveKit. Creating the instance restarts LiveKit once, at a quiet time.
+
+**Credential split.** `ops/conch-server --env staging|production` selects the operator credentials and checks the target domain. Separate-droplet mode also checks the host. On the shared host, a staging-only SSH key invokes a forced-command dispatcher limited to staging-class operations. Each script checks the target instance's class before acting, so staging cannot overwrite production data, credentials or pointers. CI holds no droplet credential.
+
+**Same-host teardown.** Use `remove-instance.sh` for the staging-class instance and delete only its DNS record. Leave the droplet and shared services in place. There are no droplet, firewall or Space operations in this path.
+
+**Shared ops scripts.** `/opt/conch/bin` stays at production's ref. Test script changes in CI fixtures and later on a separate staging droplet.
+
+**Previous topology.** The proposed on-demand droplet in its own DigitalOcean team gave staging independent DNS, credentials and a Space prefix. It isolated LiveKit and Caddy and cost only the hours it ran. Same-host staging is enough for alpha. The separate-droplet runbook and `ops/conch-staging` (#2545) become the default once billing is resolved or the shared-scripts limit matters. The decision to merge #2548 remains open.
 
 **Production instances** get per-instance pointers (`/opt/conch/instances/<name>/current`). The canary order is `conch`, then `opctl`, then `alpha`, a day apart. Never run two `conchd` versions on one SQLite file.
 
 **Upgrades.** `conch-upgrade.sh` verifies the attestation, not only the checksum, and writes a deployment record.
 
-**Backups.** Fix the off-site destinations before the next upgrade. Litestream is not needed now; it would add a process.
+**Backups.** Fix the production off-site destinations before the next upgrade. Staging uses synthetic data and has no backups. Litestream is not needed now; it would add a process.
 
-**Rollback** follows R4 A4's decision tree. If the schema is unchanged, repoint and keep the writes. If it changed, choose between fixing forward and restoring the backup. A restore loses post-upgrade writes and signs everyone out, so announce that first.
+**Rollback** follows R4 A4's decision tree. If the schema is unchanged, repoint and keep the writes. If it changed, choose between fixing forward and restoring the backup in production. A restore loses post-upgrade writes and signs everyone out, so announce that first. For staging, reseed synthetic data on the previous tag when a schema change prevents repointing alone.
 
 **Migrations:**
 - Every release states its migration class.
-- Every migration release is rehearsed on a disposable copy of an off-site archive.
+- Every migration release is rehearsed in the production drill sandbox on a disposable copy of an off-site archive.
 - File an issue for an offline `conchd migrate --dry-run`.
 
 **Promotion** needs R4 A6's named-build evidence.
@@ -198,7 +207,7 @@ Attestation proves which workflow built a file. It does not stop a stolen workfl
 | 10 | Branch cleanup (R1 D6) | auto-delete + one-time sweep; leave | Yes, after the claim test passes | P0.8 |
 | 11 | Hotfix policy (R1 D5) | `-alpha.N.M` for the deployed line; always roll forward | Adopt | P2.8 |
 | 12 | Promotion model (R3 D8, R4 D5) | rebuild on tag; rc to release; build on `main` | Alpha tag is the candidate; rc for beta and stable | **Before P2.** P2.5, P4.3 |
-| 13 | Staging (R4 D1) | on-demand droplet; pointers; both | Both | P2.3, P2.4 |
+| 13 | Staging (R4 D1) | same-host instance or on-demand droplet, with per-instance pointers | **Decided 2026-12-05.** Staging-class instance at `staging.gankbears.com`, forced-command key, no backups, shared LiveKit. Separate droplet later (§3.4). | P2.3, P2.4 |
 | 14 | Separate production instances (R4 D2) | shared binary; per instance | Per instance, canary order | P2.3 |
 | 15 | Rehearsal data (R4 D4) | staging droplet; production drill sandbox | Drill sandbox, so data stays on its host; security review | P2.6 |
 | 16 | Deploy credentials (R4 D12) | workstation only; CI deploys | Workstation only | P2.1 |
@@ -207,7 +216,7 @@ Attestation proves which workflow built a file. It does not stop a stolen workfl
 | 19 | Support window, meaning of pre-1.0 bumps (R2 D3) | current + previous generation; other | Current + previous, where the matrix proves it | P3.1 |
 | 20 | Discovery document (R2 D4) | new unauthenticated document; extend `/healthz` | New document; schema bump + ADR | P3.1–P3.3 |
 | 21 | Coordinated desktop until step 3b (R2 D5) | accept; allowlist future tags | Accept | Nothing; confirms today's rule |
-| 22 | Backups (R4 D3) | off-site for all; add Litestream | Off-site now; no Litestream | P0.9 |
+| 22 | Backups (R4 D3) | off-site for production; add Litestream | Off-site for production now, no Litestream | P0.9 |
 | 23 | Update trust root and key custody (R2 D6, R5 D7) | attestation only; key outside CI (minisign or Sigstore) | Key outside CI + attestation; security review | P4.1 |
 | 24 | Channels and soak time (R5 D6) | per R5 B2 | Adopt the names; set the soak at P4 | P4.2, P4.3 |
 | 25 | Windows and Apple signing (R3 D6, R5 D10, D11) | buy now; unsigned through alpha | Unsigned through alpha | Windows auto-install, macOS, TestFlight |
@@ -249,9 +258,9 @@ Attestation proves which workflow built a file. It does not stop a stolen workfl
 - P2.1 [sec] `conch-server --env` split.
 - P2.2 [sec] Attestation-verified upgrades and `deploys.jsonl`.
 - P2.3 Per-instance pointers and the canary runbook.
-- P2.4 The staging droplet runbook.
-- P2.5 [schema] The release-evidence document.
-- P2.6 [sec] Migration class, the rehearsal, and an issue for `migrate --dry-run`.
+- P2.4 [sec] Same-host staging and runbook (#2553). The separate-droplet runbook and `ops/conch-staging` (#2545) move to the future mode.
+- P2.5 [schema] The release-evidence document. Select staging smoke and production deployment targets by instance class.
+- P2.6 [sec] #2518 covers migration class, the rehearsal, and an issue for `migrate --dry-run`. Rehearse and test restore-based rollback in the production drill sandbox. Staging supplies the synthetic smoke.
 - P2.7 [sec] The GHCR CI image.
 - P2.8 The hotfix runbook, cut only when a hotfix needs it.
 - P2.9 `dev-<sha>` artifacts.
@@ -284,9 +293,9 @@ graph LR
   P1.8-.->P1.7
   P1.0-->P1.2 & P1.8
   P1.6-->P2.8
-  P2.1-->P2.4-->P2.6
+  P2.1-->P2.4
   P1.4-->P2.6
-  P2.2-->P2.3
+  P2.2-->P2.3-->P2.4
   P1.9-->P2.5
   P2.2-->P2.5
   P1.3-->P2.9
