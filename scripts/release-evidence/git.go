@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -88,12 +89,27 @@ func quarantineRecord(contents []byte) schema.ReleaseEvidenceV1 {
 	var doc schema.ReleaseEvidenceV1
 	var deployment, baseline map[string]string
 	if err := json.Unmarshal(fields["deployment"], &deployment); err == nil {
-		doc.Deployment = &schema.ReleaseEvidenceDeploymentV1{Instance: deployment["instance"], Environment: deployment["environment"]}
+		doc.Deployment = &schema.ReleaseEvidenceDeploymentV1{Instance: quarantineInstanceName(deployment["instance"]), Environment: deployment["environment"]}
 	}
 	if err := json.Unmarshal(fields["baseline"], &baseline); err == nil {
-		doc.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: baseline["instance"]}
+		doc.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: quarantineInstanceName(baseline["instance"])}
 	}
 	return doc
+}
+
+func quarantineInstanceName(name string) string {
+	// Validate only the name by supplying the other fields of a valid instance record.
+	data, err := json.Marshal(schema.ReleaseEvidenceV1{
+		Type: schema.ReleaseEvidenceType, Version: schema.ReleaseEvidenceVersion, Kind: "instance",
+		Instance: &schema.ReleaseEvidenceInstanceV1{Environment: "production", Instance: name, Action: "add", Time: "2000-01-01T00:00:00Z"},
+	})
+	if err != nil {
+		return ""
+	}
+	if _, err := schema.ParseReleaseEvidenceV1(data); err != nil {
+		return ""
+	}
+	return name
 }
 
 func readRecords(git runner, ref, scope string) ([]record, error) {
@@ -234,6 +250,8 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 		scopes[scope] = true
 	}
 	gh := releaseClient(ctx, ".")
+	var seedGit runner
+	var seedFirstParents map[string]bool
 	for scope := range scopes {
 		records, err := readRecords(git, head, scope)
 		if err != nil {
@@ -244,15 +262,44 @@ func checkPR(ctx context.Context, repo, base, head string) error {
 				return err
 			}
 		}
-		if scope != instancesDir && len(records) != 0 {
-			dir, err := os.MkdirTemp("", "conch-release-evidence-hygiene-")
+		if scope == instancesDir || len(records) == 0 {
+			continue
+		}
+		dir, err := os.MkdirTemp("", "conch-release-evidence-hygiene-")
+		if err != nil {
+			return err
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		root, err := verifyPublishedRoot(gh, scope, dir, records[0])
+		if err != nil {
+			return err
+		}
+		if root.base.Base != nil {
+			for _, r := range records {
+				if err := verifyDeploymentExecutable(r, root.base); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		// CI's shallow checkout cannot establish ancestry for seed tags.
+		if seedFirstParents == nil {
+			seedRepo := filepath.Join(dir, "repo")
+			if err := os.Mkdir(seedRepo, 0o700); err != nil {
+				return err
+			}
+			var seedMain string
+			seedGit, seedMain, _, err = fetchMain(ctx, seedRepo)
 			if err != nil {
 				return err
 			}
-			defer func() { _ = os.RemoveAll(dir) }()
-			if _, err := verifyPublishedRoot(gh, scope, dir, records[0]); err != nil {
+			seedFirstParents, err = mainFirstParents(seedGit, seedMain)
+			if err != nil {
 				return err
 			}
+		}
+		if err := verifySeed(seedGit, seedFirstParents, dir, scope, root.seedAttestations, records); err != nil {
+			return err
 		}
 	}
 	return nil

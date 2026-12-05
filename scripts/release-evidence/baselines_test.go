@@ -301,6 +301,87 @@ func TestDefectiveDirectoryWithUnnamedRecord(t *testing.T) {
 	}
 }
 
+func TestDefectiveDirectoryInstanceNames(t *testing.T) {
+	for _, tc := range []struct{ kind, instance, firstUnknown string }{
+		{"deployment", "opctl", "opctl"},
+		{"deployment", "OPCTL", "alpha"},
+		{"baseline", "opctl", "opctl"},
+		{"baseline", "opctl-", "alpha"},
+	} {
+		t.Run(tc.kind+"/"+tc.instance, func(t *testing.T) {
+			f := newFixture(t, "valid")
+			link := f.addRecords("valid")
+			file := filepath.Join(f.git.dir, evidenceRoot, olderTag, "01-"+tc.kind+".json")
+			put(t, file, fmt.Appendf(nil, `{"%s":{"instance":%q}}`, tc.kind, tc.instance), 0o644)
+			f.save("review rejected evidence with an instance name")
+			f.check(t, "production instance "+tc.firstUnknown+" has no confirmed deployment baseline")
+
+			for i, instance := range []string{"alpha", "conch", "opctl"} {
+				link = f.writeRecord(4+i, f.candidateDeployment(instance, link))
+			}
+			f.save("reconfirm the production instances")
+			f.check(t, "")
+		})
+	}
+}
+
+func TestPriorDeploymentExecutableDigest(t *testing.T) {
+	for _, tc := range []struct{ name, executable, want string }{
+		{"published executable", digest([]byte("conchd " + olderTag)), ""},
+		{"different executable", digest([]byte("unpublished conchd")), "production instance opctl has no confirmed deployment baseline"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "valid")
+			f.addRecords("valid")
+			d := f.olderDeployment()
+			d.Deployment.ExecutableSHA256 = tc.executable
+			f.writeRecord(1, d)
+			f.save("review prior deployment")
+			out := f.check(t, tc.want)
+			if tc.want == "" {
+				if !strings.Contains(out, "Production baseline for opctl: "+olderTag) {
+					t.Fatalf("missing reviewed deployment:\n%s", out)
+				}
+			} else if !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) ||
+				!strings.Contains(out, "executable SHA-256 does not match") {
+				t.Fatalf("missing prior executable refusal:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestEvidenceEraHygieneRefusesUnpublishedExecutable(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		badRecord int
+	}{
+		{"first record", 1},
+		{"second record", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "valid")
+			f.addRecords("valid")
+			base := f.gitRun("rev-parse", "HEAD")
+			link := f.prior[olderTag].hash
+			for sequence := 1; sequence <= 2; sequence++ {
+				d := f.olderDeployment()
+				d.Prev = link
+				if sequence == tc.badRecord {
+					d.Deployment.ExecutableSHA256 = digest([]byte("unpublished prior conchd"))
+				}
+				link = f.writeRecord(sequence, d)
+			}
+			f.save("append two deployments, one with an unpublished executable")
+
+			file := fmt.Sprintf("%s/%s/%02d-deployment.json", evidenceRoot, olderTag, tc.badRecord)
+			want := fmt.Sprintf("%q executable SHA-256 does not match a conchd for %s", file, olderTag)
+			if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("hygiene got %v, want %q", err, want)
+			}
+		})
+	}
+}
+
 func TestPriorDirectoryAttestation(t *testing.T) {
 	for _, tc := range []struct{ mode, warning string }{
 		{"prior-unanchored", "broken chain link or wrong candidate digest for the attested base"},
@@ -309,6 +390,7 @@ func TestPriorDirectoryAttestation(t *testing.T) {
 		{"prior-wrong-ref", "attestation for release-evidence.json"},
 		{"prior-wrong-workflow", "attestation for release-evidence.json"},
 		{"prior-wrong-base-commit", "attested base commit does not match tag"},
+		{"prior-wrong-base-source", "does not match an attestation certificate source commit"},
 		{"prior-off-main", "must be on main's first-parent history"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
@@ -335,6 +417,8 @@ func TestPriorDirectoryAttestation(t *testing.T) {
 				put(t, base, []byte("replacement base\n"), 0o644)
 			case "prior-wrong-base-commit":
 				f.gitRun("tag", "-f", olderTag, candidate)
+			case "prior-wrong-base-source":
+				put(t, filepath.Join(f.root, "prior", olderTag, "attested-base-source"), []byte(f.commit+"\n"), 0o644)
 			}
 			f.writeRecord(1, d)
 			f.save("review prior deployment")
@@ -343,6 +427,25 @@ func TestPriorDirectoryAttestation(t *testing.T) {
 				t.Fatalf("missing prior directory refusal %q:\n%s", warning, out)
 			}
 		})
+	}
+}
+
+func TestPriorDirectoryRefusesOffMainTag(t *testing.T) {
+	f := newFixture(t, "valid")
+	f.gitRun("switch", "-q", "--detach", candidate)
+	f.gitRun("commit", "-qm", "off-main prior release", "--allow-empty")
+	commit := f.gitRun("rev-parse", "HEAD")
+	f.gitRun("tag", "-f", olderTag, commit)
+	f.prior[olderTag] = f.makePriorRelease(olderTag)
+	f.gitRun("switch", "-q", "main")
+	f.addRecords("valid")
+	f.writeRecord(1, f.olderDeployment())
+	f.save("review deployment of an off-main prior release")
+
+	out := f.check(t, "production instance opctl has no confirmed deployment baseline")
+	want := fmt.Sprintf("tag %s commit %s must be on main", olderTag, commit)
+	if !strings.Contains(out, "ignoring defective evidence directory for "+olderTag) || !strings.Contains(out, want) {
+		t.Fatalf("missing prior tag refusal %q:\n%s", want, out)
 	}
 }
 
@@ -528,6 +631,11 @@ func TestFirstUseSeed(t *testing.T) {
 					})
 				}
 			} else {
+				if tc.mode == "seed-off-first-parent" {
+					if err := checkPR(t.Context(), f.git.dir, base, "HEAD"); err == nil || !strings.Contains(err.Error(), warning) {
+						t.Fatalf("hygiene got %v, want %q", err, warning)
+					}
+				}
 				out := f.check(t, "production instance alpha has no confirmed deployment baseline")
 				if !strings.Contains(out, warning) {
 					t.Fatalf("missing %q from output:\n%s", warning, out)
@@ -535,4 +643,209 @@ func TestFirstUseSeed(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSeedHygieneExecutableDigest(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		badRecord int
+	}{
+		{"matching executable digests", 0},
+		{"wrong reconfirmation digest", 2},
+		{"wrong earlier digest", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, "seed-valid")
+			manifest, exe := f.makeSeedRelease()
+			f.addRecords("seed-valid")
+			link := ""
+			for i := 1; i <= 2; i++ {
+				d := f.seedBaseline("opctl", link, manifest, exe)
+				if i == tc.badRecord {
+					d.Baseline.ExecutableSHA256 = digest([]byte("unpublished seed conchd"))
+				}
+				link = f.writeRecord(i, d)
+				f.save(fmt.Sprintf("review seed record %d", i))
+			}
+
+			// CI's checkout has the merge commit and its first parent. The
+			// seed tag predates both, so neither can prove seed ancestry.
+			shallow := filepath.Join(f.root, "shallow")
+			f.gitRun("clone", "--quiet", "--depth=2", "--no-tags", "file://"+f.git.dir, shallow)
+			err := checkPR(t.Context(), shallow, "HEAD^1", "HEAD")
+			if tc.badRecord == 0 {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				want := fmt.Sprintf(`%02d-baseline.json" executable SHA-256 does not match`, tc.badRecord)
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("hygiene got %v, want %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestBaselineContradictsKnownDeployment(t *testing.T) {
+	for _, tc := range []struct{ name, initial, want string }{
+		{"different known tag", "valid", "production instance opctl has no confirmed deployment baseline"},
+		{"same known tag", "seed-valid", ""},
+		{"unknown tag", "unknown-baseline", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, tc.initial)
+			manifest, exe := f.makeSeedRelease()
+			candidateLink := f.addRecords(tc.initial)
+			link, sequence := "", 1
+			if tc.initial == "seed-valid" {
+				for _, instance := range []string{"alpha", "conch", "opctl"} {
+					link = f.writeRecord(sequence, f.seedBaseline(instance, link, manifest, exe))
+					sequence++
+				}
+				f.save("establish production baselines")
+			}
+			d := f.seedBaseline("opctl", link, manifest, exe)
+			d.Baseline.Time = "2026-12-04T01:00:00Z"
+			f.writeRecord(sequence, d)
+			f.save("review a production baseline for opctl")
+			out := f.check(t, tc.want)
+			if tc.want == "" {
+				want := fmt.Sprintf("Production baseline for opctl: %s (%s/%s/%02d-baseline.json", seedTag, evidenceRoot, seedTag, sequence)
+				if !strings.Contains(out, want) {
+					t.Fatalf("missing confirmed baseline %q:\n%s", want, out)
+				}
+			} else {
+				if strings.Contains(out, "ignoring defective evidence directory") {
+					t.Fatalf("baseline contradiction quarantined a directory:\n%s", out)
+				}
+				f.writeRecord(4, f.candidateDeployment("opctl", candidateLink))
+				f.save("reconfirm the production deployment")
+				f.check(t, "")
+			}
+		})
+	}
+}
+
+func TestBaselineContradictionRequiresDeployment(t *testing.T) {
+	for _, recovery := range []string{"deployment", "rollback"} {
+		t.Run(recovery, func(t *testing.T) {
+			f := newFixture(t, "valid")
+			manifest, exe := f.makeSeedRelease()
+			candidateLink := f.addRecords("valid")
+
+			first := f.seedBaseline("opctl", "", manifest, exe)
+			link := f.writeRecord(1, first)
+			f.save("review a baseline that contradicts the known deployment")
+			const unknown = "production instance opctl has no confirmed deployment baseline"
+			f.check(t, unknown)
+
+			repeated := f.seedBaseline("opctl", link, manifest, exe)
+			link = f.writeRecord(2, repeated)
+			f.save("repeat the same baseline")
+			f.check(t, unknown)
+
+			failed := f.candidateDeployment("opctl", candidateLink)
+			failed.Deployment.Result = "failed"
+			candidateLink = f.writeRecord(4, failed)
+			f.save("review a failed deployment attempt")
+			link = f.writeRecord(3, f.seedBaseline("opctl", link, manifest, exe))
+			f.save("repeat the baseline after a failed deployment")
+			f.check(t, unknown)
+
+			retry := f.candidateDeployment("opctl", candidateLink)
+			retry.Deployment.FromTag = candidate
+			candidateLink = f.writeRecord(5, retry)
+			f.save("review a candidate-to-candidate retry")
+			f.check(t, unknown)
+			link = f.writeRecord(4, f.seedBaseline("opctl", link, manifest, exe))
+			f.save("repeat the baseline after the retry")
+			f.check(t, unknown)
+
+			d := f.candidateDeployment("opctl", candidateLink)
+			d.Deployment.FromTag = seedTag
+			if recovery == "rollback" {
+				d.Deployment.FromTag, d.Deployment.ToTag = candidate, seedTag
+				d.Deployment.Result = "rolled_back"
+				d.Deployment.ExecutableSHA256 = exe
+			}
+			f.writeRecord(6, d)
+			link = f.writeRecord(5, f.seedBaseline("opctl", link, manifest, exe))
+			f.save("review the confirmed " + recovery + " alongside its matching baseline")
+			out := f.check(t, "")
+			want := "Production baseline for opctl: " + seedTag + " (" + evidenceRoot + "/" + candidate + "/06-deployment.json, kind deployment)"
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q:\n%s", want, out)
+			}
+
+			f.writeRecord(6, f.seedBaseline("opctl", link, manifest, exe))
+			f.save("reconfirm the baseline after the " + recovery)
+			out = f.check(t, "")
+			want = "Production baseline for opctl: " + seedTag + " (" + evidenceRoot + "/" + seedTag + "/06-baseline.json, kind baseline)"
+			if !strings.Contains(out, want) {
+				t.Fatalf("missing %q:\n%s", want, out)
+			}
+		})
+	}
+}
+
+func TestBaselineContradictionSurvivesAmbiguousCommit(t *testing.T) {
+	f := newFixture(t, "valid")
+	manifest, exe := f.makeSeedRelease()
+	candidateLink := f.addRecords("valid")
+	link := f.writeRecord(1, f.seedBaseline("opctl", "", manifest, exe))
+	d := f.candidateDeployment("opctl", candidateLink)
+	d.Deployment.Result = "failed"
+	f.writeRecord(4, d)
+	f.save("review a contradictory baseline and a failed deployment together")
+
+	const unknown = "production instance opctl has no confirmed deployment baseline"
+	f.check(t, unknown)
+	f.writeRecord(2, f.seedBaseline("opctl", link, manifest, exe))
+	f.save("repeat the baseline after the ambiguous commit")
+	f.check(t, unknown)
+}
+
+func TestBaselineContradictionSurvivesRetirementAndReaddition(t *testing.T) {
+	f := newFixture(t, "valid")
+	manifest, exe := f.makeSeedRelease()
+	f.addRecords("valid")
+	link := f.writeRecord(1, f.seedBaseline("opctl", "", manifest, exe))
+	f.save("review a baseline that contradicts the known deployment")
+
+	const unknown = "production instance opctl has no confirmed deployment baseline; record a confirmed deployment or rollback"
+	f.check(t, unknown)
+
+	const stamp = "2026-12-05T01:00:00Z"
+	f.writeInstance(4, "opctl", "retire", stamp)
+	f.save("retire the instance with a contradicted baseline")
+	f.check(t, "")
+
+	f.writeInstance(5, "opctl", "add", stamp)
+	f.save("re-add the same instance")
+	f.writeRecord(2, f.seedBaseline("opctl", link, manifest, exe))
+	f.save("repeat the baseline after re-adding the instance")
+	f.check(t, unknown)
+}
+
+func (f fixture) makeSeedRelease() (manifest, executable string) {
+	f.t.Helper()
+	commit := f.gitRun("rev-parse", olderTag)
+	f.gitRun("tag", seedTag, commit)
+	exe := digest([]byte("seed amd64 executable"))
+	armExe := digest([]byte("seed arm64 executable"))
+	checksums := fmt.Appendf(nil, "%s  conchd_%s_linux_amd64\n%s  conchd_%s_linux_arm64\n", exe, seedTag, armExe, seedTag)
+	seed := filepath.Join(f.root, "seed")
+	// Keep the existing fixture's verification and add the seed's certificate source commit.
+	put(f.t, filepath.Join(seed, "attested-source"), []byte(commit+"\n"), 0o644)
+	put(f.t, filepath.Join(seed, checksumsFile), checksums, 0o644)
+	putJSON(f.t, filepath.Join(seed, "release.json"), map[string]string{"tagName": seedTag})
+	return digest(checksums), exe
+}
+
+func (f fixture) seedBaseline(instance, link, manifest, executable string) schema.ReleaseEvidenceV1 {
+	d := f.record("baseline", link)
+	d.Tag, d.CandidateSHA256 = seedTag, manifest
+	d.Baseline = &schema.ReleaseEvidenceBaselineV1{Instance: instance, ExecutableSHA256: executable, Time: "2026-12-02T01:00:00Z"}
+	return d
 }
