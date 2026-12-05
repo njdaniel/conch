@@ -157,7 +157,7 @@ func TestVoiceShareWithdrawalSparesAClaimMadeAfterThePlan(t *testing.T) {
 	p.mu.Unlock()
 	planned := []shareWithdrawal{
 		{principalID: f.ids["ann2"], role: voiceRolePerson, canPublish: true, sharing: true, unclaimed: true},
-		{principalID: f.ids["ann2"], role: voiceRoleScreen, canSubscribe: true},
+		{principalID: f.ids["ann2"], role: voiceRoleScreen},
 	}
 	if again := p.withdrawShares(context.Background(), r, planned); again {
 		t.Error("the pass wants another round for withdrawals it skipped")
