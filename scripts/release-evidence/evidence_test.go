@@ -74,6 +74,15 @@ func (f fixture) save(message string) {
 	f.gitRun("commit", "-qm", message)
 }
 
+func (f fixture) offMainCommit(ref string) string {
+	f.t.Helper()
+	f.gitRun("switch", "-q", "--detach", ref)
+	f.gitRun("commit", "-qm", "off-main release commit", "--allow-empty")
+	commit := f.gitRun("rev-parse", "HEAD")
+	f.gitRun("switch", "-q", "main")
+	return commit
+}
+
 func newFixture(t *testing.T, mode string) fixture {
 	t.Helper()
 	root := t.TempDir()
@@ -190,13 +199,15 @@ func (f fixture) makePriorRelease(tag string) fixtureBase {
 	checksums := []byte(assetHash + "  " + asset + "\n")
 	put(f.t, filepath.Join(dir, checksumsFile), checksums, 0o644)
 	manifest := digest(checksums)
+	commit := f.gitRun("rev-parse", "refs/tags/"+tag)
 	base := schema.ReleaseEvidenceV1{Type: schema.ReleaseEvidenceType, Version: 1, Kind: "base", Tag: tag,
 		CandidateSHA256: manifest, Base: &schema.ReleaseEvidenceBaseV1{
-			Commit: f.gitRun("rev-parse", "refs/tags/"+tag), Assets: map[string]string{asset: assetHash},
+			Commit: commit, Assets: map[string]string{asset: assetHash},
 			CI: schema.ReleaseEvidenceCIV1{RunID: 9, RunAttempt: 1, Results: fixtureCIJobs()},
 		}}
 	hash := putJSON(f.t, filepath.Join(dir, baseFile), base)
 	put(f.t, filepath.Join(dir, "attested-base"), []byte(hash+"\n"), 0o644)
+	put(f.t, filepath.Join(dir, "attested-source"), []byte(commit+"\n"), 0o644)
 	return fixtureBase{manifest: manifest, hash: hash}
 }
 

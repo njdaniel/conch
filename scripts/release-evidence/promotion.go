@@ -38,6 +38,10 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if _, err := fmt.Fprintf(out, "Fetched main %s\n", main); err != nil {
 		return err
 	}
+	firstParents, err := mainFirstParents(git, main)
+	if err != nil {
+		return err
+	}
 	history, err := readReviewHistory(git, main)
 	if err != nil {
 		return err
@@ -52,7 +56,7 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := verifyBaseCommit(git, main, base); err != nil {
+	if err := verifyBaseCommit(git, firstParents, base); err != nil {
 		return err
 	}
 	commit := base.Base.Commit
@@ -83,11 +87,11 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	baselines, retired, err := productionBaselines(git, gh, main, tag, work, records, history, fetchedAt, out)
+	review, err := productionBaselines(git, gh, main, firstParents, tag, work, records, history, fetchedAt, out)
 	if err != nil {
 		return err
 	}
-	if err := verifyMigration(git, main, commit, records, migration, baselines); err != nil {
+	if err := verifyMigration(git, gh, firstParents, commit, records, migration, review); err != nil {
 		return err
 	}
 	if err := verifyMatrix(gh, out, work, tag, commit, previous, published, matrix.RunID, base.Base.Assets); err != nil {
@@ -106,13 +110,13 @@ func checkPromotion(ctx context.Context, tag string, out io.Writer) error {
 		}
 	}
 
-	for _, instance := range slices.Sorted(maps.Keys(baselines)) {
-		b := baselines[instance]
+	for _, instance := range slices.Sorted(maps.Keys(review.baselines)) {
+		b := review.baselines[instance]
 		if _, err := fmt.Fprintf(out, "Production baseline for %s: %s (%s, kind %s)\n", instance, b.tag, b.file, b.kind); err != nil {
 			return err
 		}
 	}
-	retiredNames := strings.Join(retired, ", ")
+	retiredNames := strings.Join(review.retired, ", ")
 	if retiredNames == "" {
 		retiredNames = "(none)"
 	}
@@ -154,17 +158,21 @@ func downloadBase(gh runner, tag, dir string) (schema.ReleaseEvidenceV1, string,
 }
 
 type publishedRoot struct {
-	base              schema.ReleaseEvidenceV1
-	seedSourceCommits []string
+	base             schema.ReleaseEvidenceV1
+	seedAttestations []assetAttestation
+}
+
+func downloadAttestedChecksums(gh runner, tag, dir, want string) (string, []assetAttestation, error) {
+	if err := downloadAssets(gh, tag, dir, checksumsFile); err != nil {
+		return "", nil, err
+	}
+	return verifyAsset(gh, tag, filepath.Join(dir, checksumsFile), want)
 }
 
 // Call after validating the chain, which forbids mixing seeds and other kinds.
 func verifyPublishedRoot(gh runner, tag, dir string, first record) (publishedRoot, error) {
 	var root publishedRoot
-	if err := downloadAssets(gh, tag, dir, checksumsFile); err != nil {
-		return root, err
-	}
-	manifest, attestations, err := verifyAsset(gh, tag, filepath.Join(dir, checksumsFile), first.doc.CandidateSHA256)
+	manifest, attestations, err := downloadAttestedChecksums(gh, tag, dir, first.doc.CandidateSHA256)
 	if err != nil {
 		return root, err
 	}
@@ -196,11 +204,7 @@ func verifyPublishedRoot(gh runner, tag, dir string, first record) (publishedRoo
 		if release.TagName != tag {
 			return root, fmt.Errorf("seed release %s has missing or mismatched release metadata", tag)
 		}
-		for _, attestation := range attestations {
-			if commit := attestation.Signature.Certificate.SourceRepositoryDigest; commit != "" {
-				root.seedSourceCommits = append(root.seedSourceCommits, commit)
-			}
-		}
+		root.seedAttestations = attestations
 		return root, nil
 	}
 	if first.doc.Baseline != nil {
@@ -255,8 +259,22 @@ func checkBaseManifest(dir string, doc schema.ReleaseEvidenceV1) error {
 	return nil
 }
 
-func verifyBaseCommit(git runner, main string, base schema.ReleaseEvidenceV1) error {
-	commit, err := verifyTagOnMain(git, main, base.Tag)
+// mainFirstParents loads the freshly fetched main's history once per promotion
+// check. All tag checks use that same snapshot.
+func mainFirstParents(git runner, main string) (map[string]bool, error) {
+	list, err := git.command("rev-list", "--first-parent", main)
+	if err != nil {
+		return nil, err
+	}
+	commits := make(map[string]bool)
+	for commit := range strings.FieldsSeq(string(list)) {
+		commits[commit] = true
+	}
+	return commits, nil
+}
+
+func verifyBaseCommit(git runner, firstParents map[string]bool, base schema.ReleaseEvidenceV1) error {
+	commit, err := verifyTagOnMain(git, firstParents, base.Tag)
 	if err != nil {
 		return err
 	}
@@ -266,15 +284,29 @@ func verifyBaseCommit(git runner, main string, base schema.ReleaseEvidenceV1) er
 	return nil
 }
 
-func verifyTagOnMain(git runner, main, tag string) (string, error) {
+func verifyTagOnMain(git runner, firstParents map[string]bool, tag string) (string, error) {
 	commit, err := fetchTag(git, tag)
 	if err != nil {
 		return "", err
 	}
-	if _, err := git.command("merge-base", "--is-ancestor", commit, main); err != nil {
-		return "", fmt.Errorf("tag %s commit %s must be on main: %w", tag, commit, err)
+	if !firstParents[commit] {
+		return "", fmt.Errorf("tag %s commit %s must be on main's first-parent history", tag, commit)
 	}
 	return commit, nil
+}
+
+func verifyAttestedSourceCommit(tag, commit string, attestations []assetAttestation) error {
+	var sources []string
+	for _, attestation := range attestations {
+		source := attestation.Signature.Certificate.SourceRepositoryDigest
+		if source == commit {
+			return nil
+		}
+		if source != "" {
+			sources = append(sources, source)
+		}
+	}
+	return fmt.Errorf("tag %s commit %s does not match an attestation certificate source commit (found %v)", tag, commit, sources)
 }
 
 func parseChecksums(contents []byte) (map[string]string, error) {
@@ -446,7 +478,7 @@ func verifySmoke(smoke *schema.ReleaseEvidenceSmokeV1, migration *schema.Release
 	return nil
 }
 
-func verifyMigration(git runner, main, commit string, records []reviewedRecord, latest *schema.ReleaseEvidenceMigrationV1, baselines map[string]deploymentObservation) error {
+func verifyMigration(git, gh runner, firstParents map[string]bool, commit string, records []reviewedRecord, latest *schema.ReleaseEvidenceMigrationV1, review baselineReview) error {
 	migrations := make(map[string]string)
 	for _, r := range records {
 		if m := r.doc.Migration; m != nil {
@@ -459,8 +491,8 @@ func verifyMigration(git runner, main, commit string, records []reviewedRecord, 
 	if latest.Result == "schema-unchanged" {
 		needed[latest.PreviousTag] = "migration record"
 	}
-	for _, instance := range slices.Sorted(maps.Keys(baselines)) {
-		from := baselines[instance].tag
+	for _, instance := range slices.Sorted(maps.Keys(review.baselines)) {
+		from := review.baselines[instance].tag
 		if from == "" {
 			return fmt.Errorf("production instance %s has no confirmed deployment baseline; record its deployed tag and rehearse from it", instance)
 		}
@@ -471,7 +503,13 @@ func verifyMigration(git runner, main, commit string, records []reviewedRecord, 
 		if migrations[from] == "fail" {
 			return fmt.Errorf("migration rehearsal failed from %s (%s)", from, needed[from])
 		}
-		priorCommit, err := verifyTagOnMain(git, main, from)
+		priorCommit, err := verifyTagOnMain(git, firstParents, from)
+		// A verified directory already binds its tag to a commit. Otherwise,
+		// bind the rollback target to the checksums certificate before using
+		// its lock or accepting a passing rehearsal.
+		if err == nil && !review.verifiedDirectories[from] {
+			err = verifyRollbackSource(gh, from, priorCommit)
+		}
 		if err != nil {
 			return fmt.Errorf("migration baseline %s (%s): %w", from, needed[from], err)
 		}
@@ -490,4 +528,17 @@ func verifyMigration(git runner, main, commit string, records []reviewedRecord, 
 		}
 	}
 	return nil
+}
+
+func verifyRollbackSource(gh runner, tag, commit string) error {
+	dir, err := os.MkdirTemp(gh.dir, "rollback-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	_, attestations, err := downloadAttestedChecksums(gh, tag, dir, "")
+	if err != nil {
+		return fmt.Errorf("verify checksums for commit %s: %w", commit, err)
+	}
+	return verifyAttestedSourceCommit(tag, commit, attestations)
 }
