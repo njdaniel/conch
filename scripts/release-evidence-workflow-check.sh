@@ -61,6 +61,11 @@ check() {
                   $attest.steps[2].uses == "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02" and
                   $attest.steps[2].with.path == "dist";
                   "attest must sign the evidence without running repository code or gaining permissions") ,
+          require(($attest.steps[0].run | contains("[inputs] as $lines") and contains("| from_entries)") and
+                   contains("if length == ($lines | length) then .") and
+                   contains("else error(\"checksums.txt contains an invalid or duplicate asset entry\") end") and
+                   contains("\u0027 < dist/checksums.txt)"));
+                  "attest must include every checksums.txt line in the asset map") ,
           require(($publish.steps[0].run | contains("checksums.txt|release-evidence.json) continue")
                    and contains(".tag == $tag and .candidate_sha256 == $digest") and contains("sha256sum < dist/checksums.txt"))
                   and ($publish.steps[1].run | contains("for f in dist/*") and
@@ -94,6 +99,7 @@ s/ && github.run_attempt == 1//|only android-sign can request approval
 s/GITHUB_RUN_ATTEMPT = 1/GITHUB_RUN_ATTEMPT = 2/g|must refuse re-runs before work
 s@steps.gates.outputs.evidence@steps.gates.outputs.other@|pass only job output
 s@dist/release-evidence.json@dist/wrong.json@g|attest must sign the evidence
+s/if length == .+ then \./if true then ./|attest must include every checksums.txt line
 s/.tag == \$tag and .candidate_sha256 == \$digest/true/|publish must verify the evidence
 s@--source-ref "refs/tags/\$GITHUB_REF_NAME"@--source-ref "refs/heads/main"@|publish must verify the evidence
 FIXTURES

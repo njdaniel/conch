@@ -20,9 +20,11 @@ runs_endpoint="$repo_api/actions/workflows/ci.yml/runs?event=push&branch=main&he
 jobs='["check","dogfood-check","p2-hardening-check","p3-local-check","web-e2e (1/3)","web-e2e (2/3)","web-e2e (3/3)","desktop-smoke"]'
 
 pages() {
-    local field=$1 endpoint=$2
-    gh api --paginate --slurp "$endpoint" |
-        jq -ce --arg field "$field" '
+    local field=$1 endpoint=$2 response
+    shift 2
+    # Preserve the distinction between a failed API call and invalid results.
+    response=$("$@" gh api --paginate --slurp "$endpoint") || return 2
+    jq -ce --arg field "$field" '
             if type != "array" or length == 0 or
                 any(.[]; (.[$field] | type != "array") or (.total_count | type != "number"))
             then error("invalid CI API pages") else . end
@@ -30,28 +32,43 @@ pages() {
             | if all(.[]; .total_count == ($items | length))
                 and ($items | all(.[]; (.id | type == "number" and . > 0 and . == floor)))
                 and ($items | map(.id) | unique | length) == ($items | length)
-              then $items else error("incomplete or duplicate CI API results") end'
+              then $items else error("incomplete or duplicate CI API results") end' <<<"$response" || return 1
 }
 
 find_run() {
-    pages workflow_runs "$runs_endpoint" |
-        jq -ce --arg sha "$TAG_COMMIT" '
+    local runs
+    runs=$(pages workflow_runs "$runs_endpoint" "$@") || return
+    jq -ce --arg sha "$TAG_COMMIT" '
             map(select(.path == ".github/workflows/ci.yml" and .event == "push" and
                 .head_branch == "main" and .head_sha == $sha))
             | if length > 1 then error("expected exactly one matching main CI run")
               elif length == 0 then {} else
                 .[0] | if (.run_attempt | type == "number" and . > 0 and . == floor)
                     then {id, run_attempt, status, conclusion} else error("invalid CI run attempt") end
-              end'
+              end' <<<"$runs" || return 1
 }
 
 # Allow a bounded wait for CI to appear and finish. Once seen, pin its run ID
 # and attempt even while waiting. A superseding run or attempt requires a new
 # candidate; a cancelled or failed run can never open android-sign.
 pinned=
+run=
+deadline=$((SECONDS + 30 * 60))
+backoff=5
 for ((poll=1; poll<=90; poll++)); do
-    run=$(find_run)
-    if [[ $run != '{}' ]]; then
+    remaining=$((deadline - SECONDS))
+    if (( remaining <= 0 )); then break; fi
+    if run=$(find_run timeout --signal=KILL "${remaining}s"); then
+        delay=20
+        backoff=5
+    else
+        status=$?
+        if (( status != 2 )); then exit "$status"; fi
+        echo "could not query main CI run (poll $poll)" >&2
+        delay=$backoff
+        if (( backoff < 20 )); then backoff=$((backoff * 2)); fi
+    fi
+    if [[ -n $run && $run != '{}' ]]; then
         identity=$(jq -c '{id, run_attempt}' <<<"$run")
         if [[ -n $pinned && $pinned != "$identity" ]]; then
             echo 'main CI run was superseded' >&2
@@ -61,12 +78,19 @@ for ((poll=1; poll<=90; poll++)); do
         if [[ $(jq -r .status <<<"$run") = completed ]]; then
             break
         fi
-    elif [[ -n $pinned ]]; then
+    elif [[ $run = '{}' && -n $pinned ]]; then
         echo 'pinned main CI run disappeared' >&2
         exit 1
     fi
-    if (( poll < 90 )); then sleep 20; fi
+    remaining=$((deadline - SECONDS))
+    if (( poll == 90 || remaining <= 0 )); then break; fi
+    if (( delay > remaining )); then delay=$remaining; fi
+    sleep "$delay"
 done
+if [[ -z $run ]]; then
+    echo 'could not query main CI run within the wait bound' >&2
+    exit 1
+fi
 if ! jq -e '.status == "completed" and .conclusion == "success"' <<<"$run" >/dev/null; then
     echo 'main CI run did not complete successfully within the wait bound' >&2
     exit 1

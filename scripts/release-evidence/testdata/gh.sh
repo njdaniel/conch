@@ -39,6 +39,8 @@ case "$1 $2" in
         jq -e --arg mode "$mode" '
             if $mode == "matrix-commit" then .head_sha = ("0" * 40)
             elif $mode == "matrix-workflow" then .path = ".github/workflows/ci.yml"
+            elif $mode == "matrix-event" then
+                .event = "pull_request" | .head_branch = "other" | .head_repository.full_name = "some/fork"
             elif $mode == "matrix-conclusion" then .conclusion = "failure"
             elif $mode == "matrix-date" then .created_at = "2026-12-01T01:00:00Z"
             else . end

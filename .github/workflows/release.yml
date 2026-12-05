@@ -852,7 +852,12 @@ jobs:
           # Bind the exact checksums.txt bytes, preserving its per-asset digests.
           # Create the evidence only after checksums so it is not self-referential.
           candidate=$(sha256sum < dist/checksums.txt)
-          assets=$(jq -Rn '[inputs | capture("^(?<value>[0-9a-f]{64})  (?<key>[A-Za-z0-9][A-Za-z0-9._-]*)$")] | from_entries' < dist/checksums.txt)
+          assets=$(jq -cRn '
+            [inputs] as $lines
+            | ($lines | map(capture("^(?<value>[0-9a-f]{64})  (?<key>[A-Za-z0-9][A-Za-z0-9._-]*)$")) | from_entries)
+            | if length == ($lines | length) then .
+              else error("checksums.txt contains an invalid or duplicate asset entry") end
+          ' < dist/checksums.txt)
           jq -n --arg tag "$GITHUB_REF_NAME" --arg digest "${candidate%% *}" \
             --argjson assets "$assets" --argjson gate "$EVIDENCE_GATES" '
             {type: "release-evidence", version: 1, kind: "base", tag: $tag,

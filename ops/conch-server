@@ -7,7 +7,8 @@
 #   conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups]
 #                    [--scripts-ref <ref>]
 #   conch-server --env staging|production list
-#   conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>] [--candidate-sha256 <sha256>]
+#   conch-server --env staging upgrade <tag> [<name>...] [--scripts-ref <ref>] [--candidate-sha256 <sha256>]
+#   conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <ref>] --candidate-sha256 <sha256>
 #   conch-server --env production evidence-check <tag>
 #   conch-server --env staging|production sync [--scripts-ref <ref>]
 #
@@ -31,6 +32,7 @@
 # attestation here, then give its digest to conch-upgrade.sh with each selected
 # instance (all instances when no names are given). With --candidate-sha256,
 # also bind that executable to the approved candidate's attested checksums.txt.
+# Production upgrades require --candidate-sha256 from evidence-check.
 # evidence-check: verify the candidate and reviewed evidence before approval.
 # sync: the droplet's scripts and migration unit in /opt/conch/bin come from
 # the tag shared by every instance, or an explicit reviewed ref, using
@@ -79,7 +81,8 @@ usage() {
 usage: conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--release <tag>] [--yes] [--scripts-ref <ref>]
        conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups] [--scripts-ref <ref>]
        conch-server --env staging|production list
-       conch-server --env staging|production upgrade <tag> [<name>...] [--scripts-ref <ref>] [--candidate-sha256 <sha256>]
+       conch-server --env staging upgrade <tag> [<name>...] [--scripts-ref <ref>] [--candidate-sha256 <sha256>]
+       conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <ref>] --candidate-sha256 <sha256>
        conch-server --env production evidence-check <tag>
        conch-server --env staging|production sync [--scripts-ref <ref>]
 EOF
@@ -675,6 +678,9 @@ cmd_upgrade() {
         selected+=("$name")
         shift
     done
+    if [[ $environment = production && -z $approved_candidate ]]; then
+        die "production upgrade requires --candidate-sha256; run 'conch-server --env production evidence-check $tag' and obtain approval for its digest" 2
+    fi
     check_scripts_ref
     read_config
     command -v "$gh_cmd" >/dev/null || die "gh is required for release attestation verification"

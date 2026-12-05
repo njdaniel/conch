@@ -730,7 +730,7 @@ messages before editing or removing them. Rollback uses the pre-upgrade
 backup described below, which restores the previous IDs. Reload DM clients
 after rollback as well.
 
-Run `conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <reviewed-ref>]` from the deployment workstation. It verifies the pinned droplet and its environment marker before reading the CPU architecture. With no names it selects every instance on the droplet. On a mixed-version host, both `sync` and `upgrade` require `--scripts-ref` and print each instance's release if you omit it. Use a reviewed main commit or tag. The scripts under `/opt/conch/bin` are shared by the host and use each instance's own pointer across supported releases. Before upgrading an existing droplet, [convert it to per-instance pointers](#convert-an-existing-droplet-to-per-instance-pointers).
+Run `conch-server --env production upgrade <tag> [<name>...] [--scripts-ref <reviewed-ref>] --candidate-sha256 <approved-digest>` from the deployment workstation. Production requires the digest from [`evidence-check`](#promotion-evidence) and Nick's approval for that digest. The `--candidate-sha256` flag is optional in staging. The command verifies the pinned droplet and its environment marker before reading the CPU architecture. With no names it selects every instance on the droplet. On a mixed-version host, both `sync` and `upgrade` require `--scripts-ref` and print each instance's release if you omit it. Use a reviewed main commit or tag. The scripts under `/opt/conch/bin` are shared by the host and use each instance's own pointer across supported releases. Before upgrading an existing droplet, [convert it to per-instance pointers](#convert-an-existing-droplet-to-per-instance-pointers).
 
 1. The workstation uses its authenticated `gh` to download the exact Linux asset into a mode-0700 temporary directory. It verifies the attestation with the repository, signer workflow and tag pins from step 3, then uses `jq` to require a verified subject with the expected asset name and the downloaded file’s SHA-256. GitHub credentials and verification tools stay on the workstation.
 2. The workstation syncs the shared deployment scripts and passes the verified digest to the droplet. The droplet downloads `conchd_<tag>_linux_<arch>` and `checksums.txt`. It requires the executable to match both the listed checksum and the attestation-verified digest before installing to `/opt/conch/releases/<tag>/`, taking backups or changing any service or pointer.
@@ -766,9 +766,9 @@ for the P2.8 waiver process.
    voice and authenticated MCP smoke as fixed pass or fail values. Try the
    previous published desktop and record its exact-tag refusal as expected
    until #2147 step 3b.
-2. Run `compat-matrix.yml` on the tag after publication. Use that tag for
-   both the workflow ref and the `candidate` input and leave `previous`
-   empty. The verifier reads the run and its `compat-evidence.json` and
+2. Dispatch `compat-matrix.yml` on the tag after publication (`workflow_dispatch`).
+   Use that tag for both the workflow ref and the `candidate` input and leave
+   `previous` empty. The verifier reads the run and its `compat-evidence.json` and
    requires both CLI/server directions against the two most recent published
    predecessors, including prereleases. If the artifact expires, run the
    matrix again and append a record with the new run ID.

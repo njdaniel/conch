@@ -13,6 +13,7 @@ import (
 type matrixRun struct {
 	ID         int64
 	Path       string
+	Event      string
 	HeadSHA    string `json:"head_sha"`
 	Status     string
 	Conclusion string
@@ -56,9 +57,9 @@ func verifyMatrix(gh runner, out io.Writer, work, tag, commit string, previous [
 	if err := gh.json(&run, "api", endpoint); err != nil {
 		return err
 	}
-	if run.ID != id || run.Path != ".github/workflows/compat-matrix.yml" || run.HeadSHA != commit ||
+	if run.ID != id || run.Path != ".github/workflows/compat-matrix.yml" || run.Event != "workflow_dispatch" || run.HeadSHA != commit ||
 		run.Status != "completed" || run.Conclusion != "success" || run.Created.Before(published) || run.RunAttempt <= 0 {
-		return fmt.Errorf("matrix run %d is not a successful compat-matrix.yml run for the candidate commit after publish", id)
+		return fmt.Errorf("matrix run %d is not a successful compat-matrix.yml run triggered by workflow_dispatch for the candidate commit after publish", id)
 	}
 	dir := filepath.Join(work, "matrix")
 	if _, err := gh.command("run", "download", runID, "--repo", releaseRepo, "--name", "compat-evidence", "--dir", dir); err != nil {

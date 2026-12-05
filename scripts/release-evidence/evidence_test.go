@@ -174,6 +174,7 @@ func (f fixture) makeMatrix() {
 	]`), 0o644)
 	put(f.t, filepath.Join(f.root, "run.json"), []byte(`{
 		"id":34,"path":".github/workflows/compat-matrix.yml","head_sha":"`+f.commit+`",
+		"event":"workflow_dispatch","head_branch":"`+candidate+`","head_repository":{"full_name":"njdaniel/conch"},
 		"status":"completed","conclusion":"success","run_attempt":1,"created_at":"2026-12-05T00:01:00Z"
 	}`), 0o644)
 	checks := `[{"name":"healthz","status":"pass","ok":true},
@@ -277,6 +278,7 @@ func TestPromotion(t *testing.T) {
 		{"wrong-subject", "no verified attestation subject"}, {"doc-tag", "base document tag or kind does not match"},
 		{"two-share-prev", "shares a prev SHA-256"},
 		{"matrix-commit", "not a successful compat-matrix.yml run"}, {"matrix-workflow", "not a successful compat-matrix.yml run"},
+		{"matrix-event", "triggered by workflow_dispatch"},
 		{"matrix-conclusion", "not a successful compat-matrix.yml run"}, {"matrix-date", "not a successful compat-matrix.yml run"},
 		{"missing-matrix-artifact", "gh run"}, {"matrix-candidate", "wrong candidate"},
 		{"matrix-source", "wrong candidate"}, {"matrix-digest", "digests do not match"},

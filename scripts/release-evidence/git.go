@@ -182,7 +182,7 @@ func fetchMain(ctx context.Context, dir string) (runner, string, error) {
 	env := cleanEnv(func(key string) bool { return !strings.HasPrefix(key, "GIT_") })
 	env = append(env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0")
 	git := runner{ctx: ctx, dir: dir, bin: "git", env: env}
-	if _, err := git.command("init", "--quiet", "--template=", "--object-format=sha1"); err != nil {
+	if _, err := git.command("init", "--bare", "--quiet", "--template=", "--object-format=sha1"); err != nil {
 		return git, "", err
 	}
 	if err := fetch(git, "refs/heads/main"); err != nil {
