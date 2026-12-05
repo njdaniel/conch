@@ -87,8 +87,12 @@ func newFixture(t *testing.T, mode string) fixture {
 			"GIT_COMMITTER_NAME=Evidence Fixture", "GIT_COMMITTER_EMAIL=fixture@example.test")}}
 	f.gitRun("init", "--quiet", "--initial-branch=main", "--template=", "--object-format=sha1")
 	put(t, filepath.Join(repo, migrationLock), []byte("1 baseline "+olderTag+"\n"), 0o644)
-	f.save("previous release")
+	f.save("older release")
 	f.gitRun("tag", olderTag)
+	if strings.HasPrefix(mode, "skipped-release") || mode == "rollback-baseline" {
+		put(t, filepath.Join(repo, migrationLock), []byte("1 baseline "+olderTag+"\n2 fixture "+previousTag+"\n"), 0o644)
+		f.save("previous release adds a migration")
+	}
 	f.gitRun("tag", previousTag)
 	put(t, filepath.Join(repo, "candidate"), []byte("candidate\n"), 0o644)
 	if mode == "changed-lock" {
@@ -206,13 +210,45 @@ func (f fixture) record(kind, prev string) schema.ReleaseEvidenceV1 {
 
 func (f fixture) writeRecord(sequence int, doc schema.ReleaseEvidenceV1) string {
 	f.t.Helper()
-	return putJSON(f.t, filepath.Join(f.git.dir, evidenceRoot, candidate,
+	return putJSON(f.t, filepath.Join(f.git.dir, evidenceRoot, doc.Tag,
 		fmt.Sprintf("%02d-%s.json", sequence, doc.Kind)), doc)
+}
+
+func (f fixture) addPreviousDeployments(mode string) {
+	f.t.Helper()
+	links := map[string]string{olderTag: digest([]byte(olderTag)), previousTag: digest([]byte(previousTag))}
+	sequence := make(map[string]int)
+	appendDeployment := func(tag, instance, from, to, result, when string) {
+		d := f.record("deployment", links[tag])
+		d.Tag = tag
+		d.CandidateSHA256 = digest([]byte("checksums for " + tag))
+		d.Deployment = &schema.ReleaseEvidenceDeploymentV1{
+			Environment: "production", Instance: instance, FromTag: from, ToTag: to, Result: result,
+			ExecutableSHA256: digest([]byte("conchd " + to)), Time: when, Operator: "workstation",
+		}
+		sequence[tag]++
+		links[tag] = f.writeRecord(sequence[tag], d)
+	}
+	for _, instance := range []string{"alpha", "conch", "opctl"} {
+		switch {
+		case mode == "unknown-baseline" && instance == "opctl":
+			continue
+		case strings.HasPrefix(mode, "skipped-release") && instance == "opctl":
+			appendDeployment(olderTag, instance, "v0.1.0-alpha.27", olderTag, "ok", "2026-12-02T01:00:00Z")
+		default:
+			appendDeployment(previousTag, instance, olderTag, previousTag, "ok", "2026-12-03T01:00:00Z")
+		}
+	}
+	if mode == "rollback-baseline" {
+		appendDeployment(previousTag, "opctl", previousTag, olderTag, "rolled_back", "2026-12-04T01:00:00Z")
+	}
+	f.save("reviewed production deployments")
 }
 
 func (f fixture) addRecords(mode string) string {
 	f.t.Helper()
 	f.gitRun("switch", "-qc", "reviewed-evidence")
+	f.addPreviousDeployments(mode)
 	matrix := f.record("matrix", f.baseHash)
 	matrix.Matrix = &schema.ReleaseEvidenceMatrixV1{RunID: 34}
 	link := f.writeRecord(1, matrix)
@@ -230,12 +266,29 @@ func (f fixture) addRecords(mode string) string {
 	migration := f.record("migration", link)
 	migration.Migration = &schema.ReleaseEvidenceMigrationV1{PreviousTag: previousTag, Result: "schema-unchanged"}
 	switch mode {
-	case "rehearsal-pass":
+	case "rehearsal-pass", "skipped-release-wrong-rehearsal":
 		migration.Migration.Result = "pass"
 	case "rehearsal-failed":
 		migration.Migration.Result = "fail"
 	}
 	link = f.writeRecord(3, migration)
+	if mode == "skipped-release-rehearsed" {
+		migration = f.record("migration", link)
+		migration.Migration = &schema.ReleaseEvidenceMigrationV1{PreviousTag: olderTag, Result: "pass"}
+		link = f.writeRecord(4, migration)
+	}
+	if mode == "failed-deployment" || mode == "skipped-release-deployed" {
+		from, result := previousTag, "failed"
+		if mode == "skipped-release-deployed" {
+			from, result = olderTag, "ok"
+		}
+		d := f.record("deployment", link)
+		d.Deployment = &schema.ReleaseEvidenceDeploymentV1{
+			Environment: "production", Instance: "opctl", FromTag: from, ToTag: candidate, Result: result,
+			ExecutableSHA256: f.base.Base.Assets[serverAsset], Time: "2026-12-05T01:00:00Z", Operator: "workstation",
+		}
+		link = f.writeRecord(4, d)
+	}
 	f.save("reviewed evidence")
 	f.gitRun("switch", "-q", "main")
 	f.gitRun("merge", "-q", "--no-ff", "--no-edit", "reviewed-evidence")
@@ -271,13 +324,21 @@ func TestPromotion(t *testing.T) {
 		{"valid", ""}, {"rehearsal-pass", ""},
 		{"wrong-digest", "checksums.txt SHA-256 does not match"},
 		{"missing-results", "missing required CI results"}, {"skipped-result", "requires one successful result"},
-		{"rehearsal-failed", "rehearsal failed"}, {"changed-lock", "requires identical migrations.lock"},
+		{"rehearsal-failed", "rehearsal failed"}, {"changed-lock", "requires a passing rehearsal"},
+		{"skipped-release", "migration from " + olderTag + " (production instance opctl) requires a passing rehearsal"},
+		{"skipped-release-wrong-rehearsal", "migration from " + olderTag + " (production instance opctl) requires a passing rehearsal"},
+		{"skipped-release-deployed", "migration from " + olderTag + " (production instance opctl) requires a passing rehearsal"},
+		{"skipped-release-rehearsed", ""},
+		{"rollback-baseline", "migration from " + olderTag + " (production instance opctl) requires a passing rehearsal"},
+		{"unknown-baseline", "production instance opctl has no confirmed deployment baseline"},
+		{"failed-deployment", "production instance opctl has no confirmed deployment baseline"},
 		{"no-refusal", "record the previous desktop's exact-tag refusal"},
 		{"missing-desktop", "matching published desktop"}, {"invalid-attestation", "attestation for release-evidence.json"},
 		{"wrong-workflow", "attestation for release-evidence.json"}, {"wrong-ref", "attestation for release-evidence.json"},
 		{"wrong-subject", "no verified attestation subject"}, {"doc-tag", "base document tag or kind does not match"},
 		{"two-share-prev", "shares a prev SHA-256"},
 		{"matrix-commit", "not a successful compat-matrix.yml run"}, {"matrix-workflow", "not a successful compat-matrix.yml run"},
+		{"matrix-branch", "for the candidate tag and commit"}, {"matrix-missing-branch", "for the candidate tag and commit"},
 		{"matrix-event", "triggered by workflow_dispatch"},
 		{"matrix-conclusion", "not a successful compat-matrix.yml run"}, {"matrix-date", "not a successful compat-matrix.yml run"},
 		{"missing-matrix-artifact", "gh run"}, {"matrix-candidate", "wrong candidate"},

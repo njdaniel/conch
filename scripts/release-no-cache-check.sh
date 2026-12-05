@@ -1,23 +1,23 @@
 #!/usr/bin/env bash
-# Guard release.yml against Actions cache restores (#2356). Requires jq and
-# yq (the hosted runner's Go version or the jq-based version on Debian).
+# Guard release and promotion evidence workflows against Actions cache restores
+# (#2356, #2533). Requires jq and yq (the Go or the jq-based version).
 set -euo pipefail
 
 if [ "$#" -gt 1 ]; then
     echo 'usage: release-no-cache-check.sh [workflow.yml]' >&2
     exit 2
 fi
-workflow=${1:-"$(dirname "$0")/../.github/workflows/release.yml"}
-
 yq_version=$(yq --version)
-if [[ $yq_version == *mikefarah/yq* ]]; then
-    workflow_json=$(yq -o=json 'explode(.)' <"$workflow")
-else
-    # The jq-based yq/PyYAML conversion already expands YAML merge keys.
-    workflow_json=$(yq '.' <"$workflow")
-fi
+check_workflow() {
+    local workflow=$1 workflow_json violations
+    if [[ $yq_version == *mikefarah/yq* ]]; then
+        workflow_json=$(yq -o=json 'explode(.)' <"$workflow")
+    else
+        # The jq-based yq/PyYAML conversion already expands YAML merge keys.
+        workflow_json=$(yq '.' <"$workflow")
+    fi
 
-violations=$(jq -r '
+    violations=$(jq -r '
     def action_error($name; $ref; $inputs):
         if $name == "actions/cache" or $name == "actions/cache/restore" or
            $name == "swatinem/rust-cache" then
@@ -51,8 +51,17 @@ violations=$(jq -r '
     "\($job): \($uses): \(.)"
 ' <<<"$workflow_json")
 
-if [ -n "$violations" ]; then
-    printf '%s\n' "$violations" >&2
-    exit 1
+    if [ -n "$violations" ]; then
+        printf '%s: %s\n' "$workflow" "$violations" >&2
+        return 1
+    fi
+    printf 'release-no-cache-check: no Actions cache restores in %s\n' "${workflow##*/}"
+}
+
+if [ "$#" -eq 1 ]; then
+    check_workflow "$1"
+else
+    workflows=$(dirname "$0")/../.github/workflows
+    check_workflow "$workflows/release.yml"
+    check_workflow "$workflows/compat-matrix.yml"
 fi
-echo 'release-no-cache-check: no Actions cache restores'

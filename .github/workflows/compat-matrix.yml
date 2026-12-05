@@ -2,10 +2,9 @@
 # checkout's conch and conchd against the previous published releases' (their
 # binaries from the release, checked against its checksums.txt and their
 # build-provenance attestations), both ways, plus each previous database
-# served by this conchd. Evidence only: nothing
-# reads its result yet, and it changes no gate. The evidence
-# (compat-evidence.json and compat-summary.md) is the run's artifact, and the
-# summary is the run's job summary.
+# served by this conchd. The promotion check reads evidence from tag runs.
+# The evidence (compat-evidence.json and compat-summary.md) is the run's
+# artifact, and the summary is the run's job summary.
 #
 # Daily on the default branch, and on demand for any branch or a release tag
 # as the candidate. A failing check is reported, not fatal, unless "strict" is
@@ -54,6 +53,8 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
+          # Promotion evidence must be built without restoring caches from other refs.
+          cache: false
 
       - name: matrix
         env:

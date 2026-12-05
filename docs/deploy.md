@@ -769,13 +769,22 @@ for the P2.8 waiver process.
 2. Dispatch `compat-matrix.yml` on the tag after publication (`workflow_dispatch`).
    Use that tag for both the workflow ref and the `candidate` input and leave
    `previous` empty. The verifier reads the run and its `compat-evidence.json` and
-   requires both CLI/server directions against the two most recent published
-   predecessors, including prereleases. If the artifact expires, run the
-   matrix again and append a record with the new run ID.
-3. Rehearse migration from the previous published release on a disposable copy
-   of the off-site archive. Record the result. Use `schema-unchanged` only
-   when `internal/server/store/migrations.lock` is byte-identical at both
-   release tags. The verifier compares the committed files.
+   checks the run's tag and commit. It requires both CLI/server directions
+   against the two most recent published predecessors, including prereleases.
+   Cut the candidate tag from a commit containing the matrix cache fix (#2533).
+   If the artifact expires, run the matrix again and append the new run ID.
+3. Confirm the deployed release for each production target against the instance
+   pointer and make sure the reviewed deployment records reflect it. The
+   verifier uses the latest recorded production outcome for each of `conch`,
+   `opctl`, `alpha` and any additional recorded production instance. A successful
+   deployment or rollback establishes its destination tag. When rechecking a
+   candidate already deployed, the verifier uses the recorded pre-upgrade tag.
+   Resolve any missing, failed or conflicting outcomes before seeking approval.
+   For each deployed tag whose `internal/server/store/migrations.lock` differs
+   from the candidate's, rehearse on a disposable copy of an off-site archive
+   from that tag. Append a migration record with that tag as `previous_tag`
+   and the rehearsal result. Use `schema-unchanged` only when the committed
+   locks are byte-identical at the named tag and the candidate.
 4. Merge the records through a reviewed PR. From a reviewed checkout on the
    workstation, run `conch-server --env production evidence-check <tag>` and
    send Nick the output, including the digest and fetched main commit. Obtain
@@ -793,8 +802,8 @@ Place records under `releases/evidence/<tag>/NN-<kind>.json`, starting at
 `prev` to the SHA-256 of the exact preceding file bytes, starting with the
 published `release-evidence.json`. Add files at mode 100644 and keep each
 within 16 KiB. Append a new record when a check is repeated. The promotion
-check uses the latest matrix, smoke and migration records and verifies the
-whole chain.
+check verifies the whole chain and uses the latest matrix and smoke records
+and the latest migration result for each baseline tag.
 
 As staging and production deploy, append a deployment record for each outcome
 from `/opt/conch/state/deploys.jsonl`. Copy only the environment, instance,

@@ -40,6 +40,11 @@ expect_failure actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff 'set ca
         with:
           go-version-file: go.mod
 EOF
+expect_failure actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff 'set cache: false' <<'EOF'
+        with:
+          go-version-file: go.mod
+          cache: true
+EOF
 expect_failure "actions/setup-node@$node_sha" 'remove the cache input' <<'EOF'
         with: {node-version-file: web/.nvmrc, cache: npm}
 EOF

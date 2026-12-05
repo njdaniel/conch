@@ -38,6 +38,8 @@ case "$1 $2" in
     'api repos/njdaniel/conch/actions/runs/34')
         jq -e --arg mode "$mode" '
             if $mode == "matrix-commit" then .head_sha = ("0" * 40)
+            elif $mode == "matrix-branch" then .head_branch = "main"
+            elif $mode == "matrix-missing-branch" then del(.head_branch)
             elif $mode == "matrix-workflow" then .path = ".github/workflows/ci.yml"
             elif $mode == "matrix-event" then
                 .event = "pull_request" | .head_branch = "other" | .head_repository.full_name = "some/fork"
