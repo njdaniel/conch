@@ -72,6 +72,12 @@ complete_stage() {
 }
 recorded() { jq -e "$1 != null" "$record" >/dev/null; }
 
+valid_ipv4() {
+  local octet
+  [[ $1 =~ ^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$ ]] || return 1
+  for octet in ${1//./ }; do ((10#$octet <= 255)) || return 1; done
+}
+
 record_receipt() {
   local field=$1 file=$2 filter=$3 identity
   shift 3
@@ -243,6 +249,18 @@ load_space() {
   ' "$record") || return 1
   ep=$(jq -er '.space.endpoint | select(test("^https://[a-z0-9-]+\\.digitaloceanspaces\\.com$"))' "$record")
 }
+record_space_create() {
+  local recovering=$1 receipt=$work/created-space.json
+  private_file "$receipt"
+  jq -es --arg bucket "$staging_bucket" --arg ep "$ep" --argjson recovering "$recovering" '
+    (.[0].Location // "") as $location | ($ep | sub("^https://"; "")) as $host |
+    if $location == "" then length <= 1 and ($recovering | not)
+    else length == 1 and ($location == ("/" + $bucket) or
+      $location == ("https://" + $bucket + "." + $host) or
+      $location == ("https://" + $bucket + "." + $host + "/")) end
+  ' "$receipt" >/dev/null || die "Could not verify the create receipt for $staging_bucket"
+  record_update '.space.created = true'
+}
 spaces_key_receipt() {
   local role=$1 file=$work/spaces-$1.json
   private_file "$file" || return 1
@@ -332,6 +350,23 @@ staging_conch() {
   env -u CONCH_TOKEN CONCH_CONFIG_DIR="$work/staging-conch" \
     CONCH_SERVER="https://alpha.$zone" conch "$@"
 }
+staging_conch_api() {
+  local method=$1 path=$2 auth=$work/staging-conch/credentials.json token
+  [[ -d ${auth%/*} && ! -L ${auth%/*} ]] || die 'Missing isolated staging CLI login'
+  private_file "$auth"
+  token=$(jq -er --arg origin "https://alpha.$zone" '
+    .[$origin].token | select(type == "string" and test("^conch_[A-Za-z0-9_-]{43}$"))
+  ' "$auth")
+  # Pass the bearer header on stdin so it stays out of SSH and curl arguments.
+  printf 'Authorization: Bearer %s\n' "$token" |
+    staging_ssh -T bash -euo pipefail -c '
+      [[ $(cat /etc/conch/environment) == staging ]]
+      listen=$(cat /etc/conch/alpha.env | sed -n "s/^CONCHD_LISTEN=//p")
+      [[ $listen =~ ^127\.0\.0\.1:([1-9][0-9]{0,4})$ && ${BASH_REMATCH[1]} -le 65535 ]]
+      exec curl -q --fail --silent --show-error --noproxy "*" --globoff \
+        --request "$1" --header @- "http://$listen$2"
+    ' bash "$method" "$path"
+}
 
 # --- provisioning ------------------------------------------------------------
 cmd_provision() {
@@ -378,8 +413,9 @@ cmd_provision() {
   region=nyc1                       # Confirm the size and image in the listings
   image=ubuntu-24-04-x64
   prompt 'Trusted workstation or VPN IPv4 CIDR for SSH: ' ssh_cidr
-  [[ $ssh_cidr =~ ^[0-9]+(\.[0-9]+){3}/([1-9]|[12][0-9]|3[0-2])$ ]] ||
+  if ! [[ $ssh_cidr =~ /([1-9]|[12][0-9]|3[0-2])$ ]] || ! valid_ipv4 "${ssh_cidr%/*}"; then
     die 'Use a trusted IPv4 CIDR with a prefix from /1 through /32'
+  fi
   droplet_name=conch-staging-$(openssl rand -hex 6)
   ssh_key=$work/droplet-key
   record_update --arg name "$droplet_name" '.run_name = $name'
@@ -459,14 +495,7 @@ EOF
   ' >/dev/null
   record_update '.space.create_started = true'
   aws_staging setup create-bucket --acl private >"$work/created-space.json"
-  # A successful create can return an empty body. Check Location when supplied.
-  jq -es --arg bucket "$staging_bucket" --arg ep "$ep" '
-    (.[0].Location // "") as $location | ($ep | sub("^https://"; "")) as $host |
-    length <= 1 and ($location == "" or $location == ("/" + $bucket) or
-      $location == ("https://" + $bucket + "." + $host) or
-      $location == ("https://" + $bucket + "." + $host + "/"))
-  ' "$work/created-space.json" >/dev/null
-  record_update '.space.created = true'
+  record_space_create false
   aws_staging setup put-bucket-versioning --versioning-configuration Status=Enabled
   complete_stage space
 
@@ -479,8 +508,11 @@ EOF
 
 
 # --- published candidate and install -----------------------------------------
-verify_release() {
-  local tag=$1 download repo server version desktop file sha listed candidate_sha
+verify_release() (
+  local tag=$1 download repo server version desktop file sha listed candidate_sha receipt_sha
+  trap 'if (( $? != 0 )); then say "Verification failed. Proceed to teardown." >&2; fi' EXIT
+  record_update 'del(.candidate, .candidate_tag, .candidate_receipt_sha256)'
+  valid_alpha "$tag" || die 'Use the exact published alpha tag'
   export GH_HOST=github.com GH_PROMPT_DISABLED=1
   download=$(mktemp -d "$work/candidate.XXXXXXXX")
   repo=njdaniel/conch
@@ -518,21 +550,45 @@ verify_release() {
       '.base.assets[$asset] == $sha' "$download/release-evidence.json" >/dev/null
   done
   jq -n --arg tag "$tag" --arg sha "$candidate_sha" \
-    '{tag: $tag, candidate_sha256: $sha}' >"$download/verified-candidate.json"
-  record_update --arg path "$download" '.candidate = $path'
+    --arg evidence "${verified[release-evidence.json]}" \
+    --arg server "$server" --arg server_sha "${verified[$server]}" \
+    --arg desktop "$desktop" --arg desktop_sha "${verified[$desktop]}" '
+    {tag: $tag, candidate_sha256: $sha, assets: {"checksums.txt": $sha,
+      "release-evidence.json": $evidence, ($server): $server_sha, ($desktop): $desktop_sha}}
+  ' >"$download/verified-candidate.json"
+  receipt_sha=$(sha256sum <"$download/verified-candidate.json")
   printf 'Verified tag: %s\nDirectory: %s\n' "$tag" "$download"
   printf '%s  %s\n' "${verified[$server]}" "$server" "${verified[$desktop]}" "$desktop" \
     "$candidate_sha" checksums.txt
+  record_update --arg path "$download" --arg tag "$tag" --arg sha "${receipt_sha%% *}" '
+    .candidate = $path | .candidate_tag = $tag | .candidate_receipt_sha256 = $sha
+  '
+)
+check_candidate_receipt() {
+  local path=$1 tag=$2 version=${2#v}
+  jq -es --arg tag "$tag" --arg server "conchd_${tag}_linux_amd64" \
+    --arg desktop "conch-desktop_${version/-/.}_amd64.deb" '
+    def digest: type == "string" and test("^[0-9a-f]{64}$");
+    length == 1 and (.[0] | .tag == $tag and (.candidate_sha256 | digest) and
+      .candidate_sha256 == .assets["checksums.txt"] and
+      all(.assets[$server], .assets[$desktop], .assets["release-evidence.json"]; digest))
+  ' "$path/verified-candidate.json" >/dev/null
+}
+check_candidate_asset() {
+  local path=$1 file=$2 sha
+  [[ -f $path/$file && ! -L $path/$file ]] || return 1
+  sha=$(jq -er --arg file "$file" '.assets[$file]' "$path/verified-candidate.json") || return 1
+  [[ $(sha256sum <"$path/$file") == "$sha  -" ]]
 }
 install_desktop() {
-  local tag candidate_sha version desktop listed
+  local tag version desktop listed
   tag=$(jq -er '.tag' verified-candidate.json)
-  candidate_sha=$(jq -er '.candidate_sha256' verified-candidate.json)
   valid_alpha "$tag"
-  [[ $candidate_sha =~ ^[0-9a-f]{64}$ ]]
-  printf '%s  checksums.txt\n' "$candidate_sha" | sha256sum --check --strict
+  check_candidate_receipt . "$tag"
+  check_candidate_asset . checksums.txt
   version=${tag#v}
   desktop=conch-desktop_${version/-/.}_amd64.deb
+  check_candidate_asset . "$desktop"
   listed=$(awk -v name="$desktop" '$2 == name { print $1 }' checksums.txt)
   [[ $listed =~ ^[0-9a-f]{64}$ ]]
   printf '%s  %s\n' "$listed" "$desktop" | sha256sum --check --strict
@@ -566,7 +622,7 @@ owner_setup() {
   ' bash "https://alpha.$staging_zone" "$owner_id" </dev/null
 }
 finish_install() {
-  local ep staging_bucket spaces_access spaces_secret crypt_password crypt_salt ai_name ai_id
+  local ep staging_bucket spaces_access spaces_secret crypt_password crypt_salt
   complete_stage install
 
   load_space
@@ -598,36 +654,66 @@ RCLONE_CONFIG=/etc/conch/rclone.conf
 CONCH_BACKUP_RCLONE_DEST=conch-crypt:conch
 EOF_CONFIG
 
-  ai_name='staging-admin'
-  staging_conch admin ai-admin create --entry-name conch-staging "$ai_name" \
-    >"$work/staging-mcp.json" 2>"$work/created-ai-admin.log"
-  ai_id=$(sed -nE "s/^created agent $ai_name \\(id ([1-9][0-9]*)\\)$/\\1/p" "$work/created-ai-admin.log")
-  [[ $ai_id =~ ^[1-9][0-9]*$ ]]
-  record_update --arg name "$ai_name" --argjson id "$ai_id" '
-    .ai_admin = {name: $name, principal_id: $id} | .script_credentials = []
-  '
+  (set -o noclobber
+   staging_conch admin ai-admin create --entry-name conch-staging staging-admin \
+     >"$work/staging-mcp.json" 2>"$work/created-ai-admin.log")
+  record_ai_admin
   complete_stage credentials
   say "Staging MCP entry is in $work/staging-mcp.json."
 }
 
-issue_credential() {
-  local label=$1 principal receipt identity
+record_ai_admin() {
+  local log=$work/created-ai-admin.log id
+  private_file "$log"
+  id=$(sed -nE 's/^created agent staging-admin \(id ([1-9][0-9]*)\)$/\1/p' "$log")
+  [[ $id =~ ^[1-9][0-9]*$ ]] || die 'Could not verify the AI administrator create receipt'
+  record_update --argjson id "$id" '
+    .ai_admin = {name: "staging-admin", principal_id: $id} | .script_credentials //= []
+  '
+}
+record_script_credential() {
+  local receipt=$1 label=${2:-} principal identity
+  private_file "$receipt"
   principal=$(jq -er '.ai_admin.principal_id | select(type == "number" and . > 0 and floor == .)' "$record")
-  receipt=$(mktemp "$work/staging-credential.XXXXXXXX")
-  staging_conch admin credential issue --json --label "$label" "$principal" >"$receipt"
-  identity=$(jq -ce --argjson principal "$principal" --arg label "$label" '
-    .credential | select(.principal_id == $principal and .label == $label and
+  identity=$(jq -ces --argjson principal "$principal" --arg label "$label" '
+    select(length == 1) | .[0].credential |
+    select(.principal_id == $principal and
+      (.label | type == "string" and length > 0) and ($label == "" or .label == $label) and
       (.id | type == "number" and . > 0 and floor == .)) | {id, principal_id, label}
   ' "$receipt")
   record_update --argjson identity "$identity" '
-    select(all(.script_credentials[]; .id != $identity.id)) | .script_credentials += [$identity]
+    if any(.script_credentials[]; . == $identity) then .
+    else select(all(.script_credentials[]; .id != $identity.id)) | .script_credentials += [$identity] end
   '
+}
+issue_credential() {
+  local label=$1 principal receipt
+  principal=$(jq -er '.ai_admin.principal_id | select(type == "number" and . > 0 and floor == .)' "$record")
+  receipt=$(mktemp "$work/staging-credential.XXXXXXXX")
+  staging_conch admin credential issue --json --label "$label" "$principal" >"$receipt"
+  record_script_credential "$receipt" "$label"
   say "Staging credential saved to $receipt."
 }
 
 valid_alpha() { [[ $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+-alpha\.[0-9]+$ ]]; }
 require_stage() { has_stage "$1" || die "Complete the $1 stage first"; }
-require_candidate() { recorded '.candidate' || die 'Verify a published alpha first'; }
+candidate_is_usable() {
+  local path tag version sha file
+  path=$(jq -er '.candidate | strings' "$record") || return 1
+  tag=$(jq -er '.candidate_tag | strings' "$record") || return 1
+  sha=$(jq -er '.candidate_receipt_sha256 | strings' "$record") || return 1
+  [[ ${path%/*} == "$work" && ${path##*/} =~ ^candidate\.[A-Za-z0-9]{8}$ &&
+     -d $path && ! -L $path && -f $path/verified-candidate.json && ! -L $path/verified-candidate.json ]] || return 1
+  valid_alpha "$tag" && [[ $(sha256sum <"$path/verified-candidate.json") == "$sha  -" ]] &&
+    check_candidate_receipt "$path" "$tag" || return 1
+  version=${tag#v}
+  for file in checksums.txt release-evidence.json "conchd_${tag}_linux_amd64" "conch-desktop_${version/-/.}_amd64.deb"; do
+    check_candidate_asset "$path" "$file" || return 1
+  done
+}
+require_candidate() {
+  candidate_is_usable || die 'A complete verification receipt for the recorded alpha is required. Verify a published alpha before installing, or proceed to teardown if verification failed.'
+}
 
 # --- smoke checks -------------------------------------------------------------
 restart_staging() {
@@ -664,7 +750,7 @@ lookup_firewall() {
     $provision[0] as $p | .firewall |
     select(.id == $p.firewall.id and .name == $p.firewall.name and
            (.name | startswith("conch-staging-")) and .droplet_ids == [$p.droplet.id] and
-           ((.tags // []) == []) and ((.pending_changes // []) == [])) | true
+           ((.tags // []) == []) and ((.pending_changes // []) == []))
   '
 }
 lookup_ssh_key() {
@@ -673,7 +759,7 @@ lookup_ssh_key() {
   lookup_do do_staging "/account/keys/$id" '
     $provision[0].ssh_key as $k | .ssh_key |
     select(.id == $k.id and .name == $k.name and (.name | startswith("conch-staging-")) and
-           .fingerprint == $k.fingerprint) | true
+           .fingerprint == $k.fingerprint)
   '
 }
 lookup_dns() {
@@ -682,7 +768,7 @@ lookup_dns() {
   lookup_do do_staging "/domains/$zone/records/$id" '
     $provision[0] as $p | .domain_record |
     select(.id == $p.dns[$name] and .name == $name and
-           .type == "A" and .data == $p.droplet.ipv4) | true
+           .type == "A" and .data == $p.droplet.ipv4) | .id
   ' --arg name "$name"
 }
 present_or_resume() {
@@ -690,7 +776,7 @@ present_or_resume() {
     die 'A recorded resource is missing before the first teardown'
 }
 undo_credentials() {
-  local entries entry principal_id credential_id state ai_id ai_name active disabled ai_state
+  local entries entry principal_id credential_id state ai_id ai_name active disabled ai_state dns_id
   local checkpoint=$work/staging-credentials-revoked.json targets
   [[ $live_droplet != gone ]] || return 0
   targets=$(jq -ce '
@@ -707,10 +793,10 @@ undo_credentials() {
     [[ $(cat "$checkpoint") == "$targets" ]]
     return
   fi
-  staging_ssh -T bash -euo pipefail -c 'test "$(cat /etc/conch/environment)" = staging' </dev/null
-  [[ $(lookup_dns alpha) == true ]]
+  dns_id=$(lookup_dns alpha)
+  [[ $dns_id != gone ]]
   credential_state() {
-    staging_conch admin credential list --json "$principal_id" |
+    staging_conch_api GET "/v1/principals/$principal_id/credentials" |
       jq -er --argjson expected "$entry" '
         .credentials | select(type == "array") |
         map(select(.id == $expected.id)) | select(length == 1) | .[0] |
@@ -727,7 +813,7 @@ undo_credentials() {
       credential_id=$(jq -er '.id' <<<"$entry")
       state=$(credential_state)
       if [[ $state == active ]]; then
-        staging_conch admin credential revoke "$credential_id"
+        staging_conch_api DELETE "/v1/credentials/$credential_id"
         [[ $(credential_state) == revoked ]]
       fi
     done 3<<<"$entries"
@@ -736,10 +822,10 @@ undo_credentials() {
   ai_id=$(jq -er '.ai_admin.principal_id' <<<"$targets")
   ai_name=$(jq -er '.ai_admin.name' <<<"$targets")
   ai_admin_state() {
-    active=$(staging_conch admin principal list --json --kind agent --state active)
-    disabled=$(staging_conch admin principal list --json --kind agent --state disabled)
+    active=$(staging_conch_api GET '/v1/principals?kind=agent&state=active&name_prefix=staging-admin')
+    disabled=$(staging_conch_api GET '/v1/principals?kind=agent&state=disabled&name_prefix=staging-admin')
     jq -ers --argjson id "$ai_id" --arg name "$ai_name" '
-      select(length == 2 and all(.[]; .principals | type == "array")) |
+      select(length == 2 and all(.[]; (.principals | type == "array") and (.next_before // 0) == 0)) |
       [.[].principals[] | select(.id == $id)] | select(length == 1) | .[0] |
       select(.kind == "agent" and .name == $name) |
       if .disabled_at == null then "active"
@@ -749,10 +835,9 @@ undo_credentials() {
   }
   ai_state=$(ai_admin_state)
   if [[ $ai_state == active ]]; then
-    staging_ssh -T bash -euo pipefail -s -- "$ai_id" <<'REMOTE'
-[[ $(cat /etc/conch/environment) == staging ]]
-sudo -u conch-alpha /opt/conch/instances/alpha/current/conchd ai-admin revoke --data /var/lib/conch/alpha "$1"
-REMOTE
+    # Disabling the checked agent revokes its credentials and clears its grant,
+    # even when creation was interrupted before the grant was installed.
+    staging_conch_api POST "/v1/principals/$ai_id/disable" >/dev/null
     [[ $(ai_admin_state) == disabled ]]
   fi
   (set -o noclobber; printf '%s\n' "$targets" >"$checkpoint")
@@ -886,7 +971,7 @@ undo_space() {
   done
 }
 undo_dns() {
-  local name live id
+  local name live
   check_zones
   do_staging compute domain records list "$zone" -o json >"$attempt/staging-dns-before.json"
   jq -e 'type == "array"' "$attempt/staging-dns-before.json" >/dev/null
@@ -895,8 +980,7 @@ undo_dns() {
     live=$(lookup_dns "$name")
     present_or_resume "$live"
     if [[ $live != gone ]]; then
-      id=$(jq -er --arg name "$name" '.dns[$name]' "$record")
-      do_staging compute domain records delete "$zone" "$id"
+      do_staging compute domain records delete "$zone" "$live" --force
       [[ $(lookup_dns "$name") == gone ]]
     fi
   done
@@ -909,26 +993,27 @@ undo_dns() {
   diff -u "$attempt/staging-dns-expected.json" "$attempt/staging-dns-after.json"
 }
 delete_compute() {
-  local lookup=$1 id=$2 resource=$3 live
+  local lookup=$1 resource=$2 live id
   live=$("$lookup")
   present_or_resume "$live"
   if [[ $live != gone ]]; then
-    do_staging compute "$resource" delete "$id"
+    id=$(jq -er '.id' <<<"$live")
+    do_staging compute "$resource" delete "$id" --force
     [[ $("$lookup") == gone ]]
   fi
 }
 undo_firewall() {
-  delete_compute lookup_firewall "$(jq -er '.firewall.id' "$record")" firewall
+  delete_compute lookup_firewall firewall
 }
 undo_droplet() {
-  if ((droplet_id)); then delete_compute lookup_droplet "$droplet_id" droplet; fi
+  if ((droplet_id)); then delete_compute lookup_droplet droplet; fi
   if recorded '.ssh_key'; then
-    delete_compute lookup_ssh_key "$(jq -er '.ssh_key.id' "$record")" ssh-key
+    delete_compute lookup_ssh_key ssh-key
   fi
 }
 
 cmd_teardown() {
-  local zone='' attempt before after droplet_id live_droplet live name role stage reverse_stages inventory
+  local zone='' attempt before after droplet_id live_droplet live name role stage reverse_stages inventory receipt
   local staging_bucket ep
   private_file "$spaces_config"
   check_api_team do_staging compute || die 'Staging Compute team differs from the provision record'
@@ -945,6 +1030,10 @@ cmd_teardown() {
   if recorded '.run_name'; then record_compute_receipts; fi
   if recorded '.space'; then
     load_space
+    if [[ -s $work/created-space.json ]] && ! jq -e '.space.created == true' "$record" >/dev/null; then
+      jq -e '.space.create_started == true' "$record" >/dev/null
+      record_space_create true
+    fi
     for role in setup backup probe; do
       if [[ -s $work/spaces-$role.json ]] && ! recorded ".spaces_keys.$role"; then
         record_spaces_key "$role"
@@ -976,6 +1065,17 @@ cmd_teardown() {
   if recorded '.ssh_key'; then live=$(lookup_ssh_key); present_or_resume "$live"; fi
   for name in alpha livekit turn; do
     if recorded ".dns.$name"; then live=$(lookup_dns "$name"); present_or_resume "$live"; fi
+  done
+  if ((droplet_id)) || recorded '.firewall' || recorded '.ssh_key' ||
+     jq -e '.dns | length > 0' "$record" >/dev/null; then
+    confirm 'Delete the recorded staging DNS records, firewall, droplet and SSH key (yes or no): '
+  fi
+
+  if ! recorded '.ai_admin' && [[ -s $work/created-ai-admin.log || -s $work/staging-mcp.json ]]; then
+    record_ai_admin
+  fi
+  for receipt in "$work"/staging-credential.????????; do
+    if [[ -s $receipt ]]; then record_script_credential "$receipt"; fi
   done
 
   if [[ $mode == teardown ]]; then
@@ -1052,7 +1152,7 @@ case "$mode" in
         ;;
       --shell | --bootstrap-owner | --owner-setup | --finish-install) [[ $# -eq 1 ]] || usage ;;
       --issue-credential) [[ $# -eq 2 && -n $2 && $2 != --* && $2 != *[[:cntrl:]]* ]] || usage ;;
-      *) [[ $# -eq 1 ]] || usage; valid_alpha "$1" || usage ;;
+      *) [[ $# -eq 1 && $1 != --* ]] || usage ;;
     esac
     ;;
   smoke-record) [[ $# -eq 0 || ( $# -eq 1 && $1 == --restart ) ]] || usage ;;
@@ -1071,7 +1171,11 @@ case "$mode" in
   verify)
     require_stage keys
     case "$1" in
-      --shell) require_candidate; staging_shell ;;
+      --shell)
+        require_candidate
+        record_update '.install_started = true'
+        staging_shell
+        ;;
       --bootstrap-owner) require_candidate; bootstrap_owner ;;
       --owner-setup) require_candidate; owner_setup ;;
       --finish-install)
@@ -1082,6 +1186,7 @@ case "$mode" in
         ;;
       --issue-credential)
         require_stage credentials
+        require_candidate
         check_zones
         issue_credential "$2"
         ;;
@@ -1099,4 +1204,3 @@ case "$mode" in
     ;;
   teardown | resume) cmd_teardown ;;
 esac
-

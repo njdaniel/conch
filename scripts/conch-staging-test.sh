@@ -39,6 +39,7 @@ zone=staging.example.net
 firewall=00000000-0000-0000-0000-000000000042
 log() { printf '%s\n' "$*" >>"$FIXTURE_LOG"; }
 bad() { log "unexpected:$tool:$*"; printf 'unexpected %s call: %s\n' "$tool" "$*" >&2; exit 97; }
+printf -v operator_token 'conch_%043d' 0
 arg() {
     local flag=$1
     shift
@@ -105,7 +106,10 @@ doctl)
                         '{id: 51, name: $name, fingerprint: $fp}' >"$state/ssh-key"
                     log 'create:ssh-key:51'
                     array "$state/ssh-key" ;;
-                delete) [[ $4 == 51 ]] || bad "$@"; rm -- "$state/ssh-key"; log 'delete:ssh-key:51' ;;
+                delete)
+                    [[ $# == 5 && $4 == 51 && $5 == --force ]] || bad "$@"
+                    if [[ ${FIXTURE_DELETE_RETAINS:-} != ssh-key ]]; then rm -- "$state/ssh-key"; fi
+                    log 'delete:ssh-key:51' ;;
                 *) bad "$@" ;;
             esac ;;
         'compute droplet')
@@ -127,8 +131,8 @@ doctl)
                         array "${files[@]}"
                     fi ;;
                 delete)
-                    [[ $4 == 41 ]] || bad "$@"
-                    rm -- "$state/droplet"
+                    [[ $# == 5 && $4 == 41 && $5 == --force ]] || bad "$@"
+                    if [[ ${FIXTURE_DELETE_RETAINS:-} != droplet ]]; then rm -- "$state/droplet"; fi
                     touch "$state/droplet-deleted"
                     log 'delete:droplet:41' ;;
                 *) bad "$@" ;;
@@ -142,7 +146,10 @@ doctl)
                         '{id:$id,name:$name,droplet_ids:[41],tags:[],pending_changes:[]}' >"$state/firewall"
                     log "create:firewall:$firewall"
                     array "$state/firewall" ;;
-                delete) [[ $4 == "$firewall" ]] || bad "$@"; rm -- "$state/firewall"; log "delete:firewall:$firewall" ;;
+                delete)
+                    [[ $# == 5 && $4 == "$firewall" && $5 == --force ]] || bad "$@"
+                    if [[ ${FIXTURE_DELETE_RETAINS:-} != firewall ]]; then rm -- "$state/firewall"; fi
+                    log "delete:firewall:$firewall" ;;
                 *) bad "$@" ;;
             esac ;;
         'compute domain')
@@ -170,7 +177,7 @@ doctl)
                     if [[ ${FIXTURE_DNS_WITHOUT_RECEIPT:-} == "$name" ]]; then exit 42; fi
                     array "$state/dns-$id" ;;
                 delete)
-                    [[ $6 =~ ^6[1-3]$ ]] || bad "$@"
+                    [[ $# == 7 && $6 =~ ^6[1-3]$ && $7 == --force ]] || bad "$@"
                     if [[ ${FIXTURE_DELETE_RETAINS:-} != "dns-$6" ]]; then rm -- "$state/dns-$6"; fi
                     log "delete:dns:$6"
                     if [[ ${FIXTURE_INTERRUPT:-} == "dns-$6" ]]; then exit 42; fi ;;
@@ -208,6 +215,38 @@ curl)
     [[ $1 == -q && $* == *' --header @- '* ]] || bad "$@"
     IFS= read -r authorization
     path=${!#}
+    if [[ ${FIXTURE_PINNED_SSH:-} == yes ]]; then
+        [[ $path == http://127.0.0.1:8080/v1/* && $(arg --noproxy "$@") == '*' &&
+           $authorization == "Authorization: Bearer $operator_token" ]] || bad 'staging loopback request'
+        if IFS= read -r; then bad 'unexpected data after authorization header'; fi
+        path=${path#http://127.0.0.1:8080}
+        method=$(arg --request "$@")
+        [[ ! -e $state/conch-stopped ]] || bad 'Conch was already stopped'
+        log "loopback:$method:$path"
+        case "$method $path" in
+            'GET /v1/principals/81/credentials')
+                touch "$state/credential-listed"
+                jq -c '{credentials:map(select(.principal_id == 81))}' "$state/credentials" ;;
+            'DELETE /v1/credentials/'9[1-9])
+                id=${path##*/}
+                replace "$state/credentials" --argjson id "$id" 'map(if .id == $id then .revoked_at = "now" else . end)'
+                log "revoke:script:$id" ;;
+            'POST /v1/principals/81/disable')
+                [[ -e $state/ai ]] || bad 'no AI administrator to disable'
+                touch "$state/ai-disabled"
+                log 'revoke:ai:81' ;;
+            'GET /v1/principals?kind=agent&state='*'&name_prefix=staging-admin')
+                group=${path#*state=}; group=${group%%&*}
+                ai_group=active
+                if [[ -e $state/ai-disabled ]]; then ai_group=disabled; fi
+                if [[ ! -e $state/ai ]]; then ai_group=missing; fi
+                jq -nc --arg group "$group" --arg ai_group "$ai_group" --arg name "${FIXTURE_AI_NAME:-staging-admin}" '
+                    {principals: (if $group == $ai_group then [{id:81, kind:"agent", name:$name,
+                      disabled_at:(if $group == "disabled" then "now" else null end), live_credentials:0}] else [] end)}' ;;
+            *) bad "$method $path" ;;
+        esac
+        exit
+    fi
     [[ $path == https://api.digitalocean.com/v2/* ]] || bad "$path"
     path=${path#https://api.digitalocean.com/v2}
     log "lookup:$path"
@@ -230,8 +269,8 @@ curl)
         if [[ ${FIXTURE_RECHECK_MISMATCH:-} == "$f" ]]; then
             # The first lookup passes. The lookup immediately before delete sees drift.
             if [[ -e $state/lookup-$f ]]; then
-                jq -nc --slurpfile obj "$state/$f" --arg key "$wrapper" \
-                    '{($key): ($obj[0] | .id = 999)}'
+                jq -nc --slurpfile obj "$state/$f" --arg key "$wrapper" '
+                    {($key): ($obj[0] | if $key == "firewall" then .droplet_ids += [10] else .id = 999 end)}'
                 printf '200\n'; exit
             fi
             touch "$state/lookup-$f"
@@ -260,7 +299,12 @@ aws)
     if [[ $operation != list-buckets ]]; then [[ $2 == --bucket && $3 == "$bucket" ]] || bad "$@"; fi
     case "$operation" in
         list-buckets) [[ $role == setup ]] || bad "$@"; echo '{"Buckets":[{"Name":"production-bucket"}]}' ;;
-        create-bucket) [[ $role == setup ]] || bad "$@"; touch "$state/bucket"; log 'create:bucket' ;;
+        create-bucket)
+            [[ $role == setup ]] || bad "$@"
+            touch "$state/bucket"
+            log 'create:bucket'
+            jq -nc --arg bucket "$bucket" '{Location:("/" + $bucket)}'
+            if [[ ${FIXTURE_INTERRUPT:-} == bucket ]]; then exit 42; fi ;;
         put-bucket-versioning) [[ $role == setup ]] || bad "$@"; touch "$state/versioned" ;;
         get-bucket-versioning)
             [[ $role == backup && -e $state/versioned ]] || bad "$@"
@@ -363,33 +407,35 @@ ssh)
             printf 'https://nyc3.digitaloceanspaces.com\nproduction-bucket\n' ;;
         root@192.0.2.41)
             [[ ! -e /proc/$$/fd/3 ]] || bad 'staging SSH inherited the stage loop descriptor'
-            if [[ $2 == *environment* && $2 != *systemctl* && $2 != *sudo* && $2 != *install* && $2 != *exec* ]]; then
-                log 'ssh:marker'
-                if IFS= read -r; then bad 'marker read unexpected stdin'; fi
-            fi
-            PATH="$FIXTURE_REMOTE_BIN:$PATH" bash -c "$2" ;;
+            [[ $2 != *"$operator_token"* ]] || bad 'bearer leaked into SSH arguments'
+            FIXTURE_PINNED_SSH=yes PATH="$FIXTURE_REMOTE_BIN:$PATH" bash -c "$2" ;;
         *) bad "$@" ;;
     esac
     ;;
 cat)
-    if [[ $* == /etc/conch/environment ]]; then echo "${FIXTURE_MARKER:-staging}"; else exec /bin/cat "$@"; fi
-    ;;
+    case "$*" in
+        /etc/conch/environment)
+            log 'ssh:marker'
+            if [[ ${FIXTURE_MARKER_AFTER_LIST:-} == production && -e $state/credential-listed ]]; then
+                echo production
+            else
+                echo "${FIXTURE_MARKER:-staging}"
+            fi ;;
+        /etc/conch/alpha.env) printf 'CONCHD_LISTEN=%s\n' "${FIXTURE_CONCH_LISTEN:-127.0.0.1:8080}" ;;
+        *) exec /bin/cat "$@" ;;
+    esac ;;
 rclone) [[ $* == 'obscure -' ]] || bad "$@"; cat >/dev/null; echo 'FakeObscure' ;;
 sudo)
     case "$*" in
         "apt install ./conch-desktop_"*) [[ -f $3 ]] || bad "$@"; log "apt:$3" ;;
         *' bootstrap-operator '*)
             [[ $* == *'--name staging-owner' ]] || bad "$@"
-            printf 'FakeOperatorToken\n'
+            printf '%s\n' "$operator_token"
             log 'owner:bootstrap' ;;
         *' operator setup '*)
             [[ $* == *'--origin https://alpha.staging.example.net 71' ]] || bad "$@"
             printf 'https://alpha.staging.example.net/setup#FakeSetupLink\n'
             log 'owner:setup' ;;
-        *' ai-admin revoke '*)
-            [[ ${!#} == 81 && -e $state/ai ]] || bad "$@"
-            touch "$state/ai-disabled"
-            log 'revoke:ai:81' ;;
         *) bad "$@" ;;
     esac ;;
 install)
@@ -415,32 +461,26 @@ conch)
     [[ -z ${CONCH_TOKEN+x} && $CONCH_SERVER == "https://alpha.$zone" &&
        $CONCH_CONFIG_DIR == "$config"/staging-work.*/staging-conch && ! -e $state/conch-stopped ]] || bad "$@"
     case "$*" in
-        login) IFS= read -r token; [[ $token == FakeOperatorToken ]] || bad 'operator token' ;;
+        login)
+            IFS= read -r token
+            [[ $token == "$operator_token" ]] || bad 'operator token'
+            (umask 077; mkdir -p "$CONCH_CONFIG_DIR"; jq -nc --arg origin "$CONCH_SERVER" --arg token "$token" \
+                '{($origin):{token:$token}}' >"$CONCH_CONFIG_DIR/credentials.json") ;;
         whoami) printf 'id: 71\nname: staging-owner\nowner: true\nkind: human\n' ;;
         'admin ai-admin create --entry-name conch-staging staging-admin')
             touch "$state/ai"
+            echo 'created agent staging-admin (id 81)' >&2
+            if [[ ${FIXTURE_INTERRUPT:-} == ai-principal ]]; then exit 42; fi
             echo '{"token":"FakeMCPToken"}'
-            echo 'created agent staging-admin (id 81)' >&2 ;;
+            if [[ ${FIXTURE_INTERRUPT:-} == ai ]]; then exit 42; fi ;;
         'admin credential issue --json --label '*)
             [[ ${!#} == 81 ]] || bad "$@"
             next=$(jq 'map(.id) | max + 1' "$state/credentials")
             identity=$(jq -nc --argjson id "$next" --arg label "$(arg --label "$@")" \
                 '{id:$id,principal_id:81,label:$label}')
             replace "$state/credentials" --argjson key "$identity" '. + [$key]'
-            jq -nc --argjson key "$identity" '{credential:$key,token:"FakeScriptToken"}' ;;
-        'admin credential list --json '*)
-            jq -c --argjson id "${!#}" '{credentials:map(select(.principal_id == $id))}' "$state/credentials" ;;
-        'admin credential revoke '*)
-            id=${!#}
-            replace "$state/credentials" --argjson id "$id" 'map(if .id == $id then .revoked_at = "now" else . end)'
-            log "revoke:script:$id" ;;
-        'admin principal list --json --kind agent --state '*)
-            group=${!#}
-            ai_group=active
-            if [[ -e $state/ai-disabled ]]; then ai_group=disabled; fi
-            jq -nc --arg group "$group" --arg ai_group "$ai_group" '
-                {principals: (if $group == $ai_group then [{id:81, kind:"agent", name:"staging-admin",
-                  disabled_at:(if $group == "disabled" then "now" else null end), live_credentials:0}] else [] end)}' ;;
+            jq -nc --argjson key "$identity" '{credential:$key,token:"FakeScriptToken"}'
+            if [[ ${FIXTURE_INTERRUPT:-} == credential ]]; then exit 42; fi ;;
         *) bad "$@" ;;
     esac ;;
 *) bad "$@" ;;
@@ -533,10 +573,17 @@ provisioned() {
     fi
     load_fixture provisioned
 }
-installed() {
-    if [[ ! -d $tmp/installed ]]; then
+verified() {
+    if [[ ! -d $tmp/verified ]]; then
         provisioned
         succeed verify "$tag"
+        snapshot_fixture verified
+    fi
+    load_fixture verified
+}
+installed() {
+    if [[ ! -d $tmp/installed ]]; then
+        verified
         succeed verify --bootstrap-owner
         succeed verify --owner-setup
         succeed verify --finish-install
@@ -612,6 +659,15 @@ case_provision_guards() {
     record_is '.stages == ["snapshot","droplet","firewall"]'
     omits "$log" 'create:bucket'
 }
+case_provision_ipv4() {
+    local cidr
+    for cidr in 999.0.0.1/24 192.256.0.1/24 192.0.0.256/24 192.0.0000.1/24; do
+        new_fixture
+        reject provision <<<$'yes\n'"$cidr"
+        contains "$errors" 'Use a trusted IPv4 CIDR'
+        omits "$log" 'create:'
+    done
+}
 case_verify() {
     provisioned
     reject verify --bootstrap-owner
@@ -661,6 +717,62 @@ case_install_input_gate() {
     reject verify --bootstrap-owner
     omits "$log" 'owner:bootstrap'
 }
+case_verification_invalidates() {
+    local failure
+    for failure in draft attestation invalid-tag; do
+        verified
+        case "$failure" in
+            draft) FIXTURE_DRAFT=true reject verify v0.1.0-alpha.25 ;;
+            attestation) FIXTURE_WRONG_SUBJECT=release-evidence.json reject verify "$tag" ;;
+            invalid-tag) reject verify v0.1.0-beta.1 ;;
+        esac
+        contains "$errors" 'Proceed to teardown.'
+        [[ ! -s $output ]] || fail 'failed verification printed install inputs'
+        record_is '.candidate == null and .candidate_tag == null and .candidate_receipt_sha256 == null'
+        reject verify --bootstrap-owner
+        omits "$log" 'owner:bootstrap'
+    done
+}
+case_verification_receipt() {
+    local candidate receipt missing step receipt_sha
+    for missing in directory verified-candidate.json wrong-tag incomplete checksums.txt release-evidence.json \
+        "conchd_${tag}_linux_amd64" "$desktop"; do
+        verified
+        candidate=$(jq -er '.candidate' "$record")
+        receipt=$candidate/verified-candidate.json
+        case "$missing" in
+            directory) mv "$candidate" "$candidate.missing" ;;
+            wrong-tag | incomplete)
+                if [[ $missing == wrong-tag ]]; then
+                    jq '.tag = "v0.1.0-alpha.25"' "$receipt" >"$receipt.next"
+                else
+                    jq 'del(.assets["release-evidence.json"])' "$receipt" >"$receipt.next"
+                fi
+                cat "$receipt.next" >"$receipt"
+                receipt_sha=$(sha256sum <"$receipt")
+                edit_record --arg sha "${receipt_sha%% *}" ".candidate_receipt_sha256 = \$sha" ;;
+            *) rm -- "$candidate/$missing" ;;
+        esac
+        for step in --shell --bootstrap-owner --owner-setup --finish-install; do
+            reject verify "$step" </dev/null
+            contains "$errors" 'A complete verification receipt for the recorded alpha is required'
+        done
+        omits "$log" 'ssh:marker'
+        omits "$log" 'owner:'
+    done
+    verified
+    candidate=$(jq -er '.candidate' "$record")
+    printf 'modified evidence\n' >>"$candidate/release-evidence.json"
+    reject verify --bootstrap-owner
+    omits "$log" 'owner:bootstrap'
+
+    receipt=$candidate/verified-candidate.json
+    receipt_sha=$(sha256sum <"$candidate/release-evidence.json")
+    jq --arg sha "${receipt_sha%% *}" ".assets[\"release-evidence.json\"] = \$sha" "$receipt" >"$receipt.next"
+    cat "$receipt.next" >"$receipt"
+    reject verify --bootstrap-owner
+    omits "$log" 'owner:bootstrap'
+}
 case_smoke() {
     installed
     record_is '.stages[-1] == "credentials" and .ai_admin.principal_id == 81 and
@@ -684,7 +796,7 @@ case_staged_teardown() {
     installed
     succeed smoke-record
     : >"$log"
-    CONCH_TOKEN=ambient FIXTURE_DRAIN_PROVIDER=yes succeed teardown </dev/null
+    CONCH_TOKEN=ambient FIXTURE_DRAIN_PROVIDER=yes succeed teardown <<<yes
     check_events "revoke:script:91
 revoke:script:92
 revoke:ai:81
@@ -714,7 +826,7 @@ delete:ssh-key:51"
 case_stage_order_record() {
     provisioned
     edit_record '.stages |= reverse'
-    reject teardown
+    reject teardown <<<yes
     contains "$errors" 'Invalid staging stage order'
     check_no_writes
 }
@@ -726,7 +838,7 @@ case_recorded_only() {
     # Alpha is recoverable from its surviving receipt. Turn has no usable receipt.
     edit_record 'del(.dns.alpha)'
     : >"$log"
-    succeed teardown
+    succeed teardown <<<yes
     record_is '.dns == {alpha:61,livekit:62}'
     contains "$output" 'Skipping dns: stage never completed.'
     contains "$log" 'delete:dns:61'
@@ -743,40 +855,152 @@ case_exact_identity() {
         f=${change%%|*} filter=${change#*|}
         jq "$filter" "$state/$f" >"$state/next"
         mv "$state/next" "$state/$f"
-        reject teardown
+        reject teardown <<<yes
         check_no_writes
     done
     provisioned
-    FIXTURE_RECHECK_MISMATCH=dns-63 reject teardown
+    FIXTURE_RECHECK_MISMATCH=dns-63 reject teardown <<<yes
     contains "$log" "lookup:/domains/$stage_zone/records/63"
     omits "$log" 'delete:dns:'
     omits "$log" 'delete:droplet:'
     provisioned
-    FIXTURE_DELETE_RETAINS=dns-63 reject teardown
+    FIXTURE_DELETE_RETAINS=dns-63 reject teardown <<<yes
     contains "$log" 'delete:dns:63'
     omits "$log" 'delete:dns:62'
     omits "$log" 'delete:droplet:'
 }
+case_delete_confirmation() {
+    provisioned
+    FIXTURE_RECHECK_MISMATCH=firewall reject teardown <<<no
+    contains "$errors" 'Confirmation required to continue'
+    [[ $(grep -c "^lookup:/firewalls/$firewall$" "$log") == 1 ]] || fail 'firewall rechecked before consent'
+    check_no_writes
+    [[ ! -e $work/production-before ]] || fail 'teardown began before consent'
+    : >"$log"
+    succeed teardown <<<yes
+    contains "$log" "delete:firewall:$firewall"
+    contains "$log" 'delete:dns:61'
+    contains "$log" 'delete:droplet:41'
+    contains "$log" 'delete:ssh-key:51'
+    omits "$log" 'unexpected:'
+}
+case_compute_drift() {
+    local resource path
+    for resource in firewall droplet ssh-key; do
+        provisioned
+        case "$resource" in
+            firewall) path=/firewalls/$firewall ;;
+            droplet) path=/droplets/41 ;;
+            ssh-key) path=/account/keys/51 ;;
+        esac
+        FIXTURE_RECHECK_MISMATCH=$resource reject teardown <<<yes
+        [[ $(grep -c "^lookup:$path$" "$log") == 2 ]] || fail "$resource was not rechecked"
+        omits "$log" "delete:$resource:"
+        omits "$output" 'Teardown checks passed.'
+    done
+}
+case_compute_delete_retained() {
+    local resource
+    for resource in firewall droplet ssh-key; do
+        provisioned
+        FIXTURE_DELETE_RETAINS=$resource reject teardown <<<yes
+        contains "$log" "delete:$resource:"
+        [[ -e $state/$resource ]] || fail "fixture removed $resource"
+        omits "$output" 'Teardown checks passed.'
+        if [[ $resource != ssh-key ]]; then omits "$log" 'delete:ssh-key:'; fi
+    done
+}
+case_partial_install_marker() {
+    verified
+    succeed verify --shell </dev/null
+    record_is '.install_started == true and .stages[-1] == "keys" and .ai_admin == null'
+    : >"$log"
+    FIXTURE_MARKER=production reject teardown <<<yes
+    contains "$log" 'ssh:marker'
+    omits "$log" 'loopback:'
+    check_no_writes
+    succeed resume <<<yes
+    contains "$log" 'stop:conch'
+}
+case_pinned_revocation() {
+    installed
+    FIXTURE_MARKER_AFTER_LIST=production reject teardown <<<yes
+    contains "$log" 'loopback:GET:/v1/principals/81/credentials'
+    omits "$log" 'loopback:DELETE:'
+    check_no_writes
+    : >"$log"
+    FIXTURE_CONCH_LISTEN=192.0.2.41:8080 reject resume <<<yes
+    omits "$log" 'loopback:'
+    check_no_writes
+    succeed resume <<<yes
+    contains "$log" 'loopback:DELETE:/v1/credentials/91'
+    contains "$log" 'revoke:script:91'
+    contains "$log" 'revoke:ai:81'
+    contains "$log" 'stop:conch'
+}
+case_interrupted_ai_create() {
+    verified
+    succeed verify --bootstrap-owner
+    succeed verify --owner-setup
+    FIXTURE_INTERRUPT=ai reject verify --finish-install
+    record_is '.stages[-1] == "install" and .ai_admin == null'
+    [[ -s $work/staging-mcp.json && -s $work/created-ai-admin.log ]] || fail 'AI create receipts missing'
+    : >"$log"
+    FIXTURE_AI_NAME=unrelated reject teardown <<<yes
+    contains "$log" 'loopback:GET:/v1/principals?kind=agent'
+    record_is '.ai_admin == {name:"staging-admin", principal_id:81}'
+    check_no_writes
+    succeed resume <<<yes
+    [[ $(events | sed -n '1,2p') == $'revoke:ai:81\nstop:conch' ]] || fail 'AI admin survived until service stop'
+
+    verified
+    succeed verify --bootstrap-owner
+    succeed verify --owner-setup
+    FIXTURE_INTERRUPT=ai-principal reject verify --finish-install
+    record_is '.stages[-1] == "install" and .ai_admin == null'
+    [[ -s $work/created-ai-admin.log && ! -s $work/staging-mcp.json ]] || fail 'expected only a principal receipt'
+    succeed teardown <<<yes
+    [[ $(events | sed -n '1,2p') == $'revoke:ai:81\nstop:conch' ]] || fail 'partially created principal survived'
+}
+case_interrupted_script_credential() {
+    installed
+    FIXTURE_INTERRUPT=credential reject verify --issue-credential interrupted
+    record_is '(.script_credentials | map(.id)) == [91,92]'
+    succeed teardown <<<yes
+    record_is 'any(.script_credentials[]; .id == 93 and .principal_id == 81 and .label == "interrupted")'
+    [[ $(events | sed -n '3,5p') == $'revoke:script:93\nrevoke:ai:81\nstop:conch' ]] ||
+        fail 'issued script credential survived until service stop'
+}
+case_interrupted_space_create() {
+    new_fixture
+    FIXTURE_INTERRUPT=bucket reject provision <<<$'yes\n192.0.2.0/24\nyes\nyes'
+    work=$(jq -er '.work' "$record")
+    record_is '.stages[-1] == "dns" and .space.create_started == true and .space.created == null'
+    [[ -s $work/created-space.json ]] || fail 'Space create receipt missing'
+    succeed teardown <<<yes
+    record_is '.space.created == true and .space.removed == true'
+    contains "$log" 'delete:bucket'
+}
 case_resume_absence() {
     provisioned
     rm -- "$state/dns-63"
-    reject teardown
+    reject teardown <<<yes
     check_no_writes
     [[ ! -e $work/production-before ]] || fail 'fresh teardown accepted missing DNS'
 
     installed
-    FIXTURE_INTERRUPT=dns-63 reject teardown
+    FIXTURE_INTERRUPT=dns-63 reject teardown <<<yes
     contains "$log" 'delete:dns:63'
     omits "$log" 'delete:droplet:'
     [[ -f $work/production-before/SHA256SUMS ]] || fail 'pre-teardown snapshot missing'
     original=$(sha256sum <"$work/production-before/SHA256SUMS")
     : >"$log"
-    reject teardown
+    reject teardown <<<yes
     check_no_writes
-    FIXTURE_BAD_ABSENCE=dns-63 reject resume
+    FIXTURE_BAD_ABSENCE=dns-63 reject resume <<<yes
     check_no_writes
     contains "$log" "lookup:/domains/$stage_zone/records/63"
-    succeed resume
+    succeed resume <<<yes
     omits "$log" 'revoke:script:'
     omits "$log" 'delete:dns:63'
     contains "$log" 'delete:dns:62'
@@ -786,7 +1010,7 @@ case_resume_absence() {
 case_production_diff() {
     for drift in dns droplet; do
         provisioned
-        FIXTURE_PROD_DRIFT=$drift reject teardown
+        FIXTURE_PROD_DRIFT=$drift reject teardown <<<yes
         contains "$output" 'production-changed'
         omits "$output" 'Teardown checks passed.'
         omits "$log" 'unexpected:'
@@ -798,67 +1022,69 @@ case_production_diff() {
     touch "$state/shared"
     provision
     : >"$log"
-    succeed teardown
+    succeed teardown <<<yes
     contains "$output" 'Teardown checks passed.'
     contains "$output" 'conch-staging-'
     [[ -f $state/production-droplet ]] || fail 'shared Compute deleted production'
 }
 case_credential_scope() {
     installed
-    FIXTURE_MARKER=production reject teardown
+    FIXTURE_MARKER=production reject teardown <<<yes
     check_no_writes
     installed
     jq 'map(if .id == 91 then .label = "elsewhere" else . end)' "$state/credentials" >"$state/next"
     mv "$state/next" "$state/credentials"
-    reject teardown
+    reject teardown <<<yes
     contains "$log" 'ssh:marker'
     check_no_writes
     installed
-    FIXTURE_SPACE_TEAM=team-production reject teardown
+    FIXTURE_SPACE_TEAM=team-production reject teardown <<<yes
     check_no_writes
     provisioned
     sed -i 's/-backup/-other/' "$state/fakebackupkey"
-    reject teardown
+    reject teardown <<<yes
     check_no_writes
 }
 case_ssh_stdin() {
     installed
-    succeed teardown <<<'workstation input that must never reach the marker SSH command'
+    succeed teardown <<<$'yes\nworkstation input that must never reach the revocation SSH command'
     contains "$log" 'ssh:marker'
     contains "$log" 'delete:ssh-key:51'
     omits "$log" 'unexpected:'
 }
 case_storage_inventory() {
     installed
-    FIXTURE_TRUNCATED=true reject teardown
+    FIXTURE_TRUNCATED=true reject teardown <<<yes
     omits "$log" 'delete:version:'
     omits "$log" 'delete:spaces:backup'
     omits "$log" 'delete:bucket'
     installed
     printf '%s\n' '{"Key":"unrelated/file","UploadId":"upload1"}' >"$state/uploads"
-    reject teardown
+    reject teardown <<<yes
     omits "$log" 'delete:version:'
     omits "$log" 'delete:bucket'
     provisioned
     jq '.grants[0].bucket = "production-bucket"' "$state/fakebackupkey" >"$state/next"
     mv "$state/next" "$state/fakebackupkey"
-    reject teardown
+    reject teardown <<<yes
     check_no_writes
 }
 case_snapshot_seal() {
     provisioned
-    FIXTURE_INTERRUPT=dns-63 reject teardown
+    FIXTURE_INTERRUPT=dns-63 reject teardown <<<yes
     chmod u+w "$work/production-before/dns.json"
     echo '[]' >"$work/production-before/dns.json"
     : >"$log"
-    reject resume
+    reject resume <<<yes
     contains "$errors" 'computed checksum did NOT match'
     check_no_writes
 }
 
 ran=0
-for name in provision arguments zone_labels provision_guards verify published_release install_input_gate smoke \
-    staged_teardown stage_order_record recorded_only exact_identity resume_absence production_diff \
+for name in provision arguments zone_labels provision_guards provision_ipv4 verify published_release install_input_gate \
+    verification_invalidates verification_receipt smoke staged_teardown stage_order_record recorded_only \
+    exact_identity delete_confirmation compute_drift compute_delete_retained partial_install_marker pinned_revocation \
+    interrupted_ai_create interrupted_script_credential interrupted_space_create resume_absence production_diff \
     credential_scope ssh_stdin storage_inventory snapshot_seal; do
     if [[ -n $only && $name != "$only" ]]; then continue; fi
     "case_$name"

@@ -1332,7 +1332,7 @@ Run [`ops/conch-staging`](../ops/conch-staging) on the deployment workstation. K
 ### Staging prerequisites and bootstrap
 
 - On the workstation, use `conch`, [doctl 2.0.0 or later](https://github.com/digitalocean/doctl/releases/tag/v2.0.0) for `spaces keys create --show`, AWS CLI v2, OpenSSH, Git, GitHub CLI, curl, jq, OpenSSL, rclone and GNU coreutils.
-- On the desktop, use an amd64 Ubuntu 24.04-class Linux system with AppArmor 4 and a working Wayland ScreenCast portal. See [Desktop requirements](desktop/linux.md#before-you-start).
+- On the desktop, use an amd64 Ubuntu 24.04-class Linux system with jq, AppArmor 4 and a working Wayland ScreenCast portal. See [Desktop requirements](desktop/linux.md#before-you-start).
 - Load the run-specific scoped API tokens from the workstation credential store before starting. The ordinary doctl config holds `conch-staging` for Compute and `conch-production` for read-only production inventory. Use a separate mode-0600 `doctl-staging-spaces.yaml` in the [workstation settings directory](#workstation-settings-and-credential-custody). It holds its own `conch-staging` context for a Spaces team distinct from both Compute teams. Each context needs `account:read` and the scopes for its calls. Keep the contexts in place through teardown. If the Compute contexts use the same team, record Nick's acceptance of shared DNS authority before confirming it at the prompt.
 
 Run one command at a time, with shell tracing off. The script saves `staging-provision.json` and a private work directory in the workstation settings directory. It takes resource IDs and credentials from create receipts, pinned settings and named contexts. Keep these files through teardown. If provisioning or verification fails, proceed to [teardown](#tear-down-staging).
@@ -1349,7 +1349,7 @@ ops/conch-staging provision
 
 ### Verify, install and smoke-test the candidate
 
-1. Run verification with the exact published alpha tag. The script prints the install inputs after GitHub confirms the tag is published and the four attestations, both install file checksums and release evidence pass. The pins match [§3](#3-install-conchd), [§11](#promotion-evidence) and the [release workflow](../.github/workflows/release.yml).
+1. Run verification with the exact published alpha tag. The script prints the install inputs after GitHub confirms the tag is published and the four attestations, both install file checksums and release evidence pass. Keep the receipt and downloaded files through installation. The workstation rechecks them before each install step. A failed verification clears the active receipt. The pins match [§3](#3-install-conchd), [§11](#promotion-evidence) and the [release workflow](../.github/workflows/release.yml).
 
    ```bash
    ops/conch-staging verify v0.1.0-alpha.24
@@ -1412,7 +1412,7 @@ Use the same workstation settings and leave the pinned host and private receipts
 ops/conch-staging teardown
 ```
 
-The script checks the recorded teams and exact resource identities, then saves the original pre-teardown production inventories. It reverses the recorded stages, including any effects from an interrupted stage with a surviving create receipt. It revokes only the recorded staging credentials, stops the staging services and drains the Space with its bucket-scoped key. The full-access probe key in the dedicated Spaces team checks the exact bucket and deletes it once empty. Both storage inventories must fit on one page and contain only the staging prefix.
+The script checks the recorded teams and resource identities and asks you to confirm deletion of the recorded Compute and DNS resources. It saves the original pre-teardown production inventories, then reverses the recorded stages, including effects from an interrupted stage with a surviving create receipt. It checks and revokes the recorded staging credentials on the pinned host before stopping the staging services. It drains the Space with its bucket-scoped key. The full-access probe key in the dedicated Spaces team checks the exact bucket and deletes it once empty. Both storage inventories must fit on one page and contain only the staging prefix. Before each Compute or DNS deletion, the script rechecks the exact identity and deletes the verified ID. It then verifies the resource is gone.
 
 If interrupted after the original pre-teardown snapshot is saved, resume with its saved hashes. If the snapshot was never published, use `teardown` again. Resume accepts absence only from an exact-target not-found in the verified team. An identity mismatch, permissions error or ambiguous result stops the run.
 
@@ -1424,7 +1424,7 @@ If a create may have succeeded without a usable receipt, resolve it from the pro
 
 Review the saved staging DNS comparison and both raw production diffs. Production DNS must match. With separate Compute teams, production droplets must match too. With shared Compute, the expected diff removes exactly the recorded staging droplet ID. Preserve the pre-provision baseline and the completed teardown attempt. Verify production `/healthz` and its latest successful off-site backup as in [§8](#8-backups). Match the production bucket and endpoint in the control panel to `.production_space` in the provision record.
 
-Sign out of the staging clients and remove the staging MCP entry and synthetic archives. Match the two run-specific staging API tokens to their configurations before revoking them. Remove the staging Compute context, staging Spaces doctl config, recorded staging SSH key pair, `known_hosts-staging`, `server-staging.env` and the private staging credential files and logins. Preserve the non-secret provision record, snapshots and walkthrough evidence before another run. If local cleanup is interrupted, use the completed cloud checks and saved diffs to identify the remaining staging files and tokens.
+Sign out of the staging clients and remove the staging MCP entry and synthetic archives. Match the two run-specific staging API tokens to their configurations before revoking them. Remove the staging Compute context, staging Spaces doctl config, recorded staging SSH key pair, `known_hosts-staging`, `server-staging.env` and the private staging credential files and logins. After cleanup, move `staging-provision.json` out of the active settings directory and archive it with the snapshots and walkthrough evidence. The next `provision` requires the active path to be clear. If local cleanup is interrupted, use the completed cloud checks and saved diffs to identify the remaining staging files and tokens.
 
 ### Staging walkthrough evidence
 
