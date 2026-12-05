@@ -3,6 +3,7 @@
 # instance.env.example). Every setting comes from that file, so a second
 # instance is a second env file, a second user and
 # `systemctl enable --now conchd@<name>` (docs/deploy.md).
+# Each instance has its own current pointer into the shared release store.
 #
 # Each instance runs as its own user, conch-%i, created by the operator
 # (docs/deploy.md), so one instance cannot read another's data even outside
@@ -20,7 +21,7 @@ Group=conch-%i
 # systemd reads this file as root before it builds the sandbox, so the file
 # stays readable here although /etc/conch is hidden from the service below.
 EnvironmentFile=/etc/conch/%i.env
-ExecStart=/opt/conch/current/conchd serve
+ExecStart=/opt/conch/instances/%i/current/conchd serve
 Restart=on-failure
 RestartSec=2s
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # add-instance.sh <name> <domain> [--port N] [--temporary]
 #                 [--operator-totp optional|required] [--operator <name>]
-#                 [--yes] [--dry-run]
+#                 [--release <tag>] [--yes] [--dry-run]
 # — add one Conch server (a conchd instance) to this droplet (issue #861).
 #
 # It checks everything first and changes nothing until every check passes:
@@ -15,6 +15,8 @@
 #     site for <name>.<domain>;
 #   - the port (default: the first from 8081 that no env file names and
 #     nothing listens on) is free;
+#   - the requested release is already installed. With no --release, all
+#     existing instances must point at the same release;
 #   - <name>.<domain> resolves to this droplet's public IPv4, and IPv6 when it
 #     has one, read from the DigitalOcean metadata service. If not, it prints
 #     the records to create and stops;
@@ -23,7 +25,8 @@
 # --dry-run stops there and prints what it would do. Otherwise, after asking
 # (restarting LiveKit drops every instance's voice calls for a few seconds;
 # --yes answers, and with no terminal and no --yes it refuses), it makes, in
-# this order: the user conch-<name>, the data directory (0700), a LiveKit key
+# this order: the user conch-<name>, the data directory (0700), the release
+# pointer, a LiveKit key
 # pair appended to the key file, the env file (0600, root; every key in
 # instance.env.example, a fresh CONCHD_TOTP_KEY, and CONCHD_MODE=temporary
 # with --temporary, CONCHD_OPERATOR_TOTP with --operator-totp), the
@@ -95,14 +98,15 @@ clean() { LC_ALL=C tr -cd '\011\012\040-\176'; }
 say() { printf 'add-instance: %s\n' "$*" | clean; }
 die() { printf 'add-instance: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 usage() {
-    echo "usage: $0 <name> <domain> [--port N] [--temporary] [--operator-totp optional|required] [--operator <name>] [--yes] [--dry-run]" >&2
+    echo "usage: $0 <name> <domain> [--port N] [--temporary] [--operator-totp optional|required] [--operator <name>] [--release <tag>] [--yes] [--dry-run]" >&2
     exit 2
 }
 
-name="" domain="" port="" temporary=0 operator_totp="" operator=operator yes=0 dry_run=0
+name="" domain="" port="" release="" temporary=0 operator_totp="" operator=operator yes=0 dry_run=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --port) [ $# -ge 2 ] || usage; port=$2; shift ;;
+        --release) [[ $# -ge 2 && -n $2 ]] || usage; release=$2; shift ;;
         --temporary) temporary=1 ;;
         --operator-totp) [ $# -ge 2 ] || usage; operator_totp=$2; shift ;;
         --operator) [ $# -ge 2 ] || usage; operator=$2; shift ;;
@@ -125,6 +129,7 @@ if [ -z "$name" ] || [ -z "$domain" ]; then usage; fi
 # digits and '-'), starting with a letter, not ending in '-' (it is a DNS
 # label), and at most 26 characters so that conch-<name> is a valid user name.
 valid_name() { [[ $1 =~ ^[a-z][a-z0-9-]{0,25}$ ]] && [[ $1 != *- ]]; }
+valid_tag() { [[ $1 =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; }
 # reserved: the names the droplet's shared parts use: DNS names (livekit,
 # turn, www), shared users (conch-backup, conch-drill) and the backup
 # directory's removed/ (and backup.env, which *.env would otherwise match).
@@ -206,6 +211,7 @@ valid_name "$name" ||
     die "bad name '$name': lower-case letters, digits and '-', starting with a letter, not ending in '-', at most 26 characters" 2
 ! reserved "$name" || die "'$name' is reserved for the droplet's shared parts (livekit, turn, backup, drill, www, removed, staging); choose another" 2
 valid_domain "$domain" || die "bad domain '$domain': lower-case DNS names only, such as example.com" 2
+[ -z "$release" ] || valid_tag "$release" || die "bad release tag '$release'" 2
 valid_operator "$operator" ||
     die "bad operator name: letters, digits, space and . _ ' -, starting with a letter or digit, at most 64 characters" 2
 case "$operator_totp" in
@@ -304,7 +310,21 @@ ends_in_newline() { [ ! -s "$1" ] || [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d '
 
 # --- the checks --------------------------------------------------------------
 
-[ -x "$opt/current/conchd" ] || die "$opt/current/conchd is not there: install conchd first (docs/deploy.md, step 3)"
+releases_real=$(readlink -f -- "$opt/releases") || die "could not resolve $opt/releases"
+installed_release() {
+    valid_tag "${1##*/}" &&
+        [[ $1 = "$releases_real/${1##*/}" && -d $1 && ! -L $1 && -f $1/conchd && -x $1/conchd && ! -L $1/conchd ]]
+}
+installed_releases() {
+    local dir
+    for dir in "$releases_real"/*; do
+        if installed_release "$dir"; then printf ' %s' "${dir##*/}"; fi
+    done
+}
+instance_root=$opt/instances
+pointer_dir=$instance_root/$name
+pointer=$pointer_dir/current
+if [[ -L $instance_root || ( -e $instance_root && ! -d $instance_root ) ]]; then die "$instance_root is not a real directory"; fi
 if [ ! -d "$data_root" ] || [ -L "$data_root" ]; then die "$data_root is not a directory (docs/deploy.md, step 2)"; fi
 if [ ! -f "$caddyfile" ] || [ -L "$caddyfile" ]; then die "$caddyfile is not a regular file"; fi
 ends_in_newline "$caddyfile" || die "$caddyfile does not end with a newline; fix that by hand first"
@@ -315,7 +335,7 @@ ends_in_newline "$keys" || die "$keys does not end with a newline; fix that by h
 if "$getent" passwd "conch-$name" >/dev/null 2>&1; then
     die "the user conch-$name already exists: $name is, or was, an instance. Nothing was changed."
 fi
-for p in "$env_file" "$data" "$backup_dir/$name" "$opt/state/$name"; do
+for p in "$env_file" "$data" "$backup_dir/$name" "$opt/state/$name" "$pointer_dir"; do
     if [ -e "$p" ] || [ -L "$p" ]; then die "$p already exists: $name is, or was, an instance. Nothing was changed."; fi
 done
 if grep -Fq "# conch-instance $name " "$caddyfile"; then
@@ -335,6 +355,25 @@ fi
 
 others=()
 mapfile -t others < <(instances)
+common_release="" mixed=0
+for i in "${others[@]}"; do
+    current=$instance_root/$i/current
+    if [[ -L $instance_root/$i || ! -L $current ]] ||
+        ! target=$(readlink -f -- "$current") || ! installed_release "$target"; then
+        die "$current does not point at an installed release; see the pointer migration in docs/deploy.md"
+    fi
+    if [ -z "$common_release" ]; then common_release=$target; fi
+    if [ "$common_release" != "$target" ]; then mixed=1; fi
+done
+if [ -n "$release" ]; then
+    seed_release=$releases_real/$release
+    installed_release "$seed_release" ||
+        die "$release is not installed under $opt/releases. Installed releases:$(installed_releases)" 2
+elif [ "$mixed" = 1 ] || [ -z "$common_release" ]; then
+    die "no single instance release to use; give --release <tag>. Installed releases:$(installed_releases)" 2
+else
+    seed_release=$common_release
+fi
 used_ports=()
 for i in "${others[@]}"; do
     l=$(env_value "$etc/$i.env" CONCHD_LISTEN)
@@ -412,6 +451,7 @@ drop_list=${drop_list%, }
     echo "add-instance: [$environment] plan for $name (https://$host), $mode_text mode:"
     echo "  user      conch-$name (system, no home, no login shell)"
     echo "  data      $data (0700, conch-$name)"
+    echo "  release   $pointer -> $seed_release"
     echo "  LiveKit   a new key $name-<8 hex> appended to $keys"
     echo "  env file  $env_file (0600, root): CONCHD_LISTEN=127.0.0.1:$port, CONCHD_LIVEKIT_ROOM_PREFIX=$name-, the new LiveKit key, a new CONCHD_TOTP_KEY$([ "$temporary" = 0 ] || echo ", CONCHD_MODE=temporary")$([ -z "$operator_totp" ] || echo ", CONCHD_OPERATOR_TOTP=$operator_totp")"
     [ -e "$tmpfiles_conf" ] || echo "  tmpfiles  $tmpfiles_conf: archives of removed servers in $backup_dir/removed are deleted after 14 days"
@@ -507,6 +547,7 @@ undo_text() {
     case "$1" in
         user) echo "the user conch-$name" ;;
         data) echo "$data" ;;
+        pointer) echo "$pointer_dir" ;;
         key) echo "$name's key in $keys" ;;
         env) echo "$env_file" ;;
         tmpfiles) echo "$tmpfiles_conf" ;;
@@ -518,6 +559,7 @@ undo_step() {
     case "$1" in
         user) "$userdel" "conch-$name" && say "undone: removed the user conch-$name" ;;
         data) rm -rf -- "$data" && say "undone: removed $data" ;;
+        pointer) rm -f -- "$pointer" "$pointer.new" && rmdir -- "$pointer_dir" && say "undone: removed $pointer_dir" ;;
         key)
             mv -f -- "$keys_orig" "$keys" || return 1
             say "undone: removed $name's key from $keys"
@@ -547,6 +589,7 @@ undo_backups() {
     if [ -e "$backup_dir/$name" ] || [ -L "$backup_dir/$name" ]; then return 1; fi
     say "undone: removed $backup_dir/$name, which a backup made during this run"
 }
+# shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap
 on_exit() {
     local status=$? i step blocked=0 failed=0 left=""
     set +e
@@ -625,6 +668,14 @@ else
 fi
 undo+=(data)
 say "made $data"
+
+# Give bootstrap and the service the same binary, pinned to this release.
+if [ ! -d "$instance_root" ]; then mkdir -m 0755 -- "$instance_root"; fi
+mkdir -m 0755 -- "$pointer_dir"
+undo+=(pointer)
+ln -sfnT -- "$seed_release" "$pointer.new"
+mv -T -- "$pointer.new" "$pointer"
+say "set $pointer to $seed_release"
 
 # 3. The LiveKit key: the file copied (mode, owner and times kept) beside
 # itself, the line appended to the copy, and the copy moved into place. The
@@ -707,7 +758,7 @@ sysctl restart livekit || die "systemctl restart livekit failed"
 say "restarted LiveKit"
 
 # 8. The first operator. The setup link goes to this terminal only.
-as_instance "$opt/current/conchd" operator bootstrap --data "$data" --link --origin "https://$host" "$operator" ||
+as_instance "$pointer/conchd" operator bootstrap --data "$data" --link --origin "https://$host" "$operator" ||
     die "conchd operator bootstrap failed"
 
 # 9. Start it.

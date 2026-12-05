@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
-# conch-upgrade.sh --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...
+# conch-upgrade.sh [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...
 # conch-upgrade.sh --rollback <instance>...
+# conch-upgrade.sh --migrate-pointers
 #
 # Upgrade: download conchd_<tag>_linux_<arch> from the GitHub release, check it
 # against checksums.txt and the digest verified on the workstation, install
 # to /opt/conch/releases/<tag>/, take a local
-# pre-upgrade backup of every instance and check each one (it exists and
+# pre-upgrade backup of every selected instance and check each one (it exists and
 # matches its .sha256) before anything is stopped, then repoint
-# /opt/conch/current, restart the instances and check each /healthz reports
+# /opt/conch/instances/<instance>/current, restart each instance and check /healthz reports
 # <tag>. What a rollback needs is written to /opt/conch/state/<instance>.
 # Pre-upgrade backups are named pre-upgrade-<tag>-<instance>-<time>.tar.gz and
 # kept by count, not age (conch-backup.sh), so the nightly retention never
 # removes the one a rollback needs.
 #
-# Rollback: repoint /opt/conch/current at the previous release and restart. If
+# Rollback: repoint each named instance at its previous release and restart. If
 # an instance's schema version (PRAGMA user_version) changed during the
 # upgrade, the old binary would refuse its database ("database schema version
 # N is newer than this binary"), so that instance's data directory is replaced
@@ -51,12 +52,16 @@
 # reported after the affected instance is healthy and does not stop the restart loop.
 # A download refused by either checksum check leaves no state on the droplet.
 #
-# All instances share one binary, so name every instance on the droplet.
+# The release files are shared and immutable. Name only the instances to change.
+# On an existing host, migration seeds the pointers before installing the new
+# unit synced by conch-server, then restarts and checks active instances before
+# removing the legacy link.
 # Run as root. For tests, every location can be moved:
 #   CONCH_OPT (/opt/conch)  CONCH_ETC (/etc/conch)  CONCH_DATA_ROOT (/var/lib/conch)
 #   CONCH_BACKUP_DIR (/var/backups/conch)  SYSTEMCTL (systemctl)
 #   CONCH_RELEASE_URL (https://github.com/njdaniel/conch/releases/download)
 #   CONCH_BACKUP_SCRIPT (conch-backup.sh beside this script)
+#   CONCH_SYSTEMD_DIR (/etc/systemd/system)
 set -euo pipefail
 # Character classes such as [0-9] mean ASCII only in the C locale.
 export LC_ALL=C
@@ -71,6 +76,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 backup_script=${CONCH_BACKUP_SCRIPT:-$here/conch-backup.sh}
 state=$opt/state
 journal=$state/deploys.jsonl
+instance_root=$opt/instances
+systemd_dir=${CONCH_SYSTEMD_DIR:-/etc/systemd/system}
+instance_exec='ExecStart=/opt/conch/instances/%i/current/conchd serve'
 safe_path=/usr/sbin:/usr/bin:/sbin:/bin
 # The users below may not be able to enter the directory this was started in.
 cd /
@@ -83,11 +91,17 @@ report_failure() { printf 'conch-upgrade: FAIL: %s\n' "$*" | clean >&2; }
 warn() { printf 'conch-upgrade: WARNING: %s\n' "$*" | clean >&2; }
 fail() { report_failure "$@"; exit 1; }
 usage() {
-    printf 'usage: %s --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...\n       %s --rollback <instance>...\n' "$0" "$0" >&2
+    printf 'usage: %s [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...\n       %s --rollback <instance>...\n       %s --migrate-pointers\n' "$0" "$0" "$0" >&2
     exit 2
 }
 
-[ $# -ge 2 ] || usage
+[ $# -ge 1 ] || usage
+# The workstation sends this switch for named upgrades so a legacy script
+# cannot interpret the request as permission to change the shared pointer.
+if [ "$1" = --per-instance ]; then
+    shift
+    [ "${1:-}" = --verified-sha256 ] || usage
+fi
 
 # These end up in the rollback record, so they are kept to characters that
 # need no quoting.
@@ -128,7 +142,7 @@ healthz_version() {
     local listen out
     listen=$(listen_of "$1")
     for _ in $(seq 1 100); do
-        if out=$(curl -fsS "http://$listen/healthz" 2>/dev/null); then
+        if out=$(curl -fsS --max-time 2 "http://$listen/healthz" 2>/dev/null); then
             case "$out" in
                 *'"status":"ok"'*) printf '%s\n' "$out" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p' | clean; return 0 ;;
             esac
@@ -211,20 +225,144 @@ validate_names() {
     local i
     local -A seen=()
     for i in "$@"; do
-        case "$i" in '' | *[!a-z0-9-]* | -*) fail "bad instance name $i" ;; esac
+        [[ $i =~ ^[a-z][a-z0-9-]{0,25}$ && $i != *- ]] || fail "bad instance name $i"
+        case "$i" in livekit | turn | backup | drill | www | removed | staging) fail "bad instance name $i" ;; esac
         [ -z "${seen[$i]:-}" ] || fail "instance $i was named twice"
         seen[$i]=1
-        [ -f "$etc/$i.env" ] || fail "no $etc/$i.env"
+        [[ -f $etc/$i.env && ! -L $etc/$i.env ]] || fail "no regular instance file $etc/$i.env"
     done
 }
 
-# read_state <instance>: the rollback record, parsed, never sourced. Sets
+# Compare the link's named path to its resolved path so aliases through a
+# symlink cannot masquerade as installed release directories.
+pointer_release() {
+    local pointer=$1 link target
+    [[ -L $pointer ]] || fail "$pointer is missing or invalid; see the pointer migration in docs/deploy.md"
+    link=$(readlink -- "$pointer") || fail "could not read $pointer"
+    if [[ $link != /* ]]; then link=${pointer%/*}/$link; fi
+    target=$(realpath -ms -- "$link") || fail "could not resolve $pointer"
+    if ! valid_tag "${target##*/}" ||
+        [[ $target != "$releases_real/${target##*/}" || $(readlink -f -- "$pointer") != "$target" ||
+           ! -d $target || -L $target || ! -f $target/conchd || ! -x $target/conchd || -L $target/conchd ]]; then
+        fail "$pointer does not point directly at an installed release"
+    fi
+    printf '%s\n' "$target"
+}
+
+# Resolve an instance pointer only within the directory of installed releases.
+current_release() {
+    local dir=$instance_root/$1
+    [[ -d $dir && ! -L $dir ]] ||
+        fail "$dir is missing or is not a real directory; see the pointer migration in docs/deploy.md"
+    pointer_release "$dir/current"
+}
+
+# Publish a pointer next to its temporary symlink so the rename is atomic.
+repoint() {
+    local pointer=$instance_root/$1/current
+    ln -sfnT -- "$2" "$pointer.new"
+    mv -T -- "$pointer.new" "$pointer"
+}
+
+# Use the same instance list for migration and its upgrade/rollback preflight.
+list_instances() {
+    local listing
+    local -n names=$1
+    listing=$(CONCH_ETC=$etc "$here/list-instances.sh" --names) || fail "could not list instances"
+    if [ -n "$listing" ]; then
+        mapfile -t names <<<"$listing"
+        validate_names "${names[@]}"
+    fi
+}
+
+require_instance_unit() {
+    local i=$1 exec_start command=/opt/conch/instances/$1/current/conchd
+    exec_start=$("$systemctl" show --property=ExecStart --value "conchd@$i" 9<&-) ||
+        fail "could not read the command for conchd@$i"
+    [[ $exec_start == "{ path=$command ; argv[]=$command serve ; "* && $exec_start != *'} {'* ]] ||
+        fail "conchd@$i does not use its own release pointer; run the pointer migration in docs/deploy.md"
+}
+
+remove_legacy_pointer() {
+    [ -L "$opt/current" ] || return 0
+    rm -- "$opt/current"
+    echo "conch-upgrade: removed legacy pointer $opt/current"
+}
+
+# Seed missing pointers before replacing the unit. Keep the legacy link
+# until each restart is healthy, so the same command can resume a cutover.
+migrate_pointers() (
+    local unit=$here/conchd@.service i dir seed="" release got file expected actual staged_unit active status
+    local -a host_instances=() unseeded=()
+    if [[ -e $opt/current || -L $opt/current ]]; then
+        seed=$(pointer_release "$opt/current") || exit 1
+    fi
+    list_instances host_instances
+    for i in "${host_instances[@]}"; do
+        dir=$instance_root/$i
+        if [[ -L $dir || ( -e $dir && ! -d $dir ) ]]; then fail "$dir is not a real directory"; fi
+        if [[ -e $dir/current || -L $dir/current ]]; then
+            release=$(current_release "$i") || exit 1
+            if [[ -n $seed && $release != "$seed" ]]; then
+                fail "$dir/current names ${release##*/}, but $opt/current names ${seed##*/}; resolve the difference before rerunning migration"
+            fi
+        else
+            unseeded+=("$i")
+        fi
+    done
+    if [ -z "$seed" ]; then
+        [ "${#unseeded[@]}" -eq 0 ] || fail "$opt/current is missing and some instances have no release pointer"
+        return 0
+    fi
+    # Check the exact copy to be installed against the digest from workstation
+    # sync. This covers the User= and sandbox directives as well as ExecStart.
+    for file in "$unit" "$unit.sha256"; do
+        [[ -f $file && ! -L $file && $(stat -c '%u:%a' -- "$file") = "$uid:644" ]] ||
+            fail "$file must be a regular, mode-0644 file owned by the deploying user; run conch-server sync first"
+    done
+    expected=$(cat -- "$unit.sha256")
+    staged_unit=$(mktemp "$systemd_dir/.conchd.XXXXXX")
+    trap 'rm -f -- "$staged_unit"' EXIT
+    install -m 0644 -- "$unit" "$staged_unit"
+    actual=$(sha256sum <"$staged_unit")
+    [[ ${actual%% *} = "$expected" ]] ||
+        fail "$unit does not match the SHA-256 recorded by conch-server sync"
+    [[ $(sed -n '/^[[:space:]]*ExecStart[[:space:]]*=/p' "$staged_unit") = "$instance_exec" ]] ||
+        fail "$unit does not have exactly the per-instance ExecStart; run conch-server sync with a reviewed ref"
+    if [ ! -d "$instance_root" ]; then mkdir -m 0755 -- "$instance_root"; fi
+    for i in "${unseeded[@]}"; do
+        if [ ! -d "$instance_root/$i" ]; then mkdir -m 0755 -- "$instance_root/$i"; fi
+        repoint "$i" "$seed"
+        echo "conch-upgrade: seeded $i from ${seed##*/}"
+    done
+    mv -T -- "$staged_unit" "$systemd_dir/conchd@.service"
+    "$systemctl" daemon-reload 9<&-
+    for i in "${host_instances[@]}"; do require_instance_unit "$i"; done
+    for i in "${host_instances[@]}"; do
+        status=0
+        active=$("$systemctl" is-active "conchd@$i" 9<&-) || status=$?
+        case "$status:$active" in
+            0:* | 3:failed) ;;
+            3:inactive) echo "conch-upgrade: conchd@$i is inactive; skipping restart"; continue ;;
+            *) fail "could not determine whether conchd@$i is active (status ${active:-unknown}, systemctl exit $status)" ;;
+        esac
+        release=$(current_release "$i")
+        "$systemctl" restart "conchd@$i" 9<&- || fail "could not restart conchd@$i during the pointer migration"
+        if ! got=$(healthz_version "$i") || [ "$got" != "${release##*/}" ]; then
+            fail "$i did not report ${release##*/} as healthy after the pointer migration (reported ${got:-no version})"
+        fi
+        echo "conch-upgrade: $i is healthy on $got after the pointer migration"
+    done
+    remove_legacy_pointer
+)
+
+# read_state <instance> [file]: the rollback record, parsed, never sourced. Sets
 # upgrade_tag, previous_release, previous_tag, backup_before and
 # schema_version_before, or fails. Every line must be key=value with one of
 # those keys, each once, and every value must be what the upgrade would have
 # written; anything else and the record is refused.
 read_state() {
-    local i=$1 f=$state/$1 line key n=0 releases_real
+    local i=$1 f=${2:-$state/$1} line key n=0
     if [ ! -f "$f" ] || [ -L "$f" ]; then fail "no upgrade recorded for $i ($f)"; fi
     [ "$(stat -c %u "$f")" = "$(id -u)" ] || fail "$f is not owned by $(id -un); refusing it. Nothing was stopped."
     upgrade_tag="" previous_release="" previous_tag="" backup_before="" schema_version_before=""
@@ -240,7 +378,6 @@ read_state() {
         printf -v "$key" '%s' "${line#*=}"
         n=$((n + 1))
     done <"$f"
-    releases_real=$(readlink -f "$opt/releases")
     if [ "$n" != 5 ] ||
         ! valid_tag "$upgrade_tag" || ! valid_tag "$previous_tag" ||
         [ "$previous_release" != "$releases_real/$previous_tag" ] ||
@@ -284,7 +421,7 @@ append_deploy() {
     fi
     if [ -n "$verified_by" ]; then printf -v verifier '"%s"' "$verified_by"; fi
     printf -v line '{"environment":"%s","instance":"%s","from_tag":"%s","to_tag":"%s","executable_sha256":"%s","schema_before":%s,"schema_after":%s,"backup_filename":%s,"backup_sha256":%s,"healthz":%s,"operator":"%s","timestamp":"%s","result":"%s","verified_by":%s}\n' \
-        "$environment" "$i" "${from_tags[$i]}" "$to_tag" "$executable_sha" "${schema_before[$i]:-null}" \
+        "$environment" "$i" "${from_tags[$i]}" "${to_tags[$i]}" "${executable_shas[$i]}" "${schema_before[$i]:-null}" \
         "${schema_after[$i]:-null}" "$backup" "$backup_hash" "$health" "$operator" "$timestamp" "$result" "$verifier"
     # Read the whole line as one block and write it once to the O_APPEND fd.
     printf '%s' "$line" | dd iflag=fullblock bs="${#line}" status=none >>"$journal"
@@ -309,6 +446,7 @@ cleanup() {
         done
     fi
     if [ -n "$work" ]; then rm -rf -- "$work"; fi
+    if [ -n "$staged_release" ]; then rm -rf -- "$staged_release"; fi
     return "$status"
 }
 
@@ -318,17 +456,24 @@ check_health() {
     if got=$(healthz_version "$i"); then
         health_status[$i]=unexpected_version
         if valid_tag "$got" && [ "${#got}" -le 255 ]; then health_versions[$i]=$got; fi
-        if [ "$got" = "$to_tag" ]; then health_status[$i]=ok; fi
+        if [ "$got" = "${to_tags[$i]}" ]; then health_status[$i]=ok; fi
     fi
     [ "${health_status[$i]}" = ok ]
 }
 
 rollback=0
+migrate=0
 verified_by=""
 operator=${SUDO_USER:-$(id -un)}
 case "$1" in
 --rollback)
+    [ $# -ge 2 ] || usage
     rollback=1
+    shift
+    ;;
+--migrate-pointers)
+    [ $# -eq 1 ] || usage
+    migrate=1
     shift
     ;;
 --verified-sha256)
@@ -365,37 +510,61 @@ if ! [[ -f $marker && ! -L $marker && $(stat -c '%u:%a' -- "$marker") = 0:644 ]]
     fail "could not verify $marker; see set-environment.sh in docs/deploy.md"
 fi
 case "$environment" in staging | production) ;; *) fail "invalid deployment environment in $marker" ;; esac
-for tool in curl sha256sum sqlite3 setsid flock; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 
-# Serialize changes to the shared pointer and rollback state with upgrades,
-# rollbacks, and instance add/remove. The lock itself writes no droplet state.
+# Serialize pointer migration, upgrades, rollbacks, and instance add/remove.
+# The lock itself writes no droplet state.
 [[ -d $etc && ! -L $etc ]] || fail "$etc is not a directory"
+command -v flock >/dev/null || fail "flock is required"
 exec 9<"$etc"
 flock -n 9 || fail "another deployment or instance change is running"
+[[ -d $opt/releases && ! -L $opt/releases ]] || fail "$opt/releases is not a real directory"
+releases_real=$(readlink -f -- "$opt/releases")
+if [[ -L $instance_root || ( -e $instance_root && ! -d $instance_root ) ]]; then fail "$instance_root is not a real directory"; fi
+if [ "$migrate" = 1 ]; then
+    migrate_pointers
+    exit 0
+fi
+for tool in curl sha256sum sqlite3 setsid; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 validate_names "$@"
-declare -A from_tags=() pending=() backups=() backup_hashes=()
-declare -A schema_before=() schema_after=() health_status=() health_versions=()
-work="" journal_append_failed=0
+if [[ -e $opt/current || -L $opt/current ]]; then
+    pointer_release "$opt/current" >/dev/null
+fi
+declare -A from_tags=() to_tags=() executable_shas=() previous=() pending=() backups=() backup_hashes=()
+declare -A schema_before=() schema_after=() health_status=() health_versions=() recorded_schema=()
+# Require a completed cutover before any deployment, even when the legacy
+# link has already been removed. Only selected instances can be changed.
+host_instances=()
+list_instances host_instances
+for i in "${host_instances[@]}"; do
+    previous[$i]=$(current_release "$i") || exit 1
+done
+for i in "${host_instances[@]}"; do require_instance_unit "$i"; done
+work="" staged_release="" journal_append_failed=0
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if [ "$rollback" = 1 ]; then
-    prev=""
     for i in "$@"; do
+        pending_record=$instance_root/$i/rollback-pending
+        [[ ! -e $pending_record && ! -L $pending_record ]] ||
+            fail "$i has an unfinished upgrade record; rerun the upgrade to finish it. Nothing was stopped."
         read_state "$i"
-        if [ -n "$prev" ] && [ "$prev" != "$previous_release" ]; then
-            fail "$i was upgraded from a different release than the instances before it; they share one binary, so they cannot be rolled back apart"
+        installed=${previous[$i]}
+        if [[ $installed != "$releases_real/$upgrade_tag" && $installed != "$previous_release" ]]; then
+            fail "$i's installed release does not match its rollback record. Nothing was stopped."
         fi
-        prev=$previous_release
+        [[ -d $previous_release && ! -L $previous_release && -x $previous_release/conchd && ! -L $previous_release/conchd ]] ||
+            fail "the previous release $previous_release is gone or invalid"
+        digest=$(sha256sum <"$previous_release/conchd") || fail "could not hash $previous_release/conchd"
         from_tags[$i]=$upgrade_tag
+        to_tags[$i]=$previous_tag
+        executable_shas[$i]=${digest%% *}
         backups[$i]=$backup_before
+        previous[$i]=$previous_release
+        recorded_schema[$i]=$schema_version_before
     done
-    [ -d "$prev" ] || fail "the previous release $prev is gone"
-    to_tag=$previous_tag
-    executable_sha=$(sha256sum <"$prev/conchd") || fail "could not hash the previous release's executable"
-    executable_sha=${executable_sha%% *}
     prepare_state_dir
     if open_journal; then
         for i in "$@"; do pending[$i]=1; done
@@ -409,7 +578,8 @@ if [ "$rollback" = 1 ]; then
     # old binary would meet.
     declare -A restore
     for i in "$@"; do
-        read_state "$i"
+        backup_before=${backups[$i]}
+        schema_version_before=${recorded_schema[$i]}
         now=$(user_version "$i")
         schema_before[$i]=$now
         if digest=$(backup_sha256 "$backup_before"); then
@@ -434,20 +604,22 @@ if [ "$rollback" = 1 ]; then
     # release must name the command in its usage, or nothing is stopped.
     for i in "$@"; do
         if [ -n "${restore[$i]:-}" ] || [ -e "$data_root/$i/restore-pending" ]; then
-            usage_text=$(as_instance "$i" "$prev/conchd" help 2>&1 </dev/null || true)
+            previous_release=${previous[$i]}
+            previous_tag=${to_tags[$i]}
+            usage_text=$(as_instance "$i" "$previous_release/conchd" help 2>&1 </dev/null || true)
             case "$usage_text" in
                 *"conchd restore --data"*) ;;
                 *) fail "$i must be restored from its pre-upgrade backup, but $previous_tag has no conchd restore to make that backup safe to serve. Nothing was stopped. Restore by hand instead (docs/deploy.md, \"Upgrading and rolling back\")." ;;
             esac
-            break
         fi
     done
 
-    for i in "$@"; do "$systemctl" stop "conchd@$i" 9<&-; done
-    ln -sfn "$prev" "$opt/current.new"
-    mv -T "$opt/current.new" "$opt/current"
     for i in "$@"; do
-        read_state "$i"
+        previous_release=${previous[$i]}
+        previous_tag=${to_tags[$i]}
+        backup_before=${backups[$i]}
+        "$systemctl" stop "conchd@$i" 9<&-
+        repoint "$i" "$previous_release"
         if [ -n "${restore[$i]:-}" ]; then
             echo "conch-upgrade: $i: schema version went ${restore[$i]}; restoring the pre-upgrade backup $backup_before"
             kept=$data_root/$i.rolled-back-$(date -u +%Y%m%dT%H%M%SZ)
@@ -474,11 +646,11 @@ if [ "$rollback" = 1 ]; then
         # A restore above, or one an earlier run of this rollback left
         # unfinished.
         if [ -e "$data_root/$i/restore-pending" ]; then
-            as_instance "$i" "$prev/conchd" restore --data "$data_root/$i" ||
+            as_instance "$i" "$previous_release/conchd" restore --data "$data_root/$i" ||
                 fail "$i: conchd restore failed on the restored backup, so $i is not started and will not serve until it succeeds. If $previous_tag predates conchd restore (\"unknown command\"), see docs/deploy.md, \"Upgrading and rolling back\". Then run this rollback again."
         fi
         "$systemctl" start "conchd@$i" 9<&-
-        check_health "$i" || fail "$i did not report $to_tag as healthy after the rollback (reported ${health_versions[$i]:-no version})"
+        check_health "$i" || fail "$i did not report $previous_tag as healthy after the rollback (reported ${health_versions[$i]:-no version})"
         schema_after[$i]=$(user_version "$i")
         finish_deploy "$i" rolled_back
         echo "conch-upgrade: $i is back on $previous_tag"
@@ -507,31 +679,44 @@ have=${have%% *}
 [ "$want" = "$have" ] || fail "$asset does not match checksums.txt"
 [ "$expected_sha" = "$have" ] || fail "$asset does not match the supplied SHA-256"
 echo "conch-upgrade: $asset matches checksums.txt and the supplied SHA-256"
-executable_sha=$have
-
-release_dir=$opt/releases/$tag
-previous_release=$(readlink -f "$opt/current" 2>/dev/null || true)
-if [ -z "$previous_release" ] || [ ! -d "$previous_release" ]; then fail "$opt/current does not point at an installed release"; fi
-previous_tag=$(basename "$previous_release")
-
-if ! valid_tag "$previous_tag" || [ "$previous_release" != "$(readlink -f "$opt/releases")/$previous_tag" ]; then
-    fail "$opt/current points at $previous_release, which is not a release directory in $opt/releases"
-fi
+release_dir=$releases_real/$tag
+selected=()
+for i in "$@"; do
+    if [ "${previous[$i]}" = "$release_dir" ]; then
+        if installed=$(healthz_version "$i") && [ "$installed" = "$tag" ]; then
+            echo "conch-upgrade: $i already runs $tag"
+            continue
+        fi
+        fail "$i already points to $tag but is unhealthy; check conchd@$i or roll it back first"
+    fi
+    selected+=("$i")
+    from_tags[$i]=${previous[$i]##*/}
+    to_tags[$i]=$tag
+    executable_shas[$i]=$have
+done
+set -- "${selected[@]}"
 prepare_state_dir
 open_journal || exit 1
 for i in "$@"; do
-    from_tags[$i]=$previous_tag
     pending[$i]=1
 done
-if [ -e "$release_dir" ]; then
-    # Left by an earlier upgrade that was rolled back. Reuse it only if it is
-    # the same binary.
+if [[ -e $release_dir || -L $release_dir ]]; then
+    # An earlier deploy may already have installed this tag for another
+    # instance. Reuse it only if it is the same binary.
+    [[ -d $release_dir && ! -L $release_dir && -f $release_dir/conchd && ! -L $release_dir/conchd && -x $release_dir/conchd ]] ||
+        fail "$release_dir exists and is not an installed release"
     [ "$(sha256sum "$release_dir/conchd" 2>/dev/null | cut -d' ' -f1)" = "$want" ] ||
         fail "$release_dir exists and is not this release; remove it if you are sure"
-    [ "$(readlink -f "$opt/current")" != "$(readlink -f "$release_dir")" ] || fail "$tag is already the current release"
 else
-    mkdir "$release_dir"
-    install -m 0755 "$work/$asset" "$release_dir/conchd"
+    staged_release=$(mktemp -d "$releases_real/.install.XXXXXX")
+    install -m 0755 "$work/$asset" "$staged_release/conchd"
+    chmod 0755 "$staged_release"
+    mv -T -- "$staged_release" "$release_dir"
+    staged_release=""
+fi
+if [ "$#" -eq 0 ]; then
+    remove_legacy_pointer
+    exit 0
 fi
 
 # The pre-upgrade backups, every one made and checked before any instance is
@@ -556,30 +741,35 @@ for i in "$@"; do
 done
 echo "conch-upgrade: every pre-upgrade backup is there and matches its .sha256"
 
-# The rollback record: written with %q (every value is already one that
-# needs no quoting), read back by read_state, never sourced.
+# Stage and validate every rollback record before stopping anything. Record
+# the intent beside the pointer so a failed write in the state directory
+# cannot make a later rollback consume an older record for the same release.
+# Records are written with %q (the values need no quoting) and never sourced.
 for i in "$@"; do schema_before[$i]=$(user_version "$i"); done
 for i in "$@"; do
-    {
-        printf 'upgrade_tag=%q\n' "$tag"
-        printf 'previous_release=%q\n' "$previous_release"
-        printf 'previous_tag=%q\n' "$previous_tag"
-        printf 'backup_before=%q\n' "${backups[$i]}"
-        printf 'schema_version_before=%q\n' "${schema_before[$i]}"
-    } >"$state/$i.new"
-    mv "$state/$i.new" "$state/$i"
-    read_state "$i"
+    ln -sfnT -- "$release_dir" "$instance_root/$i/rollback-pending" ||
+        fail "could not mark $i's rollback record as pending. Nothing was stopped."
+    if ! rm -f -- "$state/$i.new" || ! (
+        set -C
+        printf '%s=%q\n' upgrade_tag "$tag" previous_release "${previous[$i]}" \
+            previous_tag "${from_tags[$i]}" backup_before "${backups[$i]}" \
+            schema_version_before "${schema_before[$i]}" >"$state/$i.new"
+    ); then
+        fail "could not write $state/$i.new. Nothing was stopped."
+    fi
+    read_state "$i" "$state/$i.new"
 done
-
-for i in "$@"; do "$systemctl" stop "conchd@$i" 9<&-; done
-ln -sfn "$release_dir" "$opt/current.new"
-mv -T "$opt/current.new" "$opt/current"
 for i in "$@"; do
+    "$systemctl" stop "conchd@$i" 9<&-
+    mv -T -- "$state/$i.new" "$state/$i"
+    rm -- "$instance_root/$i/rollback-pending"
+    repoint "$i" "$release_dir"
     "$systemctl" start "conchd@$i" 9<&-
-    check_health "$i" || fail "$i did not report $tag as healthy (reported ${health_versions[$i]:-no version}); roll back with: $0 --rollback $*"
+    check_health "$i" || fail "$i did not report $tag as healthy (reported ${health_versions[$i]:-no version}); roll back with: $0 --rollback $i"
     schema_after[$i]=$(user_version "$i")
     finish_deploy "$i" ok
     echo "conch-upgrade: $i runs $tag (schema version ${schema_after[$i]})"
 done
+remove_legacy_pointer
 echo "conch-upgrade: done. To go back: $0 --rollback $*"
 exit "$journal_append_failed"

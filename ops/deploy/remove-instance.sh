@@ -113,8 +113,10 @@ data=$data_root/$name
 keys=$etc/livekit-keys
 state_file=$opt/state/$name
 backups=$backup_dir/$name
+pointer_dir=$opt/instances/$name
+pointer=$pointer_dir/current
 
-for p in "$env_file" "$data" "$backups" "$state_file"; do
+for p in "$env_file" "$data" "$backups" "$state_file" "$state_file.new"; do
     if [ -L "$p" ]; then die "$p is a symlink; refusing to remove anything. Nothing was changed."; fi
 done
 rolled=()
@@ -136,6 +138,13 @@ case "$environment" in
     staging | production) ;;
     *) die "invalid $marker; see set-environment.sh in docs/deploy.md, The host" ;;
 esac
+
+for p in "$opt/instances" "$pointer_dir"; do
+    if [[ -L $p || ( -e $p && ! -d $p ) ]]; then die "$p is not a real directory. Nothing was changed."; fi
+done
+for p in "$pointer" "$pointer.new" "$pointer_dir/rollback-pending"; do
+    if [[ -e $p && ! -L $p ]]; then die "$p is not a release symlink. Nothing was changed."; fi
+done
 
 sysctl() { "$systemctl" "$@" 9<&-; }
 # still_enabled <unit>: is it enabled after a disable? is-enabled exits 0 for
@@ -191,6 +200,7 @@ fi
 
 umask 077
 tmps=()
+# shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap
 on_exit() {
     local status=$?
     [ "${#tmps[@]}" -eq 0 ] || rm -f -- "${tmps[@]}"
@@ -283,8 +293,9 @@ if "$getent" passwd "$user" >/dev/null 2>&1; then user_exists=1; fi
 # remove: saying it was removed would let conch-server rm delete the DNS
 # records of that name.
 if [ ! -e "$env_file" ] && [ ! -e "$data" ] && [ "$user_exists" = 0 ] && [ "$key_change" = 0 ] &&
-    [ "$caddy_change" = 0 ] && [ ! -e "$backups" ] && [ ! -e "$state_file" ] && [ "${#rolled[@]}" -eq 0 ]; then
-    die "nothing of $name is on this droplet: no env file, data, user, LiveKit key, Caddy block, backups or rollback record. Check the name (list-instances.sh). Nothing was changed." 2
+    [ "$caddy_change" = 0 ] && [ ! -e "$backups" ] && [ ! -e "$state_file" ] && [ ! -e "$state_file.new" ] &&
+    [ ! -d "$pointer_dir" ] && [ "${#rolled[@]}" -eq 0 ]; then
+    die "nothing of $name is on this droplet: no env file, data, user, LiveKit key, Caddy block, backups, release pointer or rollback record. Check the name (list-instances.sh). Nothing was changed." 2
 fi
 if [ "$mode" = normal ] && [ "$force_normal" = 0 ]; then
     die "$name is a normal server (its env file does not say exactly CONCHD_MODE=temporary, or is missing or unreadable). Removing it deletes what its people keep there; if you mean it, give --force-normal. Nothing was changed."
@@ -319,9 +330,11 @@ drop_list=${drop_list%, }
         echo "  NOT its LiveKit key $env_key, which is not named $name-<8 hex>: remove that line from $keys by hand if no other instance uses it"
     fi
     [ ! -e "$env_file" ] || echo "  $env_file"
+    [ ! -L "$pointer" ] || echo "  $pointer (the shared release files are kept)"
     [ ! -e "$data" ] || echo "  $data, with its database and files"
     for p in "${rolled[@]}"; do echo "  $p"; done
     [ ! -e "$state_file" ] || echo "  $state_file"
+    [ ! -e "$state_file.new" ] || echo "  $state_file.new"
     [ "$user_exists" = 0 ] || echo "  the user $user"
     if [ -e "$backups" ]; then
         if [ "$purge" = 1 ]; then
@@ -429,6 +442,13 @@ if [ -e "$env_file" ]; then gone -f -- "$env_file"; fi
 if [ -e "$data" ]; then gone -rf --one-file-system -- "$data"; fi
 for p in "${rolled[@]}"; do gone -rf --one-file-system -- "$p"; done
 if [ -e "$state_file" ]; then gone -f -- "$state_file"; fi
+if [ -e "$state_file.new" ]; then gone -f -- "$state_file.new"; fi
+if [ -d "$pointer_dir" ]; then
+    for p in "$pointer" "$pointer.new" "$pointer_dir/rollback-pending"; do
+        if [ -L "$p" ]; then gone -- "$p"; fi
+    done
+    rmdir -- "$pointer_dir" || die "could not remove $pointer_dir; remove it by hand"
+fi
 if [ "$user_exists" = 1 ]; then
     "$userdel" "$user" 9<&- || die "userdel $user failed; everything else of $name is gone"
     say "deleted the user $user"
