@@ -16,7 +16,10 @@ type Person = Someone;
 const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
 const call = (page: Page) => page.getByRole('region', { name: 'Video call' });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
-const tile = (page: Page, name: string): Locator => page.locator('.call-share').filter({ hasText: `${name} · LIVE` });
+const liveBadge = (scope: Page | Locator) => scope.getByRole('img', { name: 'sharing their screen', exact: true });
+// Compact shows the badge alone. The unwatched card keeps its publisher's name.
+const tile = (page: Page, name: string): Locator => page.locator('.call-share')
+  .getByRole('region', { name: `${name}'s stream`, exact: true }).filter({ has: liveBadge(page) });
 
 // inbound is the page's total decoded video frames from every open connection.
 const inbound = async (page: Page): Promise<number> => (await inboundStats(page)).frames;
@@ -158,7 +161,8 @@ test.describe('the persistent call workspace', () => {
 
   async function watching(p: Person): Promise<void> {
     await tile(p.page, 'alice').getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
-    await expect(shareView(p.page)).toContainText('alice · LIVE');
+    const player = shareView(p.page).filter({ has: p.page.getByLabel("alice's screen", { exact: true }) });
+    await expect(liveBadge(player)).toHaveText('LIVE');
     await expect.poll(() => inbound(p.page), { timeout: 30_000 }).toBeGreaterThan(10);
     const before = await inbound(p.page);
     await expect.poll(() => inbound(p.page), { timeout: 15_000 }).toBeGreaterThan(before);

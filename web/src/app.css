@@ -4098,6 +4098,8 @@ label {
 
 .call-view.call-single-share .share-view {
   flex: 1 1 auto;
+  /* Keep the title's intrinsic width from widening the picture and controls. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(6rem, 1fr);
   min-height: 0;
 }
@@ -4117,6 +4119,12 @@ label {
 
 .call-view.call-single-share .share-title {
   grid-row: 1;
+}
+
+.call-view.call-single-share .share-title .share-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The title's readout is one line in the open call view, cut with an ellipsis
