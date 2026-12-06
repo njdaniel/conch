@@ -203,7 +203,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
                     <a href={releasesPage} target="_blank" rel="noopener noreferrer">
                       Get the app release that matches this server
                     </a>{' '}
-                    to sign in.
+                    to sign in, or ask the server’s operator which app release to use.
                   </p>
                 )}
                 <button type="button" disabled={paused.checking} onClick={paused.retry}>
