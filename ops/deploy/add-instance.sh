@@ -13,8 +13,8 @@
 #   - nothing of that name exists: no conch-<name> user, env file, data or
 #     backup directory, rollback record, LiveKit key, Caddy block or Caddy
 #     site for <name>.<domain>;
-#   - the port (default: the first from 8081 that no env file names and
-#     nothing listens on) is free;
+#   - the port (default: the first from 8081 without an env entry, Caddy
+#     upstream or listener) is free;
 #   - the requested release is already installed. With no --release, all
 #     existing instances must point at the same release;
 #   - the host has completed pointer migration, and systemd will use the
@@ -432,7 +432,18 @@ fi
 pointer_args=()
 if [ "$instance_class" = staging ]; then pointer_args=(--instance-class staging); fi
 "$here/conch-upgrade.sh" "${pointer_args[@]}" --check-pointers "$name" 9<&- || exit 1
+# Caddy still reserves a stopped instance's port if its env file is unsafe
+# and instances skipped it. Collect the literal loopback upstreams once.
+caddy_ports=$(awk '
+    $1 == "reverse_proxy" {
+        for (i = 2; i <= NF && $i !~ /^[#{]/; i++) {
+            upstream = $i
+            if (sub(/^127\.0\.0\.1:/, "", upstream) && upstream ~ /^[0-9]+$/)
+                print upstream + 0
+        }
+    }' "$caddyfile") || die "could not read upstream ports from $caddyfile"
 used_ports=()
+if [ -n "$caddy_ports" ]; then mapfile -t used_ports <<<"$caddy_ports"; fi
 domain_confirmed=0
 for i in "${others[@]}"; do
     l=$(env_value "$etc/$i.env" CONCHD_LISTEN)
@@ -459,7 +470,7 @@ port_free() {
     [ -z "$out" ]
 }
 if [ -n "$port" ]; then
-    port_free "$port" || die "port $port is taken (an env file names it or something listens on it). Nothing was changed."
+    port_free "$port" || die "port $port is taken (an env file names it, Caddy proxies to it or something listens on it). Nothing was changed."
 else
     for ((p = 8081; p < 9000; p++)); do
         if port_free "$p"; then port=$p; break; fi
