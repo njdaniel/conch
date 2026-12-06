@@ -1227,14 +1227,19 @@ const layerSelectionTolerance = 0.9;
 // floor layer's, but tall enough that, less the server's tolerance, it is
 // taller than the preview layer, which would otherwise cover it: a preview
 // of 180 and a next layer of 189 asked as 189 is 170 to the server, and the
-// preview layer is chosen. One more than the least such height, against the
-// server's float32 rounding.
+// preview layer is chosen. The least height the server reads as above the
+// preview layer, computed in float32 as the server does: one pixel more can
+// skip the next layer when it is barely taller than the preview.
 export function floorAsked(layers: readonly Layer[] | undefined): Track.Dimensions | null {
   const floor = floorOf(layers);
   if (layers === undefined || floor === null) return null;
   let preview = layers[0];
   for (const layer of layers) if (preview === undefined || layer.quality < preview.quality) preview = layer;
-  const clear = Math.ceil(((preview?.height ?? 0) + 1) / layerSelectionTolerance) + 1;
+  const above = (preview?.height ?? 0) + 1;
+  const tolerance = Math.fround(layerSelectionTolerance);
+  const seen = (h: number): number => Math.trunc(Math.fround(Math.fround(h) * tolerance));
+  let clear = Math.max(1, Math.floor(above / layerSelectionTolerance) - 1);
+  while (seen(clear) < above) clear += 1;
   return { width: floor.width, height: Math.max(floor.height, clear) };
 }
 

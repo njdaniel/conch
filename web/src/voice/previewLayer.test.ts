@@ -326,8 +326,15 @@ describe("a watched stream's layer", () => {
     expect(floorOf(portrait)).toEqual({ width: 270, height: 480 });
     // Asked, the floor clears the preview layer less the server's tolerance.
     expect(floorAsked(hd)).toEqual({ width: 1280, height: 720 });
-    expect(floorAsked(close)).toEqual({ width: 336, height: 203 });
-    expect(floorAsked(near)).toEqual({ width: 321, height: 203 });
+    expect(floorAsked(close)).toEqual({ width: 336, height: 202 });
+    expect(floorAsked(near)).toEqual({ width: 321, height: 202 });
+    // The least such height: asked, each floor is the layer above the
+    // preview, not the preview and not past it to the top.
+    for (const layers of [hd, two, portrait, close, near]) {
+      const asked = floorAsked(layers);
+      if (asked === null) throw new Error('no floor');
+      expect(chosen(layers, { disabled: false, quality: 0, ...asked }), JSON.stringify(layers)).toBe(1);
+    }
     expect(floorOf([{ quality: 0, width: 1280, height: 720 }, { quality: 1, width: 1920, height: 1080 }])).toBeNull();
   });
 
