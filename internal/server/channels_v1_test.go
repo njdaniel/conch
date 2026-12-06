@@ -454,13 +454,17 @@ func TestCreateChannelByMemberPermissions(t *testing.T) {
 func TestLegacyCreateChannelRechecksManageChannels(t *testing.T) {
 	f := newRestrictedFixture(t, Config{AuthMode: AuthRequired})
 	const body = `{"name":"legacy-operator"}`
-	req := httptest.NewRequest(http.MethodPost, "/v0/channels", &withholdOnRead{
+	withhold := &withholdOnRead{
 		t: t, f: f, perms: []schema.Permission{schema.PermManageChannels}, body: strings.NewReader(body),
-	})
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v0/channels", withhold)
 	req.Header.Set("Authorization", "Bearer "+f.opTok)
 	assertNoChannelCreation(t, f, func() {
 		rec := httptest.NewRecorder()
 		f.srv.Handler().ServeHTTP(rec, req)
+		if !withhold.done {
+			t.Fatal("the handler never read the body; the race was not run")
+		}
 		assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodePermissionDenied)
 		if p := permissionOf(t, rec.Body.Bytes()); p != schema.PermManageChannels {
 			t.Errorf("refusal names %s, want %s", p, schema.PermManageChannels)
@@ -532,6 +536,26 @@ func TestAdminChannelCreationLeavesAgentOutside(t *testing.T) {
 			}
 		})
 	}
+	// Review of #2572: a human at the door acts for themself and is the
+	// channel's first member, as on the route.
+	t.Run("human at the door", func(t *testing.T) {
+		ctx := context.Background()
+		d := newDoorFixture(t, schema.PermManageChannels)
+		submit := submitBody(schema.AdminActionCreateChannel, nil, `{"name":"owner-made"}`, "a channel for people")
+		rec := d.do(t, http.MethodPost, "/v1/admin/actions", d.rootTok, submit)
+		res := decodeBody[schema.AdminActionResultV1](t, rec)
+		if rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || res.HTTPStatus != http.StatusCreated {
+			t.Fatalf("owner create via admin door = %d %s", rec.Code, rec.Body)
+		}
+		ch, err := d.srv.store.ChannelByName(ctx, "owner-made")
+		if err != nil {
+			t.Fatal(err)
+		}
+		members, err := d.srv.store.ListChannelMembers(ctx, ch.ID)
+		if err != nil || len(members) != 1 || members[0].PrincipalID != d.root.ID {
+			t.Errorf("owner-made memberships = %+v, %v, want the owner alone", members, err)
+		}
+	})
 }
 
 func assertNoChannelCreation(t *testing.T, f *restrictedFixture, request func()) {

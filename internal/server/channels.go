@@ -34,10 +34,11 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 
 	// The creator is the channel's first member. With auth off, or when the
 	// admin door dispatches the action for an agent, the channel starts with
-	// no members: the door's action never makes its agent a member.
+	// no members: the door's action never makes its agent a member. A human
+	// at the door acts for themself and is a member, as on the route.
 	caller, authed := callerFrom(ctx)
 	var creatorID int64
-	if _, dispatched := dispatchedHere(r); authed && !dispatched {
+	if _, dispatched := dispatchedHere(r); authed && (!dispatched || caller.Kind != store.PrincipalAgent) {
 		creatorID = caller.ID
 	}
 	channel, err := s.store.CreateChannelAs(ctx, auditActor(ctx), req.Name, creatorID)
