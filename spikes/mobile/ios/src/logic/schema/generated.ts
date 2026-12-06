@@ -76,6 +76,11 @@ export const MIN_PRIVATE_CALL_ID_BYTES = 16;
 export const MAX_PRIVATE_CALL_ID_BYTES = 64;
 export const MAX_PRIVATE_CALL_ACTION_ID_BYTES = 64;
 export const MAX_PRIVATE_CALL_HISTORY_PAGE = 50;
+export const MAX_AVATAR_UPLOAD_BYTES = 2097152;
+export const MAX_AVATAR_SOURCE_AXIS = 4096;
+export const MAX_AVATAR_SOURCE_PIXELS = 12000000;
+export const AVATAR_SIZE = 256;
+export const AVATAR_MEDIA_TYPE = 'image/png';
 
 // schema.PrincipalKind
 export type PrincipalKind = 'human' | 'agent';
@@ -239,6 +244,7 @@ export interface WhoAmIResponseV1 {
   permissions?: Permission[];
   permissions_revision?: number;
   capabilities?: WhoAmICapabilitiesV1;
+  avatar_sha256?: string;
 }
 
 export const whoAmIResponseV1 = object<WhoAmIResponseV1>({
@@ -258,6 +264,7 @@ export const whoAmIResponseV1 = object<WhoAmIResponseV1>({
   permissions: optional(array(permission)),
   permissions_revision: optional(int),
   capabilities: optional(whoAmICapabilitiesV1),
+  avatar_sha256: optional(str),
 });
 
 // schema.ChannelVisibility
@@ -412,6 +419,7 @@ export interface ChannelMemberV1 {
   role?: PrincipalRole;
   history_after?: number;
   guest?: GuestAttributionV1;
+  avatar_sha256?: string;
 }
 
 export const channelMemberV1 = object<ChannelMemberV1>({
@@ -425,6 +433,7 @@ export const channelMemberV1 = object<ChannelMemberV1>({
   role: optional(principalRole),
   history_after: optional(int),
   guest: optional(guestAttributionV1),
+  avatar_sha256: optional(str),
 });
 
 // schema.ListChannelMembersResponseV1
@@ -5195,12 +5204,14 @@ export interface ChannelAuthorV1 {
   principal_id: number;
   name: string;
   kind: PrincipalKind;
+  avatar_sha256?: string;
 }
 
 export const channelAuthorV1 = object<ChannelAuthorV1>({
   principal_id: int,
   name: str,
   kind: principalKind,
+  avatar_sha256: optional(str),
 });
 
 // schema.ChannelListingV1
@@ -5395,6 +5406,7 @@ export interface ServerMemberV1 {
   voice_allowed?: boolean;
   may_invite?: boolean;
   invited_by?: number;
+  avatar_sha256?: string;
 }
 
 export const serverMemberV1 = object<ServerMemberV1>({
@@ -5407,6 +5419,7 @@ export const serverMemberV1 = object<ServerMemberV1>({
   voice_allowed: optional(bool),
   may_invite: optional(bool),
   invited_by: optional(int),
+  avatar_sha256: optional(str),
 });
 
 // schema.DirectoryScope: closed on the server and client-tolerant, so a value this
@@ -5450,6 +5463,27 @@ export interface ChannelAuthorsResponseV1 {
 
 export const channelAuthorsResponseV1 = object<ChannelAuthorsResponseV1>({
   authors: array(channelAuthorV1),
+});
+
+// schema.PrincipalAvatarV1
+export interface PrincipalAvatarV1 {
+  principal_id: number;
+  sha256: string;
+  media_type: string;
+  width: number;
+  height: number;
+  size: number;
+  created_at: string;
+}
+
+export const principalAvatarV1 = object<PrincipalAvatarV1>({
+  principal_id: int,
+  sha256: str,
+  media_type: str,
+  width: int,
+  height: int,
+  size: int,
+  created_at: timestamp,
 });
 
 // schema.VoicePermissionRequestV1

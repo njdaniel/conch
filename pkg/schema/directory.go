@@ -74,6 +74,12 @@ type ServerMemberV1 struct {
 	// InvitedBy is the maker of the link the person joined through. Present
 	// for a viewer with manage_members, when a link made the person.
 	InvitedBy *int64 `json:"invited_by,omitempty"`
+	// AvatarSHA256 is the content hash of the principal's avatar (issue
+	// #974, docs/design/avatars.md), the cache key for GET
+	// /v1/principals/{id}/avatar?v=<sha256>. Absent when the principal has
+	// none, and from a server that predates avatars; a client then shows its
+	// initial. Never derived from the name. An agent never carries one.
+	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
 }
 
 // ServerMembersResponseV1 is one page of the directory, ordered by id
@@ -93,8 +99,9 @@ type ServerMembersResponseV1 struct {
 // Validate reports whether the page is structurally well-formed: ids are
 // positive and distinct; names are present; kinds are known; a human's
 // role, when present, is known; an agent carries no role and none of the
-// manage_members fields; a scope, when present, is known; and a cursor,
-// when present, is the id of a listed row.
+// manage_members fields; an avatar_sha256, when present, is a SHA-256 in
+// lowercase hex on a human's row (an agent carries none); a scope, when
+// present, is known; and a cursor, when present, is the id of a listed row.
 func (d ServerMembersResponseV1) Validate() error {
 	seen := make(map[int64]struct{}, len(d.Members))
 	for i, m := range d.Members {
@@ -122,6 +129,9 @@ func (d ServerMembersResponseV1) Validate() error {
 			}
 		default:
 			return fmt.Errorf("schema: members[%d] kind must be one of: %s", i, strings.Join(Vocabularies["PrincipalKind"], ", "))
+		}
+		if err := validateAvatarRef(fmt.Sprintf("members[%d]", i), m.Kind, m.AvatarSHA256); err != nil {
+			return err
 		}
 	}
 	if d.Scope != "" && !d.Scope.Valid() {

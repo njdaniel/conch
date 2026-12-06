@@ -294,6 +294,12 @@ func TestReactionConstants(t *testing.T) {
 		"MAX_PRIVATE_CALL_ID_BYTES":            MaxPrivateCallIDBytes,
 		"MAX_PRIVATE_CALL_ACTION_ID_BYTES":     MaxPrivateCallActionIDBytes,
 		"MAX_PRIVATE_CALL_HISTORY_PAGE":        MaxPrivateCallHistoryPage,
+		// Avatars (issue #974).
+		"MAX_AVATAR_UPLOAD_BYTES":  MaxAvatarUploadBytes,
+		"MAX_AVATAR_SOURCE_AXIS":   MaxAvatarSourceAxis,
+		"MAX_AVATAR_SOURCE_PIXELS": MaxAvatarSourcePixels,
+		"AVATAR_SIZE":              AvatarSize,
+		"AVATAR_MEDIA_TYPE":        AvatarMediaType,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))

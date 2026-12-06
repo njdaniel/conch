@@ -124,6 +124,12 @@ type WhoAmIResponseV1 struct {
 	// Capabilities describes what the current credential can access.
 	// Omission means no capabilities are advertised.
 	Capabilities *WhoAmICapabilitiesV1 `json:"capabilities,omitempty"`
+	// AvatarSHA256 is the content hash of the principal's avatar (issue
+	// #974, docs/design/avatars.md), the cache key for GET
+	// /v1/principals/{id}/avatar?v=<sha256>. Absent when the principal has
+	// none, and from a server that predates avatars; a client then shows its
+	// initial. Never derived from the name. An agent never carries one.
+	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
 }
 
 // WhoAmICapabilitiesV1 describes the optional capabilities in a whoami response.
@@ -135,7 +141,11 @@ type WhoAmICapabilitiesV1 struct {
 }
 
 // Validate reports whether r is a well-formed whoami response: server_mode,
-// when present, is a recognized mode.
+// when present, is a recognized mode, and avatar_sha256, when present, is a
+// SHA-256 in lowercase hex on a human (an agent carries none).
 func (r WhoAmIResponseV1) Validate() error {
-	return validateServerMode(r.ServerMode)
+	if err := validateServerMode(r.ServerMode); err != nil {
+		return err
+	}
+	return validateAvatarRef("whoami", r.Kind, r.AvatarSHA256)
 }

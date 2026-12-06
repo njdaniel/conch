@@ -152,6 +152,15 @@ var TSConstants = []TSConstant{
 	{Name: "MAX_PRIVATE_CALL_ID_BYTES", Value: MaxPrivateCallIDBytes},
 	{Name: "MAX_PRIVATE_CALL_ACTION_ID_BYTES", Value: MaxPrivateCallActionIDBytes},
 	{Name: "MAX_PRIVATE_CALL_HISTORY_PAGE", Value: MaxPrivateCallHistoryPage},
+
+	// Avatars (issue #974, docs/design/avatars.md): the page refuses an
+	// upload the server would refuse, before the round trip, and knows the
+	// size and type of what it fetches.
+	{Name: "MAX_AVATAR_UPLOAD_BYTES", Value: MaxAvatarUploadBytes},
+	{Name: "MAX_AVATAR_SOURCE_AXIS", Value: MaxAvatarSourceAxis},
+	{Name: "MAX_AVATAR_SOURCE_PIXELS", Value: MaxAvatarSourcePixels},
+	{Name: "AVATAR_SIZE", Value: AvatarSize},
+	{Name: "AVATAR_MEDIA_TYPE", Value: AvatarMediaType},
 }
 
 // TSTypes is every struct the web client reads or sends, and the refusal
@@ -562,6 +571,8 @@ var TSTypes = []TSType{
 	{Value: DirectoryChangedV1{}, Family: "directory-changed-v1", Schema: DirectoryChangedSchemaV1},
 	{Value: ChannelAuthorV1{}, Family: "channel-author-v1"},
 	{Value: ChannelAuthorsResponseV1{}, Family: "channel-authors-response-v1"},
+	// The body of PUT /v1/principals/{id}/avatar (issue #974).
+	{Value: PrincipalAvatarV1{}, Family: "principal-avatar-v1"},
 	// The families are named for the route, PUT /v1/principals/{id}/voice-
 	// permission, not "voice-…": the voice client's test claims every
 	// voice-* fixture, and this switch is administration, not the client's.

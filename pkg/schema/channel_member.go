@@ -52,6 +52,12 @@ type ChannelMemberV1 struct {
 	// Guest is how the member is rendered while it is a guest: present
 	// exactly then, and never derived from the name's text.
 	Guest *GuestAttributionV1 `json:"guest,omitempty"`
+	// AvatarSHA256 is the content hash of the principal's avatar (issue
+	// #974, docs/design/avatars.md), the cache key for GET
+	// /v1/principals/{id}/avatar?v=<sha256>. Absent when the principal has
+	// none, and from a server that predates avatars; a client then shows its
+	// initial. Never derived from the name. An agent never carries one.
+	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
 }
 
 // ListChannelMembersResponseV1 is the body of GET /v1/channels/{channel}/members.
@@ -85,7 +91,8 @@ type ChannelMembersV1 struct {
 // fine, null is not), and every member listed once, with a positive
 // principal_id, a created_at, a name and a known kind. The server always fills
 // the name and kind, so this document requires them where the older REST
-// body does not. An agent never carries can_decide. Order is not checked.
+// body does not. An agent never carries can_decide or avatar_sha256, and an
+// avatar_sha256 is a SHA-256 in lowercase hex. Order is not checked.
 func (d ChannelMembersV1) Validate() error {
 	if d.Schema != ChannelMembersSchemaV1 {
 		return fmt.Errorf("schema: channel members schema must be %q, got %q", ChannelMembersSchemaV1, d.Schema)
@@ -125,6 +132,9 @@ func (d ChannelMembersV1) Validate() error {
 		}
 		if m.Role != "" && !m.Role.Valid() {
 			return fmt.Errorf("schema: channel member %d role %q is not one of operator, member", m.PrincipalID, m.Role)
+		}
+		if err := validateAvatarRef(fmt.Sprintf("channel member %d", m.PrincipalID), m.Kind, m.AvatarSHA256); err != nil {
+			return err
 		}
 		if m.HistoryAfter < 0 {
 			return fmt.Errorf("schema: channel member %d history_after must not be negative", m.PrincipalID)
