@@ -24,6 +24,8 @@
 #   b  runs only when a path filter output says its area changed
 #      (changes.outputs.<area>): skipped only when changes succeeded and that
 #      output is not "true" (a failed changes leaves it unset: fail).
+#      ci-image-build uses this filter on pull requests only, and requires an
+#      explicit "false" to allow skipping on a pull request.
 #   c  push (or manual run) only: skipped on a pull request, must succeed on
 #      a push.
 #   d  push, or a pull request labelled approval-path: skipped on a pull
@@ -41,6 +43,7 @@
 #                        a      if: code != 'false'
 #   ios-spike            b      if: changes.outputs.ios == 'true'
 #   android-spike        b      if: changes.outputs.android == 'true'
+#   ci-image-build       b      if: pull_request and image inputs changed or unknown
 #   desktop-deb-touched  c      if: event == 'push'
 #   dogfood-check        d      if: push || approval-path label
 #   desktop-deb          e      see above
@@ -60,7 +63,7 @@ bad=$(jq -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
     "rust-advisories":"a","web-advisories":"a","nets-check":"a",
     "conch-bot-check":"a","p2-hardening-check":"a","p3-local-check":"a",
     "voice-check":"a","isolation-check":"a","community-check":"a",
-    "ios-spike":"b","android-spike":"b",
+    "ios-spike":"b","android-spike":"b","ci-image-build":"b",
     "desktop-deb-touched":"c","dogfood-check":"d","desktop-deb":"e"
   };
   . as $needs
@@ -73,7 +76,10 @@ bad=$(jq -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
        elif $class == "a" then (if $docs then empty else "\($job): skipped (runs on every code change)" end)
        elif $class == "b" then
          (($job | sub("-spike$"; "")) as $area
-          | if ($needs.changes.result // "") != "success" then "\($job): skipped (changes did not succeed, so its area is unknown)"
+          | if $job == "ci-image-build" and $event != "pull_request" then empty
+            elif ($needs.changes.result // "") != "success" then "\($job): skipped (changes did not succeed, so its area is unknown)"
+            elif $job == "ci-image-build" and ($needs.changes.outputs[$area] // "") != "false" then
+              "\($job): skipped (image inputs changed or are unknown)"
             elif ($needs.changes.outputs[$area] // "") == "true" then "\($job): skipped (its area changed)" else empty end)
        elif $class == "c" then (if $event == "push" then "\($job): skipped (must run on a push)" else empty end)
        elif $class == "d" then (if $event == "push" or $label == "true" then "\($job): skipped (must run on a push or an approval-path PR)" else empty end)

@@ -3,6 +3,7 @@
 # (issue #1352), for CI's rust and voice-check jobs:
 #
 #   scripts/ci-voice-apt.sh DIR
+#   scripts/ci-voice-apt.sh --packages  (list the packages for the CI image)
 #
 # DIR is apt's archive cache, the .debs it downloads, which the workflow keeps
 # between runs with actions/cache, keyed on this file (the package list below)
@@ -31,10 +32,14 @@
 # which every CI apt-get goes through (issue #2342).
 set -euo pipefail
 
+packages=(libglib2.0-dev libpipewire-0.3-dev libclang-dev pkg-config)
+if [ "${1:-}" = --packages ] && [ "$#" -eq 1 ]; then
+    printf '%s\n' "${packages[@]}"
+    exit 0
+fi
+
 # shellcheck source=scripts/ci-apt.sh disable=SC1091 # shellcheck -x from the root follows it
 . "$(dirname "$0")/ci-apt.sh"
-
-packages=(libglib2.0-dev libpipewire-0.3-dev libclang-dev pkg-config)
 
 if [ $# -ne 1 ]; then
     echo "usage: $0 ARCHIVE-DIR" >&2
