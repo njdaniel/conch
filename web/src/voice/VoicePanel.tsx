@@ -45,7 +45,8 @@ import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderati
 // Every live stream is a tile on the stage, with Watch (voice-multi-share.md
 // §7.1, #1509): the people's tiles join them only with the person's choice to
 // view, and a focused stream is the main picture with every other tile in the
-// strip (design §7.4).
+// strip (design §7.4). Room presence marks live sharers in the roster and on
+// both kinds of tiles (#2555).
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type MouseEvent as PressEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
@@ -59,6 +60,7 @@ import { MicTest } from './MicTest';
 import { cameraNote, cameraOffForYou, cameraOn, listenOnlyCamera, watchOnlyCamera } from './camera';
 import { CallView, callTiles, type Tile } from './CallView';
 import { CameraTest } from './CameraTest';
+import { LiveBadge, LivePublisher, sharingLabel } from './LiveBadge';
 import type { Person } from '../useLiveChannel';
 import { openAudio, type Phase, type Processing } from './connection';
 import { clampTail, maxTail, releasePage, releaseStep } from './gate';
@@ -459,6 +461,7 @@ export function VoicePanel({
   // One tile per live stream, beside the camera tiles. An unwatched tile only
   // offers Watch; a watched one owns its player, volume and focus control. The
   // viewer's own tile offers Stop sharing (voice-multi-share.md §7.1, #1509).
+  // Each compact tile shows the LIVE badge in place of its full title.
   const streamTiles: Tile[] = streams.map((stream) => {
     const me = stream.principal === viewer;
     const name = me ? 'You' : nameOf(people, stream.principal, viewer);
@@ -476,7 +479,12 @@ export function VoicePanel({
         if (me) return <SelfShareView client={client} quality={quality} compact={compact} />;
         if (!watched) return (
           <section aria-label={`${name}'s stream`} className="share-view">
-            <p className="share-title"><Glyph name="screen" />{name} · LIVE{quality === null ? null : <> · {quality}</>}</p>
+            {compact ? <LiveBadge /> : (
+              <p className="share-title">
+                <Glyph name="screen" />
+                <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}</span>
+              </p>
+            )}
             <div className="share-controls"><button type="button" disabled={state.phase !== 'connected'} onClick={() => {
               // A phone plays one stream at a time, focused: Watch there is
               // the switcher's step (voice-multi-share.md §7.1).
@@ -532,6 +540,7 @@ export function VoicePanel({
       client={client}
       state={state}
       tiles={[...(call?.tiles ?? []), ...streamTiles]}
+      liveStreams={liveStreams}
       hidden={call?.hidden ?? 0}
       open={callOpen}
       viewed={viewed}
@@ -615,7 +624,7 @@ export function VoicePanel({
       <div className="voice-bar" inert={covered}>
         {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
         {strip ? null : (
-          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} speaking={speaking} volumes={inVoice ? state.volumes : noVolumes} />
+          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
         {awayLine}
         <div className="voice-row">
@@ -1004,14 +1013,16 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 }
 
 // Roster is who is in voice, with how many as its heading, which also names
-// the list. At 700 px and wider every chip shows, wrapping onto more lines;
+// the list. A publisher in the room's live streams has a pill beside their
+// name. The avatar, name and pill stay together as the rest of the chip wraps.
+// At 700 px and wider every chip shows, wrapping onto more lines;
 // on a phone three show, the viewer's own among them, and "+N more" shows
 // the rest. While this page is in voice (reserve) and presence does not yet
 // list it, the roster holds the page's own chip, invisible, in the slot the
 // real one takes (the roster is in principal order): the real chip arrives with
 // the next presence snapshot a moment after the join, and where the roster is
 // above the controls a row that wrapped differently would push them (issue #2202).
-export function Roster({ channel, mayModerate: standing, reserve = false, roster, people, viewer, viewerName = '', elsewhere, speaking, volumes }: {
+export function Roster({ channel, mayModerate: standing, reserve = false, roster, people, viewer, viewerName = '', elsewhere, speaking, liveStreams, volumes }: {
   // The channel the roster belongs to, and whether the viewer may moderate it
   // (when not said, the standing in the channel on screen).
   readonly channel?: string;
@@ -1025,6 +1036,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   // The viewer listed is in voice on another page, not on this one.
   readonly elsewhere: boolean;
   readonly speaking: ReadonlySet<number>;
+  readonly liveStreams?: ReadonlySet<number>;
   // How loud this page plays each person not at full volume.
   readonly volumes: ReadonlyMap<number, number>;
 }) {
@@ -1069,10 +1081,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
       <ul id="voice-roster" aria-labelledby="voice-count" className={capped ? 'voice-roster capped' : 'voice-roster'}>
         {roster.flatMap((o, i) => {
           const mark = speaking.has(o.principal) ? 'speaking' : o.transmitting ? 'sending' : undefined;
-          return [
-          unlisted && i === heldAt ? placeholder : null,
-          (
-          <li key={o.principal} className={[speaking.has(o.principal) ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
+          const sharing = liveStreams?.has(o.principal) === true;
+          const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
               {/* One badge for sending audio (issue #2198, UI-talk-4): "speaking"
@@ -1080,11 +1091,21 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
                   avatar's ring. */}
               {mark === undefined ? null : <Dot text={mark} />}
             </span>
-            <span className="who">{nameOf(people, o.principal, viewer, elsewhere, viewerName)}</span>
+          );
+          const who = <span className="who">{name}</span>;
+          return [
+          unlisted && i === heldAt ? placeholder : null,
+          (
+          <li key={o.principal} aria-label={sharing ? `${name}, ${sharingLabel}` : undefined} className={[speaking.has(o.principal) ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+            {sharing ? (
+              <span className="live-occupant">
+                {face}
+                <span className="live-name">{who}<LiveBadge named /></span>
+              </span>
+            ) : <>{face}{who}</>}
             <IdentityMarks kind={people.get(o.principal)?.kind} only={['agent']} />
             {!mayModerate || channel === undefined ? null : <button type="button" aria-label={`Remove ${nameOf(people, o.principal, viewer, false, viewerName)} from voice`} onClick={(event) => { kickOpener.current = event.currentTarget; setKick({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName) }); }}>Remove from voice</button>}
             <Said text={mark} />
-            {o.sharing ? <Tag text="sharing" /> : null}
             {/* Others' claims; the person's own camera is said from their
                 own track, in the strip (S5). */}
             {o.camera && o.principal !== viewer ? <Tag text="camera" /> : null}

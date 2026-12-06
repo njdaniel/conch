@@ -360,7 +360,9 @@ describe('watching', () => {
       expect(video).toBeDefined();
       expect(current).toBe(video);
       t.seen(renewed);
-      expect(screen.getByRole('region', { name: 'Shared screen' }).textContent).toContain('bea · Reconnecting');
+      const reconnecting = screen.getByRole('region', { name: 'Shared screen' });
+      expect(reconnecting.textContent).toContain('bea · Reconnecting');
+      expect(within(reconnecting).queryByText('LIVE')).toBeNull();
       expect(document.querySelector('video')).toBe(video);
       act(() => { t.rooms[0]?.events?.onDisconnected('room_deleted'); });
       await act(settle);

@@ -1,7 +1,7 @@
 // Share and watch in the desktop voice strip (issue #1582, D4-05 of #772):
-// the Share and Stop control, the indicator, the notes and the stream tiles,
-// all from the screen companion's state (#1581). The strip's own state is the
-// helper's; this is the companion's, which publishes the screen and plays
+// the screen companion's state (#1581) drives the Share and Stop control,
+// the indicator and the notes. Room presence says who is live on the stream
+// tiles. The companion publishes the screen and plays
 // watched shares and nothing of the person's voice, so Stop leaves mute and
 // deafen alone. UX-15 (share: explicit, limits shown first, an unmistakable
 // indicator and Stop, a closed source says why), UX-16 (watch: volume and
@@ -16,6 +16,7 @@ import { DesktopOS } from '../../platform/os';
 import type { VoiceControlShareAudioStreamReason } from '../../schema/generated';
 import { Glyph } from '../../Icons';
 import type { Person } from '../../useLiveChannel';
+import { LivePublisher } from '../LiveBadge';
 import { companionDefaultQuality, companionQualityChoices, companionQuality, shareQualityRefusedNote } from '../connection';
 import { cautionFor, estimateWords, resolutionWords, shareResolutionChoices } from '../ShareQualityMenu';
 import { qualityLabel, sharers, type Sharer } from '../presence';
@@ -340,8 +341,7 @@ export function NativeStreams({
             <section key={stream.principal} aria-label={`${name}'s stream`} className="share-view">
               <p className="share-title">
                 <Glyph name="screen" />
-                {name} · LIVE{quality === null ? null : <> · {quality}</>}
-                {stream.sharingAudio ? ' · with sound' : ''}
+                <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}{stream.sharingAudio ? ' · with sound' : ''}</span>
               </p>
               <div className="share-controls">
                 <button type="button" disabled={!live} onClick={() => { client.watchCompanionStream(joined, stream.principal); }}>

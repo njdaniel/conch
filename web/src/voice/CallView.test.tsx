@@ -249,7 +249,7 @@ describe('the call view', () => {
     const client = newClient();
     render(<VoicePanel voice={control(inVoice({ viewing: true }), { kind: 'presence', presence: doc }, client)} viewer={7} people={people} viewed="general" onOpen={() => undefined} />);
     const call = screen.getByRole('region', { name: 'Video call' });
-    const labels = () => within(call).getAllByRole('listitem').map((li) => li.querySelector('figcaption')?.textContent ?? li.querySelector('.share-title')?.textContent);
+    const labels = () => within(call).getAllByRole('listitem').map((li) => li.querySelector('.call-person-name')?.textContent ?? li.querySelector('.share-title')?.textContent);
     expect(labels()).toEqual(['member-1', 'member-2', 'You', 'member-2 · LIVE', 'member-1 · LIVE · 720p · 15 fps']);
     expect(within(call).getAllByRole('button', { name: 'Watch' })).toHaveLength(2);
     fireEvent.click(within(call).getByRole('button', { name: 'Hide non-video participants' }));
@@ -357,7 +357,7 @@ const callRegion = () => screen.getByRole('region', { name: 'Video call' });
 const itemOf = (name: string): HTMLElement => {
   const li = within(callRegion())
     .getAllByRole('listitem')
-    .find((x) => x.querySelector('figcaption')?.textContent === name);
+    .find((x) => x.querySelector('.call-person-name')?.textContent === name);
   if (li === undefined) throw new Error(`no tile for ${name}`);
   return li;
 };
@@ -393,7 +393,7 @@ describe('the call view in a small group', () => {
     expect(within(itemOf('member-2')).queryByRole('button')).toBeNull();
     // The video keeps its own label, and the name is visible text.
     expect(within(itemOf('member-1')).getByLabelText("member-1's camera")).toBeInstanceOf(HTMLVideoElement);
-    expect(within(itemOf('member-1')).getByText('member-1').tagName).toBe('FIGCAPTION');
+    expect(within(itemOf('member-1')).getByText('member-1').closest('figcaption')).not.toBeNull();
   });
 
   it('a click enlarges a tile, the rest go in a strip, and focus moves to it; Escape returns, focus on the tile it came from', () => {

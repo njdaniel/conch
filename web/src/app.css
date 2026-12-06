@@ -553,6 +553,7 @@ label {
 /* Pills: unread counts, states, badges. */
 .chip,
 .tag,
+.live-badge,
 .audience,
 .ag-badge,
 .channel-badge,
@@ -3099,10 +3100,47 @@ label {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
+/* Keep the publisher's avatar with their name and LIVE pill. Moderation
+   controls and status tags can wrap within the chip. */
+.voice-roster .live-occupant {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The name needs a text line of its own for the ellipsis to render. */
+.voice-roster .live-name > .who {
+  display: block;
+}
+
 .tag {
   padding: 0 0.4rem;
   background: var(--accent-bg);
   color: var(--accent);
+}
+
+/* Keep the LIVE pill beside the name within a roster chip or person tile.
+   A long name gives up space before the pill does. */
+.live-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.live-name > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-badge {
+  flex: none;
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 /* A chip's sending or speaking mark: a dot on the corner of its avatar's own box, out of
@@ -3588,6 +3626,14 @@ label {
   overflow-wrap: anywhere;
 }
 
+.share-title .share-words {
+  min-width: 0;
+}
+
+.share-title .live-badge {
+  padding-inline: var(--s1);
+}
+
 .share-readout {
   font-size: var(--small);
   font-weight: 400;
@@ -3698,7 +3744,6 @@ label {
 /* One line: the words are cut with an ellipsis (the whole text is the
    title's), so naming the surface never makes the tile taller. */
 .share-view.own .share-words {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3706,27 +3751,6 @@ label {
 
 .share-view.own .share-controls button {
   white-space: nowrap;
-}
-
-/* Compact with no picture: the row is the tile's, not the narrow first column's. */
-.compact .share-view.own:not(.self) .share-controls {
-  grid-column: 1 / -1;
-}
-
-/* In the compact strip the tile's own row rules (below) hold. */
-.compact .share-view.self .share-frame,
-.compact .share-view.self .share-controls {
-  grid-column: auto;
-  grid-row: auto;
-  width: auto;
-}
-
-.compact .share-view.self .share-controls {
-  padding-top: 0;
-}
-
-.compact .share-view.self .share-frame {
-  height: 2.75rem;
 }
 
 .share-frame .hint {
@@ -4074,6 +4098,8 @@ label {
 
 .call-view.call-single-share .share-view {
   flex: 1 1 auto;
+  /* Keep the title's intrinsic width from widening the picture and controls. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(6rem, 1fr);
   min-height: 0;
 }
@@ -4093,6 +4119,12 @@ label {
 
 .call-view.call-single-share .share-title {
   grid-row: 1;
+}
+
+.call-view.call-single-share .share-title .share-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The title's readout is one line in the open call view, cut with an ellipsis
@@ -4342,20 +4374,41 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 }
 
 .call-view.compact .call-frame,
-.compact .share-frame {
+.compact .share-view .share-frame {
   height: 2.75rem;
   max-height: 2.75rem;
 }
 
+/* The badge, thumbnail and controls share one compact row. Without a
+   picture, the controls get the space beside the badge. */
 .compact .share-view {
   display: grid;
   flex: none;
-  grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 6rem) minmax(0, 1fr);
   grid-template-rows: auto;
+  grid-template-areas: "live picture controls";
   align-items: center;
+  gap: var(--s1);
 }
 
-.compact .share-title,
+.compact .share-view:not(:has(> .share-frame)) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "live controls";
+}
+
+.compact .share-view > .live-badge {
+  grid-area: live;
+}
+
+.compact .share-view .share-frame {
+  grid-area: picture;
+  width: auto;
+}
+
+.compact .share-view > .hint {
+  grid-column: 1 / -1;
+}
+
 .call-view.compact .call-tile-controls {
   display: none;
 }
@@ -4366,7 +4419,8 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   max-height: 2.75rem;
 }
 
-.compact .share-controls {
+.compact .share-view .share-controls {
+  grid-area: controls;
   /* Keep the row's hidden labels inside its horizontal scroller. */
   position: relative;
   flex-wrap: nowrap;
@@ -4529,6 +4583,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   color: #ffffff;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
+}
+
+.call-name.live-name {
+  max-width: calc(100% - 2 * var(--s1));
 }
 
 .call-waiting {
@@ -5442,6 +5500,13 @@ button.link {
     overflow: visible;
     clip-path: none;
     white-space: normal;
+  }
+
+  /* Restore single-line truncation inside the publisher group when this view
+     makes the capped roster's names visible. */
+  .lobby.phone.view-voice .voice-roster.capped li .live-name > .who {
+    overflow: hidden;
+    white-space: nowrap;
   }
 
   .lobby.phone.view-voice .voice-roster.capped li:not(.me) {
