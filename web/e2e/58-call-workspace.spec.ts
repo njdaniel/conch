@@ -160,7 +160,7 @@ test.describe('the persistent call workspace', () => {
   }
 
   async function watching(p: Person): Promise<void> {
-    await tile(p.page, 'alice').getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+    await tile(p.page, 'alice').getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
     const player = shareView(p.page).filter({ has: p.page.getByLabel("alice's screen", { exact: true }) });
     await expect(liveBadge(player)).toHaveText('LIVE');
     await expect.poll(() => inbound(p.page), { timeout: 30_000 }).toBeGreaterThan(10);
@@ -670,8 +670,11 @@ test.describe('the persistent call workspace', () => {
       await join(c);
       await share(a);
       await share(c);
-      await tile(b.page, 'alice').getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
-      await tile(b.page, 'carol').getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+      await tile(b.page, 'alice').getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
+      await tile(b.page, 'carol').getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
+      // Watch stream beside another stream puts it on the stage (issue
+      // #2556): back to the grid of two, for the press to focus.
+      await b.page.getByRole('button', { name: 'Back to grid' }).click();
       await expect(b.page.locator('.call-enlarge')).toHaveCount(2, { timeout: 30_000 });
       await b.page.waitForTimeout(1500);
       const box = await b.page.locator('.call-enlarge').first().boundingBox();
@@ -760,7 +763,7 @@ test.describe('the persistent call workspace', () => {
   const reblock = async (page: Page, name: string): Promise<void> => {
     await page.evaluate(() => { (window as unknown as { __blockShareSound?: boolean }).__blockShareSound = true; });
     await page.evaluate(() => { document.querySelector<HTMLElement>('.share-controls .stop')?.click(); });
-    await tile(page, name).getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+    await tile(page, name).getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
   };
 
   test('P2187 the tap to play sound is whole, on the picture and pressable in every layout, on a desktop', async ({ browser }) => {
@@ -790,7 +793,9 @@ test.describe('the persistent call workspace', () => {
       await share(c);
       await expect(page.locator('.call-share')).toHaveCount(2, { timeout: 30_000 });
       await reblock(page, 'alice');
-      await tile(page, 'carol').getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+      await tile(page, 'carol').getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
+      // Watch stream beside another stream put it on the stage (issue #2556).
+      await page.getByRole('button', { name: 'Back to grid' }).click();
       for (const [w, h] of [[1440, 900], [1024, 768], [1920, 1080]] as const) {
         await page.setViewportSize({ width: w, height: h });
         await tapGeometry(page, `grid of two ${String(w)}×${String(h)}`);
@@ -1401,7 +1406,7 @@ test.describe('the persistent call workspace', () => {
       // holds compact open. The last stream ending closes it; with no share or
       // chosen camera view, Carol's camera cannot open the stage by itself.
       await share(c);
-      await tile(b.page, 'carol').getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+      await tile(b.page, 'carol').getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
       await expect(shareView(b.page)).toHaveCount(2, { timeout: 30_000 });
       await voice(a.page).getByRole('button', { name: 'Stop sharing' }).click();
       await expect(shareView(b.page)).toHaveCount(1, { timeout: 20_000 });

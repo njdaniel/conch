@@ -228,15 +228,17 @@ test.describe('the call view in a small group, with LiveKit', () => {
       await cameraOn(a);
       await cameraOn(b);
 
-      // alice's stream is a tile on carol's stage with Watch, and nothing is
-      // received until carol asks: no stream before Watch, no camera before
-      // Show video (§7.1 "Nothing is received until Watch"; O8). Was: Watch
+      // alice's stream is a tile on carol's stage with Watch stream, and
+      // until carol asks only its live preview is received (issue #2556): one
+      // small picture and no sound before Watch, no camera before Show video
+      // (§7.1, §7.6; O8). Was: nothing at all before Watch; before that, Watch
       // in the voice strip, and no stage at all before it.
       const stream = c.page.locator('.call-share').filter({ hasText: 'alice · LIVE' });
-      await expect(stream.getByRole('button', { name: 'Watch' })).toBeVisible({ timeout: 30_000 });
+      await expect(stream.getByRole('button', { name: 'Watch stream' })).toBeVisible({ timeout: 30_000 });
       await expect(c.page.getByLabel("alice's camera")).toHaveCount(0);
-      expect((await videoStreams(c.page)).decoding, 'nothing received before Watch').toBe(0);
-      await stream.getByRole('button', { name: 'Watch' }).click();
+      expect((await videoStreams(c.page)).decoding, 'only the preview before Watch').toBeLessThanOrEqual(1);
+      await expect(c.page.locator('.call-share audio'), 'no sound before Watch').toHaveCount(0);
+      await stream.getByRole('button', { name: 'Watch stream' }).click();
       await expect(shareView(c.page)).toContainText('alice · LIVE', { timeout: 30_000 });
       // Watching opens no video (O8): the cameras are not drawn yet.
       await expect(c.page.getByLabel("alice's camera")).toHaveCount(0);
@@ -312,7 +314,7 @@ test.describe('the call view in a small group, with LiveKit', () => {
       await expect(shareView(c.page)).toHaveCount(0);
       await expect(call).toBeVisible();
       const card = call.locator('.call-share').filter({ hasText: 'alice · LIVE' });
-      await expect(card.getByRole('button', { name: 'Watch' })).toBeFocused();
+      await expect(card.getByRole('button', { name: 'Watch stream' })).toBeFocused();
       await expect(call).toContainText("alice's video is enlarged");
       // Back to grid then leaves the cameras and the card a grid, focus on
       // alice's tile, as the old Stop watching did.

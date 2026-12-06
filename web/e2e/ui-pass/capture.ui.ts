@@ -151,7 +151,7 @@ test('capture the talk and stream flows', async ({ browser }, info) => {
         for (const who of [bob, carol]) {
           const name = nameOf(who);
           if (await step(`${name} watches`, async () => {
-            await tile(who.page, 'alice').getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+            await tile(who.page, 'alice').getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
             await who.page.getByRole('region', { name: 'Shared screen' }).waitFor({ timeout: 30_000 });
             await expect.poll(async () => (await inbound(who.page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
           })) watchers.push(name);

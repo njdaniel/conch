@@ -554,6 +554,7 @@ label {
 .chip,
 .tag,
 .live-badge,
+.watching-badge,
 .audience,
 .ag-badge,
 .channel-badge,
@@ -3760,6 +3761,40 @@ label {
   color: #dddddd;
 }
 
+/* A stream tile's live preview (issue #2556, voice-multi-share.md §7.6): a
+   16:9 thumbnail, so a tile is the same size whether its preview runs, is
+   paused or has not arrived. Its height gives way as a watched picture's
+   does (the phone's caps on .share-frame video). The picture plays over the
+   canvas that keeps its last frame; with nothing playing the video is
+   transparent and the kept frame shows. Both are contained, never cropped. */
+.share-frame.preview-frame {
+  max-width: 24rem;
+}
+
+.share-frame.preview-frame video {
+  position: relative;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+.preview-frame canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.preview-frame canvas.empty {
+  display: none;
+}
+
+/* The stream being watched, beside the previews (issue #2556). */
+.watching-badge {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
 /* Pop out (#1839): over the picture's top right corner, above the focus
    button that covers a strip tile, so it takes no room in the controls row.
    Compact puts it in its row instead (ShareView). Full screen hides it with
@@ -4403,6 +4438,20 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .compact .share-view .share-frame {
   grid-area: picture;
   width: auto;
+}
+
+/* The compact row's preview is the same thumbnail as a watched stream's. */
+.compact .share-view .share-frame.preview-frame {
+  max-width: none;
+}
+
+.compact .share-frame.preview-frame video {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.compact .preview-frame > .hint {
+  display: none;
 }
 
 .compact .share-view > .hint {

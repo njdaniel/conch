@@ -52,6 +52,16 @@ class StubRoom implements Room {
     this.streamWatches.push({ watched: [...watched], focused });
     this.watching.push(watched.size > 0);
   };
+  // The live previews asked for, each time (issue #2556), and their elements.
+  previews: number[][] = [];
+  readonly previewSinks = new Map<number, HTMLVideoElement>();
+  setPreviews = (previewed: ReadonlySet<number>): void => {
+    this.previews.push([...previewed]);
+  };
+  attachPreview = (principal: number, el: HTMLVideoElement | null): void => {
+    if (el === null) this.previewSinks.delete(principal);
+    else this.previewSinks.set(principal, el);
+  };
   attachStream = (principal: number, sink: ShareSink | null): void => {
     this.sink = sink;
     if (sink === null) this.streamSinks.delete(principal);
@@ -255,12 +265,138 @@ describe('watch only', () => {
   });
 });
 
+// Live stream previews (issue #2556, voice-multi-share.md §7.6), over the
+// real client: each unwatched stream's tile previews its picture alone, at
+// most maxPreviews at once, and Watch stream puts the stream on the stage.
+describe('live previews', () => {
+  // Sharers from 8 on, each started a minute after the one before.
+  function sharing(count: number): VoicePresenceV2 {
+    const p = presence(null);
+    const room = p.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    for (let i = 0; i < count; i++) {
+      const id = 8 + i;
+      const at = `2026-10-16T00:0${String(i)}:00.000Z`;
+      const existing = room.participants.find((x) => x.principal_id === id);
+      if (existing !== undefined) Object.assign(existing, { sharing: true, share_started_at: at });
+      else room.participants.push({ principal_id: id, can_publish: true, transmitting: false, joined_at: '2026-10-16T00:00:00.000Z', sharing: true, share_started_at: at });
+    }
+    return p;
+  }
+  async function joined(p: VoicePresenceV2) {
+    const t = setup();
+    t.client.join('general', { watchOnly: true });
+    await act(settle);
+    t.seen(p);
+    const room = t.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    return { ...t, room };
+  }
+  const tile = (name: string) => screen.getByRole('region', { name: `${name}'s stream` });
+
+  it('previews two sharers, each a muted picture with no audio element, and Watch stream switches the stage to one while the other previews on', async () => {
+    const t = await joined(twoSharing());
+    expect(t.room.previews.at(-1)).toEqual([8, 9]);
+    for (const name of ['bea', 'carol']) {
+      const video = within(tile(name)).getByLabelText<HTMLVideoElement>(`Preview of ${name}'s screen`);
+      expect(video.muted).toBe(true);
+      expect(tile(name).querySelector('audio')).toBeNull();
+    }
+    expect(t.room.previewSinks.get(8)).toBe(within(tile('bea')).getByLabelText(`Preview of bea's screen`));
+    fireEvent.click(within(tile('carol')).getByRole('button', { name: 'Watch stream' }));
+    // Watched and focused: the stage is carol's, her tile marked as watched,
+    // and bea's preview runs on; carol's preview gave way to her player.
+    expect(t.client.snapshot().watched).toEqual(new Set([9]));
+    expect(t.client.snapshot().focusedShare).toBe(9);
+    expect(t.room.streamWatches.at(-1)).toEqual({ watched: [9], focused: 9 });
+    expect(t.room.previews.at(-1)).toEqual([8]);
+    const call = screen.getByRole('region', { name: 'Video call' });
+    expect(within(call).getByText("Watching carol's screen")).toBeTruthy();
+    expect(streamView('carol').closest('li')?.className).toBe('call-share main');
+    expect(within(streamView('carol')).getByText('Watching')).toBeTruthy();
+    expect(within(tile('bea')).getByLabelText(`Preview of bea's screen`)).toBeTruthy();
+    // Watch stream on the other: the stage switches; the first stays watched.
+    fireEvent.click(within(tile('bea')).getByRole('button', { name: 'Watch stream' }));
+    expect(t.client.snapshot().focusedShare).toBe(8);
+    expect(t.room.previews.at(-1)).toEqual([]);
+    expect(streamView('bea').closest('li')?.className).toBe('call-share main');
+    expect(streamView('carol').closest('li')?.className).toBe('call-share in-strip');
+  });
+
+  it('watches a stream alone on the stage without focusing it: it already fills the call view', async () => {
+    const t = await joined(presence(8, true));
+    fireEvent.click(within(tile('bea')).getByRole('button', { name: 'Watch stream' }));
+    expect(t.client.snapshot().watched).toEqual(new Set([8]));
+    expect(t.client.snapshot().focusedShare).toBeNull();
+    expect(streamView('bea').closest('li')?.className).toBe('call-share');
+    expect(screen.queryByRole('button', { name: 'Back to grid' })).toBeNull();
+  });
+
+  it('runs at most maxPreviews, the earliest streams first; the rest are still cards with Watch stream', async () => {
+    const t = await joined(sharing(6));
+    expect(t.room.previews.at(-1)).toEqual([8, 9, 10, 11]);
+    expect(screen.getAllByLabelText(/^Preview of /)).toHaveLength(4);
+    for (const name of ['Member 12', 'Member 13']) {
+      const card = screen.getAllByRole('region').find((r) => r.getAttribute('aria-label')?.endsWith("'s stream") === true && r.textContent.includes(name));
+      if (card === undefined) throw new Error(`no tile for ${name}`);
+      expect(card.querySelector('video')).toBeNull();
+      expect(within(card).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
+    }
+    // The client itself refuses a fifth.
+    expect(t.client.previewStream(12, true)).toBe(false);
+    expect(t.client.previewStream(7, true)).toBe(false);
+  });
+
+  it('gives a stream without a preview layer the still card, and its place to the next', async () => {
+    const t = await joined(sharing(5));
+    expect(t.room.previews.at(-1)).toEqual([8, 9, 10, 11]);
+    act(() => { t.room.events?.onPreviewUnavailable?.(9, true); });
+    expect(tile('carol').querySelector('video')).toBeNull();
+    expect(t.room.previews.at(-1)).toEqual([8, 10, 11, 12]);
+  });
+
+  it('stops every preview while the page is hidden', async () => {
+    let hidden = false;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+    try {
+      const t = await joined(twoSharing());
+      expect(t.room.previews.at(-1)).toEqual([8, 9]);
+      hidden = true;
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(t.room.previews.at(-1)).toEqual([]);
+      hidden = false;
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(t.room.previews.at(-1)).toEqual([8, 9]);
+    } finally {
+      Reflect.deleteProperty(document, 'visibilityState');
+    }
+  });
+
+  it('runs none under a data saver', async () => {
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as Navigator, { connection: Object.assign(new EventTarget(), { saveData: true }) }));
+    const t = await joined(twoSharing());
+    expect(t.room.previews.flat()).toEqual([]);
+    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+    expect(within(tile('bea')).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
+  });
+
+  it("says a preview's picture has arrived, and forgets it when the preview stops", async () => {
+    const t = await joined(twoSharing());
+    expect(within(tile('bea')).getByText('Starting preview')).toBeTruthy();
+    act(() => { t.room.events?.onStreamTracks(8, { video: true, audio: false }); });
+    expect(t.client.snapshot().previewPictures).toEqual(new Set([8]));
+    expect(within(tile('bea')).queryByText('Starting preview')).toBeNull();
+    act(() => { t.client.previewStream(8, false); });
+    expect(t.client.snapshot().previewPictures).toEqual(new Set());
+  });
+});
+
 describe('watching', () => {
   async function watching(t = setup(), audio = true) {
     t.client.join('general', { watchOnly: true });
     await act(settle);
     t.seen(presence(8, audio));
-    fireEvent.click(await within(voice()).findByRole('button', { name: 'Watch' }));
+    fireEvent.click(await within(voice()).findByRole('button', { name: 'Watch stream' }));
     return t;
   }
 
@@ -468,7 +604,7 @@ describe('watching', () => {
     act(() => {
       t.rooms[0]?.events?.onStreamTracks(8, { video: true, audio: true });
     });
-    fireEvent.click(within(screen.getByRole('region', { name: "carol's stream" })).getByRole('button', { name: 'Watch' }));
+    fireEvent.click(within(screen.getByRole('region', { name: "carol's stream" })).getByRole('button', { name: 'Watch stream' }));
     act(() => {
       t.rooms[0]?.events?.onStreamTracks(9, { video: false, audio: false });
     });
@@ -537,7 +673,7 @@ describe('watching', () => {
     expect(t.rooms[0]?.streamSinks.get(8)?.audio.muted).toBe(false);
     expect(t.rooms[0]?.streamSinks.get(8)?.audio.volume).toBeCloseTo(0.35);
     fireEvent.click(within(still).getByRole('button', { name: 'Stop watching' }));
-    fireEvent.click(within(screen.getByRole('region', { name: "bea's stream" })).getByRole('button', { name: 'Watch' }));
+    fireEvent.click(within(screen.getByRole('region', { name: "bea's stream" })).getByRole('button', { name: 'Watch stream' }));
     const reopened = streamView('bea');
     expect(t.rooms[0]?.streamSinks.get(8)?.audio.muted).toBe(false);
     expect(t.rooms[0]?.streamSinks.get(8)?.audio.volume).toBeCloseTo(0.35);
@@ -552,7 +688,7 @@ describe('watching', () => {
     if (room === undefined) throw new Error('no room');
     room.sample = { width: 1920, height: 1080, fps: 30, bytes: 1000, timestamp: 1000 };
     t.seen(presence(8, true));
-    fireEvent.click(await within(voice()).findByRole('button', { name: 'Watch' }));
+    fireEvent.click(await within(voice()).findByRole('button', { name: 'Watch stream' }));
     expect(await screen.findByText('1920×1080 · 30 fps')).toBeTruthy();
   });
 
@@ -582,7 +718,7 @@ describe('watching', () => {
     if (room === undefined) throw new Error('no room');
     room.participants.push({ principal_id: 9, can_publish: true, transmitting: false, joined_at: '2026-10-16T00:00:00.000Z', sharing: true, sharing_audio: true, share_started_at: '2026-10-16T00:01:00.000Z' });
     t.seen(both);
-    fireEvent.click(within(screen.getByRole('region', { name: "carol's stream" })).getByRole('button', { name: 'Watch' }));
+    fireEvent.click(within(screen.getByRole('region', { name: "carol's stream" })).getByRole('button', { name: 'Watch stream' }));
     const views = await screen.findAllByRole('region', { name: 'Shared screen' });
     const bea = views.find((v) => v.textContent.includes('bea · LIVE'));
     const carol = views.find((v) => v.textContent.includes('carol · LIVE'));
@@ -739,11 +875,11 @@ describe('watching', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Stop watching' }));
     expect(screen.queryByRole('region', { name: 'Shared screen' })).toBeNull();
     expect(t.rooms[0]?.watching.at(-1)).toBe(false);
-    fireEvent.click(within(voice()).getByRole('button', { name: 'Watch' }));
+    fireEvent.click(within(voice()).getByRole('button', { name: 'Watch stream' }));
     expect(await screen.findByRole('region', { name: 'Shared screen' })).toBeTruthy();
     t.seen(presence(null));
     expect(screen.queryByRole('region', { name: 'Shared screen' })).toBeNull();
-    expect(within(voice()).queryByRole('button', { name: 'Watch' })).toBeNull();
+    expect(within(voice()).queryByRole('button', { name: 'Watch stream' })).toBeNull();
   });
 });
 
@@ -1005,7 +1141,7 @@ describe('in the lobby', () => {
     // controls (issue #1028).
     const nav = (name: string) => within(screen.getByRole('navigation', { name: 'Main navigation' })).getByRole('button', { name });
     fireEvent.click(nav('Voice'));
-    fireEvent.click(await screen.findByRole('button', { name: 'Watch' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Watch stream' }));
     const view = await screen.findByRole('region', { name: 'Shared screen' });
     expect(view.closest('.stage')).not.toBeNull();
     expect(voice().contains(view)).toBe(false);

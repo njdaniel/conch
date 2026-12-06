@@ -43,14 +43,17 @@ describe('the chosen capture and encodings', () => {
     expect(captureOptions(quality)).toMatchObject({ resolution: { width, height, frameRate: quality.frameRate }, contentHint: hint });
   });
 
+  // The preview layer (issue #2556) is the lowest of every share at least
+  // 480 px on its longer side, 320x180 at 5 fps; the 720p layer is above it
+  // where the top is larger; LiveKit sends no more than two below the top.
+  const preview = { width: 320, height: 180, maxBitrate: 100_000, maxFramerate: 5 };
   const bottom = { width: 1280, height: 720, maxBitrate: 2_000_000, maxFramerate: 30 };
-  const middle = { width: 1920, height: 1080, maxBitrate: 4_000_000, maxFramerate: 30 };
   it.each([
-    { quality: { resolution: '480p', frameRate: 15 }, top: { width: 853, height: 480, maxBitrate: 2_000_000, maxFramerate: 15 }, lower: [] },
-    { quality: { resolution: '720p', frameRate: 15 }, top: { width: 1280, height: 720, maxBitrate: 6_000_000, maxFramerate: 15 }, lower: [] },
-    { quality: { resolution: '1080p', frameRate: 30 }, top: { width: 1920, height: 1080, maxBitrate: 6_000_000, maxFramerate: 30 }, lower: [bottom] },
-    { quality: { resolution: '1440p', frameRate: 60 }, top: { width: 2560, height: 1440, maxBitrate: 10_000_000, maxFramerate: 60 }, lower: [bottom, middle] },
-    { quality: { resolution: 'source', frameRate: 60 }, top: { width: 3840, height: 2160, maxBitrate: 18_000_000, maxFramerate: 60 }, lower: [bottom, middle] },
+    { quality: { resolution: '480p', frameRate: 15 }, top: { width: 853, height: 480, maxBitrate: 2_000_000, maxFramerate: 15 }, lower: [{ ...preview, width: 319 }] },
+    { quality: { resolution: '720p', frameRate: 15 }, top: { width: 1280, height: 720, maxBitrate: 6_000_000, maxFramerate: 15 }, lower: [preview] },
+    { quality: { resolution: '1080p', frameRate: 30 }, top: { width: 1920, height: 1080, maxBitrate: 6_000_000, maxFramerate: 30 }, lower: [preview, bottom] },
+    { quality: { resolution: '1440p', frameRate: 60 }, top: { width: 2560, height: 1440, maxBitrate: 10_000_000, maxFramerate: 60 }, lower: [preview, bottom] },
+    { quality: { resolution: 'source', frameRate: 60 }, top: { width: 3840, height: 2160, maxBitrate: 18_000_000, maxFramerate: 60 }, lower: [preview, bottom] },
   ] as const)('sets the top and bottom layers for $quality.resolution at $quality.frameRate fps', ({ quality, top, lower }) => {
     expect(shareEncodings({ width: 3840, height: 2160, frameRate: 60 }, quality)).toEqual({ top, lower });
   });
@@ -58,19 +61,23 @@ describe('the chosen capture and encodings', () => {
   it('fits a 4:3 capture into the 480p cap and keeps the 480p bitrate', () => {
     expect(shareEncodings({ width: 1600, height: 1200 }, { resolution: '480p', frameRate: 30 })).toEqual({
       top: { width: 640, height: 480, maxBitrate: 2_000_000, maxFramerate: 30 },
-      lower: [],
+      lower: [{ ...preview, width: 240 }],
     });
   });
 
   it('does not upscale a smaller capture and never sends a lower layer faster than the top', () => {
     expect(shareEncodings({ width: 1000, height: 700, frameRate: 15 }, { resolution: '1080p', frameRate: 60 })).toEqual({
       top: { width: 1000, height: 700, maxBitrate: 6_000_000, maxFramerate: 60 },
-      lower: [],
+      lower: [{ ...preview, width: 257 }],
     });
     expect(shareEncodings({ width: 3840, height: 2160, frameRate: 60 }, { resolution: 'source', frameRate: 15 }).lower).toEqual([
+      preview,
       { ...bottom, maxFramerate: 15 },
-      { width: 1920, height: 1080, maxBitrate: 4_000_000, maxFramerate: 15 },
     ]);
+  });
+
+  it('sends no lower layer, the preview layer included, below 480 px, where the SDK sends none', () => {
+    expect(shareEncodings({ width: 470, height: 300, frameRate: 30 }, { resolution: '1080p', frameRate: 30 }).lower).toEqual([]);
   });
 });
 
@@ -122,9 +129,9 @@ describe('the estimate beside a choice', () => {
     { resolution: '720p', frameRate: 30, mbps: 6 },
     { resolution: '1080p', frameRate: 30, mbps: 8 },
     { resolution: '1080p', frameRate: 60, mbps: 8 },
-    { resolution: '1440p', frameRate: 60, mbps: 16 },
-    { resolution: 'source', frameRate: 30, mbps: 24 },
-    { resolution: 'source', frameRate: 60, mbps: 24 },
+    { resolution: '1440p', frameRate: 60, mbps: 12 },
+    { resolution: 'source', frameRate: 30, mbps: 20 },
+    { resolution: 'source', frameRate: 60, mbps: 20 },
   ] as const)('$resolution at $frameRate fps is about $mbps Mbps', ({ resolution, frameRate, mbps }) => {
     expect(shareEstimateMbps({ resolution, frameRate })).toBe(mbps);
   });

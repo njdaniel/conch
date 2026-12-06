@@ -86,6 +86,7 @@ import { afterDisconnect, afterRefusal, afterViewerRefusal, cameraAfter, retryDe
 import { clampTail, defaultTail, TransmitGate, type GateMode, type GateOptions } from './gate';
 import type { DiagnosticsSource } from './stats';
 import { cameraHolders, occupants, personOf, principalOf, sharers } from './presence';
+import { maxPreviews } from './previews';
 import { ReportQueue, type ReportEvent } from './reports';
 import { autoFrameRate, defaultShareQuality, extendedResolution, idleShare, qualityLaterNote, resumeLimit, ScreenShare, type ScreenEnd, type SettledQuality, type ShareDirection, type ShareQuality, type ShareRoom, type ShareSample, type ShareState } from './share';
 import { record } from '../diagnostics';
@@ -205,8 +206,12 @@ export interface RoomEvents {
   readonly onScreenEnded: (cause: ScreenEnd) => void;
   // The held screen capture has been muted for 3 s, or has recovered.
   readonly onScreenStalled?: (stalled: boolean) => void;
-  // Which of one publisher's watched stream tracks have arrived (#1509).
+  // Which of one publisher's watched or previewed stream tracks have arrived
+  // (#1509, #2556).
   readonly onStreamTracks: (principal: number, tracks: ShareTracks) => void;
+  // Whether a previewed publisher's stream lacks a preview layer (issue
+  // #2556): told when it is first seen, and again whenever it changes.
+  readonly onPreviewUnavailable?: (principal: number, unavailable: boolean) => void;
   // The microphone was lost: its capture ended, or the device chosen is no
   // longer listed. The room has stopped the capture.
   readonly onMicrophoneLost: () => void;
@@ -300,9 +305,18 @@ export interface Room extends ShareRoom, CameraRoom {
   outputs: () => Promise<readonly Output[]>;
   // Subscribes to each watched publisher's share, picture and sound, with the
   // focused stream left to adaptive stream (the top layer on a full stage)
-  // and every other held to the lowest; unwatched streams get nothing
-  // (voice-multi-share.md §7.1, §8). Microphones are always subscribed.
+  // and every other held to 720p, above the preview layer, or to the lowest
+  // where there is none; unwatched streams get nothing but a preview
+  // (setPreviews; voice-multi-share.md §7.1, §7.6, §8). Microphones are
+  // always subscribed.
   setWatches: (watched: ReadonlySet<number>, focused: number | null) => void;
+  // Subscribes to each previewed publisher's share picture alone, never its
+  // sound, held to the lowest layer, and only where that layer is a preview
+  // layer (issue #2556, voice-multi-share.md §7.6); no more than
+  // maxPreviews. Absent on a room that never previews.
+  setPreviews?: (previewed: ReadonlySet<number>) => void;
+  // Plays one previewed publisher's picture into this element, or into none.
+  attachPreview?: (principal: number, el: HTMLVideoElement | null) => void;
   // Makes this connection the desktop's screen companion (issue #1581), before
   // it connects: no voice is subscribed, no microphone is captured or
   // published, and the share's capture asks for no sound. Absent on a room that
@@ -399,6 +413,11 @@ export interface VoiceState {
   readonly watched: ReadonlySet<number>;
   readonly focusedShare: number | null;
   readonly streamTracks: ReadonlyMap<number, ShareTracks>;
+  // The live previews (issue #2556): the publishers whose preview picture has
+  // arrived, and those whose stream offers no preview layer, whose tile keeps
+  // the still card.
+  readonly previewPictures: ReadonlySet<number>;
+  readonly previewUnavailable: ReadonlySet<number>;
   // The microphones to choose from, or null while they are not read (watch
   // only, listen only) or the browser does not name them.
   readonly microphones: readonly Microphone[] | null;
@@ -719,6 +738,8 @@ export const initialVoice: VoiceState = {
   watched: new Set(),
   focusedShare: null,
   streamTracks: new Map(),
+  previewPictures: new Set(),
+  previewUnavailable: new Set(),
   microphones: null,
   microphone: null,
   inUse: null,
@@ -797,6 +818,11 @@ export class VoiceClient {
   // (voice-multi-share.md §7.1).
   private readonly streamSinks = new Map<number, ShareSink>();
   private readonly awaiting = new Map<number, unknown>();
+  // The live previews by publisher (issue #2556): the ones running now, at
+  // most maxPreviews, and the element each plays into; handed to every new
+  // connection.
+  private previews: ReadonlySet<number> = new Set();
+  private readonly previewSinks = new Map<number, HTMLVideoElement>();
   // Whether presence has listed this person since they joined. Until it has,
   // their absence from it is conchd not having seen them yet, not a renewed
   // room, and presence alone cannot tell a stopped share from a renewal
@@ -997,6 +1023,8 @@ export class VoiceClient {
       watched: new Set(),
       focusedShare: null,
       streamTracks: new Map(),
+      previewPictures: new Set(),
+      previewUnavailable: new Set(),
       missing: false,
       meter: true,
       playback: true,
@@ -1611,7 +1639,7 @@ export class VoiceClient {
   }
 
   // focusShare selects one watched stream for the stage, its layer left to
-  // adaptive stream rather than held to the lowest, or clears that choice;
+  // adaptive stream rather than held to 720p or the lowest, or clears that choice;
   // an unwatched publisher is never selected (#1509).
   focusShare(principal: number | null): void {
     const focusedShare = principal !== null && this.state.watched.has(principal) ? principal : null;
@@ -1636,6 +1664,35 @@ export class VoiceClient {
     this.room?.setWatches(watched, focusedShare);
     this.set({ watched, focusedShare, streamTracks });
     this.settleCompanion();
+  }
+
+  // previewStream starts or stops one stream tile's live preview (issue
+  // #2556): its picture alone, at the preview layer. It refuses a preview
+  // beyond maxPreviews running at once, and this person's own stream, and
+  // answers whether the preview runs. A watched stream's tile is its player,
+  // not a preview; its preview is let go by the tile.
+  previewStream(principal: number, on: boolean): boolean {
+    if (on === this.previews.has(principal)) return on;
+    if (on && (principal === this.me || this.previews.size >= maxPreviews)) return false;
+    const previews = new Set(this.previews);
+    if (on) previews.add(principal);
+    else previews.delete(principal);
+    this.previews = previews;
+    this.room?.setPreviews?.(previews);
+    if (!on && this.state.previewPictures.has(principal)) {
+      const previewPictures = new Set(this.state.previewPictures);
+      previewPictures.delete(principal);
+      this.set({ previewPictures });
+    }
+    return on;
+  }
+
+  // attachPreview plays one previewed publisher's picture into its tile, on
+  // this connection and every one after it. A preview has no sound.
+  attachPreview(principal: number, el: HTMLVideoElement | null): void {
+    if (el === null) this.previewSinks.delete(principal);
+    else this.previewSinks.set(principal, el);
+    this.room?.attachPreview?.(principal, el);
   }
 
   // attachStream plays one watched publisher into its tile, on this connection
@@ -1828,6 +1885,8 @@ export class VoiceClient {
       watched: new Set(),
       focusedShare: null,
       streamTracks: new Map(),
+      previewPictures: new Set(),
+      previewUnavailable: new Set(),
       microphones: null,
       ...nothingInUse,
       missing: false,
@@ -2134,7 +2193,7 @@ export class VoiceClient {
     // The meter and the playback are the next room's to say: a note or a
     // button about this one's would stay up through the retry.
     this.forgetSpeakers();
-    this.set({ speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
+    this.set({ speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), previewPictures: new Set(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
     if (room !== null) void room.close().catch(() => undefined);
     if (companion && !fromMain) void this.endCompanion(end);
     this.act(next, mine);
@@ -2291,7 +2350,19 @@ export class VoiceClient {
         const streamTracks = new Map(this.state.streamTracks);
         if (this.state.watched.has(principal)) streamTracks.set(principal, tracks);
         else streamTracks.delete(principal);
-        this.set({ streamTracks });
+        // A preview's picture, for its tile (issue #2556).
+        const previewPictures = new Set(this.state.previewPictures);
+        if (this.previews.has(principal) && tracks.video) previewPictures.add(principal);
+        else previewPictures.delete(principal);
+        this.set({ streamTracks, previewPictures });
+      },
+      onPreviewUnavailable: (principal, unavailable) => {
+        if (mine !== this.attempt) return;
+        if (unavailable === this.state.previewUnavailable.has(principal)) return;
+        const previewUnavailable = new Set(this.state.previewUnavailable);
+        if (unavailable) previewUnavailable.add(principal);
+        else previewUnavailable.delete(principal);
+        this.set({ previewUnavailable });
       },
       onMicrophoneLost: () => {
         if (mine !== this.attempt) return;
@@ -2344,6 +2415,8 @@ export class VoiceClient {
     // arrives with the connection already finds it.
     room.setWatches(this.state.watched, this.state.focusedShare);
     for (const [principal, sink] of this.streamSinks) room.attachStream(principal, sink);
+    room.setPreviews?.(this.previews);
+    for (const [principal, el] of this.previewSinks) room.attachPreview?.(principal, el);
     // No capture on a new room, so this only records the choice synchronously.
     void room.setShareQuality(this.state.shareQuality).catch(() => undefined);
     // So is what the call view receives, and where it plays.

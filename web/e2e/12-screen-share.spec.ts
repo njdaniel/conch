@@ -206,7 +206,7 @@ test.describe('screen share with LiveKit', () => {
   async function watching(p: Someone, who = 'alice'): Promise<void> {
     // Exactly Watch: a name match is otherwise a substring, and "Stop
     // watching" on a view already open would be pressed instead (issue #1930).
-    await p.page.getByRole('button', { name: 'Watch', exact: true }).click({ timeout: 30_000 });
+    await p.page.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
     const view = shareView(p.page);
     await expect(view).toContainText(`${who} · LIVE`);
     await expect(view.locator('audio')).toHaveJSProperty('muted', false);
@@ -507,7 +507,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(voiceRegion(a.page)).toContainText('You stopped sharing.');
       await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
       await expect(b.page.locator('.stage').getByRole('status').filter({ hasText: 'alice stopped sharing.' })).toBeVisible();
-      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch' })).toHaveCount(0);
+      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch stream' })).toHaveCount(0);
       await expect(voiceRegion(a.page)).not.toContainText('You stopped sharing.', { timeout: 8000 });
       await expect.poll(async () => (await shareRows()).slice(before).map((r) => r.action), { timeout: 15_000 }).toEqual(['voice_share_started', 'voice_share_stopped']);
       expect((await shareRows()).at(-1)?.detail).toContain('reason=self');
@@ -738,7 +738,7 @@ test.describe('screen share with LiveKit', () => {
       // reconnect).
       await expect(shareView(b.page)).toHaveCount(0, { timeout: resumeLimit + 15_000 });
       expect((await shareRows()).slice(middle).map((r) => `${r.action} ${/reason=(\w+)/.exec(r.detail)?.[1] ?? ''}`.trim())).toEqual(['voice_share_stopped rotated']);
-      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch' })).toHaveCount(0);
+      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch stream' })).toHaveCount(0);
       await expectClean(a);
       for (const p of [b, d]) await expectClean(p);
     } finally {
@@ -987,7 +987,7 @@ test.describe('screen share with LiveKit', () => {
       await joinVoice(c, 'Watch only');
       await share(a);
       const card = c.page.locator('.call-share').filter({ hasText: 'alice · LIVE' });
-      const watch = card.getByRole('button', { name: 'Watch' });
+      const watch = card.getByRole('button', { name: 'Watch stream' });
       await expect(watch).toBeVisible({ timeout: 30_000 });
       await watch.focus();
       await c.page.keyboard.press('Enter');
