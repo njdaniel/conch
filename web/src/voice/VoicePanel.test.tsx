@@ -1568,6 +1568,36 @@ describe('what the strip says is true', () => {
   });
 
   describe('Share screen beside other streams', () => {
+    it('marks only live sharers in the roster and on their person and stream tiles (#2555)', () => {
+      const people = new Map([...bob, [4, { name: 'Ada', kind: null }]]);
+      const state = joined({ viewing: true });
+      const roster = room(one(7), one(3), one(4));
+      const { voice, redraw } = panel(state, 'c', roster, people);
+      const list = within(within(voice).getByRole('list', { name: '3 in voice' }));
+      expect(list.queryByText('LIVE')).toBeNull();
+      expect(screen.queryByText('LIVE')).toBeNull();
+
+      redraw(state, room(one(7), one(3, true), one(4, true)));
+      expect(list.getAllByText('LIVE')).toHaveLength(2);
+      for (const name of ['bob', 'Ada']) {
+        const label = `${name}, sharing their screen`;
+        expect(within(list.getByRole('listitem', { name: label })).getByText('LIVE')).toBeTruthy();
+        expect(within(screen.getByRole('figure', { name: label })).getByText('LIVE')).toBeTruthy();
+        const stream = within(screen.getByRole('region', { name: `${name}'s stream` }));
+        expect(stream.getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
+      }
+      expect(screen.getAllByText('LIVE')).toHaveLength(6);
+
+      redraw(state, room(one(7), one(3), one(4, true)));
+      expect(list.getAllByText('LIVE')).toHaveLength(1);
+      expect(list.queryByRole('listitem', { name: /bob, sharing/ })).toBeNull();
+      expect(screen.queryByRole('figure', { name: /bob, sharing/ })).toBeNull();
+      expect(screen.queryByRole('region', { name: "bob's stream" })).toBeNull();
+      expect(screen.getAllByText('LIVE')).toHaveLength(3);
+      redraw(state, roster);
+      expect(screen.queryByText('LIVE')).toBeNull();
+    });
+
     it('stays enabled while bob shares, with Watch on bob\'s tile and no busy description', () => {
       const { voice, redraw } = panel(joined(), 'c', bobShares, bob);
       const button = within(voice).getByRole('button', { name: 'Share screen' });
@@ -1581,7 +1611,9 @@ describe('what the strip says is true', () => {
 
     it('stays enabled while watching too, with no busy note', () => {
       const { voice } = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
-      expect(screen.getByRole('region', { name: 'Shared screen' }).textContent).toContain('bob · LIVE');
+      const watched = screen.getByRole('region', { name: 'Shared screen' });
+      expect(watched.textContent).toContain('bob · LIVE');
+      expect(within(watched).getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
       expect(within(voice).getByRole('button', { name: 'Share screen' }).hasAttribute('disabled')).toBe(false);
       expect(voice.textContent).not.toContain('One person shares at a time.');
     });
@@ -2948,7 +2980,7 @@ describe('the sharer\'s preview', () => {
     expect(video?.hasAttribute('playsinline')).toBe(true);
     expect(video?.getAttribute('aria-label')).toBe('Preview of your screen');
     expect(own.querySelector('audio')).toBeNull();
-    expect(within(own).getByText(/You · LIVE/)).toBeTruthy();
+    expect(within(own).getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
     expect(within(own).getByRole('button', { name: 'Stop sharing' })).toBeTruthy();
   });
 

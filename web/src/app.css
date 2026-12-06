@@ -553,6 +553,7 @@ label {
 /* Pills: unread counts, states, badges. */
 .chip,
 .tag,
+.live-badge,
 .audience,
 .ag-badge,
 .channel-badge,
@@ -3105,6 +3106,28 @@ label {
   color: var(--accent);
 }
 
+/* Keep the LIVE pill beside the name within a roster chip or person tile.
+   A long name gives up space before the pill does. */
+.live-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.live-name > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-badge {
+  flex: none;
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+
 /* A chip's sending or speaking mark: a dot on the corner of its avatar's own box, out of
    the chip's flow, so the chip is the same size with it and without it (#2211).
    Open for sending, filled for speaking; the word is its visually hidden text. */
@@ -3588,6 +3611,14 @@ label {
   overflow-wrap: anywhere;
 }
 
+.share-title .share-words {
+  min-width: 0;
+}
+
+.share-title .live-badge {
+  padding-inline: var(--s1);
+}
+
 .share-readout {
   font-size: var(--small);
   font-weight: 400;
@@ -3698,7 +3729,6 @@ label {
 /* One line: the words are cut with an ellipsis (the whole text is the
    title's), so naming the surface never makes the tile taller. */
 .share-view.own .share-words {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4529,6 +4559,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   color: #ffffff;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
+}
+
+.call-name.live-name {
+  max-width: calc(100% - 2 * var(--s1));
 }
 
 .call-waiting {

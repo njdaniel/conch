@@ -493,7 +493,8 @@ test.describe('screen share with LiveKit', () => {
       await expect(shareView(b.page)).toContainText('with sound', { timeout: 15_000 });
       const sound = (await inbound(b.page)).audioBytes;
       await expect.poll(async () => (await inbound(b.page)).audioBytes, { timeout: 15_000 }).toBeGreaterThan(sound + 2000);
-      await expect(voiceRegion(b.page).getByRole('list', { name: 'In voice' })).toContainText('alice (sharing)');
+      const sharer = voiceRegion(b.page).getByRole('listitem', { name: 'alice, sharing their screen' });
+      await expect(sharer.getByText('LIVE', { exact: true })).toBeVisible();
 
       // C may share beside A; nobody's stream locks the button.
       const cShare = voiceRegion(c.page).getByRole('button', { name: 'Share screen' });
@@ -809,6 +810,22 @@ test.describe('screen share with LiveKit', () => {
       await joinVoice(b, 'Join voice');
       await share(a);
       await watching(b);
+      // The LIVE pill stays in the stream title above the picture (#2555).
+      const expectLivePillPosition = async () => {
+        const stream = shareView(b.page);
+        const badge = stream.getByRole('img', { name: 'sharing their screen' });
+        await expect(badge).toBeVisible();
+        const pill = await badge.boundingBox();
+        const title = await stream.locator('.share-title').boundingBox();
+        const publisher = await stream.locator('.live-name > :first-child').boundingBox();
+        const picture = await stream.locator('.share-frame').boundingBox();
+        if (pill === null || title === null || publisher === null || picture === null) throw new Error('missing geometry for the stream publisher, LIVE pill or picture');
+        expect(pill.x).toBeGreaterThanOrEqual(publisher.x + publisher.width);
+        expect(pill.x + pill.width).toBeLessThanOrEqual(title.x + title.width);
+        expect(pill.y).toBeGreaterThanOrEqual(title.y);
+        expect(pill.y + pill.height).toBeLessThanOrEqual(picture.y);
+      };
+      await expectLivePillPosition();
       const kept = () =>
         b.page.evaluate(() => {
           const w = window as unknown as { __kept?: Element | null; __pcs: RTCPeerConnection[] };
@@ -828,6 +845,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(b.page.getByRole('region', { name: 'Members list' })).toBeFocused();
       await b.page.keyboard.press('Escape');
       await expectFits(b.page, 'watching at phone width');
+      await expectLivePillPosition();
       // The resize to the phone's Chat view hides Voice options first (the
       // strip is one row there, issue #1028); the Members click after it then
       // clears the open state as an outside press (issue #2189). Either way the

@@ -10,6 +10,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Mo
 import { Glyph } from '../Icons';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
+import { LivePublisher } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { ShareSurface, VoiceClient, VoiceState } from './connection';
 import { askedText, nextShortfall, noShortfall, shareReadout, type ShortfallState } from './sdk';
@@ -340,7 +341,7 @@ export function ShareView({
     <section aria-label="Shared screen" className={`share-view${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
       <p className="share-title">
         <Glyph name="screen" />
-        {name} · {reconnecting ? 'Reconnecting' : 'LIVE'}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}
+        <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
         <ShareReadout client={client} direction="received" principal={principal} />
       </p>
       <div ref={box} className="share-frame">
@@ -461,12 +462,12 @@ export function SelfShareView({ client, quality, compact = false }: {
   }, [client, hidden]);
   const label = hidden ? 'Show preview' : 'Hide preview';
   const surface = surfaceWords(client.shareSurface());
-  const words = `You · LIVE${surface === null ? '' : ` · ${surface}`}${quality === null || quality === undefined ? '' : ` · ${quality}`}`;
+  const details = `${surface === null ? '' : ` · ${surface}`}${quality === null || quality === undefined ? '' : ` · ${quality}`}`;
   return (
     <section aria-label="Your stream" className={`share-view own${hidden ? '' : ' self'}`}>
       <p className="share-title">
         <Glyph name="screen" />
-        <span className="share-words" title={words}>{words}</span>
+        <span className="share-words" title={`You · LIVE${details}`}><LivePublisher name="You" />{details}</span>
       </p>
       {hidden ? null : (
         <div className="share-frame">

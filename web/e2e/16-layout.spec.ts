@@ -271,7 +271,11 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
     await expect(control).toBeEnabled();
     const alone = await boxOf(control, `${size}: Watch only`);
 
-    presence.show(everyone);
+    // Put the share beyond the compact roster's first three chips. The phone
+    // Voice view must still draw the LIVE pill beside its publisher (#2555).
+    const publisher = others[3];
+    if (publisher === undefined) throw new Error('missing publisher');
+    presence.show(everyone, publisher.id);
     await expect(strip.getByRole('heading', { name: '8 in voice' })).toBeVisible();
     await expect(roster).toHaveAccessibleName('8 in voice');
     for (const name of names) await expect(roster).toContainText(name);
@@ -305,6 +309,15 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
       await chip.scrollIntoViewIfNeeded();
       await expectInside(page, chip, await boxOf(strip, `${size}: the voice strip`), `${size}: ${names[i] ?? ''}'s chip`);
     }
+    const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+    const badge = live.getByText('LIVE', { exact: true });
+    await expectUncovered(page, badge, `${size}: the LIVE pill`);
+    const pill = await boxOf(badge, `${size}: the LIVE pill`);
+    const name = await boxOf(live.locator('.who'), `${size}: the publisher name`);
+    const chip = await boxOf(live, `${size}: the publisher chip`);
+    expect(pill.x, `${size}: the pill follows the name`).toBeGreaterThanOrEqual(name.x + name.width);
+    expect(pill.x + pill.width, `${size}: the pill fits inside the chip`).toBeLessThanOrEqual(chip.x + chip.width);
+    expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: the pill is on the name's line`).toBeLessThanOrEqual(1);
     await expectFits(page, `${size}: the lobby with eight in voice`);
     if (phone) await showView(page, 'Chat');
     await expectUncovered(page, page.getByLabel(`Message #${channel}`), `${size}: the composer`);

@@ -58,6 +58,7 @@ import { usePhone } from '../phone';
 import type { VoiceClient, VoiceState } from './connection';
 import { gridOf } from './gridOf';
 import { fullscreenVideo } from './fullscreen';
+import { LiveBadge, sharingLabel } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { Occupant } from './presence';
 import { VoiceStatus } from './VoiceStatus';
@@ -149,14 +150,16 @@ function changed(before: Cameras, now: Cameras): string {
   return said.join('. ');
 }
 
-// CallView draws camera and stream tiles, preserving players and focus as
-// tiles move between the grid, main area and strip (design §7.4, §7.7). Its
+// CallView draws camera and stream tiles and marks live sharers from room
+// presence. It preserves players and focus as tiles move between the grid,
+// main area and strip (design §7.4, §7.7). Its
 // docked compact layout is an in-memory choice, changed only by its button;
 // neither navigation nor a camera or speaker changes it (issue #1498, O8).
-export function CallView({ client, state, tiles, hidden, open, viewed = state.channel, onOpen, nameOf, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
+export function CallView({ client, state, tiles, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
   readonly client: VoiceClient;
   readonly state: VoiceState;
   readonly tiles: readonly Tile[];
+  readonly liveStreams?: ReadonlySet<number>;
   readonly hidden: number;
   // Whether the call view is shown. While it is not, only a watched stream is drawn.
   readonly open: boolean;
@@ -481,6 +484,7 @@ export function CallView({ client, state, tiles, hidden, open, viewed = state.ch
                 <TileView
                   client={client}
                   tile={t}
+                  sharing={liveStreams?.has(t.principal) === true}
                   arrived={t.me || state.cameraTracks.has(t.principal)}
                   speaking={state.speaking.has(t.principal)}
                   main={isMain}
@@ -505,9 +509,10 @@ export function CallView({ client, state, tiles, hidden, open, viewed = state.ch
 // this view is open), or their initial and "Camera off". The same element
 // whether the tile is in the grid, enlarged or in the strip, so its video is
 // never started again by a change of place, nor taken out of picture-in-picture.
-function TileView({ client, tile, arrived, speaking, main, compact, frameRef, onEnlarge, buttonRef }: {
+function TileView({ client, tile, sharing, arrived, speaking, main, compact, frameRef, onEnlarge, buttonRef }: {
   readonly client: VoiceClient;
   readonly tile: Tile;
+  readonly sharing: boolean;
   readonly arrived: boolean;
   readonly speaking: boolean;
   readonly main: boolean;
@@ -578,13 +583,17 @@ function TileView({ client, tile, arrived, speaking, main, compact, frameRef, on
     frame.current = el;
     if (frameRef !== null) frameRef.current = el;
   };
+  const name = main ? enlargedWords(tile) : tile.name;
 
   return (
     <>
-      <figure ref={setFrame} className={on ? 'call-frame' : 'call-frame off'} tabIndex={main ? -1 : undefined} aria-label={main ? enlargedWords(tile) : undefined}>
+      <figure ref={setFrame} className={on ? 'call-frame' : 'call-frame off'} tabIndex={main ? -1 : undefined} aria-label={sharing ? `${name}, ${sharingLabel}` : main ? name : undefined}>
         {on ? <video ref={video} className={me ? 'mirrored' : undefined} aria-label={me ? 'Your camera' : `${tile.name}'s camera`} muted playsInline autoPlay /> : <CameraOff principal={me ? 0 : principal} name={tile.name} />}
         {on && !arrived ? <p className="hint call-waiting">Waiting for the picture</p> : null}
-        <figcaption className="call-name">{tile.name}</figcaption>
+        <figcaption className={sharing ? 'call-name live-name' : 'call-name'}>
+          <span className="call-person-name">{tile.name}</span>
+          {sharing ? <LiveBadge named /> : null}
+        </figcaption>
         {speaking ? <span className="call-speaking">speaking</span> : null}
         {on && !main ? <button ref={buttonRef} type="button" className="call-enlarge" aria-label={enlargeName(tile)} onClick={onEnlarge} /> : null}
         {/* After the enlarge button, which covers the tile, so it is drawn
