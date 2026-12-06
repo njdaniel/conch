@@ -409,7 +409,7 @@ class Viewer {
 
   // watch: V's Watch button for A's stream, and the stage shows A's name.
   async watch(): Promise<void> {
-    await this.p.getByRole('button', { name: 'Watch', exact: true }).click({ timeout: 30_000 });
+    await this.p.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
     await this.p.getByRole('region', { name: 'Shared screen' }).filter({ hasText: `${A_NAME} · LIVE` }).waitFor({ timeout: 30_000 });
   }
 
