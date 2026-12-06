@@ -1598,6 +1598,31 @@ describe('what the strip says is true', () => {
       expect(screen.queryByText('LIVE')).toBeNull();
     });
 
+    it('keeps one accessible LIVE badge in every compact stream tile', () => {
+      const people = new Map([...bob, [4, { name: 'Ada', kind: null }]]);
+      panel(joined({ watched: new Set([3]), share: { kind: 'sharing', audio: false } }), 'c',
+        room(one(7, true), one(3, true), one(4, true)), people);
+      fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+      const call = within(screen.getByRole('region', { name: 'Video call' }));
+      expect(call.getByRole('button', { name: 'Expand', pressed: true })).toBeTruthy();
+      const checkBadge = (stream: HTMLElement) => {
+        const badge = within(stream).getByRole('img', { name: 'sharing their screen' });
+        expect(badge.textContent).toBe('LIVE');
+        // Compact lays out the badge directly in the tile's thumbnail row.
+        expect(badge.parentElement).toBe(stream);
+      };
+      checkBadge(call.getByRole('region', { name: 'Shared screen' }));
+      checkBadge(call.getByRole('region', { name: "Ada's stream" }));
+      const own = call.getByRole('region', { name: 'Your stream' });
+      checkBadge(own);
+      try {
+        fireEvent.click(within(own).getByRole('button', { name: 'Hide preview of your screen' }));
+        checkBadge(own);
+      } finally {
+        resetSharePreview();
+      }
+    });
+
     it('stays enabled while bob shares, with Watch on bob\'s tile and no busy description', () => {
       const { voice, redraw } = panel(joined(), 'c', bobShares, bob);
       const button = within(voice).getByRole('button', { name: 'Share screen' });

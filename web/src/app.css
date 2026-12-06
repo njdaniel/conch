@@ -3738,27 +3738,6 @@ label {
   white-space: nowrap;
 }
 
-/* Compact with no picture: the row is the tile's, not the narrow first column's. */
-.compact .share-view.own:not(.self) .share-controls {
-  grid-column: 1 / -1;
-}
-
-/* In the compact strip the tile's own row rules (below) hold. */
-.compact .share-view.self .share-frame,
-.compact .share-view.self .share-controls {
-  grid-column: auto;
-  grid-row: auto;
-  width: auto;
-}
-
-.compact .share-view.self .share-controls {
-  padding-top: 0;
-}
-
-.compact .share-view.self .share-frame {
-  height: 2.75rem;
-}
-
 .share-frame .hint {
   position: absolute;
   inset: auto 0 0;
@@ -4372,20 +4351,41 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 }
 
 .call-view.compact .call-frame,
-.compact .share-frame {
+.compact .share-view .share-frame {
   height: 2.75rem;
   max-height: 2.75rem;
 }
 
+/* The badge, thumbnail and controls share one compact row. Without a
+   picture, the controls get the space beside the badge. */
 .compact .share-view {
   display: grid;
   flex: none;
-  grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 6rem) minmax(0, 1fr);
   grid-template-rows: auto;
+  grid-template-areas: "live picture controls";
   align-items: center;
+  gap: var(--s1);
 }
 
-.compact .share-title,
+.compact .share-view:not(:has(> .share-frame)) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "live controls";
+}
+
+.compact .share-view > .live-badge {
+  grid-area: live;
+}
+
+.compact .share-view .share-frame {
+  grid-area: picture;
+  width: auto;
+}
+
+.compact .share-view > .hint {
+  grid-column: 1 / -1;
+}
+
 .call-view.compact .call-tile-controls {
   display: none;
 }
@@ -4396,7 +4396,8 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   max-height: 2.75rem;
 }
 
-.compact .share-controls {
+.compact .share-view .share-controls {
+  grid-area: controls;
   /* Keep the row's hidden labels inside its horizontal scroller. */
   position: relative;
   flex-wrap: nowrap;
@@ -5476,6 +5477,16 @@ button.link {
     overflow: visible;
     clip-path: none;
     white-space: normal;
+  }
+
+  /* Keep the avatar, elided name and LIVE pill on one row for publishers. */
+  .lobby.phone.view-voice .voice-roster.capped li:has(> .live-name) {
+    flex-wrap: nowrap;
+  }
+
+  .lobby.phone.view-voice .voice-roster.capped li .live-name > .who {
+    overflow: hidden;
+    white-space: nowrap;
   }
 
   .lobby.phone.view-voice .voice-roster.capped li:not(.me) {

@@ -271,11 +271,7 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
     await expect(control).toBeEnabled();
     const alone = await boxOf(control, `${size}: Watch only`);
 
-    // Put the share beyond the compact roster's first three chips. The phone
-    // Voice view must still draw the LIVE pill beside its publisher (#2555).
-    const publisher = others[3];
-    if (publisher === undefined) throw new Error('missing publisher');
-    presence.show(everyone, publisher.id);
+    presence.show(everyone);
     await expect(strip.getByRole('heading', { name: '8 in voice' })).toBeVisible();
     await expect(roster).toHaveAccessibleName('8 in voice');
     for (const name of names) await expect(roster).toContainText(name);
@@ -309,12 +305,34 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
       await chip.scrollIntoViewIfNeeded();
       await expectInside(page, chip, await boxOf(strip, `${size}: the voice strip`), `${size}: ${names[i] ?? ''}'s chip`);
     }
+
+    // With the roster growth measured, start a share beyond the compact
+    // roster's first three chips. The phone Voice view shows that publisher
+    // with the LIVE pill (#2555).
+    const publisher = others[3];
+    if (publisher === undefined) throw new Error('missing publisher');
+    presence.show(everyone, publisher.id);
     const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
     const badge = live.getByText('LIVE', { exact: true });
     await expectUncovered(page, badge, `${size}: the LIVE pill`);
     const pill = await boxOf(badge, `${size}: the LIVE pill`);
-    const name = await boxOf(live.locator('.who'), `${size}: the publisher name`);
+    const publisherName = live.locator('.who');
+    const name = await boxOf(publisherName, `${size}: the publisher name`);
     const chip = await boxOf(live, `${size}: the publisher chip`);
+    // Measure the text's own lines: a badge can be centred on a wrapped
+    // name and still pass the alignment check below.
+    const nameLayout = await publisherName.evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      const lines = new Set(Array.from(text.getClientRects(), (rect) => rect.top)).size;
+      const style = getComputedStyle(el);
+      const elided = style.overflowX === 'hidden' && style.textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth;
+      return { lines, elided };
+    });
+    expect(nameLayout.lines, `${size}: the publisher name stays on one line`).toBe(1);
+    if (options.viewport?.width === 320 || options.viewport?.width === 360) {
+      expect(nameLayout.elided, `${size}: the long publisher name is elided`).toBe(true);
+    }
     expect(pill.x, `${size}: the pill follows the name`).toBeGreaterThanOrEqual(name.x + name.width);
     expect(pill.x + pill.width, `${size}: the pill fits inside the chip`).toBeLessThanOrEqual(chip.x + chip.width);
     expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: the pill is on the name's line`).toBeLessThanOrEqual(1);

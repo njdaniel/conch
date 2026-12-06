@@ -461,6 +461,7 @@ export function VoicePanel({
   // One tile per live stream, beside the camera tiles. An unwatched tile only
   // offers Watch; a watched one owns its player, volume and focus control. The
   // viewer's own tile offers Stop sharing (voice-multi-share.md §7.1, #1509).
+  // Each compact tile shows the LIVE badge in place of its full title.
   const streamTiles: Tile[] = streams.map((stream) => {
     const me = stream.principal === viewer;
     const name = me ? 'You' : nameOf(people, stream.principal, viewer);
@@ -478,7 +479,12 @@ export function VoicePanel({
         if (me) return <SelfShareView client={client} quality={quality} compact={compact} />;
         if (!watched) return (
           <section aria-label={`${name}'s stream`} className="share-view">
-            <p className="share-title"><Glyph name="screen" /><span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}</span></p>
+            {compact ? <LiveBadge /> : (
+              <p className="share-title">
+                <Glyph name="screen" />
+                <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}</span>
+              </p>
+            )}
             <div className="share-controls"><button type="button" disabled={state.phase !== 'connected'} onClick={() => {
               // A phone plays one stream at a time, focused: Watch there is
               // the switcher's step (voice-multi-share.md §7.1).
