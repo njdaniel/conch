@@ -14,6 +14,7 @@ func TestVoiceOccupancyGoldenFixtures(t *testing.T) {
 	}{
 		{name: "two channels, one with people and one without", file: "voice-occupancy-v1.json"},
 		{name: "two channels, with who is in each (issue #1103)", file: "voice-occupancy-v1-people.json"},
+		{name: "two channels, with who is sharing a screen (issue #2555)", file: "voice-occupancy-v1-sharing.json"},
 		{name: "configured but unavailable", file: "voice-occupancy-v1-unavailable.json"},
 		{name: "not configured", file: "voice-occupancy-v1-not-configured.json"},
 	}
@@ -88,6 +89,23 @@ func TestVoiceOccupancyV1Validate(t *testing.T) {
 		{name: "negative principal", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].PrincipalIDs = []int64{-3, 5, 12} }, wantErr: "voice occupancy of channel 7 has a principal_id that is not positive: -3"},
 		{name: "principal twice", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].PrincipalIDs = []int64{3, 5, 5} }, wantErr: "voice occupancy of channel 7 lists principal 5 more than once"},
 		{name: "principals out of order", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].PrincipalIDs = []int64{3, 12, 5} }, wantErr: "voice occupancy of channel 7 must list principal_ids in ascending order, got 5 after 12"},
+
+		// sharing_principal_ids (issue #2555): stated, it is some of
+		// principal_ids, ascending, each once.
+		{name: "valid, one sharer", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].SharingPrincipalIDs = []int64{5} }},
+		{name: "valid, everyone sharing", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].SharingPrincipalIDs = []int64{3, 5, 12} }},
+		{name: "valid, sharers stated as []", mutate: func(o *VoiceOccupancyV1) { o.Channels[1].SharingPrincipalIDs = []int64{} }},
+		{name: "sharer not in the channel's voice", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].SharingPrincipalIDs = []int64{4} }, wantErr: "voice occupancy of channel 7 lists sharer 4 who is not in principal_ids"},
+		{name: "sharer in an empty channel", mutate: func(o *VoiceOccupancyV1) { o.Channels[1].SharingPrincipalIDs = []int64{3} }, wantErr: "voice occupancy of channel 9 lists sharer 3 who is not in principal_ids"},
+		{name: "sharer of another channel's voice", mutate: func(o *VoiceOccupancyV1) {
+			o.Channels[1].InVoice, o.Channels[1].PrincipalIDs, o.Channels[1].SharingPrincipalIDs = 1, []int64{4}, []int64{5}
+		}, wantErr: "voice occupancy of channel 9 lists sharer 5 who is not in principal_ids"},
+		{name: "sharers without principals", mutate: func(o *VoiceOccupancyV1) {
+			o.Channels[0].PrincipalIDs, o.Channels[0].SharingPrincipalIDs = nil, []int64{5}
+		}, wantErr: "voice occupancy of channel 7 states sharing_principal_ids without principal_ids"},
+		{name: "zero sharer", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].SharingPrincipalIDs = []int64{0} }, wantErr: "voice occupancy of channel 7 lists sharer 0 who is not in principal_ids"},
+		{name: "sharer twice", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].SharingPrincipalIDs = []int64{5, 5} }, wantErr: "voice occupancy of channel 7 lists sharer 5 more than once"},
+		{name: "sharers out of order", mutate: func(o *VoiceOccupancyV1) { o.Channels[0].SharingPrincipalIDs = []int64{12, 5} }, wantErr: "voice occupancy of channel 7 must list sharing_principal_ids in ascending order, got 5 after 12"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,6 +143,25 @@ func TestVoiceOccupancyEncoding(t *testing.T) {
 	}
 	if string(raw) != `{"channel_id":9,"in_voice":0,"principal_ids":[]}` {
 		t.Errorf("nobody encodes as %s, want principal_ids written out as []", raw)
+	}
+	// Nobody sharing (issue #2555) leaves sharing_principal_ids out, nil or
+	// [], as presence leaves out its sharing flag: the row is what it was
+	// before the field.
+	for _, none := range [][]int64{nil, {}} {
+		raw, err = json.Marshal(VoiceChannelOccupancy{ChannelID: 7, InVoice: 1, PrincipalIDs: []int64{3}, SharingPrincipalIDs: none})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != `{"channel_id":7,"in_voice":1,"principal_ids":[3]}` {
+			t.Errorf("nobody sharing (%#v) encodes as %s, want no sharing_principal_ids", none, raw)
+		}
+	}
+	raw, err = json.Marshal(VoiceChannelOccupancy{ChannelID: 7, InVoice: 1, PrincipalIDs: []int64{3}, SharingPrincipalIDs: []int64{3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != `{"channel_id":7,"in_voice":1,"principal_ids":[3],"sharing_principal_ids":[3]}` {
+		t.Errorf("a sharer encodes as %s", raw)
 	}
 }
 

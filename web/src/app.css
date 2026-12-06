@@ -918,6 +918,8 @@ label {
    nothing here joins. */
 .channel-list .in-voice-people {
   flex: 1 0 100%;
+  /* Never wider than the row: a long name must not widen the column (#2555). */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   margin: 0 0 var(--s1);
@@ -939,6 +941,9 @@ label {
   color: var(--muted);
   font-size: 0.85rem;
   text-align: left;
+  /* A long name wraps, even one with no spaces, inside the row (#2555). */
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: transparent;
   border: 0;
   border-radius: var(--radius-sm);
@@ -961,6 +966,13 @@ label {
 
 .channel-list .in-voice-people .more button::before {
   background: transparent;
+}
+
+/* Someone sharing a screen (issue #2555): the voice panel's LIVE pill after
+   their name, on the same line. A long name elides before the pill does. */
+.channel-list .in-voice-people .live-name {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .channel-list .in-voice-people button:hover {

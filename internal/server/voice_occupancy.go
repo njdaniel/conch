@@ -31,10 +31,11 @@ import (
 //
 // The socket is one per viewer, not per channel, so a tab holds one whatever
 // the number of channels (design note §4). The poller wakes its subscribers
-// when what a count shows changes: someone joins or leaves, a room is hidden
-// or shown again, LiveKit goes or comes back. A transmit flip or a screen
-// share wakes none of them, and nothing here wakes the poller's loop or calls
-// LiveKit.
+// when what a row shows changes: someone joins or leaves, a room is hidden
+// or shown again, LiveKit goes or comes back, or a screen share starts or
+// ends (issue #2555: a row says who of its people is sharing, as presence
+// does). A transmit flip wakes none of them, and nothing here wakes the
+// poller's loop or calls LiveKit.
 
 // voiceOccupancyReadAttempts bounds how often a read of the caller's channels
 // is made again because a removal from one of them landed while it ran. A
@@ -138,7 +139,8 @@ func (p *voicePoller) occupancy(channelIDs []int64) schema.VoiceOccupancyV1 {
 // channel's presence would list (snapshotLocked): nobody in a stale room,
 // nothing at all while LiveKit is unavailable, and each principal once.
 // Every room in the presence cache is channel-wide. Ids are always stated,
-// as [] for nobody.
+// as [] for nobody. Who of them is sharing a screen (issue #2555) is who
+// that presence marks sharing (sharersLocked), stated only when someone is.
 func (p *voicePoller) occupancyLocked(channelIDs []int64) schema.VoiceOccupancyV1 {
 	doc := schema.VoiceOccupancyV1{Schema: schema.VoiceOccupancySchemaV1, Channels: []schema.VoiceChannelOccupancy{}}
 	if p.s.lk == nil {
@@ -162,14 +164,67 @@ func (p *voicePoller) occupancyLocked(channelIDs []int64) schema.VoiceOccupancyV
 			in[pid] = struct{}{}
 		}
 	}
+	sharing := p.sharersLocked()
 	for _, id := range channelIDs {
 		ids := slices.Sorted(maps.Keys(present[id]))
 		if ids == nil {
 			ids = []int64{}
 		}
-		doc.Channels = append(doc.Channels, schema.VoiceChannelOccupancy{ChannelID: id, InVoice: len(ids), PrincipalIDs: ids})
+		doc.Channels = append(doc.Channels, schema.VoiceChannelOccupancy{ChannelID: id, InVoice: len(ids), PrincipalIDs: ids, SharingPrincipalIDs: sharing[id]})
 	}
 	return doc
+}
+
+// sharersLocked is who each channel's occupancy row shows sharing a screen
+// (issue #2555), ascending, by channel; a channel with nobody sharing is
+// absent. It is who that channel's presence marks sharing (snapshotLocked):
+// a person in a room that is not stale whose share has started, not one
+// still pending, and so always someone the row lists. Availability is not
+// its concern: occupancyLocked shows no rows while LiveKit is out of reach.
+func (p *voicePoller) sharersLocked() map[int64][]int64 {
+	var out map[int64][]int64
+	for _, r := range p.rooms {
+		if r.stale {
+			continue
+		}
+		for pid, c := range r.shares {
+			if c == nil || c.pending {
+				continue
+			}
+			if _, in := r.participants[pid]; !in {
+				continue
+			}
+			if out == nil {
+				out = map[int64][]int64{}
+			}
+			out[r.channelID] = append(out[r.channelID], pid)
+		}
+	}
+	for id, pids := range out {
+		slices.Sort(pids)
+		out[id] = slices.Compact(pids)
+	}
+	return out
+}
+
+// occupancySharingChangedLocked reports whether who channelID's row shows
+// sharing differs from what the occupancy subscribers were last woken with,
+// and records it when it does. A notification for the channel that changes
+// no share, a transmit flip, reports false.
+func (p *voicePoller) occupancySharingChangedLocked(channelID int64) bool {
+	now := p.sharersLocked()[channelID]
+	if slices.Equal(p.occSharing[channelID], now) {
+		return false
+	}
+	if p.occSharing == nil {
+		p.occSharing = map[int64][]int64{}
+	}
+	if now == nil {
+		delete(p.occSharing, channelID)
+	} else {
+		p.occSharing[channelID] = now
+	}
+	return true
 }
 
 // notifyOccupancy wakes every occupancy subscriber: a count may have changed.
@@ -177,6 +232,14 @@ func (p *voicePoller) occupancyLocked(channelIDs []int64) schema.VoiceOccupancyV
 func (p *voicePoller) notifyOccupancy() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.wakeOccupancyLocked()
+}
+
+// wakeOccupancyLocked wakes every occupancy subscriber, and notes who every
+// channel's row shows sharing as of this wake, which the documents they
+// build next will show, so that notify compares a later change with it.
+func (p *voicePoller) wakeOccupancyLocked() {
+	p.occSharing = p.sharersLocked()
 	for sub := range p.occSubs {
 		wakeOccupancy(sub)
 	}

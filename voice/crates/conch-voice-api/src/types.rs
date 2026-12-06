@@ -1505,12 +1505,16 @@ mod tests {
             "voice-share-v3.json",
             "the share claim's answer is the sharer's; conch-voice never shares a screen",
         ),
-        // Voice occupancy (issue #596): how many are in each channel's voice, and who
-        // (issue #1103), for a channel list. The voice client joins one channel it is
+        // Voice occupancy (issue #596): how many are in each channel's voice, who
+        // (issue #1103) and who is sharing (issue #2555), for a channel list. The voice client joins one channel it is
         // told and shows no list.
         ("voice-occupancy-v1.json", "occupancy is for a channel list"),
         (
             "voice-occupancy-v1-people.json",
+            "occupancy is for a channel list",
+        ),
+        (
+            "voice-occupancy-v1-sharing.json",
             "occupancy is for a channel list",
         ),
         (

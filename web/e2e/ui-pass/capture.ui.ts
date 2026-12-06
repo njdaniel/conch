@@ -145,6 +145,14 @@ test('capture the talk and stream flows', async ({ browser }, info) => {
         await voice(alice.page).getByText(/You are sharing your screen/).waitFor({ timeout: 30_000 });
       })) {
         await shoot('sharing', 'alice shares: her own view, and the share offered to the others before they watch.');
+        // The channel list while alice shares (#2555): the people in the
+        // channel's voice, from the occupancy document, on bob's phone
+        // (its Channels view) and in carol's desktop layout.
+        if (await step('phone channels view while alice shares', async () => { await showView(bob.page, 'Channels'); })) {
+          await settle(carol.page, 1500);
+          await shoot('channel-list-sharing', 'The channel list while alice shares: who is in voice, under the channel.', ['bob', 'carol']);
+        }
+        await step('phone back to voice view while alice shares', async () => { await showView(bob.page, 'Voice'); });
         // Watching means decoded frames are arriving, not only that the
         // player is on screen (as 58-call-workspace waits).
         const watchers: string[] = [];

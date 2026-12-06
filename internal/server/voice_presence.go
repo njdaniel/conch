@@ -471,10 +471,15 @@ type voicePoller struct {
 	// read and its choice of close reason. Tests set it; nothing else may.
 	beforeCloseReason func()
 	// occSubs are the occupancy sockets' subscriptions (voice_occupancy.go):
-	// one per viewer, woken when a count may have changed, never by a
-	// transmit flip or a share.
+	// one per viewer, woken when a count, or who is sharing (issue #2555),
+	// may have changed, never by a transmit flip.
 	occSubs map[*voiceOccupancySub]struct{}
-	closed  bool
+	// occSharing is who each channel's occupancy row showed sharing when the
+	// occupancy subscribers were last woken or a presence notification last
+	// looked (notify, notifyOccupancy): channels with nobody sharing are
+	// absent. It decides whether a presence notification wakes them too.
+	occSharing map[int64][]int64
+	closed     bool
 }
 
 func newVoicePoller(s *Server) *voicePoller {
@@ -1440,7 +1445,8 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	// while it was stale. Only a change to who is shown wakes the occupancy
 	// sockets: someone in or out, or one person swapped for another in a
 	// single pass, which keeps the count and changes the ids (issue #1103).
-	// A transmit flip, a share or a reconnection changes neither.
+	// A transmit flip, a share or a reconnection changes neither; a share
+	// starting or ending wakes them through notify (issue #2555).
 	counted := !sameOccupants(old, next, r.stale)
 	// A stale room shown again shows people it hid, even when they are the
 	// same as before the failure and none of the cases above saw a change
@@ -2323,6 +2329,12 @@ func (p *voicePoller) isClosed() bool {
 }
 
 // notify wakes the subscribers of channelID. It never blocks.
+//
+// Every change to what a channel's presence shows comes through here or
+// notifyAll, a share starting or ending included, so this is where the
+// occupancy subscribers learn that who is sharing in the channel changed
+// (issue #2555): they are woken too when it did, and not otherwise, so a
+// transmit flip still wakes none of them.
 func (p *voicePoller) notify(channelID int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2330,6 +2342,9 @@ func (p *voicePoller) notify(channelID int64) {
 		if sub.channelID == channelID {
 			wake(sub)
 		}
+	}
+	if p.occupancySharingChangedLocked(channelID) {
+		p.wakeOccupancyLocked()
 	}
 }
 
@@ -2341,9 +2356,7 @@ func (p *voicePoller) notifyAll() {
 	for sub := range p.subs {
 		wake(sub)
 	}
-	for sub := range p.occSubs {
-		wakeOccupancy(sub)
-	}
+	p.wakeOccupancyLocked()
 }
 
 func wake(sub *voiceSub) {

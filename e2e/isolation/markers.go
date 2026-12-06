@@ -297,7 +297,7 @@ func idLike(key string) bool {
 // is an id of no group's object (a request id), passed over on purpose.
 var idKeys = map[string]string{
 	"channel_id": "channel", "channel_ids": "channel",
-	"principal_id": "principal", "principal_ids": "principal", "author_id": "principal", "created_by": "principal",
+	"principal_id": "principal", "principal_ids": "principal", "sharing_principal_ids": "principal", "author_id": "principal", "created_by": "principal",
 	"requested_by": "principal", "requester_id": "principal", "invited_by": "principal", "sharer_id": "principal",
 	"uploader_id": "principal", "decided_by": "principal", "resolved_by": "principal", "added_by": "principal", "hidden_by": "principal", "disabled_by": "principal",
 	"message_id": "message", "thread_root_id": "message", "root_id": "message", "last_read_id": "message", "reply_to": "message",
