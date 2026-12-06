@@ -3,9 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -312,8 +314,7 @@ func TestChannelSettingsRefusals(t *testing.T) {
 
 // TestCreateChannelV1Creator: the creator of a public or a private channel
 // is its only member, deciding approvals and managing it; the creation is
-// audited with the creator as actor, and a caller without the permission
-// for the visibility asked is refused naming it.
+// audited with the creator as actor.
 func TestCreateChannelV1Creator(t *testing.T) {
 	ctx := context.Background()
 	f := newChannelV1Fixture(t)
@@ -368,26 +369,221 @@ func TestCreateChannelV1Creator(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), `"visibility":"public"`) {
 		t.Errorf("list carries no visibility: %s", rec.Body)
 	}
+}
 
-	// Without the permission for the visibility, refused naming it; the
-	// other visibility still works.
-	doc, err := f.srv.store.Permissions(ctx)
-	if err != nil {
-		t.Fatal(err)
+// The direct API counterpart to #1668 uses the same member credential and
+// a whoami read from before the permissions change.
+func TestCreateChannelByMemberPermissions(t *testing.T) {
+	for _, tt := range []struct {
+		name            string
+		public, private bool
+	}{
+		{"both on", true, true},
+		{"public off", false, true},
+		{"private off", true, false},
+		{"both off", false, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newRestrictedFixture(t, Config{AuthMode: AuthRequired})
+			who := func() schema.WhoAmIResponseV1 {
+				t.Helper()
+				rec := f.do(t, http.MethodGet, "/v1/whoami", f.memberTok, "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("GET whoami = %d %s", rec.Code, rec.Body)
+				}
+				return decodeBody[schema.WhoAmIResponseV1](t, rec)
+			}
+			before := who()
+			if before.Role != schema.RoleMember || before.Owner {
+				t.Fatalf("fixture must be an ordinary member, got role %s owner=%t", before.Role, before.Owner)
+			}
+			choices := []struct {
+				visibility schema.ChannelVisibility
+				perm       schema.Permission
+				granted    bool
+			}{
+				{schema.ChannelPublic, schema.PermCreatePublicChannels, tt.public},
+				{schema.ChannelPrivate, schema.PermCreatePrivateChannels, tt.private},
+			}
+			patch := schema.PutPermissionsRequestV1{Revision: before.PermissionsRevision}
+			for _, c := range choices {
+				if !slices.Contains(before.Permissions, c.perm) {
+					t.Fatalf("the initial member session lacks %s", c.perm)
+				}
+				patch.Changes = append(patch.Changes, schema.PermissionChangeV1{Permission: c.perm, Role: schema.PermissionRoleMember, Granted: c.granted})
+			}
+			if res := f.putPermissions(t, f.rootTok, patch); res.code != http.StatusOK {
+				t.Fatalf("PUT permissions = %d %s", res.code, res.body)
+			}
+			for _, c := range choices {
+				body := createChannelV1Body("member-"+string(c.visibility), c.visibility)
+				if c.granted {
+					if rec := f.do(t, http.MethodPost, "/v1/channels", f.memberTok, body); rec.Code != http.StatusCreated {
+						t.Fatalf("member create %s = %d %s", c.visibility, rec.Code, rec.Body)
+					}
+				} else {
+					assertNoChannelCreation(t, f, func() {
+						rec := f.do(t, http.MethodPost, "/v1/channels", f.memberTok, body)
+						assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodePermissionDenied)
+						if p := permissionOf(t, rec.Body.Bytes()); p != c.perm {
+							t.Errorf("refusal names %s, want %s", p, c.perm)
+						}
+					})
+				}
+				if rec := f.do(t, http.MethodPost, "/v1/channels", f.opTok, createChannelV1Body("operator-"+string(c.visibility), c.visibility)); rec.Code != http.StatusCreated {
+					t.Fatalf("operator create %s = %d %s", c.visibility, rec.Code, rec.Body)
+				}
+			}
+			assertNoChannelCreation(t, f, func() {
+				rec := f.do(t, http.MethodPost, "/v0/channels", f.memberTok, `{"name":"legacy-member"}`)
+				assertErrorBody(t, rec, http.StatusForbidden, "forbidden")
+			})
+			after := who()
+			if (!tt.public || !tt.private) && after.PermissionsRevision <= before.PermissionsRevision {
+				t.Errorf("permissions revision after revocation = %d, want greater than %d", after.PermissionsRevision, before.PermissionsRevision)
+			}
+			for _, c := range choices {
+				if got := slices.Contains(after.Permissions, c.perm); got != c.granted {
+					t.Errorf("fresh whoami has %s = %t, want %t", c.perm, got, c.granted)
+				}
+			}
+		})
 	}
-	if _, err := f.srv.store.PutPermissions(ctx, fmt.Sprintf("principal:%d", f.root.ID), f.root.ID, schema.PutPermissionsRequestV1{
-		Revision: doc.Revision,
-		Changes:  []schema.PermissionChangeV1{{Permission: schema.PermCreatePrivateChannels, Role: schema.PermissionRoleMember, Granted: false}},
-	}, time.Now()); err != nil {
-		t.Fatal(err)
+}
+
+func TestLegacyCreateChannelRechecksManageChannels(t *testing.T) {
+	f := newRestrictedFixture(t, Config{AuthMode: AuthRequired})
+	const body = `{"name":"legacy-operator"}`
+	withhold := &withholdOnRead{
+		t: t, f: f, perms: []schema.Permission{schema.PermManageChannels}, body: strings.NewReader(body),
 	}
-	rec = f.do(t, http.MethodPost, "/v1/channels", f.memberTok, createChannelV1Body("hidden-room", schema.ChannelPrivate))
-	assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodePermissionDenied)
-	if p := permissionOf(t, rec.Body.Bytes()); p != schema.PermCreatePrivateChannels {
-		t.Errorf("refusal names %q, want %q", p, schema.PermCreatePrivateChannels)
+	req := httptest.NewRequest(http.MethodPost, "/v0/channels", withhold)
+	req.Header.Set("Authorization", "Bearer "+f.opTok)
+	assertNoChannelCreation(t, f, func() {
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		if !withhold.done {
+			t.Fatal("the handler never read the body; the race was not run")
+		}
+		assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodePermissionDenied)
+		if p := permissionOf(t, rec.Body.Bytes()); p != schema.PermManageChannels {
+			t.Errorf("refusal names %s, want %s", p, schema.PermManageChannels)
+		}
+	})
+	if rec := f.do(t, http.MethodPost, "/v0/channels", f.rootTok, body); rec.Code != http.StatusCreated {
+		t.Fatalf("owner legacy create = %d %s", rec.Code, rec.Body)
 	}
-	if rec := f.do(t, http.MethodPost, "/v1/channels", f.memberTok, createChannelV1Body("open-room", schema.ChannelPublic)); rec.Code != http.StatusCreated {
-		t.Errorf("public create without create_private_channels = %d %s", rec.Code, rec.Body)
+}
+
+// An administrative grant lets an agent create a legacy private channel
+// through the admin door, without gaining any membership of its own.
+func TestAdminChannelCreationLeavesAgentOutside(t *testing.T) {
+	for _, gated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("approval=%t", gated), func(t *testing.T) {
+			ctx := context.Background()
+			d := newDoorFixture(t, schema.PermManageChannels)
+			const body = `{"name":"agent-made"}`
+			assertErrorBody(t, d.do(t, http.MethodPost, "/v0/channels", d.agentTok, body), http.StatusForbidden, "forbidden")
+			submit := submitBody(schema.AdminActionCreateChannel, nil, body, "prepare a channel for people")
+			var approvalSubject string
+			var rec *httptest.ResponseRecorder
+			if gated {
+				manifest := adminManifest(d, nil, nil, schema.PermManageChannels)
+				manifest.Admin.RequireApproval = []schema.AdminAction{schema.AdminActionCreateChannel}
+				d.putManifest(t, manifest)
+				id := d.submitGated(t, submit)
+				approvalSubject = fmt.Sprintf("approval:%d", id)
+				d.waitNtfy(t, 1, "approval request")
+				if _, err := d.srv.store.ChannelByName(ctx, "agent-made"); !errors.Is(err, store.ErrNotFound) {
+					t.Fatalf("channel lookup before approval = %v, want not found", err)
+				}
+				d.decide(t, id, "run")
+				d.waitNtfy(t, 2, "approval resolution")
+				rec = d.run(t, id, d.agentTok)
+			} else {
+				rec = d.do(t, http.MethodPost, "/v1/admin/actions", d.agentTok, submit)
+			}
+			res := decodeBody[schema.AdminActionResultV1](t, rec)
+			if rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || res.HTTPStatus != http.StatusCreated {
+				t.Fatalf("create via admin door = %d %s", rec.Code, rec.Body)
+			}
+			ch, err := d.srv.store.ChannelByName(ctx, "agent-made")
+			if err != nil || ch.Visibility != schema.ChannelPrivate {
+				t.Fatalf("created channel = %+v, %v, want private", ch, err)
+			}
+			members, err := d.srv.store.ListChannelMembers(ctx, ch.ID)
+			if err != nil || len(members) != 0 {
+				t.Errorf("created channel memberships = %+v, %v, want empty", members, err)
+			}
+			agent := fmt.Sprintf("principal:%d", d.agent.ID)
+			channelSubject := fmt.Sprintf("channel:%d", ch.ID)
+			var chain []string
+			for _, event := range d.audit(t) {
+				if event.Subject == approvalSubject || event.Subject == channelSubject {
+					chain = append(chain, event.Action+" "+event.Actor)
+				}
+			}
+			want := []string{store.AuditChannelCreated + " " + agent}
+			if gated {
+				want = []string{
+					store.AuditApprovalCreated + " " + agent, store.AuditAdminActionRequested + " " + agent, "notify_sent system",
+					fmt.Sprintf("%s principal:%d", store.AuditDecisionCast, d.root.ID), store.AuditApprovalResolved + " system", "notify_sent system",
+					store.AuditChannelCreated + " " + agent, store.AuditAdminActionRan + " " + agent,
+				}
+			}
+			if !slices.Equal(chain, want) {
+				t.Errorf("audit chain = %q, want %q", chain, want)
+			}
+		})
+	}
+	// Review of #2572: a human at the door acts for themself and is the
+	// channel's first member, as on the route.
+	t.Run("human at the door", func(t *testing.T) {
+		ctx := context.Background()
+		d := newDoorFixture(t, schema.PermManageChannels)
+		submit := submitBody(schema.AdminActionCreateChannel, nil, `{"name":"owner-made"}`, "a channel for people")
+		rec := d.do(t, http.MethodPost, "/v1/admin/actions", d.rootTok, submit)
+		res := decodeBody[schema.AdminActionResultV1](t, rec)
+		if rec.Code != http.StatusOK || res.Status != schema.AdminActionRan || res.HTTPStatus != http.StatusCreated {
+			t.Fatalf("owner create via admin door = %d %s", rec.Code, rec.Body)
+		}
+		ch, err := d.srv.store.ChannelByName(ctx, "owner-made")
+		if err != nil {
+			t.Fatal(err)
+		}
+		members, err := d.srv.store.ListChannelMembers(ctx, ch.ID)
+		if err != nil || len(members) != 1 || members[0].PrincipalID != d.root.ID {
+			t.Errorf("owner-made memberships = %+v, %v, want the owner alone", members, err)
+		}
+	})
+}
+
+func assertNoChannelCreation(t *testing.T, f *restrictedFixture, request func()) {
+	t.Helper()
+	ctx := context.Background()
+	counts := func() (channels, memberships int) {
+		t.Helper()
+		rows, err := f.srv.store.ListChannels(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ch := range rows {
+			members, err := f.srv.store.ListChannelMembers(ctx, ch.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			memberships += len(members)
+		}
+		return len(rows), memberships
+	}
+	channels, memberships := counts()
+	created := countAudit(t, f.authFixture, store.AuditChannelCreated)
+	request()
+	if ch, m := counts(); ch != channels || m != memberships {
+		t.Errorf("after refusal, channels/memberships = %d/%d, want %d/%d", ch, m, channels, memberships)
+	}
+	if n := countAudit(t, f.authFixture, store.AuditChannelCreated); n != created {
+		t.Errorf("after refusal, channel_created audit rows = %d, want %d", n, created)
 	}
 }
 

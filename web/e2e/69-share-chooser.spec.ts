@@ -239,7 +239,7 @@ test.describe('the share quality chooser', () => {
         await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
         await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
         // Focused, so bob takes the top layer.
-        await b.page.getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+        await b.page.getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
         await expect(shareView(b.page)).toContainText('alice · LIVE');
         await shareView(b.page).getByRole('button', { name: "Focus alice's screen" }).click();
         const line = voice(a.page).getByRole('status', { name: 'Share quality' });

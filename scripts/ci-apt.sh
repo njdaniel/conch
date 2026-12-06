@@ -249,6 +249,16 @@ ci_apt_cache_done() {
     echo "ci-apt: $(find "$dir" -maxdepth 1 -name '*.deb' | wc -l) .debs to cache, $(du -sh "$dir" | cut -f1)"
 }
 
+# The Linux CI image uses the packages the host jobs hand to ci-apt:
+# deployment checks and .deb packaging in build, display and audio in test.
+ci_apt_image_build_packages() {
+    printf '%s\n' sqlite3 shellcheck dpkg-dev desktop-file-utils
+}
+
+ci_apt_image_test_packages() {
+    printf '%s\n' xvfb xauth gnome-keyring dbus x11-utils pulseaudio pulseaudio-utils
+}
+
 # ci_apt_playwright_deps <browser>...: the playwright-deps command (above).
 # install-deps --dry-run simulates `apt-get install` of the browsers' packages
 # and lists, under "Missing system dependencies (N):", one per line, each
@@ -257,7 +267,13 @@ ci_apt_cache_done() {
 # (another Playwright's output) fails here rather than going on unchecked.
 ci_apt_playwright_deps() {
     local out rc=0 missing pkgs
-    out=$(npx playwright install-deps --dry-run "$@" 2>&1) || rc=$?
+    local -a playwright=(npx playwright)
+    # The image verifies playwright-core before installing from it. The host
+    # jobs already have their version in node_modules from npm ci.
+    if [ -n "${CI_APT_PLAYWRIGHT_CLI:-}" ]; then
+        playwright=(node "$CI_APT_PLAYWRIGHT_CLI")
+    fi
+    out=$("${playwright[@]}" install-deps --dry-run "$@" 2>&1) || rc=$?
     if [ "$rc" -eq 0 ] && grep -qxF 'All system dependencies are installed.' <<<"$out"; then
         echo "ci-apt: Playwright ($*): all system dependencies are installed"
         return 0
@@ -271,7 +287,7 @@ ci_apt_playwright_deps() {
     echo "ci-apt: Playwright ($*) needs: ${pkgs[*]}"
     ci_apt_install --no-install-recommends -- "${pkgs[@]}"
     rc=0
-    out=$(npx playwright install-deps --dry-run "$@" 2>&1) || rc=$?
+    out=$("${playwright[@]}" install-deps --dry-run "$@" 2>&1) || rc=$?
     if [ "$rc" -ne 0 ] || ! grep -qxF 'All system dependencies are installed.' <<<"$out"; then
         printf '%s\n' "$out" >&2
         ci_apt_fail "Playwright ($*) still lacks system dependencies after the install"

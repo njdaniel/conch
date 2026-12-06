@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Guard release and promotion evidence workflows against Actions cache restores
-# (#2356, #2533). Requires jq and yq (the Go or the jq-based version).
+# Guard release, promotion evidence and CI image workflows against Actions
+# cache restores (#2356, #2533, #2519). Requires jq and yq (either version).
 set -euo pipefail
 
 if [ "$#" -gt 1 ]; then
@@ -17,7 +17,8 @@ check_workflow() {
         workflow_json=$(yq '.' <"$workflow")
     fi
 
-    violations=$(jq -r '
+    # shellcheck disable=SC2016 # jq variables
+    violations=$("${JQ:-jq}" -r '
     def action_error($name; $ref; $inputs):
         if $name == "actions/cache" or $name == "actions/cache/restore" or
            $name == "swatinem/rust-cache" then
@@ -35,6 +36,10 @@ check_workflow() {
             else empty end
         elif $name == "golangci/golangci-lint-action" then
             if ($inputs["skip-cache"] | tostring) != "true" then "set skip-cache: true" else empty end
+        elif $name == "actions/download-artifact" then
+            if $inputs | has("run-id") or has("repository") or has("github-token") then
+                "download artifacts from this run only; remove run-id, repository and github-token"
+            else empty end
         elif $name == "actions/checkout" or $name == "actions/upload-artifact" or
              $name == "actions/attest-build-provenance" or $name == "actions/cache/save" then
             empty
@@ -64,4 +69,5 @@ else
     workflows=$(dirname "$0")/../.github/workflows
     check_workflow "$workflows/release.yml"
     check_workflow "$workflows/compat-matrix.yml"
+    check_workflow "$workflows/ci-image.yml"
 fi

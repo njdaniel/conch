@@ -36,7 +36,9 @@ echo "rust-check: dependency gate"
 # would send winit's own messages to the `log` facade this program's logger handles. The
 # features are those of the whole graph (every target), so a change that turns it on fails here.
 echo "rust-check: tracing has no log feature"
-if (cd voice && cargo tree --locked --target all -p conch-voice -e features -i tracing) | grep -q 'tracing feature "log"'; then
+# Read the whole tree and require cargo to succeed before checking for the feature.
+tracing_features=$(cd voice && cargo tree --locked --target all -p conch-voice -e features -i tracing)
+if [[ $tracing_features == *'tracing feature "log"'* ]]; then
     echo "rust-check: FAIL: tracing has its \`log\` feature enabled; winit's messages would reach the log facade (docs/design/windows-desktop.md section 4.6)"
     exit 1
 fi

@@ -117,7 +117,7 @@ test.describe('the voice strip status', () => {
       await joinVoice(b, 'Join voice');
       await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
-      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
       await expect(b.page.getByRole('region', { name: 'Shared screen' })).toContainText('alice · LIVE');
       await voice(a.page).getByRole('button', { name: 'Stop sharing' }).click();
       const notice = b.page.locator('.stage').getByRole('status').filter({ hasText: 'alice stopped sharing.' });
@@ -148,7 +148,7 @@ test.describe('the voice strip status', () => {
       await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
       await showView(b.page, 'Voice');
-      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch' }).tap({ timeout: 30_000 });
+      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch stream' }).tap({ timeout: 30_000 });
       const call = b.page.getByRole('region', { name: 'Video call' });
       await expect(call.locator('label.call-state')).toContainText("Watching alice's screen");
       const head = await call.locator('.call-head').innerText();
@@ -222,7 +222,7 @@ test.describe('the voice strip status', () => {
       await joinVoice(b, 'Join voice');
       await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
-      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
       await expect(b.page.getByRole('region', { name: 'Shared screen' })).toContainText('alice · LIVE');
       await b.page.getByRole('region', { name: 'Video call' }).getByRole('button', { name: 'Compact', exact: true }).click();
       await expect(b.page.getByRole('region', { name: 'Video call' })).toHaveClass(/compact/);
@@ -254,7 +254,7 @@ test.describe('the voice strip status', () => {
       await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
       await showView(b.page, 'Voice');
-      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch' }).tap({ timeout: 30_000 });
+      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch stream' }).tap({ timeout: 30_000 });
       await expect(b.page.getByRole('region', { name: 'Shared screen' })).toContainText('alice · LIVE');
       await showView(b.page, 'Chat');
       await voice(a.page).getByRole('button', { name: 'Stop sharing' }).click();

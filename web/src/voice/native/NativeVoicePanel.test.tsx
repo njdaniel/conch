@@ -754,6 +754,41 @@ describe('NativeVoicePanel', () => {
       return p;
     };
 
+    it('tracks the LIVE badges in the roster and tiles on each room presence frame (#2555)', async () => {
+      const { companion } = companionOf({ watched: new Set([2]) });
+      withCompanion(new Fake(running()), companion);
+      const room = presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:01Z'], [3, '2026-01-01T00:00:02Z']);
+      const sharing = (...principals: number[]): VoicePresenceV2 => ({
+        ...room,
+        rooms: room.rooms.map((r) => ({
+          ...r,
+          participants: r.participants.map((p) => principals.includes(p.principal_id)
+            ? { ...p, sharing: true, share_started_at: '2026-01-01T00:00:03Z' }
+            : p),
+        })),
+      });
+      await frame(room);
+      const list = within(screen.getByRole('list', { name: '3 in voice' }));
+      expect(screen.queryByText('LIVE')).toBeNull();
+
+      sendFrame(sharing(2, 3));
+      for (const name of ['Ada', 'Member 3']) {
+        expect(within(list.getByRole('listitem', { name: `${name}, sharing their screen` })).getByText('LIVE')).toBeTruthy();
+      }
+      for (const name of ['Shared screen', "Member 3's stream"]) {
+        const tile = within(screen.getByRole('region', { name }));
+        expect(tile.getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
+      }
+      expect(screen.getAllByText('LIVE')).toHaveLength(4);
+
+      sendFrame(sharing(3));
+      expect(list.queryByRole('listitem', { name: 'Ada, sharing their screen' })).toBeNull();
+      expect(screen.queryByRole('region', { name: 'Shared screen' })).toBeNull();
+      expect(screen.getAllByText('LIVE')).toHaveLength(2);
+      sendFrame(room);
+      expect(screen.queryByText('LIVE')).toBeNull();
+    });
+
     it('offers no share where the bridge has no companion', async () => {
       withCompanion(new Fake(running()), null);
       await frame(presence([1, '2026-01-01T00:00:00Z']));

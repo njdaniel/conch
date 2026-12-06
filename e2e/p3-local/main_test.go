@@ -509,6 +509,23 @@ func TestRunWithoutKeep(t *testing.T) {
 	}
 }
 
+func TestP3Reactions(t *testing.T) {
+	s := newScratch(t)
+	cmd := s.command()
+	cmd.Env = append(cmd.Env, "CONCH_P3_ROWS=P3-02,P3-16")
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("p3-local: %v\n%s", err, runOutput(string(out), string(exit.Stderr)))
+		}
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "ok  P3-16 ") {
+		t.Fatalf("P3-16 did not pass\n%s", runOutputTail(string(out)))
+	}
+}
+
 // ----------------------------------------------------------------- reset
 
 func TestResetRefusesForeignDirectories(t *testing.T) {

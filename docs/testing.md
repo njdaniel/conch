@@ -593,3 +593,26 @@ says so (CLAUDE.md, rule 6): never skip or delete a failing test silently.
   through the world's secret list. No secrets are printed to a log.
 - Each LiveKit container is labelled with the run (`VOICE_CHECK_RUN`), and an
   `if: always()` step removes only that run's containers.
+
+## Linux CI image
+
+The publisher in `.github/workflows/ci-image.yml` builds the Linux x64 CI image
+from a pinned Ubuntu 24.04 base. The `build` target contains packaging and voice
+tools and the checked Electron zip. The publisher produces one image from the
+`test` target, which adds Playwright's Chromium and Firefox, Xvfb and PulseAudio.
+All direct downloads, including the browsers, are pinned by SHA-256. Ubuntu
+packages are verified against signed apt metadata. PR B will use this same
+image for CI and release `desktop-deb`, so one attested subject covers both.
+
+The build log prints each target's inventory from
+`/usr/local/share/conch-ci/package-manifest.tsv`.
+The publisher records the attested digest, source commit and run ID. The first
+build requires Nick's reviewed digests for the placeholders in `ci/image/pins.sh`.
+The `sha-<commit>` and `weekly-<date>` tags help browse the package.
+
+After the first push, Nick sets `ghcr.io/njdaniel/conch-ci-linux` to public,
+links it only to `njdaniel/conch` and grants that repository's Actions access
+the **Write** role. The lock and its consumers arrive in PR B. To rotate the
+digest, open a reviewed PR updating `ci/image.lock` with the publisher's
+record and include the manifest diff against the old digest. CI tests the
+proposed digest before merge. Keep digests named by published releases.

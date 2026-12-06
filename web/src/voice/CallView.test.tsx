@@ -249,9 +249,9 @@ describe('the call view', () => {
     const client = newClient();
     render(<VoicePanel voice={control(inVoice({ viewing: true }), { kind: 'presence', presence: doc }, client)} viewer={7} people={people} viewed="general" onOpen={() => undefined} />);
     const call = screen.getByRole('region', { name: 'Video call' });
-    const labels = () => within(call).getAllByRole('listitem').map((li) => li.querySelector('figcaption')?.textContent ?? li.querySelector('.share-title')?.textContent);
+    const labels = () => within(call).getAllByRole('listitem').map((li) => li.querySelector('.call-person-name')?.textContent ?? li.querySelector('.share-title')?.textContent);
     expect(labels()).toEqual(['member-1', 'member-2', 'You', 'member-2 · LIVE', 'member-1 · LIVE · 720p · 15 fps']);
-    expect(within(call).getAllByRole('button', { name: 'Watch' })).toHaveLength(2);
+    expect(within(call).getAllByRole('button', { name: 'Watch stream' })).toHaveLength(2);
     fireEvent.click(within(call).getByRole('button', { name: 'Hide non-video participants' }));
     expect(labels()).toEqual(['member-1', 'member-2 · LIVE', 'member-1 · LIVE · 720p · 15 fps']);
   });
@@ -261,7 +261,7 @@ describe('the call view', () => {
     const own = screen.getByRole('region', { name: 'Your stream' });
     expect(own.textContent).toContain('You · LIVE');
     expect(within(own).getByRole('button', { name: 'Stop sharing' })).toBeTruthy();
-    expect(within(own).queryByRole('button', { name: 'Watch' })).toBeNull();
+    expect(within(own).queryByRole('button', { name: 'Watch stream' })).toBeNull();
   });
 
   it('streams share the nine-tile budget without being dropped', () => {
@@ -357,7 +357,7 @@ const callRegion = () => screen.getByRole('region', { name: 'Video call' });
 const itemOf = (name: string): HTMLElement => {
   const li = within(callRegion())
     .getAllByRole('listitem')
-    .find((x) => x.querySelector('figcaption')?.textContent === name);
+    .find((x) => x.querySelector('.call-person-name')?.textContent === name);
   if (li === undefined) throw new Error(`no tile for ${name}`);
   return li;
 };
@@ -393,7 +393,7 @@ describe('the call view in a small group', () => {
     expect(within(itemOf('member-2')).queryByRole('button')).toBeNull();
     // The video keeps its own label, and the name is visible text.
     expect(within(itemOf('member-1')).getByLabelText("member-1's camera")).toBeInstanceOf(HTMLVideoElement);
-    expect(within(itemOf('member-1')).getByText('member-1').tagName).toBe('FIGCAPTION');
+    expect(within(itemOf('member-1')).getByText('member-1').closest('figcaption')).not.toBeNull();
   });
 
   it('a click enlarges a tile, the rest go in a strip, and focus moves to it; Escape returns, focus on the tile it came from', () => {
@@ -780,9 +780,9 @@ describe('stream tiles in the call view', () => {
     redraw(inVoice({ viewing: true, watched: new Set<number>() }));
     expect(within(callRegion()).queryByRole('region', { name: 'Shared screen' })).toBeNull();
     expect(within(callRegion()).getByRole('region', { name: "member-2's stream" }).textContent).toContain('LIVE');
-    expect(within(callRegion()).getByRole('button', { name: 'Watch' })).toBeTruthy();
+    expect(within(callRegion()).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
     // Focus, gone with Stop watching, is on the card's Watch.
-    expect(document.activeElement).toBe(within(callRegion()).getByRole('button', { name: 'Watch' }));
+    expect(document.activeElement).toBe(within(callRegion()).getByRole('button', { name: 'Watch stream' }));
   });
 
   it('Escape returns from a focused stream, and the focused stream ending returns to the grid', () => {
@@ -866,7 +866,7 @@ describe('focus on a phone', () => {
   it('Watch focuses the stream, and Back to grid returns to the grid with it still watched', () => {
     widthOf(true);
     const { client } = panel(inVoice(), { sharer: 9 });
-    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Watch' }));
+    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Watch stream' }));
     expect(client.snapshot().focusedShare).toBe(9);
     const share = within(callRegion()).getByRole('region', { name: 'Shared screen' });
     expect(share.closest('li')?.className).toBe('call-share main');
@@ -882,7 +882,7 @@ describe('focus on a phone', () => {
   it('Watch focuses the stream and moves keyboard focus onto its stage, and Escape from there returns to the grid', () => {
     widthOf(true);
     const { client } = panel(inVoice(), { sharer: 9 });
-    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Watch' }));
+    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Watch stream' }));
     const share = within(callRegion()).getByRole('region', { name: 'Shared screen' });
     expect(share.closest('li')?.className).toBe('call-share main');
     // The Watch pressed went with the still card: focus is on the stage, so
@@ -927,7 +927,7 @@ describe('focus when a stream is let go', () => {
     expect(share.closest('li')?.className).toBe('call-share main');
     fireEvent.click(within(share).getByRole('button', { name: 'Stop watching' }));
     expect(listClass()).not.toBe('call-grid focus');
-    const watch = within(within(callRegion()).getByRole('region', { name: "member-2's stream" })).getByRole('button', { name: 'Watch' });
+    const watch = within(within(callRegion()).getByRole('region', { name: "member-2's stream" })).getByRole('button', { name: 'Watch stream' });
     expect(document.activeElement).toBe(watch);
   });
 
@@ -946,7 +946,7 @@ describe('focus when a stream is let go', () => {
     Object.assign(eight, { sharing: true, share_started_at: '2026-10-16T00:01:00.000Z' });
     view.rerender(<Live state={state} snapshot={{ kind: 'presence', presence: eightOnly }} client={client} allowed />);
     expect(screen.queryByRole('region', { name: "member-2's stream" })).toBeNull();
-    expect(document.activeElement).toBe(within(screen.getByRole('region', { name: "member-1's stream" })).getByRole('button', { name: 'Watch' }));
+    expect(document.activeElement).toBe(within(screen.getByRole('region', { name: "member-1's stream" })).getByRole('button', { name: 'Watch stream' }));
   });
 });
 

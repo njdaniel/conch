@@ -28,6 +28,75 @@ func rdr(p Principal) Reader { return Reader{PrincipalID: p.ID, Scoped: true} }
 
 var reactionNow = func() time.Time { return time.Now() }
 
+func TestReactionSnapshotOrdering(t *testing.T) {
+	for _, batch := range []bool{false, true} {
+		name := "single"
+		if batch {
+			name = "batch"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newBoundFixture(t)
+			ctx := t.Context()
+			// The old snapshot and the mutation can fall in the same wire millisecond.
+			at := time.Date(2026, time.November, 6, 12, 0, 0, 0, time.UTC)
+			now := func() time.Time { return at }
+			pinned := make(chan struct{})
+			resume := make(chan struct{})
+			var before ReactionSummary
+			var readErr error
+			readDone := make(chan struct{})
+			go func() {
+				defer close(readDone)
+				pause := func() time.Time {
+					close(pinned)
+					<-resume
+					return at
+				}
+				if batch {
+					var sums []ReactionSummary
+					sums, readErr = f.s.ReactionSummariesOf(ctx, f.ch.ID, rdr(f.bob), []int64{f.postWide}, pause)
+					if len(sums) == 1 {
+						before = sums[0]
+					}
+				} else {
+					before, readErr = f.s.ReactionSummaryOf(ctx, f.ch.ID, rdr(f.bob), f.postWide, pause)
+				}
+			}()
+			select {
+			case <-pinned:
+			case <-readDone:
+				t.Fatalf("read ended before taking its snapshot: %v", readErr)
+			}
+
+			var write ReactionChange
+			var writeErr error
+			writeStarted, writeDone := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(writeDone)
+				close(writeStarted)
+				write, writeErr = f.s.SetReaction(ctx, f.ch.ID, rdr(f.alice), f.postWide, thumbs, now)
+			}()
+			<-writeStarted
+			close(resume)
+			<-readDone
+			<-writeDone
+			if readErr != nil || before.MessageID != f.postWide || len(before.Reactions) != 0 {
+				t.Fatalf("old snapshot = %+v, error %v", before, readErr)
+			}
+			if writeErr != nil || !write.Changed {
+				t.Fatalf("write = %+v, error %v", write, writeErr)
+			}
+			after, err := f.s.ReactionSummaryOf(ctx, f.ch.ID, rdr(f.bob), f.postWide, now)
+			if err != nil || len(after.Reactions) != 1 || after.Reactions[0].Count != 1 {
+				t.Fatalf("new snapshot = %+v, error %v", after, err)
+			}
+			if !before.AsOf.Before(write.Summary.AsOf) || after.AsOf.Before(write.Summary.AsOf) {
+				t.Fatalf("snapshot timestamps out of order: before %s, write %s, after %s", before.AsOf, write.Summary.AsOf, after.AsOf)
+			}
+		})
+	}
+}
+
 // rkey canonicalizes s, failing the test for a string that is not an emoji.
 func rkey(t *testing.T, s string) string {
 	t.Helper()

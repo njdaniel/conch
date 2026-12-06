@@ -10,6 +10,7 @@ import { emptyArrangement, expandGroup, layoutOf, moveToGroup, moveWithin, toggl
 import type { ChannelV0 } from './schema/channel';
 import { badgeText } from './useReadState';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
+import { LiveBadge, sharingLabel } from './voice/LiveBadge';
 
 // How many people a channel lists in voice before folding the rest into
 // "+M more" (issue #1103).
@@ -62,41 +63,65 @@ export function voiceName(id: number, viewer: number, names: ReadonlyMap<number,
   return names.get(id) ?? `Member ${String(id)}`;
 }
 
+// voiceOrder is the order a channel lists the people in its voice: those
+// sharing a screen first (issue #2555), so that a share is never folded into
+// "+M more", then everyone else; each group in the server's order (ascending
+// id).
+export function voiceOrder(people: readonly number[], sharing: readonly number[]): readonly number[] {
+  if (sharing.length === 0) return people;
+  return [...people.filter((id) => sharing.includes(id)), ...people.filter((id) => !sharing.includes(id))];
+}
+
 // Who is in a channel's voice (issue #1103), nested under its row: a list
 // named for the channel, one row a person, up to shownInVoice of them and
-// then "+M more". Each row opens the channel, as the channel's own button
-// does on a single click. The rows are
-// outside the tab order, since the channel's button, which is in it, does
+// then "+M more". Someone sharing a screen (issue #2555) is listed first and
+// carries the voice panel's LIVE pill, and their row's name says "sharing
+// their screen", so the pill's colour is never the only sign. Each row opens
+// the channel, as the channel's own button does on a single click. The rows
+// are outside the tab order, since the channel's button, which is in it, does
 // what they do; they are read as text under the channel. No speaking,
 // muted or deafened state: that is the voice bar's, for the room joined.
 function VoicePeople({
   channel,
   people,
+  sharing,
   names,
   viewer,
   onOpen,
 }: {
   readonly channel: ChannelV0;
   readonly people: readonly number[];
+  readonly sharing: readonly number[];
   readonly names: ReadonlyMap<number, string>;
   readonly viewer: number;
   readonly onOpen: (name: string) => void;
 }) {
   if (people.length === 0) return null;
-  const shown = people.slice(0, shownInVoice);
+  const shown = voiceOrder(people, sharing).slice(0, shownInVoice);
   const more = people.length - shown.length;
   const open = () => {
     onOpen(channel.name);
   };
   return (
     <ul className="in-voice-people" aria-label={`In voice in #${channel.name}`}>
-      {shown.map((id) => (
-        <li key={id}>
-          <button type="button" tabIndex={-1} onClick={open}>
-            {voiceName(id, viewer, names)}
-          </button>
-        </li>
-      ))}
+      {shown.map((id) => {
+        const name = voiceName(id, viewer, names);
+        const live = sharing.includes(id);
+        return (
+          <li key={id} className={live ? 'live' : undefined}>
+            <button type="button" tabIndex={-1} onClick={open} aria-label={live ? `${name}, ${sharingLabel}` : undefined}>
+              {live ? (
+                <span className="live-name">
+                  <span>{name}</span>
+                  <LiveBadge named />
+                </span>
+              ) : (
+                name
+              )}
+            </button>
+          </li>
+        );
+      })}
       {more > 0 ? (
         <li className="more">
           <button type="button" tabIndex={-1} onClick={open}>
@@ -470,7 +495,7 @@ function ChannelRow({
         <ActionsMenu label={`Actions for ${channel.name}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
       )}
       {voiced?.people === null || voiced?.people === undefined ? null : (
-        <VoicePeople channel={channel} people={voiced.people} names={voiceNames} viewer={viewer} onOpen={onOpen} />
+        <VoicePeople channel={channel} people={voiced.people} sharing={voiced.sharing ?? []} names={voiceNames} viewer={viewer} onOpen={onOpen} />
       )}
       {renaming && mayRename && renderRename !== undefined
         ? renderRename(channel, () => {

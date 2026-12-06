@@ -85,6 +85,22 @@ func (r record) timestamp() (time.Time, bool) {
 	return stamp, true
 }
 
+// The same-host instance name is reserved for staging. The deployment journal
+// projects its class as the evidence environment, even on a production host.
+// Production inventory and seed records also need this check because neither
+// can legitimately identify a staging target.
+func rejectStagingProductionTargets(records []record) error {
+	for _, r := range records {
+		d := r.doc
+		if (d.Instance != nil && d.Instance.Instance == "staging") ||
+			(d.Baseline != nil && d.Baseline.Instance == "staging") ||
+			(d.Deployment != nil && d.Deployment.Instance == "staging" && d.Deployment.Environment != "staging") {
+			return fmt.Errorf("%q identifies the reserved staging instance as a production target", r.file)
+		}
+	}
+	return nil
+}
+
 func reviewedRecords(git runner, main, scope string, history []reviewCommit, fetchedAt time.Time, out io.Writer) ([]reviewedRecord, error) {
 	seen := make(map[string]reviewCommit)
 	for _, commit := range history {
@@ -99,6 +115,11 @@ func reviewedRecords(git runner, main, scope string, history []reviewCommit, fet
 		}
 	}
 	records, err := readRecords(git, main, scope)
+	if targetErr := rejectStagingProductionTargets(records); targetErr != nil {
+		// Reject the current inventory and candidate. For a prior directory,
+		// the fallback scopes unknown baselines to its production names.
+		return nil, evidenceDefect{targetErr}
+	}
 	if err != nil {
 		return nil, err
 	}
