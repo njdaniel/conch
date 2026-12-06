@@ -1017,9 +1017,10 @@ func initializePermissions(ctx context.Context, tx *sql.Tx) error {
 // auditLinkSuspensionsTx writes, for a write that takes the document from
 // before to after, one audit row per link whose maker's standing it
 // changes (design §7.5, §8.5): invite_suspended or invite_resumed for each
-// open personal invite whose maker's make_member_links flips, and
-// sign_in_link_suspended or sign_in_link_resumed for each live sign-in,
-// reset or enrolment link whose maker's act_as_members flips. Actor system,
+// open v2 member link or legacy personal invite whose maker's
+// make_member_links flips, and sign_in_link_suspended or sign_in_link_resumed
+// for each live sign-in, reset or enrolment link whose maker's
+// act_as_members flips. Actor system,
 // subject the link, detail reason=permission. Nothing is closed: the links
 // are judged again at every preview and redemption (makerRightsTx,
 // makerMayActAsTx), and these rows say when that judgement changed. A link
@@ -1050,8 +1051,8 @@ func auditLinkSuspensionsTx(ctx context.Context, tx execer, before, after permis
 	}
 	invites, err := collect(
 		`SELECT id, created_by FROM invites
-		 WHERE kind = ? AND closed_at IS NULL AND expires_at > ? AND (max_uses IS NULL OR uses < max_uses)
-		 ORDER BY id`, string(schema.InviteKindPersonal), now.UnixMilli())
+		 WHERE (kind = ? OR link = ?) AND closed_at IS NULL AND expires_at > ? AND (max_uses IS NULL OR uses < max_uses)
+		 ORDER BY id`, string(schema.InviteKindPersonal), linkMember, now.UnixMilli())
 	if err != nil {
 		return err
 	}

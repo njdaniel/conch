@@ -17,15 +17,16 @@ import (
 // Issue #1016 (ADR-014 A4, design §7.3, §7.5, §8.5): a role-level change of
 // make_member_links or act_as_members suspends the links of the makers it
 // affects, rather than closing them, and each change writes one audit row per
-// link. The per-person may_invite brake keeps its close-on-off rule.
+// link. This includes v2 member links and legacy personal invites (#2573).
+// The per-person may_invite brake keeps its close-on-off rule.
 
-// auditRowsFor lists the audit rows of action, each as "actor subject detail".
+// auditRowsFor lists the audit events for an action.
 func auditRowsFor(t *testing.T, f *authFixture, action string) []store.AuditEvent {
 	t.Helper()
 	return auditRows(t, f, action)
 }
 
-// subjects are the subjects of rows, sorted.
+// subjects maps each audit subject to its actor and detail.
 func subjects(rows []store.AuditEvent) map[string]string {
 	out := map[string]string{}
 	for _, e := range rows {
@@ -35,6 +36,20 @@ func subjects(rows []store.AuditEvent) map[string]string {
 }
 
 func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		v2   bool
+	}{
+		{"legacy personal invites", false},
+		{"v2 member links", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			testRoleChangeSuspendsMemberLinks(t, tt.v2)
+		})
+	}
+}
+
+func testRoleChangeSuspendsMemberLinks(t *testing.T, v2 bool) {
 	ctx := context.Background()
 	f := newRestrictedFixture(t, Config{AuthMode: AuthRequired})
 	now := time.Now()
@@ -42,22 +57,40 @@ func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
 	if _, err := f.srv.store.SetMayInvite(ctx, owner, f.member.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	mk := func(maker store.Principal) (id int64, hash string) {
+	mk := func(maker store.Principal, maxUses *int64) (id int64, hash string) {
 		t.Helper()
-		inv, err := f.srv.store.CreateInvite(ctx, fmt.Sprintf("principal:%d", maker.ID), maker.ID,
+		actor := fmt.Sprintf("principal:%d", maker.ID)
+		if v2 {
+			inv, err := f.srv.store.CreateMemberLink(ctx, actor, maker.ID,
+				schema.CreateInviteRequestV2{Kind: schema.InviteKindMember, MaxUses: maxUses}, store.InviteOptions{}, now)
+			if err != nil {
+				t.Fatalf("%s makes a member link: %v", maker.Name, err)
+			}
+			return inv.Invite.ID, store.HashInviteCode(inv.Code)
+		}
+		inv, err := f.srv.store.CreateInvite(ctx, actor, maker.ID,
 			schema.CreateInviteRequestV1{Kind: schema.InviteKindPersonal, Channels: []string{"channel-b"}}, store.InviteOptions{}, now)
 		if err != nil {
 			t.Fatalf("%s makes a link: %v", maker.Name, err)
 		}
 		return inv.Invite.ID, store.HashInviteCode(inv.Code)
 	}
-	a, hashA := mk(f.member)
-	b, hashB := mk(f.member)
-	closed, _ := mk(f.member)
+	a, hashA := mk(f.member, nil)
+	b, hashB := mk(f.member, nil)
+	closed, _ := mk(f.member, nil)
 	if _, err := f.srv.store.CloseInvite(ctx, owner, f.root.ID, closed, now); err != nil {
 		t.Fatal(err)
 	}
-	opLink, hashOp := mk(f.op)
+	// Backdate a link to exercise expiry without waiting for the clock.
+	expired, _ := mk(f.member, nil)
+	legacyExec(t, f.srv, "UPDATE invites SET created_at = ?, expires_at = ? WHERE id = ?",
+		now.Add(-time.Hour).UnixMilli(), now.Add(-time.Minute).UnixMilli(), expired)
+	one := int64(1)
+	_, hashUsed := mk(f.member, &one)
+	if _, err := f.srv.store.RedeemInvite(ctx, hashUsed, "first-joiner", now); err != nil {
+		t.Fatalf("spend the only use of a link: %v", err)
+	}
+	_, hashOp := mk(f.op, nil)
 	subj := func(id int64) string { return fmt.Sprintf("invite:%d", id) }
 
 	put := func(granted bool) {
@@ -72,6 +105,19 @@ func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
 		_, err := f.srv.store.PreviewInvite(ctx, hash, now)
 		return err
 	}
+	checkAudit := func(action string) {
+		t.Helper()
+		events := auditRowsFor(t, f.authFixture, action)
+		rows := subjects(events)
+		if len(events) != 2 || rows[subj(a)] == "" || rows[subj(b)] == "" {
+			t.Errorf("%s: got %d rows %v, want one each for %s and %s", action, len(events), rows, subj(a), subj(b))
+		}
+		for _, e := range events {
+			if e.Actor != "system" || !strings.Contains(e.Detail, "reason=permission") {
+				t.Errorf("%s for %s: actor %q and detail %q, want system and reason=permission", action, e.Subject, e.Actor, e.Detail)
+			}
+		}
+	}
 
 	put(false)
 	for _, h := range []string{hashA, hashB} {
@@ -85,23 +131,10 @@ func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
 	if err := usable(hashOp); err != nil {
 		t.Errorf("an operator's link, whose cell is on, = %v, want usable", err)
 	}
-	rows := subjects(auditRowsFor(t, f.authFixture, "invite_suspended"))
-	if len(rows) != 2 || rows[subj(a)] == "" || rows[subj(b)] == "" {
-		t.Fatalf("invite_suspended rows = %v, want one each for %s and %s", rows, subj(a), subj(b))
-	}
-	for s, r := range rows {
-		if !strings.HasPrefix(r, "system ") || !strings.Contains(r, "reason=permission") {
-			t.Errorf("%s: row %q, want actor system and reason=permission", s, r)
-		}
-	}
-	if _, ok := rows[subj(opLink)]; ok {
-		t.Error("an operator's link was suspended by a member-column change")
-	}
-	if _, ok := rows[subj(closed)]; ok {
-		t.Error("a closed link was suspended")
-	}
-	// Nothing is closed.
-	if n := len(auditRowsFor(t, f.authFixture, "invite_closed")); n != 1 {
+	// Only the two open links made by the member change standing.
+	checkAudit(store.AuditInviteSuspended)
+	// No links close during suspension.
+	if n := len(auditRowsFor(t, f.authFixture, store.AuditInviteClosed)); n != 1 {
 		t.Errorf("%d invite_closed rows, want 1 (the one closed by hand)", n)
 	}
 
@@ -110,27 +143,16 @@ func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
 		{Permission: schema.PermCreatePrivateChannels, Role: schema.PermissionRoleMember, Granted: false}}}); res.code != http.StatusOK {
 		t.Fatalf("PUT: %d %s", res.code, res.body)
 	}
-	if n := len(auditRowsFor(t, f.authFixture, "invite_suspended")); n != 2 {
+	if n := len(auditRowsFor(t, f.authFixture, store.AuditInviteSuspended)); n != 2 {
 		t.Errorf("%d invite_suspended rows after an unrelated change, want 2", n)
 	}
 
 	put(true)
-	resumed := subjects(auditRowsFor(t, f.authFixture, "invite_resumed"))
-	if len(resumed) != 2 || resumed[subj(a)] == "" || resumed[subj(b)] == "" {
-		t.Fatalf("invite_resumed rows = %v, want one each for %s and %s", resumed, subj(a), subj(b))
-	}
-	for s, r := range resumed {
-		if !strings.HasPrefix(r, "system ") || !strings.Contains(r, "reason=permission") {
-			t.Errorf("%s: row %q, want actor system and reason=permission", s, r)
-		}
-	}
+	checkAudit(store.AuditInviteResumed)
 	for _, h := range []string{hashA, hashB} {
 		if err := usable(h); err != nil {
 			t.Errorf("preview after the permission returned = %v, want usable", err)
 		}
-	}
-	if _, ok := subjects(auditRowsFor(t, f.authFixture, "invite_resumed"))[subj(closed)]; ok {
-		t.Error("a closed link was resumed")
 	}
 
 	// The per-person brake is not the permission: turning it off closes the
@@ -143,7 +165,7 @@ func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
 			t.Errorf("preview after the brake closed the link = %v, want invalid", err)
 		}
 	}
-	if n := len(auditRowsFor(t, f.authFixture, "invite_closed")); n != 3 {
+	if n := len(auditRowsFor(t, f.authFixture, store.AuditInviteClosed)); n != 3 {
 		t.Errorf("%d invite_closed rows, want 3 (the hand-closed link and the brake's two)", n)
 	}
 	if _, err := f.srv.store.SetMayInvite(ctx, owner, f.member.ID, true); err != nil {
@@ -152,7 +174,7 @@ func TestRoleChangeSuspendsMemberLinks(t *testing.T) {
 	if err := usable(hashA); !errors.Is(err, store.ErrInviteInvalid) {
 		t.Errorf("a link the brake closed, after the brake came back = %v, want still invalid", err)
 	}
-	if n := len(auditRowsFor(t, f.authFixture, "invite_resumed")); n != 2 {
+	if n := len(auditRowsFor(t, f.authFixture, store.AuditInviteResumed)); n != 2 {
 		t.Errorf("%d invite_resumed rows after the brake came back, want 2: closing is not suspending", n)
 	}
 }
