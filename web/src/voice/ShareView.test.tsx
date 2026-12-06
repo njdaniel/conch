@@ -355,6 +355,23 @@ describe('live previews', () => {
     expect(t.room.previews.at(-1)).toEqual([8, 10, 11, 12]);
   });
 
+  // Review of #2556: a new room judges every share afresh, so the last
+  // room's word that a share had no preview layer is not kept.
+  it('forgets which shares had no preview layer when the room is replaced', async () => {
+    const t = await joined(sharing(5));
+    act(() => { t.room.events?.onPreviewUnavailable?.(9, true); });
+    expect(t.room.previews.at(-1)).toEqual([8, 10, 11, 12]);
+    act(() => { t.room.events?.onDisconnected('room_deleted'); });
+    await act(settle);
+    act(() => { t.clock.advance(60_000); });
+    await act(settle);
+    const next = t.rooms[1];
+    if (next === undefined) throw new Error('no second room');
+    expect(t.client.snapshot().previewUnavailable).toEqual(new Set());
+    // Back on the panel's plan: the first four, 9 among them again.
+    expect([...(next.previews.at(-1) ?? [])].sort((x, y) => x - y)).toEqual([8, 9, 10, 11]);
+  });
+
   it('stops every preview while the page is hidden', async () => {
     let hidden = false;
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });

@@ -228,6 +228,8 @@ interface StubRemotePub {
   setVideoDimensions?: (dimensions: { width: number; height: number }) => void;
   // The SDK's requestedMaxQuality ?? HIGH: what the publication is capped at.
   videoQuality?: number;
+  // The track it carries, once subscribed.
+  track?: unknown;
   // The simulcast layers LiveKit lists for it (issue #2556).
   trackInfo?: { codecs: { layers: { quality: number; width: number; height: number }[] }[]; layers: { quality: number; width: number; height: number }[] };
 }
@@ -1968,6 +1970,30 @@ describe('the watch view', () => {
       room.setWatches(new Set([8]), null);
       expect(eight.screen.videoQuality).toBe(1);
       expect(layers()).toEqual(['quality screen_share 0', 'dimensions screen_share 7680x4320', 'quality screen_share 1']);
+    });
+
+    // Review of #2556: a small watched tile alone would be sent the preview
+    // layer; its stream is held at the layer above it (previewLayer.test.ts
+    // checks what the SDK then sends).
+    it('holds a watched stream in its tile at or above the layer above the preview, and lets go with the tile', async () => {
+      const eight = sharer('p8', withPreview);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setWatches(new Set([8]), null);
+      const observed: { width: () => number; height: () => number; visible: boolean }[] = [];
+      const stopped: unknown[] = [];
+      const picture = {
+        source: 'screen_share', kind: 'video', sid: eight.screen.trackSid, isAdaptiveStream: true,
+        observeElementInfo: (info: { width: () => number; height: () => number; visible: boolean }) => { observed.push(info); },
+        stopObservingElementInfo: (info: unknown) => { stopped.push(info); },
+        attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn(),
+      };
+      eight.screen.track = picture;
+      room.attachStream(8, { video: document.createElement('video'), audio: document.createElement('audio') });
+      state.handlers.get('ts')?.(picture, eight.screen, { identity: 'p8' });
+      expect(observed.map((i) => [i.width(), i.height(), i.visible])).toEqual([[1280, 720, false]]);
+      room.attachStream(8, null);
+      expect(stopped).toEqual(observed);
     });
 
     it("plays a preview's picture into its element, and never its sound", async () => {

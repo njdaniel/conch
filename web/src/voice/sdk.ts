@@ -1008,12 +1008,15 @@ function layersOf(pub: RemoteTrackPublication): readonly Layer[] | undefined {
 }
 
 // The size a preview's element reports to adaptive stream (issue #2556):
-// smaller than any layer, so whatever the tile's size the server sends the
-// lowest, the preview layer. Not the element's own size: the SDK sends that in
-// place of the LOW the adapter asks for whenever its area is the smaller, and
-// the server chooses a layer by its height, so a tile taller than the preview
-// layer (a wide share's is 320×80) would be sent the 720p layer.
-const previewReported = 1;
+// none. Not the element's own size: the SDK sends that in place of the LOW
+// the adapter asks for whenever its area is the smaller, and the server
+// chooses a layer by its height, so a tile taller than the preview layer (a
+// wide share's is 320×80) would be sent the 720p layer. Nor any small size:
+// the server takes a layer for a size by the heights of the layers, and of
+// two layers of one height takes the higher. A size of nothing is sent as a
+// width of 0, and for that the server takes the quality asked, LOW (LiveKit
+// v1.13.7, subscribedtrack.go applySettings).
+const previewReported = 0;
 
 // adaptive is a picture under adaptive stream, whose elements the SDK sizes.
 const adaptive = (track: RemoteTrack): track is RemoteVideoTrack => 'observeElementInfo' in track && (track as RemoteVideoTrack).isAdaptiveStream;
@@ -1021,8 +1024,7 @@ const adaptive = (track: RemoteTrack): track is RemoteVideoTrack => 'observeElem
 // playPreview plays a share's picture into a preview's element, and answers
 // how to stop. Not the SDK's attach(): that observes the element itself for
 // adaptive stream, whose size would raise the layer (previewReported). The
-// track is observed through an element of fixed, tiny size instead, always
-// visible: a preview off screen or in a hidden page is not paused but let go
+// track is observed through a stand-in of no size instead, always visible: a preview off screen or in a hidden page is not paused but let go
 // altogether (StreamPreview). Only the picture: the element is muted.
 export function playPreview(track: RemoteTrack, el: HTMLVideoElement): () => void {
   el.muted = true;
@@ -1045,6 +1047,41 @@ export function playPreview(track: RemoteTrack, el: HTMLVideoElement): () => voi
   };
 }
 
+// floorOf is the smallest layer a watched stream may be sent (issue #2556):
+// the one above the preview layer, 720p where the share has it, else the
+// top. A watched stream is never the preview layer's 5 fps, however small its
+// tile. A share without a preview layer (an older client's, whose lowest is
+// 720p) has no floor.
+export function floorOf(layers: readonly Layer[] | undefined): Track.Dimensions | null {
+  if (layers === undefined || !offersPreview(layers)) return null;
+  const above = [...layers].sort((a, b) => a.quality - b.quality)[1];
+  return above === undefined ? null : { width: above.width, height: above.height };
+}
+
+// holdFloor keeps a watched stream at or above its floor: adaptive stream
+// sizes a picture by its largest element, and asks the server for that size
+// when it is smaller than the layer asked for, so a small tile alone would be
+// sent the preview layer. A stand-in the floor's size, scaled as the SDK
+// scales its elements (pixelDensity), sits beside the stream's elements; it
+// is never visible, so whether the stream is paused stays theirs. Answers how
+// to let go.
+export function holdFloor(track: RemoteTrack, floor: Track.Dimensions | null): () => void {
+  if (floor === null || !adaptive(track)) return () => undefined;
+  const density = pixelDensity();
+  const stand: ElementInfo = {
+    element: {},
+    width: () => floor.width / density,
+    height: () => floor.height / density,
+    visible: false,
+    pictureInPicture: false,
+    visibilityChangedAt: 0,
+    observe: () => undefined,
+    stopObserving: () => undefined,
+  };
+  track.observeElementInfo(stand);
+  return () => { track.stopObservingElementInfo(stand); };
+}
+
 const isShare = (source: Track.Source) => source === Track.Source.ScreenShare || source === Track.Source.ScreenShareAudio;
 
 // LiveKit 2.22.3 observes PiP visibility (including a background tab), but
@@ -1063,12 +1100,16 @@ const pipWindows = new WeakMap<HTMLVideoElement, PictureInPictureWindow>();
 // denser than 2, else 1 (RemoteVideoTrack.getPixelDensity).
 const pixelDensity = () => (window.devicePixelRatio > 2 ? 2 : 1);
 
-export function sizePictureInPicture(video: HTMLVideoElement, track: RemoteTrack, changed: () => void): () => void {
+// A watched stream's floor (floorOf), where it has one, holds here too: a
+// small window is sent no less than the floor, as holdFloor holds a small
+// tile.
+export function sizePictureInPicture(video: HTMLVideoElement, track: RemoteTrack, changed: () => void, floor: Track.Dimensions | null = null): () => void {
   let pip: PictureInPictureWindow | null = document.pictureInPictureElement === video ? pipWindows.get(video) ?? null : null;
   let emitting = false;
   const emit = (width: number, height: number) => {
     const density = pixelDensity();
-    track.emit(TrackEvent.VideoDimensionsChanged, { width: width * density, height: height * density });
+    const size = { width: width * density, height: height * density };
+    track.emit(TrackEvent.VideoDimensionsChanged, floor !== null && floor.width + floor.height > size.width + size.height ? floor : size);
   };
   const size = () => {
     if (pip === null || emitting) return;
@@ -1248,6 +1289,8 @@ class LiveKitAdapter implements Room {
   private readonly previewSinks = new Map<number, HTMLVideoElement>();
   // How to stop each preview playing into its element (playPreview).
   private readonly previewPlaying = new Map<number, () => void>();
+  // How to let go of each watched stream's floor (holdFloor).
+  private readonly floors = new Map<number, () => void>();
   // Each publisher whose share has no preview layer, by that share's
   // publication: a later share of theirs is judged afresh (previewOffer).
   private readonly noPreview = new Map<number, string>();
@@ -2281,11 +2324,12 @@ class LiveKitAdapter implements Room {
       tracks?.video?.detach(old.video);
       tracks?.audio?.detach(old.audio);
     }
+    this.letFloorGo(principal);
     if (sink === null) this.streamSinks.delete(principal);
     else this.streamSinks.set(principal, sink);
     if (sink !== null) {
       tracks?.video?.attach(sink.video);
-      if (tracks?.video != null) this.pipSizes.set(principal, sizePictureInPicture(sink.video, tracks.video, () => { this.subscribeAll(); }));
+      if (tracks?.video != null) this.playWatched(principal, sink.video, tracks.video);
       tracks?.audio?.attach(sink.audio);
     }
   }
@@ -2399,16 +2443,40 @@ class LiveKitAdapter implements Room {
       track.attach(video ? sink.video : sink.audio);
       if (video) {
         this.pipSizes.get(principal)?.();
-        this.pipSizes.set(principal, sizePictureInPicture(sink.video, track, () => { this.subscribeAll(); }));
+        this.letFloorGo(principal);
+        this.playWatched(principal, sink.video, track);
       }
     }
     this.events?.onStreamTracks(principal, { video: current.video !== null, audio: current.audio !== null });
+  }
+
+  // playWatched holds a watched stream's picture, played into its tile, at or
+  // above its floor, in the tile and in picture-in-picture (issue #2556).
+  private playWatched(principal: number, el: HTMLVideoElement, track: RemoteTrack): void {
+    const pub = this.publicationOf(track);
+    const floor = pub === undefined ? null : floorOf(layersOf(pub));
+    this.floors.set(principal, holdFloor(track, floor));
+    this.pipSizes.set(principal, sizePictureInPicture(el, track, () => { this.subscribeAll(); }, floor));
+  }
+
+  // publicationOf is the remote publication a track arrived on.
+  private publicationOf(track: RemoteTrack): RemoteTrackPublication | undefined {
+    for (const participant of this.room.remoteParticipants.values()) {
+      for (const pub of participant.trackPublications.values()) if (pub.track === track) return pub;
+    }
+    return undefined;
+  }
+
+  private letFloorGo(principal: number): void {
+    this.floors.get(principal)?.();
+    this.floors.delete(principal);
   }
 
   private unshared(track: RemoteTrack, principal: number): void {
     if (track.source === Track.Source.ScreenShare) {
       this.pipSizes.get(principal)?.();
       this.pipSizes.delete(principal);
+      if (this.remoteShares.get(principal)?.video === track) this.letFloorGo(principal);
       if (this.remoteShares.get(principal)?.video === track) this.stopPreview(principal);
     }
     track.detach();

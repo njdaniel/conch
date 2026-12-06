@@ -2295,6 +2295,10 @@ export class VoiceClient {
     this.room = room;
     // A room that failed after reporting speakers must not lend them to this one.
     this.forgetSpeakers();
+    // Nor which shares had no preview layer (issue #2556): the new room judges
+    // every share afresh as it sees it, and tells only of a change from what
+    // it has judged, so a word kept from the last would never be taken back.
+    if (this.state.previewUnavailable.size > 0) this.set({ previewUnavailable: new Set() });
     if (this.state.companion) room.setCompanion?.(true);
     // A companion's connection refused by the CSP is said as such to main
     // (issue #1992), from the connect until it is made or has failed.
