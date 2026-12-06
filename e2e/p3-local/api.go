@@ -273,13 +273,14 @@ type eventFeed struct {
 	cancel context.CancelFunc
 	done   chan struct{}
 
-	mu      sync.Mutex
-	rosters []schema.SessionRosterV1
-	runs    []schema.RunV1
-	acts    []schema.AgentActivityV1
-	ivs     []schema.InterventionV1
-	removed []schema.MessageRemovedV1
-	err     error
+	mu        sync.Mutex
+	rosters   []schema.SessionRosterV1
+	runs      []schema.RunV1
+	acts      []schema.AgentActivityV1
+	ivs       []schema.InterventionV1
+	removed   []schema.MessageRemovedV1
+	reactions []schema.ReactionSummaryV1
+	err       error
 }
 
 // followEvents opens the events socket of channel as part, with no session of
@@ -325,6 +326,12 @@ func (s *suite) followEvents(part, channel string) (*eventFeed, error) {
 			MessageRemoved: func(r schema.MessageRemovedV1) error {
 				f.mu.Lock()
 				f.removed = append(f.removed, r)
+				f.mu.Unlock()
+				return nil
+			},
+			Reaction: func(r schema.ReactionSummaryV1) error {
+				f.mu.Lock()
+				f.reactions = append(f.reactions, r)
 				f.mu.Unlock()
 				return nil
 			},
@@ -392,6 +399,12 @@ func (f *eventFeed) removalsSeen() []schema.MessageRemovedV1 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]schema.MessageRemovedV1(nil), f.removed...)
+}
+
+func (f *eventFeed) reactionsSeen() []schema.ReactionSummaryV1 {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]schema.ReactionSummaryV1(nil), f.reactions...)
 }
 
 // anyRoster reports whether some roster frame satisfies ok.

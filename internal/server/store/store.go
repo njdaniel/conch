@@ -14,6 +14,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -1478,6 +1480,10 @@ func MigrationNames() []string {
 // Store is the embedded SQLite database. It is safe for concurrent use.
 type Store struct {
 	db *sql.DB
+	// reactionMu orders the opening of summary snapshots with commits of
+	// reaction writes. reactionAsOf is the newest stamp issued under it.
+	reactionMu   sync.Mutex
+	reactionAsOf time.Time
 	// rollbackSQL replaces "ROLLBACK" in withImmediateTx when set. Tests set
 	// it to a statement that fails, to exercise the path where a transaction
 	// cannot be ended and the connection must be discarded.
