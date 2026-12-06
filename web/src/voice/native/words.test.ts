@@ -26,6 +26,7 @@ import {
   silentShareWhile,
   soundFromWords,
   soundIndicatorWords,
+  shareSoundSelectionWords,
   statusWords,
   words,
 } from './words';
@@ -317,5 +318,26 @@ describe('the share sound’s words', () => {
     expect(indicatorWords('general')).toBe('Sharing your screen in #general');
     expect(silentShareBefore).toBe("Your screen's sound isn't shared from the Linux app yet. Others will see your screen without sound.");
     expect(silentShareWhile).toBe("Sharing without sound: your screen's sound isn't shared from the Linux app yet.");
+  });
+});
+
+describe('what the share’s sound is (issue #2557)', () => {
+  const on: NativeShareAudio = { state: 'on', muted: false, sources: 1 };
+
+  it('names the one application, or the whole computer only when chosen', () => {
+    expect(shareSoundSelectionWords({ ...on, selection: 'app', app: 'Jellyfin Media Player', apps: ['Jellyfin Media Player'] })).toBe('Sound: Jellyfin Media Player');
+    expect(shareSoundSelectionWords({ ...on, selection: 'system', apps: [] })).toBe('Sound: whole computer (except the call)');
+  });
+
+  it('says why nothing is shared when no app or more than one matched', () => {
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox'] })).toMatch(/^No sound is shared: this window didn't match/);
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: [] })).toMatch(/no app is playing sound/);
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'ambiguous', apps: ['mpv', 'Firefox'] })).toMatch(/more than one app/);
+  });
+
+  it('says nothing for an older helper, and the indicator is without sound while nothing is captured', () => {
+    expect(shareSoundSelectionWords(on)).toBeNull();
+    expect(soundIndicatorWords('general', { ...on, sources: 0, selection: 'no_match', apps: ['Firefox'] })).toBe('Sharing your screen without sound in #general');
+    expect(soundIndicatorWords('general', { ...on, sources: 0, selection: 'ambiguous', apps: [] })).toBe('Sharing your screen without sound in #general');
   });
 });

@@ -783,3 +783,90 @@ describe('the share-sound mute', () => {
     expect(screen.queryByRole('button', { name: /share sound/ })).toBeNull();
   });
 });
+
+// ---- what the share's sound is (issue #2557)
+
+describe('what the share’s sound is, and the chooser', () => {
+  const on = { state: 'on' as const, muted: false };
+
+  function sourceUi(audio: ShareSoundUi['audio']): { readonly sound: ShareSoundUi; readonly calls: string[] } {
+    const calls: string[] = [];
+    const { sound } = soundUi({
+      live: true,
+      audio,
+      source: (s) => {
+        calls.push(s.kind === 'app' ? `source app ${s.name}` : 'source system');
+      },
+    });
+    return { sound, calls };
+  }
+
+  it('says "Sound: <App>" for the matched application, and the indicator says sound is shared', () => {
+    const { sound } = sourceUi({ ...on, sources: 2, selection: 'app', app: 'Firefox', apps: ['Firefox', 'Jellyfin Media Player'] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText('Sound: Firefox')).toBeTruthy();
+    expect(screen.getByText(soundIndicatorWords('general', sound.audio))).toBeTruthy();
+    expect(screen.getByText(/its sound/)).toBeTruthy();
+    const select = screen.getByLabelText<HTMLSelectElement>('Sound from');
+    expect(select.value).toBe('app:Firefox');
+  });
+
+  it('with no match says no sound is shared, offers every app playing and the whole computer, and chooses nothing itself', () => {
+    const { sound, calls } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'Jellyfin Media Player'] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText(/No sound is shared: this window didn't match an app/)).toBeTruthy();
+    expect(screen.getByText('Sharing your screen without sound in #general')).toBeTruthy();
+    const select = screen.getByLabelText<HTMLSelectElement>('Sound from');
+    expect(select.value).toBe('');
+    expect([...select.options].map((o) => o.textContent)).toEqual(['Choose…', 'Firefox', 'Jellyfin Media Player', 'Whole computer (except the call)']);
+    expect(calls).toEqual([]);
+    fireEvent.change(select, { target: { value: 'app:Jellyfin Media Player' } });
+    fireEvent.change(select, { target: { value: 'system' } });
+    expect(calls).toEqual(['source app Jellyfin Media Player', 'source system']);
+  });
+
+  it('with more than one possible app says so', () => {
+    const { sound } = sourceUi({ ...on, sources: 0, selection: 'ambiguous', apps: ['mpv', 'Firefox'] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText(/more than one app could be this window's/)).toBeTruthy();
+  });
+
+  it('with nothing playing says so and still offers the whole computer', () => {
+    const { sound } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: [] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText(/no app is playing sound/)).toBeTruthy();
+    expect([...screen.getByLabelText<HTMLSelectElement>('Sound from').options].map((o) => o.textContent)).toEqual(['Choose…', 'Whole computer (except the call)']);
+  });
+
+  it('the whole computer, chosen, says so', () => {
+    const { sound } = sourceUi({ ...on, sources: 3, selection: 'system', apps: ['Firefox'] });
+    withSound(sharingState(), sound);
+    expect(screen.getByText('Sound: whole computer (except the call)')).toBeTruthy();
+    expect(screen.getByLabelText<HTMLSelectElement>('Sound from').value).toBe('system');
+  });
+
+  it('a quiet matched app stays in the list', () => {
+    const { sound } = sourceUi({ ...on, sources: 0, selection: 'app', app: 'Firefox', apps: ['mpv'] });
+    withSound(sharingState(), sound);
+    expect([...screen.getByLabelText<HTMLSelectElement>('Sound from').options].map((o) => o.textContent)).toEqual(['Firefox', 'mpv', 'Whole computer (except the call)']);
+  });
+
+  it('an app name is text, never markup', () => {
+    const { sound } = sourceUi({ ...on, sources: 1, selection: 'app', app: '<b>x</b>', apps: ['<b>x</b>'] });
+    const { container } = withSound(sharingState(), sound);
+    expect(container.querySelector('b')).toBeNull();
+    expect(screen.getByText('Sound: <b>x</b>')).toBeTruthy();
+  });
+
+  it('an older helper, an older desktop or a share not live shows none of it', () => {
+    withSound(sharingState(), soundUi({ live: true, audio: { ...on, sources: 1 } }).sound);
+    expect(screen.queryByLabelText('Sound from')).toBeNull();
+    cleanup();
+    withSound(sharingState(), soundUi({ live: true, audio: { ...on, sources: 0, selection: 'no_match', apps: ['Firefox'] } }).sound);
+    expect(screen.getByText(/No sound is shared/)).toBeTruthy();
+    expect(screen.queryByLabelText('Sound from')).toBeNull();
+    cleanup();
+    withSound(sharingState(), soundUi({ live: false, audio: { ...on, sources: 0, selection: 'no_match', apps: ['Firefox'] }, source: () => undefined }).sound);
+    expect(screen.queryByLabelText('Sound from')).toBeNull();
+  });
+});

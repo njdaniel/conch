@@ -9,14 +9,22 @@
 // Owns: the one share's sound at a time, from the consent to its withdrawal.
 //
 // The order, always (§5.3):
-//   start:  consent PUT {scope: system_excluding_call, publisher: person}, its
-//           answer validated and bound to this share, and only then
-//           set_share_audio {capturing: true, scope, application_name};
+//   start:  consent PUT {scope, publisher: person}, its answer validated and
+//           bound to this share, and only then set_share_audio {capturing:
+//           true, scope, application_name, and the window or the app};
+//   source: the person's choice from the strip (issue #2557): a consent PUT
+//           of the new scope first when the scope changes, then the command;
 //   end:    set_share_audio {capturing: false}, then DELETE, every time.
-// Nothing sends a capture command without a recorded, valid consent for the
-// share it names; the scope is the one literal of the Linux route (never
-// application) and the application name is main's own registered one: the page
-// supplies neither, nor any process, device or share identifier.
+// Nothing sends a capture command without a recorded, valid consent of its
+// scope for the share it names. What the sound is (issue #2557, §19): by
+// default the application of the picked window, which the helper matches to
+// the title the portal's pick gave (often none on Wayland: then the helper
+// captures nothing and lists what plays), with the application scope; an
+// application the person chose from the helper's own list, with the
+// application scope; or everything but the call, only by the person's
+// explicit choice. The application name is main's own registered one; the
+// page supplies no scope, title, process, device or share identifier, and an
+// application only as a name main checks against the helper's list.
 //
 // What it keeps:
 //  - the switch (CONCH_LINUX_SHARE_AUDIO=1 on Linux) is read by main once, at
@@ -73,12 +81,13 @@
 // No log line carries a token, a room, a channel, a path, a device or an
 // application name: reasons only.
 import type { MainLog } from '../diagnostics.ts';
-import { VOICE_CONTROL_CAPTURE_STOP_MS, voicePresenceV2, voicePresenceV2Schema, type VoiceCompanionAudioRequestV1, type VoiceControlShareAudioProblem, type VoicePresenceV2 } from '../../../web/src/schema/generated.ts';
-import type { NativeVoiceView, ShareSoundChooseResult, ShareSoundChoice, ShareSoundReason, ShareSoundStartResult, ShareSoundView, VoiceCommandResult } from '../../../web/src/platform/desktop/bridge.ts';
+import { VOICE_CONTROL_CAPTURE_STOP_MS, voicePresenceV2, voicePresenceV2Schema, type VoiceCompanionAudioRequestV1, type VoiceControlShareAudioProblem, type VoicePresenceV2, type VoiceShareAudioScope } from '../../../web/src/schema/generated.ts';
+import type { NativeVoiceView, ShareSoundChooseResult, ShareSoundChoice, ShareSoundReason, ShareSoundSource, ShareSoundSourceResult, ShareSoundStartResult, ShareSoundView, VoiceCommandResult } from '../../../web/src/platform/desktop/bridge.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import type { Exchange, Send } from '../api/client.ts';
 import { currentName, isNotFound, isMoved, type CurrentName } from './channel-follow.ts';
-import { LINUX_SHARE_AUDIO_SCOPE, validApplicationName } from './protocol.ts';
+import { LINUX_SHARE_AUDIO_SCOPE, scopeOf, validApplicationName, type ShareTarget } from './protocol.ts';
+import { validShareAudioApp, validShareAudioWindow } from '../../shared/share-audio-selection.ts';
 import type { CommandResult } from './supervisor.ts';
 import type { Companion, RemoveReason, ShareRef } from './companion.ts';
 
@@ -133,7 +142,7 @@ export interface ShareSoundVoice {
   // The view without main's share sound: the helper's confirmed state.
   plain(): NativeVoiceView;
   subscribe(listener: (view: NativeVoiceView) => void): () => void;
-  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string }): Promise<CommandResult>;
+  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult>;
   setShareAudioMute(muted: boolean): Promise<CommandResult>;
   // Sends the view again after this module's part of it changed.
   shareSoundChanged(): void;
@@ -183,6 +192,8 @@ class Owned {
   inflight: Promise<Exchange> | null = null;
   // A PUT was sent: a withdrawal is owed.
   consentSent = false;
+  // The scope the last PUT asked for, which its answer must name.
+  consentScope: VoiceShareAudioScope | null = null;
   // set_share_audio {capturing: true} was written: a stop is owed.
   commanded = false;
   // The share's start time as the server recorded it with the consent: the
@@ -203,6 +214,9 @@ class Owned {
     readonly share: ShareRef,
     readonly token: number,
     readonly pick: number,
+    // What the sound is to be (issue #2557): the pick's window until the
+    // person chooses from the strip. Its scope is the consent's.
+    public target: ShareTarget,
   ) {}
 }
 
@@ -227,6 +241,10 @@ export class ShareSound {
   // Bumped by every pick (captureGranted): a read sent before a pick says
   // nothing of the pick after it.
   #pick = 0;
+  // What the live pick's sound is to be (issue #2557): its window (with the
+  // title the pick gave, if a valid one) until the person chooses from the
+  // strip. Every pick starts again from its window.
+  #target: ShareTarget = { kind: 'window' };
   // The channel of the live companion as conchd names it now (issue #1880):
   // its id (the grant's when it carried one, ShareRef.channelId, issue #1883;
   // else learned from a presence answer), and the current name once a rename
@@ -267,9 +285,14 @@ export class ShareSound {
   // pick with a source for `document` (the person chose a screen or window):
   // the share the sound may be added to. It is bound to the companion held
   // now; with none held, or one of another document, nothing is recorded.
-  captureGranted(document: number): void {
+  // title is the picked source's name as Electron gave it: on the Wayland
+  // portal nothing (the pick names no window, nor whether it is a screen), on
+  // other routes a window's title. It is kept for the helper's match only,
+  // never logged, and only when it is a valid label.
+  captureGranted(document: number, title?: string): void {
     const share = this.#deps.companion.current();
     this.#capture = share === null || share.document !== document ? null : { companion: share.id, document };
+    this.#target = validShareAudioWindow(title) ? { kind: 'window', title } : { kind: 'window' };
     // A new pick is learned afresh by presence.
     this.#pick++;
     this.#watch = null;
@@ -313,14 +336,15 @@ export class ShareSound {
   }
 
   // route says why no route is available at this moment, or undefined: the
-  // server refused `publisher`, or the helper running does not speak v3, or
-  // (during an asked-for sound) it said unavailable.
+  // server refused `publisher`, or the helper running does not speak v5 (an
+  // older one can carry only everything but the call, which is never the
+  // default: issue #2557), or (during an asked-for sound) it said unavailable.
   #route(): ShareSoundReason | undefined {
     if (this.#serverRefused) return 'old-server';
     const view = this.#deps.voice.plain();
     const helper = view.status === 'running' ? view.helper : undefined;
     if (helper === undefined) return undefined;
-    if (helper.version < 3) return 'old-helper';
+    if (helper.version < 5) return 'old-helper';
     const audio = helper.shareAudio;
     if (audio?.state === 'unavailable' && audio.problem !== undefined) return PROBLEM_REASONS[audio.problem];
     return undefined;
@@ -346,7 +370,7 @@ export class ShareSound {
     // (the page's end did not arrive): it ends first, in order. The capture
     // just checked is this share's, so that end keeps it.
     if (o !== null) void this.#end(o, 'unused', true);
-    o = new Owned(share, ++this.#serial, this.#pick);
+    o = new Owned(share, ++this.#serial, this.#pick, this.#target);
     this.#owned = o;
     const mine = o;
     const run = this.#enable(mine);
@@ -393,7 +417,7 @@ export class ShareSound {
     let o = this.#owned;
     if (o === null || o.pick !== this.#pick || o.share.id !== share.id) {
       if (o !== null) void this.#end(o, 'unused', true);
-      o = new Owned(share, ++this.#serial, this.#pick);
+      o = new Owned(share, ++this.#serial, this.#pick, this.#target);
       this.#owned = o;
     }
     o.wanted = true;
@@ -412,6 +436,32 @@ export class ShareSound {
       return Promise.resolve({ ok: false, error: 'not-running' });
     }
     return this.#deps.voice.setShareAudioMute(muted);
+  }
+
+  // source is the person's choice of what the live share's sound is, from the
+  // strip (issue #2557; the IPC layer has taken the act and the shape): an
+  // application the helper listed now, or the whole computer but the call.
+  // Only while this document's share has a sound commanded. A name the
+  // helper's confirmed list does not hold is refused: the page cannot name an
+  // application of its own. The new scope's consent comes first, then the
+  // command; a refused consent ends the sound as any failure does.
+  async source(source: ShareSoundSource, document: number): Promise<ShareSoundSourceResult> {
+    const o = this.#owned;
+    const share = this.#deps.companion.current();
+    if (o === null || o.cancelled || !o.commanded || share === null || share.id !== o.share.id || share.document !== document || !this.#captured(share)) {
+      return { ok: false, error: 'not-running' };
+    }
+    let target: ShareTarget = { kind: 'system' };
+    if (source.kind === 'app') {
+      const apps = this.#deps.voice.plain().helper?.shareAudio?.apps ?? [];
+      if (!validShareAudioApp(source.name) || !apps.includes(source.name)) return { ok: false, error: 'not-listed' };
+      target = { kind: 'app', name: source.name };
+    }
+    // This pick's sound is this from now on, whatever ends and starts it again.
+    if (o.pick === this.#pick) this.#target = target;
+    const run = o.chain.then(() => this.#retargetNow(o, target));
+    o.chain = run.catch(() => undefined);
+    return run.catch(() => ({ ok: false, error: 'failed' }) as const);
   }
 
   // end is the page's word that the share it started the sound for has ended.
@@ -886,7 +936,7 @@ export class ShareSound {
     if (!o.wanted) return 'ended';
     // The consent is recorded and bound to this share, this turn: the command.
     o.commanded = true;
-    const sent = await this.#deps.voice.setShareAudio({ capturing: true, applicationName: this.#deps.applicationName });
+    const sent = await this.#deps.voice.setShareAudio({ capturing: true, applicationName: this.#deps.applicationName, target: o.target });
     if (this.#gone(o)) return 'ended';
     if (!sent.ok) {
       this.#deps.log(`share sound: the helper refused the command (${sent.error})`, { ring: true });
@@ -904,6 +954,44 @@ export class ShareSound {
     o.retried = false;
     await this.#stopAndWithdraw(o);
     this.#changed();
+  }
+
+  // #retargetNow carries the person's choice to a commanded sound: a consent
+  // of the new scope first when the scope changes (conchd records the newer
+  // one in place of the older), then the command with the new target.
+  async #retargetNow(o: Owned, target: ShareTarget): Promise<ShareSoundSourceResult> {
+    if (this.#gone(o) || !o.commanded || !o.wanted) return { ok: false, error: 'not-running' };
+    const before = o.target;
+    o.target = target;
+    if (scopeOf(target) !== scopeOf(before)) {
+      // The capture stops before the consent changes: from everything but the
+      // call to one application, the wider capture never runs under the
+      // narrower consent (and the other way, never under a refused one). The
+      // sound is silent for that moment.
+      const stop = this.#stop();
+      o.commanded = false;
+      await stop;
+      if (this.#gone(o) || !this.#stillWanted(o)) return { ok: false, error: 'not-running' };
+      const consent = await this.#consent(o);
+      if (consent === 'ended' || this.#gone(o)) return { ok: false, error: 'not-running' };
+      if (consent !== 'ok') {
+        await this.#stopAndWithdraw(o);
+        this.#fail(o, consent);
+        return { ok: false, error: 'failed' };
+      }
+      if (!this.#sameShare(o) || !this.#stillWanted(o)) return { ok: false, error: 'not-running' };
+      o.commanded = true;
+    }
+    const sent = await this.#deps.voice.setShareAudio({ capturing: true, applicationName: this.#deps.applicationName, target });
+    if (this.#gone(o)) return { ok: false, error: 'not-running' };
+    if (!sent.ok) {
+      this.#deps.log(`share sound: the helper refused the command (${sent.error})`, { ring: true });
+      await this.#stopAndWithdraw(o);
+      this.#fail(o, 'unavailable');
+      return { ok: false, error: 'failed' };
+    }
+    this.#judge(o);
+    return { ok: true };
   }
 
   #fail(o: Owned, reason: ShareSoundReason): void {
@@ -958,14 +1046,16 @@ export class ShareSound {
     // channel is refused, and withdrawn as every refused consent is.
     if (o.share.channelId !== null && answer.channel_id !== o.share.channelId) return 'consent-failed';
     if (id !== null && answer.channel_id !== undefined && answer.channel_id !== id) return 'consent-failed';
-    if (answer.scope !== LINUX_SHARE_AUDIO_SCOPE || answer.publisher !== 'person' || typeof answer.started_at !== 'string') return 'consent-failed';
+    if (answer.scope !== o.consentScope || answer.publisher !== 'person' || typeof answer.started_at !== 'string') return 'consent-failed';
     if (o.startedAt !== null && o.startedAt !== answer.started_at) return 'consent-failed';
     o.startedAt = answer.started_at;
     return 'ok';
   }
 
   #put(o: Owned): Promise<Exchange> {
-    const body: VoiceCompanionAudioRequestV1 = { scope: LINUX_SHARE_AUDIO_SCOPE, publisher: 'person' };
+    // The scope of the target this consent is for: the answer is bound to it.
+    o.consentScope = scopeOf(o.target);
+    const body: VoiceCompanionAudioRequestV1 = { scope: o.consentScope, publisher: 'person' };
     o.consentSent = true;
     const sent = (async (): Promise<Exchange> => {
       return (await this.#sendFollowing(o.share, { op: 'voiceShareAudio', body, timeoutMs: CONSENT_TIMEOUT_MS })).exchange;
@@ -1046,12 +1136,18 @@ export class ShareSound {
     try {
       const waited = await this.#wait(o, this.#deps.publishRetryMs ?? PUBLISH_RETRY_MS, o.repeatWakers);
       if (!waited || this.#gone(o) || !o.commanded || !o.wanted || !this.#sameShare(o)) return;
-      await this.#deps.voice.setShareAudio({ capturing: true, applicationName: this.#deps.applicationName });
+      await this.#deps.voice.setShareAudio({ capturing: true, applicationName: this.#deps.applicationName, target: o.target });
     } finally {
       o.retrying = false;
     }
     // Read again after the await: a stop may have come in the meantime.
     if (!this.#gone(o) && this.#stillCommanded(o)) this.#judge(o);
+  }
+
+  // stillWanted reads the record's wish afresh (the person's off clears it
+  // while another step awaits).
+  #stillWanted(o: Owned): boolean {
+    return o.wanted;
   }
 
   // stillCommanded reads the record's command flag afresh (a stop clears it

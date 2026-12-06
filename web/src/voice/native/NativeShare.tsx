@@ -32,12 +32,16 @@ import {
   shareElsewhereWords,
   shareNote,
   shareSoundMuteLabel,
+  shareSoundSelectionWords,
+  shareSoundSourceLabel,
+  shareSoundSourcePrompt,
   shareSoundWords,
   shareWithSoundLabel,
   shareWithoutSoundNote,
   silentShareBefore,
   silentShareWhile,
   soundIndicatorWords,
+  wholeComputerLabel,
 } from './words';
 
 // Why Share is not offered now, in words, or null when it is. Share is for
@@ -135,6 +139,61 @@ function ShareSoundStreams({ sound }: { readonly sound: ShareSoundUi }) {
         ))}
       </ul>
     </details>
+  );
+}
+
+// ShareSoundSource says what the live share's sound is (issue #2557;
+// linux-share-audio.md §19), from the helper's confirmed word only: "Sound:
+// <App>", or why nothing is shared. Beside it, the chooser: the applications
+// the helper says are playing, and the whole computer but the call, which is
+// never chosen for the person. Shown while the sound is on and a v5 helper
+// said what it is.
+const systemValue = 'system';
+const appValue = (name: string): string => `app:${name}`;
+
+export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
+  const audio = sound.audio;
+  if (!sound.live || audio?.state !== 'on' || audio.selection === undefined) return null;
+  const words = shareSoundSelectionWords(audio);
+  const apps = audio.apps ?? [];
+  // The app being captured stays in the list while it is quiet.
+  const listed = audio.app !== undefined && !apps.includes(audio.app) ? [audio.app, ...apps] : apps;
+  const value = audio.selection === 'app' && audio.app !== undefined ? appValue(audio.app) : audio.selection === 'system' ? systemValue : '';
+  const choose = sound.source;
+  return (
+    <>
+      {words === null ? null : (
+        <p role="status" className="hint share-sound-source">
+          {words}
+        </p>
+      )}
+      {choose === undefined ? null : (
+        <label className="share-quality">
+          <span className="label">{shareSoundSourceLabel}</span>
+          <select
+            value={value}
+            disabled={sound.busy}
+            onChange={(e) => {
+              const chosen = e.target.value;
+              if (chosen === systemValue) choose({ kind: 'system' });
+              else if (chosen.startsWith('app:')) choose({ kind: 'app', name: chosen.slice('app:'.length) });
+            }}
+          >
+            {value === '' ? (
+              <option value="" disabled>
+                {shareSoundSourcePrompt}
+              </option>
+            ) : null}
+            {listed.map((name) => (
+              <option key={name} value={appValue(name)}>
+                {name}
+              </option>
+            ))}
+            <option value={systemValue}>{wholeComputerLabel}</option>
+          </select>
+        </label>
+      )}
+    </>
   );
 }
 
@@ -250,6 +309,7 @@ export function ShareNotes({
       {share.kind === 'sharing' ? <ShareCaptureWarning stalled={state.shareCaptureStalled} client={client} /> : null}
       {!windows && !offered && live ? <p className="hint">{silentShareWhile}</p> : null}
       {showToggle ? <ShareSoundToggle sound={sound} /> : null}
+      {showToggle && live ? <ShareSoundSource sound={sound} /> : null}
       {showToggle && live ? <ShareSoundStreams sound={sound} /> : null}
       {sound !== undefined && soundReason !== undefined && (share.kind === 'idle' ? reason === null : live || starting) ? (
         <p id={soundWhyId} role="status" className="hint">

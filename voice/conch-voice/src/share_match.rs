@@ -1,0 +1,686 @@
+//! Which application's playback a window share's sound carries: the picked window matched to
+//! the applications playing sound, or the application the person chose
+//! (`docs/design/linux-share-audio.md` §19, Nick's decision of 2026-12-05 on issue #2557).
+//!
+//! Input: the owner's [`Target`] (a window title to match, an application chosen by name,
+//! everything but the call, or nothing), the owner's own application name, and the streams the
+//! eligibility rule already let through (`share_eligibility.rs`: the call's playback and the
+//! Conch process tree are gone before anything here sees them), each with its serial and
+//! [`StreamFacts`]. Output: the serials to capture and a [`Selection`] for the state (what the
+//! sound is now, the application captured, and the applications playing sound that could be
+//! chosen). Owns: the one decision of the share's target, kept for the engine's life once a
+//! window has matched ([`Selector`]). It opens nothing, logs nothing, and connects to nothing.
+//!
+//! The match is best effort, as Discord's is: application names are what the audio system
+//! says (`application.name`, else the process binary), not a proof of who made the sound.
+//! The rules that keep it from carrying the wrong thing:
+//!
+//! - **Only a unique match captures.** A window title is compared with each playing
+//!   application's key ([`app_key`]: the name folded to lower-case letters and digits, and a
+//!   few aliases such as "Mozilla Firefox" for Firefox). The whole title and its last segment
+//!   after a separator (" — ", " - ", ...) are what can match. One application matching is
+//!   captured; more than one is [`SelectionKind::Ambiguous`]; none, with an application's
+//!   name still appearing inside the title, is also ambiguous; and none at all is
+//!   [`SelectionKind::NoMatch`]. Ambiguous and no match capture nothing: never everything.
+//! - **A match is kept.** Once the window has matched an application, its key is kept for the
+//!   life of the engine, so a stream that application opens later is followed, and a second
+//!   application that starts playing later cannot make the share ambiguous or take it over.
+//! - **Conch is never a candidate.** Besides the eligibility rule, an application whose key is
+//!   the owner's own application name's is neither listed nor captured, whatever is asked.
+//! - **Everything but the call only when asked.** [`Target::System`] is the one target that
+//!   captures every eligible stream, unidentified ones included.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use conch_voice_api::{
+    VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES, VOICE_CONTROL_MAX_SHARE_AUDIO_APPS,
+};
+
+use crate::share_eligibility::StreamFacts;
+
+/// What the owner asked the share's sound to be. `Debug` never shows a title or a name.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Target {
+    /// Everything but the call (`system_excluding_call`).
+    System,
+    /// The application whose window this title is: matched, and kept once matched.
+    Window(String),
+    /// The application of this name, one the helper listed.
+    App(String),
+    /// The application scope with no window and no application: nothing is captured, and the
+    /// applications playing sound are listed.
+    Nothing,
+}
+
+impl fmt::Debug for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Target::System => "System",
+            Target::Window(_) => "Window(..)",
+            Target::App(_) => "App(..)",
+            Target::Nothing => "Nothing",
+        })
+    }
+}
+
+/// What the share's sound is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionKind {
+    /// One application's streams are captured.
+    App,
+    /// Everything but the call.
+    System,
+    /// No application matched, or none was named: nothing is captured.
+    NoMatch,
+    /// More than one application could be the window's: nothing is captured.
+    Ambiguous,
+}
+
+/// What the state says of the share's sound. `Debug` shows counts, never a name.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Selection {
+    /// What the sound is now.
+    pub kind: SelectionKind,
+    /// The application captured: `Some` exactly with [`SelectionKind::App`].
+    pub app: Option<String>,
+    /// The applications playing sound that could be chosen, each once, sorted, at most
+    /// [`VOICE_CONTROL_MAX_SHARE_AUDIO_APPS`].
+    pub apps: Vec<String>,
+}
+
+impl fmt::Debug for Selection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Selection")
+            .field("kind", &self.kind)
+            .field("app", &self.app.as_ref().map(|_| ".."))
+            .field("apps", &self.apps.len())
+            .finish()
+    }
+}
+
+/// Names that the audio system, a window title and a package give the same application, by
+/// their folded form ([`fold`]), and the key each stands for.
+const ALIASES: &[(&str, &str)] = &[
+    ("mozillafirefox", "firefox"),
+    ("mozillafirefoxprivatebrowsing", "firefox"),
+    ("firefoxbin", "firefox"),
+    ("firefoxesr", "firefox"),
+    ("orgmozillafirefox", "firefox"),
+    ("firefoxdeveloperedition", "firefoxdeveloperedition"),
+    ("jellyfinmediaplayer", "jellyfinmediaplayer"),
+    ("jellyfindesktop", "jellyfinmediaplayer"),
+    (
+        "comgithubiwalton3jellyfinmediaplayer",
+        "jellyfinmediaplayer",
+    ),
+    ("orgjellyfinjellyfindesktop", "jellyfinmediaplayer"),
+    ("googlechrome", "chrome"),
+    ("googlechromestable", "chrome"),
+    ("chromiumbrowser", "chromium"),
+    ("vlcmediaplayer", "vlc"),
+    ("mpvmediaplayer", "mpv"),
+    ("comspotifyclient", "spotify"),
+];
+
+/// The separators between a window title's parts: the application's name is the last part
+/// in most desktop applications' titles ("Big Buck Bunny — Mozilla Firefox").
+const SEPARATORS: &[&str] = &[" — ", " – ", " - ", " | ", " · ", " : "];
+
+/// A label folded to lower-case letters and digits, all else dropped.
+fn fold(label: &str) -> String {
+    label
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// The key an application is known by: its name or binary folded ([`fold`]), through
+/// [`ALIASES`]. `None` for a label with no letter or digit.
+#[must_use]
+pub fn app_key(label: &str) -> Option<String> {
+    let folded = fold(label);
+    if folded.is_empty() {
+        return None;
+    }
+    Some(
+        ALIASES
+            .iter()
+            .find(|(alias, _)| *alias == folded)
+            .map_or(folded, |(_, key)| (*key).to_owned()),
+    )
+}
+
+/// The label a stream's application is shown by: its `application.name`, else the process
+/// binary, trimmed, with control characters and bidirectional overrides dropped, cut to
+/// [`VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES`] at a character boundary. `None` when nothing is
+/// left, or when the label looks like a path.
+#[must_use]
+pub fn app_label(stream: &StreamFacts) -> Option<String> {
+    let raw = stream
+        .application_name
+        .as_deref()
+        .or(stream.application_binary.as_deref())?;
+    if raw.contains(['/', '\\']) {
+        return None;
+    }
+    let mut bytes = 0;
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| {
+            !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .take_while(|c| {
+            bytes += c.len_utf8();
+            bytes <= VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty() && app_key(trimmed).is_some()).then(|| trimmed.to_owned())
+}
+
+/// What a window title says of the applications whose keys are `keys`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowMatch {
+    /// This one application's key.
+    App(String),
+    /// None of them.
+    NoMatch,
+    /// More than one could be the window's.
+    Ambiguous,
+}
+
+/// Matches a window title with the keys of the applications playing sound.
+///
+/// The whole title and its last part after any of [`SEPARATORS`] are compared with each key.
+/// Exactly one key equal is the match; more than one is ambiguous. With none equal, a key
+/// that appears as a run of the title's words (an application named inside the title, such
+/// as a browser tab about it) makes it ambiguous rather than no match, so the person is asked.
+#[must_use]
+pub fn match_window<'a>(title: &str, keys: impl IntoIterator<Item = &'a str>) -> WindowMatch {
+    let mut parts: BTreeSet<String> = BTreeSet::new();
+    parts.extend(app_key(title));
+    for separator in SEPARATORS {
+        if let Some((_, last)) = title.rsplit_once(separator) {
+            parts.extend(app_key(last));
+        }
+    }
+    let words: Vec<String> = title
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| word.to_lowercase())
+        .collect();
+    let mut exact = BTreeSet::new();
+    let mut inside = false;
+    for key in keys {
+        if parts.contains(key) {
+            exact.insert(key);
+        } else if named_inside(&words, key) {
+            inside = true;
+        }
+    }
+    let mut found = exact.into_iter();
+    match (found.next(), found.next()) {
+        (Some(key), None) => WindowMatch::App(key.to_owned()),
+        (Some(_), Some(_)) => WindowMatch::Ambiguous,
+        (None, _) if inside => WindowMatch::Ambiguous,
+        (None, _) => WindowMatch::NoMatch,
+    }
+}
+
+/// Whether `key` is the fold of a run of consecutive `words`.
+fn named_inside(words: &[String], key: &str) -> bool {
+    (0..words.len()).any(|start| {
+        let mut run = String::new();
+        words[start..].iter().any(|word| {
+            run.push_str(word);
+            run == key
+                || ALIASES
+                    .iter()
+                    .any(|(alias, to)| *to == key && run == *alias)
+        })
+    })
+}
+
+/// The share's target over the life of one engine: what was asked, and the application a
+/// window matched, kept once it has.
+pub struct Selector {
+    target: Target,
+    /// The key a window matched, or the key of the application chosen, with the label it was
+    /// last shown by.
+    locked: Option<(String, String)>,
+    /// The key of the owner's own application name: never listed or captured.
+    own: Option<String>,
+}
+
+impl fmt::Debug for Selector {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Selector")
+            .field("target", &self.target)
+            .field("locked", &self.locked.is_some())
+            .finish()
+    }
+}
+
+impl Selector {
+    /// A selector for `target`, leaving out the application named `own_name` (the owner's).
+    #[must_use]
+    pub fn new(target: Target, own_name: &str) -> Self {
+        let locked = match &target {
+            Target::App(name) => app_key(name).map(|key| (key, name.clone())),
+            Target::System | Target::Window(_) | Target::Nothing => None,
+        };
+        Self {
+            target,
+            locked,
+            own: app_key(own_name),
+        }
+    }
+
+    /// The owner's application name changed: it is left out from now on.
+    pub fn rename(&mut self, own_name: &str) {
+        self.own = app_key(own_name);
+    }
+
+    /// Which of the `eligible` streams to capture, and what the state says of it.
+    pub fn select<'a>(
+        &mut self,
+        eligible: impl IntoIterator<Item = (u64, &'a StreamFacts)>,
+    ) -> (BTreeSet<u64>, Selection) {
+        // Each application playing, by key: its label (the first seen) and its serials.
+        let mut playing: BTreeMap<String, (String, Vec<u64>)> = BTreeMap::new();
+        let mut every = BTreeSet::new();
+        for (serial, stream) in eligible {
+            let identity = app_label(stream).and_then(|label| Some((app_key(&label)?, label)));
+            if let Some((key, _)) = &identity
+                && self.own.as_ref() == Some(key)
+            {
+                continue;
+            }
+            every.insert(serial);
+            if let Some((key, label)) = identity {
+                playing
+                    .entry(key)
+                    .or_insert_with(|| (label, Vec::new()))
+                    .1
+                    .push(serial);
+            }
+        }
+        let mut apps: Vec<String> = playing.values().map(|(label, _)| label.clone()).collect();
+        apps.sort();
+        apps.dedup();
+        apps.truncate(VOICE_CONTROL_MAX_SHARE_AUDIO_APPS);
+        if let (Target::Window(title), None) = (&self.target, &self.locked) {
+            match match_window(title, playing.keys().map(String::as_str)) {
+                WindowMatch::App(key) => {
+                    let label = playing.get(&key).map(|(label, _)| label.clone());
+                    self.locked = Some((key.clone(), label.unwrap_or(key)));
+                }
+                WindowMatch::Ambiguous => return nothing(SelectionKind::Ambiguous, apps),
+                WindowMatch::NoMatch => return nothing(SelectionKind::NoMatch, apps),
+            }
+        }
+        match (&self.target, &self.locked) {
+            (Target::System, _) => (
+                every,
+                Selection {
+                    kind: SelectionKind::System,
+                    app: None,
+                    apps,
+                },
+            ),
+            (Target::Window(_) | Target::App(_), Some((key, shown)))
+                if self.own.as_ref() != Some(key) =>
+            {
+                let (label, serials) = match playing.get(key) {
+                    Some((label, serials)) => (label.clone(), serials.iter().copied().collect()),
+                    // Not playing now: nothing is captured, and the application is still
+                    // the one the share carries when it plays again.
+                    None => (shown.clone(), BTreeSet::new()),
+                };
+                if let Some((_, shown)) = &mut self.locked {
+                    shown.clone_from(&label);
+                }
+                (
+                    serials,
+                    Selection {
+                        kind: SelectionKind::App,
+                        app: Some(label),
+                        apps,
+                    },
+                )
+            }
+            _ => nothing(SelectionKind::NoMatch, apps),
+        }
+    }
+}
+
+fn nothing(kind: SelectionKind, apps: Vec<String>) -> (BTreeSet<u64>, Selection) {
+    (
+        BTreeSet::new(),
+        Selection {
+            kind,
+            app: None,
+            apps,
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn named(name: &str, pid: u32) -> StreamFacts {
+        StreamFacts {
+            serial: None,
+            sec_pid: Some(pid),
+            application_process_id: Some(pid),
+            application_name: Some(name.to_owned()),
+            application_binary: None,
+            media_name: Some("Playback".to_owned()),
+        }
+    }
+
+    fn binary(binary: &str, pid: u32) -> StreamFacts {
+        StreamFacts {
+            application_name: None,
+            application_binary: Some(binary.to_owned()),
+            ..named("", pid)
+        }
+    }
+
+    fn keys(labels: &[&str]) -> Vec<String> {
+        labels.iter().filter_map(|label| app_key(label)).collect()
+    }
+
+    fn matched(title: &str, labels: &[&str]) -> WindowMatch {
+        let keys = keys(labels);
+        match_window(title, keys.iter().map(String::as_str))
+    }
+
+    #[test]
+    fn firefox_window_titles_match_firefox() {
+        let playing = ["Firefox", "Jellyfin Media Player", "mpv"];
+        for title in [
+            "Big Buck Bunny — Mozilla Firefox",
+            "Big Buck Bunny - Mozilla Firefox",
+            "YouTube – Mozilla Firefox",
+            "Private tab — Mozilla Firefox Private Browsing",
+            "Mozilla Firefox",
+            "Firefox",
+        ] {
+            assert_eq!(
+                matched(title, &playing),
+                WindowMatch::App("firefox".into()),
+                "{title}"
+            );
+        }
+        // PipeWire names Firefox's streams by its binary when it has no application name.
+        assert_eq!(
+            matched("Episode 3 — Mozilla Firefox", &["firefox-bin", "mpv"]),
+            WindowMatch::App("firefox".into())
+        );
+    }
+
+    #[test]
+    fn jellyfin_media_player_matches_its_window_and_its_aliases() {
+        for (title, playing) in [
+            ("Jellyfin Media Player", "Jellyfin Media Player"),
+            ("Jellyfin Media Player", "jellyfinmediaplayer"),
+            ("Jellyfin Desktop", "Jellyfin Media Player"),
+            (
+                "Jellyfin Media Player",
+                "com.github.iwalton3.jellyfin-media-player",
+            ),
+        ] {
+            assert_eq!(
+                matched(title, &[playing, "Firefox"]),
+                WindowMatch::App("jellyfinmediaplayer".into()),
+                "{title} with {playing}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_title_naming_no_playing_application_is_no_match() {
+        for title in [
+            "Notes",
+            "",
+            "   ",
+            "Terminal — bash",
+            "Document - LibreOffice",
+        ] {
+            assert_eq!(
+                matched(title, &["Firefox", "mpv"]),
+                WindowMatch::NoMatch,
+                "{title}"
+            );
+        }
+        assert_eq!(
+            matched("Big Buck Bunny — Mozilla Firefox", &[]),
+            WindowMatch::NoMatch
+        );
+        // A window of an application that plays nothing never takes another's sound.
+        assert_eq!(
+            matched("Inbox — Thunderbird", &["Firefox"]),
+            WindowMatch::NoMatch
+        );
+    }
+
+    #[test]
+    fn an_application_named_only_inside_a_title_is_ambiguous_never_captured() {
+        // A notes window about mpv while mpv plays: the person is asked.
+        assert_eq!(
+            matched("mpv tips", &["mpv", "Firefox"]),
+            WindowMatch::Ambiguous
+        );
+        // But the exact suffix decides when there is one.
+        assert_eq!(
+            matched("Spotify review — Mozilla Firefox", &["Spotify", "Firefox"]),
+            WindowMatch::App("firefox".into())
+        );
+    }
+
+    #[test]
+    fn two_applications_both_matching_are_ambiguous() {
+        // The whole title is one application's name and its last part another's.
+        assert_eq!(
+            matched("mpv - Firefox", &["mpv - Firefox", "Firefox"]),
+            WindowMatch::Ambiguous
+        );
+    }
+
+    #[test]
+    fn labels_are_bounded_printable_and_never_paths() {
+        assert_eq!(app_label(&named("Firefox", 10)).as_deref(), Some("Firefox"));
+        assert_eq!(
+            app_label(&named(" Fire\u{202e}fox\u{7} ", 10)).as_deref(),
+            Some("Firefox")
+        );
+        assert_eq!(app_label(&binary("mpv", 10)).as_deref(), Some("mpv"));
+        assert_eq!(app_label(&named("/usr/bin/mpv", 10)), None);
+        assert_eq!(app_label(&named("---", 10)), None);
+        assert_eq!(app_label(&named("", 10)), None);
+        let long = "é".repeat(VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES);
+        let label = app_label(&named(&long, 10)).unwrap();
+        assert!(label.len() <= VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES);
+        assert_eq!(label.len(), VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES);
+        // The name wins over the binary.
+        let both = StreamFacts {
+            application_binary: Some("firefox-bin".into()),
+            ..named("Firefox", 10)
+        };
+        assert_eq!(app_label(&both).as_deref(), Some("Firefox"));
+    }
+
+    fn streams() -> Vec<(u64, StreamFacts)> {
+        vec![
+            (1, named("Firefox", 100)),
+            (2, named("Firefox", 100)),
+            (3, named("Jellyfin Media Player", 200)),
+            (4, named("mpv", 300)),
+            (
+                5,
+                StreamFacts {
+                    application_name: None,
+                    ..named("", 400)
+                },
+            ),
+        ]
+    }
+
+    fn select(selector: &mut Selector, streams: &[(u64, StreamFacts)]) -> (Vec<u64>, Selection) {
+        let (serials, selection) = selector.select(streams.iter().map(|(s, f)| (*s, f)));
+        (serials.into_iter().collect(), selection)
+    }
+
+    #[test]
+    fn a_matched_window_captures_only_that_applications_streams() {
+        let mut selector = Selector::new(
+            Target::Window("Big Buck Bunny — Mozilla Firefox".into()),
+            "Conch",
+        );
+        let (serials, selection) = select(&mut selector, &streams());
+        assert_eq!(serials, [1, 2]);
+        assert_eq!(selection.kind, SelectionKind::App);
+        assert_eq!(selection.app.as_deref(), Some("Firefox"));
+        assert_eq!(selection.apps, ["Firefox", "Jellyfin Media Player", "mpv"]);
+    }
+
+    #[test]
+    fn a_new_stream_of_the_matched_application_is_followed() {
+        let mut selector = Selector::new(Target::Window("Video — Mozilla Firefox".into()), "Conch");
+        let mut now = streams();
+        assert_eq!(select(&mut selector, &now).0, [1, 2]);
+        now.push((9, named("Firefox", 101)));
+        now.retain(|(serial, _)| *serial != 1);
+        assert_eq!(select(&mut selector, &now).0, [2, 9]);
+        // Another process naming itself by an alias is the same application.
+        now.push((10, named("Mozilla Firefox", 500)));
+        assert_eq!(select(&mut selector, &now).0, [2, 9, 10]);
+        // And when it plays nothing, nothing is captured, and it is still the one.
+        let (serials, selection) = select(&mut selector, &[(4, named("mpv", 300))]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::App);
+        assert_eq!(selection.app.as_deref(), Some("Firefox"));
+        assert_eq!(
+            select(&mut selector, &[(11, named("Firefox", 102))]).0,
+            [11]
+        );
+    }
+
+    #[test]
+    fn a_window_that_matches_later_is_captured_from_then_on() {
+        let mut selector = Selector::new(Target::Window("Video — Mozilla Firefox".into()), "Conch");
+        let (serials, selection) = select(&mut selector, &[(4, named("mpv", 300))]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
+        assert_eq!(selection.apps, ["mpv"]);
+        assert_eq!(select(&mut selector, &streams()).0, [1, 2]);
+    }
+
+    #[test]
+    fn no_match_and_ambiguous_capture_nothing_and_list_the_applications() {
+        for (title, kind) in [
+            ("Notes", SelectionKind::NoMatch),
+            ("mpv tips", SelectionKind::Ambiguous),
+        ] {
+            let mut selector = Selector::new(Target::Window(title.into()), "Conch");
+            let (serials, selection) = select(&mut selector, &streams());
+            assert!(serials.is_empty(), "{title}");
+            assert_eq!(selection.kind, kind, "{title}");
+            assert_eq!(selection.app, None);
+            assert_eq!(selection.apps, ["Firefox", "Jellyfin Media Player", "mpv"]);
+        }
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        let (serials, selection) = select(&mut selector, &streams());
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
+    }
+
+    #[test]
+    fn a_chosen_application_is_captured_by_its_name_or_an_alias() {
+        for name in [
+            "Jellyfin Media Player",
+            "jellyfinmediaplayer",
+            "JELLYFIN MEDIA PLAYER",
+        ] {
+            let mut selector = Selector::new(Target::App(name.into()), "Conch");
+            let (serials, selection) = select(&mut selector, &streams());
+            assert_eq!(serials, [3], "{name}");
+            assert_eq!(selection.app.as_deref(), Some("Jellyfin Media Player"));
+        }
+        let mut selector = Selector::new(Target::App("Spotify".into()), "Conch");
+        let (serials, selection) = select(&mut selector, &streams());
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::App);
+        assert_eq!(selection.app.as_deref(), Some("Spotify"));
+    }
+
+    #[test]
+    fn everything_but_the_call_only_for_the_system_target() {
+        let mut selector = Selector::new(Target::System, "Conch");
+        let (serials, selection) = select(&mut selector, &streams());
+        assert_eq!(serials, [1, 2, 3, 4, 5]);
+        assert_eq!(selection.kind, SelectionKind::System);
+        for target in [
+            Target::Window("Notes".into()),
+            Target::Nothing,
+            Target::App("Notes".into()),
+        ] {
+            let mut selector = Selector::new(target.clone(), "Conch");
+            assert!(select(&mut selector, &streams()).0.is_empty(), "{target:?}");
+        }
+    }
+
+    #[test]
+    fn conch_is_never_listed_matched_or_chosen() {
+        let mut now = streams();
+        now.push((20, named("Conch", 600)));
+        for target in [
+            Target::Window("Conch".into()),
+            Target::Window("general — Conch".into()),
+            Target::App("Conch".into()),
+            Target::App("conch".into()),
+        ] {
+            let mut selector = Selector::new(target.clone(), "Conch");
+            let (serials, selection) = select(&mut selector, &now);
+            assert!(serials.is_empty(), "{target:?}");
+            assert_ne!(selection.kind, SelectionKind::App, "{target:?}");
+            assert!(!selection.apps.iter().any(|app| app == "Conch"));
+        }
+        let mut selector = Selector::new(Target::System, "Conch");
+        assert!(!select(&mut selector, &now).0.contains(&20));
+        // A rename of the owner's application is left out from then on.
+        let mut selector = Selector::new(Target::System, "Conch");
+        selector.rename("Firefox");
+        assert_eq!(select(&mut selector, &now).0, [3, 4, 5, 20]);
+    }
+
+    #[test]
+    fn the_list_is_bounded() {
+        let many: Vec<(u64, StreamFacts)> = (0..40u64)
+            .map(|i| {
+                (
+                    i,
+                    named(&format!("app {i:02}"), 1000 + u32::try_from(i).unwrap()),
+                )
+            })
+            .collect();
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        let (_, selection) = select(&mut selector, &many);
+        assert_eq!(selection.apps.len(), VOICE_CONTROL_MAX_SHARE_AUDIO_APPS);
+    }
+
+    #[test]
+    fn debug_shows_no_title_or_name() {
+        let target = Target::Window("Secret Bank — Mozilla Firefox".into());
+        let shown = format!("{target:?} {:?}", Target::App("Secret App".into()));
+        assert!(!shown.contains("Secret"), "{shown}");
+        let mut selector = Selector::new(target, "Conch");
+        let (_, selection) = select(&mut selector, &[(1, named("Secret App", 5))]);
+        let shown = format!("{selection:?} {selector:?}");
+        assert!(!shown.contains("Secret"), "{shown}");
+    }
+}

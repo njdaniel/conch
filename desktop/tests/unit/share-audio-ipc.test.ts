@@ -87,6 +87,10 @@ function recorder(): { api: ShareSoundApi; calls: [string, unknown[]][] } {
       calls.push(['mute', args]);
       return Promise.resolve({ ok: true });
     },
+    source: (...args) => {
+      calls.push(['source', args]);
+      return Promise.resolve({ ok: true });
+    },
     end: (...args) => {
       calls.push(['end', args]);
       return Promise.resolve(true);
@@ -103,6 +107,7 @@ const CALLS: [string, unknown[]][] = [
   ['shareSoundStart', []],
   ['shareSoundChoose', [{ choice: 'none' }]],
   ['shareSoundMute', [true]],
+  ['shareSoundSource', [{ source: { kind: 'system' } }]],
   ['shareSoundEnd', [{ share: 1 }]],
   ['shareSoundShareEnded', []],
 ];
@@ -123,7 +128,7 @@ async function armedAndGranted(h: Harness): Promise<void> {
 }
 
 describe('the share sound’s IPC functions', () => {
-  it('are exactly the five of the bridge', () => {
+  it('are exactly the six of the bridge', () => {
     expect([...SHARE_SOUND_FUNCTIONS].sort()).toEqual(CALLS.map(([name]) => name).sort());
   });
 
@@ -328,6 +333,21 @@ describe('what a page may say', () => {
     ['shareSoundEnd', [{ share: 1, pid: 4 }]],
     ['shareSoundEnd', [{ share: 1 }, 1]],
     ['shareSoundStart', ['general']],
+    // The source is the whole computer or an application by a valid name:
+    // never a scope, a window, a process or an identifier (issue #2557).
+    ['shareSoundSource', []],
+    ['shareSoundSource', [{}]],
+    ['shareSoundSource', [{ source: 'system' }]],
+    ['shareSoundSource', [{ source: { kind: 'window', title: 'x' } }]],
+    ['shareSoundSource', [{ source: { kind: 'system', name: 'Firefox' } }]],
+    ['shareSoundSource', [{ source: { kind: 'app' } }]],
+    ['shareSoundSource', [{ source: { kind: 'app', name: '' } }]],
+    ['shareSoundSource', [{ source: { kind: 'app', name: ' Firefox' } }]],
+    ['shareSoundSource', [{ source: { kind: 'app', name: 'Fire\u202efox' } }]],
+    ['shareSoundSource', [{ source: { kind: 'app', name: 'x'.repeat(65) } }]],
+    ['shareSoundSource', [{ source: { kind: 'app', name: 'Firefox', pid: 4 } }]],
+    ['shareSoundSource', [{ source: { kind: 'app', name: 'Firefox' }, scope: 'application' }]],
+    ['shareSoundSource', [{ source: { kind: 'system' } }, 'extra']],
   ];
 
   it.each(bad)('%s %j is refused as a shape, and nothing runs', async (name, args) => {
@@ -337,6 +357,19 @@ describe('what a page may say', () => {
     expect(await h.ipc.invoke(h.event(), name, args)).toEqual(refused);
     expect(h.logs.at(-1)).toMatch(/\((shape|size)\)/);
     expect(calls).toEqual([]);
+  });
+
+  it('a source of the whole computer or a listed-shaped application is taken, and handed to main with the document', async () => {
+    const { api, calls } = recorder();
+    const h = harness(api);
+    h.input.recent = true;
+    expect(await h.ipc.invoke(h.event(), 'shareSoundSource', [{ source: { kind: 'app', name: 'Jellyfin Media Player' } }])).toEqual({ ok: true, value: { ok: true } });
+    h.input.recent = true;
+    expect(await h.ipc.invoke(h.event(), 'shareSoundSource', [{ source: { kind: 'system' } }])).toEqual({ ok: true, value: { ok: true } });
+    expect(calls).toEqual([
+      ['source', [{ kind: 'app', name: 'Jellyfin Media Player' }, DOC]],
+      ['source', [{ kind: 'system' }, DOC]],
+    ]);
   });
 
   it('every choice of the vocabulary is taken', async () => {

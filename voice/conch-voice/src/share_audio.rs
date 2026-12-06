@@ -16,7 +16,9 @@
 //! - **Nothing is captured or published but on the owner's command, in phase `connected`,
 //!   with a companion.** Outside `connected` a request is refused into the state
 //!   (`not_connected`) and not kept; without a companion it is `unsupported`; the
-//!   `application` scope is `unsupported_scope`; a helper that cannot capture on its
+//!   `application` scope is `unsupported_scope` unless a v5 command gave it a target (the
+//!   picked window to match, or an application chosen: `share_match.rs`); a helper that
+//!   cannot capture on its
 //!   platform says `unsupported`. Only then is the track published, and only once it is are
 //!   the captures opened: a refused publish leaves nothing open.
 //! - **The state is confirmed, never hoped for.** While the track is being published, the
@@ -54,7 +56,8 @@ use tokio::time::Instant;
 
 use crate::sdk::{RoomHandle, SdkError, ShareAudioFeed, ShareAudioTrack};
 use crate::share_capture::{
-    Engine, FRAME_QUEUE, Report, Reported, ShareCounters, ShareSource, StreamDecision,
+    Engine, FRAME_QUEUE, Report, Reported, Selection, ShareCounters, ShareSource, StreamDecision,
+    Target,
 };
 
 /// How long publishing the share's track may take. Past it the publish counts as refused.
@@ -83,6 +86,10 @@ pub struct ShareRequest {
     /// The owner's own application name, left out of the capture; `Some` exactly when
     /// capturing.
     pub application_name: Option<String>,
+    /// What the sound is to be, from a v5 command (`share_match.rs`): `None` from v3 and v4,
+    /// whose application scope this helper cannot carry, and whose other scope is
+    /// everything but the call.
+    pub target: Option<Target>,
 }
 
 impl fmt::Debug for ShareRequest {
@@ -94,6 +101,7 @@ impl fmt::Debug for ShareRequest {
                 "application_name",
                 &self.application_name.as_ref().map(|_| ".."),
             )
+            .field("target", &self.target)
             .finish()
     }
 }
@@ -260,6 +268,10 @@ pub struct ShareAudio<R: RoomHandle> {
     leaving: watch::Sender<bool>,
     /// The application name of the request in force, while one is.
     wanted: Option<String>,
+    /// The target of the request in force (`share_match.rs`).
+    target: Target,
+    /// What the engine last said the sound is, while it runs.
+    selection: Option<Arc<Selection>>,
     track: Option<R::ShareTrack>,
     /// The way into the feeder: dropped with the track.
     frames: Option<mpsc::Sender<StereoFrame>>,
@@ -296,6 +308,8 @@ impl<R: RoomHandle> ShareAudio<R> {
             leave_lock,
             leaving,
             wanted: None,
+            target: Target::System,
+            selection: None,
             track: None,
             frames: None,
             feeder: None,
@@ -320,6 +334,11 @@ impl<R: RoomHandle> ShareAudio<R> {
     /// The current engine's stream decisions, while the share sound is running.
     pub(crate) fn streams(&self) -> Option<Arc<[StreamDecision]>> {
         self.streams.clone()
+    }
+
+    /// What the current engine says the sound is, while the share sound is running.
+    pub(crate) fn selection(&self) -> Option<Arc<Selection>> {
+        self.selection.clone()
     }
 
     /// The share's mute, as the owner asked for it.
@@ -349,6 +368,7 @@ impl<R: RoomHandle> ShareAudio<R> {
     fn set(&mut self, status: Status<R>) {
         if !matches!(status, Status::Running(Report::Sources(_))) {
             self.streams = None;
+            self.selection = None;
         }
         let was = std::mem::replace(&mut self.status, status);
         if let Status::Publishing { mut published, .. } = was {
@@ -396,9 +416,18 @@ impl<R: RoomHandle> ShareAudio<R> {
             }
             return self.answer();
         }
+        // The application scope needs a v5 target; the other scope is everything but the
+        // call, whatever a v5 command named with it.
+        let target = match (request.scope, request.target) {
+            (Some(VoiceShareAudioScope::SystemExcludingCall), _) => Some(Target::System),
+            (Some(VoiceShareAudioScope::Application), Some(target)) if target != Target::System => {
+                Some(target)
+            }
+            _ => None,
+        };
         let refusal = if !link.companion {
             Some(Problem::Unsupported)
-        } else if request.scope != Some(VoiceShareAudioScope::SystemExcludingCall) {
+        } else if target.is_none() {
             Some(Problem::UnsupportedScope)
         } else if matches!(self.source, ShareSource::Unsupported) {
             Some(Problem::Unsupported)
@@ -410,12 +439,20 @@ impl<R: RoomHandle> ShareAudio<R> {
             self.stop(After::Refused(problem), true);
             return self.answer();
         }
+        let target = target.unwrap_or(Target::System);
         let renamed = self.wanted.as_deref() != Some(name.as_str());
+        let retargeted = self.target != target;
         self.wanted = Some(name.clone());
+        self.target = target.clone();
         match &mut self.status {
             Status::Publishing { .. } | Status::Starting { .. } | Status::Running(_) => {
-                if renamed && let Some(engine) = &self.engine {
-                    engine.rename(name);
+                if let Some(engine) = &self.engine {
+                    if renamed {
+                        engine.rename(name);
+                    }
+                    if retargeted {
+                        engine.retarget(target);
+                    }
                 }
             }
             // Closing for a reconnect keeps its track: the captures open again on it once
@@ -519,6 +556,7 @@ impl<R: RoomHandle> ShareAudio<R> {
         match Engine::spawn(
             captures,
             name,
+            self.target.clone(),
             self.generation,
             frames,
             self.reporting.clone(),
@@ -631,6 +669,7 @@ impl<R: RoomHandle> ShareAudio<R> {
                 generation,
                 report,
                 streams,
+                selection,
             }) => {
                 if self.engine.as_ref().map(Engine::generation) != Some(generation) {
                     return;
@@ -646,6 +685,10 @@ impl<R: RoomHandle> ShareAudio<R> {
                         if matches!(self.status, Status::Starting { .. } | Status::Running(_)) {
                             self.streams = streams;
                             self.set(Status::Running(report));
+                            // After `set`, which clears it for anything but a count.
+                            if matches!(report, Report::Sources(_)) {
+                                self.selection = selection;
+                            }
                         }
                     }
                 }
@@ -1062,6 +1105,7 @@ mod tests {
             state.1 = serials
                 .iter()
                 .map(|serial| StreamFacts {
+                    application_binary: None,
                     serial: Some(*serial),
                     sec_pid: Some(9000),
                     application_process_id: None,
@@ -1109,6 +1153,7 @@ mod tests {
             capturing: true,
             scope: Some(VoiceShareAudioScope::SystemExcludingCall),
             application_name: Some(name.to_owned()),
+            target: None,
         }
     }
 
@@ -1117,6 +1162,7 @@ mod tests {
             capturing: false,
             scope: None,
             application_name: None,
+            target: None,
         }
     }
 

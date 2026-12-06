@@ -10,7 +10,7 @@ import type { ShareSoundChoice, ShareSoundView } from '../../../web/src/platform
 import type { VoiceCompanionResponseV1 } from '../../../web/src/schema/generated.ts';
 import type { Exchange, Send } from '../../main/api/client.ts';
 import { Companion, type CompanionClient } from '../../main/voice/companion.ts';
-import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, command, encodeCommand, type Version, type Want } from '../../main/voice/protocol.ts';
+import { SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V5, command, encodeCommand, type ShareTarget, type Version, type Want } from '../../main/voice/protocol.ts';
 import { VoiceService, type VoiceIdentity, type VoiceServiceDeps, type VoiceSupervisor } from '../../main/voice/service.ts';
 import { ShareSound, type ShareSoundDeps } from '../../main/voice/share-audio.ts';
 import type { CommandResult, HelperView, ShareAudioView, VoiceState } from '../../main/voice/supervisor.ts';
@@ -22,7 +22,9 @@ export const DOC = 5;
 
 export const ok = (body?: unknown): Exchange => ({ kind: 'answer', status: body === undefined ? 204 : 200, ok: true, ...(body === undefined ? {} : { body }) });
 export const refusal = (status: number, code?: string): Exchange => ({ kind: 'answer', status, ok: false, ...(code === undefined ? {} : { body: { code, message: 'no' } }) });
-export const consent = (started: string = STARTED, over: Record<string, unknown> = {}): Exchange => ok({ scope: 'system_excluding_call', publisher: 'person', started_at: started, ...over });
+// A consent answer: by default of the application scope, which a share's
+// sound asks for first (issue #2557: the picked window's application).
+export const consent = (started: string = STARTED, over: Record<string, unknown> = {}): Exchange => ok({ scope: 'application', publisher: 'person', started_at: started, ...over });
 
 export function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve: (value: T) => void = () => undefined;
@@ -45,7 +47,9 @@ const OFF: ShareAudioView = { state: 'off', muted: false, sources: 0 };
 // throws here) and says in `events` what it was asked, in order.
 export class FakeSupervisor implements VoiceSupervisor {
   state: VoiceState = { status: 'idle' };
-  version: 1 | 2 | 3 = 3;
+  version: 1 | 2 | 3 | 5 = 5;
+  // The target of every set_share_audio capturing, in order (issue #2557).
+  readonly targets: ShareTarget[] = [];
   phase: HelperView['phase'] = 'connected';
   reason: HelperView['reason'];
   audio: ShareAudioView = OFF;
@@ -94,7 +98,7 @@ export class FakeSupervisor implements VoiceSupervisor {
       blocked: [],
       talkMode: 'push_to_talk',
       ptt: 'ready',
-      ...(this.version === 3 ? { shareAudio: this.audio } : {}),
+      ...(this.version >= 3 ? { shareAudio: this.audio } : {}),
     };
   }
 
@@ -151,7 +155,7 @@ export class FakeSupervisor implements VoiceSupervisor {
   }
 
   private schema(): Version {
-    return this.version === 3 ? SCHEMA_V3 : this.version === 2 ? SCHEMA_V2 : SCHEMA_V1;
+    return this.version === 5 ? SCHEMA_V5 : this.version === 3 ? SCHEMA_V3 : this.version === 2 ? SCHEMA_V2 : SCHEMA_V1;
   }
 
   private write(want: Want): boolean {
@@ -161,11 +165,12 @@ export class FakeSupervisor implements VoiceSupervisor {
     return true;
   }
 
-  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string }): Promise<CommandResult> {
+  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult> {
     if (!this.alive || this.state.status !== 'running') return Promise.resolve({ ok: false, error: 'not-running' });
     const w: Want = want.capturing
-      ? { kind: 'set_share_audio', capturing: true, scope: 'system_excluding_call', applicationName: want.applicationName }
+      ? { kind: 'set_share_audio', capturing: true, target: want.target, applicationName: want.applicationName }
       : { kind: 'set_share_audio', capturing: false };
+    if (want.capturing) this.targets.push(want.target);
     if (!this.write(w)) return Promise.resolve({ ok: false, error: 'unsupported' });
     this.events.push(want.capturing ? 'helper:capture on' : 'helper:capture off');
     return Promise.resolve(want.capturing ? this.onCapture(++this.captures) : this.onStop());
@@ -216,7 +221,7 @@ export interface Rig {
 
 export interface RigOptions {
   readonly sound?: boolean;
-  readonly version?: 1 | 2 | 3;
+  readonly version?: 1 | 2 | 3 | 5;
   readonly choice?: ShareSoundChoice;
   readonly consentRetryMs?: number;
   readonly publishRetryMs?: number;
@@ -237,7 +242,7 @@ export function rig(opts: RigOptions = {}): Rig {
   const presence: Rig['presence'] = [];
   const rename: Rig['rename'] = { from: null, list: null };
   const sup = new FakeSupervisor(events);
-  sup.version = opts.version ?? 3;
+  sup.version = opts.version ?? 5;
   const prefs: Rig['prefs'] = { choice: opts.choice ?? 'system_excluding_call', saves: [], failSave: false };
   const identity: VoiceIdentity = {
     profileId: 'p1',
@@ -378,8 +383,10 @@ export function expectStopThenWithdraw(r: Rig): void {
   expect(trace(r, 'helper:capture off', 'http:DELETE audio')).toEqual(['helper:capture off', 'http:DELETE audio']);
 }
 
-// No command of any share's sound ever named the application scope.
-export function expectNeverApplicationScope(r: Rig): void {
-  for (const c of r.sup.wire) expect(c['scope']).not.toBe('application');
-  for (const s of r.sends) expect(JSON.stringify(s.body ?? {})).not.toContain('application');
+// Nothing asked for the whole computer that the person did not choose (issue
+// #2557): no command and no consent of a share's sound named everything but
+// the call, in a rig where nobody chose it.
+export function expectNeverWholeComputerUnasked(r: Rig): void {
+  for (const c of r.sup.wire) expect(c['scope']).not.toBe('system_excluding_call');
+  for (const s of r.sends) expect(JSON.stringify(s.body ?? {})).not.toContain('system_excluding_call');
 }
