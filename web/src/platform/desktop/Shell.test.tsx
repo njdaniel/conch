@@ -617,32 +617,62 @@ describe('server compatibility (issue #946)', () => {
     expect(screen.queryByText(/has not been tested/)).toBeNull();
   });
 
-  it('shows the unsupported state instead of the client, with both versions and no sign-in, and asks nothing of the server', async () => {
+  it('puts both versions and the release update link on the paused server row and never tries to restore', async () => {
     const restore = vi.fn(() => Promise.resolve({ ok: false as const, kind: 'unauthorized' as const, status: 401 }));
     install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server: 'v9.9.9', desktop: '1.2.3' })), restore });
     render(<DesktopShell>{child}</DesktopShell>);
-    const alert = await screen.findByText(/has not been tested with this app/);
-    expect(alert.textContent).toBe('This server’s version (v9.9.9) has not been tested with this app (1.2.3).');
-    expect(screen.getByText(/Any saved sign-in stays sealed/)).toBeTruthy();
+    const row = within(await screen.findByRole('listitem'));
+    expect(row.getByRole('alert').textContent).toBe('This app (1.2.3) hasn’t been tested with this server version (v9.9.9).');
+    const update = row.getByRole('link', { name: 'Get the app release that matches this server' });
+    expect(update.getAttribute('href')).toBe('https://github.com/njdaniel/conch/releases');
+    expect(update.getAttribute('target')).toBe('_blank');
+    expect(row.getByText('If you have a saved sign-in, you’re still signed in, waiting for a compatible version.')).toBeTruthy();
+    expect(row.queryByText('not signed in yet')).toBeNull();
     expect(screen.queryByText('the client')).toBeNull();
     expect(screen.queryByLabelText('Password')).toBeNull();
     expect(restore).not.toHaveBeenCalled();
   });
 
+  it('puts the paused row first and explains the development compatibility list with the fields collapsed', async () => {
+    const compatView = compat({ state: 'unsupported', desktop: '0.0.0-dev+123abcd', server: 'v9.9.9' });
+    install({
+      profiles: () => Promise.resolve(view({
+        profiles: [profile(ID_B, 'b.example', 'ada', false), profile(ID_A, 'a.example', null, true)],
+        active: ID_A,
+        compat: compatView,
+      })),
+      inviteCheck: () => Promise.reject(new Error('unexpected')),
+    });
+    render(<DesktopShell>{child}</DesktopShell>);
+    const [first] = await screen.findAllByRole('listitem');
+    if (first === undefined) throw new Error('no saved server rows');
+    const row = within(first);
+    expect(row.getByRole('alert').textContent).toBe('This app (0.0.0-dev+123abcd) hasn’t been tested with this server version (v9.9.9).');
+    expect(row.getByText(/This is a test build.*build\/compat\.json is missing/)).toBeTruthy();
+    expect(row.queryByRole('link', { name: 'Get the app release that matches this server' })).toBeNull();
+    expect(row.queryByText(/signed in, waiting for a compatible version/)).toBeNull();
+    // Review of #2584: the row Nick saw had no bound account; it never says
+    // "not signed in yet" while paused.
+    expect(row.queryByText('not signed in yet')).toBeNull();
+    const disclosure = screen.getByText('Add a server or open an invite').closest('details');
+    expect(disclosure?.open).toBe(false);
+  });
+
   it('says "unknown" for a server that named no version', async () => {
     install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server: null })) });
     render(<DesktopShell>{child}</DesktopShell>);
-    expect((await screen.findByText(/has not been tested/)).textContent).toMatch(/version \(unknown\)/);
+    expect((await screen.findByText(/hasn’t been tested/)).textContent).toMatch(/version \(unknown\)/);
   });
 
   it('says a server that did not answer could not be checked, and Check again asks main to recheck it', async () => {
-    const current = on({ state: 'unreachable' });
+    // A release version, so the no-link assertion below can fail.
+    const current = on({ state: 'unreachable', desktop: '1.2.3' });
     const storageRetry = vi.fn(() => Promise.resolve(current));
     install({ profiles: () => Promise.resolve(current), storageRetry });
     render(<DesktopShell>{child}</DesktopShell>);
-    const reason = await screen.findByText(/could not be read because it did not answer/);
-    expect(reason.textContent).not.toContain('Nothing was signed in');
-    expect(screen.getAllByText(/Nothing was signed in/)).toHaveLength(1);
+    const row = within(await screen.findByRole('listitem'));
+    expect(row.getByRole('alert').textContent).toMatch(/could not be read because it did not answer/);
+    expect(row.queryByRole('link', { name: 'Get the app release that matches this server' })).toBeNull();
     expect(screen.queryByText('the client')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => {
@@ -667,6 +697,7 @@ describe('server compatibility (issue #946)', () => {
     const inviteTake = vi.fn(() => Promise.resolve(CODE));
     install({ profiles: () => Promise.resolve(on({ state: 'unsupported' })), inviteCheck, inviteAccept, inviteTake });
     render(<DesktopShell>{child}</DesktopShell>);
+    fireEvent.click(await screen.findByText('Add a server or open an invite'));
     fireEvent.change(await screen.findByLabelText('Invite link'), { target: { value: `https://chat.example.org/app/#/invite/${CODE}` } });
     fireEvent.click(screen.getByRole('button', { name: 'Check link' }));
     const group = await screen.findByRole('group', { name: 'Open this invite' });
@@ -676,6 +707,17 @@ describe('server compatibility (issue #946)', () => {
     expect(inviteAccept).not.toHaveBeenCalled();
     expect(inviteTake).not.toHaveBeenCalled();
     expect(window.location.hash).toBe('');
+  });
+
+  it('opens the add options when an invite arrives on the paused screen', async () => {
+    install({
+      profiles: () => Promise.resolve(on({ state: 'unsupported' })),
+      inviteCheck: () => Promise.reject(new Error('unexpected')),
+      inviteArrived: () => Promise.resolve({ ok: false, refusal: 'type' }),
+    });
+    render(<DesktopShell>{child}</DesktopShell>);
+    await screen.findByText('The desktop app could not read that link.');
+    expect(screen.getByText('Add a server or open an invite').closest('details')?.open).toBe(true);
   });
 
   it('lets the person go to another saved server from the unsupported state', async () => {

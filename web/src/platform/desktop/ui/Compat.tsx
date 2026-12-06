@@ -1,12 +1,13 @@
 // What the app says of the server's release (issue #946): the state that
 // replaces the client for a server that is not on the tested list, and the
-// warnings that sit over it. Main decides; this only shows.
+// development warnings. The blocked server's row explains the hold. Main
+// decides; this only shows.
 import { useState } from 'react';
 
 import { bridge } from '../access';
 import type { CompatView, ProfilesView } from '../bridge';
 import { ServerList } from './ServerList';
-import { incompatibleLine, overrideLine, savedSignInBlocked, unreadable, untested } from './text';
+import { incompatibleLine, overrideLine, untested } from './text';
 
 // blocks: the states in which the client is not shown at all.
 export function blocks(compat: CompatView): boolean {
@@ -15,7 +16,6 @@ export function blocks(compat: CompatView): boolean {
 
 export function Unsupported({ view, onView }: { readonly view: ProfilesView; readonly onView: (view: ProfilesView) => void }) {
   const { compat } = view;
-  const current = view.profiles.find((p) => p.id === view.active);
   const [busy, setBusy] = useState(false);
 
   async function retry(): Promise<void> {
@@ -36,24 +36,18 @@ export function Unsupported({ view, onView }: { readonly view: ProfilesView; rea
   return (
     <main className="signin desktop-chooser">
       <h1>Conch</h1>
-      {compat.override ? <DevelopmentNote compat={compat} /> : null}
-      <p role="alert" className="notice">
-        {compat.state === 'unreachable' ? unreadable(compat.desktop) : untested(compat.server, compat.desktop)}
-      </p>
-      {compat.state === 'unsupported' && current !== undefined ? <p className="hint">{savedSignInBlocked}</p> : null}
-      <p className="hint">Nothing was signed in, and no sign-in is offered for this server.{current === undefined ? '' : ` (${current.host})`}</p>
-      {current === undefined ? null : (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
+      <ServerList
+        view={view}
+        onView={onView}
+        heading
+        paused={{
+          checking: busy,
+          retry: () => {
             void retry();
-          }}
-        >
-          Check again
-        </button>
-      )}
-      <ServerList view={view} onView={onView} heading clientMounted={false} />
+          },
+        }}
+      />
+      {compat.override ? <DevelopmentNote compat={compat} /> : null}
     </main>
   );
 }
