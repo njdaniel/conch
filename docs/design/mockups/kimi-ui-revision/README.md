@@ -54,7 +54,8 @@ two are known only from the file's text.
   disabled). They map onto the CSS custom properties in `web/src/app.css`
   without new dependencies.
 - A live net strip in a text channel ("Command Net · 6 live · Join"). It pairs
-  with the channel-list LIVE badge (#2555).
+  with the channel-list LIVE badge, the deferred second part of #2555 (the
+  first part put LIVE on the voice roster and tiles).
 - A persistent connection-quality pill.
 - The voice stage: a share header with a watcher count, speaker tiles, a
   roster strip and labelled controls. It continues the stream previews of
@@ -68,9 +69,10 @@ two are known only from the file's text.
   and any adoption needs a place for approval cards and a pending queue, most
   likely the Ops Deck.
 - It invents features: speaker queue and raise hand, priority speaker, net
-  summary and notes, recording, role badges, and a "1080p · 60 fps" label.
-  Each is a feature with server and wire changes. Recording would also need
-  an ADR.
+  summary and notes, recording, and role badges. Each is a feature with
+  server and wire changes. Recording would also need an ADR. (The
+  "1080p · 60 fps" label is not invented: Conch already shows a stream's
+  declared quality.)
 - The multi-server rail with "Create" doesn't match Conch: each server is
   independent. A rail could front the desktop app's saved server profiles
   only.
