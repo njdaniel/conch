@@ -360,15 +360,18 @@ export function shareSoundSelectionWords(audio: NativeShareAudio): string | null
     case 'system':
       return `Sound: ${wholeComputerLabel.toLowerCase()}`;
     case 'no_match':
+      // No app playing: the first one to play is shared (the helper's lone app).
       return (audio.apps?.length ?? 0) === 0
-        ? "No sound is shared: no app is playing sound that matches this window. Start playback, or choose the whole computer."
-        : "No sound is shared: this window didn't match an app playing sound. Choose which app's sound to share.";
+        ? 'Sound: none yet. The first app to play sound is shared, or choose the whole computer.'
+        : "No sound is shared: more than one app is playing. Choose which app's sound to share.";
     case 'ambiguous':
       return "No sound is shared: more than one app could be this window's. Choose which app's sound to share.";
   }
 }
 
 export const shareSoundSourceLabel = 'Sound from';
+// Opens the chooser once the share's sound is decided (#2557): it sends nothing.
+export const shareSoundChangeLabel = 'Change';
 export const shareSoundSourceFailed = "The share's sound couldn't be changed.";
 
 // The share-sound mute beside Stop, labelled so that it is not the

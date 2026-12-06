@@ -19,8 +19,11 @@ import (
 //     window's title ("window"), which the helper matches to the applications
 //     playing sound, or the application the person chose ("app"), one of the
 //     names the helper reported; at most one of the two. With neither, or
-//     with a title that matches no application or more than one, nothing is
-//     captured: the helper reports the applications playing sound instead.
+//     with a title that matches no application, the one application playing
+//     is captured if it is the only one (and kept, as a match is); with none
+//     playing, more than one, or a title that could be more than one
+//     application's, nothing is captured, and the helper reports the
+//     applications playing sound instead (Nick, 2026-12-06).
 //     The system_excluding_call scope is everything but the call, as in v4,
 //     and carries neither field.
 //   - the state, while share_audio is on, says what the share's sound is now

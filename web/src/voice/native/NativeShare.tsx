@@ -11,7 +11,7 @@
 // client, which asks main for the grant inside that click. The browser's
 // share UI is not used here; the stream tile is the browser's ShareView,
 // which takes the client as a prop.
-import { useContext, useRef, type ReactNode } from 'react';
+import { useContext, useId, useRef, useState, type ReactNode } from 'react';
 import { DesktopOS } from '../../platform/os';
 import type { VoiceControlShareAudioStreamReason } from '../../schema/generated';
 import { Glyph } from '../../Icons';
@@ -33,6 +33,7 @@ import {
   shareNote,
   shareSoundMuteLabel,
   shareSoundSelectionWords,
+  shareSoundChangeLabel,
   shareSoundSourceLabel,
   shareSoundWords,
   shareWithSoundLabel,
@@ -143,21 +144,35 @@ function ShareSoundStreams({ sound }: { readonly sound: ShareSoundUi }) {
 
 // ShareSoundSource says what the live share's sound is (issue #2557;
 // linux-share-audio.md §19), from the helper's confirmed word only: "Sound:
-// <App>", or why nothing is shared. Beside it, the chooser: the applications
-// the helper says are playing, and the whole computer but the call, which is
-// never chosen for the person. Shown while the sound is on and a v5 helper
-// said what it is. Each choice is a button, so the click or the Enter or Space
-// that presses it is itself the act main requires (gestures.ts): a select's
-// popup or its arrow keys may arm none, and main refuses a choice without one.
+// <App>" (the window's application, the one app playing, or the app the
+// person chose before), "Sound: whole computer", "Sound: none yet", or why
+// nothing is shared. The chooser is open while nothing is decided (Nick,
+// 2026-12-06); once something is, Change opens it, since the automatic choice
+// may be wrong (a whole-screen share cannot be told from a window on COSMIC).
+// Change itself sends nothing; the chooser closes after a choice, or with
+// Escape. It lists the whole computer but the call, first, so that an app
+// button vanishing as its app stops playing never moves it under the pointer
+// (#2561), then the applications the helper says are playing. Nothing is ever
+// chosen for the person here. Each choice is a button, so the click or the
+// Enter or Space that presses it is itself the act main requires
+// (gestures.ts): a select's popup or its arrow keys may arm none, and main
+// refuses a choice without one.
 export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
+  const [changing, setChanging] = useState(false);
+  const chooserId = useId();
+  const change = useRef<HTMLButtonElement>(null);
   const audio = sound.audio;
   if (!sound.live || audio?.state !== 'on' || audio.selection === undefined) return null;
   const words = shareSoundSelectionWords(audio);
-  const apps = audio.apps ?? [];
-  // The app being captured stays in the list while it is quiet.
-  const listed = audio.app !== undefined && !apps.includes(audio.app) ? [audio.app, ...apps] : apps;
+  const undecided = audio.selection === 'no_match' || audio.selection === 'ambiguous';
   const choose = sound.source;
-  const current = (name: string): boolean => audio.selection === 'app' && audio.app === name;
+  const open = choose !== undefined && (undecided || changing);
+  const pick = (source: Parameters<NonNullable<ShareSoundUi['source']>>[0]): void => {
+    setChanging(false);
+    // The one in force again asks nothing.
+    if (source.kind === 'system' ? audio.selection === 'system' : audio.selection === 'app' && audio.app === source.name) return;
+    choose?.(source);
+  };
   return (
     <>
       {words === null ? null : (
@@ -165,31 +180,58 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
           {words}
         </p>
       )}
-      {choose === undefined ? null : (
-        <div role="group" aria-label={shareSoundSourceLabel} className="share-sound-choices">
-          {listed.map((name) => (
+      {choose === undefined || undecided ? null : (
+        <button
+          ref={change}
+          type="button"
+          className="share-sound-change"
+          aria-expanded={changing}
+          aria-controls={chooserId}
+          disabled={sound.busy}
+          onClick={() => {
+            setChanging((was) => !was);
+          }}
+        >
+          {shareSoundChangeLabel}
+        </button>
+      )}
+      {!open ? null : (
+        <div
+          id={chooserId}
+          role="group"
+          aria-label={shareSoundSourceLabel}
+          className="share-sound-choices"
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape' || undecided) return;
+            e.stopPropagation();
+            setChanging(false);
+            change.current?.focus();
+          }}
+        >
+          <button
+            type="button"
+            className="share-sound-whole"
+            aria-pressed={audio.selection === 'system'}
+            disabled={sound.busy}
+            onClick={() => {
+              pick({ kind: 'system' });
+            }}
+          >
+            {wholeComputerLabel}
+          </button>
+          {(audio.apps ?? []).map((name) => (
             <button
               key={name}
               type="button"
-              aria-pressed={current(name)}
+              aria-pressed={audio.selection === 'app' && audio.app === name}
               disabled={sound.busy}
               onClick={() => {
-                if (!current(name)) choose({ kind: 'app', name });
+                pick({ kind: 'app', name });
               }}
             >
               {name}
             </button>
           ))}
-          <button
-            type="button"
-            aria-pressed={audio.selection === 'system'}
-            disabled={sound.busy}
-            onClick={() => {
-              if (audio.selection !== 'system') choose({ kind: 'system' });
-            }}
-          >
-            {wholeComputerLabel}
-          </button>
         </div>
       )}
     </>

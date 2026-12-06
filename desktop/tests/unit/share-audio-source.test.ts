@@ -168,3 +168,96 @@ describe('the person’s choice from the strip', () => {
     expect(r.sends.map((s) => s.body)).toEqual([{ scope: 'application', publisher: 'person' }]);
   });
 });
+
+describe('the application remembered for the profile (#2557, Nick 2026-12-06)', () => {
+  // A share started from an untitled pick, the helper on and saying `selection`.
+  async function started(app: string | undefined, selection: 'no_match' | 'ambiguous' | 'app', apps: string[], matched?: string): Promise<Rig> {
+    const r = rig(app === undefined ? {} : { app });
+    await picked(r);
+    expect(await r.sound?.start(DOC)).toMatchObject({ ok: true });
+    r.sup.wire.length = 0;
+    r.events.length = 0;
+    helperSays(r, selection, apps, matched);
+    await settle();
+    return r;
+  }
+
+  const captures = (r: Rig) => r.sup.wire.filter((c) => c['capturing'] === true);
+
+  it('is preselected while it plays and nothing decided the window: the same scope, so no new consent', async () => {
+    const r = await started('jellyfinmediaplayer', 'no_match', ['Firefox', 'Jellyfin Media Player']);
+    expect(captures(r)).toMatchObject([{ scope: 'application', app: 'Jellyfin Media Player' }]);
+    expect(r.sup.targets.at(-1)).toEqual({ kind: 'app', name: 'Jellyfin Media Player' });
+    // The one consent of the start, in the application scope; nothing stopped, nothing widened.
+    expect(r.sends.map((s) => s.body)).toEqual([{ scope: 'application', publisher: 'person' }]);
+    expect(r.events).not.toContain('helper:capture off');
+    expect(r.sup.targets).not.toContainEqual({ kind: 'system' });
+    // Preselecting is no new choice: nothing is written to the profile.
+    expect(r.prefs.apps).toEqual([]);
+  });
+
+  it('settles an ambiguous window too, by the folded name', async () => {
+    const r = await started('mpv', 'ambiguous', ['MPV', 'Firefox']);
+    expect(captures(r)).toMatchObject([{ app: 'MPV' }]);
+  });
+
+  it('is ignored when it is not playing, and when the window or the lone application already decided', async () => {
+    const notPlaying = await started('spotify', 'no_match', ['Firefox', 'mpv']);
+    expect(captures(notPlaying)).toEqual([]);
+    // A unique match of the window, or the helper's lone application, is an app selection.
+    const decided = await started('mpv', 'app', ['Firefox', 'mpv'], 'Firefox');
+    expect(captures(decided)).toEqual([]);
+    const none = await started(undefined, 'no_match', ['Firefox', 'mpv']);
+    expect(captures(none)).toEqual([]);
+  });
+
+  it('is asked for once, and never over the person’s own choice', async () => {
+    const r = await started('mpv', 'no_match', ['Firefox', 'mpv']);
+    expect(captures(r)).toHaveLength(1);
+    helperSays(r, 'no_match', ['Firefox', 'mpv']);
+    await settle();
+    expect(captures(r)).toHaveLength(1);
+    // The person chooses Firefox; a later undecided state does not bring mpv back.
+    const chosen = await started(undefined, 'no_match', ['Firefox', 'mpv']);
+    expect(await chosen.sound?.source({ kind: 'app', name: 'Firefox' }, DOC)).toEqual({ ok: true });
+    chosen.prefs.app = 'mpv';
+    helperSays(chosen, 'no_match', ['Firefox', 'mpv']);
+    await settle();
+    expect(captures(chosen).map((c) => c['app'])).toEqual(['Firefox']);
+  });
+
+  it('a state that arrives while the person’s choice is still queued does not bring the remembered one after it', async () => {
+    const r = await started(undefined, 'no_match', ['Firefox', 'mpv']);
+    r.prefs.app = 'mpv';
+    const asked = r.sound?.source({ kind: 'app', name: 'Firefox' }, DOC);
+    helperSays(r, 'no_match', ['Firefox', 'mpv']);
+    expect(await asked).toEqual({ ok: true });
+    await settle();
+    expect(captures(r).map((c) => c['app'])).toEqual(['Firefox']);
+  });
+
+  it('from a decided sound (the lone app), Change’s choice of another app retargets and is remembered; the whole computer is stop, consent, command, and is not', async () => {
+    const r = await started(undefined, 'app', ['Firefox', 'mpv'], 'Firefox');
+    expect(await r.sound?.source({ kind: 'app', name: 'mpv' }, DOC)).toEqual({ ok: true });
+    expect(captures(r).map((c) => c['app'])).toEqual(['mpv']);
+    expect(r.sends.map((s) => s.body)).toEqual([{ scope: 'application', publisher: 'person' }]);
+    expect(r.prefs.apps).toEqual(['mpv']);
+    helperSays(r, 'app', ['Firefox', 'mpv'], 'mpv');
+    r.events.length = 0;
+    r.put.push(consent(undefined, { scope: 'system_excluding_call' }));
+    expect(await r.sound?.source({ kind: 'system' }, DOC)).toEqual({ ok: true });
+    expect(trace(r, 'helper:capture off', 'http:PUT audio', 'helper:capture on')).toEqual(['helper:capture off', 'http:PUT audio', 'helper:capture on']);
+    expect(r.sup.targets.at(-1)).toEqual({ kind: 'system' });
+    expect(r.prefs.apps).toEqual(['mpv']);
+  });
+
+  it('the person’s choice of an application is remembered by its key; the whole computer never is', async () => {
+    const r = await started(undefined, 'no_match', ['Mozilla Firefox', 'mpv']);
+    expect(await r.sound?.source({ kind: 'app', name: 'Mozilla Firefox' }, DOC)).toEqual({ ok: true });
+    expect(r.prefs.apps).toEqual(['mozillafirefox']);
+    r.put.push(consent(undefined, { scope: 'system_excluding_call' }));
+    expect(await r.sound?.source({ kind: 'system' }, DOC)).toEqual({ ok: true });
+    expect(r.prefs.apps).toEqual(['mozillafirefox']);
+    expect(r.prefs.app).toBe('mozillafirefox');
+  });
+});
