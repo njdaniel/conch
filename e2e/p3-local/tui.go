@@ -77,6 +77,14 @@ func (t *tui) typeText(text string) error {
 // waitFor polls the screen until ok holds, or fails with what the person was
 // waiting for and the screen they were looking at.
 func (t *tui) waitFor(what string, d time.Duration, ok func(rows []string) bool) error {
+	if err := t.awaitScreen(what, d, ok); err != nil {
+		return fmt.Errorf("%w; the screen was:\n%s", err, dump(t.rows()))
+	}
+	return nil
+}
+
+// awaitScreen leaves the screen dump to callers that collect other diagnostics.
+func (t *tui) awaitScreen(what string, d time.Duration, ok func(rows []string) bool) error {
 	deadline := time.Now().Add(d)
 	for {
 		rows := t.rows()
@@ -84,10 +92,10 @@ func (t *tui) waitFor(what string, d time.Duration, ok func(rows []string) bool)
 			return nil
 		}
 		if !t.c.running() {
-			return fmt.Errorf("the TUI of %s exited while waiting for %s; the screen was:\n%s", t.part, what, dump(rows))
+			return fmt.Errorf("the TUI of %s exited while waiting for %s", t.part, what)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("the TUI of %s did not show %s within %s; the screen was:\n%s", t.part, what, d, dump(rows))
+			return fmt.Errorf("the TUI of %s did not show %s within %s", t.part, what, d)
 		}
 		if err := pause(25 * time.Millisecond); err != nil {
 			return err
