@@ -871,7 +871,7 @@ describe('what the share’s sound is, and the chooser', () => {
   it('with more than one app playing and none decided says no sound is shared, offers each app and the whole computer as buttons, and chooses nothing itself', () => {
     const { sound, calls } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'Jellyfin Media Player'] });
     withSound(sharingState(), sound);
-    expect(screen.getByText(/No sound is shared: more than one app is playing/)).toBeTruthy();
+    expect(screen.getByText(/No sound is shared yet\. Choose/)).toBeTruthy();
     expect(screen.getByText('Sharing your screen without sound in #general')).toBeTruthy();
     expect(choices()).toEqual(['Whole computer (except the call)', 'Firefox', 'Jellyfin Media Player']);
     expect(screen.queryByRole('button', { name: 'Change' })).toBeNull();
@@ -901,7 +901,7 @@ describe('what the share’s sound is, and the chooser', () => {
   it('with nothing playing says "Sound: none yet" and offers only the whole computer', () => {
     const { sound } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: [] });
     withSound(sharingState(), sound);
-    expect(screen.getByText(/^Sound: none yet\./)).toBeTruthy();
+    expect(screen.getByText(/^Sound: none yet: no app is playing sound\./)).toBeTruthy();
     expect(choices()).toEqual(['Whole computer (except the call)']);
   });
 

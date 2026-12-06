@@ -1145,22 +1145,31 @@ export class ShareSound {
     }
   }
 
-  // #preselect is the remembered application (#2557, Nick 2026-12-06): while
-  // the pick's window has decided nothing (no match, or more than one app
-  // could be its), the application the person last chose, if the helper
-  // lists it as playing, is asked for once, as the person's own choice from
-  // the strip would be. It is in the application scope the consent already
-  // names, so no new consent, and never the whole computer. A unique match of
-  // the window, or the helper's lone application, is an `app` selection and
-  // is left alone; so is anything after the person chose.
+  // #preselect is the remembered application (#2557, Nick 2026-12-06): at the
+  // share's start, when the untitled pick's sound is undecided (more than one
+  // app playing), the application the person last chose, if the helper lists
+  // it as playing, is asked for, as the person's own choice from the strip
+  // would be. It is in the application scope the consent already names, so no
+  // new consent, and never the whole computer. It has one chance per share
+  // (#2557 review): the first undecided state that lists any app, whether or
+  // not the remembered one is among them; a state with nothing playing waits
+  // for the next. A decided state (the helper's lone app), the person's own
+  // choice, or a pick with a title (the helper may be holding the lone app
+  // back for a window that names another one) ends the chance.
   #preselect(o: Owned, audio: NativeShareAudio): void {
     if (o.preselected || o.target.kind !== 'window' || o.pick !== this.#pick) return;
+    if (o.target.title !== undefined || audio.selection === 'app' || audio.selection === 'system') {
+      o.preselected = true;
+      return;
+    }
     if (audio.selection !== 'no_match' && audio.selection !== 'ambiguous') return;
+    const apps = audio.apps ?? [];
+    if (apps.length === 0) return;
+    o.preselected = true;
     const key = this.#deps.rememberedApp?.() ?? null;
     if (key === null) return;
-    const name = (audio.apps ?? []).find((app) => shareAudioAppKey(app) === key);
+    const name = apps.find((app) => shareAudioAppKey(app) === key);
     if (name === undefined) return;
-    o.preselected = true;
     const target: ShareTarget = { kind: 'app', name };
     this.#target = target;
     const run = o.chain.then(() => this.#retargetNow(o, target));
