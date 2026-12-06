@@ -18,6 +18,14 @@ run_fixtures() {
     bash ./scripts/issue-claim-test.sh
 }
 
+# jq_at_least_1_8 VERSION: true when "jq-MAJOR.MINOR[...]" is 1.8 or newer.
+jq_at_least_1_8() {
+    local major minor
+    [[ $1 =~ ^jq-([0-9]+)\.([0-9]+) ]] || return 1
+    major=${BASH_REMATCH[1]} minor=${BASH_REMATCH[2]}
+    (( major > 1 || (major == 1 && minor >= 8) ))
+}
+
 case "${1:-}" in
     '') run_fixtures "${JQ:-jq}" ;;
     --ci)
@@ -31,8 +39,14 @@ case "${1:-}" in
             sha256sum --check --strict
         chmod +x "$pinned_jq"
         pinned_version=$("$pinned_jq" --version)
-        if [[ $runner_version == "$pinned_version" ]]; then
-            printf 'jq-compat-test: runner and pinned jq both report %s\n' "$runner_version" >&2
+        # The two legs must straddle jq 1.8's grammar change (jqlang/jq#3326).
+        # Compare parsed versions, not strings: Ubuntu's 1.7.1 says "jq-1.7".
+        if ! jq_at_least_1_8 "$runner_version"; then
+            printf 'jq-compat-test: the runner jq (%s) is older than 1.8\n' "$runner_version" >&2
+            exit 1
+        fi
+        if [[ $pinned_version != jq-1.7.1 ]]; then
+            printf 'jq-compat-test: the pinned jq reports %s, not jq-1.7.1\n' "$pinned_version" >&2
             exit 1
         fi
         run_fixtures jq
