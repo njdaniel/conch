@@ -2327,13 +2327,13 @@ describe('sharing a screen', () => {
     return room;
   }
 
-  it("asks the picker for the default 1080p30 with unprocessed sound, tab and system sound offered, this page's own sound and this tab left out", async () => {
+  it("asks the picker for Source at 60 fps by default with unprocessed sound, tab and system sound offered, this page's own sound and this tab left out", async () => {
     const room = await connected();
     expect(await room.pickScreen()).toEqual({ audio: true });
     expect(state.screenOptions).toEqual({
       video: true,
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, restrictOwnAudio: true },
-      resolution: { width: 1920, height: 1080, frameRate: 30 },
+      resolution: { width: 3840, height: 2160, frameRate: 60 },
       contentHint: 'motion',
       systemAudio: 'include',
       selfBrowserSurface: 'exclude',
@@ -2366,7 +2366,7 @@ describe('sharing a screen', () => {
     expect(captureOptions()).toEqual({
       video: true,
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 2, restrictOwnAudio: true },
-      resolution: { width: 1920, height: 1080, frameRate: 30 },
+      resolution: { width: 3840, height: 2160, frameRate: 60 },
       contentHint: 'motion',
       systemAudio: 'include',
       selfBrowserSurface: 'exclude',
@@ -2381,7 +2381,7 @@ describe('sharing a screen', () => {
   // and no 1080p one.
   it('publishes a 1080p picture as captured with a preview layer at 5 fps and a 720p layer at 30 fps, and the sound as stereo music', async () => {
     const room = await connected();
-    await room.pickScreen();
+    await room.pickScreen({ resolution: '1080p', frameRate: 30 });
     await room.publishScreen();
     expect(state.published).toEqual([
       {
@@ -2555,9 +2555,9 @@ describe('sharing a screen', () => {
     await room.pickScreen();
     await room.publishScreen();
     const track = state.screenTracks[0];
-    expect(track?.mediaStreamTrack.constraints).toEqual([{ width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30 } }]);
-    expect(track?.sender?.parameters.encodings.at(-1)?.maxFramerate).toBe(30);
-    expect(state.published[0]?.options).toMatchObject({ screenShareEncoding: { maxFramerate: 30 } });
+    expect(track?.mediaStreamTrack.constraints).toEqual([{ width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } }]);
+    expect(track?.sender?.parameters.encodings.at(-1)?.maxFramerate).toBe(60);
+    expect(state.published[0]?.options).toMatchObject({ screenShareEncoding: { maxFramerate: 60 } });
     await room.close();
   });
 
@@ -2573,8 +2573,8 @@ describe('sharing a screen', () => {
     const room = await connected();
     await room.pickScreen();
     await room.publishScreen();
-    await room.setShareQuality({ resolution: '1080p', frameRate: 30 });
-    expect(state.screenTracks[0]?.mediaStreamTrack.constraints).toEqual([{ width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30 } }]);
+    await room.setShareQuality({ resolution: 'source', frameRate: 60 });
+    expect(state.screenTracks[0]?.mediaStreamTrack.constraints).toEqual([{ width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } }]);
     expect(state.screenTracks[0]?.sender?.parameters.degradationPreference).toBe('maintain-framerate');
     await room.setShareQuality({ resolution: '720p', frameRate: 15 });
     expect(state.screenTracks[0]?.sender?.parameters.degradationPreference).toBe('balanced');
@@ -2612,7 +2612,7 @@ describe('sharing a screen', () => {
     await room.setShareQuality({ resolution: '720p', frameRate: 15 });
     expect(track.mediaStreamTrack.contentHint).toBe('detail');
     expect(track.mediaStreamTrack.constraints).toEqual([
-      { width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30 } },
+      { width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } },
       { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15 } },
     ]);
     expect(track.sender?.parameters.encodings).toEqual([
@@ -2876,9 +2876,10 @@ describe('sharing a screen', () => {
   it('keeps a capture across connections: unpublished without being stopped or reported, and published on the next as picked', async () => {
     vi.useFakeTimers();
     try {
+      const quality = { resolution: '1080p', frameRate: 30 } as const;
       const ends: string[] = [];
       const old = await connected((cause) => ends.push(cause));
-      await old.pickScreen();
+      await old.pickScreen(quality);
       await old.publishScreen();
       const kept = old.keepScreen();
       expect(kept?.audio).toBe(true);
@@ -2894,6 +2895,7 @@ describe('sharing a screen', () => {
 
       const next = await connected((cause) => ends.push(`next ${cause}`));
       if (kept === null) throw new Error('nothing kept');
+      await next.setShareQuality(quality);
       next.adoptScreen(kept);
       state.published.length = 0;
       await next.publishScreen();
@@ -3911,6 +3913,7 @@ describe('the screen companion room (issue #1581)', () => {
   // chosen one. The capture here is a 4K60 screen, larger than any ask.
   it.each([
     { name: '720p30', q: { resolution: '720p', frameRate: 30 }, ask: { width: 1280, height: 720, frameRate: 30 }, top: { maxBitrate: 6_000_000, maxFramerate: 30 } },
+    { name: '720p60', q: { resolution: '720p', frameRate: 60 }, ask: { width: 1280, height: 720, frameRate: 60 }, top: { maxBitrate: 6_000_000, maxFramerate: 60 } },
     { name: '1080p30', q: { resolution: '1080p', frameRate: 30 }, ask: { width: 1920, height: 1080, frameRate: 30 }, top: { maxBitrate: 6_000_000, maxFramerate: 30 } },
     { name: '1080p60', q: { resolution: '1080p', frameRate: 60 }, ask: { width: 1920, height: 1080, frameRate: 60 }, top: { maxBitrate: 6_000_000, maxFramerate: 60 } },
     { name: 'Source 30', q: { resolution: 'source', frameRate: 30 }, ask: { width: 3840, height: 2160, frameRate: 30 }, top: { maxBitrate: 18_000_000, maxFramerate: 30 } },

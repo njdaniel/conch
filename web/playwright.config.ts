@@ -108,7 +108,7 @@ export default defineConfig({
   // Screen share (issue #444) runs on the same fake devices: the screen picker
   // is answered with a fake screen with a fake sound track, so no test needs a
   // real display. The fake screen captures at the size and rate it is asked
-  // for: 1920x1080 at 30 fps by default (checked on the pinned Chromium).
+  // for, up to 3840x2160 at 60 fps with the default share quality.
   // The auto-select flag answers the picker the same way should a run use
   // Chromium's real picker (a headed run).
   projects: [

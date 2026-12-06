@@ -2,8 +2,8 @@
 // contexts against the conchd and pinned LiveKit of voice-world.ts, each on
 // Chromium's fake devices: the screen picker is answered with a fake screen
 // with a sound track (playwright.config.ts). The fake screen captures at the
-// size and rate it is asked for, by default 1920x1080 at 30 fps, with a 720p
-// layer below it. Without Docker the tests fail
+// size and rate it is asked for, by default up to 3840x2160 at 60 fps, with
+// preview and 720p layers below it. Without Docker the tests fail
 // when CI is set and are skipped otherwise, as in 10-voice.
 //
 // A share carries on when the room is renewed under it (issue #516): another
@@ -409,7 +409,7 @@ test.describe('screen share with LiveKit', () => {
       await share(a);
       await watching(b);
       const line = voiceRegion(a.page).getByRole('status', { name: 'Share quality' });
-      await expect(line).toContainText('Asked 1080p · 30 fps', { timeout: 30_000 });
+      await expect(line).toContainText('Asked source size · 60 fps', { timeout: 30_000 });
       await expect(line).toContainText(/Sending: \d+×\d+ · \d+ fps/, { timeout: 30_000 });
       // Past the 5 s hold and well beyond.
       for (let i = 0; i < 12; i++) {

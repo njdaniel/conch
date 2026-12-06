@@ -913,14 +913,14 @@ describe('invites', () => {
   });
 
   it.each([
-    { what: 'absent', stored: null, kept: null, read: { resolution: '1080p', frameRate: 30 } },
+    { what: 'absent', stored: null, kept: null, read: { resolution: 'source', frameRate: 60 } },
     { what: 'auto', stored: '{"resolution":"auto","frameRate":30}', kept: { resolution: 'auto', frameRate: 30 }, read: { resolution: 'auto', frameRate: 30 } },
     { what: 'auto with a stray frame rate is 30 fps', stored: '{"resolution":"auto","frameRate":60}', kept: { resolution: 'auto', frameRate: 30 }, read: { resolution: 'auto', frameRate: 30 } },
-    { what: 'a concrete choice', stored: '{"resolution":"source","frameRate":60}', kept: { resolution: 'source', frameRate: 60 }, read: { resolution: 'source', frameRate: 60 } },
-    { what: 'an unknown resolution', stored: '{"resolution":"4k","frameRate":30}', kept: null, read: { resolution: '1080p', frameRate: 30 } },
-    { what: 'an unknown frame rate', stored: '{"resolution":"auto","frameRate":24}', kept: null, read: { resolution: '1080p', frameRate: 30 } },
-    { what: 'not an object', stored: '"auto"', kept: null, read: { resolution: '1080p', frameRate: 30 } },
-    { what: 'not json', stored: 'auto', kept: null, read: { resolution: '1080p', frameRate: 30 } },
+    { what: 'a concrete choice', stored: '{"resolution":"1080p","frameRate":30}', kept: { resolution: '1080p', frameRate: 30 }, read: { resolution: '1080p', frameRate: 30 } },
+    { what: 'an unknown resolution', stored: '{"resolution":"4k","frameRate":30}', kept: null, read: { resolution: 'source', frameRate: 60 } },
+    { what: 'an unknown frame rate', stored: '{"resolution":"auto","frameRate":24}', kept: null, read: { resolution: 'source', frameRate: 60 } },
+    { what: 'not an object', stored: '"auto"', kept: null, read: { resolution: 'source', frameRate: 60 } },
+    { what: 'not json', stored: 'auto', kept: null, read: { resolution: 'source', frameRate: 60 } },
   ])('keeps the share quality across a reload, Auto included: $what (issue #1659)', ({ stored, kept, read }) => {
     if (stored !== null) window.localStorage.setItem('conch.web.voice.share-quality.v1', stored);
     expect(keptShareQuality()).toEqual(kept);

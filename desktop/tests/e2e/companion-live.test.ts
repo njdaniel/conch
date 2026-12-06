@@ -311,7 +311,7 @@ class Desk {
   }
 
   // setQuality is the strip's quality select; it answers the choice the
-  // companion holds (a choice the desktop does not offer comes back as 720p30).
+  // companion holds (a choice the desktop does not offer comes back as Source at 60 fps).
   setQuality(quality: { resolution: string; frameRate: number }): Promise<{ resolution: string; frameRate: number }> {
     return this.p.evaluate((q) => (window as unknown as { companionPage: { setQuality: (q: unknown) => Promise<{ resolution: string; frameRate: number }> } }).companionPage.setQuality(q), quality);
   }
@@ -597,6 +597,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     await a.owner.join();
     await onlyOnce(world.a);
     await a.open();
+    expect(await a.setQuality({ resolution: 'auto', frameRate: 30 })).toEqual({ resolution: 'source', frameRate: 60 });
     expect(await a.setQuality({ resolution: '1080p', frameRate: 60 })).toEqual({ resolution: '1080p', frameRate: 60 });
     await startShare(a);
     let readout: { readonly asked: string; readonly sending: string | null } = { asked: '', sending: null };

@@ -51,7 +51,7 @@ function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null):
     diagnosticsSources: () => [],
     outOfVoice: () => undefined,
   };
-  // The real client starts at the desktop's default, 720p30 (Q-D4-3).
+  // The real client starts at the desktop's default, Source at 60 fps.
   const state: VoiceState = { ...initialVoice, shareQuality: companionDefaultQuality, ...over };
   return { companion: { client, state }, calls, reads };
 }
@@ -244,17 +244,17 @@ describe('the refusals, each in its own words', () => {
 });
 
 describe('the desktop quality choices', () => {
-  it('defaults to 720p at 30 fps and offers separate controls', () => {
+  it('defaults to Source at 60 fps and shows the 4K60 caution beside the controls', () => {
     const t = fake();
     strip(t.companion);
     const resolution = screen.getByLabelText<HTMLSelectElement>('Resolution');
     const frameRate = screen.getByLabelText<HTMLSelectElement>('Frame rate');
     expect(Array.from(resolution.options).map((o) => o.value)).toEqual(['720p', '1080p', 'source']);
-    // 60 fps is offered at the default resolution too (#2591).
+    // The default resolution offers all three frame rates.
     expect(Array.from(frameRate.options).map((o) => o.value)).toEqual(['15', '30', '60']);
-    expect(resolution.value).toBe('720p');
-    expect(frameRate.value).toBe('30');
-    expect(companionDefaultQuality).toEqual({ resolution: '720p', frameRate: 30 });
+    expect(resolution.value).toBe('source');
+    expect(frameRate.value).toBe('60');
+    expect(screen.getByRole('note').textContent).toBe(sourceSixtyNote);
   });
 
   it.each([
@@ -264,14 +264,14 @@ describe('the desktop quality choices', () => {
   ] as const)('names $resolution and gives the browser’s estimate beside it', ({ resolution, label }) => {
     strip(fake().companion);
     const option = Array.from(screen.getByLabelText<HTMLSelectElement>('Resolution').options).find((o) => o.value === resolution);
-    expect(option?.textContent).toBe(`${label} · ${estimateWords({ resolution, frameRate: 30 })}`);
+    expect(option?.textContent).toBe(`${label} · ${estimateWords({ resolution, frameRate: 60 })}`);
   });
 
   it.each([{ kind: 'sharing' }])('is offered while the share is $kind, and a choice is sent to the client', ({ kind }) => {
     const t = fake({ phase: 'connected', channel: 'general', companion: true, share: { kind, audio: false } as unknown as ShareState });
     strip(t.companion);
     fireEvent.change(screen.getByLabelText('Frame rate'), { target: { value: '15' } });
-    expect(t.calls).toEqual(['quality 720p15']);
+    expect(t.calls).toEqual(['quality source15']);
   });
 
   it.each([{ kind: 'claiming' }, { kind: 'picking' }, { kind: 'publishing' }, { kind: 'resuming' }, { kind: 'stopping' }])('is not offered while the share is $kind', (share) => {
@@ -348,8 +348,8 @@ describe('the desktop quality choices', () => {
   ] as const)('shows $what as the default, and never offers Auto', ({ quality }) => {
     strip(fake({ shareQuality: quality }).companion);
     const select = screen.getByLabelText<HTMLSelectElement>('Resolution');
-    expect(select.value).toBe('720p');
-    expect(screen.getByLabelText<HTMLSelectElement>('Frame rate').value).toBe('30');
+    expect(select.value).toBe('source');
+    expect(screen.getByLabelText<HTMLSelectElement>('Frame rate').value).toBe('60');
     expect(Array.from(select.options).map((o) => o.textContent)).not.toContain('Auto');
     expect(screen.queryByRole('menu', { hidden: true })).toBeNull();
   });

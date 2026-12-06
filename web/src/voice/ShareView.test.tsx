@@ -1012,15 +1012,15 @@ describe('sharing', () => {
     }
   });
 
-  it('offers resolution and frame rate before and during a share, defaulting to 1080p30', async () => {
+  it('offers resolution and frame rate before and during a share, defaulting to Source at 60 fps', async () => {
     const t = setup();
     t.client.join('general');
     await act(settle);
     fireEvent.click(await within(voice()).findByRole('button', { name: 'Voice options' }));
     const resolution = within(voice()).getByLabelText<HTMLSelectElement>('Share resolution');
     const frameRate = within(voice()).getByLabelText<HTMLSelectElement>('Share frame rate');
-    expect(resolution.value).toBe('1080p');
-    expect(frameRate.value).toBe('30');
+    expect(resolution.value).toBe('source');
+    expect(frameRate.value).toBe('60');
     fireEvent.change(resolution, { target: { value: '720p' } });
     fireEvent.change(frameRate, { target: { value: '15' } });
     expect(t.client.snapshot().shareQuality).toEqual({ resolution: '720p', frameRate: 15 });
@@ -1032,8 +1032,8 @@ describe('sharing', () => {
     fireEvent.change(frameRate, { target: { value: '60' } });
     await act(settle);
     expect(t.rooms[0]?.qualities).toEqual([
-      { resolution: '1080p', frameRate: 30 },
-      { resolution: '720p', frameRate: 30 },
+      { resolution: 'source', frameRate: 60 },
+      { resolution: '720p', frameRate: 60 },
       { resolution: '720p', frameRate: 15 },
       { resolution: 'source', frameRate: 15 },
       { resolution: 'source', frameRate: 60 },
@@ -1062,7 +1062,7 @@ describe('sharing', () => {
     fireEvent.click(within(voice()).getByRole('button', { name: 'Share screen' }));
     await act(settle);
     const line = await within(voice()).findByRole('status', { name: 'Share quality' });
-    expect(line.textContent).toBe('Asked 1080p · 30 fps. Sending: 1920×1080 · 30 fps · 0.4% lost');
+    expect(line.textContent).toBe('Asked source size · 60 fps. Sending: 1920×1080 · 30 fps · 0.4% lost');
   });
 
   it('a second person trying to share is told who is sharing', async () => {

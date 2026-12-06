@@ -520,7 +520,7 @@ export interface VoiceEnv {
   // The microphone mode chosen earlier in this browser (issue #1244); without
   // it, the mode is open microphone and lasts as long as the client.
   readonly mode?: ModeStore;
-  // The share quality chosen earlier in this browser; default is 1080p30.
+  // The share quality chosen earlier in this client, or Source at 60 fps.
   readonly shareQuality?: ShareQuality;
   // Keep a user choice even when an older server temporarily limits the UI.
   readonly keepShareQuality?: (quality: ShareQuality) => void;
@@ -575,31 +575,27 @@ const leaveDrain = 1000;
 // reported.
 export const reportWait = 1000;
 
-// What the desktop offers for a share (Q-D4-3 on #1578, lifted by Nick on
-// 2026-11-11, #1772): 720p30, the default, 1080p30, 1080p60 and Source at 30
-// and 60 fps. Each resolution also offers 15 fps (#2128), and 720p offers 60
-// fps too (#2591): with 720p the default, 60 fps was otherwise not offered
-// until another resolution was chosen, and the browser offers it at 720p. #1584 still measures
-// the real numbers and may hide a choice
-// again; the sharer's Sending line (the browser's ShareReadout, fed from the
-// companion's own publication stats) says what is actually sent. Any other
-// choice is taken as the default, Auto (issue #1659) among them: the desktop
-// never offers it and reads a stored one as 720p30. The companion captures
+// The desktop offers 720p, 1080p and Source at 15, 30 and 60 fps
+// (#1772, #2128, #2591). #1584 still measures the real numbers and may hide
+// a choice again. The sharer's Sending line (the browser's ShareReadout, fed
+// from the companion's own publication stats) says what is sent. Any other
+// choice is taken as the default, Source at 60 fps, including a stored Auto
+// (issue #1659), which the desktop never offers. The companion captures
 // and publishes through the same sdk.ts rows as the browser (shareAsk,
 // shareTops, contentHint), so each choice means what it means there.
-export const companionDefaultQuality: ShareQuality = { resolution: '720p', frameRate: 30 };
+export const companionDefaultQuality = defaultShareQuality;
 // What a live capture that cannot take a quality change says (setShareQuality).
 export const shareQualityRefusedNote = 'The share quality could not be changed on this capture.';
 export const companionQualities: readonly ShareQuality[] = [
   { resolution: '720p', frameRate: 15 },
-  companionDefaultQuality,
+  { resolution: '720p', frameRate: 30 },
   { resolution: '720p', frameRate: 60 },
   { resolution: '1080p', frameRate: 15 },
   { resolution: '1080p', frameRate: 30 },
   { resolution: '1080p', frameRate: 60 },
   { resolution: 'source', frameRate: 15 },
   { resolution: 'source', frameRate: 30 },
-  { resolution: 'source', frameRate: 60 },
+  companionDefaultQuality,
 ];
 const extendedCompanionQualities: readonly ShareQuality[] = [
   { resolution: '480p', frameRate: 15 },
@@ -1389,11 +1385,9 @@ export class VoiceClient {
   }
 
   private availableShareQuality(asked: ShareQuality, v3: boolean): ShareQuality {
-    // An older server's quality vocabulary is shared by both platforms.
-    // An older server has no 480p or 1440p: fall back to the nearest it has
-    // at the chosen rate (480p to 720p, so the lightest stays the lightest),
-    // and then, on the desktop, to its own choices (companionQualities: no
-    // 720p60, Q-D4-3 on #1578), so 480p60 there is the desktop's 720p30.
+    // Older servers have neither 480p nor 1440p. On both platforms, fall back
+    // to 720p or 1080p respectively at the chosen rate, including 720p at 60
+    // fps for a saved 480p at 60 fps (#2591).
     if (!v3 && extendedResolution(asked.resolution)) asked = { resolution: asked.resolution === '480p' ? '720p' : '1080p', frameRate: asked.frameRate };
     if (this.env.companion !== undefined) return companionQuality(asked, v3);
     return asked.resolution === 'auto' ? { resolution: 'auto', frameRate: autoFrameRate } : asked;
@@ -1408,9 +1402,9 @@ export class VoiceClient {
     // A new choice replaces any note an earlier choice left (it is about that
     // choice, not this one); the note comes back only if this one fails too.
     if (this.state.why === shareQualityRefusedNote || this.state.why === qualityLaterNote) this.set({ why: null });
-    // The desktop offers companionQualities only (Q-D4-3 on #1578, widened by
-    // #1772), with the saved rate carried over for a server fallback. Other
-    // choices outside them, Auto included, use its 720p30 default.
+    // The desktop uses its available choices, carrying the saved rate over
+    // for a server fallback. Choices outside that list, including Auto, use
+    // its default of Source at 60 fps.
     // The browser's Auto is always 30 fps (Q10 on #1614), whatever rate was
     // left on the choice.
     const quality = this.availableShareQuality(asked, this.state.shareQualityV3);
