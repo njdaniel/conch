@@ -5,7 +5,7 @@
 // the Channels view, one row a channel (issue #929).
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChannelList, voiceName } from './ChannelList';
+import { ChannelList, voiceName, voiceOrder } from './ChannelList';
 import { longPressMs } from './MessageMenu';
 import type { ChannelV0 } from './schema/channel';
 
@@ -311,6 +311,100 @@ describe('who is in voice', () => {
   });
 });
 
+// Issue #2555: a LIVE pill beside everyone in a channel's voice who is
+// sharing a screen, for a viewer who is not in the call as much as one who
+// is, coming and going with the occupancy document.
+describe('sharers in a channel list', () => {
+  const names = new Map([
+    [10, 'alice'],
+    [11, 'bob'],
+    [12, 'carol'],
+    [13, 'dave'],
+    [14, 'erin'],
+    [15, 'frank'],
+  ]);
+  const shown = (people: number[], sharing?: number[]) => (
+    <ChannelList
+      channels={channels}
+      selected="general"
+      unread={new Map()}
+      occupancy={new Map([[3, sharing === undefined ? { count: people.length, people } : { count: people.length, people, sharing }]])}
+      voiceNames={names}
+      viewer={7}
+      onOpen={() => undefined}
+    />
+  );
+  const list = () => screen.getByRole('list', { name: 'In voice in #game-night' });
+  const pills = () => list().querySelectorAll('.live-badge');
+
+  it.each([
+    { name: 'nobody sharing', people: [10, 11], sharing: undefined, live: [] as string[] },
+    { name: 'sharers stated as none', people: [10, 11], sharing: [], live: [] },
+    { name: 'one sharer', people: [10, 11], sharing: [11], live: ['bob, sharing their screen'] },
+    { name: 'several sharers (#1483)', people: [10, 11, 12], sharing: [10, 12], live: ['alice, sharing their screen', 'carol, sharing their screen'] },
+  ])('badges the sharers only: $name', ({ people, sharing, live }) => {
+    render(shown(people, sharing));
+    const named = within(list())
+      .getAllByRole('button')
+      .map((b) => b.getAttribute('aria-label'))
+      .filter((n) => n !== null);
+    expect(named).toEqual(live);
+    expect(pills()).toHaveLength(live.length);
+    for (const pill of pills()) {
+      expect(pill.textContent).toBe('LIVE');
+      // The row's name says it; the pill is not read twice.
+      expect(pill.getAttribute('aria-hidden')).toBe('true');
+    }
+    // The channel's own button keeps its name.
+    expect(screen.getByRole('button', { name: 'game-night' }).textContent).toBe('game-night');
+  });
+
+  it('is found by its accessible name, and the row still opens the channel', () => {
+    const opened: string[] = [];
+    render(
+      <ChannelList
+        channels={channels}
+        selected="general"
+        unread={new Map()}
+        occupancy={new Map([[3, { count: 2, people: [10, 11], sharing: [11] }]])}
+        voiceNames={names}
+        viewer={7}
+        onOpen={(n) => {
+          opened.push(n);
+        }}
+      />,
+    );
+    fireEvent.click(within(list()).getByRole('button', { name: 'bob, sharing their screen' }));
+    expect(opened).toEqual(['game-night']);
+  });
+
+  it('lists sharers first so a share is never folded into +M more', () => {
+    render(shown([10, 11, 12, 13, 14, 15], [15]));
+    const rows = within(list())
+      .getAllByRole('listitem')
+      .map((li) => li.textContent);
+    expect(rows).toEqual(['frankLIVE', 'alice', 'bob', 'carol', 'dave', '+1 more']);
+  });
+
+  it('keeps the server order when nobody is sharing', () => {
+    render(shown([10, 11, 12, 13, 14, 15]));
+    expect(pills()).toHaveLength(0);
+    expect(within(list()).getAllByRole('listitem')[0]?.textContent).toBe('alice');
+  });
+
+  it('comes and goes with the document', () => {
+    const view = render(shown([10, 11]));
+    expect(pills()).toHaveLength(0);
+    view.rerender(shown([10, 11], [10]));
+    expect(within(list()).getByRole('button', { name: 'alice, sharing their screen' })).toBeTruthy();
+    view.rerender(shown([10, 11], [10, 11]));
+    expect(pills()).toHaveLength(2);
+    view.rerender(shown([10, 11]));
+    expect(pills()).toHaveLength(0);
+    expect(within(list()).getByRole('button', { name: 'alice' })).toBeTruthy();
+  });
+});
+
 // An empty list says who can change that (issue #695): by default an
 // operator, and for someone who may make a channel, less, since the control
 // to do it is beside the list.
@@ -502,5 +596,16 @@ describe('voiceName (#1481)', () => {
     ['someone not named', 99, names, 'Member 99'],
   ])('%s', (_what, id, known, want) => {
     expect(voiceName(id, 7, known)).toBe(want);
+  });
+});
+
+describe('voiceOrder', () => {
+  it.each([
+    { people: [1, 2, 3], sharing: [], want: [1, 2, 3] },
+    { people: [1, 2, 3], sharing: [3], want: [3, 1, 2] },
+    { people: [1, 2, 3, 4], sharing: [2, 4], want: [2, 4, 1, 3] },
+    { people: [1, 2], sharing: [1, 2], want: [1, 2] },
+  ])('puts sharers $sharing of $people first, each group ascending', ({ people, sharing, want }) => {
+    expect(voiceOrder(people, sharing)).toEqual(want);
   });
 });

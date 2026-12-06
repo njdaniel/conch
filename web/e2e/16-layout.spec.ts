@@ -6,8 +6,8 @@
 // give it back on Escape. Media continuity through these panels is in
 // 12-screen-share, which has LiveKit.
 import type { BrowserContextOptions, Locator, Page, WebSocketRoute } from '@playwright/test';
-import type { PutChannelMemberRequestV1 } from '../src/schema/channel';
-import { voicePresenceV2, type VoicePresenceV2 } from '../src/schema/voice';
+import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
+import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
 import { runV1 } from '../src/schema/run';
 import { attach, openSession, post } from './api';
@@ -391,6 +391,71 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
     expect(button.y, `${size}: Remove from voice wraps below the name and LIVE`).toBeGreaterThanOrEqual(nameRowBottom);
     expect(tagBox.y, `${size}: the camera tag wraps below the name and LIVE`).toBeGreaterThanOrEqual(nameRowBottom);
     await expectUncovered(page, badge, `${size}: the LIVE pill`);
+  });
+}
+
+
+// The channel list's LIVE pill (#2555, part 2): someone with a long name
+// shares a screen in a channel's voice, and the person looking at the list is
+// not in the call. The pill sits after the name on the name's line, inside the
+// row and the list; the name elides before the pill is pushed out; nothing
+// widens the page. The occupancy socket is served a document, as presence is
+// for #587: nothing here has LiveKit.
+const channelListSizes = [phoneSizes[0], phoneSizes[2], ['1440×900', { viewport: { width: 1440, height: 900 } }]] as const;
+for (const [size, options] of channelListSizes) {
+  test(`P2555 at ${size} the channel list shows LIVE beside a long sharer's name`, async ({ meet, secrets, world }) => {
+    const tag = `p2555b-${String(Date.now())}`;
+    const channel = `${tag}-voice`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const viewer = await member(world, channel, `${tag}-viewer`);
+    const other = await member(world, channel, `${tag}-other`);
+    const publisher = await member(world, channel, `A publisher with a really very long display name ${tag}`);
+    secrets.push(viewer.token, other.token, publisher.token);
+    const { page } = await meet(options);
+    const people = [other.id, publisher.id].sort((a, b) => a - b);
+    const channelId = (await ok(world, viewer.token, 'GET', '/v1/channels', listChannelsResponse)).channels.find((c) => c.name === channel)?.id;
+    if (channelId === undefined) throw new Error(`${channel} is not among the viewer's channels`);
+    const occupancy: VoiceOccupancyV1 = {
+      schema: 'conch.voice_occupancy.v1',
+      configured: true,
+      available: true,
+      channels: [{ channel_id: channelId, in_voice: people.length, principal_ids: people, sharing_principal_ids: [publisher.id] }],
+    };
+    expect(voiceOccupancyV1(occupancy), 'the faked occupancy document').toEqual([]);
+    const body = JSON.stringify(occupancy);
+    await page.routeWebSocket(/\/v1\/voice\/occupancy\/ws/, (ws) => {
+      ws.send(body);
+    });
+    await page.route(/\/v1\/voice\/occupancy$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
+    await signIn(page, world, viewer.token, viewer.name);
+    await showView(page, 'Channels');
+
+    const nav = page.getByRole('navigation', { name: 'Channels' });
+    const list = nav.getByRole('list', { name: `In voice in #${channel}` });
+    const row = list.getByRole('button', { name: `${publisher.name}, sharing their screen` });
+    await expect(row).toBeVisible();
+    const badge = row.getByText('LIVE', { exact: true });
+    await expectUncovered(page, badge, `${size}: the LIVE pill`);
+    const pill = await boxOf(badge, `${size}: the LIVE pill`);
+    const nameText = row.locator('.live-name > :first-child');
+    const name = await boxOf(nameText, `${size}: the sharer's name`);
+    const button = await boxOf(row, `${size}: the sharer's row`);
+    const listBox = await boxOf(list, `${size}: the in-voice list`);
+
+    expect(name.width, `${size}: the name has visible width`).toBeGreaterThan(0);
+    const layout = await publisherNameLayout(nameText);
+    expect(layout.lines, `${size}: the name stays on one line`).toBe(1);
+    expect(layout.elided, `${size}: the long name elides rather than pushing LIVE out`).toBe(true);
+    expect(pill.x, `${size}: LIVE follows the name`).toBeGreaterThanOrEqual(name.x + name.width - 0.5);
+    expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: LIVE is on the name's line`).toBeLessThanOrEqual(1);
+    expect(pill.x + pill.width, `${size}: LIVE is inside the row`).toBeLessThanOrEqual(button.x + button.width + 0.5);
+    expect(button.x + button.width, `${size}: the row is inside the list`).toBeLessThanOrEqual(listBox.x + listBox.width + 0.5);
+    const overflow = await row.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow, `${size}: the row's content does not overflow it`).toBeLessThanOrEqual(0);
+    // The sharer is listed first, and theirs is the only pill.
+    await expect(list.getByRole('button').first()).toHaveAccessibleName(`${publisher.name}, sharing their screen`);
+    await expect(list.locator('.live-badge')).toHaveCount(1);
+    await expectFits(page, `${size}: the channel list with a sharer`);
   });
 }
 

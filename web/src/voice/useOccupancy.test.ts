@@ -146,6 +146,27 @@ describe('a document', () => {
     ]);
   });
 
+  // Issue #2555: who of them is sharing a screen.
+  it.each([
+    { name: 'nobody sharing', sharing: undefined, want: undefined },
+    { name: 'sharers stated as none', sharing: [], want: undefined },
+    { name: 'one sharer', sharing: [9], want: [9] },
+    { name: 'several sharers', sharing: [4, 12], want: [4, 12] },
+    { name: 'a sharer the row does not list', sharing: [5, 9], want: [9] },
+  ])('carries who is sharing: $name', ({ sharing, want }) => {
+    const d = doc([[1, 3, [4, 9, 12]]]);
+    const row = d.channels[0];
+    if (row === undefined) throw new Error('no row');
+    const withSharing: VoiceOccupancyV1 = { ...d, channels: [sharing === undefined ? row : { ...row, sharing_principal_ids: sharing }] };
+    expect(parseOccupancy(JSON.stringify(withSharing))).not.toBeNull();
+    expect(countsOf(withSharing).get(1)?.sharing).toEqual(want);
+  });
+
+  it('shows no share in a row that does not say who is there', () => {
+    const d: VoiceOccupancyV1 = { ...doc([]), channels: [{ channel_id: 1, in_voice: 2, sharing_principal_ids: [4] }] };
+    expect(countsOf(d).get(1)?.sharing).toBeUndefined();
+  });
+
   it('says nobody anywhere while voice is not set up, or LiveKit is out of reach', () => {
     expect(countsOf(doc([], { configured: false, available: false })).size).toBe(0);
     expect(countsOf(doc([], { available: false })).size).toBe(0);
@@ -320,6 +341,27 @@ describe('the socket', () => {
     await pass(5000);
     expect(fake.reads).toBe(0);
     expect(unauthorized).not.toHaveBeenCalled();
+  });
+});
+
+describe('a share starting and ending', () => {
+  it('is a change of its own, with the same people in voice', async () => {
+    const { result } = hook();
+    await flush();
+    const people = doc([[1, 2, [4, 9]]]);
+    const row = people.channels[0];
+    if (row === undefined) throw new Error('no row');
+    send(people);
+    expect(result.current.get(1)?.sharing).toBeUndefined();
+    send({ ...people, channels: [{ ...row, sharing_principal_ids: [9] }] });
+    expect(result.current.get(1)?.sharing).toEqual([9]);
+    const shown = result.current;
+    // The same frame again draws nothing new.
+    send({ ...people, channels: [{ ...row, sharing_principal_ids: [9] }] });
+    expect(result.current).toBe(shown);
+    send(people);
+    expect(result.current.get(1)?.sharing).toBeUndefined();
+    expect(result.current.get(1)?.people).toEqual([4, 9]);
   });
 });
 

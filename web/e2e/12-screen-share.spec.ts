@@ -495,6 +495,12 @@ test.describe('screen share with LiveKit', () => {
       await expect.poll(async () => (await inbound(b.page)).audioBytes, { timeout: 15_000 }).toBeGreaterThan(sound + 2000);
       const sharer = voiceRegion(b.page).getByRole('listitem', { name: 'alice, sharing their screen' });
       await expect(sharer.getByText('LIVE', { exact: true })).toBeVisible();
+      // The channel list says so too, from the occupancy document (#2555,
+      // part 2): alice's row under the channel carries the LIVE pill.
+      const listed = (page: Page) => page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: 'In voice in #voice-room' });
+      const listedLive = (page: Page) => listed(page).getByRole('button', { name: 'alice, sharing their screen' });
+      await expect(listedLive(b.page).getByText('LIVE', { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(listed(b.page).locator('.live-badge')).toHaveCount(1);
 
       // C may share beside A; nobody's stream locks the button.
       const cShare = voiceRegion(c.page).getByRole('button', { name: 'Share screen' });
@@ -508,6 +514,9 @@ test.describe('screen share with LiveKit', () => {
       await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
       await expect(b.page.locator('.stage').getByRole('status').filter({ hasText: 'alice stopped sharing.' })).toBeVisible();
       await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch stream' })).toHaveCount(0);
+      // The list's pill goes with the share; alice is still listed in voice.
+      await expect(listed(b.page).locator('.live-badge')).toHaveCount(0, { timeout: 15_000 });
+      await expect(listed(b.page).getByRole('button', { name: 'alice', exact: true })).toBeVisible();
       await expect(voiceRegion(a.page)).not.toContainText('You stopped sharing.', { timeout: 8000 });
       await expect.poll(async () => (await shareRows()).slice(before).map((r) => r.action), { timeout: 15_000 }).toEqual(['voice_share_started', 'voice_share_stopped']);
       expect((await shareRows()).at(-1)?.detail).toContain('reason=self');
