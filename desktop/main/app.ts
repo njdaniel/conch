@@ -632,6 +632,9 @@ export async function start(): Promise<void> {
       // ever asks to change it, after a click.
       choice: () => profiles.shareSoundChoice(),
       setChoice: (choice) => profiles.setShareSoundChoice(choice),
+      // The application the person last chose (#2557), by its key only.
+      rememberedApp: () => profiles.shareSoundApp(),
+      rememberApp: (key) => profiles.setShareSoundApp(key),
       // The name this app's own audio streams carry, from the app's identity.
       applicationName: registeredApplicationName(app.name),
       log,

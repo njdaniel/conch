@@ -2129,6 +2129,46 @@ async fn a_v5_window_share_captures_only_the_matched_application() {
 /// Neither a window nor an application captures nothing and lists what plays; an
 /// application chosen from the list is captured alone; the whole computer (but the call)
 /// only when asked for.
+/// The lone application (#2557, Nick 2026-12-06): a pick with no title, and one application
+/// playing besides the call, Conch's own playback, a stream named as Conch and one not known
+/// yet: that application is captured, and nothing of the others. A second one starting later
+/// changes nothing and widens nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_v5_share_with_no_target_takes_the_lone_application_and_keeps_it() {
+    let world = ShareWorld::default();
+    world.play(1);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v5(&mut rig);
+    until_v5(&rig, "connected", |state| state["phase"] == "connected").await;
+    rig.send(&v5(
+        "set_share_audio",
+        2,
+        json!({"capturing": true, "scope": "application", "application_name": NAME}),
+    ));
+    let state = until_v5(&rig, "the lone application", |state| {
+        state["share_audio_selection"] == "app" && state["share_audio_sources"] == 1
+    })
+    .await;
+    assert_eq!(state["share_audio_app"], "player-0");
+    assert_eq!(state["share_audio_apps"], json!(["player-0"]));
+    assert_eq!(world.opened(), [100]);
+
+    // A second application starts: the share stays the first one's.
+    world.play(2);
+    until_v5(&rig, "the second listed", |state| {
+        state["share_audio_apps"] == json!(["player-0", "player-1"])
+    })
+    .await;
+    let state = last_state_v5(&rig).unwrap();
+    assert_eq!(state["share_audio_selection"], "app");
+    assert_eq!(state["share_audio_app"], "player-0");
+    assert_eq!(state["share_audio_sources"], 1);
+    assert_eq!(world.opened(), [100]);
+    world.assert_never_captured_the_call();
+    rig.send(&v5("leave", 3, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_v5_share_with_no_target_captures_nothing_until_one_is_chosen() {
     let world = ShareWorld::default();

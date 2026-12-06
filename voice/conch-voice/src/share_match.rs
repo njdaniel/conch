@@ -21,7 +21,12 @@
 //!   after a separator (" — ", " - ", ...) are what can match. One application matching is
 //!   captured; more than one is [`SelectionKind::Ambiguous`]; none, with an application's
 //!   name still appearing inside the title, is also ambiguous; and none at all is
-//!   [`SelectionKind::NoMatch`]. Ambiguous and no match capture nothing: never everything.
+//!   [`SelectionKind::NoMatch`]. Ambiguous captures nothing, and so does no match but for the
+//!   lone application below: never everything.
+//! - **A lone application is the window's.** When the title names no application, or the pick
+//!   gave no title (the Wayland portal's never does), and exactly one application is playing,
+//!   that application is captured, and kept as a match is. None playing waits for the first
+//!   to play alone; more than one is [`SelectionKind::NoMatch`], for the person to choose.
 //! - **A match is kept.** Once the window has matched an application, its key is kept for the
 //!   life of the engine, so a stream that application opens later is followed, and a second
 //!   application that starts playing later cannot make the share ambiguous or take it over.
@@ -48,7 +53,8 @@ pub enum Target {
     Window(String),
     /// The application of this name, one the helper listed.
     App(String),
-    /// The application scope with no window and no application: nothing is captured, and the
+    /// The application scope with no window and no application (a pick that gave no title):
+    /// the one application playing, if it is the only one, else nothing, and the
     /// applications playing sound are listed.
     Nothing,
 }
@@ -210,13 +216,7 @@ impl fmt::Debug for WindowMatch {
 /// as a browser tab about it) makes it ambiguous rather than no match, so the person is asked.
 #[must_use]
 pub fn match_window<'a>(title: &str, keys: impl IntoIterator<Item = &'a str>) -> WindowMatch {
-    let mut parts: BTreeSet<String> = BTreeSet::new();
-    parts.extend(app_key(title));
-    for separator in SEPARATORS {
-        if let Some((_, last)) = title.rsplit_once(separator) {
-            parts.extend(app_key(last));
-        }
-    }
+    let parts = title_parts(title);
     let words: Vec<String> = title
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word| !word.is_empty())
@@ -238,6 +238,28 @@ pub fn match_window<'a>(title: &str, keys: impl IntoIterator<Item = &'a str>) ->
         (None, _) if inside => WindowMatch::Ambiguous,
         (None, _) => WindowMatch::NoMatch,
     }
+}
+
+/// The keys a title can match by: the whole title's, and its last segment's after each of
+/// [`SEPARATORS`].
+fn title_parts(title: &str) -> BTreeSet<String> {
+    let mut parts: BTreeSet<String> = BTreeSet::new();
+    parts.extend(app_key(title));
+    for separator in SEPARATORS {
+        if let Some((_, last)) = title.rsplit_once(separator) {
+            parts.extend(app_key(last));
+        }
+    }
+    parts
+}
+
+/// Whether `title` names, by its whole or its last segment, a known application ([`ALIASES`])
+/// other than `key`: such a window is that application's, playing or not, and the lone
+/// application playing is not taken for it.
+fn names_another_known_app(title: &str, key: &str) -> bool {
+    title_parts(title)
+        .iter()
+        .any(|part| part != key && ALIASES.iter().any(|(_, known)| known == part))
 }
 
 /// Whether `key` is the fold of a run of consecutive `words`.
@@ -329,7 +351,28 @@ impl Selector {
                     self.locked = Some((key.clone(), label.unwrap_or(key)));
                 }
                 WindowMatch::Ambiguous => return nothing(SelectionKind::Ambiguous, apps),
-                WindowMatch::NoMatch => return nothing(SelectionKind::NoMatch, apps),
+                // No match: the lone application below, if there is one.
+                WindowMatch::NoMatch => {}
+            }
+        }
+        if matches!(self.target, Target::Window(_) | Target::Nothing) && self.locked.is_none() {
+            // The window named no application (or the pick gave no title): the one
+            // application playing is the share's, and is kept as a match is (#2557, Nick
+            // 2026-12-06). With none, or more than one, nothing is captured and the person
+            // chooses; the first application to play alone later is taken then.
+            // A title that names another known application (one not playing yet) is that
+            // application's window: the lone one is not taken for it.
+            let mut only = playing.iter();
+            match (only.next(), only.next(), &self.target) {
+                (Some((key, _)), None, Target::Window(title))
+                    if names_another_known_app(title, key) =>
+                {
+                    return nothing(SelectionKind::NoMatch, apps);
+                }
+                (Some((key, (label, _))), None, _) => {
+                    self.locked = Some((key.clone(), label.clone()));
+                }
+                _ => return nothing(SelectionKind::NoMatch, apps),
             }
         }
         match (&self.target, &self.locked) {
@@ -341,7 +384,7 @@ impl Selector {
                     apps,
                 },
             ),
-            (Target::Window(_) | Target::App(_), Some((key, shown)))
+            (Target::Window(_) | Target::App(_) | Target::Nothing, Some((key, shown)))
                 if self.own.as_ref() != Some(key) =>
             {
                 let (label, serials) = match playing.get(key) {
@@ -589,6 +632,83 @@ mod tests {
         assert_eq!(selection.kind, SelectionKind::NoMatch);
         assert_eq!(selection.apps, ["mpv"]);
         assert_eq!(select(&mut selector, &streams()).0, [1, 2]);
+    }
+
+    #[test]
+    fn the_lone_application_playing_is_taken_when_the_window_names_none() {
+        // The Wayland pick gives no title (Nothing), or a title that names no application.
+        for target in [Target::Nothing, Target::Window("Notes".into())] {
+            let mut selector = Selector::new(target.clone(), "Conch");
+            let (serials, selection) = select(&mut selector, &[(4, named("mpv", 300))]);
+            assert_eq!(serials, [4], "{target:?}");
+            assert_eq!(selection.kind, SelectionKind::App, "{target:?}");
+            assert_eq!(selection.app.as_deref(), Some("mpv"));
+        }
+    }
+
+    #[test]
+    fn a_second_application_later_neither_takes_over_nor_widens_the_lone_one() {
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        assert_eq!(select(&mut selector, &[(4, named("mpv", 300))]).0, [4]);
+        let (serials, selection) = select(&mut selector, &streams());
+        assert_eq!(serials, [4]);
+        assert_eq!(selection.kind, SelectionKind::App);
+        assert_eq!(selection.app.as_deref(), Some("mpv"));
+        // It stops: nothing, and still mpv; another alone is not taken.
+        let (serials, selection) = select(&mut selector, &[(1, named("Firefox", 100))]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.app.as_deref(), Some("mpv"));
+    }
+
+    #[test]
+    fn with_none_playing_the_first_to_play_alone_is_taken_and_two_at_once_are_chosen_from() {
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        let (serials, selection) = select(&mut selector, &[]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
+        assert!(selection.apps.is_empty());
+        assert_eq!(
+            select(&mut selector, &[(3, named("Jellyfin Media Player", 200))]).0,
+            [3]
+        );
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        let (serials, selection) = select(&mut selector, &streams());
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
+        // And a lone one after that is taken then.
+        assert_eq!(select(&mut selector, &[(4, named("mpv", 300))]).0, [4]);
+    }
+
+    #[test]
+    fn the_lone_rule_never_takes_conch_or_an_unnamed_stream_and_keeps_ambiguous() {
+        // Conch's own stream is no candidate: alone it is nothing, beside one other it leaves
+        // that one alone.
+        let conch = (20, named("Conch", 600));
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        let (serials, selection) = select(&mut selector, std::slice::from_ref(&conch));
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
+        assert_eq!(
+            select(&mut selector, &[conch.clone(), (4, named("mpv", 300))]).0,
+            [4]
+        );
+        // A stream with no name is never an application's.
+        let unnamed = StreamFacts {
+            application_name: None,
+            ..named("", 700)
+        };
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        assert!(select(&mut selector, &[(30, unnamed)]).0.is_empty());
+        // A title naming the one playing application among its words stays ambiguous.
+        let mut selector = Selector::new(Target::Window("mpv tips".into()), "Conch");
+        let (serials, selection) = select(&mut selector, &[(4, named("mpv", 300))]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::Ambiguous);
+        // A title naming another known application is that one's window, playing or not.
+        let mut selector = Selector::new(Target::Window("Video — Mozilla Firefox".into()), "Conch");
+        let (serials, selection) = select(&mut selector, &[(4, named("mpv", 300))]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
     }
 
     #[test]

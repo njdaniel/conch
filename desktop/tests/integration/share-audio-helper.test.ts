@@ -3,13 +3,16 @@
 // client, against the real conch-voice over conch.voice_control.v5 (#2557),
 // with a stub conchd on loopback. The helper runs with `--mic none --sink count
 // --test-share-source tone:440` (the hidden test-only flag of #1586): its
-// share sound comes from a synthetic application ("synthetic-0") playing a
-// tone, so the test needs no microphone, no PipeWire and no display.
+// share sound comes from synthetic applications ("synthetic-0", and with
+// tone:440,660 "synthetic-1") playing tones, so the test needs no microphone,
+// no PipeWire and no display.
 //
 // Under v5 a share's sound is the picked window's application, and the pick
-// here gives no title (as the Wayland portal's gives none): the helper says
-// no_match, lists what plays, and captures nothing until the person chooses
-// an application, or the whole computer, which is never chosen for them.
+// here gives no title (as the Wayland portal's gives none): with one
+// application playing the helper takes it (Nick, 2026-12-06); with two it
+// says no_match, lists them, and captures nothing until the application the
+// profile remembers is preselected or the person chooses an application, or
+// the whole computer, which is never chosen for them.
 //
 // Two parts:
 //  - the negotiation, which needs only the helper and a refusing endpoint
@@ -293,7 +296,7 @@ interface Rig {
 // a ShareSound. Only the helper's audio options and test source are added, and
 // each command main writes to the helper is noted in the order conchd saw
 // things.
-async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string): Promise<Rig> {
+async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string, tones = 'tone:440', remembered: string | null = null): Promise<Rig> {
   const logs: string[] = [];
   const switchOn = linuxShareAudioEnabled(env, 'linux');
   let current: () => NativeVoiceView = () => ({ status: 'idle', generation: 0, channel: null, retryable: false });
@@ -310,7 +313,7 @@ async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string): Promise
   // The real helper's options of this test: no audio device, a tone as the
   // screen's sound. What main writes to its standard input is noted.
   const start = sup.start.bind(sup);
-  sup.start = (req) => start({ ...req, extraArgs: [...(req.extraArgs ?? []), '--mic', 'none', '--sink', 'count', '--test-share-source', 'tone:440'] });
+  sup.start = (req) => start({ ...req, extraArgs: [...(req.extraArgs ?? []), '--mic', 'none', '--sink', 'count', '--test-share-source', tones] });
   const setShareAudio = sup.setShareAudio.bind(sup);
   sup.setShareAudio = async (want) => {
     events.push(want.capturing ? 'helper capture on' : 'helper capture off');
@@ -359,6 +362,8 @@ async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string): Promise
       companion,
       choice: () => 'system_excluding_call',
       setChoice: () => Promise.resolve(true),
+      rememberedApp: () => remembered,
+      rememberApp: () => Promise.resolve(true),
       applicationName: registeredApplicationName('Conch'),
       log: (line) => logs.push(line),
     });
@@ -461,11 +466,10 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
       console.log(`share-audio-helper integration: LiveKit stop took ${String(Date.now() - started)} ms`);
     }
   }, 130_000);
-  beforeEach(async () => {
+  beforeEach(() => {
     s = scratch();
     copyFileSync(binary, join(s.resources, HELPER_NAME));
     chmodSync(join(s.resources, HELPER_NAME), 0o755);
-    r = await rig(s, { [SHARE_AUDIO_FLAG]: '1' }, LK_URL);
   });
   afterEach(async () => {
     try {
@@ -478,10 +482,13 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
   const helper = (): NativeVoiceView['helper'] => r.plain().helper;
   const audio = (): string => helper()?.shareAudio?.state ?? 'none';
 
-  // Joins voice until the helper is connected, takes the companion and has
-  // main grant the capture of a pick with no title, as the Wayland portal's:
-  // a live share, as display-capture does.
-  async function live(): Promise<void> {
+  // Makes the rig with the helper playing `tones` and the profile
+  // remembering `remembered`, joins voice until the helper is connected, takes
+  // the companion and has main grant the capture of a pick with no title, as
+  // the Wayland portal's: a live share, as display-capture does.
+  async function live(tones = 'tone:440', remembered: string | null = null): Promise<void> {
+    r = await rig(s, { [SHARE_AUDIO_FLAG]: '1' }, LK_URL, tones, remembered);
+    expect(r.sound).not.toBeNull();
     const view = await r.voice.join({ channel: 'general', muted: false, deafened: false });
     expect(view.status, JSON.stringify({ view, logs: r.logs })).toBe('running');
     expect(view.helper?.version).toBe(5);
@@ -492,27 +499,20 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
   }
 
   // Starts the share's sound for the untitled pick: the application consent,
-  // then the command; the helper matches nothing, captures nothing and lists
-  // the synthetic application.
-  async function startUnmatched(): Promise<Awaited<ReturnType<ShareSound['start']>> | undefined> {
+  // then the command.
+  async function start(): Promise<Awaited<ReturnType<ShareSound['start']>> | undefined> {
     const started = await r.sound?.start(DOC);
     expect(started, JSON.stringify({ started, logs: r.logs, helper: helper() })).toMatchObject({ ok: true });
-    await until(() => helper()?.shareAudio?.selection === 'no_match' && (helper()?.shareAudio?.apps ?? []).length > 0, 15_000, 'the helper to say nothing matched and list what plays');
     return started;
   }
 
-  // The person chooses the one application the helper listed: the same scope,
-  // so no new consent, and the helper captures that application's tone.
-  async function chooseTheApp(): Promise<void> {
-    const apps = helper()?.shareAudio?.apps ?? [];
-    expect(apps).toEqual(['synthetic-0']);
-    expect(await r.sound?.source({ kind: 'app', name: 'synthetic-0' }, DOC)).toEqual({ ok: true });
-    await until(() => helper()?.shareAudio?.selection === 'app' && (helper()?.shareAudio?.sources ?? 0) > 0, 15_000, 'the helper to capture the chosen application');
-    expect(helper()?.shareAudio).toMatchObject({ state: 'on', selection: 'app', app: 'synthetic-0' });
+  // The helper captures the one application `app`, and says so.
+  async function capturing(app: string, what: string): Promise<void> {
+    await until(() => helper()?.shareAudio?.selection === 'app' && helper()?.shareAudio?.app === app && (helper()?.shareAudio?.sources ?? 0) === 1, 15_000, what);
+    expect(helper()?.shareAudio).toMatchObject({ state: 'on', selection: 'app', app, sources: 1 });
   }
 
-  it('the consent comes before the capture command, an untitled pick captures nothing until an application is chosen, the track is on the server; the mute is the share sound mute; the end is stop, then DELETE, and the track is gone', async () => {
-    expect(r.sound).not.toBeNull();
+  it('the consent comes before the capture command, an untitled pick with one application playing shares that one, the track is on the server; the mute is the share sound mute; the end is stop, then DELETE, and the track is gone', async () => {
     await live();
     expect(await serverSources()).not.toContain('SCREEN_SHARE_AUDIO');
     expect(audio()).toBe('off');
@@ -521,19 +521,21 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     // application scope: the picked window's application, never the whole
     // computer); the helper was still off when the PUT reached conchd; only
     // then the command.
-    const started = await startUnmatched();
+    const started = await start();
     expect(r.conchd.consents).toEqual([applicationConsent]);
     expect(r.conchd.helperAt.get('PUT')).toBe('off');
     const order = r.events.filter((e) => e === 'http PUT audio recorded' || e === 'helper capture on');
     expect(order).toEqual(['http PUT audio recorded', 'helper capture on']);
-    // Nothing matched the untitled pick: on, and nothing captured.
-    expect(helper()?.shareAudio).toMatchObject({ state: 'on', muted: false, sources: 0, selection: 'no_match', apps: ['synthetic-0'] });
 
-    // The person's choice: the same scope, so no second consent; then the
-    // helper's state is what the desktop reports: on, from the tone, with the
-    // source counted, and it is the helper's word, not main's.
-    await chooseTheApp();
+    // Nothing named the window, and one application plays: the helper takes
+    // it, within the application scope consented; no second consent, no
+    // second command. The helper's state is what the desktop reports: on,
+    // from the tone, with the source counted, and it is the helper's word,
+    // not main's.
+    await capturing('synthetic-0', 'the helper to take the lone application');
+    expect(helper()?.shareAudio?.apps).toEqual(['synthetic-0']);
     expect(r.conchd.consents).toEqual([applicationConsent]);
+    expect(r.events.filter((e) => e === 'helper capture on')).toHaveLength(1);
     expect(helper()?.shareAudio).toMatchObject({ state: 'on', muted: false });
     // v5, as v4, carries no per-stream list (share_audio_streams is v3's):
     // the capture is the selection, one application, and its one source.
@@ -583,8 +585,12 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
   }, 90_000);
 
   it('the whole computer only by the person’s choice: the capture stops, the wider consent is recorded, then the command; and the share ending stops the sound and withdraws, in that order, with no token from the page', async () => {
-    await live();
-    await startUnmatched();
+    await live('tone:440,660');
+    await start();
+    // Two applications playing and none remembered: nothing is decided, and
+    // nothing captured, until the person chooses.
+    await until(() => helper()?.shareAudio?.selection === 'no_match' && (helper()?.shareAudio?.apps ?? []).length === 2, 15_000, 'the helper to list both applications');
+    expect(helper()?.shareAudio).toMatchObject({ state: 'on', sources: 0, apps: ['synthetic-0', 'synthetic-1'] });
     r.events.length = 0;
     expect(await r.sound?.source({ kind: 'system' }, DOC)).toEqual({ ok: true });
     // A wider scope: the narrower capture stops first, then the new consent,
@@ -593,18 +599,21 @@ describe.runIf(have && lkReason === null)('the share sound with the real conch-v
     const widened = r.events.filter((e) => e === 'helper capture off' || e === 'http PUT audio recorded' || e === 'helper capture on');
     expect(widened).toEqual(['helper capture off', 'http PUT audio recorded', 'helper capture on']);
     await until(() => helper()?.shareAudio?.selection === 'system' && (helper()?.shareAudio?.sources ?? 0) > 0, 15_000, 'the helper to capture everything but the call');
-    // The helper's own playback (the synthetic Conch stream) is never counted.
-    expect(helper()?.shareAudio?.sources).toBe(1);
+    // Both applications; the helper's own playback (the synthetic Conch
+    // stream) is never counted.
+    expect(helper()?.shareAudio?.sources).toBe(2);
     r.events.length = 0;
     expect(await r.sound?.shareEnded(DOC)).toBe(true);
     expect(r.events.filter((e) => e.startsWith('helper capture off') || e === 'http DELETE audio')).toEqual(['helper capture off', 'helper capture off: {"ok":true}', 'http DELETE audio']);
     expect(audio()).toBe('off');
   }, 60_000);
 
-  it('leaving voice with the sound on stops it and withdraws before the helper is told to leave', async () => {
-    await live();
-    await startUnmatched();
-    await chooseTheApp();
+  it('the remembered application is preselected among two in the consented scope; leaving voice with the sound on stops it and withdraws before the helper is told to leave', async () => {
+    await live('tone:440,660', 'synthetic1');
+    await start();
+    await capturing('synthetic-1', 'the remembered application to be preselected');
+    expect(r.conchd.consents).toEqual([applicationConsent]);
+    expect(r.events).not.toContain('helper capture off');
     r.events.length = 0;
     await r.voice.leave();
     const stop = r.events.indexOf('helper capture off');

@@ -37,6 +37,22 @@ export function validShareAudioWindow(title: unknown): title is string {
   return typeof title === 'string' && validShareAudioLabel(title, VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES);
 }
 
+// The key an application is remembered by (#2557, Nick 2026-12-06): its
+// name folded as the helper folds it (share_match.rs `fold`): letters and
+// digits only, lower-case. "Firefox" and "firefox" are one; the helper's
+// aliases are not applied ("Mozilla Firefox" stays its own key). null for a
+// name with no letter or digit, or one that is not a valid name.
+export function shareAudioAppKey(app: unknown): string | null {
+  if (!validShareAudioApp(app)) return null;
+  const key = app.replace(/[^\p{Alphabetic}\p{N}]/gu, '').toLowerCase();
+  return isShareAudioAppKey(key) ? key : null;
+}
+
+// A remembered key as it is kept: what shareAudioAppKey gives, and nothing else.
+export function isShareAudioAppKey(key: unknown): key is string {
+  return typeof key === 'string' && key !== '' && encoder.encode(key).length <= VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES && /^[\p{Alphabetic}\p{N}]+$/u.test(key) && key === key.toLowerCase();
+}
+
 // The applications playing: at most VOICE_CONTROL_MAX_SHARE_AUDIO_APPS, each
 // a valid name, none twice.
 export function isShareAudioApps(value: unknown): value is string[] {

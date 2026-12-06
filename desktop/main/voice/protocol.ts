@@ -166,8 +166,9 @@ export const LINUX_SHARE_AUDIO_SCOPE = 'system_excluding_call' as const satisfie
 export const APPLICATION_SCOPE = 'application' as const satisfies VoiceShareAudioScope;
 
 // What the share's sound is to be: the picked window's application (the title
-// as the pick gave it, if it gave one: without one the helper captures nothing
-// and lists what plays), an application by its name from the helper's list, or
+// as the pick gave it, if it gave one: without one, or with no match, the
+// helper takes the one application playing, else captures nothing and lists
+// what plays), an application by its name from the helper's list, or
 // everything but the call. Main builds it; the page only ever names an app the
 // helper listed, or the whole computer.
 export type ShareTarget =

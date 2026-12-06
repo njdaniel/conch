@@ -19,10 +19,12 @@
 // scope for the share it names. What the sound is (issue #2557, §19): by
 // default the application of the picked window, which the helper matches to
 // the title the portal's pick gave (often none on Wayland: then the helper
-// captures nothing and lists what plays), with the application scope; an
-// application the person chose from the helper's own list, with the
+// takes the one application playing, if it is the only one, else captures
+// nothing and lists what plays), with the application scope; the application
+// the person chose before (the profile's remembered one, preselected while it
+// plays and nothing else decided), or now from the helper's own list, with the
 // application scope; or everything but the call, only by the person's
-// explicit choice. The application name is main's own registered one; the
+// explicit choice, never remembered. The application name is main's own registered one; the
 // page supplies no scope, title, process, device or share identifier, and an
 // application only as a name main checks against the helper's list.
 //
@@ -82,12 +84,12 @@
 // application name: reasons only.
 import type { MainLog } from '../diagnostics.ts';
 import { VOICE_CONTROL_CAPTURE_STOP_MS, voicePresenceV2, voicePresenceV2Schema, type VoiceCompanionAudioRequestV1, type VoiceControlShareAudioProblem, type VoicePresenceV2, type VoiceShareAudioScope } from '../../../web/src/schema/generated.ts';
-import type { NativeVoiceView, ShareSoundChooseResult, ShareSoundChoice, ShareSoundReason, ShareSoundSource, ShareSoundSourceResult, ShareSoundStartResult, ShareSoundView, VoiceCommandResult } from '../../../web/src/platform/desktop/bridge.ts';
+import type { NativeShareAudio, NativeVoiceView, ShareSoundChooseResult, ShareSoundChoice, ShareSoundReason, ShareSoundSource, ShareSoundSourceResult, ShareSoundStartResult, ShareSoundView, VoiceCommandResult } from '../../../web/src/platform/desktop/bridge.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import type { Exchange, Send } from '../api/client.ts';
 import { currentName, isNotFound, isMoved, type CurrentName } from './channel-follow.ts';
 import { LINUX_SHARE_AUDIO_SCOPE, scopeOf, validApplicationName, type ShareTarget } from './protocol.ts';
-import { validShareAudioApp, validShareAudioWindow } from '../../shared/share-audio-selection.ts';
+import { shareAudioAppKey, validShareAudioApp, validShareAudioWindow } from '../../shared/share-audio-selection.ts';
 import type { CommandResult } from './supervisor.ts';
 import type { Companion, RemoveReason, ShareRef } from './companion.ts';
 
@@ -155,6 +157,11 @@ export interface ShareSoundDeps {
   // person's act of changing it (the IPC layer has checked the act).
   readonly choice: () => ShareSoundChoice | null;
   readonly setChoice: (choice: ShareSoundChoice) => Promise<boolean>;
+  // The key of the application the person last chose for a share's sound
+  // (shareAudioAppKey; null: none), and keeping a new one after the person's
+  // choice (#2557, Nick 2026-12-06). Absent: nothing is remembered.
+  readonly rememberedApp?: () => string | null;
+  readonly rememberApp?: (key: string) => Promise<boolean>;
   // The registered application name (registeredApplicationName).
   readonly applicationName: string;
   readonly log: MainLog;
@@ -204,6 +211,9 @@ class Owned {
   // publish_refused: repeated once, and not shown while the repeat is pending.
   retried = false;
   retrying = false;
+  // The remembered application was tried for this record: it is preselected
+  // once, and never after the person's own choice.
+  preselected = false;
   // The record's waits: woken (cancelled) by its end.
   readonly wakers = new Set<() => void>();
   // The publish_refused repeat's wait: woken by the end, and by the sound
@@ -459,9 +469,16 @@ export class ShareSound {
     }
     // This pick's sound is this from now on, whatever ends and starts it again.
     if (o.pick === this.#pick) this.#target = target;
+    // The person decided: nothing remembered is preselected over it.
+    o.preselected = true;
     const run = o.chain.then(() => this.#retargetNow(o, target));
     o.chain = run.catch(() => undefined);
-    return run.catch(() => ({ ok: false, error: 'failed' }) as const);
+    const result = await run.catch(() => ({ ok: false, error: 'failed' }) as const);
+    // An application the person chose, and the helper took, is remembered
+    // for the profile by its key (#2557): the whole computer never is.
+    const key = target.kind === 'app' ? shareAudioAppKey(target.name) : null;
+    if (result.ok && key !== null) await this.#deps.rememberApp?.(key).catch(() => false);
+    return result;
   }
 
   // end is the page's word that the share it started the sound for has ended.
@@ -1106,6 +1123,7 @@ export class ShareSound {
       case 'on':
         o.problem = undefined;
         o.retried = false;
+        this.#preselect(o, audio);
         this.#changed();
         return;
       case 'off':
@@ -1125,6 +1143,28 @@ export class ShareSound {
         if (reason !== undefined && o.problem !== reason) this.#fail(o, reason);
       }
     }
+  }
+
+  // #preselect is the remembered application (#2557, Nick 2026-12-06): while
+  // the pick's window has decided nothing (no match, or more than one app
+  // could be its), the application the person last chose, if the helper
+  // lists it as playing, is asked for once, as the person's own choice from
+  // the strip would be. It is in the application scope the consent already
+  // names, so no new consent, and never the whole computer. A unique match of
+  // the window, or the helper's lone application, is an `app` selection and
+  // is left alone; so is anything after the person chose.
+  #preselect(o: Owned, audio: NativeShareAudio): void {
+    if (o.preselected || o.target.kind !== 'window' || o.pick !== this.#pick) return;
+    if (audio.selection !== 'no_match' && audio.selection !== 'ambiguous') return;
+    const key = this.#deps.rememberedApp?.() ?? null;
+    if (key === null) return;
+    const name = (audio.apps ?? []).find((app) => shareAudioAppKey(app) === key);
+    if (name === undefined) return;
+    o.preselected = true;
+    const target: ShareTarget = { kind: 'app', name };
+    this.#target = target;
+    const run = o.chain.then(() => this.#retargetNow(o, target));
+    o.chain = run.catch(() => undefined);
   }
 
   // #republish repeats the command once after one pass (the publish may have

@@ -1415,8 +1415,9 @@ impl From<VoiceControlCommandV3> for Command {
 
 impl From<SetShareAudioV5> for Command {
     fn from(c: SetShareAudioV5) -> Self {
-        // The application scope with neither a window nor an application captures nothing
-        // and lists what plays; the other scope is everything but the call.
+        // The application scope with neither a window nor an application takes the one
+        // application playing, if it is the only one, else captures nothing and lists what
+        // plays; the other scope is everything but the call.
         let target = match c.target {
             Some(ShareAudioTarget::Window(title)) => Target::Window(title),
             Some(ShareAudioTarget::App(name)) => Target::App(name),

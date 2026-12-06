@@ -195,7 +195,8 @@ export interface Rig {
   readonly voice: VoiceService;
   readonly companion: Companion;
   readonly sound: ShareSound | null;
-  readonly prefs: { choice: ShareSoundChoice; saves: ShareSoundChoice[]; failSave: boolean };
+  // The profile's choice, and the application it remembers (#2557) with every key kept.
+  readonly prefs: { choice: ShareSoundChoice; saves: ShareSoundChoice[]; failSave: boolean; app: string | null; apps: string[] };
   readonly sends: Send[];
   // What the fake conchd answers next, per route, before its default: the
   // consent answers 200 for the one scope and publisher; every DELETE 204.
@@ -232,6 +233,8 @@ export interface RigOptions {
   // The channel_id the fake conchd puts in the grant answer (issue #1883); any
   // value, valid or not. Absent: the answer carries none, as an older server's.
   readonly grantChannelId?: number;
+  // The application key the profile remembers (#2557). Absent: none.
+  readonly app?: string;
 }
 
 export function rig(opts: RigOptions = {}): Rig {
@@ -245,7 +248,7 @@ export function rig(opts: RigOptions = {}): Rig {
   const rename: Rig['rename'] = { from: null, list: null };
   const sup = new FakeSupervisor(events);
   sup.version = opts.version ?? 5;
-  const prefs: Rig['prefs'] = { choice: opts.choice ?? 'system_excluding_call', saves: [], failSave: false };
+  const prefs: Rig['prefs'] = { choice: opts.choice ?? 'system_excluding_call', saves: [], failSave: false, app: opts.app ?? null, apps: [] };
   const identity: VoiceIdentity = {
     profileId: 'p1',
     configDir: '/nonexistent/p1',
@@ -328,6 +331,12 @@ export function rig(opts: RigOptions = {}): Rig {
         if (prefs.failSave) return Promise.resolve(false);
         prefs.choice = choice;
         prefs.saves.push(choice);
+        return Promise.resolve(true);
+      },
+      rememberedApp: () => prefs.app,
+      rememberApp: (key) => {
+        prefs.app = key;
+        prefs.apps.push(key);
         return Promise.resolve(true);
       },
       applicationName: 'Conch',
