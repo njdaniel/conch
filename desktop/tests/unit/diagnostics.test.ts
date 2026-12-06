@@ -260,7 +260,7 @@ const reviewProbes: readonly (readonly [string, string, string])[] = [
   ['non-Latin channel by itself', 'left #日本語', 'left [name]'],
 ];
 
-// The fixed log lines reviewed in vocab.mjs and fixed2.mjs.
+// The fixed log lines reviewed in vocab.mjs and fixed2.mjs, plus later additions.
 const fixedVocabulary = [
   'voice: unavailable: runtime-dir-not-directory',
   'voice: unavailable: runtime-dir-not-private',
@@ -276,6 +276,8 @@ const fixedVocabulary = [
   'voice: helper 3 speaks conch.voice_control.v1',
   'voice: helper 3 speaks conch.voice_control.v2',
   'voice: helper 3 speaks conch.voice_control.v3',
+  'voice: helper 3 speaks conch.voice_control.v4',
+  'voice: helper 1 speaks conch.voice_control.v5',
   'voice: unavailable: runtime-dir-not-absolute',
   'voice: unavailable: socket-path-too-long',
   'voice: unavailable: profile-id-invalid',
@@ -429,6 +431,7 @@ describe('scrubLine', () => {
 
   it.each([
     ['voice: helper 2 speaks conch.voice_control.v2?token=private', 'private'],
+    ['voice: helper 1 speaks conch.voice_control.v5?token=private', 'private'],
     ['voice: helper 2 exited (code 3221225477) password: private', 'private'],
     ['voice: unavailable: runtime-dir-not-private /home/private/file', '/home/private/file'],
     ['vault: temporarilyUnavailable user=private', 'user=private'],

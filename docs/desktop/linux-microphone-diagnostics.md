@@ -21,10 +21,11 @@ Code paths are [PipeWire capture](../../voice/conch-voice/src/audio_linux.rs),
 [LiveKit](../../voice/conch-voice/src/livekit.rs) and the
 [native voice panel](../../web/src/voice/native/NativeVoicePanel.tsx).
 The v4 schema from [#2085](https://github.com/njdaniel/conch/issues/2085)
-defines mic levels, gate events and call quality. Current Electron offers
-v2/v1 by default and v3/v2/v1 with Linux share sound enabled. The managed
-helper does not generate the v4 mic and quality diagnostics here. Coordinate
-runtime diagnostics with [#2080](https://github.com/njdaniel/conch/issues/2080).
+defines mic levels, gate events and call quality. With Linux share sound
+enabled, Electron offers v5 first, then v3, v2 and v1. With share sound off,
+it offers v2, then v1. The managed helper does not generate the v4 mic and
+quality diagnostics here. Coordinate runtime diagnostics with
+[#2080](https://github.com/njdaniel/conch/issues/2080).
 
 ## Run the microphone test
 
@@ -185,12 +186,13 @@ environment variable is needed. Uncheck **Share with sound** before sharing
 for a silent share, or start the desktop with `CONCH_LINUX_SHARE_AUDIO=0`
 to turn share sound off altogether.
 
-On does not mean the whole computer. Since
-[#2557](https://github.com/njdaniel/conch/issues/2557) a window share
-carries only the sound of the picked window's application, matched by its
-title. Until an application is matched, or the person chooses one from
-**Sound from**, the share carries no sound. The whole computer (except the
-call) is only ever the person's explicit choice
+The current Linux portal supplies no window title. The share takes the only
+app playing sound, or the app chosen last time when it plays; with several
+apps playing, choose one under **Sound from** (**Change** switches it). Where a
+window title is available, Conch uses a heuristic to match it to an app and
+shares that app's sound if it finds a match
+([#2557](https://github.com/njdaniel/conch/issues/2557)). Sharing the whole
+computer's sound (except the call) requires an explicit choice
 ([linux-share-audio.md §19.10](../design/linux-share-audio.md#1910-decision-of-2026-12-05-match-the-windows-application-discord-style-2557)).
 
 [#1999](https://github.com/njdaniel/conch/issues/1999) is a known issue,
