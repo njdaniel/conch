@@ -433,13 +433,17 @@ pointer_args=()
 if [ "$instance_class" = staging ]; then pointer_args=(--instance-class staging); fi
 "$here/conch-upgrade.sh" "${pointer_args[@]}" --check-pointers "$name" 9<&- || exit 1
 # Caddy still reserves a stopped instance's port if its env file is unsafe
-# and instances skipped it. Collect the literal loopback upstreams once.
+# and instances skipped it. Every 127.0.0.1:<port> outside a comment counts,
+# in any form (reverse_proxy, a "to" line, quoted): reserving too many only
+# refuses a port, never hands out one Caddy still routes to. An unused
+# snippet's port is reserved too; pass another --port then.
 caddy_ports=$(awk '
-    $1 == "reverse_proxy" {
-        for (i = 2; i <= NF && $i !~ /^[#{]/; i++) {
-            upstream = $i
-            if (sub(/^127\.0\.0\.1:/, "", upstream) && upstream ~ /^[0-9]+$/)
-                print upstream + 0
+    {
+        line = $0
+        sub(/#.*/, "", line)
+        while (match(line, /127\.0\.0\.1:[0-9]+/)) {
+            print substr(line, RSTART + 10, RLENGTH - 10) + 0
+            line = substr(line, RSTART + RLENGTH)
         }
     }' "$caddyfile") || die "could not read upstream ports from $caddyfile"
 used_ports=()
