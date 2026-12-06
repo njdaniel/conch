@@ -262,15 +262,17 @@ export async function connectPrivateCall(
   };
 }
 
-// How the page joins a room: adaptive stream and dynacast on, nothing
-// subscribed but by choice (wanted), and no track stopped by the SDK when it
+// How the page joins a room: adaptive stream and dynacast on (a share's
+// picture asks its own layer, ownPicture; issue #2556), nothing subscribed
+// but by choice (wanted), and no track stopped by the SDK when it
 // unpublishes one, so that a share's capture survives its room.
 export const roomOptions: RoomOptions = { adaptiveStream: true, dynacast: true, stopLocalTrackOnUnpublish: false };
 export const connectOptions: RoomConnectOptions = { autoSubscribe: false };
 
 // What this page receives besides microphones (voice-multi-share.md §7.1,
 // issue #1509): the watched shares by publisher and the one focused share
-// left to adaptive stream (which gives it the top layer on a full stage),
+// sized to its tile (the top layer on a full stage; never below the layer
+// above the preview, issue #2556),
 // whether the call view is open (the person's choice), whether video is shown
 // here now (false only in the phone layout outside the Voice view, design
 // §8), and whether the publisher holds a camera claim, as presence says.
@@ -991,10 +993,6 @@ function causeOf(reason: DisconnectReason | undefined): DisconnectCause {
   }
 }
 
-// A requested size larger than any layer a share publishes (8K): asking for
-// it leaves the choice to adaptive stream (LiveKitAdapter.release).
-const uncapped: Track.Dimensions = { width: 7680, height: 4320 };
-
 // layersOf is a publication's simulcast layers as LiveKit lists them: its
 // codec's (TrackInfo.codecs), or else the track's own list, which the
 // protocol deprecates for the codecs' but which the SDK itself still reads to
@@ -1007,42 +1005,105 @@ function layersOf(pub: RemoteTrackPublication): readonly Layer[] | undefined {
   return info.layers;
 }
 
-// The size a preview's element reports to adaptive stream (issue #2556):
-// none. Not the element's own size: the SDK sends that in place of the LOW
-// the adapter asks for whenever its area is the smaller, and the server
-// chooses a layer by its height, so a tile taller than the preview layer (a
-// wide share's is 320×80) would be sent the 720p layer. Nor any small size:
-// the server takes a layer for a size by the heights of the layers, and of
-// two layers of one height takes the higher. A size of nothing is sent as a
-// width of 0, and for that the server takes the quality asked, LOW (LiveKit
-// v1.13.7, subscribedtrack.go applySettings).
-const previewReported = 0;
-
 // adaptive is a picture under adaptive stream, whose elements the SDK sizes.
 const adaptive = (track: RemoteTrack): track is RemoteVideoTrack => 'observeElementInfo' in track && (track as RemoteVideoTrack).isAdaptiveStream;
 
-// playPreview plays a share's picture into a preview's element, and answers
-// how to stop. Not the SDK's attach(): that observes the element itself for
-// adaptive stream, whose size would raise the layer (previewReported). The
-// track is observed through a stand-in of no size instead, always visible: a preview off screen or in a hidden page is not paused but let go
-// altogether (StreamPreview). Only the picture: the element is muted.
-export function playPreview(track: RemoteTrack, el: HTMLVideoElement): () => void {
+// A share's picture asks the server for its layer itself (issue #2556), and
+// adaptive stream does not size it. Adaptive stream asks for the size of the
+// largest element (by width and height together) whenever that is smaller
+// than the layer asked, and the server chooses by height: a wide, shallow
+// tile, or a dense screen gone less dense, would be sent the preview layer's
+// 5 fps for a watched stream, or the 720p layer for a preview. So a share's
+// element is never given to the SDK's attach(), which observes its size; the
+// picture is played into it directly (ownPicture), and the SDK is told of a
+// stand-in that is as visible as the element but larger than any layer, so
+// that what is asked (askPicture) always stands. The size is never sent: the
+// adapter always asks a quality or a size of its own.
+const unbounded = 100_000;
+
+// ownPicture plays a share's picture into an element of this page, and
+// answers how to stop. Only the picture: the element is muted. Adaptive
+// stream still pauses it while it is off screen (outside the viewport and
+// not in picture-in-picture) or the page is in the background, from its
+// stand-in. changed is called whenever what the picture should ask may have
+// changed: the element resized, the screen's density changed, or the picture
+// went into or out of picture-in-picture, or that window resized.
+export function ownPicture(track: RemoteTrack, el: HTMLVideoElement, changed: () => void): () => void {
   el.muted = true;
+  el.autoplay = true;
+  el.playsInline = true;
   el.srcObject = new MediaStream([track.mediaStreamTrack]);
-  const pinned: ElementInfo = {
+  let intersecting = true;
+  let pip: PictureInPictureWindow | null = document.pictureInPictureElement === el ? pipWindows.get(el) ?? null : null;
+  let inPip = document.pictureInPictureElement === el;
+  const stand: ElementInfo = {
     element: el,
-    width: () => previewReported,
-    height: () => previewReported,
-    visible: true,
-    pictureInPicture: false,
+    width: () => unbounded,
+    height: () => unbounded,
+    get visible() { return intersecting || inPip; },
+    get pictureInPicture() { return inPip; },
     visibilityChangedAt: 0,
     observe: () => undefined,
     stopObserving: () => undefined,
   };
+  const seen = () => {
+    stand.visibilityChangedAt = Date.now();
+    stand.handleVisibilityChanged?.();
+  };
+  const intersection = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver((entries) => {
+    for (const entry of entries) {
+      if (entry.target !== el) continue;
+      intersecting = entry.isIntersecting;
+      seen();
+    }
+  });
+  intersection?.observe(el);
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => { changed(); });
+  resize?.observe(el);
+  // The density is followed by a query on the one it is now, asked anew each
+  // time it changes.
+  let density: MediaQueryList | null = null;
+  const densityChanged = () => {
+    followDensity();
+    changed();
+  };
+  const followDensity = () => {
+    density?.removeEventListener('change', densityChanged);
+    density = typeof window.matchMedia === 'function' ? window.matchMedia(`(resolution: ${String(window.devicePixelRatio)}dppx)`) : null;
+    density?.addEventListener('change', densityChanged);
+  };
+  followDensity();
+  const pipResized = () => { changed(); };
+  const enter = (event: Event) => {
+    pip?.removeEventListener('resize', pipResized);
+    pip = (event as PictureInPictureEvent).pictureInPictureWindow;
+    pipWindows.set(el, pip);
+    pip.addEventListener('resize', pipResized);
+    inPip = true;
+    seen();
+    changed();
+  };
+  const leave = () => {
+    pip?.removeEventListener('resize', pipResized);
+    pip = null;
+    pipWindows.delete(el);
+    inPip = false;
+    seen();
+    changed();
+  };
+  el.addEventListener('enterpictureinpicture', enter);
+  el.addEventListener('leavepictureinpicture', leave);
+  pip?.addEventListener('resize', pipResized);
   const video = adaptive(track) ? track : null;
-  video?.observeElementInfo(pinned);
+  video?.observeElementInfo(stand);
   return () => {
-    video?.stopObservingElementInfo(pinned);
+    video?.stopObservingElementInfo(stand);
+    intersection?.disconnect();
+    resize?.disconnect();
+    density?.removeEventListener('change', densityChanged);
+    pip?.removeEventListener('resize', pipResized);
+    el.removeEventListener('enterpictureinpicture', enter);
+    el.removeEventListener('leavepictureinpicture', leave);
     if (el.srcObject instanceof MediaStream && el.srcObject.getTracks().includes(track.mediaStreamTrack)) el.srcObject = null;
   };
 }
@@ -1058,28 +1119,58 @@ export function floorOf(layers: readonly Layer[] | undefined): Track.Dimensions 
   return above === undefined ? null : { width: above.width, height: above.height };
 }
 
-// holdFloor keeps a watched stream at or above its floor: adaptive stream
-// sizes a picture by its largest element, and asks the server for that size
-// when it is smaller than the layer asked for, so a small tile alone would be
-// sent the preview layer. A stand-in the floor's size, scaled as the SDK
-// scales its elements (pixelDensity), sits beside the stream's elements; it
-// is never visible, so whether the stream is paused stays theirs. Answers how
-// to let go.
-export function holdFloor(track: RemoteTrack, floor: Track.Dimensions | null): () => void {
-  if (floor === null || !adaptive(track)) return () => undefined;
-  const density = pixelDensity();
-  const stand: ElementInfo = {
-    element: {},
-    width: () => floor.width / density,
-    height: () => floor.height / density,
-    visible: false,
-    pictureInPicture: false,
-    visibilityChangedAt: 0,
-    observe: () => undefined,
-    stopObserving: () => undefined,
+// shownSize is the size a watched picture is shown at, in CSS pixels: its
+// picture-in-picture window's while it is in one, else its element's; null
+// for none.
+export function shownSize(el: HTMLVideoElement | undefined): Track.Dimensions | null {
+  if (el === undefined) return null;
+  const pip = document.pictureInPictureElement === el ? pipWindows.get(el) : undefined;
+  const width = pip?.width ?? el.clientWidth;
+  const height = pip?.height ?? el.clientHeight;
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+// What a share's picture asks of the server: a quality, or a size, which
+// LiveKit (v1.13.7, mediatrackreceiver.go GetQualityForDimension) answers
+// with the lowest layer whose height covers nine tenths of the height asked.
+// A size is asked only of a picture the page has; until then, the quality.
+export interface PictureAsk {
+  readonly quality: VideoQuality;
+  readonly size: Track.Dimensions | null;
+}
+
+// pictureAsk is what a share's picture asks (voice-multi-share.md §7.1,
+// §7.6): a preview, the preview layer (LOW, as a quality: no size, so the
+// server's choice by height never applies); a watched stream held (not
+// focused, not in picture-in-picture), the layer above the preview layer
+// (MEDIUM), or the lowest of a share without one; a watched stream sized
+// (focused, or in picture-in-picture), the size it is shown at in device
+// pixels at the screen's density now, raised to its floor (floorOf) in both
+// width and height, so that it is never sent the preview layer.
+export function pictureAsk(role: 'preview' | 'held' | 'sized', layers: readonly Layer[] | undefined, shown: Track.Dimensions | null, density: number = pixelDensity()): PictureAsk {
+  if (role === 'preview') return { quality: VideoQuality.LOW, size: null };
+  const held = offersPreview(layers) ? VideoQuality.MEDIUM : VideoQuality.LOW;
+  if (role === 'held' || shown === null) return { quality: held, size: null };
+  const floor = floorOf(layers);
+  return {
+    quality: held,
+    size: {
+      width: Math.max(Math.ceil(shown.width * density), floor?.width ?? 1),
+      height: Math.max(Math.ceil(shown.height * density), floor?.height ?? 1),
+    },
   };
-  track.observeElementInfo(stand);
-  return () => { track.stopObservingElementInfo(stand); };
+}
+
+// askPicture puts an ask on a share's publication. A size only once its
+// track has arrived (the SDK keeps none before); the quality until then.
+// Each is the publication's own state, and asking the same again sends
+// nothing: a full reconnect gives the room new publications, asked anew.
+export function askPicture(pub: RemoteTrackPublication, ask: PictureAsk): void {
+  if (ask.size !== null && pub.track !== undefined) {
+    pub.setVideoDimensions(ask.size);
+    return;
+  }
+  if (pub.videoQuality !== ask.quality) pub.setVideoQuality(ask.quality);
 }
 
 const isShare = (source: Track.Source) => source === Track.Source.ScreenShare || source === Track.Source.ScreenShareAudio;
@@ -1088,28 +1179,25 @@ const isShare = (source: Track.Source) => source === Track.Source.ScreenShare ||
 // HTMLElementInfo.width/height still read clientWidth/clientHeight. Supply
 // the actual PiP dimensions through the same track event the SDK observes.
 // Reapply after an in-page ResizeObserver update; no private SDK fields, DOM
-// sizing tricks or audio/subscription changes. The publication cap is lifted
-// only for this popped-out watched picture, and restored on leave. A remote
-// camera's tile is sized the same way (playCamera, issue #1954); it has no
-// cap to lift.
+// sizing tricks or audio/subscription changes. A remote camera's tile is
+// sized this way (playCamera, issue #1954). A share's picture is not: it asks
+// for its layer itself, its PiP window's size included (ownPicture,
+// pictureAsk; issue #2556).
 // Both sizes are scaled as the SDK scales its own (pixelDensity), so a dense
 // screen is sent the layer it would be sent for an element of that size.
+// pipWindows is each element's PiP window while it is in one, for both.
 const pipWindows = new WeakMap<HTMLVideoElement, PictureInPictureWindow>();
 
 // pixelDensity is the SDK's default (roomOptions sets none): 2 on a screen
 // denser than 2, else 1 (RemoteVideoTrack.getPixelDensity).
 const pixelDensity = () => (window.devicePixelRatio > 2 ? 2 : 1);
 
-// A watched stream's floor (floorOf), where it has one, holds here too: a
-// small window is sent no less than the floor, as holdFloor holds a small
-// tile.
-export function sizePictureInPicture(video: HTMLVideoElement, track: RemoteTrack, changed: () => void, floor: Track.Dimensions | null = null): () => void {
+export function sizePictureInPicture(video: HTMLVideoElement, track: RemoteTrack, changed: () => void): () => void {
   let pip: PictureInPictureWindow | null = document.pictureInPictureElement === video ? pipWindows.get(video) ?? null : null;
   let emitting = false;
   const emit = (width: number, height: number) => {
     const density = pixelDensity();
-    const size = { width: width * density, height: height * density };
-    track.emit(TrackEvent.VideoDimensionsChanged, floor !== null && floor.width + floor.height > size.width + size.height ? floor : size);
+    track.emit(TrackEvent.VideoDimensionsChanged, { width: width * density, height: height * density });
   };
   const size = () => {
     if (pip === null || emitting) return;
@@ -1287,14 +1375,14 @@ class LiveKitAdapter implements Room {
   // preview layer, as last told.
   private previewing: ReadonlySet<number> = new Set();
   private readonly previewSinks = new Map<number, HTMLVideoElement>();
-  // How to stop each preview playing into its element (playPreview).
+  // How to stop each preview playing into its element (ownPicture).
   private readonly previewPlaying = new Map<number, () => void>();
-  // How to let go of each watched stream's floor (holdFloor).
-  private readonly floors = new Map<number, () => void>();
+  // How to stop each watched stream's picture playing into its tile
+  // (ownPicture).
+  private readonly watchedPlaying = new Map<number, () => void>();
   // Each publisher whose share has no preview layer, by that share's
   // publication: a later share of theirs is judged afresh (previewOffer).
   private readonly noPreview = new Map<number, string>();
-  private readonly pipSizes = new Map<number, () => void>();
   private readonly remoteShares = new Map<number, { video: RemoteTrack | null; audio: RemoteTrack | null }>();
   // The camera this page captured, until it is stopped or kept; its
   // publication once published; whether this adapter is taking it down, so
@@ -2298,7 +2386,7 @@ class LiveKitAdapter implements Room {
 
   // attachPreview plays one previewed publisher's picture into its tile's
   // element, or into none. Only the picture: a preview has no sound, and its
-  // element never raises the layer (playPreview).
+  // element never raises the layer (ownPicture).
   attachPreview(principal: number, el: HTMLVideoElement | null): void {
     this.stopPreview(principal);
     if (el === null) {
@@ -2307,7 +2395,7 @@ class LiveKitAdapter implements Room {
     }
     this.previewSinks.set(principal, el);
     const video = this.remoteShares.get(principal)?.video;
-    if (video != null) this.previewPlaying.set(principal, playPreview(video, el));
+    if (video != null) this.previewPlaying.set(principal, ownPicture(video, el, () => undefined));
   }
 
   private stopPreview(principal: number): void {
@@ -2315,20 +2403,17 @@ class LiveKitAdapter implements Room {
     this.previewPlaying.delete(principal);
   }
 
+  // attachStream plays one watched publisher into its tile: the sound
+  // through the SDK, the picture as the page's own (ownPicture), which asks
+  // for its layer from the tile's size (place).
   attachStream(principal: number, sink: ShareSink | null): void {
-    this.pipSizes.get(principal)?.();
-    this.pipSizes.delete(principal);
     const old = this.streamSinks.get(principal);
     const tracks = this.remoteShares.get(principal);
-    if (old !== undefined) {
-      tracks?.video?.detach(old.video);
-      tracks?.audio?.detach(old.audio);
-    }
-    this.letFloorGo(principal);
+    if (old !== undefined) tracks?.audio?.detach(old.audio);
+    this.stopWatched(principal);
     if (sink === null) this.streamSinks.delete(principal);
     else this.streamSinks.set(principal, sink);
     if (sink !== null) {
-      tracks?.video?.attach(sink.video);
       if (tracks?.video != null) this.playWatched(principal, sink.video, tracks.video);
       tracks?.audio?.attach(sink.audio);
     }
@@ -2363,16 +2448,31 @@ class LiveKitAdapter implements Room {
     // What was asked, not what has arrived: a subscription on its way is not
     // asked for again, nor one refused asked back.
     if (pub.isDesired !== want) pub.setSubscribed(want);
-    // The focused stream is left to adaptive stream, which sizes it to its
-    // element: the top layer on a full stage, less on a phone. Every other
-    // watched stream is held to the layer above the preview layer where its
-    // publication has one (720p), else to its lowest (voice-multi-share.md
-    // §8). A preview is held to the lowest, the preview layer.
-    if (want && screen) {
-      if (!wants.watching.has(principal)) this.hold(pub, VideoQuality.LOW);
-      else if (wants.focused === principal || (document.pictureInPictureElement != null && this.streamSinks.get(principal)?.video === document.pictureInPictureElement)) this.release(pub);
-      else this.hold(pub, offered ? VideoQuality.MEDIUM : VideoQuality.LOW);
-    }
+    // The focused stream asks for the size its tile is shown at: the top
+    // layer on a full stage, less on a phone, never below the layer above the
+    // preview layer. Every other watched stream is held to that layer where
+    // its publication has one (720p), else to its lowest (voice-multi-share.md
+    // §8). A preview is held to the lowest, the preview layer (place).
+    if (want && screen) this.place(pub, principal);
+  }
+
+  // place asks for a share's layer (pictureAsk): a preview's; a watched
+  // stream's held, or, focused or in picture-in-picture, sized from where it
+  // is shown, never below its floor.
+  private place(pub: RemoteTrackPublication, principal: number): void {
+    const el = this.streamSinks.get(principal)?.video;
+    const pip = el !== undefined && document.pictureInPictureElement != null && document.pictureInPictureElement === el;
+    const role = !this.watching.has(principal) ? 'preview' : this.focused === principal || pip ? 'sized' : 'held';
+    askPicture(pub, pictureAsk(role, layersOf(pub), shownSize(el)));
+  }
+
+  // placeShare asks again for one watched publisher's picture, once what it
+  // is shown at has changed (ownPicture).
+  private placeShare(principal: number): void {
+    if (this.closed) return;
+    const track = this.remoteShares.get(principal)?.video;
+    const pub = track == null ? undefined : this.publicationOf(track);
+    if (pub !== undefined) this.place(pub, principal);
   }
 
   // previewOffer tells the client, once per change, whether a publisher's
@@ -2389,29 +2489,6 @@ class LiveKitAdapter implements Room {
       if (without !== undefined) return;
     }
     this.events?.onPreviewUnavailable?.(principal, !offered);
-  }
-
-  // hold caps a stream's picture at a layer, whatever its tile's size.
-  // Whether it is capped is the publication's own state (videoQuality), not a
-  // record kept here: a full reconnect gives the room new publications under
-  // the same sids, which start uncapped and are capped again, and nothing
-  // outlives the publication it is about.
-  private hold(pub: RemoteTrackPublication, quality: VideoQuality): void {
-    if (pub.videoQuality === quality) return;
-    pub.setVideoQuality(quality);
-  }
-
-  // release lifts that cap. Not setVideoQuality(HIGH): the SDK then asks for
-  // the layer it names and ignores the element's size unless the server
-  // listed a layer under that name, so a focused phone would be sent the top
-  // layer (12-screen-share.spec.ts, measured). Asking for a bound larger than
-  // any layer clears the cap, and the SDK takes the smaller of it and the
-  // element's size: adaptive stream decides again.
-  // The cap is the publication's, and outlives a watch of it: a stream held,
-  // let go and watched again focused is still capped until this lifts it.
-  private release(pub: RemoteTrackPublication): void {
-    if (pub.videoQuality === VideoQuality.HIGH) return;
-    pub.setVideoDimensions(uncapped);
   }
 
   private subscribeAll(): void {
@@ -2436,27 +2513,32 @@ class LiveKitAdapter implements Room {
     const preview = video ? this.previewSinks.get(principal) : undefined;
     if (preview !== undefined) {
       this.stopPreview(principal);
-      this.previewPlaying.set(principal, playPreview(track, preview));
+      this.previewPlaying.set(principal, ownPicture(track, preview, () => undefined));
     }
     const sink = this.streamSinks.get(principal);
     if (sink !== undefined) {
-      track.attach(video ? sink.video : sink.audio);
-      if (video) {
-        this.pipSizes.get(principal)?.();
-        this.letFloorGo(principal);
-        this.playWatched(principal, sink.video, track);
-      }
+      if (video) this.playWatched(principal, sink.video, track);
+      else track.attach(sink.audio);
     }
     this.events?.onStreamTracks(principal, { video: current.video !== null, audio: current.audio !== null });
   }
 
-  // playWatched holds a watched stream's picture, played into its tile, at or
-  // above its floor, in the tile and in picture-in-picture (issue #2556).
+  // playWatched plays a watched stream's picture into its tile, and asks for
+  // its layer now and whenever where it is shown changes (issue #2556). Into
+  // or out of picture-in-picture, every stream is placed again: the one
+  // popped out is sized, the one back in its tile held again.
   private playWatched(principal: number, el: HTMLVideoElement, track: RemoteTrack): void {
-    const pub = this.publicationOf(track);
-    const floor = pub === undefined ? null : floorOf(layersOf(pub));
-    this.floors.set(principal, holdFloor(track, floor));
-    this.pipSizes.set(principal, sizePictureInPicture(el, track, () => { this.subscribeAll(); }, floor));
+    this.stopWatched(principal);
+    this.watchedPlaying.set(principal, ownPicture(track, el, () => {
+      if (this.closed) return;
+      this.subscribeAll();
+    }));
+    this.placeShare(principal);
+  }
+
+  private stopWatched(principal: number): void {
+    this.watchedPlaying.get(principal)?.();
+    this.watchedPlaying.delete(principal);
   }
 
   // publicationOf is the remote publication a track arrived on.
@@ -2467,17 +2549,10 @@ class LiveKitAdapter implements Room {
     return undefined;
   }
 
-  private letFloorGo(principal: number): void {
-    this.floors.get(principal)?.();
-    this.floors.delete(principal);
-  }
-
   private unshared(track: RemoteTrack, principal: number): void {
-    if (track.source === Track.Source.ScreenShare) {
-      this.pipSizes.get(principal)?.();
-      this.pipSizes.delete(principal);
-      if (this.remoteShares.get(principal)?.video === track) this.letFloorGo(principal);
-      if (this.remoteShares.get(principal)?.video === track) this.stopPreview(principal);
+    if (track.source === Track.Source.ScreenShare && this.remoteShares.get(principal)?.video === track) {
+      this.stopWatched(principal);
+      this.stopPreview(principal);
     }
     track.detach();
     const current = this.remoteShares.get(principal);
@@ -2768,8 +2843,8 @@ class LiveKitAdapter implements Room {
     this.events?.onCameraTracks([...this.remoteCameras.keys()]);
   }
 
-  // playCamera plays a camera into its tile, sized as a share's picture is
-  // while that tile's element is in PiP (issue #1954). A camera's layer is
+  // playCamera plays a camera into its tile, its PiP window's size given to
+  // adaptive stream (issue #1954). A camera's layer is
   // never capped (hold is a share's), so nothing is asked again on enter or
   // leave: adaptive stream follows the size given.
   private playCamera(principal: number, track: RemoteTrack, el: HTMLVideoElement): void {

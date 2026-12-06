@@ -1,18 +1,20 @@
 // The layer a share's picture is sent at, as the pinned livekit-client asks
-// the server for it (issue #2556, voice-multi-share.md §7.6): a preview's,
-// always the preview layer; a watched stream's, never below the layer above
-// it. The SDK here is the real one, not sdk.test.ts's stand-in: what is
-// checked is the UpdateTrackSettings the publication sends, which is what the
-// server chooses a layer from, not the quality the adapter stored. With
-// adaptive stream, the SDK sends an element's size in place of the asked
-// quality whenever its area is the smaller, and the server takes the layer
-// whose height covers the height asked: a preview tile of 208×117 over a wide
-// share (a 320×80 preview layer) would be sent the layer above it, and a
-// watched tile of that size over a 16:9 share the preview layer. No network,
-// no browser.
+// the server for it (issue #2556, voice-multi-share.md §7.1, §7.6): a
+// preview's, always the preview layer; a watched stream's, never below the
+// layer above it. The SDK here is the real one, not sdk.test.ts's stand-in:
+// what is checked is the UpdateTrackSettings the publication sends, which is
+// what the server chooses a layer from, against a model of that choice.
+// Adaptive stream would ask for an element's size (the largest by width and
+// height together) whenever it is smaller than the layer asked, and the
+// server chooses by height: a preview tile over a wide share would be sent
+// the layer above the preview, and a watched wide, shallow tile, or one on a
+// screen gone less dense, the preview layer. So a share's picture is played
+// by the page itself (ownPicture) and asks its own layer (pictureAsk,
+// askPicture); these tests drive them as the adapter does (sdk.ts place). No
+// network, no browser.
 import { RemoteTrackPublication, RemoteVideoTrack, Track, TrackEvent, VideoQuality } from 'livekit-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { floorOf, holdFloor, playPreview } from './sdk';
+import { askPicture, floorOf, ownPicture, pictureAsk, shownSize } from './sdk';
 
 type TrackInfo = ConstructorParameters<typeof RemoteTrackPublication>[1];
 
@@ -38,6 +40,18 @@ const hd: readonly Layer[] = [
 const two: readonly Layer[] = [
   { quality: VideoQuality.LOW, width: 320, height: 180 },
   { quality: VideoQuality.MEDIUM, width: 1280, height: 720 },
+];
+// A portrait share (review of #2556): the preview 180×320, the floor 270×480.
+const portrait: readonly Layer[] = [
+  { quality: VideoQuality.LOW, width: 180, height: 320 },
+  { quality: VideoQuality.MEDIUM, width: 270, height: 480 },
+  { quality: VideoQuality.HIGH, width: 1080, height: 1920 },
+];
+// A small share: the floor 480×270, the top 960×540.
+const small: readonly Layer[] = [
+  { quality: VideoQuality.LOW, width: 320, height: 180 },
+  { quality: VideoQuality.MEDIUM, width: 480, height: 270 },
+  { quality: VideoQuality.HIGH, width: 960, height: 540 },
 ];
 const level: readonly Layer[] = [
   { quality: VideoQuality.LOW, width: 320, height: 180 },
@@ -101,25 +115,44 @@ function mediaTrack(): MediaStreamTrack {
   return Object.assign(new EventTarget(), { kind: 'video', id: 'remote-video', enabled: true, muted: false, readyState: 'live', getSettings: () => ({}), getConstraints: () => ({}), stop: () => undefined }) as unknown as MediaStreamTrack;
 }
 
-// A tile's element, sized as a phone or a strip draws one, and in view.
-function tile(width: number, height: number): HTMLVideoElement {
+// A tile's element, sized as a phone or a strip draws one, and in view. Its
+// size can change, as a window's resize does.
+function tile(width: number, height: number) {
   const el = document.createElement('video');
-  for (const [name, value] of [['clientWidth', width], ['clientHeight', height], ['offsetWidth', width], ['offsetHeight', height]] as const) {
-    Object.defineProperty(el, name, { value });
+  const size = { width, height };
+  for (const [name, read] of [['clientWidth', () => size.width], ['clientHeight', () => size.height], ['offsetWidth', () => size.width], ['offsetHeight', () => size.height]] as const) {
+    Object.defineProperty(el, name, { configurable: true, get: read });
   }
   document.body.append(el);
-  return el;
+  return { el, size };
 }
 
+// Observers that the test drives: resizes are told when it says.
+const resizers = new Set<() => void>();
 class Observer {
-  observe(): void { /* every element is in view */ }
+  constructor(private readonly callback: () => void = () => undefined) {}
+  observe(): void { resizers.add(this.callback); }
+  unobserve(): void { /* not used */ }
+  disconnect(): void { resizers.delete(this.callback); }
+}
+const resized = () => { for (const r of resizers) r(); };
+// Every element is in view: the intersection observer never calls back.
+class InView {
+  observe(): void { /* in view */ }
   unobserve(): void { /* not used */ }
   disconnect(): void { /* not used */ }
 }
 
-// A share's picture, subscribed and asked at a quality; mark() starts the
-// record of what is sent from then on.
-function subscribed(layers: readonly Layer[], quality: VideoQuality) {
+// The screen's density, and the query a page follows it by.
+const densityListeners = new Set<() => void>();
+function setDensity(ratio: number): void {
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: ratio });
+  for (const l of [...densityListeners]) l();
+}
+
+// A share's picture, subscribed; mark() starts the record of what is sent
+// from then on.
+function subscribed(layers: readonly Layer[]) {
   const top = layers[layers.length - 1] ?? { width: 0, height: 0 };
   const info = { sid: 'TR_screen', name: 'screen', source: 3, mimeType: 'video/VP8', width: top.width, height: top.height, simulcast: true, layers, codecs: [{ mimeType: 'video/VP8', layers }] } as unknown as TrackInfo;
   const pub = new RemoteTrackPublication(Track.Kind.Video, info, false);
@@ -131,85 +164,93 @@ function subscribed(layers: readonly Layer[], quality: VideoQuality) {
   pub.on(TrackEvent.UpdateSettings, (s: { disabled: boolean; quality: number; width: number; height: number }) => {
     sent.push({ disabled: s.disabled, quality: s.quality, width: s.width, height: s.height });
   });
-  pub.setVideoQuality(quality);
   return {
     pub,
     track,
     mark: () => { sent = []; },
-    // Every layer the server sent since mark(), and whether the last request
-    // left the picture flowing.
+    // Every layer the server sent since mark().
     layers: () => sent.map((x) => chosen(layers, x)),
     last: () => sent.at(-1),
   };
 }
 
+// played is a share's picture played in a tile and asking its layer, as the
+// adapter does: a preview, a watched stream held, or one sized (focused).
+function played(layers: readonly Layer[], role: 'preview' | 'held' | 'sized', width: number, height: number) {
+  const share = subscribed(layers);
+  const shown = tile(width, height);
+  const ask = () => { askPicture(share.pub, pictureAsk(role, layers, shownSize(shown.el))); };
+  // As the adapter: the layer is asked as the publication is subscribed,
+  // before its picture is shown, and again once it is.
+  ask();
+  const stop = ownPicture(share.track, shown.el, ask);
+  ask();
+  vi.advanceTimersByTime(1_000);
+  return { ...share, ...shown, stop };
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('MediaStream', FakeMediaStream);
-  vi.stubGlobal('IntersectionObserver', Observer);
+  vi.stubGlobal('IntersectionObserver', InView);
   vi.stubGlobal('ResizeObserver', Observer);
+  vi.stubGlobal('matchMedia', () => ({
+    addEventListener: (_: string, l: () => void) => { densityListeners.add(l); },
+    removeEventListener: (_: string, l: () => void) => { densityListeners.delete(l); },
+  }));
   vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
 });
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  resizers.clear();
+  densityListeners.clear();
+  Reflect.deleteProperty(window, 'devicePixelRatio');
   document.body.replaceChildren();
 });
 
-const tiles = [[208, 117], [390, 220], [1280, 720], [2560, 1440]] as const;
+const tiles = [[208, 117], [625, 200], [390, 220], [1280, 720], [2560, 1440]] as const;
+const shapes = [wide, hd, two, level, portrait, small];
+const named = (layers: readonly Layer[]) => `${String(layers.at(-1)?.width)}×${String(layers.at(-1)?.height)}`;
 
 describe("a preview's layer", () => {
   it('is the preview layer whatever the size of its tile and the heights of the layers, and flows', () => {
-    for (const layers of [wide, hd, two, level]) {
+    for (const layers of shapes) {
       for (const [width, height] of tiles) {
-        const share = subscribed(layers, VideoQuality.LOW);
-        share.mark();
-        const el = tile(width, height);
-        const stop = playPreview(share.track, el);
-        vi.advanceTimersByTime(1_000);
-        const told = `a ${String(width)}×${String(height)} tile over ${String(layers.at(-1)?.width)}×${String(layers.at(-1)?.height)}`;
+        const share = played(layers, 'preview', width, height);
+        const told = `a ${String(width)}×${String(height)} tile over ${named(layers)}`;
         expect(share.layers().length, 'the publication asked the server for a layer').toBeGreaterThan(0);
         expect(share.layers(), told).toEqual(share.layers().map(() => VideoQuality.LOW));
         expect(share.last()?.disabled, told).toBe(false);
-        expect(el.muted).toBe(true);
-        expect((el.srcObject as unknown as FakeMediaStream).getTracks()).toEqual([share.track.mediaStreamTrack]);
-        stop();
-        expect(el.srcObject).toBeNull();
+        expect(share.el.muted).toBe(true);
+        expect((share.el.srcObject as unknown as FakeMediaStream).getTracks()).toEqual([share.track.mediaStreamTrack]);
+        share.stop();
+        expect(share.el.srcObject).toBeNull();
       }
     }
   });
 
-  // The reason playPreview exists: the SDK's own attach observes the element,
-  // and the tile's size then asks for more than the preview layer.
+  // Why a share's picture is not the SDK's to size: its own attach observes
+  // the element, and the tile's size then asks for more than the preview.
   it("would not be, through the SDK's own attach", () => {
-    const share = subscribed(wide, VideoQuality.LOW);
-    share.track.attach(tile(208, 117));
+    const share = subscribed(wide);
+    share.pub.setVideoQuality(VideoQuality.LOW);
+    share.track.attach(tile(208, 117).el);
     vi.advanceTimersByTime(1_000);
     expect(share.layers()).toContain(VideoQuality.MEDIUM);
   });
 });
 
-// A watched stream, focused or not, in a tile of any size: never the preview
-// layer (floorOf, holdFloor). Unfocused it is held to the layer above the
-// preview; focused it is left to the tile's size, from that layer up.
+// A watched stream, held or sized, in a tile of any size or shape, on a
+// screen of any density: never the preview layer.
 describe("a watched stream's layer", () => {
-  function watched(layers: readonly Layer[], focused: boolean, width: number, height: number, floor = true) {
-    const share = subscribed(layers, focused ? VideoQuality.HIGH : VideoQuality.MEDIUM);
-    if (focused) share.pub.setVideoDimensions({ width: 7680, height: 4320 });
-    share.mark();
-    share.track.attach(tile(width, height));
-    if (floor) holdFloor(share.track, floorOf(layers));
-    vi.advanceTimersByTime(1_000);
-    return share;
-  }
-
-  it('is never the preview layer, and flows, unfocused or focused, whatever the size of its tile', () => {
-    for (const layers of [wide, hd, two, level]) {
-      for (const focused of [false, true]) {
+  it('is never the preview layer, and flows, held or sized, whatever its tile', () => {
+    for (const layers of shapes) {
+      for (const role of ['held', 'sized'] as const) {
         for (const [width, height] of tiles) {
-          const share = watched(layers, focused, width, height);
-          const told = `${focused ? 'focused' : 'unfocused'} in a ${String(width)}×${String(height)} tile over ${String(layers.at(-1)?.width)}×${String(layers.at(-1)?.height)}`;
+          const share = played(layers, role, width, height);
+          const told = `${role} in a ${String(width)}×${String(height)} tile over ${named(layers)}`;
           expect(share.layers().length, told).toBeGreaterThan(0);
           expect(Math.min(...share.layers()), told).toBeGreaterThanOrEqual(VideoQuality.MEDIUM);
           expect(share.last()?.disabled, told).toBe(false);
@@ -218,35 +259,57 @@ describe("a watched stream's layer", () => {
     }
   });
 
-  it('unfocused, is held to the layer above the preview however large its tile', () => {
-    expect(watched(hd, false, 2560, 1440).layers().at(-1)).toBe(VideoQuality.MEDIUM);
+  // Review of #2556: a wide, shallow player over a portrait share. Adaptive
+  // stream picks it over any stand-in for its width, and the server reads
+  // its height alone.
+  it('in a wide, shallow tile over a portrait share, is the floor, held or sized', () => {
+    expect(played(portrait, 'held', 625, 200).layers().at(-1)).toBe(VideoQuality.MEDIUM);
+    const sized = played(portrait, 'sized', 625, 200);
+    expect(sized.layers().at(-1)).toBe(VideoQuality.MEDIUM);
+    expect([sized.last()?.width, sized.last()?.height]).toEqual([625, 480]);
   });
 
-  it('focused, still takes the top in a tile large enough for it', () => {
-    expect(watched(hd, true, 1920, 1080).layers().at(-1)).toBe(VideoQuality.HIGH);
+  // Review of #2556: a screen gone from a density of 3 to 1 while watching.
+  it('is asked again when the screen becomes less dense, never below its floor, and follows a resize', () => {
+    setDensity(3);
+    const share = played(small, 'sized', 300, 200);
+    // Dense (the SDK's density, at most 2): 600×400 in device pixels.
+    expect([share.last()?.width, share.last()?.height]).toEqual([600, 400]);
+    expect(share.layers().at(-1)).toBe(VideoQuality.HIGH);
+    setDensity(1);
+    vi.advanceTimersByTime(1_000);
+    // 300×200, raised to the floor's 480×270: not the preview layer.
+    expect([share.last()?.width, share.last()?.height]).toEqual([480, 270]);
+    expect(share.layers().at(-1)).toBe(VideoQuality.MEDIUM);
+    // Larger, it is sized up, to the top.
+    share.size.width = 960;
+    share.size.height = 540;
+    resized();
+    vi.advanceTimersByTime(1_000);
+    expect(share.layers().at(-1)).toBe(VideoQuality.HIGH);
+    expect(Math.min(...share.layers())).toBeGreaterThanOrEqual(VideoQuality.MEDIUM);
+    expect(share.last()?.disabled).toBe(false);
+  });
+
+  it('held, is the layer above the preview however large its tile; sized, takes the top in a tile large enough', () => {
+    expect(played(hd, 'held', 2560, 1440).layers().at(-1)).toBe(VideoQuality.MEDIUM);
+    expect(played(hd, 'sized', 1920, 1080).layers().at(-1)).toBe(VideoQuality.HIGH);
   });
 
   it('has the layer above the preview as its floor: 720p, else the top; none without a preview layer', () => {
     expect(floorOf(hd)).toEqual({ width: 1280, height: 720 });
     expect(floorOf(two)).toEqual({ width: 1280, height: 720 });
+    expect(floorOf(portrait)).toEqual({ width: 270, height: 480 });
     expect(floorOf([{ quality: 0, width: 1280, height: 720 }, { quality: 1, width: 1920, height: 1080 }])).toBeNull();
   });
 
-  // The reason holdFloor exists: a small watched tile alone is sent the
-  // preview layer.
-  it('would be the preview layer in a small tile without its floor', () => {
-    expect(watched(hd, false, 208, 117, false).layers()).toContain(VideoQuality.LOW);
-  });
-
-  it('lets go of the floor: a stream no longer watched is sized by its tile alone', () => {
-    const share = subscribed(hd, VideoQuality.HIGH);
-    share.pub.setVideoDimensions({ width: 7680, height: 4320 });
-    share.track.attach(tile(208, 117));
-    const release = holdFloor(share.track, floorOf(hd));
+  // Why a watched picture is not the SDK's to size: the wide, shallow tile
+  // of the review, held at MEDIUM, is sent the preview layer.
+  it("would be the preview layer through the SDK's own sizing", () => {
+    const share = subscribed(portrait);
+    share.pub.setVideoQuality(VideoQuality.MEDIUM);
+    share.track.attach(tile(625, 200).el);
     vi.advanceTimersByTime(1_000);
-    share.mark();
-    release();
-    vi.advanceTimersByTime(1_000);
-    expect(share.layers().at(-1)).toBe(VideoQuality.LOW);
+    expect(share.layers()).toContain(VideoQuality.LOW);
   });
 });

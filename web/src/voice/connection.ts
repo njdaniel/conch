@@ -304,8 +304,8 @@ export interface Room extends ShareRoom, CameraRoom {
   // device.
   outputs: () => Promise<readonly Output[]>;
   // Subscribes to each watched publisher's share, picture and sound, with the
-  // focused stream left to adaptive stream (the top layer on a full stage)
-  // and every other held to 720p, above the preview layer, or to the lowest
+  // focused stream sized to its tile (the top layer on a full stage, never
+  // below 720p where the share has a preview layer) and every other held to 720p, above the preview layer, or to the lowest
   // where there is none; unwatched streams get nothing but a preview
   // (setPreviews; voice-multi-share.md §7.1, §7.6, §8). Microphones are
   // always subscribed.
@@ -407,7 +407,7 @@ export interface VoiceState {
   readonly shareQuality: ShareQuality;
   readonly shareQualityV3: boolean;
   // Which shares this page watches by publisher, which one is focused (the
-  // stage's, its layer left to adaptive stream), and which of each watched
+  // stage's, its layer sized to its tile), and which of each watched
   // share's tracks have arrived (#1509). focusedShare is always one of
   // watched, or null.
   readonly watched: ReadonlySet<number>;
@@ -1638,8 +1638,8 @@ export class VoiceClient {
     this.watches(watched, focusedShare);
   }
 
-  // focusShare selects one watched stream for the stage, its layer left to
-  // adaptive stream rather than held to 720p or the lowest, or clears that choice;
+  // focusShare selects one watched stream for the stage, its layer sized to
+  // its tile rather than held to 720p or the lowest, or clears that choice;
   // an unwatched publisher is never selected (#1509).
   focusShare(principal: number | null): void {
     const focusedShare = principal !== null && this.state.watched.has(principal) ? principal : null;
