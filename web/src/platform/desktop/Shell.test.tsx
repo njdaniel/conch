@@ -618,8 +618,10 @@ describe('server compatibility (issue #946)', () => {
   });
 
   it.each([
-    [undefined, 'https://github.com/njdaniel/conch/releases'],
-    [true, 'https://chat.example.org/get-conch'],
+    // The link stays on GitHub even when the server has a download page
+    // (#2594 security review): a paused server's own page is not trusted.
+    [undefined, 'https://github.com/njdaniel/conch/releases/tag/v9.9.9'],
+    [true, 'https://github.com/njdaniel/conch/releases/tag/v9.9.9'],
   ])('puts both versions and the update link on the paused server row (download page %s)', async (downloadPage, href) => {
     const restore = vi.fn(() => Promise.resolve({ ok: false as const, kind: 'unauthorized' as const, status: 401 }));
     install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server: 'v9.9.9', desktop: '1.2.3', downloadPage })), restore });

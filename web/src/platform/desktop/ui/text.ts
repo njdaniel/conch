@@ -1,6 +1,5 @@
 // What the server list says, in words (issue #945). Pure functions of the
 // bridge's view; no component state.
-import { downloadPagePath } from '../../../download';
 import type { IntegrationId, IntegrationRow, IntegrationState, IntegrationsView, IntegrationWhy, InviteAccept, InviteRefusal, ProfileAddResult, ProfileNotice, SettingsResult, StorageStatus } from '../bridge';
 
 // Written in two parts: the page's source holds no absolute URL.
@@ -184,10 +183,16 @@ export const testBuildNextStep = (server: string | null): string =>
     ? 'This is a test build. Check the server version and the tested list in desktop/build/compat.json.'
     : 'This is a test build. Its desktop/build/compat.json is missing this server version. Use a compatible build.';
 
-// This link uses the desktop's external-link handler when clicked. Older
-// servers omit the download page from /healthz, so use GitHub for them.
-export const releasesPage = (origin: string, downloadPage = false): string =>
-  downloadPage ? new URL(downloadPagePath, origin).href : ['https:', 'github.com/njdaniel/conch/releases'].join('//');
+// This link uses the desktop's external-link handler when clicked. It stays
+// on GitHub even when the server has a /get-conch page (#2594 security
+// review): the row is shown precisely when the server's version is one this
+// app does not know, so a hostile server could claim any version and lead
+// the person to its own page offering a fake installer. A clean release tag
+// deep-links that release; anything else opens the releases list.
+const releaseTag = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?$/u;
+const releasesRoot = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
+export const releasesPage = (server: string | null): string =>
+  server !== null && releaseTag.test(server) ? `${releasesRoot}/tag/${server}` : releasesRoot;
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;

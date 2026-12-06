@@ -24,6 +24,11 @@ describe('healthReader', () => {
     ['a 200 that is some other JSON', 200, { hello: 'world' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
     ['a 200 that is not JSON', 200, '<html>captive portal</html>', { kind: 'answered', version: null }, { kind: 'unreachable' }],
     ['a 200 health document with a field of the wrong type', 200, { ...HEALTH, voice: 'loud' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
+    // The reader casts the body only because the client validated it first
+    // (#2594 security review): a wrong-typed download_page and a document
+    // with no version must both still be refused.
+    ['a download_page that is not a boolean', 200, { ...HEALTH, download_page: 'https://evil.example' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
+    ['a health document with no version', 200, { status: 'ok', db: 'ok', voice: 'ok' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
     ['a 503', 503, HEALTH, { kind: 'unreachable' }, { kind: 'unreachable' }],
   ] as const)('%s: lenient and strict', async (_name, status, body, lenient, strict) => {
     replying(status, body);
