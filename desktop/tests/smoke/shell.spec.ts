@@ -91,10 +91,11 @@ test.describe('the packaged shell', () => {
         // Main's argument-free order to stop the screen capture at Leave
         // (#2452): a listener the page registers, never a call it makes.
         'onCompanionStopCapture',
-        // The share's sound on Linux (#1854). Named here whatever the switch
-        // says: main refuses each with 'disabled', before taking any act,
-        // unless CONCH_LINUX_SHARE_AUDIO=1 gave the family a handler.
-        'shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundEnd', 'shareSoundShareEnded',
+        // The share's sound on Linux (#1854), and the choice of what it is
+        // (#2557). Named here whatever the switch says: main refuses each with
+        // 'disabled', before taking any act, unless CONCH_LINUX_SHARE_AUDIO=1
+        // gave the family a handler.
+        'shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundSource', 'shareSoundEnd', 'shareSoundShareEnded',
         // The installed files replaced under the running app (#1600).
         'updateState', 'updateRestart', 'onUpdateState',
         // A fixed, redacted voice or share diagnostic for the main log (#2055).

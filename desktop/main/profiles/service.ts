@@ -708,6 +708,29 @@ export class ProfilesService {
     return id === null ? null : this.#deps.store.shareSound(id);
   }
 
+  // The key of the application the profile in force last chose for a share's
+  // sound (#2557), or null.
+  shareSoundApp(): string | null {
+    const id = this.#switcher.current?.profileId ?? null;
+    return id === null ? null : this.#deps.store.shareSoundApp(id);
+  }
+
+  // Keeps that key for the profile in force, after the person's choice, as
+  // setShareSoundChoice keeps a choice: a switch or sign-out that overtook it
+  // writes nothing (false).
+  async setShareSoundApp(key: string): Promise<boolean> {
+    const activation = this.#switcher.current;
+    const id = activation?.profileId ?? null;
+    const generation = this.#switcher.generation;
+    if (id === null) return false;
+    try {
+      return await this.#deps.store.setShareSoundApp(id, key, () => this.#switcher.current === activation && this.#switcher.generation === generation);
+    } catch {
+      this.#deps.log('conch-desktop: could not keep a profile share sound app', { ring: true });
+      return false;
+    }
+  }
+
   // Keeps a choice for the profile in force, after the person's act (the IPC
   // layer has checked the act). The profile and the switch generation are
   // those of this call, and are asked again when the write's turn comes: a

@@ -16,7 +16,9 @@
 //! - **Nothing is captured or published but on the owner's command, in phase `connected`,
 //!   with a companion.** Outside `connected` a request is refused into the state
 //!   (`not_connected`) and not kept; without a companion it is `unsupported`; the
-//!   `application` scope is `unsupported_scope`; a helper that cannot capture on its
+//!   `application` scope is `unsupported_scope` unless a v5 command gave it a target (the
+//!   picked window to match, or an application chosen: `share_match.rs`); a helper that
+//!   cannot capture on its
 //!   platform says `unsupported`. Only then is the track published, and only once it is are
 //!   the captures opened: a refused publish leaves nothing open.
 //! - **The state is confirmed, never hoped for.** While the track is being published, the
@@ -54,7 +56,8 @@ use tokio::time::Instant;
 
 use crate::sdk::{RoomHandle, SdkError, ShareAudioFeed, ShareAudioTrack};
 use crate::share_capture::{
-    Engine, FRAME_QUEUE, Report, Reported, ShareCounters, ShareSource, StreamDecision,
+    Engine, FRAME_QUEUE, KeptDecision, Report, Reported, Selection, Selector, ShareCounters,
+    ShareSource, StreamDecision, Target,
 };
 
 /// How long publishing the share's track may take. Past it the publish counts as refused.
@@ -83,6 +86,10 @@ pub struct ShareRequest {
     /// The owner's own application name, left out of the capture; `Some` exactly when
     /// capturing.
     pub application_name: Option<String>,
+    /// What the sound is to be, from a v5 command (`share_match.rs`): `None` from v3 and v4,
+    /// whose application scope this helper cannot carry, and whose other scope is
+    /// everything but the call.
+    pub target: Option<Target>,
 }
 
 impl fmt::Debug for ShareRequest {
@@ -94,6 +101,7 @@ impl fmt::Debug for ShareRequest {
                 "application_name",
                 &self.application_name.as_ref().map(|_| ".."),
             )
+            .field("target", &self.target)
             .finish()
     }
 }
@@ -260,6 +268,14 @@ pub struct ShareAudio<R: RoomHandle> {
     leaving: watch::Sender<bool>,
     /// The application name of the request in force, while one is.
     wanted: Option<String>,
+    /// The target of the request in force (`share_match.rs`).
+    target: Target,
+    /// What the engines of the request in force decided (the application kept, whether the
+    /// person was asked): an engine started again after a reconnect goes on from it, and
+    /// only a new request (another target, or a start after a stop) begins afresh.
+    decided: KeptDecision,
+    /// What the engine last said the sound is, while it runs.
+    selection: Option<Arc<Selection>>,
     track: Option<R::ShareTrack>,
     /// The way into the feeder: dropped with the track.
     frames: Option<mpsc::Sender<StereoFrame>>,
@@ -296,6 +312,9 @@ impl<R: RoomHandle> ShareAudio<R> {
             leave_lock,
             leaving,
             wanted: None,
+            target: Target::System,
+            decided: KeptDecision::default(),
+            selection: None,
             track: None,
             frames: None,
             feeder: None,
@@ -320,6 +339,11 @@ impl<R: RoomHandle> ShareAudio<R> {
     /// The current engine's stream decisions, while the share sound is running.
     pub(crate) fn streams(&self) -> Option<Arc<[StreamDecision]>> {
         self.streams.clone()
+    }
+
+    /// What the current engine says the sound is, while the share sound is running.
+    pub(crate) fn selection(&self) -> Option<Arc<Selection>> {
+        self.selection.clone()
     }
 
     /// The share's mute, as the owner asked for it.
@@ -358,6 +382,11 @@ impl<R: RoomHandle> ShareAudio<R> {
             self.shown = view;
             self.resolved += std::mem::take(&mut self.held);
         }
+        // The selection goes with the view it describes: kept while the view still says on
+        // (the captures closing, a v5 state still written of them), cleared once it does not.
+        if self.shown.share_audio != VoiceControlShareAudio::On {
+            self.selection = None;
+        }
     }
 
     fn answer(&mut self) -> Answer {
@@ -377,6 +406,15 @@ impl<R: RoomHandle> ShareAudio<R> {
             self.stop(After::Off, true);
             return self.answer();
         };
+        // The application scope needs a v5 target; the other scope is everything but the
+        // call, whatever a v5 command named with it.
+        let target = match (request.scope, request.target) {
+            (Some(VoiceShareAudioScope::SystemExcludingCall), _) => Some(Target::System),
+            (Some(VoiceShareAudioScope::Application), Some(target)) if target != Target::System => {
+                Some(target)
+            }
+            _ => None,
+        };
         if !link.connected {
             let kept = matches!(
                 self.status,
@@ -387,8 +425,21 @@ impl<R: RoomHandle> ShareAudio<R> {
                     }
             );
             if kept {
-                // The same room is still joined: the request stands for when it is back.
-                self.wanted = Some(name);
+                // The same room is still joined: the request stands for when it is back,
+                // with the target it names now; one this helper cannot carry ends it.
+                match target {
+                    Some(target) => {
+                        if self.target != target {
+                            self.decided = KeptDecision::default();
+                        }
+                        self.wanted = Some(name);
+                        self.target = target;
+                    }
+                    None => {
+                        self.wanted = None;
+                        self.stop(After::Refused(Problem::UnsupportedScope), true);
+                    }
+                }
             } else {
                 // Not kept: the owner asks again once it sees `connected`.
                 self.wanted = None;
@@ -398,7 +449,7 @@ impl<R: RoomHandle> ShareAudio<R> {
         }
         let refusal = if !link.companion {
             Some(Problem::Unsupported)
-        } else if request.scope != Some(VoiceShareAudioScope::SystemExcludingCall) {
+        } else if target.is_none() {
             Some(Problem::UnsupportedScope)
         } else if matches!(self.source, ShareSource::Unsupported) {
             Some(Problem::Unsupported)
@@ -410,12 +461,24 @@ impl<R: RoomHandle> ShareAudio<R> {
             self.stop(After::Refused(problem), true);
             return self.answer();
         }
+        let target = target.unwrap_or(Target::System);
         let renamed = self.wanted.as_deref() != Some(name.as_str());
+        let retargeted = self.target != target;
+        // A new request decides afresh; the same one, asked again, goes on as it was.
+        if retargeted || self.wanted.is_none() {
+            self.decided = KeptDecision::default();
+        }
         self.wanted = Some(name.clone());
+        self.target = target.clone();
         match &mut self.status {
             Status::Publishing { .. } | Status::Starting { .. } | Status::Running(_) => {
-                if renamed && let Some(engine) = &self.engine {
-                    engine.rename(name);
+                if let Some(engine) = &self.engine {
+                    if renamed {
+                        engine.rename(name);
+                    }
+                    if retargeted {
+                        engine.retarget(target, Arc::clone(&self.decided));
+                    }
                 }
             }
             // Closing for a reconnect keeps its track: the captures open again on it once
@@ -518,7 +581,8 @@ impl<R: RoomHandle> ShareAudio<R> {
         self.generation += 1;
         match Engine::spawn(
             captures,
-            name,
+            name.clone(),
+            Selector::kept(self.target.clone(), &name, Arc::clone(&self.decided)),
             self.generation,
             frames,
             self.reporting.clone(),
@@ -631,6 +695,7 @@ impl<R: RoomHandle> ShareAudio<R> {
                 generation,
                 report,
                 streams,
+                selection,
             }) => {
                 if self.engine.as_ref().map(Engine::generation) != Some(generation) {
                     return;
@@ -646,6 +711,10 @@ impl<R: RoomHandle> ShareAudio<R> {
                         if matches!(self.status, Status::Starting { .. } | Status::Running(_)) {
                             self.streams = streams;
                             self.set(Status::Running(report));
+                            // After `set`, which clears it for anything but a count.
+                            if matches!(report, Report::Sources(_)) {
+                                self.selection = selection;
+                            }
                         }
                     }
                 }
@@ -1062,6 +1131,7 @@ mod tests {
             state.1 = serials
                 .iter()
                 .map(|serial| StreamFacts {
+                    application_binary: None,
                     serial: Some(*serial),
                     sec_pid: Some(9000),
                     application_process_id: None,
@@ -1109,6 +1179,7 @@ mod tests {
             capturing: true,
             scope: Some(VoiceShareAudioScope::SystemExcludingCall),
             application_name: Some(name.to_owned()),
+            target: None,
         }
     }
 
@@ -1117,6 +1188,7 @@ mod tests {
             capturing: false,
             scope: None,
             application_name: None,
+            target: None,
         }
     }
 
@@ -1612,5 +1684,320 @@ mod tests {
             ShareView::unavailable(VoiceControlShareAudioProblem::NoPipewire).sources,
             0
         );
+    }
+
+    /// A stream of the application `name`, run by process `pid`.
+    fn named(serial: u64, name: &str, pid: u32) -> StreamFacts {
+        StreamFacts {
+            serial: Some(serial),
+            sec_pid: Some(pid),
+            application_process_id: Some(pid),
+            application_name: Some(name.to_owned()),
+            application_binary: None,
+            media_name: None,
+        }
+    }
+
+    /// The share running everything but the call, and then the SDK reconnecting: the request
+    /// is kept for the same room.
+    async fn reconnecting_after_system(world: &World, room: &Room) -> ShareAudio<Room> {
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(world));
+        assert_eq!(share.request(start("Conch"), &link(room)), Answer::Held);
+        settle(&mut share, room).await;
+        until_view(&mut share, room, ShareView::on(2)).await;
+        share.reconnecting();
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(room),
+        };
+        settle_on(&mut share, &down).await;
+        assert_eq!(
+            share.view(),
+            ShareView::unavailable(VoiceControlShareAudioProblem::NotConnected)
+        );
+        share
+    }
+
+    /// A narrower command while the SDK reconnects (#2557 review B1): the request kept for
+    /// the room is the new one, target and all, and the capture resumes with it, not with the
+    /// whole computer asked for before.
+    #[tokio::test]
+    async fn a_narrower_command_during_a_reconnect_resumes_with_its_own_target() {
+        use crate::share_capture::{SelectionKind, Target};
+        let world = World::default();
+        {
+            let mut state = world.0.lock().unwrap();
+            state.0 += 1;
+            state.1 = vec![named(2, "Firefox", 9000), named(3, "mpv", 9001)];
+        }
+        let room = Room::default();
+        let mut share = reconnecting_after_system(&world, &room).await;
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(&room),
+        };
+        let narrow = ShareRequest {
+            capturing: true,
+            scope: Some(VoiceShareAudioScope::Application),
+            application_name: Some("Conch".to_owned()),
+            target: Some(Target::App("mpv".to_owned())),
+        };
+        share.request(narrow, &down);
+        share.reconnected(&link(&room));
+        settle(&mut share, &room).await;
+        until_view(&mut share, &room, ShareView::on(1)).await;
+        assert_eq!(
+            share.selection().map(|s| s.kind),
+            Some(SelectionKind::App),
+            "the last command asked for one application"
+        );
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 1);
+    }
+
+    /// The application scope with no target (a v3 or v4 command) while the SDK reconnects
+    /// (#2557 review B1): refused as `unsupported_scope`, not kept, and nothing resumes.
+    #[tokio::test]
+    async fn an_application_scope_with_no_target_during_a_reconnect_is_refused() {
+        let world = World::default();
+        world.play(&[2, 3]);
+        let room = Room::default();
+        let mut share = reconnecting_after_system(&world, &room).await;
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(&room),
+        };
+        let mut one = start("Conch");
+        one.scope = Some(VoiceShareAudioScope::Application);
+        share.request(one, &down);
+        share.reconnected(&link(&room));
+        settle(&mut share, &room).await;
+        assert_eq!(
+            share.view(),
+            ShareView::unavailable(VoiceControlShareAudioProblem::UnsupportedScope)
+        );
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+    }
+
+    /// While the captures close the view still says on, and so the selection stays with it
+    /// (#2557 review): a v5 state of that moment can still be written.
+    #[tokio::test]
+    async fn the_selection_stays_while_the_view_says_on() {
+        let world = World::default();
+        world.play(&[2, 3]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(start("Conch"), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until_view(&mut share, &room, ShareView::on(2)).await;
+        assert!(share.selection().is_some());
+        assert_eq!(share.request(stop(), &link(&room)), Answer::Held);
+        assert!(share.closing());
+        assert_eq!(share.view(), ShareView::on(2));
+        assert!(
+            share.selection().is_some(),
+            "on with sources needs its selection"
+        );
+        settle(&mut share, &room).await;
+        until_view(&mut share, &room, ShareView::OFF).await;
+        assert!(share.selection().is_none(), "off says no selection");
+    }
+
+    /// Sets the applications playing.
+    fn playing(world: &World, streams: Vec<StreamFacts>) {
+        let mut state = world.0.lock().unwrap();
+        state.0 += 1;
+        state.1 = streams;
+    }
+
+    /// Wakes the share until `done`, for at most 10 s.
+    async fn until(
+        share: &mut ShareAudio<Room>,
+        room: &Room,
+        what: &str,
+        done: impl Fn(&ShareAudio<Room>) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(share) {
+            let wake = tokio::time::timeout_at(deadline, share.wake())
+                .await
+                .unwrap_or_else(|_| panic!("never {what}: {:?}", share.view()));
+            share.on_wake(wake, &link(room));
+        }
+    }
+
+    /// A few more looks of the engine, answered.
+    async fn a_while(share: &mut ShareAudio<Room>, room: &Room) {
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            if let Ok(wake) = tokio::time::timeout(Duration::from_millis(50), share.wake()).await {
+                share.on_wake(wake, &link(room));
+            }
+        }
+    }
+
+    fn untitled() -> ShareRequest {
+        ShareRequest {
+            capturing: true,
+            scope: Some(VoiceShareAudioScope::Application),
+            application_name: Some("Conch".to_owned()),
+            target: Some(crate::share_capture::Target::Nothing),
+        }
+    }
+
+    fn kept_app(share: &ShareAudio<Room>) -> Option<String> {
+        share
+            .selection()
+            .filter(|s| s.kind == crate::share_capture::SelectionKind::App)
+            .and_then(|s| s.app.clone())
+    }
+
+    /// The SDK reconnects, and the captures open again.
+    async fn reconnect(share: &mut ShareAudio<Room>, room: &Room) {
+        share.reconnecting();
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(room),
+        };
+        settle_on(share, &down).await;
+        share.reconnected(&link(room));
+        settle(share, room).await;
+        until(share, room, "on again", |s| {
+            s.view().share_audio == VoiceControlShareAudio::On && s.selection().is_some()
+        })
+        .await;
+        a_while(share, room).await;
+    }
+
+    /// #2557 review B1 (P1): the lone application taken is the request's, through a
+    /// reconnect: another that plays alone meanwhile is not taken when the engine starts
+    /// again.
+    #[tokio::test]
+    async fn the_lone_application_taken_outlives_a_reconnect() {
+        let world = World::default();
+        playing(&world, vec![named(3, "mpv", 9001)]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(untitled(), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "mpv taken", |s| {
+            s.view() == ShareView::on(1)
+        })
+        .await;
+        playing(&world, vec![named(2, "Firefox", 9000)]);
+        until(&mut share, &room, "mpv quiet", |s| {
+            s.view() == ShareView::on(0)
+        })
+        .await;
+        a_while(&mut share, &room).await;
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+        reconnect(&mut share, &room).await;
+        assert_eq!(kept_app(&share).as_deref(), Some("mpv"));
+        assert_eq!(share.view(), ShareView::on(0));
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+        // A new request decides afresh.
+        share.request(stop(), &link(&room));
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "off", |s| s.view() == ShareView::OFF).await;
+        share.request(untitled(), &link(&room));
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "Firefox taken", |s| {
+            s.view() == ShareView::on(1)
+        })
+        .await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Firefox"));
+    }
+
+    /// #2557 review B1 (P5): a title match is kept through a reconnect too.
+    #[tokio::test]
+    async fn a_title_match_outlives_a_reconnect() {
+        let world = World::default();
+        playing(
+            &world,
+            vec![named(7, "Discord", 9007), named(3, "mpv", 9001)],
+        );
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        let titled = ShareRequest {
+            target: Some(crate::share_capture::Target::Window(
+                "general — Discord".to_owned(),
+            )),
+            ..untitled()
+        };
+        assert_eq!(share.request(titled, &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "matched", |s| {
+            s.view() == ShareView::on(1)
+        })
+        .await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Discord"));
+        playing(&world, vec![named(3, "mpv", 9001)]);
+        until(&mut share, &room, "quiet", |s| s.view() == ShareView::on(0)).await;
+        reconnect(&mut share, &room).await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Discord"));
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+    }
+
+    /// #2557 review B2 (P2): two applications at the start ask the person; one stopping
+    /// later takes nothing without their act, through a reconnect as well.
+    #[tokio::test]
+    async fn an_asked_share_takes_nothing_later_by_itself() {
+        use crate::share_capture::SelectionKind;
+        let world = World::default();
+        playing(
+            &world,
+            vec![named(2, "Firefox", 9000), named(3, "mpv", 9001)],
+        );
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(untitled(), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "asked", |s| {
+            s.selection()
+                .is_some_and(|sel| sel.kind == SelectionKind::NoMatch)
+        })
+        .await;
+        playing(&world, vec![named(2, "Firefox", 9000)]);
+        until(&mut share, &room, "one listed", |s| {
+            s.selection().is_some_and(|sel| sel.apps.len() == 1)
+        })
+        .await;
+        a_while(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::on(0));
+        assert_eq!(
+            share.selection().map(|s| s.kind),
+            Some(SelectionKind::NoMatch)
+        );
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+        reconnect(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::on(0));
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+    }
+
+    /// #2557 review P3: with nothing playing at the start, the first application to play
+    /// alone is taken (the strip warns it may be), and kept: one that plays after it is not.
+    #[tokio::test]
+    async fn with_nothing_at_the_start_the_first_alone_is_taken_and_kept() {
+        let world = World::default();
+        playing(&world, vec![]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(untitled(), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "none yet", |s| s.selection().is_some()).await;
+        playing(&world, vec![named(5, "Signal", 9005)]);
+        until(&mut share, &room, "first", |s| s.view() == ShareView::on(1)).await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Signal"));
+        playing(&world, vec![named(6, "Jellyfin Media Player", 9006)]);
+        until(&mut share, &room, "later", |s| {
+            s.selection()
+                .is_some_and(|sel| sel.apps.first().is_some_and(|a| a.starts_with("Jelly")))
+        })
+        .await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Signal"));
+        assert_eq!(share.view(), ShareView::on(0));
     }
 }

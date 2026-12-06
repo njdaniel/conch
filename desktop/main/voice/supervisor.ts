@@ -79,7 +79,6 @@ import {
 import { EndpointError, listenPipe, listenUnix, type AttachFailure, type EndpointDeps, type EndpointRefusal, type Listening } from './endpoint.ts';
 import { validProfileId } from '../vault/files.ts';
 import {
-  LINUX_SHARE_AUDIO_SCOPE,
   OWNER_VERSIONS,
   SCHEMA_V2,
   SCHEMA_V3,
@@ -92,16 +91,19 @@ import {
   startCommand,
   startCallCommand,
   SCHEMA_V4,
+  SCHEMA_V5,
   type Command,
   type Event,
   type Version,
+  type ShareTarget,
   type Want,
 } from './protocol.ts';
+import type { ShareAudioSelection } from '../../shared/share-audio-selection.ts';
 import { defaultSpawn, findHelper, HelperError, helperArgs, helperEnv, spawnHelper, type FindDeps, type HelperRefusal, type SpawnFn, type UntrustedCause } from './spawn.ts';
 
 // What the helper says it is doing, as the UI may show it.
 export interface HelperView {
-  readonly version: 1 | 2 | 3 | 4;
+  readonly version: 1 | 2 | 3 | 4 | 5;
   readonly helperVersion: string;
   readonly phase: VoiceControlPhase;
   readonly reason?: VoiceControlReason;
@@ -115,8 +117,8 @@ export interface HelperView {
   readonly talkMode?: VoiceControlTalkMode;
   readonly ptt: VoiceControlPTT;
   readonly pttProblem?: VoiceControlPTTProblem;
-  // The confirmed state of the share's sound (v3 only): what the helper said,
-  // never what was asked.
+  // The confirmed state of the share's sound (v3 and later): what the helper
+  // said, never what was asked.
   readonly shareAudio?: ShareAudioView;
 }
 
@@ -126,6 +128,10 @@ export interface ShareAudioView {
   readonly problem?: VoiceControlShareAudioProblem;
   readonly sources: number;
   readonly streams?: readonly VoiceControlShareAudioStreamV3[];
+  // v5's word on what the sound is, while it is on (issue #2557).
+  readonly selection?: ShareAudioSelection['selection'];
+  readonly app?: string;
+  readonly apps?: readonly string[];
 }
 
 // Why a start did not get as far as a running session.
@@ -269,11 +275,11 @@ class Run {
   }
 }
 
-function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string, version: Version | null): HelperView {
+function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string, version: Version | null, selection?: ShareAudioSelection): HelperView {
   const v3 = state.schema === SCHEMA_V3 ? state : null;
   const v2 = v3 ?? (state.schema === SCHEMA_V2 ? state : null);
   return {
-    version: version === SCHEMA_V4 ? 4 : v3 !== null ? 3 : v2 === null ? 1 : 2,
+    version: version === SCHEMA_V5 ? 5 : version === SCHEMA_V4 ? 4 : v3 !== null ? 3 : v2 === null ? 1 : 2,
     helperVersion,
     phase: state.phase,
     ...(state.reason === undefined ? {} : { reason: state.reason }),
@@ -295,6 +301,10 @@ function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlS
             ...(v3.share_audio_problem === undefined ? {} : { problem: v3.share_audio_problem }),
             sources: v3.share_audio_sources,
             ...(v3.share_audio_streams === undefined ? {} : { streams: v3.share_audio_streams }),
+            // v5's word on what the sound is, while it is on (issue #2557).
+            ...(selection === undefined
+              ? {}
+              : { selection: selection.selection, ...(selection.app === undefined ? {} : { app: selection.app }), apps: [...selection.apps] }),
           },
         }),
   };
@@ -798,7 +808,7 @@ export class Supervisor {
         return;
       case 'state': {
         const previous = run.view;
-        run.view = viewOf(ev.state, run.hello?.helper_version ?? '', run.version);
+        run.view = viewOf(ev.state, run.hello?.helper_version ?? '', run.version, 'selection' in ev ? ev.selection : undefined);
         // Log only checked protocol vocabulary. Raw input, device names and
         // helper stderr are unnecessary to distinguish a removal from a stall.
         const { ptt, pttProblem, talkMode } = run.view;
@@ -885,12 +895,13 @@ export class Supervisor {
     return this.send({ kind: 'set_talk_mode', talkMode });
   }
 
-  // setShareAudio and setShareAudioMute are v3's (issue #1854): in a v1 or v2
-  // session they are unsupported and nothing is written. Only main's share
-  // sound calls them, after a recorded consent. The scope is the one literal
-  // of the Linux route; the page never supplies it, or the name.
-  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string }): Promise<CommandResult> {
-    return this.send(want.capturing ? { kind: 'set_share_audio', capturing: true, scope: LINUX_SHARE_AUDIO_SCOPE, applicationName: want.applicationName } : { kind: 'set_share_audio', capturing: false });
+  // setShareAudio and setShareAudioMute are v3's and later (issue #1854): in a
+  // v1 or v2 session they are unsupported and nothing is written. Only main's
+  // share sound calls them, after a recorded consent of the target's scope.
+  // The target is main's (issue #2557); a v3 or v4 session carries only
+  // everything but the call, and an application target is unsupported there.
+  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult> {
+    return this.send(want.capturing ? { kind: 'set_share_audio', capturing: true, applicationName: want.applicationName, target: want.target } : { kind: 'set_share_audio', capturing: false });
   }
 
   setShareAudioMute(muted: boolean): Promise<CommandResult> {

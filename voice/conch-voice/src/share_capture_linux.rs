@@ -3,7 +3,8 @@
 //!
 //! Input: `dmn-audio`'s node table (`NodeTable::streams_with_metadata`: each application
 //! output stream's `object.serial`, its owning client's `pipewire.sec.pid`, and its advisory
-//! `application.process.id`, `application.name` and `media.name`, as `dmn-audio` reads them; nothing here
+//! `application.process.id`, `application.name`, process binary (only where it has no name)
+//! and `media.name`, as `dmn-audio` reads them; nothing here
 //! reads a property of a node itself). Output: a [`Graph`] the share's engine uses, whose
 //! captures are `dmn-audio`'s `StreamCapture` of one stream by its serial at 48 kHz in two
 //! channels, and nothing else: no other capture type of `dmn-audio` is named in this file.
@@ -83,6 +84,12 @@ impl Graph for PipeWireGraph {
                 serial: metadata.serial,
                 sec_pid: metadata.sec_pid,
                 application_process_id: metadata.application_process_id,
+                // The pinned table gives the binary only as the label of a stream with no
+                // application name (`AppStream::application`, "unknown" when it has
+                // neither): kept apart from the name, and only then.
+                application_binary: (metadata.application_name.is_none()
+                    && !matches!(stream.application.as_str(), "" | "unknown"))
+                .then(|| stream.application.clone()),
                 application_name: metadata.application_name,
                 media_name: Some(stream.media_name.clone()),
             })

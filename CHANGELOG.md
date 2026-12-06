@@ -8,6 +8,8 @@ release that Nick publishes.
 
 ## [Unreleased]
 
+**Don't downgrade the desktop app below this release once it has run.** It keeps the app you last chose for a Linux share's sound in `profiles.json` (`shareAudioApp`, #2557), and an older desktop reads that file as corrupt.
+
 ## [0.1.0-alpha.27] - 2026-12-04
 
 `v0.1.0-alpha.25` and `v0.1.0-alpha.26` were tagged but never published: alpha.25's release run could not record the Android signing approval and was cancelled, and alpha.26's failed a test timeout in the release build. Their notes are folded into this release, which also carries the fixes merged since.

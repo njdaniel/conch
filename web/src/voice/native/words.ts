@@ -334,13 +334,47 @@ export function soundFromWords(sources: number): string {
 
 // The indicator with the share's sound on: "with sound" ONLY when the helper
 // said on (audio is its confirmed state; nothing is optimistic). On with
-// nothing playing says so; a muted track says so; otherwise the count.
+// nothing playing says so; a muted track says so; otherwise the count. A v5
+// helper that matched no application, or more than one, captures nothing
+// (issue #2557): that is a share without sound until the person chooses.
 export function soundIndicatorWords(channel: string, audio: NativeShareAudio | undefined): string {
-  if (audio?.state !== 'on') return `Sharing your screen without sound in #${channel}`;
+  if (audio?.state !== 'on' || audio.selection === 'no_match' || audio.selection === 'ambiguous') return `Sharing your screen without sound in #${channel}`;
   const base = `Sharing your screen and its sound in #${channel}`;
   const notes = [audio.muted ? 'sound muted' : null, audio.sources === 0 ? 'nothing is playing' : soundFromWords(audio.sources)].filter((n): n is string => n !== null);
   return `${base} (${notes.join(', ')})`;
 }
+
+// What the share's sound is (issue #2557; linux-share-audio.md §19), from a
+// v5 helper's confirmed word: "Sound: <App>" for the one application, the
+// whole computer but the call only when the person chose it, and for no match
+// or more than one, that nothing is shared and why, before the chooser. The
+// application's name is the helper's display name, shown as text only.
+export const wholeComputerLabel = 'Whole computer (except the call)';
+
+export function shareSoundSelectionWords(audio: NativeShareAudio): string | null {
+  switch (audio.selection) {
+    case undefined:
+      return null;
+    case 'app':
+      return `Sound: ${audio.app ?? 'one app'}`;
+    case 'system':
+      return `Sound: ${wholeComputerLabel.toLowerCase()}`;
+    case 'no_match':
+      // True whatever comes next: the helper may take the first app to
+      // play alone (nothing played at the start), or leave it to the person (they were
+      // asked, or the window names another app).
+      return (audio.apps?.length ?? 0) === 0
+        ? 'Sound: none yet. An app that starts playing sound may be shared automatically.'
+        : "No sound is shared yet. Choose which app's sound to share.";
+    case 'ambiguous':
+      return "No sound is shared: more than one app could be this window's. Choose which app's sound to share.";
+  }
+}
+
+export const shareSoundSourceLabel = 'Sound from';
+// Opens the chooser once the share's sound is decided (#2557): it sends nothing.
+export const shareSoundChangeLabel = 'Change';
+export const shareSoundSourceFailed = "The share's sound couldn't be changed.";
 
 // The share-sound mute beside Stop, labelled so that it is not the
 // microphone's: the microphone's is "Mute", this one says whose sound it is.

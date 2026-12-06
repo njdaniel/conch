@@ -120,7 +120,7 @@ export type CompanionFunction = (typeof COMPANION_FUNCTIONS)[number];
 // The Linux screen share's sound (issue #1854): DesktopShareSoundBridge. Main
 // answers them only with its own switch on; none names a scope, an
 // application, a process or a device.
-export const SHARE_SOUND_FUNCTIONS = ['shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundEnd', 'shareSoundShareEnded'] as const satisfies readonly (keyof DesktopShareSoundBridge)[];
+export const SHARE_SOUND_FUNCTIONS = ['shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundSource', 'shareSoundEnd', 'shareSoundShareEnded'] as const satisfies readonly (keyof DesktopShareSoundBridge)[];
 
 export type ShareSoundFunction = (typeof SHARE_SOUND_FUNCTIONS)[number];
 
