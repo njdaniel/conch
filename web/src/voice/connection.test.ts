@@ -1608,9 +1608,9 @@ it.each((['browser', 'desktop'] as const).flatMap((platform) => ([
   { platform, resolution: '1440p', fallback: '1080p' },
 ] as const)))('keeps a saved $resolution choice across v2 and v3 on $platform', async ({ platform, resolution, fallback }) => {
   const quality: ShareQuality = { resolution, frameRate: 60 };
-  // An older server's nearest at the same rate; the desktop then takes its
-  // own choices, which have no 720p60, so its 480p60 is the desktop default.
-  const legacyQuality: ShareQuality = platform === 'desktop' && fallback === '720p' ? companionDefaultQuality : { resolution: fallback, frameRate: 60 };
+  // An older server's nearest at the same rate. The desktop offers 720p60
+  // too (#2591), so both platforms keep the rate.
+  const legacyQuality: ShareQuality = { resolution: fallback, frameRate: 60 };
   const claimShare = vi.fn(() => Promise.resolve(claim));
   const keepShareQuality = vi.fn<(quality: ShareQuality) => void>();
   const client = new VoiceClient({
@@ -4444,6 +4444,7 @@ describe('the screen companion', () => {
     expect(companionQualities).toEqual([
       { resolution: '720p', frameRate: 15 },
       { resolution: '720p', frameRate: 30 },
+      { resolution: '720p', frameRate: 60 },
       { resolution: '1080p', frameRate: 15 },
       { resolution: '1080p', frameRate: 30 },
       { resolution: '1080p', frameRate: 60 },
@@ -4460,11 +4461,13 @@ describe('the screen companion', () => {
     expect(t.client.snapshot().shareQuality).toEqual(q);
   });
 
-  it('the desktop takes 720p at 60 fps as the default', async () => {
+  // Issue #2591: 720p is the default, so without 720p60 the desktop offered
+  // no 60 fps until another resolution was chosen.
+  it('the desktop keeps 720p at 60 fps', async () => {
     const t = companionSetup();
     await t.client.setShareQuality({ resolution: '1080p', frameRate: 60 });
     await t.client.setShareQuality({ resolution: '720p', frameRate: 60 });
-    expect(t.client.snapshot().shareQuality).toEqual(companionDefaultQuality);
+    expect(t.client.snapshot().shareQuality).toEqual({ resolution: '720p', frameRate: 60 });
   });
 
   // Issue #1659: Auto is the browser's alone. The desktop never offers it, and
@@ -4486,7 +4489,7 @@ describe('the screen companion', () => {
     { asked: { resolution: '1080p', frameRate: 60 }, want: { resolution: '1080p', frameRate: 60 } },
     { asked: { resolution: 'source', frameRate: 60 }, want: { resolution: 'source', frameRate: 60 } },
     { asked: { resolution: 'source', frameRate: 15 }, want: { resolution: 'source', frameRate: 15 } },
-    { asked: { resolution: '720p', frameRate: 60 }, want: { resolution: '720p', frameRate: 30 } },
+    { asked: { resolution: '720p', frameRate: 60 }, want: { resolution: '720p', frameRate: 60 } },
   ] as const)('the companion takes $asked.resolution at $asked.frameRate fps as $want.resolution', ({ asked, want }) => {
     expect(companionQuality(asked)).toEqual(want);
   });
