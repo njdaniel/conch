@@ -96,6 +96,7 @@ impl ShareWorld {
     fn play(&self, others: usize) {
         let mut streams = vec![
             StreamFacts {
+                application_binary: None,
                 serial: Some(OWN_PLAYBACK),
                 sec_pid: Some(OWN),
                 application_process_id: Some(OWN),
@@ -103,6 +104,7 @@ impl ShareWorld {
                 media_name: None,
             },
             StreamFacts {
+                application_binary: None,
                 serial: Some(RENDERER_STREAM),
                 sec_pid: Some(900),
                 application_process_id: Some(RENDERER),
@@ -110,6 +112,7 @@ impl ShareWorld {
                 media_name: None,
             },
             StreamFacts {
+                application_binary: None,
                 serial: Some(NAMED_STREAM),
                 sec_pid: Some(900),
                 application_process_id: Some(9999),
@@ -117,6 +120,7 @@ impl ShareWorld {
                 media_name: None,
             },
             StreamFacts {
+                application_binary: None,
                 serial: Some(UNKNOWN_CLIENT),
                 sec_pid: None,
                 application_process_id: None,
@@ -127,6 +131,7 @@ impl ShareWorld {
         for at in 0..others {
             let at = u32::try_from(at).unwrap();
             streams.push(StreamFacts {
+                application_binary: None,
                 serial: Some(100 + u64::from(at)),
                 sec_pid: Some(7000 + at),
                 application_process_id: Some(7000 + at),
@@ -440,9 +445,11 @@ fn matches_step(event: &Value, want: &Value) -> bool {
                 // This binary's version is its own.
                 fields.remove("helper_version");
                 // These transcripts negotiate v3 or earlier. The current
-                // hello's full version list is checked against the v4 golden.
+                // hello's full version list is checked against the v5 golden.
                 if let Some(Value::Array(versions)) = fields.get_mut("versions") {
-                    versions.retain(|version| version != "conch.voice_control.v4");
+                    versions.retain(|version| {
+                        version != "conch.voice_control.v4" && version != "conch.voice_control.v5"
+                    });
                 }
             }
         }
@@ -713,7 +720,8 @@ fn check_rules_v3(log: &[Step], exit: i32) {
                             "conch.voice_control.v1",
                             "conch.voice_control.v2",
                             "conch.voice_control.v3",
-                            "conch.voice_control.v4"
+                            "conch.voice_control.v4",
+                            "conch.voice_control.v5"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -987,15 +995,15 @@ fn every_v3_transcript_is_driven_here() {
     }
 }
 
-/// The v4 hello still offers v3 to share-audio owners.
+/// The v5 hello still offers v3 and v4 to share-audio owners.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_hello_matches_the_v4_golden() {
+async fn the_hello_matches_the_v5_golden() {
     let world = ShareWorld::default();
     let mut rig = share_rig(&world, true).await;
     rig.until("the hello", |rig| !rig.lines().is_empty()).await;
     let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
     let mut golden: Value = serde_json::from_str(include_str!(
-        "../../../pkg/schema/testdata/voice-control-v4/event-hello-v1-v2-v3-and-v4.json"
+        "../../../pkg/schema/testdata/voice-control-v5/event-hello-v1-to-v5.json"
     ))
     .unwrap();
     golden["helper_version"] = hello["helper_version"].clone();
@@ -1975,6 +1983,10 @@ async fn with_pipewire_the_mix_holds_the_other_applications_and_never_the_helper
     let engine = Engine::spawn(
         &captures,
         "conch-test-desktop".to_owned(),
+        conch_voice::share_capture::Selector::new(
+            conch_voice::share_capture::Target::System,
+            "conch-test-desktop",
+        ),
         1,
         frames_tx,
         reports_tx,
@@ -2019,4 +2031,264 @@ async fn with_pipewire_the_mix_holds_the_other_applications_and_never_the_helper
         p1250 * 1_000.0 < p440.min(p660),
         "the helper's own playback is in the mix"
     );
+}
+
+// ------------------------------------------------------------------ v5: one application
+
+fn v5(kind: &str, id: i64, fields: Value) -> Value {
+    let mut command = ManagedRig::command(kind, id, fields);
+    command["schema"] = json!("conch.voice_control.v5");
+    command
+}
+
+fn send_start_v5(rig: &mut ManagedRig) {
+    let mut start = rig.start_command();
+    start["schema"] = json!("conch.voice_control.v5");
+    rig.send(&start);
+}
+
+/// Every line after the hello, as JSON: each is a v5 event.
+fn values_v5(rig: &ManagedRig) -> Vec<Value> {
+    rig.lines()
+        .iter()
+        .skip(1)
+        .map(|line| {
+            let value: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(value["schema"], "conch.voice_control.v5", "{line}");
+            value
+        })
+        .collect()
+}
+
+fn last_state_v5(rig: &ManagedRig) -> Option<Value> {
+    values_v5(rig)
+        .into_iter()
+        .rev()
+        .find(|value| value["kind"] == "state")
+}
+
+async fn until_v5(rig: &ManagedRig, what: &str, met: impl Fn(&Value) -> bool) -> Value {
+    rig.until(what, |rig| {
+        last_state_v5(rig).is_some_and(|state| met(&state))
+    })
+    .await;
+    last_state_v5(rig).unwrap()
+}
+
+fn ack_v5(rig: &ManagedRig, id: i64) -> Option<Value> {
+    values_v5(rig)
+        .into_iter()
+        .find(|value| value["kind"] == "ack" && value["id"] == id)
+}
+
+/// The application scope with the picked window's title: only the matched application's
+/// streams are captured, the call's playback, the Conch tree and the owner's own name never
+/// (even when the title names one of them), and the state says which application it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_v5_window_share_captures_only_the_matched_application() {
+    let world = ShareWorld::default();
+    world.play(2);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v5(&mut rig);
+    until_v5(&rig, "connected", |state| state["phase"] == "connected").await;
+    let off = last_state_v5(&rig).unwrap();
+    assert!(off.get("share_audio_selection").is_none(), "{off}");
+
+    rig.send(&v5(
+        "set_share_audio",
+        2,
+        json!({"capturing": true, "scope": "application", "application_name": NAME,
+               "window": "Trailer — player-1"}),
+    ));
+    let state = until_v5(&rig, "the matched application", |state| {
+        state["share_audio_selection"] == "app" && state["share_audio_sources"] == 1
+    })
+    .await;
+    assert_eq!(state["share_audio_app"], "player-1");
+    assert_eq!(state["share_audio_apps"], json!(["player-0", "player-1"]));
+    assert_eq!(world.opened(), [101]);
+    assert!(ack_v5(&rig, 2).unwrap()["ok"].as_bool().unwrap());
+
+    // A window that names only what is always left out matches nothing.
+    rig.send(&v5(
+        "set_share_audio",
+        3,
+        json!({"capturing": true, "scope": "application", "application_name": NAME,
+               "window": "Room — Chromium"}),
+    ));
+    let state = until_v5(&rig, "no match", |state| {
+        state["share_audio_selection"] == "no_match"
+    })
+    .await;
+    assert_eq!(state["share_audio_sources"], 0);
+    assert!(state.get("share_audio_app").is_none(), "{state}");
+    assert_eq!(state["share_audio_apps"], json!(["player-0", "player-1"]));
+    wait_for("the capture closed", || world.open() == 0).await;
+    world.assert_never_captured_the_call();
+    rig.send(&v5("leave", 4, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
+/// Neither a window nor an application captures nothing and lists what plays; an
+/// application chosen from the list is captured alone; the whole computer (but the call)
+/// only when asked for.
+/// The lone application (#2557, Nick 2026-12-06): a pick with no title, and one application
+/// playing besides the call, Conch's own playback, a stream named as Conch and one not known
+/// yet: that application is captured, and nothing of the others. A second one starting later
+/// changes nothing and widens nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_v5_share_with_no_target_takes_the_lone_application_and_keeps_it() {
+    let world = ShareWorld::default();
+    world.play(1);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v5(&mut rig);
+    until_v5(&rig, "connected", |state| state["phase"] == "connected").await;
+    rig.send(&v5(
+        "set_share_audio",
+        2,
+        json!({"capturing": true, "scope": "application", "application_name": NAME}),
+    ));
+    let state = until_v5(&rig, "the lone application", |state| {
+        state["share_audio_selection"] == "app" && state["share_audio_sources"] == 1
+    })
+    .await;
+    assert_eq!(state["share_audio_app"], "player-0");
+    assert_eq!(state["share_audio_apps"], json!(["player-0"]));
+    assert_eq!(world.opened(), [100]);
+
+    // A second application starts: the share stays the first one's.
+    world.play(2);
+    until_v5(&rig, "the second listed", |state| {
+        state["share_audio_apps"] == json!(["player-0", "player-1"])
+    })
+    .await;
+    let state = last_state_v5(&rig).unwrap();
+    assert_eq!(state["share_audio_selection"], "app");
+    assert_eq!(state["share_audio_app"], "player-0");
+    assert_eq!(state["share_audio_sources"], 1);
+    assert_eq!(world.opened(), [100]);
+    world.assert_never_captured_the_call();
+    rig.send(&v5("leave", 3, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_v5_share_with_no_target_captures_nothing_until_one_is_chosen() {
+    let world = ShareWorld::default();
+    world.play(3);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v5(&mut rig);
+    until_v5(&rig, "connected", |state| state["phase"] == "connected").await;
+
+    rig.send(&v5(
+        "set_share_audio",
+        2,
+        json!({"capturing": true, "scope": "application", "application_name": NAME}),
+    ));
+    let state = until_v5(&rig, "the list", |state| {
+        state["share_audio_selection"] == "no_match"
+            && state["share_audio_apps"]
+                .as_array()
+                .is_some_and(|a| a.len() == 3)
+    })
+    .await;
+    assert_eq!(state["share_audio"], "on");
+    assert_eq!(state["share_audio_sources"], 0);
+    assert!(world.opened().is_empty(), "nothing before a choice");
+
+    rig.send(&v5(
+        "set_share_audio",
+        3,
+        json!({"capturing": true, "scope": "application", "application_name": NAME,
+               "app": "player-2"}),
+    ));
+    let state = until_v5(&rig, "the chosen application", |state| {
+        state["share_audio_selection"] == "app" && state["share_audio_sources"] == 1
+    })
+    .await;
+    assert_eq!(state["share_audio_app"], "player-2");
+    assert_eq!(world.opened(), [102]);
+
+    rig.send(&v5(
+        "set_share_audio",
+        4,
+        json!({"capturing": true, "scope": "system_excluding_call", "application_name": NAME}),
+    ));
+    until_v5(&rig, "everything but the call", |state| {
+        state["share_audio_selection"] == "system" && state["share_audio_sources"] == 3
+    })
+    .await;
+    world.assert_never_captured_the_call();
+    rig.send(&v5("leave", 5, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
+/// v3 and v4 cannot carry the application: their application scope stays
+/// `unsupported_scope`, and their states never say a selection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_application_scope_stays_unsupported_before_v5() {
+    let world = ShareWorld::default();
+    world.play(1);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v3(&mut rig);
+    connected_v3(&rig).await;
+    rig.send(&v3(
+        "set_share_audio",
+        2,
+        json!({"capturing": true, "scope": "application", "application_name": NAME}),
+    ));
+    // Refused into the state, as every share refusal is; the command itself was well formed.
+    ack_v3(&rig, 2).await;
+    until_v3(&rig, "the refusal", |state| {
+        share_is(state, "unavailable", Some("unsupported_scope"), 0)
+    })
+    .await;
+    assert!(world.opened().is_empty());
+    assert!(
+        rig.lines()
+            .iter()
+            .all(|line| !line.contains("share_audio_selection")),
+        "v3 never says a selection"
+    );
+    rig.send(&v3("leave", 3, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}
+
+/// Every v5 state is written while the captures close (#2557 review): a stop, and at once
+/// a get_state and a mute, leave no gap in the events, and every state that says on says what
+/// the sound is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_v5_state_is_written_while_the_captures_close() {
+    let world = ShareWorld::default();
+    world.play(3);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v5(&mut rig);
+    until_v5(&rig, "connected", |state| state["phase"] == "connected").await;
+    rig.send(&v5(
+        "set_share_audio",
+        2,
+        json!({"capturing": true, "scope": "system_excluding_call", "application_name": NAME}),
+    ));
+    until_v5(&rig, "everything but the call", |state| {
+        state["share_audio_selection"] == "system" && state["share_audio_sources"] == 3
+    })
+    .await;
+    rig.send(&v5("set_share_audio", 3, json!({"capturing": false})));
+    rig.send(&v5("get_state", 4, json!({})));
+    rig.send(&v5("set_mute", 5, json!({"muted": true})));
+    rig.send(&v5("get_state", 6, json!({})));
+    until_v5(&rig, "off", |state| state["share_audio"] == "off").await;
+    rig.until("every command answered", |rig| ack_v5(rig, 6).is_some())
+        .await;
+    let mut last_seq = 0;
+    for value in values_v5(&rig) {
+        let seq = value["seq"].as_i64().unwrap();
+        assert!(last_seq == 0 || seq == last_seq + 1, "a gap before {value}");
+        last_seq = seq;
+        if value["kind"] == "state" && value["share_audio"] == "on" {
+            assert!(value.get("share_audio_selection").is_some(), "{value}");
+        }
+    }
+    rig.send(&v5("leave", 7, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
 }

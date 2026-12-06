@@ -395,13 +395,36 @@ for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.w
 }
 
 
+// Serve the channel list an occupancy document, as for presence in #587, so
+// we can check its layout from outside the call without LiveKit.
+async function showChannelListShare(page: Page, world: World, channel: string, viewer: Member, other: Member, publisher: Member): Promise<Locator> {
+  const people = [other.id, publisher.id].sort((a, b) => a - b);
+  const channelId = (await ok(world, viewer.token, 'GET', '/v1/channels', listChannelsResponse)).channels.find((c) => c.name === channel)?.id;
+  if (channelId === undefined) throw new Error(`${channel} is not among the viewer's channels`);
+  const occupancy: VoiceOccupancyV1 = {
+    schema: 'conch.voice_occupancy.v1',
+    configured: true,
+    available: true,
+    channels: [{ channel_id: channelId, in_voice: people.length, principal_ids: people, sharing_principal_ids: [publisher.id] }],
+  };
+  expect(voiceOccupancyV1(occupancy), 'the faked occupancy document').toEqual([]);
+  const body = JSON.stringify(occupancy);
+  await page.routeWebSocket(/\/v1\/voice\/occupancy\/ws/, (ws) => {
+    ws.send(body);
+  });
+  await page.route(/\/v1\/voice\/occupancy$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
+  await signIn(page, world, viewer.token, viewer.name);
+  await showView(page, 'Channels');
+  return page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: `In voice in #${channel}` });
+}
+
+const channelListSizes = [phoneSizes[0], phoneSizes[2], ['1440×900', { viewport: { width: 1440, height: 900 } }]] as const;
+
 // The channel list's LIVE pill (#2555, part 2): someone with a long name
 // shares a screen in a channel's voice, and the person looking at the list is
 // not in the call. The pill sits after the name on the name's line, inside the
 // row and the list; the name elides before the pill is pushed out; nothing
-// widens the page. The occupancy socket is served a document, as presence is
-// for #587: nothing here has LiveKit.
-const channelListSizes = [phoneSizes[0], phoneSizes[2], ['1440×900', { viewport: { width: 1440, height: 900 } }]] as const;
+// widens the page.
 for (const [size, options] of channelListSizes) {
   test(`P2555 at ${size} the channel list shows LIVE beside a long sharer's name`, async ({ meet, secrets, world }) => {
     const tag = `p2555b-${String(Date.now())}`;
@@ -412,26 +435,7 @@ for (const [size, options] of channelListSizes) {
     const publisher = await member(world, channel, `A publisher with a really very long display name ${tag}`);
     secrets.push(viewer.token, other.token, publisher.token);
     const { page } = await meet(options);
-    const people = [other.id, publisher.id].sort((a, b) => a - b);
-    const channelId = (await ok(world, viewer.token, 'GET', '/v1/channels', listChannelsResponse)).channels.find((c) => c.name === channel)?.id;
-    if (channelId === undefined) throw new Error(`${channel} is not among the viewer's channels`);
-    const occupancy: VoiceOccupancyV1 = {
-      schema: 'conch.voice_occupancy.v1',
-      configured: true,
-      available: true,
-      channels: [{ channel_id: channelId, in_voice: people.length, principal_ids: people, sharing_principal_ids: [publisher.id] }],
-    };
-    expect(voiceOccupancyV1(occupancy), 'the faked occupancy document').toEqual([]);
-    const body = JSON.stringify(occupancy);
-    await page.routeWebSocket(/\/v1\/voice\/occupancy\/ws/, (ws) => {
-      ws.send(body);
-    });
-    await page.route(/\/v1\/voice\/occupancy$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
-    await signIn(page, world, viewer.token, viewer.name);
-    await showView(page, 'Channels');
-
-    const nav = page.getByRole('navigation', { name: 'Channels' });
-    const list = nav.getByRole('list', { name: `In voice in #${channel}` });
+    const list = await showChannelListShare(page, world, channel, viewer, other, publisher);
     const row = list.getByRole('button', { name: `${publisher.name}, sharing their screen` });
     await expect(row).toBeVisible();
     const badge = row.getByText('LIVE', { exact: true });
@@ -456,6 +460,35 @@ for (const [size, options] of channelListSizes) {
     await expect(list.getByRole('button').first()).toHaveAccessibleName(`${publisher.name}, sharing their screen`);
     await expect(list.locator('.live-badge')).toHaveCount(1);
     await expectFits(page, `${size}: the channel list with a sharer`);
+  });
+}
+
+// A short sharer's name leaves room for centring to show up (#2587). Compare
+// the text edges, since both buttons already fill the width of the list.
+for (const [size, options] of channelListSizes) {
+  test(`P2587 at ${size} voice names line up under their channel`, async ({ meet, secrets, world }) => {
+    const tag = Date.now().toString(36);
+    const channel = `p2587-${tag}-voice`;
+    await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: channel, visibility: 'private' });
+    const viewer = await member(world, channel, `${channel}-viewer`);
+    const other = await member(world, channel, `Robin ${tag}`);
+    const publisher = await member(world, channel, `Lee ${tag}`);
+    secrets.push(viewer.token, other.token, publisher.token);
+    const { page } = await meet(options);
+    const list = await showChannelListShare(page, world, channel, viewer, other, publisher);
+
+    const first = list.getByRole('button').first();
+    await expect(first).toHaveAccessibleName(`${publisher.name}, sharing their screen`);
+    const channelName = await boxOf(channelButton(page, channel).locator('.channel-name'), `${size}: the channel name`);
+    const name = await boxOf(first.locator('.live-name > :first-child'), `${size}: the sharer's name`);
+    expect(Math.abs(name.x - channelName.x - 12), `${size}: the first name is indented by about 12 px`).toBeLessThanOrEqual(3);
+
+    const otherLeft = await list.getByRole('button', { name: other.name, exact: true }).evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return text.getBoundingClientRect().left;
+    });
+    expect(Math.abs(otherLeft - name.x), `${size}: both names start at the same edge`).toBeLessThanOrEqual(1);
   });
 }
 

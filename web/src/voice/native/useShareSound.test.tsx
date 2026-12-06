@@ -6,7 +6,7 @@
 // answer acting on a share that has gone.
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { NativeVoiceView, ShareSoundChooseResult, ShareSoundStartResult } from '../../platform/desktop/bridge';
+import type { NativeVoiceView, ShareSoundChooseResult, ShareSoundSource, ShareSoundSourceResult, ShareSoundStartResult } from '../../platform/desktop/bridge';
 import type { NativeShareSound, NativeVoice } from '../../platform/types';
 import { initialVoice, type VoiceState } from '../connection';
 import type { ShareState } from '../share';
@@ -47,6 +47,15 @@ class Sound implements NativeShareSound {
   shareEnded(): Promise<boolean> {
     this.calls.push('share ended');
     return Promise.resolve(true);
+  }
+}
+
+// A desktop whose bridge has the source call (issue #2557).
+class SoundWithSource extends Sound {
+  sourceResult: Promise<ShareSoundSourceResult> = Promise.resolve({ ok: true });
+  source(source: ShareSoundSource): Promise<ShareSoundSourceResult> {
+    this.calls.push(source.kind === 'app' ? `source app ${source.name}` : 'source system');
+    return this.sourceResult;
   }
 }
 
@@ -275,6 +284,23 @@ describe('the person’s clicks', () => {
     sound.muteResult = Promise.resolve({ ok: false, error: 'lost' });
     await click(() => last?.mute(false));
     await waitFor(() => { expect(screen.getByText("ready|The share's sound could not be muted.")).toBeTruthy(); });
+  });
+
+  it('the source asks main for the person’s choice, and says a note when it did not take (issue #2557)', async () => {
+    const sound = new SoundWithSource();
+    show(sound, idle);
+    await click(() => last?.source?.({ kind: 'app', name: 'Firefox' }));
+    expect(sound.calls).toEqual(['source app Firefox']);
+    sound.sourceResult = Promise.resolve({ ok: false, error: 'not-listed' });
+    await click(() => last?.source?.({ kind: 'system' }));
+    await waitFor(() => { expect(screen.getByText("ready|The share's sound couldn't be changed.")).toBeTruthy(); });
+    expect(sound.calls).toEqual(['source app Firefox', 'source system']);
+  });
+
+  it('an older desktop without the source call offers no source', () => {
+    show(new Sound(), idle);
+    expect(last).toBeDefined();
+    expect(last?.source).toBeUndefined();
   });
 
   it('hands the page main’s view and the helper’s confirmed state, and nothing it made up', () => {

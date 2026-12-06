@@ -170,6 +170,11 @@ var Vocabularies = map[string][]string{
 		VoiceControlShareAudioProblemUnsupported, VoiceControlShareAudioProblemNotConnected,
 		VoiceControlShareAudioProblemNoSources,
 	),
+	// v5's (voice_control_v5.go): what the share's sound is now.
+	"VoiceControlShareAudioSelectionV5": values(
+		VoiceControlShareAudioSelectionApp, VoiceControlShareAudioSelectionSystem,
+		VoiceControlShareAudioSelectionNoMatch, VoiceControlShareAudioSelectionAmbiguous,
+	),
 	"VoiceControlShareAudioStreamReason": values(
 		VoiceControlShareAudioStreamCaptured, VoiceControlShareAudioStreamCallPlayback,
 		VoiceControlShareAudioStreamConchClient, VoiceControlShareAudioStreamConchApplication,
