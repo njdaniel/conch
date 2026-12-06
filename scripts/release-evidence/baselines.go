@@ -134,7 +134,12 @@ func productionBaselines(git, gh runner, main string, firstParents map[string]bo
 			if retired[instance] {
 				continue
 			}
-			if _, ok := baselines[instance]; !ok || !d.retry {
+			previous, exists := baselines[instance]
+			if d.kind == "baseline" && previous.tag != "" && previous.tag != d.tag {
+				// A baseline can confirm an installation but cannot establish a tag change.
+				d = deploymentObservation{}
+			}
+			if !exists || !d.retry {
 				baselines[instance] = d
 			}
 		}
@@ -219,7 +224,7 @@ func instancesNamedIn(git runner, tag string, history []reviewCommit) (map[strin
 					affected[b.Instance] = true
 				}
 			}
-			unnamed = unnamed || !named
+			unnamed = unnamed || !named // Missing and schema-invalid names cannot identify a target.
 		}
 	}
 	return affected, unnamed, nil
@@ -236,19 +241,29 @@ func verifyPriorDirectory(git, gh runner, firstParents map[string]bool, tag, wor
 		return evidenceDefect{err}
 	}
 	if root.base.Base == nil {
-		err = verifySeed(git, firstParents, dir, tag, root.seedAttestations, records)
-	} else {
-		err = verifyBaseCommit(git, firstParents, root.base)
+		seedRecords := make([]record, 0, len(records))
+		for _, r := range records {
+			seedRecords = append(seedRecords, r.record)
+		}
+		if err := verifySeed(git, firstParents, dir, tag, root.seedAttestations, seedRecords); err != nil {
+			return evidenceDefect{err}
+		}
+		return nil
 	}
-	if err != nil {
+	if err := verifyBaseCommit(git, firstParents, root.base); err != nil {
 		return evidenceDefect{err}
+	}
+	for _, r := range records {
+		if err := verifyDeploymentExecutable(r.record, root.base); err != nil {
+			return evidenceDefect{err}
+		}
 	}
 	return nil
 }
 
 var seedChecksumLine = regexp.MustCompile(`^([a-fA-F0-9]{64})  (.+)$`)
 
-func verifySeed(git runner, firstParents map[string]bool, dir, tag string, attestations []assetAttestation, records []reviewedRecord) error {
+func verifySeed(git runner, firstParents map[string]bool, dir, tag string, attestations []assetAttestation, records []record) error {
 	commit, err := verifyTagOnMain(git, firstParents, tag)
 	if err != nil {
 		return err
