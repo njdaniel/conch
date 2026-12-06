@@ -279,8 +279,9 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
 // and in short while sharing), the indicator naming the channel, the
 // quality choice before a share, and why the last share did not start or ended.
 // soundRoute is the client reporting a way to share sound, which none does on
-// Linux unless main's switch is on; with it the silent-share notes are not
-// said. sound (issue #1854) is main's share sound: with it the toggle, the
+// Linux unless main's switch is on (the default since issue #2554;
+// CONCH_LINUX_SHARE_AUDIO=0 turns it off); with it the silent-share notes are
+// not said. sound (issue #1854) is main's share sound: with it the toggle, the
 // failure words and the indicator's "with sound" (the helper's confirmed state
 // only) take the silent notes' place; without it everything is as it was.
 export function ShareNotes({

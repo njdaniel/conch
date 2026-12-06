@@ -21,10 +21,11 @@ Code paths are [PipeWire capture](../../voice/conch-voice/src/audio_linux.rs),
 [LiveKit](../../voice/conch-voice/src/livekit.rs) and the
 [native voice panel](../../web/src/voice/native/NativeVoicePanel.tsx).
 The v4 schema from [#2085](https://github.com/njdaniel/conch/issues/2085)
-defines mic levels, gate events and call quality. Current Electron offers
-v2/v1 by default and v3/v2/v1 with Linux share sound enabled. The managed
-helper does not generate the v4 mic and quality diagnostics here. Coordinate
-runtime diagnostics with [#2080](https://github.com/njdaniel/conch/issues/2080).
+defines mic levels, gate events and call quality. With Linux share sound
+enabled, Electron offers v5 first, then v3, v2 and v1. With share sound off,
+it offers v2, then v1. The managed helper does not generate the v4 mic and
+quality diagnostics here. Coordinate runtime diagnostics with
+[#2080](https://github.com/njdaniel/conch/issues/2080).
 
 ## Run the microphone test
 
@@ -157,10 +158,11 @@ adds the CPU limitation and stall diagnostics. Neither change has a
 recorded 20-minute physical acceptance run in [#2055](https://github.com/njdaniel/conch/issues/2055).
 
 1. Use a trusted build containing both changes, with native Wayland screen
-   capture on the COSMIC machine and Android Chrome as the viewer. Keep
-   Linux share sound off. Share a test window with visible continuous
-   motion and an elapsed clock. Start from the build's default quality and
-   record its resolution, rate and mode.
+   capture on the COSMIC machine and Android Chrome as the viewer. Uncheck
+   **Share with sound** for this video check (it is on by default since
+   #2554). Share a test window with visible continuous motion and an
+   elapsed clock. Start from the build's default quality and record its
+   resolution, rate and mode.
 2. Watch continuously on the phone for 20 minutes, keeping it foreground
    and awake. Open **Voice diagnostics** on both ends. At start, minutes
    5/10/15/20 and any symptom, check whether the desktop preview and phone
@@ -176,20 +178,35 @@ recorded 20-minute physical acceptance run in [#2055](https://github.com/njdanie
    points toward viewer playback. A gap with no evidence stays unresolved.
    Stop the share and leave voice.
 
-## Share sound feedback remains a separate gate
+## Linux share sound and the known echo
 
+On 2026-12-05 Nick restored **Share with sound** as the Linux desktop
+default ([#2554](https://github.com/njdaniel/conch/issues/2554)). No
+environment variable is needed. Uncheck **Share with sound** before sharing
+for a silent share, or start the desktop with `CONCH_LINUX_SHARE_AUDIO=0`
+to turn share sound off altogether.
+
+The current Linux portal supplies no window title. The share takes the only
+app playing sound, or the app chosen last time when it plays; with several
+apps playing, choose one under **Sound from** (**Change** switches it). Where a
+window title is available, Conch uses a heuristic to match it to an app and
+shares that app's sound if it finds a match
+([#2557](https://github.com/njdaniel/conch/issues/2557)). Sharing the whole
+computer's sound (except the call) requires an explicit choice
+([linux-share-audio.md §19.10](../design/linux-share-audio.md#1910-decision-of-2026-12-05-match-the-windows-application-discord-style-2557)).
+
+[#1999](https://github.com/njdaniel/conch/issues/1999) is a known issue,
+not a gate on the default: a participant may hear the call back through a
+share, for example when one person runs several clients in the same room.
 [#2010](https://github.com/njdaniel/conch/pull/2010) records the verified
-source design for [#1999](https://github.com/njdaniel/conch/issues/1999).
-The existing synthetic PipeWire test passed when it could exclude the
-helper's direct playback. A monitor relay presented as an ordinary,
-detached playback stream let the synthetic 1,250 Hz signal through. The
-actual leaking stream from the physical COSMIC session is still unknown.
+source design for it. The existing synthetic PipeWire test passed when it
+could exclude the helper's direct playback. A monitor relay presented as an
+ordinary, detached playback stream let the synthetic 1,250 Hz signal
+through. The actual leaking stream from the physical COSMIC session is
+still unknown.
 
-Keep Linux share sound off by default. The selected-source implementation
-needs trusted picker-to-app identity, positive isolation from call audio,
-a reviewed `dmn-audio` revision, and a separately signed chosen-source
-schema change. Server consent and withdrawal need an expected-share
-precondition with their own review. Re-enabling the default also needs the
-physical [L-S6 and per-scope checks](../design/linux-share-audio.md#197-by-hand-checks-l-s6a)
-and Nick's approval. The microphone and video checks above do not exercise
-that share audio route.
+The physical
+[L-S6 and per-scope checks](../design/linux-share-audio.md#197-by-hand-checks-l-s6a)
+are still owed in [#922](https://github.com/njdaniel/conch/issues/922) and
+record the result; Nick removed them as a precondition for the default. The
+microphone and video checks above do not exercise the share audio route.

@@ -93,8 +93,9 @@ test.describe('the packaged shell', () => {
         'onCompanionStopCapture',
         // The share's sound on Linux (#1854), and the choice of what it is
         // (#2557). Named here whatever the switch says: main refuses each with
-        // 'disabled', before taking any act, unless CONCH_LINUX_SHARE_AUDIO=1
-        // gave the family a handler.
+        // 'disabled', before taking any act, outside Linux or when
+        // CONCH_LINUX_SHARE_AUDIO=0 left the family without a handler (on
+        // Linux it is on by default, #2554).
         'shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundSource', 'shareSoundEnd', 'shareSoundShareEnded',
         // The installed files replaced under the running app (#1600).
         'updateState', 'updateRestart', 'onUpdateState',

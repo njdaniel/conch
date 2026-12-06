@@ -422,25 +422,26 @@ describe.runIf(have)('the share sound with the real conch-voice: negotiation', (
     return view;
   };
 
-  it(`with ${SHARE_AUDIO_FLAG}=1 main negotiates v5 with the real helper, and the helper says the sound is off`, async () => {
-    const view = await joined({ [SHARE_AUDIO_FLAG]: '1' });
+  // On by default (issue #2554): no variable, or any value but 0.
+  it.each([{}, { [SHARE_AUDIO_FLAG]: '1' }])('with %j main negotiates v5 with the real helper, and the helper says the sound is off', async (env) => {
+    const view = await joined(env);
     expect(view.helper?.version).toBe(5);
     await until(() => r?.plain().helper?.shareAudio !== undefined, 15_000, 'the helper to report the share sound');
     expect(r?.plain().helper?.shareAudio).toEqual({ state: 'off', muted: false, sources: 0 });
     expect(r?.voice.state().shareSound).toEqual({ choice: 'system_excluding_call' });
   });
 
-  it('with the switch off main negotiates v2 as before, and the view says nothing of sound', async () => {
-    const view = await joined({});
+  it(`with the opt-out ${SHARE_AUDIO_FLAG}=0 main negotiates v2 as before, and the view says nothing of sound`, async () => {
+    const view = await joined({ [SHARE_AUDIO_FLAG]: '0' });
     expect(view.helper?.version).toBe(2);
     expect(r?.plain().helper?.shareAudio).toBeUndefined();
     expect(r?.voice.state().shareSound).toBeUndefined();
     expect(r?.sound).toBeNull();
   });
 
-  it('with the switch set to anything but 1 it is off', async () => {
+  it('with the switch set to anything but 0 it is on', async () => {
     const view = await joined({ [SHARE_AUDIO_FLAG]: 'true' });
-    expect(view.helper?.version).toBe(2);
+    expect(view.helper?.version).toBe(5);
   });
 });
 
