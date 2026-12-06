@@ -155,6 +155,8 @@ if grep -rEn 'CONCHD_LIVEKIT_API_SECRET=[^r]|LIVEKIT_KEYS=' "$deploy"; then
 fi
 ok "no secret in ops/deploy"
 
+./scripts/instance-class-test.sh
+
 # --- helpers ---------------------------------------------------------------
 
 # Two copies of this test can run at once (two worktrees, two workers), so no
@@ -301,6 +303,12 @@ for mode_line in 'CONCHD_MODE=temporary' missing unreadable \
     chmod 0600 "$CONCH_ETC/alpha.env" 2>/dev/null || true
     case "$out" in *instance-env-secret-*) fail "instance env secret appeared in backup output" ;; esac
     [ ! -e "$work/env-sourced" ] || fail "the instance env file was sourced"
+    if [ "$mode_line" = unreadable ]; then
+        [ "$status" -eq 1 ] && grep -q 'could not determine the instance class' <<<"$out" ||
+            fail "an unreadable env file did not fail closed: $out"
+        [ ! -e "$work/mode-backups/alpha" ] || fail "backup wrote an archive without verifying the instance class"
+        continue
+    fi
     [ "$status" -eq "$want" ] || fail "$mode_line backup exited $status, want $want: $out"
     mode_archive=$(ls -1 "$work/mode-backups/alpha"/conch-alpha-*.tar.gz | head -n 1)
     [ -f "$mode_archive" ] && [ -f "$mode_archive.sha256" ] || fail "$mode_line backup wrote no archive and checksum"
@@ -573,7 +581,7 @@ opt=$work/opt etc=$work/etc rel=$work/release up_data=$work/updata
 mkdir -p "$opt/releases/v0.0.1" "$etc" "$rel/v0.0.2" "$work/pids" "$up_data/beta" "$work/systemd"
 synced_bin=$opt/bin
 mkdir "$synced_bin"
-cp "$deploy"/{conch-upgrade,conch-backup,list-instances}.sh "$synced_bin"
+cp "$deploy"/{conch-upgrade,conch-backup,list-instances,instance-class,staging-resources}.sh "$synced_bin"
 unit=$synced_bin/conchd@.service
 install -m 0644 "$deploy/conchd@.service" "$unit"
 sha256sum <"$unit" | cut -d' ' -f1 >"$unit.sha256"

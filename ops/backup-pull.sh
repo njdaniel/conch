@@ -66,7 +66,8 @@
 # The selected workstation settings and SSH host pins are the same as
 # conch-server's. A remote --host must name the configured host. The pull
 # needs its own --key, checked against the configured deployment keys.
-# When both environments are configured, their SSH hosts must differ.
+# Same-host staging shares the production SSH host and keeps its backups local.
+# Separate-droplet settings still require distinct SSH hosts.
 # Paths on the droplet are relative to rrsync's directory; an alternate
 # read-only login can set --remote-dir /var/backups/conch. A --host that
 # starts with / is a local backup source, marked with .conch-environment.
@@ -118,7 +119,10 @@ done
 
 if ! [[ $keep_days =~ ^[1-9][0-9]{0,4}$ ]]; then die "--keep-days must be a whole number of days, at least 1" 2; fi
 if ! [[ $max_age_hours =~ ^[1-9][0-9]{0,5}$ ]]; then die "--max-age-hours must be a whole number of hours, at least 1" 2; fi
-valid_instance() { [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] && [ "$1" != removed ]; }
+valid_instance() {
+    [[ $1 =~ ^[a-z0-9][a-z0-9-]{0,62}$ && $1 != removed ]] &&
+        [[ $environment != production || $1 != staging ]]
+}
 instances=()
 if [ -n "$instances_arg" ]; then
     IFS=, read -r -a instances <<<"$instances_arg"
@@ -144,6 +148,8 @@ source "$settings_helper"
 declare -A cfg=() peer_cfg=()
 check_config_dir
 read_server_env "$environment" cfg
+[ "${cfg[CONCH_SERVER_TOPOLOGY]:-}" != same-host ] ||
+    die "same-host staging keeps its backups on the droplet" 2
 fingerprint=$(key_fingerprint "$key") || die "invalid --key" 2
 [ "$fingerprint" != "${cfg[key_fingerprint]}" ] ||
     die "--key is the $environment deploy key; use the dedicated read-only pull key" 2
@@ -153,8 +159,12 @@ peer=staging
 configured_host=${cfg[CONCH_SERVER_HOST]}
 if [ -e "$config_dir/server-$peer.env" ] || [ -L "$config_dir/server-$peer.env" ]; then
     read_server_env "$peer" peer_cfg
-    [ "$(host_address "$configured_host")" != "$(host_address "${peer_cfg[CONCH_SERVER_HOST]}")" ] ||
-        die "$environment and $peer have the same SSH host" 2
+    if [ "${peer_cfg[CONCH_SERVER_TOPOLOGY]:-}" = same-host ]; then
+        check_same_host_pair "${peer_cfg[CONCH_SERVER_HOST]}" "${peer_cfg[CONCH_SERVER_DOMAIN]}" "$configured_host" "${cfg[CONCH_SERVER_DOMAIN]}"
+    else
+        [ "$(host_address "$configured_host")" != "$(host_address "${peer_cfg[CONCH_SERVER_HOST]}")" ] ||
+            die "$environment and $peer have the same SSH host" 2
+    fi
     [ "$fingerprint" != "${peer_cfg[key_fingerprint]}" ] ||
         die "--key is the $peer deploy key; use the dedicated read-only pull key" 2
 fi
