@@ -2013,12 +2013,13 @@ describe('the watch view', () => {
       room.setWatches(new Set([8]), 8);
       room.setPreviews?.(new Set());
       expect([eight.screen.isSubscribed, eight.sound.isSubscribed, eight.screen.videoQuality]).toEqual([true, true, 1]);
-      // Shown in a small, wide tile: its size, raised to 720p's.
+      // Shown in a small, wide tile, below 720p: 720p, asked by quality.
       show(room, 8, eight.screen, 'p8', 625, 200);
-      expect(eight.screen.videoQuality).toBe(2);
+      expect(eight.screen.videoQuality).toBe(1);
       room.setWatches(new Set([8]), null);
       expect(eight.screen.videoQuality).toBe(1);
-      expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 1', 'dimensions screen_share 1280x720', 'quality screen_share 1']);
+      // 720p throughout, held or below it in a tile: asked once.
+      expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 1']);
     });
 
     // Review of #2556: adaptive stream would size a watched picture from its
@@ -2049,7 +2050,7 @@ describe('the watch view', () => {
       expect((video.srcObject as unknown as { tracks: unknown[] }).tracks).toEqual([picture.mediaStreamTrack]);
       expect(video.muted).toBe(true);
       expect(observed.map((i) => [i.width(), i.height(), i.visible])).toEqual([[100_000, 100_000, true]]);
-      expect(layers().at(-1)).toBe('dimensions screen_share 1280x720');
+      expect(layers().at(-1)).toBe('quality screen_share 1');
       // The tile closed: the stand-in stays, unseen, for the next one (a
       // stand-in let go would leave the SDK the size of none, 0×0, to send
       // with the next tile's arrival).

@@ -1278,12 +1278,18 @@ export function pictureAsk(role: 'preview' | 'held' | 'sized', layers: readonly 
   if (role === 'preview') return { quality: VideoQuality.LOW, size: null };
   const held = offersPreview(layers) ? VideoQuality.MEDIUM : VideoQuality.LOW;
   if (role === 'held' || shown === null) return { quality: held, size: null };
+  const want = { width: Math.ceil(shown.width * density), height: Math.ceil(shown.height * density) };
+  // At or below the floor layer, ask for it by quality: a size can't reach
+  // it when its height ties the layer above (the server takes the higher of
+  // two of one height) or the preview layer's.
+  const floorLayer = floorOf(layers);
+  if (floorLayer !== null && want.height <= floorLayer.height) return { quality: VideoQuality.MEDIUM, size: null };
   const floor = floorAsked(layers);
   return {
     quality: held,
     size: {
-      width: Math.max(Math.ceil(shown.width * density), floor?.width ?? 1),
-      height: Math.max(Math.ceil(shown.height * density), floor?.height ?? 1),
+      width: Math.max(want.width, floor?.width ?? 1),
+      height: Math.max(want.height, floor?.height ?? 1),
     },
   };
 }

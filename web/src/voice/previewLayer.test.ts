@@ -290,7 +290,25 @@ describe("a watched stream's layer", () => {
     expect(played(portrait, 'held', 625, 200).layers().at(-1)).toBe(VideoQuality.MEDIUM);
     const sized = played(portrait, 'sized', 625, 200);
     expect(sized.layers().at(-1)).toBe(VideoQuality.MEDIUM);
-    expect([sized.last()?.width, sized.last()?.height]).toEqual([625, 480]);
+    // At or below the floor it is asked by quality, not size (width 0).
+    expect([sized.last()?.width, sized.last()?.quality]).toEqual([0, VideoQuality.MEDIUM]);
+  });
+
+  // Review of #2556: heights a share can publish that tie its layers (an
+  // odd capture rounded by the SDK; a three-layer share shrunk). A tile at
+  // or below the floor is asked the floor by quality; by size the server
+  // would take the higher of two of one height.
+  it('at or below its floor, with layers of tied heights, is asked MEDIUM by quality', () => {
+    const tied: readonly (readonly Layer[])[] = [
+      [{ quality: VideoQuality.LOW, width: 320, height: 159 }, { quality: VideoQuality.MEDIUM, width: 1280, height: 638 }, { quality: VideoQuality.HIGH, width: 1282, height: 638 }],
+      [{ quality: VideoQuality.LOW, width: 320, height: 180 }, { quality: VideoQuality.MEDIUM, width: 1280, height: 720 }, { quality: VideoQuality.HIGH, width: 1280, height: 720 }],
+      [{ quality: VideoQuality.LOW, width: 320, height: 180 }, { quality: VideoQuality.MEDIUM, width: 320, height: 180 }, { quality: VideoQuality.HIGH, width: 320, height: 180 }],
+    ];
+    for (const layers of tied) {
+      const ask = pictureAsk('sized', layers, { width: 208, height: 117 }, 1);
+      expect(ask, JSON.stringify(layers)).toEqual({ quality: VideoQuality.MEDIUM, size: null });
+      expect(chosen(layers, { disabled: false, quality: ask.quality, width: 0, height: 0 })).toBe(1);
+    }
   });
 
   // Review of #2556: a screen gone from a density of 3 to 1 while watching.
@@ -302,8 +320,8 @@ describe("a watched stream's layer", () => {
     expect(share.layers().at(-1)).toBe(VideoQuality.HIGH);
     setDensity(1);
     vi.advanceTimersByTime(1_000);
-    // 300×200, raised to the floor's 480×270: not the preview layer.
-    expect([share.last()?.width, share.last()?.height]).toEqual([480, 270]);
+    // 300×200 is below the floor's 480×270: the floor, asked by quality.
+    expect([share.last()?.width, share.last()?.quality]).toEqual([0, VideoQuality.MEDIUM]);
     expect(share.layers().at(-1)).toBe(VideoQuality.MEDIUM);
     // Larger, it is sized up, to the top.
     share.size.width = 960;
