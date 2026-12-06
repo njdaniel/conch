@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Read the CI run and the exact attempt's jobs before the signing approval.
+# Keep jq variables literal.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 : "${GITHUB_RUN_ATTEMPT:?}" "${GITHUB_OUTPUT:?}" "${TAG_COMMIT:?}"
@@ -7,8 +9,8 @@ set -euo pipefail
 [[ $TAG_COMMIT =~ ^[0-9a-f]{40}$ ]] || { echo 'invalid tag commit' >&2; exit 1; }
 
 repo_api=repos/njdaniel/conch
-main=$(gh api "$repo_api/git/ref/heads/main" | jq -er '.object.sha | strings | select(test("^[0-9a-f]{40}$"))')
-if ! gh api "$repo_api/compare/$TAG_COMMIT...$main" | jq -e '.behind_by == 0' >/dev/null; then
+main=$(gh api "$repo_api/git/ref/heads/main" | "${JQ:-jq}" -er '.object.sha | strings | select(test("^[0-9a-f]{40}$"))')
+if ! gh api "$repo_api/compare/$TAG_COMMIT...$main" | "${JQ:-jq}" -e '.behind_by == 0' >/dev/null; then
     echo 'the candidate tag commit must be on main' >&2
     exit 1
 fi
@@ -24,7 +26,7 @@ pages() {
     shift 2
     # Preserve the distinction between a failed API call and invalid results.
     response=$("$@" gh api --paginate --slurp "$endpoint") || return 2
-    jq -ce --arg field "$field" '
+    "${JQ:-jq}" -ce --arg field "$field" '
             if type != "array" or length == 0 or
                 any(.[]; (.[$field] | type != "array") or (.total_count | type != "number"))
             then error("invalid CI API pages") else . end
@@ -38,7 +40,7 @@ pages() {
 find_run() {
     local runs
     runs=$(pages workflow_runs "$runs_endpoint" "$@") || return
-    jq -ce --arg sha "$TAG_COMMIT" '
+    "${JQ:-jq}" -ce --arg sha "$TAG_COMMIT" '
             map(select(.path == ".github/workflows/ci.yml" and .event == "push" and
                 .head_branch == "main" and .head_sha == $sha))
             | if length > 1 then error("expected exactly one matching main CI run")
@@ -69,13 +71,13 @@ for ((poll=1; poll<=90; poll++)); do
         if (( backoff < 20 )); then backoff=$((backoff * 2)); fi
     fi
     if [[ -n $run && $run != '{}' ]]; then
-        identity=$(jq -c '{id, run_attempt}' <<<"$run")
+        identity=$("${JQ:-jq}" -c '{id, run_attempt}' <<<"$run")
         if [[ -n $pinned && $pinned != "$identity" ]]; then
             echo 'main CI run was superseded' >&2
             exit 1
         fi
         pinned=$identity
-        if [[ $(jq -r .status <<<"$run") = completed ]]; then
+        if [[ $("${JQ:-jq}" -r .status <<<"$run") = completed ]]; then
             break
         fi
     elif [[ $run = '{}' && -n $pinned ]]; then
@@ -91,14 +93,14 @@ if [[ -z $run ]]; then
     echo 'could not query main CI run within the wait bound' >&2
     exit 1
 fi
-if ! jq -e '.status == "completed" and .conclusion == "success"' <<<"$run" >/dev/null; then
+if ! "${JQ:-jq}" -e '.status == "completed" and .conclusion == "success"' <<<"$run" >/dev/null; then
     echo 'main CI run did not complete successfully within the wait bound' >&2
     exit 1
 fi
-id=$(jq -r .id <<<"$run")
-attempt=$(jq -r .run_attempt <<<"$run")
+id=$("${JQ:-jq}" -r .id <<<"$run")
+attempt=$("${JQ:-jq}" -r .run_attempt <<<"$run")
 gate_evidence=$(pages jobs "$repo_api/actions/runs/$id/attempts/$attempt/jobs?per_page=100" |
-    jq -ce --arg sha "$TAG_COMMIT" --argjson id "$id" --argjson attempt "$attempt" --argjson names "$jobs" '
+    "${JQ:-jq}" -ce --arg sha "$TAG_COMMIT" --argjson id "$id" --argjson attempt "$attempt" --argjson names "$jobs" '
         . as $jobs
         | [$names[] as $name | [$jobs[] | select(.name == $name)]
             | if length == 1 and (.[0] | .head_sha == $sha and .run_id == $id and

@@ -10,7 +10,8 @@ check_workflow() {
     else
         json=$(yq '.' <"$file") || return 2
     fi
-    violations=$(jq -r '
+    # shellcheck disable=SC2016 # jq variables
+    violations=$("${JQ:-jq}" -r '
         def signing_names: [
             "CONCH_ANDROID_KEYSTORE_BASE64",
             "CONCH_ANDROID_KEYSTORE_PASSWORD",

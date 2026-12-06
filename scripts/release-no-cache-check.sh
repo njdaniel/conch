@@ -17,7 +17,8 @@ check_workflow() {
         workflow_json=$(yq '.' <"$workflow")
     fi
 
-    violations=$(jq -r '
+    # shellcheck disable=SC2016 # jq variables
+    violations=$("${JQ:-jq}" -r '
     def action_error($name; $ref; $inputs):
         if $name == "actions/cache" or $name == "actions/cache/restore" or
            $name == "swatinem/rust-cache" then

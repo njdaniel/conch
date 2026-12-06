@@ -22,11 +22,11 @@ workflow_json() {
 check() {
     local json pr_job errors
     json=$(workflow_json "$1") || return
-    pr_job=$(workflow_json "$6" | jq -c '.jobs["ci-image-build"]') || return
+    pr_job=$(workflow_json "$6" | "${JQ:-jq}" -c '.jobs["ci-image-build"]') || return
 
     # Shell and GitHub expressions are intentional jq string literals.
     # shellcheck disable=SC2016
-    errors=$(jq -r --rawfile build "$2" --rawfile dockerfile "$3" \
+    errors=$("${JQ:-jq}" -r --rawfile build "$2" --rawfile dockerfile "$3" \
         --rawfile pins "$4" --rawfile installer "$5" --argjson pr_job "$pr_job" '
         def require($condition; $message): if $condition then empty else $message end;
         def lines($text; $regex): $text | split("\n") | map(select(test($regex)));
@@ -165,7 +165,7 @@ self_test() (
             cat "$work/result" >&2
             # Show what the parser produced, since yq flavours differ.
             printf 'yq: %s\n' "$yq_version" >&2
-            workflow_json "$work/$input" | jq -c '.jobs | map_values(.steps[0]?)' >&2 || true
+            workflow_json "$work/$input" | "${JQ:-jq}" -c '.jobs | map_values(.steps[0]?)' >&2 || true
             exit 1
         fi
     done <<'FIXTURES'
@@ -174,6 +174,8 @@ ci-image.yml|/^  workflow_dispatch:/a\  pull_request:|publisher triggers
 ci-image.yml|s/^  workflow_dispatch:$/  workflow_dispatch: {inputs: {ref: {type: string}}}/|publisher triggers
 ci-image.yml|s@refs/heads/main@refs/heads/other@|publisher must be restricted
 ci-image.yml|s/persist-credentials: false/persist-credentials: true/|without persisted credentials
+ci-image.yml|/digest=.*ci\/image\/build.sh/s/ci-image-oci/other-oci/|without persisted credentials
+ci-image.yml|s/overwrite: true/overwrite: ${{ vars.IMAGE_OVERWRITE }}/|without persisted credentials
 ci-image.yml|s/runs-on: ubuntu-24.04/runs-on: self-hosted/|only publish may have write
 ci-image.yml|/^  build:/a\    permissions: {packages: write}|only publish may have write
 ci-image.yml|s/github.token/secrets.REGISTRY_PAT/|only publish may have write

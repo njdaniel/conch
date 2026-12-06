@@ -2,6 +2,8 @@
 # Shared, cooperative issue claims. Git's compare-and-swap on a dedicated
 # remote ref arbitrates across clones; labels and comments provide visibility.
 # No worker may start until claim/resume has returned success.
+# Keep jq and GraphQL variables literal.
+# shellcheck disable=SC2016
 set -euo pipefail
 umask 077
 
@@ -74,29 +76,29 @@ remote_sha() { git ls-remote --refs origin "$ref" | awk '{print $1}'; }
 read_issue() {
     issue_json=$(gh issue view "$issue" --repo "$repo" \
         --json id,number,state,url,labels,body,comments,closedByPullRequestsReferences)
-    jq -e --argjson n "$issue" '.number == $n' <<<"$issue_json" >/dev/null
+    "${JQ:-jq}" -e --argjson n "$issue" '.number == $n' <<<"$issue_json" >/dev/null
 }
 free_issue() {
-    [[ $(jq -r .state <<<"$issue_json") == OPEN ]] || die 'issue is closed'
-    jq -e '[.labels[].name | select(. == "agent/in-progress" or . == "blocked")] | length == 0' \
+    [[ $("${JQ:-jq}" -r .state <<<"$issue_json") == OPEN ]] || die 'issue is closed'
+    "${JQ:-jq}" -e '[.labels[].name | select(. == "agent/in-progress" or . == "blocked")] | length == 0' \
         <<<"$issue_json" >/dev/null || die 'issue is busy or blocked; inspect its comments'
-    jq -e '.closedByPullRequestsReferences | length == 0' <<<"$issue_json" >/dev/null \
+    "${JQ:-jq}" -e '.closedByPullRequestsReferences | length == 0' <<<"$issue_json" >/dev/null \
         || die 'issue already has a linked PR'
-    [[ $(gh pr list --repo "$repo" --head "$branch" --state open --json number | jq length) == 0 ]] \
+    [[ $(gh pr list --repo "$repo" --head "$branch" --state open --json number | "${JQ:-jq}" length) == 0 ]] \
         || die 'the requested work branch already has an open PR'
 }
 # Discover IDs on every transition. Never invent fields/options or request
 # broader permissions automatically. A missing project scope stops dispatch.
 board_prepare() {
     local fields matches
-    project_id=$(gh project view "$project_number" --owner "$project_owner" --format json | jq -er .id)
+    project_id=$(gh project view "$project_number" --owner "$project_owner" --format json | "${JQ:-jq}" -er .id)
     fields=$(gh project field-list "$project_number" --owner "$project_owner" --limit 100 --format json)
-    matches=$(jq --arg status "$1" '[.fields[] | select(.name == "Status")
+    matches=$("${JQ:-jq}" --arg status "$1" '[.fields[] | select(.name == "Status")
         | . as $f | .options[]? | select((.name | ascii_downcase) == ($status | ascii_downcase))
         | {field: $f.id, option: .id}]' <<<"$fields")
-    [[ $(jq length <<<"$matches") == 1 ]] || die "Project needs one Status option named '$1'"
-    field_id=$(jq -er '.[0].field' <<<"$matches")
-    option_id=$(jq -er '.[0].option' <<<"$matches")
+    [[ $("${JQ:-jq}" length <<<"$matches") == 1 ]] || die "Project needs one Status option named '$1'"
+    field_id=$("${JQ:-jq}" -er '.[0].field' <<<"$matches")
+    option_id=$("${JQ:-jq}" -er '.[0].option' <<<"$matches")
 }
 board_available() {
     local items status
@@ -104,10 +106,10 @@ board_available() {
       ... on Issue { projectItems(first:100) { nodes { project { id }
         fieldValueByName(name:"Status") { ... on ProjectV2ItemFieldSingleSelectValue { name } }
       } pageInfo { hasNextPage } } }
-    } }' -f issue="$(jq -er .id <<<"$issue_json")" --jq '.data.node.projectItems')
-    [[ $(jq -r .pageInfo.hasNextPage <<<"$items") == false ]] \
+    } }' -f issue="$("${JQ:-jq}" -er .id <<<"$issue_json")" --jq '.data.node.projectItems')
+    [[ $("${JQ:-jq}" -r .pageInfo.hasNextPage <<<"$items") == false ]] \
         || die 'issue has more than 100 projects; inspect status manually'
-    status=$(jq -r --arg id "$project_id" '[.nodes[] | select(.project.id == $id)]
+    status=$("${JQ:-jq}" -r --arg id "$project_id" '[.nodes[] | select(.project.id == $id)]
         | if length > 1 then error("duplicate Project item")
           else (.[0].fieldValueByName.name // "" | ascii_downcase) end' <<<"$items")
     case "$status" in ''|backlog|ready) ;; *) die "Project status is '$status'; inspect the existing work" ;; esac
@@ -115,7 +117,7 @@ board_available() {
 board_set() {
     local item_id actual
     item_id=$(gh project item-add "$project_number" --owner "$project_owner" \
-        --url "$(jq -r .url <<<"$issue_json")" --format json | jq -er .id)
+        --url "$("${JQ:-jq}" -r .url <<<"$issue_json")" --format json | "${JQ:-jq}" -er .id)
     gh project item-edit --project-id "$project_id" --id "$item_id" \
         --field-id "$field_id" --single-select-option-id "$option_id" >/dev/null
     actual=$(gh api graphql -f query='query($item:ID!) { node(id:$item) {
@@ -128,12 +130,12 @@ board_set() {
 post() { gh issue comment "$issue" --repo "$repo" --body-file - <<<"$1" >/dev/null; }
 owned() {
     [[ -f $state_file ]] || die 'no local claim receipt; inspect status and contact the dispatcher'
-    jq -e --arg agent "$agent" --arg repo "$repo" \
+    "${JQ:-jq}" -e --arg agent "$agent" --arg repo "$repo" \
         '.agent == $agent and .repo == $repo' "$state_file" >/dev/null || die 'claim belongs to another session'
-    sha=$(jq -er .sha "$state_file")
+    sha=$("${JQ:-jq}" -er .sha "$state_file")
     [[ $(remote_sha) == "$sha" ]] || die 'remote claim changed; do not change labels or board'
-    branch=$(jq -er .branch "$state_file")
-    files=$(jq -er .files "$state_file")
+    branch=$("${JQ:-jq}" -er .branch "$state_file")
+    files=$("${JQ:-jq}" -er .files "$state_file")
 }
 publish_claim() {
     gh label create agent/in-progress --repo "$repo" \
@@ -143,7 +145,7 @@ publish_claim() {
 Claimed by **$agent**.
 
 - Branch: \`$branch\`
-- Started (UTC): $(jq -r .started "$state_file")
+- Started (UTC): $("${JQ:-jq}" -r .started "$state_file")
 - Reserved files/areas: $files
 - Claim receipt: \`$sha\` on \`agent-claims/issue-$issue\`
 
@@ -151,7 +153,7 @@ Do not start another implementation for this issue. Check the linked PR and cont
     board_set
     # Re-read the issue too; a success return is the launch gate.
     read_issue
-    jq -e 'any(.labels[]; .name == "agent/in-progress") and .state == "OPEN"
+    "${JQ:-jq}" -e 'any(.labels[]; .name == "agent/in-progress") and .state == "OPEN"
         and (.closedByPullRequestsReferences | length == 0)' <<<"$issue_json" >/dev/null \
         || die 'issue changed while claiming; inspect it before resuming'
     printf 'Claimed #%s: %s; branch=%s; receipt=%s\n' "$issue" "$agent" "$branch" "$sha"
@@ -159,7 +161,7 @@ Do not start another implementation for this issue. Check the linked PR and cont
 read_issue
 if [[ $action == status ]]; then
     printf 'Remote claim: %s\n' "$(remote_sha)"
-    [[ ! -f $state_file ]] || jq . "$state_file"
+    [[ ! -f $state_file ]] || "${JQ:-jq}" . "$state_file"
     gh issue view "$issue" --repo "$repo" --comments
     exit 0
 fi
@@ -172,14 +174,14 @@ if [[ $action == claim ]]; then
     base=$(git rev-parse 'refs/remotes/origin/main^{commit}')
     nonce=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
     started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    metadata=$(jq -n --arg repo "$repo" --argjson issue "$issue" --arg agent "$agent" \
+    metadata=$("${JQ:-jq}" -n --arg repo "$repo" --argjson issue "$issue" --arg agent "$agent" \
         --arg branch "$branch" --arg files "$files" --arg started "$started" --arg nonce "$nonce" \
         '{repo:$repo,issue:$issue,agent:$agent,branch:$branch,files:$files,started:$started,nonce:$nonce}')
     sha=$(git -c user.name='Conch claim' -c user.email='conch-claim@users.noreply.github.com' \
         commit-tree "$(git rev-parse "$base^{tree}")" -p "$base" -m "$metadata")
     # Write the receipt before the remote operation: even an interrupted push
     # can be reconciled with resume. No working branch or source file changes.
-    jq --arg sha "$sha" '. + {sha:$sha}' <<<"$metadata" > "$state_file"
+    "${JQ:-jq}" --arg sha "$sha" '. + {sha:$sha}' <<<"$metadata" > "$state_file"
     if ! git push --porcelain --no-follow-tags --force-with-lease="$ref:" origin "$sha:$ref"; then
         die "claim push failed or raced; receipt retained; inspect status (do not launch)"
     fi
@@ -193,8 +195,8 @@ fi
 owned
 case "$action" in
     resume)
-        [[ $(jq -r .state <<<"$issue_json") == OPEN ]] || die 'issue is closed'
-        jq -e '(.closedByPullRequestsReferences | length == 0)
+        [[ $("${JQ:-jq}" -r .state <<<"$issue_json") == OPEN ]] || die 'issue is closed'
+        "${JQ:-jq}" -e '(.closedByPullRequestsReferences | length == 0)
             and all(.labels[]; .name != "blocked")' <<<"$issue_json" >/dev/null \
             || die 'issue is blocked or has a PR; inspect before resuming'
         board_prepare 'In progress'
@@ -205,8 +207,8 @@ case "$action" in
         pr_state=open target=Review
         [[ $action != complete ]] || { pr_state=merged; target='Ready to test'; }
         prs=$(gh pr list --repo "$repo" --head "$branch" --state "$pr_state" --json number,url)
-        [[ $(jq length <<<"$prs") == 1 ]] || die "expected one $pr_state PR on $branch"
-        pr_url=$(jq -er '.[0].url' <<<"$prs")
+        [[ $("${JQ:-jq}" length <<<"$prs") == 1 ]] || die "expected one $pr_state PR on $branch"
+        pr_url=$("${JQ:-jq}" -er '.[0].url' <<<"$prs")
         board_prepare "$target"
         post "<!-- conch-claim:$sha:$action -->
 $agent: $target — $pr_url. Claim receipt: \`$sha\`."
@@ -214,10 +216,10 @@ $agent: $target — $pr_url. Claim receipt: \`$sha\`."
         if [[ $action == review ]]; then printf 'Review #%s: %s\n' "$issue" "$pr_url"; exit 0; fi
         ;;
     release)
-        [[ $(jq -r .state <<<"$issue_json") == OPEN ]] || die 'closed issue: use complete for a merged PR'
-        jq -e '.closedByPullRequestsReferences | length == 0' <<<"$issue_json" >/dev/null \
+        [[ $("${JQ:-jq}" -r .state <<<"$issue_json") == OPEN ]] || die 'closed issue: use complete for a merged PR'
+        "${JQ:-jq}" -e '.closedByPullRequestsReferences | length == 0' <<<"$issue_json" >/dev/null \
             || die 'issue has a linked PR; do not release it as abandoned'
-        [[ $(gh pr list --repo "$repo" --head "$branch" --state open --json number | jq length) == 0 ]] \
+        [[ $(gh pr list --repo "$repo" --head "$branch" --state open --json number | "${JQ:-jq}" length) == 0 ]] \
             || die 'branch has an open PR; use review'
         board_prepare Backlog
         post "<!-- conch-claim:$sha:released -->

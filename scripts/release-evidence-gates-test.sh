@@ -17,7 +17,7 @@ set -euo pipefail
 repo=repos/njdaniel/conch
 case "$*" in
     "api $repo/git/ref/heads/main")
-        jq -n --arg sha "$TAG_COMMIT" '{object:{sha:$sha}}'
+        "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" '{object:{sha:$sha}}'
         ;;
     "api $repo/compare/$TAG_COMMIT...$TAG_COMMIT")
         if [[ $TEST_MODE = hotfix ]]; then printf '{"behind_by":1}\n'; else printf '{"behind_by":0}\n'; fi
@@ -29,7 +29,7 @@ case "$*" in
             echo 'HTTP 502: Bad Gateway' >&2
             exit 1
         fi
-        jq -n --arg sha "$TAG_COMMIT" --arg mode "$TEST_MODE" --argjson ticks "$ticks" '
+        "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" --arg mode "$TEST_MODE" --argjson ticks "$ticks" '
             {id: 44, run_attempt: 2, path: ".github/workflows/ci.yml", event: "push", head_branch: "main",
              head_sha: $sha, status: "completed", conclusion: "success"} as $run
             | if $mode == "no-match" then [{total_count: 1, workflow_runs: [($run | .path = ".github/workflows/other.yml")]}]
@@ -43,7 +43,7 @@ case "$*" in
               else [{total_count: 1, workflow_runs: [$run]}] end'
         ;;
     "api --paginate --slurp $repo/actions/runs/44/attempts/2/jobs?per_page=100")
-        jq -n --arg sha "$TAG_COMMIT" --arg mode "$TEST_MODE" '
+        "${JQ:-jq}" -n --arg sha "$TAG_COMMIT" --arg mode "$TEST_MODE" '
             ["check","dogfood-check","p2-hardening-check","p3-local-check","desktop-smoke",
               "web-e2e (1/3)","web-e2e (2/3)","web-e2e (3/3)"]
             | to_entries | map({id: (.key + 100), name: .value, run_id: 44, head_sha: $sha,
@@ -73,8 +73,9 @@ run_gate() {
 
 for mode in pass wait transient; do
     TEST_MODE=$mode run_gate || { cat "$work/log" >&2; exit 1; }
+    # shellcheck disable=SC2016 # jq variables
     sed -n 's/^evidence=//p' "$GITHUB_OUTPUT" |
-        jq -e --arg sha "$TAG_COMMIT" '.commit == $sha and .ci.run_id == 44 and .ci.run_attempt == 2 and
+        "${JQ:-jq}" -e --arg sha "$TAG_COMMIT" '.commit == $sha and .ci.run_id == 44 and .ci.run_attempt == 2 and
             (.ci.results | length == 8 and all(.[]; .conclusion == "success")) and
             .ci.results["web-e2e (3/3)"].job_id == 107' >/dev/null
     case "$mode" in

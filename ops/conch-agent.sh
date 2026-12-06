@@ -67,6 +67,8 @@ install_units() {
 show_status() {
     systemctl --user status conch-agent.timer conch-agent.service --no-pager || true
     local last
+    # Run log names are generated from timestamps and contain no line breaks.
+    # shellcheck disable=SC2012
     last=$(ls -t "$LOG_DIR"/run-*.log 2>/dev/null | head -1 || true)
     [ -n "$last" ] && { echo; echo "== last log: $last =="; tail -30 "$last"; }
 }
@@ -112,7 +114,7 @@ JQ_BLOCKERS='
 # labels already match.
 sync_ready() {
     local changes
-    changes=$(fetch_open_issues | jq -r --arg ready "$READY_LABEL" "
+    changes=$(fetch_open_issues | "${JQ:-jq}" -r --arg ready "$READY_LABEL" "
         . as \$all
         | [ \$all[].number ] as \$open
         | \$all[]
@@ -144,14 +146,15 @@ show_queue() {
     # Include partially published claims whose label update failed. They are
     # reserved remotely even if issue metadata still looks unclaimed.
     claims=$(git ls-remote --refs origin 'refs/heads/agent-claims/issue-*' | \
-        sed -n 's|.*refs/heads/agent-claims/issue-\([0-9][0-9]*\)$|\1|p' | jq -s .)
+        sed -n 's|.*refs/heads/agent-claims/issue-\([0-9][0-9]*\)$|\1|p' | "${JQ:-jq}" -s .)
     linked="{}"
-    for n in $(jq -r '.[].number' <<<"$issues"); do
+    for n in $("${JQ:-jq}" -r '.[].number' <<<"$issues"); do
         c=$(gh issue view "$n" --json closedByPullRequestsReferences \
             --jq '.closedByPullRequestsReferences | length')
-        linked=$(jq --arg n "$n" --argjson c "$c" '. + {($n): $c}' <<<"$linked")
+        # shellcheck disable=SC2016 # jq variables
+        linked=$("${JQ:-jq}" --arg n "$n" --argjson c "$c" '. + {($n): $c}' <<<"$linked")
     done
-    jq -r --arg todo "$TODO_LABEL" --arg wip "$IN_PROGRESS_LABEL" \
+    "${JQ:-jq}" -r --arg todo "$TODO_LABEL" --arg wip "$IN_PROGRESS_LABEL" \
           --argjson linked "$linked" --argjson claims "$claims" "
         . as \$all
         | [ \$all[].number ] as \$open
@@ -235,7 +238,7 @@ sync_ready | tee -a "$LOG_FILE" >&2
 # (not gh --label) so $open still covers ALL open issues for the blocked-by
 # check, including ones not yet approved.
 CANDIDATES=$(fetch_open_issues |
-    jq -r --arg wip "$IN_PROGRESS_LABEL" --arg todo "$TODO_LABEL" "
+    "${JQ:-jq}" -r --arg wip "$IN_PROGRESS_LABEL" --arg todo "$TODO_LABEL" "
         . as \$all
         | [ \$all[].number ] as \$open
         | [ \$all[]
