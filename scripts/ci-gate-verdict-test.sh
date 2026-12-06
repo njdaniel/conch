@@ -20,7 +20,8 @@ needs_json() {
     local code=$1 ios=$2 android=$3 build=$4; shift 4
     local j json
     json=$(jq -n --arg c "$code" --arg i "$ios" --arg a "$android" --arg b "$build" \
-        '{changes:{result:"success",outputs:{code:$c,ios:$i,android:$a}},
+        '{changes:{result:"success",outputs:{code:$c,ios:$i,android:$a,"ci-image-build":"false"}},
+          "ci-image-build":{result:"skipped",outputs:{}},
           "desktop-deb-touched":{result:"success",outputs:{build:$b}}}')
     for j in $a_jobs ios-spike android-spike desktop-deb dogfood-check; do
         json=$(jq --arg j "$j" '.[$j]={result:"success",outputs:{}}' <<<"$json")
@@ -68,8 +69,12 @@ run fail:ios-spike pull_request false "$(needs_json true true false false $pr_sk
 run fail:android-spike pull_request false "$(needs_json true false true false $pr_skips)" "android skipped, android changed"
 run pass pull_request false "$(needs_json true true false false android-spike=skipped desktop-deb-touched=skipped desktop-deb=skipped dogfood-check=skipped)" "ios ran, ios changed"
 run pass pull_request false "$(needs_json true false true false ios-spike=skipped desktop-deb-touched=skipped desktop-deb=skipped dogfood-check=skipped)" "android ran, android changed"
-run fail:ios-spike,android-spike pull_request false "$(needs_json true false false false $pr_skips changes=failure | jq '.changes.outputs={}')" "changes failed, spikes skipped"
-run fail:ios-spike,android-spike pull_request false "$(needs_json true false false false $pr_skips changes=cancelled | jq '.changes.outputs={}')" "changes cancelled, spikes skipped"
+run fail:ios-spike,android-spike,ci-image-build pull_request false "$(needs_json true false false false $pr_skips changes=failure | jq '.changes.outputs={}')" "changes failed, path-filtered jobs skipped"
+run fail:ios-spike,android-spike,ci-image-build pull_request false "$(needs_json true false false false $pr_skips changes=cancelled | jq '.changes.outputs={}')" "changes cancelled, path-filtered jobs skipped"
+run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips | jq '.changes.outputs["ci-image-build"]="true"')" "image inputs changed, build skipped"
+run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips | jq 'del(.changes.outputs["ci-image-build"])')" "image path result missing, build skipped"
+run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips ci-image-build=failure)" "image build failed"
+run pass pull_request false "$(needs_json true false false false $pr_skips ci-image-build=success | jq '.changes.outputs["ci-image-build"]="true"')" "image inputs changed, build passed"
 
 # class c, d, e
 run fail:desktop-deb-touched push false "$(needs_json true false false true ios-spike=skipped android-spike=skipped desktop-deb-touched=skipped)" "class c skip on push"

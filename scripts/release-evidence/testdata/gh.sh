@@ -59,16 +59,19 @@ case "$1 $2" in
         file=$3 name=${3##*/}
         cmp -s -- "$file" "$release/$name"
         sum=$(sha256sum <"$file")
-        base=
+        base= source_commit=
         if [[ $name = checksums.txt && -f $release/attested-base ]]; then
             read -r base <"$release/attested-base"
         fi
+        if [[ $name = checksums.txt && -f $release/attested-source ]]; then
+            read -r source_commit <"$release/attested-source"
+        fi
         [[ $mode != wrong-subject ]] || name=another-file
-        jq -n --arg name "$name" --arg sum "${sum%% *}" --arg base "$base" '
+        jq -n --arg name "$name" --arg sum "${sum%% *}" --arg base "$base" --arg source "$source_commit" '
             [{verificationResult:{statement:{subject:(
                 [{name:$name,digest:{sha256:$sum}}] +
                 if $base == "" then [] else [{name:"release-evidence.json",digest:{sha256:$base}}] end
-            )}}}]'
+            )},signature:{certificate:{sourceRepositoryDigest:$source}}}}]'
         ;;
     'api --paginate')
         [[ $# = 4 && $3 = --slurp && $4 = 'repos/njdaniel/conch/releases?per_page=100' ]]
