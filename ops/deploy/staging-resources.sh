@@ -37,7 +37,7 @@ staging_preflight() {
         printf 'staging preflight: projected available memory is below 768 MiB\n' >&2
         return 1
     fi
-    if ! awk -v load="$load" -v cpu="$cpu" 'BEGIN {exit (load > 1.5 * cpu)}'; then
+    if ! awk -v avg="$load" -v cpu="$cpu" 'BEGIN {exit (avg > 1.5 * cpu)}'; then
         printf 'staging preflight: load exceeds 1.5 per core\n' >&2
         return 1
     fi
