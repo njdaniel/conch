@@ -901,7 +901,7 @@ describe('what the share’s sound is, and the chooser', () => {
   it('with nothing playing says "Sound: none yet" and offers only the whole computer', () => {
     const { sound } = sourceUi({ ...on, sources: 0, selection: 'no_match', apps: [] });
     withSound(sharingState(), sound);
-    expect(screen.getByText(/^Sound: none yet: no app is playing sound\./)).toBeTruthy();
+    expect(screen.getByText(/^Sound: none yet\. An app that starts playing sound may be shared automatically\./)).toBeTruthy();
     expect(choices()).toEqual(['Whole computer (except the call)']);
   });
 

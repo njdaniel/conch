@@ -329,10 +329,10 @@ describe('what the share’s sound is (issue #2557)', () => {
     expect(shareSoundSelectionWords({ ...on, selection: 'system', apps: [] })).toBe('Sound: whole computer (except the call)');
   });
 
-  it('says "none yet" with no app playing, and asks for a choice otherwise, promising nothing automatic', () => {
+  it('says "none yet" with no app playing and warns an app may be taken; otherwise asks for a choice', () => {
     expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'mpv'] })).toBe("No sound is shared yet. Choose which app's sound to share.");
     expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: ['mpv'] })).toBe("No sound is shared yet. Choose which app's sound to share.");
-    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: [] })).toBe('Sound: none yet: no app is playing sound.');
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: [] })).toBe('Sound: none yet. An app that starts playing sound may be shared automatically.');
     expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'ambiguous', apps: ['mpv', 'Firefox'] })).toMatch(/more than one app/);
   });
 

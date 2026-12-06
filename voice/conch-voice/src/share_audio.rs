@@ -1978,7 +1978,7 @@ mod tests {
     }
 
     /// #2557 review P3: with nothing playing at the start, the first application to play
-    /// alone is taken (the strip said so up front), and kept: one that plays after it is not.
+    /// alone is taken (the strip warns it may be), and kept: one that plays after it is not.
     #[tokio::test]
     async fn with_nothing_at_the_start_the_first_alone_is_taken_and_kept() {
         let world = World::default();
