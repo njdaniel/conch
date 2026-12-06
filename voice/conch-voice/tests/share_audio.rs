@@ -2210,3 +2210,42 @@ async fn the_application_scope_stays_unsupported_before_v5() {
     rig.send(&v3("leave", 3, json!({})));
     assert_eq!(rig.exit_code().await, 0);
 }
+
+/// Every v5 state is written while the captures close (#2557 review): a stop, and at once
+/// a get_state and a mute, leave no gap in the events, and every state that says on says what
+/// the sound is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_v5_state_is_written_while_the_captures_close() {
+    let world = ShareWorld::default();
+    world.play(3);
+    let mut rig = share_rig(&world, true).await;
+    send_start_v5(&mut rig);
+    until_v5(&rig, "connected", |state| state["phase"] == "connected").await;
+    rig.send(&v5(
+        "set_share_audio",
+        2,
+        json!({"capturing": true, "scope": "system_excluding_call", "application_name": NAME}),
+    ));
+    until_v5(&rig, "everything but the call", |state| {
+        state["share_audio_selection"] == "system" && state["share_audio_sources"] == 3
+    })
+    .await;
+    rig.send(&v5("set_share_audio", 3, json!({"capturing": false})));
+    rig.send(&v5("get_state", 4, json!({})));
+    rig.send(&v5("set_mute", 5, json!({"muted": true})));
+    rig.send(&v5("get_state", 6, json!({})));
+    until_v5(&rig, "off", |state| state["share_audio"] == "off").await;
+    rig.until("every command answered", |rig| ack_v5(rig, 6).is_some())
+        .await;
+    let mut last_seq = 0;
+    for value in values_v5(&rig) {
+        let seq = value["seq"].as_i64().unwrap();
+        assert!(last_seq == 0 || seq == last_seq + 1, "a gap before {value}");
+        last_seq = seq;
+        if value["kind"] == "state" && value["share_audio"] == "on" {
+            assert!(value.get("share_audio_selection").is_some(), "{value}");
+        }
+    }
+    rig.send(&v5("leave", 7, json!({})));
+    assert_eq!(rig.exit_code().await, 0);
+}

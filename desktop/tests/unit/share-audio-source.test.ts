@@ -144,6 +144,17 @@ describe('the person’s choice from the strip', () => {
     expect(r.sup.targets).toHaveLength(1);
   });
 
+  it('a choice is not written once the helper session is another one, even before the record hears of it (#2557 review)', async () => {
+    const r = await noMatch();
+    // source() queues the retarget; before it runs, the voice service runs another helper
+    // session, and no state has been published to the record yet.
+    const asked = r.sound?.source({ kind: 'app', name: 'Firefox' }, DOC);
+    r.sup.generation = 4;
+    r.sup.state = { status: 'running', generation: 4, helper: r.sup.view() };
+    expect(await asked).toEqual({ ok: false, error: 'not-running' });
+    expect(r.sup.wire.filter((c) => c['capturing'] === true)).toEqual([]);
+  });
+
   it('back from the whole computer to an application: the application consent first again', async () => {
     const r = await noMatch();
     r.put.push(consent(undefined, { scope: 'system_excluding_call' }));

@@ -131,13 +131,15 @@ pub fn parse_command_v5(line: &[u8]) -> Result<CommandV5, VoiceControlRefusal> {
     };
     let invalid = refused(VoiceControlErrorCode::Invalid, Some(id));
     let mut fields: serde_json::Map<String, serde_json::Value> = typed(text, Some(id))?;
-    let window = opt_word(&fields, "window", invalid)?;
-    let app = opt_word(&fields, "app", invalid)?;
     fields.insert("schema".into(), VOICE_CONTROL_SCHEMA_V4.into());
     let carried = serde_json::to_vec(&fields).map_err(|_| invalid)?;
     let command = match parse_command_v4(&carried)? {
         CommandV4::Start(start) => CommandV5::Start(start),
         CommandV4::Carried(VoiceControlCommandV3::SetShareAudio(c)) => {
+            // Read only once the kind is known to be set_share_audio, as Go's reader does:
+            // any other command, or an unknown kind, never looks at them.
+            let window = opt_word(&fields, "window", invalid)?;
+            let app = opt_word(&fields, "app", invalid)?;
             let target = match (window, app) {
                 (None, None) => None,
                 (Some(_), Some(_)) => return Err(invalid),

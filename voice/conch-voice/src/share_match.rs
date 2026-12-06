@@ -180,8 +180,9 @@ pub fn app_label(stream: &StreamFacts) -> Option<String> {
     (!trimmed.is_empty() && app_key(trimmed).is_some()).then(|| trimmed.to_owned())
 }
 
-/// What a window title says of the applications whose keys are `keys`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// What a window title says of the applications whose keys are `keys`. `Debug` never shows
+/// the application's key.
+#[derive(Clone, PartialEq, Eq)]
 pub enum WindowMatch {
     /// This one application's key.
     App(String),
@@ -189,6 +190,16 @@ pub enum WindowMatch {
     NoMatch,
     /// More than one could be the window's.
     Ambiguous,
+}
+
+impl fmt::Debug for WindowMatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::App(_) => f.write_str("App(..)"),
+            Self::NoMatch => f.write_str("NoMatch"),
+            Self::Ambiguous => f.write_str("Ambiguous"),
+        }
+    }
 }
 
 /// Matches a window title with the keys of the applications playing sound.
@@ -682,5 +693,9 @@ mod tests {
         let (_, selection) = select(&mut selector, &[(1, named("Secret App", 5))]);
         let shown = format!("{selection:?} {selector:?}");
         assert!(!shown.contains("Secret"), "{shown}");
+        let matched = match_window("Plans — Secret App", ["secretapp"]);
+        assert_eq!(matched, WindowMatch::App("secretapp".into()));
+        let shown = format!("{matched:?}");
+        assert!(!shown.contains("secret"), "{shown}");
     }
 }

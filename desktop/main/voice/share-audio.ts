@@ -982,6 +982,9 @@ export class ShareSound {
       if (!this.#sameShare(o) || !this.#stillWanted(o)) return { ok: false, error: 'not-running' };
       o.commanded = true;
     }
+    // The share and the helper session the consent rests on are still the live ones, as
+    // #enableNow and #republish check before they write a capture.
+    if (!this.#sameShare(o)) return { ok: false, error: 'not-running' };
     const sent = await this.#deps.voice.setShareAudio({ capturing: true, applicationName: this.#deps.applicationName, target });
     if (this.#gone(o)) return { ok: false, error: 'not-running' };
     if (!sent.ok) {

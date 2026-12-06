@@ -391,6 +391,70 @@
         "result": "refuse",
         "code": "unknown_schema"
       }
+    },
+    {
+      "name": "get_state with a window that is a number is read as get_state: only set_share_audio reads it",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"get_state\",\"id\":3,\"window\":7}",
+      "want": {
+        "result": "accept",
+        "kind": "get_state"
+      }
+    },
+    {
+      "name": "start with an app that is a number is read as start",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"start\",\"id\":1,\"server\":\"https://conch.example.org\",\"channel\":\"general\",\"principal_id\":7,\"credential\":\"stored\",\"muted\":false,\"deafened\":false,\"app\":7}",
+      "want": {
+        "result": "accept",
+        "kind": "start"
+      }
+    },
+    {
+      "name": "get_state with a window that is empty is read as get_state: only set_share_audio reads it",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"get_state\",\"id\":3,\"window\":\"\"}",
+      "want": {
+        "result": "accept",
+        "kind": "get_state"
+      }
+    },
+    {
+      "name": "start with an app that is empty is read as start",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"start\",\"id\":1,\"server\":\"https://conch.example.org\",\"channel\":\"general\",\"principal_id\":7,\"credential\":\"stored\",\"muted\":false,\"deafened\":false,\"app\":\"\"}",
+      "want": {
+        "result": "accept",
+        "kind": "start"
+      }
+    },
+    {
+      "name": "get_state with a window that is null is read as get_state: only set_share_audio reads it",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"get_state\",\"id\":3,\"window\":null}",
+      "want": {
+        "result": "accept",
+        "kind": "get_state"
+      }
+    },
+    {
+      "name": "start with an app that is null is read as start",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"start\",\"id\":1,\"server\":\"https://conch.example.org\",\"channel\":\"general\",\"principal_id\":7,\"credential\":\"stored\",\"muted\":false,\"deafened\":false,\"app\":null}",
+      "want": {
+        "result": "accept",
+        "kind": "start"
+      }
+    },
+    {
+      "name": "an unknown kind with a bad window is unknown_kind, not invalid",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"launch\",\"id\":3,\"window\":7}",
+      "want": {
+        "result": "refuse",
+        "code": "unknown_kind",
+        "id": 3
+      }
     }
   ]
 }

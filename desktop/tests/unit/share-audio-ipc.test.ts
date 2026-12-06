@@ -1,4 +1,4 @@
-// The share sound's four IPC functions (issue #1854): refused outright with
+// The share sound's IPC functions (issues #1854, #2557): refused outright with
 // main's switch off, from a subframe, a stale generation or another sender;
 // the person's act taken from main's own record (for start, the Share click's
 // arm once main granted the capture of its pick, and nothing else; a fresh
@@ -289,6 +289,22 @@ describe('the person’s act', () => {
     expect(await h.ipc.invoke(h.event(), 'shareSoundShareEnded', [DOC + 1])).toEqual(refused);
     expect(await h.ipc.invoke(h.event(), 'shareSoundShareEnded', [{ document: DOC + 1 }])).toEqual(refused);
     expect(calls).toEqual([['shareEnded', [DOC]]]);
+  });
+
+  it('a choice of the share’s sound needs the person’s own act, one per choice, and without one nothing is asked (#2557)', async () => {
+    const { api, calls } = recorder();
+    const h = harness(api);
+    const choice = [{ source: { kind: 'app', name: 'Firefox' } }];
+    expect(await h.ipc.invoke(h.event(), 'shareSoundSource', choice)).toEqual(refused);
+    expect(h.logs.at(-1)).toContain('(gesture)');
+    expect(await h.ipc.invoke(h.event(), 'shareSoundSource', [{ source: { kind: 'system' } }])).toEqual(refused);
+    expect(calls).toEqual([]);
+    // The chooser's button click is the act main records (gestures.ts); each choice takes one.
+    h.input.recent = true;
+    const taken = h.input.taken;
+    expect((await h.ipc.invoke(h.event(), 'shareSoundSource', choice)).ok).toBe(true);
+    expect(h.input.taken).toBe(taken + 1);
+    expect(calls).toHaveLength(1);
   });
 
   it('an unmute resumes what is shared, so it needs the person’s fresh act (#1854 review F4)', async () => {

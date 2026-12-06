@@ -7068,6 +7068,19 @@ button.link {
   gap: var(--s2);
 }
 
+/* The share sound's chooser (issue #2557): one button per application playing,
+   and the whole computer; the one in force is pressed. */
+.share-sound-choices {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.share-sound-choices button[aria-pressed='true'] {
+  font-weight: 600;
+}
+
 .share-stream-diagnostics[open] {
   flex-basis: 100%;
 }

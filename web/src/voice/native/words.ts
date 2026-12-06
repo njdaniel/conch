@@ -369,7 +369,6 @@ export function shareSoundSelectionWords(audio: NativeShareAudio): string | null
 }
 
 export const shareSoundSourceLabel = 'Sound from';
-export const shareSoundSourcePrompt = 'Choose…';
 export const shareSoundSourceFailed = "The share's sound couldn't be changed.";
 
 // The share-sound mute beside Stop, labelled so that it is not the

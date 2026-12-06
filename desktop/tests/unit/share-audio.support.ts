@@ -48,6 +48,8 @@ const OFF: ShareAudioView = { state: 'off', muted: false, sources: 0 };
 export class FakeSupervisor implements VoiceSupervisor {
   state: VoiceState = { status: 'idle' };
   version: 1 | 2 | 3 | 5 = 5;
+  // The helper session's generation: another one is another session.
+  generation = 3;
   // The target of every set_share_audio capturing, in order (issue #2557).
   readonly targets: ShareTarget[] = [];
   phase: HelperView['phase'] = 'connected';
@@ -108,7 +110,7 @@ export class FakeSupervisor implements VoiceSupervisor {
 
   // emit says the helper's state changed.
   emit(): void {
-    if (this.state.status === 'running') this.state = { status: 'running', generation: 3, helper: this.view() };
+    if (this.state.status === 'running') this.state = { status: 'running', generation: this.generation, helper: this.view() };
     this.publish();
   }
 
@@ -120,7 +122,7 @@ export class FakeSupervisor implements VoiceSupervisor {
   }
 
   start(): Promise<VoiceState> {
-    this.state = { status: 'running', generation: 3, helper: this.view() };
+    this.state = { status: 'running', generation: this.generation, helper: this.view() };
     return Promise.resolve(this.state);
   }
 

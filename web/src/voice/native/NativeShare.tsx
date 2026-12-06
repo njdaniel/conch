@@ -34,7 +34,6 @@ import {
   shareSoundMuteLabel,
   shareSoundSelectionWords,
   shareSoundSourceLabel,
-  shareSoundSourcePrompt,
   shareSoundWords,
   shareWithSoundLabel,
   shareWithoutSoundNote,
@@ -147,10 +146,9 @@ function ShareSoundStreams({ sound }: { readonly sound: ShareSoundUi }) {
 // <App>", or why nothing is shared. Beside it, the chooser: the applications
 // the helper says are playing, and the whole computer but the call, which is
 // never chosen for the person. Shown while the sound is on and a v5 helper
-// said what it is.
-const systemValue = 'system';
-const appValue = (name: string): string => `app:${name}`;
-
+// said what it is. Each choice is a button, so the click or the Enter or Space
+// that presses it is itself the act main requires (gestures.ts): a select's
+// popup or its arrow keys may arm none, and main refuses a choice without one.
 export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
   const audio = sound.audio;
   if (!sound.live || audio?.state !== 'on' || audio.selection === undefined) return null;
@@ -158,8 +156,8 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
   const apps = audio.apps ?? [];
   // The app being captured stays in the list while it is quiet.
   const listed = audio.app !== undefined && !apps.includes(audio.app) ? [audio.app, ...apps] : apps;
-  const value = audio.selection === 'app' && audio.app !== undefined ? appValue(audio.app) : audio.selection === 'system' ? systemValue : '';
   const choose = sound.source;
+  const current = (name: string): boolean => audio.selection === 'app' && audio.app === name;
   return (
     <>
       {words === null ? null : (
@@ -168,30 +166,31 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
         </p>
       )}
       {choose === undefined ? null : (
-        <label className="share-quality">
-          <span className="label">{shareSoundSourceLabel}</span>
-          <select
-            value={value}
+        <div role="group" aria-label={shareSoundSourceLabel} className="share-sound-choices">
+          {listed.map((name) => (
+            <button
+              key={name}
+              type="button"
+              aria-pressed={current(name)}
+              disabled={sound.busy}
+              onClick={() => {
+                if (!current(name)) choose({ kind: 'app', name });
+              }}
+            >
+              {name}
+            </button>
+          ))}
+          <button
+            type="button"
+            aria-pressed={audio.selection === 'system'}
             disabled={sound.busy}
-            onChange={(e) => {
-              const chosen = e.target.value;
-              if (chosen === systemValue) choose({ kind: 'system' });
-              else if (chosen.startsWith('app:')) choose({ kind: 'app', name: chosen.slice('app:'.length) });
+            onClick={() => {
+              if (audio.selection !== 'system') choose({ kind: 'system' });
             }}
           >
-            {value === '' ? (
-              <option value="" disabled>
-                {shareSoundSourcePrompt}
-              </option>
-            ) : null}
-            {listed.map((name) => (
-              <option key={name} value={appValue(name)}>
-                {name}
-              </option>
-            ))}
-            <option value={systemValue}>{wholeComputerLabel}</option>
-          </select>
-        </label>
+            {wholeComputerLabel}
+          </button>
+        </div>
       )}
     </>
   );

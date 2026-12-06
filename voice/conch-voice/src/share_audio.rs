@@ -368,7 +368,6 @@ impl<R: RoomHandle> ShareAudio<R> {
     fn set(&mut self, status: Status<R>) {
         if !matches!(status, Status::Running(Report::Sources(_))) {
             self.streams = None;
-            self.selection = None;
         }
         let was = std::mem::replace(&mut self.status, status);
         if let Status::Publishing { mut published, .. } = was {
@@ -377,6 +376,11 @@ impl<R: RoomHandle> ShareAudio<R> {
         if let Some(view) = self.status.view() {
             self.shown = view;
             self.resolved += std::mem::take(&mut self.held);
+        }
+        // The selection goes with the view it describes: kept while the view still says on
+        // (the captures closing, a v5 state still written of them), cleared once it does not.
+        if self.shown.share_audio != VoiceControlShareAudio::On {
+            self.selection = None;
         }
     }
 
@@ -397,6 +401,15 @@ impl<R: RoomHandle> ShareAudio<R> {
             self.stop(After::Off, true);
             return self.answer();
         };
+        // The application scope needs a v5 target; the other scope is everything but the
+        // call, whatever a v5 command named with it.
+        let target = match (request.scope, request.target) {
+            (Some(VoiceShareAudioScope::SystemExcludingCall), _) => Some(Target::System),
+            (Some(VoiceShareAudioScope::Application), Some(target)) if target != Target::System => {
+                Some(target)
+            }
+            _ => None,
+        };
         if !link.connected {
             let kept = matches!(
                 self.status,
@@ -407,8 +420,18 @@ impl<R: RoomHandle> ShareAudio<R> {
                     }
             );
             if kept {
-                // The same room is still joined: the request stands for when it is back.
-                self.wanted = Some(name);
+                // The same room is still joined: the request stands for when it is back,
+                // with the target it names now; one this helper cannot carry ends it.
+                match target {
+                    Some(target) => {
+                        self.wanted = Some(name);
+                        self.target = target;
+                    }
+                    None => {
+                        self.wanted = None;
+                        self.stop(After::Refused(Problem::UnsupportedScope), true);
+                    }
+                }
             } else {
                 // Not kept: the owner asks again once it sees `connected`.
                 self.wanted = None;
@@ -416,15 +439,6 @@ impl<R: RoomHandle> ShareAudio<R> {
             }
             return self.answer();
         }
-        // The application scope needs a v5 target; the other scope is everything but the
-        // call, whatever a v5 command named with it.
-        let target = match (request.scope, request.target) {
-            (Some(VoiceShareAudioScope::SystemExcludingCall), _) => Some(Target::System),
-            (Some(VoiceShareAudioScope::Application), Some(target)) if target != Target::System => {
-                Some(target)
-            }
-            _ => None,
-        };
         let refusal = if !link.companion {
             Some(Problem::Unsupported)
         } else if target.is_none() {
@@ -1658,5 +1672,124 @@ mod tests {
             ShareView::unavailable(VoiceControlShareAudioProblem::NoPipewire).sources,
             0
         );
+    }
+
+    /// A stream of the application `name`, run by process `pid`.
+    fn named(serial: u64, name: &str, pid: u32) -> StreamFacts {
+        StreamFacts {
+            serial: Some(serial),
+            sec_pid: Some(pid),
+            application_process_id: Some(pid),
+            application_name: Some(name.to_owned()),
+            application_binary: None,
+            media_name: None,
+        }
+    }
+
+    /// The share running everything but the call, and then the SDK reconnecting: the request
+    /// is kept for the same room.
+    async fn reconnecting_after_system(world: &World, room: &Room) -> ShareAudio<Room> {
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(world));
+        assert_eq!(share.request(start("Conch"), &link(room)), Answer::Held);
+        settle(&mut share, room).await;
+        until_view(&mut share, room, ShareView::on(2)).await;
+        share.reconnecting();
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(room),
+        };
+        settle_on(&mut share, &down).await;
+        assert_eq!(
+            share.view(),
+            ShareView::unavailable(VoiceControlShareAudioProblem::NotConnected)
+        );
+        share
+    }
+
+    /// A narrower command while the SDK reconnects (#2557 review B1): the request kept for
+    /// the room is the new one, target and all, and the capture resumes with it, not with the
+    /// whole computer asked for before.
+    #[tokio::test]
+    async fn a_narrower_command_during_a_reconnect_resumes_with_its_own_target() {
+        use crate::share_capture::{SelectionKind, Target};
+        let world = World::default();
+        {
+            let mut state = world.0.lock().unwrap();
+            state.0 += 1;
+            state.1 = vec![named(2, "Firefox", 9000), named(3, "mpv", 9001)];
+        }
+        let room = Room::default();
+        let mut share = reconnecting_after_system(&world, &room).await;
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(&room),
+        };
+        let narrow = ShareRequest {
+            capturing: true,
+            scope: Some(VoiceShareAudioScope::Application),
+            application_name: Some("Conch".to_owned()),
+            target: Some(Target::App("mpv".to_owned())),
+        };
+        share.request(narrow, &down);
+        share.reconnected(&link(&room));
+        settle(&mut share, &room).await;
+        until_view(&mut share, &room, ShareView::on(1)).await;
+        assert_eq!(
+            share.selection().map(|s| s.kind),
+            Some(SelectionKind::App),
+            "the last command asked for one application"
+        );
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 1);
+    }
+
+    /// The application scope with no target (a v3 or v4 command) while the SDK reconnects
+    /// (#2557 review B1): refused as `unsupported_scope`, not kept, and nothing resumes.
+    #[tokio::test]
+    async fn an_application_scope_with_no_target_during_a_reconnect_is_refused() {
+        let world = World::default();
+        world.play(&[2, 3]);
+        let room = Room::default();
+        let mut share = reconnecting_after_system(&world, &room).await;
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(&room),
+        };
+        let mut one = start("Conch");
+        one.scope = Some(VoiceShareAudioScope::Application);
+        share.request(one, &down);
+        share.reconnected(&link(&room));
+        settle(&mut share, &room).await;
+        assert_eq!(
+            share.view(),
+            ShareView::unavailable(VoiceControlShareAudioProblem::UnsupportedScope)
+        );
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+    }
+
+    /// While the captures close the view still says on, and so the selection stays with it
+    /// (#2557 review): a v5 state of that moment can still be written.
+    #[tokio::test]
+    async fn the_selection_stays_while_the_view_says_on() {
+        let world = World::default();
+        world.play(&[2, 3]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(start("Conch"), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until_view(&mut share, &room, ShareView::on(2)).await;
+        assert!(share.selection().is_some());
+        assert_eq!(share.request(stop(), &link(&room)), Answer::Held);
+        assert!(share.closing());
+        assert_eq!(share.view(), ShareView::on(2));
+        assert!(
+            share.selection().is_some(),
+            "on with sources needs its selection"
+        );
+        settle(&mut share, &room).await;
+        until_view(&mut share, &room, ShareView::OFF).await;
+        assert!(share.selection().is_none(), "off says no selection");
     }
 }
