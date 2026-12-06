@@ -3,6 +3,8 @@
 # stub reads its world from files in $GH_STUB (PR list, timelines, required,
 # per-SHA check runs and suites, heads), logs every call to $GH_STUB/calls.log
 # and never touches the network. Each case builds a fresh world.
+# Keep jq variables and fixture strings literal.
+# shellcheck disable=SC2016
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 mq="$root/ops/merge-queue.sh"
@@ -41,8 +43,8 @@ case "$1 $2" in
         n=$3
         c=0; [[ -e $d/viewc-$n ]] && c=$(cat "$d/viewc-$n"); c=$((c + 1)); echo $c >"$d/viewc-$n"
         if [[ -e $d/view-$n-$c.json ]]; then cat "$d/view-$n-$c.json"; exit 0; fi
-        if [[ -e $d/head-$n ]]; then h=$(cat "$d/head-$n"); else h=$(jq -r --argjson n "$n" '.[]|select(.number==$n)|.headRefOid' "$d/prs.json"); fi
-        labels=$(jq -c --argjson n "$n" '.[]|select(.number==$n)|.labels' "$d/prs.json")
+        if [[ -e $d/head-$n ]]; then h=$(cat "$d/head-$n"); else h=$("${JQ:-jq}" -r --argjson n "$n" '.[]|select(.number==$n)|.headRefOid' "$d/prs.json"); fi
+        labels=$("${JQ:-jq}" -c --argjson n "$n" '.[]|select(.number==$n)|.labels' "$d/prs.json")
         st=OPEN; [[ -e $d/state-$n ]] && st=$(cat "$d/state-$n")
         # A head that moves on its own after the first look.
         if [[ -e $d/move-$n ]]; then cat "$d/move-$n" >"$d/head-$n"; rm "$d/move-$n"; fi
@@ -108,7 +110,7 @@ pr() {
     local n=$1 sha=$2 labels=merge-queue${3:+,$3}
     local cur='[]'
     [[ -e $GH_STUB/prs.json ]] && cur=$(cat "$GH_STUB/prs.json")
-    jq --argjson n "$n" --arg s "$sha" --arg l "$labels" '. + [{number:$n, headRefOid:$s, labels:([$l|split(",")[]|select(.!="")|{name:.}])}]' <<<"$cur" >"$GH_STUB/prs.json"
+    "${JQ:-jq}" --argjson n "$n" --arg s "$sha" --arg l "$labels" '. + [{number:$n, headRefOid:$s, labels:([$l|split(",")[]|select(.!="")|{name:.}])}]' <<<"$cur" >"$GH_STUB/prs.json"
 }
 # checks SHA name:status:conclusion[:started_at]...
 checks() {
@@ -116,14 +118,14 @@ checks() {
     shift $shift_n
     for spec in "$@"; do
         IFS=: read -r n st c started_at <<<"$spec"
-        arr=$(jq --arg n "$n" --arg s "$st" --arg c "$c" --arg started_at "${started_at:-2026-12-01T08:00:00Z}" --argjson i "$id" '. + [{id:$i,check_suite:{id:$i},name:$n,status:$s,started_at:$started_at,pull_requests:[{number:10}],conclusion:(if $c=="" then null else $c end),app:{id:15368}}]' <<<"$arr")
+        arr=$("${JQ:-jq}" --arg n "$n" --arg s "$st" --arg c "$c" --arg started_at "${started_at:-2026-12-01T08:00:00Z}" --argjson i "$id" '. + [{id:$i,check_suite:{id:$i},name:$n,status:$s,started_at:$started_at,pull_requests:[{number:10}],conclusion:(if $c=="" then null else $c end),app:{id:15368}}]' <<<"$arr")
         id=$((id + 1))
     done
-    jq -n --argjson a "$arr" '{check_runs:$a}' >"$GH_STUB/checks-$sha.json"
+    "${JQ:-jq}" -n --argjson a "$arr" '{check_runs:$a}' >"$GH_STUB/checks-$sha.json"
 }
 green() { checks "$1" check:completed:success gate:completed:success; }
 ap_green() { checks "$1" check:completed:success gate:completed:success dogfood-check:completed:success; }
-suites() { jq -n --arg created "$2" '{check_suites:[{id:1,created_at:$created}]}' >"$GH_STUB/suites-$1.json"; }
+suites() { "${JQ:-jq}" -n --arg created "$2" '{check_suites:[{id:1,created_at:$created}]}' >"$GH_STUB/suites-$1.json"; }
 labeled() { echo "[{\"event\":\"labeled\",\"label\":{\"name\":\"merge-queue\"},\"created_at\":\"$2\"}]" >"$GH_STUB/timeline-$1"; }
 removed_ap() { # Append a timeline page recording both approval-path events.
     cat >>"$1" <<'JSON'
@@ -224,7 +226,7 @@ expect "ap dogfood failed: not merged" not_called "pr merge 20"
 expect "ap dogfood failed: tells Nick how to run it" called "Nick: push a commit or re-run CI so dogfood-check runs with the approval-path label present."
 expect "ap dogfood failed: unlabeled" called "pr edit 20 --repo o/r --remove-label merge-queue"
 new_world; pr 20 $S1 "approval-path"; ap_green $S1; labeled 20 2026-12-01T10:00:00Z
-jq '(.check_runs[] | select(.name == "dogfood-check") | .app.id) = 999' "$GH_STUB/checks-$S1.json" >"$GH_STUB/dogfood.json"
+"${JQ:-jq}" '(.check_runs[] | select(.name == "dogfood-check") | .app.id) = 999' "$GH_STUB/checks-$S1.json" >"$GH_STUB/dogfood.json"
 mv "$GH_STUB/dogfood.json" "$GH_STUB/checks-$S1.json"
 run --authorized "20@$S1"
 expect "ap dogfood from another app: not merged" not_called "pr merge 20"
@@ -494,7 +496,7 @@ rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REP
 expect "broken helper tools: nothing merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; green $S1; labeled 10 2026-12-01T10:00:00Z
 printf '#!/bin/sh\nexit 1\n' >"$tmp/bad/jq"; chmod +x "$tmp/bad/jq"
-rc=0; out=$(PATH="$tmp/bad:$tmp/bin:$PATH" MQ_POLL=0 MQ_READ_BACKOFF=0 CONCH_REPO=o/r timeout 20 "$mq" 2>&1) || rc=$?
+JQ="$tmp/bad/jq" run
 expect "broken jq: exit 1, nothing merged" bash -c "[ $rc != 0 ] && ! grep -q 'pr merge' '$GH_STUB/calls.log'"
 rm -f "$tmp/bad/jq"
 
@@ -523,7 +525,7 @@ new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 run
 expect "failure on page 2: not merged" not_called "pr merge"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
-jq -n '{check_runs:[{id:1,name:"check",status:"completed",conclusion:"success"},{id:2,name:"gate",status:"completed",conclusion:"success"},{id:3,name:"x\nok\t@njdaniel `y`",status:"completed",conclusion:"failure"}]}' >"$GH_STUB/checks-$S1.json"
+"${JQ:-jq}" -n '{check_runs:[{id:1,name:"check",status:"completed",conclusion:"success"},{id:2,name:"gate",status:"completed",conclusion:"success"},{id:3,name:"x\nok\t@njdaniel `y`",status:"completed",conclusion:"failure"}]}' >"$GH_STUB/checks-$S1.json"
 run
 expect "odd check name: not merged" not_called "pr merge"
 expect "odd check name: no mention or backtick in the comment" bash -c "! grep 'pr comment' '$GH_STUB/calls.log' | grep -q '@njdaniel'"
@@ -545,21 +547,21 @@ new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 # The newer run has the earlier start time; the id decides.
 checks $S1 check:completed:success gate:completed:success \
     issue-reference:completed:failure:2026-12-01T09:00:00Z issue-reference:completed:success:2026-12-01T08:00:00Z
-jq '.check_runs |= reverse' "$GH_STUB/checks-$S1.json" >"$GH_STUB/reversed-checks.json"
+"${JQ:-jq}" '.check_runs |= reverse' "$GH_STUB/checks-$S1.json" >"$GH_STUB/reversed-checks.json"
 mv "$GH_STUB/reversed-checks.json" "$GH_STUB/checks-$S1.json"
 run
 expect "metadata runs: higher id wins over start time and order" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
     changelog-fragment:completed:success changelog-fragment:queued:
-jq '.check_runs[-1].started_at = null' "$GH_STUB/checks-$S1.json" >"$GH_STUB/q.json" && mv "$GH_STUB/q.json" "$GH_STUB/checks-$S1.json"
+"${JQ:-jq}" '.check_runs[-1].started_at = null' "$GH_STUB/checks-$S1.json" >"$GH_STUB/q.json" && mv "$GH_STUB/q.json" "$GH_STUB/checks-$S1.json"
 run --timeout 0
 expect "newest metadata run queued, no start time: not merged" not_called "pr merge"
 expect "newest metadata run queued: waited for" called "Timed out after 0s waiting for checks on ${S1:0:12}: changelog-fragment."
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
     issue-reference:completed:failure issue-reference:completed:success
-jq '.check_runs |= map(.pull_requests = [{number: 10}]) | .check_runs[-1].pull_requests = [{number: 10}, {number: 11}]' \
+"${JQ:-jq}" '.check_runs |= map(.pull_requests = [{number: 10}]) | .check_runs[-1].pull_requests = [{number: 10}, {number: 11}]' \
     "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
 run
 expect "another PR shares the head: every metadata run counts" not_called "pr merge"
@@ -567,20 +569,20 @@ expect "another PR shares the head: named" called "Check failed on ${S1:0:12}: i
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
     issue-reference:completed:failure issue-reference:completed:success
-jq '.check_runs |= map(.pull_requests = [{number: 10}])' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+"${JQ:-jq}" '.check_runs |= map(.pull_requests = [{number: 10}])' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
 run
 expect "only this PR on the head: newest metadata run counts" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 checks $S1 check:completed:success gate:completed:success \
     issue-reference:completed:failure issue-reference:completed:success
-jq '.check_runs |= map(.pull_requests = [])' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+"${JQ:-jq}" '.check_runs |= map(.pull_requests = [])' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
 run
 expect "runs name no PR (a fork): every metadata run counts" not_called "pr merge"
 new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 # A re-run of an older workflow run: a higher run id in an older suite.
 checks $S1 check:completed:success gate:completed:success \
     issue-reference:completed:success issue-reference:completed:failure issue-reference:completed:success
-jq '.check_runs[4].check_suite.id = 3' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+"${JQ:-jq}" '.check_runs[4].check_suite.id = 3' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
 run
 expect "re-run of an older workflow run: newest suite decides" not_called "pr merge"
 expect "re-run of an older workflow run: named" called "Check failed on ${S1:0:12}: issue-reference (failure)."
@@ -588,7 +590,7 @@ new_world; pr 10 $S1 ""; labeled 10 2026-12-01T10:00:00Z
 # A re-run attempt within the newest suite: its latest attempt decides.
 checks $S1 check:completed:success gate:completed:success \
     issue-reference:completed:failure issue-reference:completed:success
-jq '.check_runs[3].check_suite.id = 3' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
+"${JQ:-jq}" '.check_runs[3].check_suite.id = 3' "$GH_STUB/checks-$S1.json" >"$GH_STUB/s.json" && mv "$GH_STUB/s.json" "$GH_STUB/checks-$S1.json"
 run
 expect "re-run attempt in the newest suite: latest attempt decides" called "pr merge 10 --repo o/r --merge --match-head-commit $S1"
 

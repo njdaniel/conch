@@ -1190,8 +1190,11 @@ jobs:
           ./scripts/release-no-cache-check-test.sh
           ./scripts/release-no-cache-check.sh
 
-      - name: CI image publisher contract
-        run: make ci-image-check
+      - name: CI image publisher contract and jq compatibility
+        run: |
+          set -euo pipefail
+          ./scripts/ci-image-workflow-check.sh
+          ./scripts/jq-compat-test.sh --ci
 
       - name: droplet credentials check
         run: make ci-no-droplet-creds

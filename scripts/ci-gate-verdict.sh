@@ -55,7 +55,8 @@ set -euo pipefail
 : "${EVENT:?EVENT is required}"
 APPROVAL_PATH=${APPROVAL_PATH:-false}
 
-bad=$(jq -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
+# shellcheck disable=SC2016 # jq variables
+bad=$("${JQ:-jq}" -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
   def table: {
     "go":"a","go-test-server":"a","go-test":"a","rust":"a","voice-windows":"a",
     "web":"a","desktop":"a","desktop-windows":"a","desktop-smoke":"a",
@@ -96,5 +97,5 @@ if [ -n "$bad" ]; then
     echo "$bad"
     exit 1
 fi
-docs=$(jq -r '(.changes.outputs.code // "") == "false"' <<<"$NEEDS")
+docs=$("${JQ:-jq}" -r '(.changes.outputs.code // "") == "false"' <<<"$NEEDS")
 echo "every check passed (docs only: $docs, event: $EVENT)"
