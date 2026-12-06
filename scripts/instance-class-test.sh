@@ -509,6 +509,18 @@ unreadable_staging() {
     refuses 'could not determine the instance class' dispatch 'rm staging'
 }
 
+stopped_staging_port() {
+    # With no listener and an unsafe env file, only Caddy reserves 8102.
+    chmod 0660 "$CONCH_ETC/staging.env"
+    refuses 'port 8102 is taken' "$deploy/add-instance.sh" beta example.test --port 8102 --dry-run
+    # Review of #2565: a "to" line in a reverse_proxy block and a quoted
+    # upstream reserve their ports too; a commented-out one does not.
+    printf 'extra.example.test {\n\treverse_proxy {\n\t\tto 127.0.0.1:8103\n\t}\n\treverse_proxy "127.0.0.1:8104"\n\t# reverse_proxy 127.0.0.1:8105\n}\n' >>"$CONCH_CADDYFILE"
+    refuses 'port 8103 is taken' "$deploy/add-instance.sh" beta example.test --port 8103 --dry-run
+    refuses 'port 8104 is taken' "$deploy/add-instance.sh" beta example.test --port 8104 --dry-run
+    "$deploy/add-instance.sh" beta example.test --port 8105 --dry-run >/dev/null 2>&1 || fail 'a commented-out upstream reserved port 8105'
+}
+
 confirmation_timeout() {
     local operation=$1 answer
     local -a args
@@ -654,6 +666,7 @@ case "${1:-}" in
     deployment-evidence) deployment_evidence ;;
     production-isolation) production_isolation ;;
     unreadable-staging) unreadable_staging ;;
+    stopped-staging-port) stopped_staging_port ;;
     timeout-*) confirmation_timeout "${1#timeout-}" ;;
     teardown-recovery) teardown_recovery ;;
     failed-add-hint) failed_staging_add_hint ;;
@@ -666,7 +679,7 @@ case "${1:-}" in
             class-add class-remove class-upgrade class-rollback class-backup class-list invalid-class \
             topology-marker topology-domain topology-host topology-default topology-name \
             pressure-memory pressure-load pressure-missing-rss caps dispatcher teardown-refusal teardown teardown-shared-block host-domain new backup-local backup-pull deployment-evidence pending-upgrade \
-            production-isolation unreadable-staging timeout-add timeout-remove teardown-recovery failed-add-hint staging-release-gate staging-ports dns-custody; do
+            production-isolation unreadable-staging stopped-staging-port timeout-add timeout-remove teardown-recovery failed-add-hint staging-release-gate staging-ports dns-custody; do
             "$0" "$test"
             ok "$test"
         done ;;
