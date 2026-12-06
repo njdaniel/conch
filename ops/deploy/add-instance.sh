@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# add-instance.sh <name> <domain> [--port N] [--temporary]
+# add-instance.sh [--instance-class production|staging] <name> <domain> [--port N] [--temporary]
 #                 [--operator-totp optional|required] [--operator <name>]
-#                 [--release <tag>] [--yes] [--dry-run]
+#                 [--release <tag>] [--verified-sha256 <sha256>] [--yes] [--dry-run]
 # — add one Conch server (a conchd instance) to this droplet (issue #861).
 #
 # It checks everything first and changes nothing until every check passes:
@@ -28,16 +28,16 @@
 # (restarting LiveKit drops every instance's voice calls for a few seconds;
 # --yes answers, and with no terminal and no --yes it refuses), it makes, in
 # this order: the user conch-<name>, the data directory (0700), the release
-# pointer, a LiveKit key
-# pair appended to the key file, the env file (0600, root; every key in
+# pointer, the env file (0600, root; every key in
 # instance.env.example, a fresh CONCHD_TOTP_KEY, and CONCHD_MODE=temporary
-# with --temporary, CONCHD_OPERATOR_TOTP with --operator-totp), the
+# with --temporary, CONCHD_OPERATOR_TOTP with --operator-totp), a LiveKit key
+# pair appended to the key file, the
 # systemd-tmpfiles rule for removed servers' archives, and a Caddy block
 # between "# conch-instance <name> begin/end" markers, validated with
 # `caddy validate` before it replaces the Caddyfile and reloaded after. Then
 # it restarts LiveKit, makes the first operator with `conchd operator
 # bootstrap --link` as conch-<name>, starts conchd@<name> (and
-# conch-backup@<name>.timer, unless --temporary), and waits for /healthz on
+# conch-backup@<name>.timer for normal production-class instances), and waits for /healthz on
 # loopback and then through Caddy. If any step fails, it undoes what this run
 # made, newest first, and says what it undid, after stopping the instance's
 # units and making sure nothing of conch-<name> still runs; if that cannot be
@@ -81,6 +81,7 @@ caddyfile=${CONCH_CADDYFILE:-/etc/caddy/Caddyfile}
 tmpfiles_dir=${CONCH_TMPFILES_DIR:-/etc/tmpfiles.d}
 metadata_url=${CONCH_METADATA_URL:-http://169.254.169.254/metadata/v1}
 systemctl=${SYSTEMCTL:-systemctl}
+systemd_dir=${CONCH_SYSTEMD_DIR:-/etc/systemd/system}
 caddy=${CADDY:-caddy}
 useradd=${USERADD:-useradd}
 userdel=${USERDEL:-userdel}
@@ -91,6 +92,10 @@ health_timeout=${CONCH_HEALTH_TIMEOUT:-120}
 loopback_timeout=${CONCH_LOOPBACK_TIMEOUT:-30}
 safe_path=/usr/sbin:/usr/bin:/sbin:/bin
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=ops/deploy/instance-class.sh
+source "$here/instance-class.sh"
+# shellcheck source=ops/deploy/staging-resources.sh
+source "$here/staging-resources.sh"
 # The users below may not be able to enter the directory this was started in.
 cd /
 
@@ -101,15 +106,24 @@ clean() { LC_ALL=C tr -cd '\011\012\040-\176'; }
 say() { printf 'add-instance: %s\n' "$*" | clean; }
 die() { printf 'add-instance: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 usage() {
-    echo "usage: $0 <name> <domain> [--port N] [--temporary] [--operator-totp optional|required] [--operator <name>] [--release <tag>] [--yes] [--dry-run]" >&2
+    echo "usage: $0 [--instance-class production|staging] <name> <domain> [--port N] [--temporary] [--operator-totp optional|required] [--operator <name>] [--release <tag>] [--verified-sha256 <sha256>] [--yes] [--dry-run]" >&2
     exit 2
 }
 
-name="" domain="" port="" release="" temporary=0 operator_totp="" operator=operator yes=0 dry_run=0
+instance_class=production
+if [ "${1:-}" = --instance-class ]; then
+    if ! [[ $# -ge 4 ]] || ! valid_instance_class "$2"; then usage; fi
+    instance_class=$2
+    shift 2
+fi
+name="" domain="" port="" release="" verified_sha="" temporary=0 operator_totp="" operator=operator yes=0 dry_run=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --port) [ $# -ge 2 ] || usage; port=$2; shift ;;
         --release) [[ $# -ge 2 && -n $2 ]] || usage; release=$2; shift ;;
+        --verified-sha256)
+            [[ $# -ge 2 && -z $verified_sha && $2 =~ ^[0-9a-f]{64}$ ]] || usage
+            verified_sha=$2; shift ;;
         --temporary) temporary=1 ;;
         --operator-totp) [ $# -ge 2 ] || usage; operator_totp=$2; shift ;;
         --operator) [ $# -ge 2 ] || usage; operator=$2; shift ;;
@@ -212,9 +226,12 @@ done
 
 valid_name "$name" ||
     die "bad name '$name': lower-case letters, digits and '-', starting with a letter, not ending in '-', at most 26 characters" 2
-! reserved "$name" || die "'$name' is reserved for the droplet's shared parts (livekit, turn, backup, drill, www, removed, staging); choose another" 2
+if reserved "$name" && [[ $name != staging || $instance_class != staging ]]; then
+    die "'$name' is reserved for the droplet's shared parts (livekit, turn, backup, drill, www, removed, staging); choose another" 2
+fi
 valid_domain "$domain" || die "bad domain '$domain': lower-case DNS names only, such as example.com" 2
 [ -z "$release" ] || valid_tag "$release" || die "bad release tag '$release'" 2
+if [[ -n $verified_sha && ( $instance_class != production || -z $release ) ]]; then usage; fi
 valid_operator "$operator" ||
     die "bad operator name: letters, digits, space and . _ ' -, starting with a letter or digit, at most 64 characters" 2
 case "$operator_totp" in
@@ -283,12 +300,18 @@ env_value() { sed -n "s/^$2=//p" "$1" | tail -n 1; }
 # regular file $etc/<name>.env whose name is a valid, unreserved instance name.
 # So backup.env and alpha.env.bak-* are not instances.
 instances() {
-    local f n
+    local f n class
     for f in "$etc"/*.env; do
         if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
         n=${f##*/}
         n=${n%.env}
-        if ! valid_name "$n" || reserved "$n"; then continue; fi
+        if ! valid_name "$n" || { reserved "$n" && [ "$n" != staging ]; }; then continue; fi
+        if ! class=$(read_instance_class "$f"); then
+            # The production pointer check reports the skipped staging entry.
+            if [[ $n = staging && $instance_class = production ]]; then continue; fi
+            die "could not determine the instance class of $n"
+        fi
+        [[ $n != staging || $class = staging ]] || continue
         printf '%s\n' "$n"
     done
 }
@@ -313,6 +336,21 @@ ends_in_newline() { [ ! -s "$1" ] || [ "$(tail -c 1 "$1" | od -An -tx1 | tr -d '
 
 # --- the checks --------------------------------------------------------------
 
+if [[ -e $env_file || -L $env_file ]]; then
+    require_instance_class "$env_file" "$instance_class" || exit 1
+fi
+caps_dir=$systemd_dir/conchd@$name.service.d
+caps_file=$caps_dir/50-conch-staging.conf
+if [ "$instance_class" = staging ]; then
+    [[ $name = staging && $environment = production && -n $release ]] ||
+        die "same-host staging new requires the production host, the name staging and --release <installed-tag>" 2
+    backup_dir+=/.staging
+    [ ! -L "$backup_dir" ] || die "staging backup directory is a symlink"
+    [[ -d $systemd_dir && ! -L $systemd_dir && ! -e $caps_dir && ! -L $caps_dir &&
+       -f $here/conchd-staging.conf && ! -L $here/conchd-staging.conf ]] ||
+        die "the staging resource drop-in cannot be installed safely"
+    staging_preflight "$here" 9<&- || die "staging resource preflight failed"
+fi
 releases_real=$(readlink -f -- "$opt/releases") || die "could not resolve $opt/releases"
 installed_release() {
     valid_tag "${1##*/}" &&
@@ -357,9 +395,12 @@ if grep -Evq '^([A-Za-z0-9._-]+: [^[:space:]]+)?$' "$keys"; then
 fi
 
 others=()
-mapfile -t others < <(instances)
+existing=$(instances) || exit 1
+if [ -n "$existing" ]; then mapfile -t others <<<"$existing"; fi
 common_release="" mixed=0
 for i in "${others[@]}"; do
+    class=$(read_instance_class "$etc/$i.env") || die "could not determine the instance class of $i"
+    [ "$class" = "$instance_class" ] || continue
     current=$instance_root/$i/current
     if [[ -L $instance_root/$i || ! -L $current ]] ||
         ! target=$(readlink -f -- "$current") || ! installed_release "$target"; then
@@ -372,22 +413,44 @@ if [ -n "$release" ]; then
     seed_release=$releases_real/$release
     installed_release "$seed_release" ||
         die "$release is not installed under $opt/releases. Installed releases:$(installed_releases)" 2
+    if [ "$instance_class" = production ]; then
+        installer=$(release_installer_class "$seed_release") || die "invalid installer class marker for $release"
+        if [[ $installer = staging && -z $verified_sha ]]; then
+            die "$release was installed by staging; use conch-server new with an approved --candidate-sha256" 2
+        fi
+        if [ -n "$verified_sha" ]; then
+            actual_sha=$(sha256sum <"$seed_release/conchd") || die "could not hash the installed $release executable"
+            [[ ${actual_sha%% *} = "$verified_sha" ]] ||
+                die "installed $release executable does not match the verified candidate" 2
+        fi
+    fi
 elif [ "$mixed" = 1 ] || [ -z "$common_release" ]; then
     die "no single instance release to use; give --release <tag>. Installed releases:$(installed_releases)" 2
 else
     seed_release=$common_release
 fi
-"$here/conch-upgrade.sh" --check-pointers "$name" 9<&- || exit 1
+pointer_args=()
+if [ "$instance_class" = staging ]; then pointer_args=(--instance-class staging); fi
+"$here/conch-upgrade.sh" "${pointer_args[@]}" --check-pointers "$name" 9<&- || exit 1
 used_ports=()
+domain_confirmed=0
 for i in "${others[@]}"; do
     l=$(env_value "$etc/$i.env" CONCHD_LISTEN)
     p=${l##*:}
     [[ $p =~ ^[0-9]{1,5}$ ]] && used_ports+=("$((10#$p))")
+    if [[ $instance_class = production && $(read_instance_class "$etc/$i.env") = staging ]]; then continue; fi
     u=$(env_value "$etc/$i.env" CONCHD_LIVEKIT_URL)
+    if [ "$u" = "$livekit_url" ] && [ "$(read_instance_class "$etc/$i.env")" = production ]; then
+        domain_confirmed=1
+    fi
     if [ -n "$u" ] && [ "$u" != "$livekit_url" ]; then
         die "$i uses CONCHD_LIVEKIT_URL=$u, not $livekit_url: is $domain the right domain? Nothing was changed."
     fi
 done
+
+if [[ $instance_class = staging && $domain_confirmed != 1 ]]; then
+    die "could not confirm the production domain from a production instance" 2
+fi
 
 port_free() {
     local p=$1 u out
@@ -458,11 +521,17 @@ drop_list=${drop_list%, }
     echo "  release   $pointer -> $seed_release"
     echo "  LiveKit   a new key $name-<8 hex> appended to $keys"
     echo "  env file  $env_file (0600, root): CONCHD_LISTEN=127.0.0.1:$port, CONCHD_LIVEKIT_ROOM_PREFIX=$name-, the new LiveKit key, a new CONCHD_TOTP_KEY$([ "$temporary" = 0 ] || echo ", CONCHD_MODE=temporary")$([ -z "$operator_totp" ] || echo ", CONCHD_OPERATOR_TOTP=$operator_totp")"
-    [ -e "$tmpfiles_conf" ] || echo "  tmpfiles  $tmpfiles_conf: archives of removed servers in $backup_dir/removed are deleted after 14 days"
+    if [[ $instance_class = production && ! -e $tmpfiles_conf ]]; then
+        echo "  tmpfiles  $tmpfiles_conf: archives of removed servers in $backup_dir/removed are deleted after 14 days"
+    fi
     echo "  Caddy     a block marked '$begin_marker' for $host -> 127.0.0.1:$port appended to $caddyfile, checked with caddy validate, then systemctl reload caddy"
     echo "  restart   systemctl restart livekit: voice calls drop for a few seconds on: $drop_list"
     echo "  operator  '$operator', made with conchd operator bootstrap --link as conch-$name; the setup link is printed once, here"
-    echo "  start     conchd@$name$([ "$temporary" = 1 ] || echo " and conch-backup@$name.timer")"
+    if [ "$instance_class" = staging ]; then
+        echo "  start     conchd@$name with MemoryMax=512M, MemorySwapMax=0, TasksMax=512, CPUQuota=50%, CPUWeight=50"
+    else
+        echo "  start     conchd@$name$([ "$temporary" = 1 ] || echo " and conch-backup@$name.timer")"
+    fi
     echo "  check     http://127.0.0.1:$port/healthz, then https://$host/healthz through Caddy"
 } | clean
 
@@ -483,7 +552,11 @@ if [ "${#others[@]}" -gt 0 ] && [ "$yes" = 0 ]; then
     fi
     printf '[%s] Restarting LiveKit drops voice calls on %s for a few seconds. Go ahead? [y/N] ' "$environment" "$drop_list" >&8
     answer=""
-    read -r answer <&8 || true
+    if [ "$instance_class" = staging ]; then
+        read -r -t 300 answer <&8 || die "staging confirmation did not complete. Nothing was changed."
+    else
+        read -r answer <&8 || true
+    fi
     exec 8>&-
     case "$answer" in y | Y | yes) ;; *) die "not confirmed. Nothing was changed." ;; esac
 fi
@@ -554,6 +627,7 @@ undo_text() {
         pointer) echo "$pointer_dir" ;;
         key) echo "$name's key in $keys" ;;
         env) echo "$env_file" ;;
+        caps) printf '%s\n' "$caps_file" ;;
         tmpfiles) echo "$tmpfiles_conf" ;;
         caddy) echo "$name's block in $caddyfile" ;;
         unit) echo "conchd@$name and its backup timer" ;;
@@ -561,6 +635,8 @@ undo_text() {
 }
 undo_step() {
     case "$1" in
+        caps)
+            rm -f -- "$caps_file" && rmdir -- "$caps_dir" && sysctl daemon-reload ;;
         user) "$userdel" "conch-$name" && say "undone: removed the user conch-$name" ;;
         data) rm -rf -- "$data" && say "undone: removed $data" ;;
         pointer) rm -f -- "$pointer" "$pointer.new" && rmdir -- "$pointer_dir" && say "undone: removed $pointer_dir" ;;
@@ -595,10 +671,12 @@ undo_backups() {
 }
 # shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap
 on_exit() {
-    local status=$? i step blocked=0 failed=0 left=""
+    local status=$? i step blocked=0 failed=0 left="" remove_hint
     set +e
     trap - EXIT
     trap '' INT TERM HUP
+    remove_hint="remove-instance.sh $name (temporary) or remove-instance.sh $name --force-normal"
+    if [ "$instance_class" = staging ]; then remove_hint="conch-server --env staging rm staging"; fi
     if [ "$committed" = 0 ] && [ "${#undo[@]}" -gt 0 ]; then
         say "FAILED; undoing what this run made, newest first:" >&2
         i=$((${#undo[@]} - 1))
@@ -619,6 +697,8 @@ on_exit() {
         fi
         if [ "$blocked" = 0 ]; then
             for ((; i >= 0; i--)); do
+                # Keep the staging receipt if undoing an earlier step failed.
+                if [[ $instance_class = staging && ${undo[i]} = env && $failed = 1 ]]; then continue; fi
                 if ! undo_step "${undo[i]}" >&2; then
                     say "could not undo '${undo[i]}': see above, and fix it by hand" >&2
                     failed=1
@@ -626,7 +706,7 @@ on_exit() {
             done
             if [ "$failed" = 1 ]; then
                 # Something of the server is left: status 5, so conch-server keeps its DNS records.
-                say "ROLLBACK INCOMPLETE: fix what is named above by hand, then remove what is left with remove-instance.sh $name (temporary) or remove-instance.sh $name --force-normal." >&2
+                say "ROLLBACK INCOMPLETE: remove what is left with $remove_hint. See any errors above." >&2
                 status=5
             elif [ "$status" != 130 ]; then
                 status=1
@@ -636,7 +716,7 @@ on_exit() {
                 step=$(undo_text "${undo[i]}")
                 left+=", $step"
             done
-            say "ROLLBACK INCOMPLETE: conchd@$name, its backup timer or unit, or a process of conch-$name, may still run, or would not stop, so nothing more was undone. Left in place: ${left:2}. Stop it (systemctl stop conchd@$name), then remove what is left with remove-instance.sh $name (temporary) or remove-instance.sh $name --force-normal." >&2
+            say "ROLLBACK INCOMPLETE: conchd@$name, its backup timer or unit, or a process of conch-$name, may still run, or would not stop, so nothing more was undone. Left in place: ${left:2}. Stop it (systemctl stop conchd@$name), then remove what is left with $remove_hint." >&2
             status=5
         fi
     elif [ "$committed" = 0 ] && [ "$status" != 0 ] && [ "$status" != 2 ] && [ "$status" != 130 ]; then
@@ -681,21 +761,8 @@ ln -sfnT -- "$seed_release" "$pointer.new"
 mv -T -- "$pointer.new" "$pointer"
 say "set $pointer to $seed_release"
 
-# 3. The LiveKit key: the file copied (mode, owner and times kept) beside
-# itself, the line appended to the copy, and the copy moved into place. The
-# original is kept until the end, to put back.
-keys_orig=$(mktemp "$etc/.livekit-keys.orig.XXXXXX")
-tmps+=("$keys_orig")
-cp -p -- "$keys" "$keys_orig"
-keys_new=$(mktemp "$etc/.livekit-keys.new.XXXXXX")
-tmps+=("$keys_new")
-cp -p -- "$keys" "$keys_new"
-printf '%s: %s\n' "$lk_key" "$lk_secret" >>"$keys_new"
-mv -f -- "$keys_new" "$keys"
-undo+=(key)
-say "added the LiveKit key $lk_key to $keys"
-
-# 4. The env file.
+# 3. The env file. Publish the staging class and exact key name before
+# changing any shared files, so an interrupted add can be removed safely.
 env_new=$(mktemp "$etc/.$name.env.XXXXXX")
 tmps+=("$env_new")
 # kv <key> <value>: one KEY=value line, by bash's printf (a builtin).
@@ -703,6 +770,7 @@ kv() { printf '%s=%s\n' "$1" "$2"; }
 {
     printf '# Written by add-instance.sh (docs/deploy.md, "A second instance"). Mode 0600, root.\n'
     printf '# KEY=value, one per line, no quotes; never put these values anywhere else.\n'
+    [ "$instance_class" = production ] || kv CONCH_INSTANCE_CLASS "$instance_class"
     kv CONCHD_DATA "$data"
     kv CONCHD_LISTEN "127.0.0.1:$port"
     kv CONCHD_LIVEKIT_URL "$livekit_url"
@@ -718,12 +786,26 @@ kv() { printf '%s=%s\n' "$1" "$2"; }
 chmod 0600 "$env_new"
 mv -T -- "$env_new" "$env_file"
 undo+=(env)
-unset lk_secret totp_key
 say "wrote $env_file"
+
+# 4. The LiveKit key: the file copied (mode, owner and times kept) beside
+# itself, the line appended to the copy, and the copy moved into place. The
+# original is kept until the end, to put back.
+keys_orig=$(mktemp "$etc/.livekit-keys.orig.XXXXXX")
+tmps+=("$keys_orig")
+cp -p -- "$keys" "$keys_orig"
+keys_new=$(mktemp "$etc/.livekit-keys.new.XXXXXX")
+tmps+=("$keys_new")
+cp -p -- "$keys" "$keys_new"
+printf '%s: %s\n' "$lk_key" "$lk_secret" >>"$keys_new"
+mv -f -- "$keys_new" "$keys"
+undo+=(key)
+unset lk_secret totp_key
+say "added the LiveKit key $lk_key to $keys"
 
 # 5. The tmpfiles rule for removed servers' archives (host-wide, shared by
 # every instance, so remove-instance.sh leaves it).
-if [ ! -e "$tmpfiles_conf" ]; then
+if [[ $instance_class = production && ! -e $tmpfiles_conf ]]; then
     tf_new=$(mktemp "$tmpfiles_dir/.conch-removed.conf.XXXXXX")
     tmps+=("$tf_new")
     {
@@ -765,11 +847,20 @@ say "restarted LiveKit"
 as_instance "$pointer/conchd" operator bootstrap --data "$data" --link --origin "https://$host" "$operator" ||
     die "conchd operator bootstrap failed"
 
-# 9. Start it.
+# 9. Install the staging caps before it can start. Staging starts on demand
+# so a reboot cannot start it without running preflight.
+if [ "$instance_class" = staging ]; then
+    mkdir -m 0755 -- "$caps_dir"
+    undo+=(caps)
+    install -m 0644 -- "$here/conchd-staging.conf" "$caps_file"
+    sysctl daemon-reload
+    staging_caps_active "$name" 9<&- || die "staging systemd resource caps are not active"
+    staging_preflight "$here" 9<&- || die "staging resource preflight failed before start"
+fi
 undo+=(unit)
-sysctl enable "conchd@$name"
+if [ "$instance_class" = production ]; then sysctl enable "conchd@$name"; fi
 sysctl start "conchd@$name"
-if [ "$temporary" = 0 ]; then
+if [[ $temporary = 0 && $instance_class = production ]]; then
     sysctl enable "conch-backup@$name.timer"
     sysctl start "conch-backup@$name.timer"
 fi
@@ -816,5 +907,5 @@ case "$totp_text" in
     *) setup_text="set the operator's password and enrol an authenticator app (CONCHD_OPERATOR_TOTP is required)" ;;
 esac
 say "done. Next: open the setup link above in a browser within ten minutes, press the button, and $setup_text."
-[ "$temporary" = 1 ] || say "This is a normal server: set up its off-site backup and restore drill before anyone joins (docs/deploy.md, steps 8 and 9)."
+if [[ $temporary = 0 && $instance_class = production ]]; then say "This is a normal server: set up its off-site backup and restore drill before anyone joins (docs/deploy.md, steps 8 and 9)."; fi
 say "Name $name in conch-upgrade.sh from now on (conch-server upgrade does)."

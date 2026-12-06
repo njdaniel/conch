@@ -1265,9 +1265,9 @@ Before enabling staging and production deployments:
 - Compare the registered Actions runners in the repository and organization settings with the same credential policy. The repository list is also available via `gh api --paginate 'repos/{owner}/{repo}/actions/runners'`. With `HEAVY_RUNNER=local`, some same-repository PR jobs can use self-hosted runners. Check which OS accounts own those runners and any other project’s runner on the deploy workstation. Move them to an account without deployment credentials or record Nick’s decision about that runner custody before enabling local runners.
 - The independent `security-reviewer` assessment for [#2513](https://github.com/njdaniel/conch/issues/2513) returned **Plan needs changes** on 2026-12-05. It found no droplet credential references in the workflows and required the environment checks and credential custody above. Record the independent implementation review pass before merging.
 
-`conch-server --env production new <name> [--release <tag>]` does this, in order:
+`conch-server --env production new <name> [--release <tag>] [--candidate-sha256 <sha256>]` does this, in order:
 
-1. **The release and scripts.** After verifying the droplet marker, the workstation checks every instance's pointer. If they all name the same release, `new` defaults to that release and syncs the shared scripts from its tag. On a mixed-version host, `new` requires `--release <tag>` and lists installed releases if you omit it. It uses the host's existing shared scripts unless you give `--scripts-ref <reviewed-ref>`. The seed release must already exist in `/opt/conch/releases/`. Use the attestation-verified upgrade path to install another release after creation. `conch-server --env production sync [--scripts-ref <reviewed-ref>]` installs the scripts (0755) and the migration unit and its SHA-256 (0644) into `/opt/conch/bin` as root. It compares SHA-256 before copying. Supply an existing release tag or the SHA of a commit on the freshly fetched `origin/main` when the inferred tag predates per-instance pointers.
+1. **The release and scripts.** After verifying the droplet marker, the workstation checks every production-class instance's pointer. If they all name the same release, `new` defaults to that release and syncs the shared scripts from its tag. On a mixed-version host, `new` requires `--release <tag>` and lists installed releases if you omit it. It uses the host's existing shared scripts unless you give `--scripts-ref <reviewed-ref>`. The seed release must already exist in `/opt/conch/releases/`. Use the attestation-verified upgrade path to install another release after creation. `conch-server --env production sync [--scripts-ref <reviewed-ref>]` installs the scripts (0755) and the migration unit and its SHA-256 (0644) into `/opt/conch/bin` as root. It compares SHA-256 before copying. Supply an existing release tag or the SHA of a commit on the freshly fetched `origin/main` when the inferred tag predates per-instance pointers.
 2. **DNS.** It reads the droplet's public IPv4 and IPv6 from DigitalOcean's metadata service and creates the `A` and `AAAA` records for `beta.your.domain` (TTL 300) with `doctl`. A record that already points at the droplet is kept, and one that points anywhere else stops it before anything is made. Then it waits, up to 15 minutes, until Cloudflare's and Google's resolvers (over HTTPS) both return them; [DNS](#1-dns) explains why a name is not looked up before its record exists.
 3. **`add-instance.sh`** on the droplet, over `ssh -t`, so its question and the setup link reach your terminal only. It checks everything first and changes nothing until every check passes:
    - the name: lower-case letters, digits and `-`, starting with a letter, not ending in `-`, at most 26 characters (so `conch-<name>` is a valid user name and `<name>-` a valid room prefix), and none of the names the droplet's shared parts use: `livekit`, `turn`, `backup`, `drill`, `www`, `removed`, `staging`;
@@ -1275,7 +1275,7 @@ Before enabling staging and production deployments:
    - a free port: the first from 8081 that no env file names and nothing listens on (`--port` chooses one);
    - that the name resolves to the droplet's addresses, and only to them. If not, it prints the records to create.
 
-   Then it makes, each step undone if a later one fails: the `conch-<name>` user and `/var/lib/conch/<name>` (0700); a new LiveKit key pair (`<name>-<8 hex>: <secret>`, as in step 4), appended to `/etc/conch/livekit-keys`; `/etc/conch/<name>.env` (0600, root), with every setting of step 5, `CONCHD_TRUSTED_PROXIES` and a fresh `CONCHD_TOTP_KEY` included; the systemd-tmpfiles rule for [removed servers](#removing-a-server); and a Caddy block for `beta.your.domain` between `# conch-instance beta begin` and `# conch-instance beta end` lines, checked with `caddy validate` before it replaces the Caddyfile, then `systemctl reload caddy`. Then it restarts LiveKit, makes the first operator, starts `conchd@beta` and `conch-backup@beta.timer`, and waits for `/healthz` to answer `ok` on loopback and then through Caddy. If a step fails, it undoes what this run made, newest first, and says what it undid, and `conch-server` deletes the DNS records it made. The undo first stops `conchd@beta` and its backup timer and unit, and deletes nothing while anything of `conch-beta` may still run: if that cannot be shown, or an undo step itself fails, it names what is left and exits 5, and the records are kept. Once `conchd` answers on loopback the server is kept: if only the check through Caddy fails (a certificate not issued yet, say), or the run is interrupted then, the server is left running, nothing is undone, the records are kept, and both commands exit 4. An interrupted run, or a lost connection, also keeps the records, since what the droplet holds is then not known. `add-instance.sh` needs a terminal for its output, since the setup link is printed there (`ssh -t` gives it one).
+   Then it makes, each step undone if a later one fails: the `conch-<name>` user and `/var/lib/conch/<name>` (0700); `/opt/conch/instances/<name>/current` pointing to the selected release; `/etc/conch/<name>.env` (0600, root), with every setting of step 5, `CONCHD_TRUSTED_PROXIES` and a fresh `CONCHD_TOTP_KEY` included; a new LiveKit key pair (`<name>-<8 hex>: <secret>`, as in step 4), appended to `/etc/conch/livekit-keys`; the systemd-tmpfiles rule for [removed servers](#removing-a-server); and a Caddy block for `beta.your.domain` between `# conch-instance beta begin` and `# conch-instance beta end` lines, checked with `caddy validate` before it replaces the Caddyfile, then `systemctl reload caddy`. Then it restarts LiveKit, makes the first operator, starts `conchd@beta` and `conch-backup@beta.timer`, and waits for `/healthz` to answer `ok` on loopback and then through Caddy. If a step fails, it undoes what this run made, newest first, and says what it undid, and `conch-server` deletes the DNS records it made. The undo first stops `conchd@beta` and its backup timer and unit, and deletes nothing while anything of `conch-beta` may still run: if that cannot be shown, or an undo step itself fails, it names what is left and exits 5, and the records are kept. Once `conchd` answers on loopback the server is kept: if only the check through Caddy fails (a certificate not issued yet, say), or the run is interrupted then, the server is left running, nothing is undone, the records are kept, and both commands exit 4. An interrupted run, or a lost connection, also keeps the records, since what the droplet holds is then not known. `add-instance.sh` needs a terminal for its output, since the setup link is printed there (`ssh -t` gives it one).
 4. It prints the server's address.
 
 **No secret leaves the droplet.** The LiveKit secret and the TOTP key are made on the droplet from `/dev/urandom` and written into the env file (and the secret into LiveKit's key file) only: never printed, logged or put on a command line. Keep a copy of `CONCHD_TOTP_KEY` as step 5 says, if the server is one you will keep.
@@ -1331,6 +1331,58 @@ For a short-lived server holding nothing anyone needs to keep, `conch-server --e
 For password-only operators on a normal server, use `CONCHD_OPERATOR_TOTP=optional` instead ([ADR-012](adr/ADR-012-optional-operator-totp.md)). It adds no temporary banner and **keeps off-site backups required**.
 
 To switch back, set `CONCHD_MODE=normal` and restart; configure off-site backups and complete the restore drill (steps 8 and 9), then enable the backup timer. Under [ADR-012 item 4](adr/ADR-012-optional-operator-totp.md#decision), revocation happens only when password-only operator sign-in stops being allowed: normal mode with `CONCHD_OPERATOR_TOTP=required` (or unset). At that start, every operator browser session is revoked, all recent-authentication proofs are cleared, and every pending login and unfinished setup credential is spent. Operators without authenticators must finish setup with a host-issued token. Switching to normal with `optional` keeps sessions and proofs. Script credentials survive either switch.
+
+## Same-host staging
+
+Run staging at `staging.gankbears.com` on the production droplet after Nick
+approves the infrastructure change. The droplet keeps its `production` marker.
+Staging has its own database, credentials, service and release pointer. It uses
+the shared LiveKit with its own key. Schedule creation and removal for a quiet
+time because applying the LiveKit key change briefly interrupts voice calls.
+
+In `server-staging.env`, set `CONCH_SERVER_TOPOLOGY=same-host`, use the same SSH
+host as production, and set `CONCH_SERVER_DOMAIN=staging.gankbears.com`. Use a
+distinct, pinned staging SSH key and a staging doctl context with domain-only
+scopes for reading, creating and deleting DNS records. This context has write
+access to the production zone. Record Nick's acceptance of shared DNS
+authority before enabling it, as required under
+[credential custody](#workstation-settings-and-credential-custody).
+Sync the reviewed deployment scripts using
+`conch-server --env production sync --scripts-ref <reviewed-ref>` before enabling
+the staging key. While production runs an older release, pass that reviewed ref
+to production operations that sync the shared scripts. Restrict the staging
+key's `authorized_keys` entry to
+`restrict,pty,command="/opt/conch/bin/staging-dispatch.sh"` so it can show setup
+and removal prompts on a terminal. Keep both environments' credentials on the
+deployment workstation.
+
+```sh
+conch-server --env staging new staging --release <installed-tag>
+conch-server --env staging upgrade <candidate-tag> staging
+conch-server --env staging smoke staging
+conch-server --env staging stop staging
+conch-server --env staging start staging
+conch-server --env staging rollback staging
+conch-server --env staging rm staging
+```
+
+Use synthetic accounts and data for the smoke and migration rehearsal. Use the
+reviewed smoke and rehearsal records from [promotion evidence](#promotion-evidence)
+to approve the candidate before promoting it. Creation and start report CPU
+count, load, available memory and production RSS. Staging is capped at 512 MiB
+of memory, zero swap, 512 tasks and half a CPU, with CPU weight 50. Stop it
+while idle. Rollback backups stay on the droplet. Removal deletes the staging
+instance and its matching A and AAAA records, and revokes its LiveKit key. If a
+failed creation left staging files without `staging.env`, run the same `rm staging`
+command. It stops if a Caddy block, LiveKit key or other remnant needs manual
+verification. Staging confirmations expire after five minutes.
+
+To use a release installed by staging for a new production instance, run
+`conch-server --env production evidence-check <tag>`, obtain approval for the
+checksums digest and pass it to `new --release <tag> --candidate-sha256 <digest>`.
+
+The [Staging runbook below](#staging) describes the future separate-droplet mode,
+which remains the default when the topology setting is omitted.
 
 ## Staging
 

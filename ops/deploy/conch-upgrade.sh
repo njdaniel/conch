@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# conch-upgrade.sh [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...
+# conch-upgrade.sh [--instance-class production|staging] [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> [<instance>...]
 # conch-upgrade.sh --rollback <instance>...
 # conch-upgrade.sh --migrate-pointers
 # conch-upgrade.sh --check-pointers <new-instance>
@@ -53,7 +53,8 @@
 # reported after the affected instance is healthy and does not stop the restart loop.
 # A download refused by either checksum check leaves no state on the droplet.
 #
-# The release files are shared and immutable. Name only the instances to change.
+# The release files are shared and immutable. Without names, upgrade every
+# instance in the selected class (production by default).
 # On an existing host, migration seeds the pointers before installing the new
 # unit synced by conch-server, then restarts and checks active instances before
 # removing the legacy link.
@@ -74,6 +75,10 @@ backup_dir=${CONCH_BACKUP_DIR:-/var/backups/conch}
 systemctl=${SYSTEMCTL:-systemctl}
 release_url=${CONCH_RELEASE_URL:-https://github.com/njdaniel/conch/releases/download}
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=ops/deploy/instance-class.sh
+source "$here/instance-class.sh"
+# shellcheck source=ops/deploy/staging-resources.sh
+source "$here/staging-resources.sh"
 backup_script=${CONCH_BACKUP_SCRIPT:-$here/conch-backup.sh}
 state=$opt/state
 journal=$state/deploys.jsonl
@@ -92,11 +97,17 @@ report_failure() { printf 'conch-upgrade: FAIL: %s\n' "$*" | clean >&2; }
 warn() { printf 'conch-upgrade: WARNING: %s\n' "$*" | clean >&2; }
 fail() { report_failure "$@"; exit 1; }
 usage() {
-    printf 'usage: %s [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> <instance>...\n       %s --rollback <instance>...\n       %s --migrate-pointers\n       %s --check-pointers <new-instance>\n' "$0" "$0" "$0" "$0" >&2
+    printf 'usage: %s [--instance-class production|staging] [--per-instance] --verified-sha256 <sha256> [--verified-by workstation|operator-supplied] [--operator <login>] <tag> [<instance>...]\n       %s --rollback <instance>...\n       %s --migrate-pointers\n       %s --check-pointers <new-instance>\n' "$0" "$0" "$0" "$0" >&2
     exit 2
 }
 
 [ $# -ge 1 ] || usage
+instance_class=production
+if [ "$1" = --instance-class ]; then
+    if ! [[ $# -ge 3 ]] || ! valid_instance_class "$2"; then usage; fi
+    instance_class=$2
+    shift 2
+fi
 # The workstation sends this switch for named upgrades so a legacy script
 # cannot interpret the request as permission to change the shared pointer.
 if [ "$1" = --per-instance ]; then
@@ -224,7 +235,7 @@ read_archive() {
 
 validate_name() {
     [[ $1 =~ ^[a-z][a-z0-9-]{0,25}$ && $1 != *- ]] || fail "bad instance name $1"
-    case "$1" in livekit | turn | backup | drill | www | removed | staging) fail "bad instance name $1" ;; esac
+    case "$1" in livekit | turn | backup | drill | www | removed) fail "bad instance name $1" ;; esac
 }
 
 validate_names() {
@@ -269,11 +280,12 @@ repoint() {
     mv -T -- "$pointer.new" "$pointer"
 }
 
-# Use the same instance list for migration and its upgrade/rollback preflight.
+# Use the same class boundary for migration and the pointer/unit preflight.
 list_instances() {
     local listing
     local -n names=$1
-    listing=$(CONCH_ETC=$etc "$here/list-instances.sh" --names) || fail "could not list instances"
+    listing=$(CONCH_ETC=$etc "$here/list-instances.sh" --instance-class "$instance_class" --names) ||
+        fail "could not list $instance_class instances"
     if [ -n "$listing" ]; then
         mapfile -t names <<<"$listing"
         validate_names "${names[@]}"
@@ -490,17 +502,18 @@ case "$1" in
 --check-pointers)
     [ $# -eq 2 ] || usage
     validate_name "$2"
+    if [[ $2 = staging && $instance_class != staging ]]; then usage; fi
     new_instance=$2
     shift 2
     ;;
 --verified-sha256)
-    [ $# -ge 4 ] || usage
+    [ $# -ge 3 ] || usage
     valid_sha256 "$2" || fail "--verified-sha256 must be 64 hexadecimal characters"
     expected_sha=${2,,}
     shift 2
     verified_by="operator-supplied"
-    while [[ $1 = --verified-by || $1 = --operator ]]; do
-        [ $# -ge 4 ] || usage
+    while [[ ${1:-} = --verified-by || ${1:-} = --operator ]]; do
+        [ $# -ge 3 ] || usage
         case "$1" in
             --verified-by)
                 case "$2" in
@@ -519,7 +532,6 @@ case "$1" in
 *) usage ;;
 esac
 valid_deploy_operator "$operator" || fail "invalid deploying operator login"
-instances=("$@")
 uid=$(id -u)
 marker=$etc/environment
 if ! [[ -f $marker && ! -L $marker && $(stat -c '%u:%a' -- "$marker") = 0:644 ]] ||
@@ -541,20 +553,37 @@ fi
 releases_real=$(readlink -f -- "$opt/releases")
 if [[ -L $instance_root || ( -e $instance_root && ! -d $instance_root ) ]]; then fail "$instance_root is not a real directory"; fi
 if [ "$migrate" = 1 ]; then
+    [ "$instance_class" = production ] || fail "pointer migration is a production host operation"
+    host_instances=()
+    list_instances host_instances
+    for i in "${host_instances[@]}"; do require_instance_class "$etc/$i.env" production || exit 1; done
     migrate_pointers
     exit 0
 fi
+if [[ $rollback = 0 && -z $new_instance && $# -eq 0 ]]; then
+    listing=$(CONCH_ETC=$etc "$here/list-instances.sh" --instance-class "$instance_class" --names) ||
+        fail "could not list $instance_class instances"
+    [ -n "$listing" ] || fail "no $instance_class instances"
+    mapfile -t selected_instances <<<"$listing"
+    set -- "${selected_instances[@]}"
+fi
+instances=("$@")
 if [ -z "$new_instance" ]; then
     for tool in curl sha256sum sqlite3 setsid; do command -v "$tool" >/dev/null || fail "$tool is required"; done
     validate_names "$@"
+    for i in "$@"; do
+        require_instance_class "$etc/$i.env" "$instance_class" || exit 1
+        if [[ $i = staging && $instance_class != staging ]]; then fail "staging is reserved for the staging instance class"; fi
+    done
 fi
 if [[ -e $opt/current || -L $opt/current ]]; then
+    [ "$instance_class" = production ] || fail "finish the production pointer migration before operating on staging"
     pointer_release "$opt/current" >/dev/null
 fi
 declare -A from_tags=() to_tags=() executable_shas=() previous=() pending=() backups=() backup_hashes=()
 declare -A schema_before=() schema_after=() health_status=() health_versions=() recorded_schema=()
-# Require a completed cutover before any deployment, even when the legacy
-# link has already been removed. Only selected instances can be changed.
+# Require a completed cutover within the selected class, even when the
+# legacy link has already been removed. Only selected instances can change.
 host_instances=()
 list_instances host_instances
 for i in "${host_instances[@]}"; do
@@ -564,6 +593,20 @@ for i in "${host_instances[@]}"; do require_instance_unit "$i"; done
 if [ -n "$new_instance" ]; then
     require_instance_unit "$new_instance"
     exit 0
+fi
+archive_root=$backup_dir
+class_args=()
+if [ "$instance_class" = staging ]; then
+    backup_dir+=/.staging
+    [ ! -L "$backup_dir" ] || fail "staging backup directory is a symlink"
+    class_args=(--instance-class staging)
+    # Evidence describes the instance being changed. It may share the
+    # production droplet and its deployment journal.
+    environment=staging
+    staging_preflight "$here" 9<&- || fail "staging resource preflight failed"
+    for i in "$@"; do
+        staging_caps_active "$i" 9<&- || fail "$i does not have the required staging systemd resource caps"
+    done
 fi
 declare -A unstopped_staged_records=()
 work="" staged_release="" journal_append_failed=0
@@ -737,6 +780,8 @@ if [[ -e $release_dir || -L $release_dir ]]; then
 else
     staged_release=$(mktemp -d "$releases_real/.install.XXXXXX")
     install -m 0755 "$work/$asset" "$staged_release/conchd"
+    printf '%s\n' "$instance_class" >"$staged_release/.installer-class"
+    chmod 0644 "$staged_release/.installer-class"
     chmod 0755 "$staged_release"
     mv -T -- "$staged_release" "$release_dir"
     staged_release=""
@@ -753,7 +798,7 @@ fi
 # pre-upgrade backup of this instance for this tag has, in the backup
 # directory; anything else, whatever it holds, stops the upgrade.
 for i in "$@"; do
-    out=$(CONCH_DATA_ROOT=$data_root CONCH_BACKUP_DIR=$backup_dir "$backup_script" "$i" --pre-upgrade "$tag" 9<&-) ||
+    out=$(CONCH_DATA_ROOT=$data_root CONCH_BACKUP_DIR=$archive_root "$backup_script" "${class_args[@]}" "$i" --pre-upgrade "$tag" 9<&-) ||
         fail "the pre-upgrade backup of $i failed. Nothing was stopped; $tag is unpacked in $release_dir but not in use. Fix the backup (run conch-backup.sh $i --local-only as root to see why), then run this upgrade again."
     printf '%s\n' "$out" | clean
     b=$(printf '%s\n' "$out" | sed -n 's/^conch-backup: wrote \(.*\) ([0-9]* bytes)$/\1/p' | tail -n 1)
