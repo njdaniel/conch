@@ -32,14 +32,15 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The creator of a channel is its only member; with no caller (AuthOff)
-	// the channel starts with no members.
+	// The creator is the channel's first member. With auth off, or when the
+	// admin door dispatches the action for an agent, the channel starts with
+	// no members: the door's action never makes its agent a member.
+	caller, authed := callerFrom(ctx)
 	var creatorID int64
-	if caller, ok := callerFrom(ctx); ok {
+	if _, dispatched := dispatchedHere(r); authed && !dispatched {
 		creatorID = caller.ID
 	}
 	channel, err := s.store.CreateChannelAs(ctx, auditActor(ctx), req.Name, creatorID)
-	caller, _ := callerFrom(ctx)
 	if s.refuseLostPermission(w, r, caller, err) {
 		return
 	}
