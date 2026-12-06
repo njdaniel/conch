@@ -79,7 +79,17 @@ type ServerMemberV1 struct {
 	// /v1/principals/{id}/avatar?v=<sha256>. Absent when the principal has
 	// none, and from a server that predates avatars; a client then shows its
 	// initial. Never derived from the name. An agent never carries one.
+	// An explicit "" means the same as absent: no avatar. A server never
+	// sends it (omitempty).
 	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
+}
+
+// Validate checks the row's avatar_sha256 alone (issue #974): absent or
+// "" is no avatar; present, it is a SHA-256 in lowercase hex, and an agent
+// row carries none. Every other rule of a row is the page's
+// (ServerMembersResponseV1.Validate), which calls this.
+func (m ServerMemberV1) Validate() error {
+	return validateAvatarRef(fmt.Sprintf("member %d", m.ID), m.Kind, m.AvatarSHA256)
 }
 
 // ServerMembersResponseV1 is one page of the directory, ordered by id
@@ -130,7 +140,7 @@ func (d ServerMembersResponseV1) Validate() error {
 		default:
 			return fmt.Errorf("schema: members[%d] kind must be one of: %s", i, strings.Join(Vocabularies["PrincipalKind"], ", "))
 		}
-		if err := validateAvatarRef(fmt.Sprintf("members[%d]", i), m.Kind, m.AvatarSHA256); err != nil {
+		if err := m.Validate(); err != nil {
 			return err
 		}
 	}

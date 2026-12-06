@@ -129,6 +129,8 @@ type WhoAmIResponseV1 struct {
 	// /v1/principals/{id}/avatar?v=<sha256>. Absent when the principal has
 	// none, and from a server that predates avatars; a client then shows its
 	// initial. Never derived from the name. An agent never carries one.
+	// An explicit "" means the same as absent: no avatar. A server never
+	// sends it (omitempty).
 	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
 }
 

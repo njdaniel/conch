@@ -85,7 +85,9 @@ func (a PrincipalAvatarV1) Validate() error {
 }
 
 // validateAvatarRef checks the avatar_sha256 of a document naming a
-// principal of the given kind: absent is always fine; present, it must be a
+// principal of the given kind: absent is always fine, and an explicit ""
+// decodes to the same value and is read the same way, as no avatar (a
+// server never sends it: the field is omitempty); present, it must be a
 // lowercase hex SHA-256, and an agent never carries one (avatars.md §7 O7).
 // what names the row in the error, e.g. "members[2]".
 func validateAvatarRef(what string, kind PrincipalKind, sha string) error {

@@ -1,10 +1,6 @@
 package schema
 
-import (
-	"errors"
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // A channel's authors (issue #978, docs/design/community-model.md §13.5): a
 // message's author stays named in the history of the channel it was posted
@@ -33,21 +29,16 @@ type ChannelAuthorV1 struct {
 	// none, and from a server that predates avatars; a client then shows its
 	// initial. Never derived from the name. An agent never carries one, nor
 	// does a hidden author.
+	// An explicit "" means the same as absent: no avatar. A server never
+	// sends it (omitempty).
 	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
 }
 
-// Validate reports whether the author is well-formed: a positive
-// principal_id, a name, a known kind, and an avatar_sha256, when present,
-// that is a SHA-256 in lowercase hex on a human (an agent carries none).
+// Validate checks the author's avatar_sha256 alone (issue #974): absent or
+// "" is no avatar; present, it is a SHA-256 in lowercase hex, and an agent
+// author carries none. It adds no rule to the other fields: a blank name or
+// a kind this package does not know is not refused here.
 func (a ChannelAuthorV1) Validate() error {
-	switch {
-	case a.PrincipalID <= 0:
-		return fmt.Errorf("schema: author principal_id must be positive, got %d", a.PrincipalID)
-	case strings.TrimSpace(a.Name) == "":
-		return fmt.Errorf("schema: author %d name is required", a.PrincipalID)
-	case a.Kind != PrincipalHuman && a.Kind != PrincipalAgent:
-		return errors.New("schema: author kind must be one of: " + strings.Join(Vocabularies["PrincipalKind"], ", "))
-	}
 	return validateAvatarRef(fmt.Sprintf("author %d", a.PrincipalID), a.Kind, a.AvatarSHA256)
 }
 

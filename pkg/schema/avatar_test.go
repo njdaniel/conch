@@ -189,6 +189,9 @@ func TestAvatarSHA256Validate(t *testing.T) {
 	}
 }
 
+// ChannelAuthorV1.Validate carries the avatar rule alone: the author's other
+// fields keep the contract they had, so a blank name, a zero id or a kind
+// this package does not know are not refused by it.
 func TestChannelAuthorV1Validate(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -197,14 +200,89 @@ func TestChannelAuthorV1Validate(t *testing.T) {
 	}{
 		{"human", ChannelAuthorV1{PrincipalID: 4, Name: "bob", Kind: PrincipalHuman}, ""},
 		{"agent", ChannelAuthorV1{PrincipalID: 5, Name: "builder", Kind: PrincipalAgent}, ""},
-		{"zero id", ChannelAuthorV1{Name: "bob", Kind: PrincipalHuman}, "author principal_id must be positive, got 0"},
-		{"blank name", ChannelAuthorV1{PrincipalID: 4, Name: " ", Kind: PrincipalHuman}, "author 4 name is required"},
-		{"unknown kind", ChannelAuthorV1{PrincipalID: 4, Name: "bob", Kind: "robot"}, "author kind must be one of: human, agent"},
+		{"zero id", ChannelAuthorV1{Name: "bob", Kind: PrincipalHuman}, ""},
+		{"blank name", ChannelAuthorV1{PrincipalID: 4, Name: " ", Kind: PrincipalHuman}, ""},
+		{"no name", ChannelAuthorV1{PrincipalID: 4, Kind: PrincipalHuman}, ""},
+		{"unknown kind", ChannelAuthorV1{PrincipalID: 4, Name: "bob", Kind: "robot"}, ""},
+		{"no kind", ChannelAuthorV1{PrincipalID: 4, Name: "bob"}, ""},
+		{"unknown kind with an avatar", ChannelAuthorV1{PrincipalID: 4, Name: "bob", Kind: "robot", AvatarSHA256: goodAvatarSHA}, ""},
+		{"blank name with an avatar", ChannelAuthorV1{PrincipalID: 4, Name: " ", Kind: PrincipalHuman, AvatarSHA256: goodAvatarSHA}, ""},
+		{"agent with an avatar", ChannelAuthorV1{PrincipalID: 5, Name: "builder", Kind: PrincipalAgent, AvatarSHA256: goodAvatarSHA}, "author 5 is an agent and must not carry avatar_sha256"},
+		{"bad hash", ChannelAuthorV1{PrincipalID: 4, Name: "bob", Kind: PrincipalHuman, AvatarSHA256: "abc"}, "author 4 avatar_sha256 must be 64 lowercase hexadecimal characters"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assertValidation(t, tt.author.Validate(), tt.wantErr)
 		})
+	}
+}
+
+// The row Validates of the member lists carry the avatar rule alone; the
+// pages call them, and every other rule of a row stays the page's.
+func TestServerMemberV1Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		member  ServerMemberV1
+		wantErr string
+	}{
+		{"human without", ServerMemberV1{ID: 3, Kind: PrincipalHuman, Name: "wren"}, ""},
+		{"human with", ServerMemberV1{ID: 3, Kind: PrincipalHuman, Name: "wren", AvatarSHA256: goodAvatarSHA}, ""},
+		{"agent without", ServerMemberV1{ID: 5, Kind: PrincipalAgent, Name: "leviathan"}, ""},
+		// The page's rules are not the row's: a blank name passes here.
+		{"blank name", ServerMemberV1{ID: 3, Kind: PrincipalHuman, Name: " "}, ""},
+		{"agent with", ServerMemberV1{ID: 5, Kind: PrincipalAgent, Name: "leviathan", AvatarSHA256: goodAvatarSHA}, "member 5 is an agent and must not carry avatar_sha256"},
+		{"short hash", ServerMemberV1{ID: 3, Kind: PrincipalHuman, Name: "wren", AvatarSHA256: goodAvatarSHA[:63]}, "member 3 avatar_sha256 must be 64 lowercase hexadecimal characters"},
+		{"upper-case hash", ServerMemberV1{ID: 3, Kind: PrincipalHuman, Name: "wren", AvatarSHA256: strings.ToUpper(goodAvatarSHA)}, "member 3 avatar_sha256 must be 64"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidation(t, tt.member.Validate(), tt.wantErr)
+		})
+	}
+}
+
+func TestChannelMemberV1Validate(t *testing.T) {
+	tests := []struct {
+		name    string
+		member  ChannelMemberV1
+		wantErr string
+	}{
+		{"human without", ChannelMemberV1{PrincipalID: 3, Kind: PrincipalHuman, Name: "wren"}, ""},
+		{"human with", ChannelMemberV1{PrincipalID: 3, Kind: PrincipalHuman, Name: "wren", AvatarSHA256: goodAvatarSHA}, ""},
+		{"agent without", ChannelMemberV1{PrincipalID: 5, Kind: PrincipalAgent, Name: "bot"}, ""},
+		// The older REST body may omit name and kind; the row rule does not
+		// add them.
+		{"no name or kind", ChannelMemberV1{PrincipalID: 3}, ""},
+		{"agent with", ChannelMemberV1{PrincipalID: 5, Kind: PrincipalAgent, Name: "bot", AvatarSHA256: goodAvatarSHA}, "channel member 5 is an agent and must not carry avatar_sha256"},
+		{"non-hex hash", ChannelMemberV1{PrincipalID: 3, Kind: PrincipalHuman, Name: "wren", AvatarSHA256: "g" + goodAvatarSHA[1:]}, "channel member 3 avatar_sha256 must be 64 lowercase hexadecimal characters"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidation(t, tt.member.Validate(), tt.wantErr)
+		})
+	}
+}
+
+// An explicit "avatar_sha256": "" decodes the same as absent and is read as
+// no avatar, so it is not refused even on an agent row. A server never sends
+// it: the field is omitempty.
+func TestAvatarSHA256EmptyIsNoAvatar(t *testing.T) {
+	var m ServerMemberV1
+	if err := json.Unmarshal([]byte(`{"id":5,"kind":"agent","name":"leviathan","created_at":"2026-12-06T12:00:00.000Z","avatar_sha256":""}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Validate(); err != nil {
+		t.Errorf("agent row with avatar_sha256 \"\": Validate = %v, want nil", err)
+	}
+	if err := (ServerMembersResponseV1{Members: []ServerMemberV1{m}}).Validate(); err != nil {
+		t.Errorf("page with that row: Validate = %v, want nil", err)
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "avatar_sha256") {
+		t.Errorf("re-encoded row = %s, want no avatar_sha256", raw)
 	}
 }
 
