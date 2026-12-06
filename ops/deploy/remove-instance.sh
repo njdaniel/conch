@@ -162,9 +162,15 @@ case "$environment" in
     *) die "invalid $marker; see set-environment.sh in docs/deploy.md, The host" ;;
 esac
 
-# A missing class receipt can only be used for legacy production recovery.
-if [[ $instance_class = staging || -e $env_file || -L $env_file ]]; then
+staging_recovery=0
+if [[ -e $env_file || -L $env_file ]]; then
     require_instance_class "$env_file" "$instance_class" || exit 1
+elif [ "$instance_class" = staging ]; then
+    # A half-made staging instance can predate its class receipt. Only the
+    # reserved name on the shared host has an unambiguous recovery scope.
+    [[ $name = staging && $environment = production ]] ||
+        die "staging recovery requires the reserved staging name on the production host"
+    staging_recovery=1
 fi
 if [[ $instance_class = staging && ( -L $backup_dir || -L $systemd_dir || -L $caps_dir || -L $caps_file ) ]]; then
     die "staging backup or systemd path is a symlink; refusing to remove anything"
@@ -175,6 +181,27 @@ done
 for p in "$pointer" "$pointer.new" "$pointer_dir/rollback-pending"; do
     if [[ -e $p && ! -L $p ]]; then die "$p is not a release symlink. Nothing was changed."; fi
 done
+if [ "$staging_recovery" = 1 ]; then
+    # Preflight exact paths before stopping units or deleting files. An
+    # unexpected entry could belong to a manual installation.
+    for p in "$opt" "$opt/state" "$data_root" "${backup_dir%/*}" "$backup_dir" "$systemd_dir" "$caps_dir" "$data" "$backups" "${caddyfile%/*}"; do
+        if [[ -L $p || ( -e $p && ! -d $p ) ]]; then die "$p is not a real directory. Nothing was changed."; fi
+    done
+    for p in "$state_file" "$state_file.new" "$caps_file" "$keys" "$caddyfile"; do
+        if [[ -L $p || ( -e $p && ! -f $p ) ]]; then die "$p is not a regular file. Nothing was changed."; fi
+    done
+    for p in "$pointer_dir"/{*,.[!.]*,..?*} "$caps_dir"/{*,.[!.]*,..?*}; do
+        if [[ ! -e $p && ! -L $p ]]; then continue; fi
+        case "$p" in "$pointer" | "$pointer.new" | "$pointer_dir/rollback-pending" | "$caps_file") ;;
+            *) die "unexpected staging path $p. Nothing was changed." ;;
+        esac
+    done
+    # Recovery only deletes exact paths, including the instance's own
+    # backup directory. A rollback data copy needs manual identification.
+    for p in "$data".rolled-back-*; do
+        if [[ -e $p || -L $p ]]; then die "unexpected staging path $p. Nothing was changed."; fi
+    done
+fi
 
 sysctl() { "$systemctl" "$@" 9<&-; }
 # still_enabled <unit>: is it enabled after a disable? is-enabled exits 0 for
@@ -228,7 +255,7 @@ fi
 
 env_key=""
 if [ -f "$env_file" ] && [ -r "$env_file" ]; then env_key=$(env_value "$env_file" CONCHD_LIVEKIT_API_KEY || true); fi
-if [ "$instance_class" = staging ]; then
+if [[ $instance_class = staging && $staging_recovery = 0 ]]; then
     env_key=$(sed -n 's/^CONCHD_LIVEKIT_API_KEY=//p' "$env_file")
     [[ $env_key =~ ^$name-[0-9a-f]{8}$ && -n $domain ]] ||
         die "could not confirm the staging LiveKit key and DNS domain"
@@ -263,9 +290,9 @@ if [ -e "$caddyfile" ]; then
     # The marked block, and the one empty line add-instance.sh puts before it.
     status=0
     expected_site=""
-    if [ "$instance_class" = staging ]; then expected_site="$name.$domain {"; fi
-    awk -v b="# conch-instance $name begin" -v e="# conch-instance $name end" -v site="$expected_site" '
-        $0 == b { if (inb || seen) bad = 1; inb = 1; seen = 1; held = 0; next }
+    if [[ $instance_class = staging && $staging_recovery = 0 ]]; then expected_site="$name.$domain {"; fi
+    awk -v b="# conch-instance $name begin" -v e="# conch-instance $name end" -v site="$expected_site" -v recovery="$staging_recovery" '
+        $0 == b { if (inb || seen || recovery == 1) bad = 1; inb = 1; seen = 1; held = 0; next }
         $0 == e { if (!inb || (site != "" && lines != 4)) bad = 1; inb = 0; next }
         inb {
             if ($0 ~ /^# conch-instance /) bad = 1
@@ -319,6 +346,12 @@ key_change=0
 keys_new="" keys_orig=""
 if [ -e "$keys" ]; then
     if [ ! -f "$keys" ] || [ -L "$keys" ]; then die "$keys is not a regular file"; fi
+    if [ "$staging_recovery" = 1 ]; then
+        # Without the env file there is no exact staging key to revoke.
+        status=0
+        grep -Eq '^[[:space:]]*staging-[0-9a-f]{8}[[:space:]]*:' "$keys" || status=$?
+        [ "$status" = 1 ] || die "could not rule out a staging key in $keys without $env_file. Nothing was changed."
+    fi
     keys_new=$(mktemp "$etc/.livekit-keys.new.XXXXXX")
     tmps+=("$keys_new")
     cp -p -- "$keys" "$keys_new"
@@ -351,7 +384,8 @@ if "$getent" passwd "$user" >/dev/null 2>&1; then user_exists=1; fi
 # records of that name.
 if [ ! -e "$env_file" ] && [ ! -e "$data" ] && [ "$user_exists" = 0 ] && [ "$key_change" = 0 ] &&
     [ "$caddy_change" = 0 ] && [ ! -e "$backups" ] && [ ! -e "$state_file" ] && [ ! -e "$state_file.new" ] &&
-    [ ! -d "$pointer_dir" ] && [ "${#rolled[@]}" -eq 0 ]; then
+    [ ! -d "$pointer_dir" ] && { [ "$instance_class" != staging ] || [ ! -d "$caps_dir" ]; } &&
+    [ "${#rolled[@]}" -eq 0 ]; then
     die "nothing of $name is on this droplet: no env file, data, user, LiveKit key, Caddy block, backups, release pointer or rollback record. Check the name (list-instances.sh). Nothing was changed." 2
 fi
 if [ "$mode" = normal ] && [ "$force_normal" = 0 ]; then
@@ -407,7 +441,11 @@ if ! { exec 8<>/dev/tty; } 2>/dev/null; then
 fi
 printf '[%s] Type the name of the server to remove it (%s): ' "$environment" "$name" >&8
 answer=""
-read -r answer <&8 || true
+if [ "$instance_class" = staging ]; then
+    read -r -t 300 answer <&8 || die "staging confirmation did not complete. Nothing was changed."
+else
+    read -r answer <&8 || true
+fi
 exec 8>&-
 [ "$answer" = "$name" ] || die "you typed '$answer', not '$name'. Nothing was changed."
 
@@ -546,7 +584,7 @@ if [ "$instance_class" = staging ]; then
     fi
     # Leave any independently managed drop-ins in place.
     if [[ -d $caps_dir && -z $(ls -A -- "$caps_dir") ]]; then rmdir -- "$caps_dir"; fi
-    gone -f -- "$env_file"
+    if [ -e "$env_file" ]; then gone -f -- "$env_file"; fi
 fi
 
 say "$name is removed."

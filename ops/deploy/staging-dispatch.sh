@@ -61,7 +61,8 @@ case "$operation" in
                     release=$2
                     args+=("$1" "$2"); shift ;;
                 --port)
-                    [[ $# -ge 2 && $2 =~ ^[0-9]{4,5}$ ]] || refuse
+                    [[ $# -ge 2 && $2 =~ ^[0-9]{4}$ ]] || refuse
+                    (( 10#$2 >= 8081 && 10#$2 <= 8999 )) || refuse
                     args+=("$1" "$2"); shift ;;
                 --operator-totp)
                     [[ $# -ge 2 && ( $2 = optional || $2 = required ) ]] || refuse
@@ -81,11 +82,13 @@ case "$operation" in
     upgrade)
         if ! [[ $# = 4 && $1 = staging && $3 =~ ^[0-9a-f]{64}$ &&
             $4 =~ ^[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}$ ]] || ! valid_tag "$2"; then refuse; fi
+        # The forced key authenticates this dispatch. Its client supplies the
+        # digest and cannot attest to a workstation identity or verification.
         exec "$here/conch-upgrade.sh" --instance-class staging --per-instance --verified-sha256 "$3" \
-            --verified-by workstation --operator "$4" "$2" staging ;;
+            --verified-by operator-supplied --operator staging-key "$2" staging ;;
     rollback)
         [[ $# = 1 && $1 = staging ]] || refuse
-        exec "$here/conch-upgrade.sh" --instance-class staging --rollback staging ;;
+        SUDO_USER=staging-key exec "$here/conch-upgrade.sh" --instance-class staging --rollback staging ;;
     rm)
         [[ $# = 1 && $1 = staging ]] || refuse
         exec "$here/remove-instance.sh" --instance-class staging staging ;;

@@ -193,15 +193,19 @@ func instancesNamedIn(git runner, tag string, history []reviewCommit) (map[strin
 				continue // Only the strict parser can identify these non-instance records.
 			}
 			named := false
+			// A reserved staging name identifies a record without adding
+			// a production target or invalidating unrelated baselines.
 			if d := r.doc.Deployment; d != nil && d.Instance != "" {
 				named = true
-				if d.Environment != "staging" {
+				if d.Instance != "staging" && d.Environment != "staging" {
 					affected[d.Instance] = true
 				}
 			}
 			if b := r.doc.Baseline; b != nil && b.Instance != "" {
 				named = true
-				affected[b.Instance] = true
+				if b.Instance != "staging" {
+					affected[b.Instance] = true
+				}
 			}
 			unnamed = unnamed || !named
 		}

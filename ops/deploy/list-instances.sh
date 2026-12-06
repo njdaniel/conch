@@ -141,12 +141,18 @@ env_mode() {
 
 names=()
 for f in "$etc"/*.env; do
-    if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
     n=${f##*/}
     n=${n%.env}
     case "$n" in livekit | turn | backup | drill | www | removed) continue ;; esac
     [[ $n =~ ^[a-z][a-z0-9-]{0,25}$ && $n != *- ]] || continue
-    class=$(read_instance_class "$f") || die "could not determine the instance class of $n"
+    if [[ $n != staging && ( ! -f $f || -L $f ) ]]; then continue; fi
+    if ! class=$(read_instance_class "$f"); then
+        if [[ $n = staging && $instance_class = production ]]; then
+            printf 'list-instances: skipping staging entry %s; could not determine the instance class\n' "$f" | clean >&2
+            continue
+        fi
+        die "could not determine the instance class of $n"
+    fi
     # An old stray staging.env was a reserved name, never a production instance.
     [[ $n != staging || $class = staging ]] || continue
     [[ $instance_class = all || $class = "$instance_class" ]] || continue

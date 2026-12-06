@@ -47,6 +47,6 @@ staging_preflight() {
 # override or an omitted daemon-reload must keep staging from starting.
 staging_caps_active() {
     local systemctl=${SYSTEMCTL:-systemctl} settings
-    settings=$("$systemctl" show --property=MemoryMax,CPUQuotaPerSecUSec,CPUWeight "conchd@$1") || return 1
-    [ "$(printf '%s\n' "$settings" | LC_ALL=C sort)" = $'CPUQuotaPerSecUSec=500ms\nCPUWeight=50\nMemoryMax=536870912' ]
+    settings=$("$systemctl" show --property=MemoryMax,MemorySwapMax,TasksMax,CPUQuotaPerSecUSec,CPUWeight "conchd@$1") || return 1
+    [ "$(printf '%s\n' "$settings" | LC_ALL=C sort)" = $'CPUQuotaPerSecUSec=500ms\nCPUWeight=50\nMemoryMax=536870912\nMemorySwapMax=0\nTasksMax=512' ]
 }

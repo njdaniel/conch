@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # add-instance.sh [--instance-class production|staging] <name> <domain> [--port N] [--temporary]
 #                 [--operator-totp optional|required] [--operator <name>]
-#                 [--release <tag>] [--yes] [--dry-run]
+#                 [--release <tag>] [--verified-sha256 <sha256>] [--yes] [--dry-run]
 # — add one Conch server (a conchd instance) to this droplet (issue #861).
 #
 # It checks everything first and changes nothing until every check passes:
@@ -28,10 +28,10 @@
 # (restarting LiveKit drops every instance's voice calls for a few seconds;
 # --yes answers, and with no terminal and no --yes it refuses), it makes, in
 # this order: the user conch-<name>, the data directory (0700), the release
-# pointer, a LiveKit key
-# pair appended to the key file, the env file (0600, root; every key in
+# pointer, the env file (0600, root; every key in
 # instance.env.example, a fresh CONCHD_TOTP_KEY, and CONCHD_MODE=temporary
-# with --temporary, CONCHD_OPERATOR_TOTP with --operator-totp), the
+# with --temporary, CONCHD_OPERATOR_TOTP with --operator-totp), a LiveKit key
+# pair appended to the key file, the
 # systemd-tmpfiles rule for removed servers' archives, and a Caddy block
 # between "# conch-instance <name> begin/end" markers, validated with
 # `caddy validate` before it replaces the Caddyfile and reloaded after. Then
@@ -106,7 +106,7 @@ clean() { LC_ALL=C tr -cd '\011\012\040-\176'; }
 say() { printf 'add-instance: %s\n' "$*" | clean; }
 die() { printf 'add-instance: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 usage() {
-    echo "usage: $0 [--instance-class production|staging] <name> <domain> [--port N] [--temporary] [--operator-totp optional|required] [--operator <name>] [--release <tag>] [--yes] [--dry-run]" >&2
+    echo "usage: $0 [--instance-class production|staging] <name> <domain> [--port N] [--temporary] [--operator-totp optional|required] [--operator <name>] [--release <tag>] [--verified-sha256 <sha256>] [--yes] [--dry-run]" >&2
     exit 2
 }
 
@@ -116,11 +116,14 @@ if [ "${1:-}" = --instance-class ]; then
     instance_class=$2
     shift 2
 fi
-name="" domain="" port="" release="" temporary=0 operator_totp="" operator=operator yes=0 dry_run=0
+name="" domain="" port="" release="" verified_sha="" temporary=0 operator_totp="" operator=operator yes=0 dry_run=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --port) [ $# -ge 2 ] || usage; port=$2; shift ;;
         --release) [[ $# -ge 2 && -n $2 ]] || usage; release=$2; shift ;;
+        --verified-sha256)
+            [[ $# -ge 2 && -z $verified_sha && $2 =~ ^[0-9a-f]{64}$ ]] || usage
+            verified_sha=$2; shift ;;
         --temporary) temporary=1 ;;
         --operator-totp) [ $# -ge 2 ] || usage; operator_totp=$2; shift ;;
         --operator) [ $# -ge 2 ] || usage; operator=$2; shift ;;
@@ -228,6 +231,7 @@ if reserved "$name" && [[ $name != staging || $instance_class != staging ]]; the
 fi
 valid_domain "$domain" || die "bad domain '$domain': lower-case DNS names only, such as example.com" 2
 [ -z "$release" ] || valid_tag "$release" || die "bad release tag '$release'" 2
+if [[ -n $verified_sha && ( $instance_class != production || -z $release ) ]]; then usage; fi
 valid_operator "$operator" ||
     die "bad operator name: letters, digits, space and . _ ' -, starting with a letter or digit, at most 64 characters" 2
 case "$operator_totp" in
@@ -302,7 +306,11 @@ instances() {
         n=${f##*/}
         n=${n%.env}
         if ! valid_name "$n" || { reserved "$n" && [ "$n" != staging ]; }; then continue; fi
-        class=$(read_instance_class "$f") || die "could not determine the instance class of $n"
+        if ! class=$(read_instance_class "$f"); then
+            # The production pointer check reports the skipped staging entry.
+            if [[ $n = staging && $instance_class = production ]]; then continue; fi
+            die "could not determine the instance class of $n"
+        fi
         [[ $n != staging || $class = staging ]] || continue
         printf '%s\n' "$n"
     done
@@ -405,6 +413,17 @@ if [ -n "$release" ]; then
     seed_release=$releases_real/$release
     installed_release "$seed_release" ||
         die "$release is not installed under $opt/releases. Installed releases:$(installed_releases)" 2
+    if [ "$instance_class" = production ]; then
+        installer=$(release_installer_class "$seed_release") || die "invalid installer class marker for $release"
+        if [[ $installer = staging && -z $verified_sha ]]; then
+            die "$release was installed by staging; use conch-server new with an approved --candidate-sha256" 2
+        fi
+        if [ -n "$verified_sha" ]; then
+            actual_sha=$(sha256sum <"$seed_release/conchd") || die "could not hash the installed $release executable"
+            [[ ${actual_sha%% *} = "$verified_sha" ]] ||
+                die "installed $release executable does not match the verified candidate" 2
+        fi
+    fi
 elif [ "$mixed" = 1 ] || [ -z "$common_release" ]; then
     die "no single instance release to use; give --release <tag>. Installed releases:$(installed_releases)" 2
 else
@@ -419,6 +438,7 @@ for i in "${others[@]}"; do
     l=$(env_value "$etc/$i.env" CONCHD_LISTEN)
     p=${l##*:}
     [[ $p =~ ^[0-9]{1,5}$ ]] && used_ports+=("$((10#$p))")
+    if [[ $instance_class = production && $(read_instance_class "$etc/$i.env") = staging ]]; then continue; fi
     u=$(env_value "$etc/$i.env" CONCHD_LIVEKIT_URL)
     if [ "$u" = "$livekit_url" ] && [ "$(read_instance_class "$etc/$i.env")" = production ]; then
         domain_confirmed=1
@@ -508,7 +528,7 @@ drop_list=${drop_list%, }
     echo "  restart   systemctl restart livekit: voice calls drop for a few seconds on: $drop_list"
     echo "  operator  '$operator', made with conchd operator bootstrap --link as conch-$name; the setup link is printed once, here"
     if [ "$instance_class" = staging ]; then
-        echo "  start     conchd@$name with MemoryMax=512M, CPUQuota=50%, CPUWeight=50"
+        echo "  start     conchd@$name with MemoryMax=512M, MemorySwapMax=0, TasksMax=512, CPUQuota=50%, CPUWeight=50"
     else
         echo "  start     conchd@$name$([ "$temporary" = 1 ] || echo " and conch-backup@$name.timer")"
     fi
@@ -532,7 +552,11 @@ if [ "${#others[@]}" -gt 0 ] && [ "$yes" = 0 ]; then
     fi
     printf '[%s] Restarting LiveKit drops voice calls on %s for a few seconds. Go ahead? [y/N] ' "$environment" "$drop_list" >&8
     answer=""
-    read -r answer <&8 || true
+    if [ "$instance_class" = staging ]; then
+        read -r -t 300 answer <&8 || die "staging confirmation did not complete. Nothing was changed."
+    else
+        read -r answer <&8 || true
+    fi
     exec 8>&-
     case "$answer" in y | Y | yes) ;; *) die "not confirmed. Nothing was changed." ;; esac
 fi
@@ -647,10 +671,12 @@ undo_backups() {
 }
 # shellcheck disable=SC2317,SC2329 # invoked by the EXIT trap
 on_exit() {
-    local status=$? i step blocked=0 failed=0 left=""
+    local status=$? i step blocked=0 failed=0 left="" remove_hint
     set +e
     trap - EXIT
     trap '' INT TERM HUP
+    remove_hint="remove-instance.sh $name (temporary) or remove-instance.sh $name --force-normal"
+    if [ "$instance_class" = staging ]; then remove_hint="conch-server --env staging rm staging"; fi
     if [ "$committed" = 0 ] && [ "${#undo[@]}" -gt 0 ]; then
         say "FAILED; undoing what this run made, newest first:" >&2
         i=$((${#undo[@]} - 1))
@@ -671,6 +697,8 @@ on_exit() {
         fi
         if [ "$blocked" = 0 ]; then
             for ((; i >= 0; i--)); do
+                # Keep the staging receipt if undoing an earlier step failed.
+                if [[ $instance_class = staging && ${undo[i]} = env && $failed = 1 ]]; then continue; fi
                 if ! undo_step "${undo[i]}" >&2; then
                     say "could not undo '${undo[i]}': see above, and fix it by hand" >&2
                     failed=1
@@ -678,7 +706,7 @@ on_exit() {
             done
             if [ "$failed" = 1 ]; then
                 # Something of the server is left: status 5, so conch-server keeps its DNS records.
-                say "ROLLBACK INCOMPLETE: fix what is named above by hand, then remove what is left with remove-instance.sh $name (temporary) or remove-instance.sh $name --force-normal." >&2
+                say "ROLLBACK INCOMPLETE: remove what is left with $remove_hint. See any errors above." >&2
                 status=5
             elif [ "$status" != 130 ]; then
                 status=1
@@ -688,7 +716,7 @@ on_exit() {
                 step=$(undo_text "${undo[i]}")
                 left+=", $step"
             done
-            say "ROLLBACK INCOMPLETE: conchd@$name, its backup timer or unit, or a process of conch-$name, may still run, or would not stop, so nothing more was undone. Left in place: ${left:2}. Stop it (systemctl stop conchd@$name), then remove what is left with remove-instance.sh $name (temporary) or remove-instance.sh $name --force-normal." >&2
+            say "ROLLBACK INCOMPLETE: conchd@$name, its backup timer or unit, or a process of conch-$name, may still run, or would not stop, so nothing more was undone. Left in place: ${left:2}. Stop it (systemctl stop conchd@$name), then remove what is left with $remove_hint." >&2
             status=5
         fi
     elif [ "$committed" = 0 ] && [ "$status" != 0 ] && [ "$status" != 2 ] && [ "$status" != 130 ]; then
@@ -733,21 +761,8 @@ ln -sfnT -- "$seed_release" "$pointer.new"
 mv -T -- "$pointer.new" "$pointer"
 say "set $pointer to $seed_release"
 
-# 3. The LiveKit key: the file copied (mode, owner and times kept) beside
-# itself, the line appended to the copy, and the copy moved into place. The
-# original is kept until the end, to put back.
-keys_orig=$(mktemp "$etc/.livekit-keys.orig.XXXXXX")
-tmps+=("$keys_orig")
-cp -p -- "$keys" "$keys_orig"
-keys_new=$(mktemp "$etc/.livekit-keys.new.XXXXXX")
-tmps+=("$keys_new")
-cp -p -- "$keys" "$keys_new"
-printf '%s: %s\n' "$lk_key" "$lk_secret" >>"$keys_new"
-mv -f -- "$keys_new" "$keys"
-undo+=(key)
-say "added the LiveKit key $lk_key to $keys"
-
-# 4. The env file.
+# 3. The env file. Publish the staging class and exact key name before
+# changing any shared files, so an interrupted add can be removed safely.
 env_new=$(mktemp "$etc/.$name.env.XXXXXX")
 tmps+=("$env_new")
 # kv <key> <value>: one KEY=value line, by bash's printf (a builtin).
@@ -771,8 +786,22 @@ kv() { printf '%s=%s\n' "$1" "$2"; }
 chmod 0600 "$env_new"
 mv -T -- "$env_new" "$env_file"
 undo+=(env)
-unset lk_secret totp_key
 say "wrote $env_file"
+
+# 4. The LiveKit key: the file copied (mode, owner and times kept) beside
+# itself, the line appended to the copy, and the copy moved into place. The
+# original is kept until the end, to put back.
+keys_orig=$(mktemp "$etc/.livekit-keys.orig.XXXXXX")
+tmps+=("$keys_orig")
+cp -p -- "$keys" "$keys_orig"
+keys_new=$(mktemp "$etc/.livekit-keys.new.XXXXXX")
+tmps+=("$keys_new")
+cp -p -- "$keys" "$keys_new"
+printf '%s: %s\n' "$lk_key" "$lk_secret" >>"$keys_new"
+mv -f -- "$keys_new" "$keys"
+undo+=(key)
+unset lk_secret totp_key
+say "added the LiveKit key $lk_key to $keys"
 
 # 5. The tmpfiles rule for removed servers' archives (host-wide, shared by
 # every instance, so remove-instance.sh leaves it).

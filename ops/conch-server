@@ -3,7 +3,7 @@
 # the owner's workstation (issue #861; docs/deploy.md, "A second instance").
 #
 #   conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required]
-#                    [--operator <name>] [--port N] [--release <tag>] [--yes] [--scripts-ref <ref>]
+#                    [--operator <name>] [--port N] [--release <tag>] [--candidate-sha256 <sha256>] [--yes] [--scripts-ref <ref>]
 #   conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups]
 #                    [--scripts-ref <ref>]
 #   conch-server --env staging|production list
@@ -33,7 +33,8 @@
 # attestation here, then give its digest to conch-upgrade.sh with each selected
 # instance (all of the selected class when no names are given). With --candidate-sha256,
 # also bind that executable to the approved candidate's attested checksums.txt.
-# Production upgrades require --candidate-sha256 from evidence-check.
+# Production upgrades and explicit new seeds installed by staging require
+# --candidate-sha256 from evidence-check.
 # evidence-check: verify the candidate and reviewed evidence before approval.
 # sync: the droplet's scripts and migration unit in /opt/conch/bin come from
 # the tag shared by every instance, or an explicit reviewed ref, using
@@ -79,7 +80,7 @@ warn() { printf 'conch-server: %s\n' "$*" | clean >&2; }
 die() { printf 'conch-server: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 usage() {
     cat >&2 <<EOF
-usage: conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--release <tag>] [--yes] [--scripts-ref <ref>]
+usage: conch-server --env staging|production new <name> [--temporary] [--operator-totp optional|required] [--operator <name>] [--port N] [--release <tag>] [--candidate-sha256 <sha256>] [--yes] [--scripts-ref <ref>]
        conch-server --env staging|production rm <name> [--force-normal] [--no-backup] [--purge-backups] [--scripts-ref <ref>]
        conch-server --env staging|production list
        conch-server --env staging upgrade <tag> [<name>...] [--scripts-ref <ref>] [--candidate-sha256 <sha256>]
@@ -242,6 +243,7 @@ in_list() {
 scripts_ref="" override_commit="" scripts_commit="" scripts_label=""
 common_tag="" mixed=0 missing=0
 versions=() installed_tags=() production_names=()
+declare -A release_installers=()
 layout_read=0
 # Use stock tools so sync works before any deployment scripts are installed.
 # Enumerate instances the same way as list-instances.sh. A missing pointer
@@ -251,7 +253,7 @@ read_release_layout() {
     [ "$layout_read" = 0 ] || return 0
     listing=$(
         {
-            declare -f read_instance_class
+            declare -f read_instance_class release_installer_class
             cat <<'LAYOUT'
 set -eu
 export LC_ALL=C
@@ -268,12 +270,16 @@ installed() {
        -d $1 && ! -L $1 && -f $1/conchd && -x $1/conchd && ! -L $1/conchd ]]
 }
 for env_file in "$etc"/*.env; do
-    [[ -f $env_file && ! -L $env_file ]] || continue
     name=${env_file##*/}
     name=${name%.env}
     [[ $name =~ ^[a-z][a-z0-9-]{0,25}$ && $name != *- ]] || continue
     case "$name" in livekit | turn | backup | drill | www | removed) continue ;; esac
-    class=$(read_instance_class "$env_file") || exit 1
+    if [[ $name != staging && ( ! -f $env_file || -L $env_file ) ]]; then continue; fi
+    if ! class=$(read_instance_class "$env_file"); then
+        [ "$name" = staging ] || exit 1
+        printf 'conch-server: skipping staging entry; could not determine the instance class\n' >&2
+        class=staging
+    fi
     if [ "$class" = staging ]; then
         printf 'staging-instance %s\n' "$name"
         continue
@@ -291,7 +297,10 @@ for env_file in "$etc"/*.env; do
     fi
 done
 for dir in "$releases"/*; do
-    if installed "$dir"; then printf 'installed %s\n' "${dir##*/}"; fi
+    if installed "$dir"; then
+        installer=$(release_installer_class "$dir") || installer=invalid
+        printf 'installed %s %s\n' "${dir##*/}" "$installer"
+    fi
 done
 LAYOUT
         } | remote -T bash -s -- "$remote_opt"
@@ -316,10 +325,11 @@ LAYOUT
                 if ! valid_name "$name" || [ -n "$tag" ]; then die "the droplet reported an invalid staging instance"; fi
                 shared_host=1 ;;
             installed)
-                if ! valid_tag "$name" || [ -n "$tag" ]; then
+                if ! valid_tag "$name" || [[ ! $tag =~ ^(production|staging|invalid)$ || -n $extra ]]; then
                     die "the droplet reported an invalid installed release tag"
                 fi
-                installed_tags+=("$name") ;;
+                installed_tags+=("$name")
+                release_installers[$name]=$tag ;;
             '') ;;
             *) die "the droplet reported an invalid release layout entry" ;;
         esac
@@ -507,6 +517,7 @@ resolves_everywhere() {
 
 cmd_new() {
     local name="" temporary=0 operator_totp="" operator="" port="" release="" yes=0 status
+    local approved_candidate="" digest="" arch
     while [ $# -gt 0 ]; do
         case "$1" in
             --temporary) temporary=1 ;;
@@ -514,6 +525,9 @@ cmd_new() {
             --operator) [ $# -ge 2 ] || usage; operator=$2; shift ;;
             --port) [ $# -ge 2 ] || usage; port=$2; shift ;;
             --release) [[ $# -ge 2 && -n $2 ]] || usage; release=$2; shift ;;
+            --candidate-sha256)
+                [[ $# -ge 2 && -z $approved_candidate && $2 =~ ^[0-9a-f]{64}$ ]] || usage
+                approved_candidate=$2; shift ;;
             --yes) yes=1 ;;
             --scripts-ref) [[ $# -ge 2 && -n $2 ]] || usage; scripts_ref=$2; shift ;;
             -*) usage ;;
@@ -535,6 +549,7 @@ cmd_new() {
         die "bad operator name: letters, digits, space and . _ ' -, starting with a letter or digit, at most 64 characters" 2
     fi
     [ -z "$release" ] || valid_tag "$release" || die "bad release tag '$release'" 2
+    if [[ -n $approved_candidate && ( $environment != production || -z $release ) ]]; then usage; fi
     read_config
     if [ "$instance_class" = staging ]; then
         [ "$name" = staging ] || die "same-host staging requires the instance name staging" 2
@@ -563,6 +578,16 @@ cmd_new() {
         else
             in_list "$release" "${installed_tags[@]}" ||
                 die "$release is not installed under $remote_opt/releases. Installed releases: ${installed_tags[*]:-none}" 2
+            case "${release_installers[$release]}" in
+                invalid) die "invalid installer class marker for $release" 2 ;;
+                staging)
+                    [ -n "$approved_candidate" ] ||
+                        die "$release was installed by staging; run 'conch-server --env production evidence-check $release' and obtain approval for its --candidate-sha256" 2 ;;
+            esac
+            if [ -n "$approved_candidate" ]; then
+                arch=$(release_arch) || exit 1
+                digest=$(verified_release_sha256 "${GH:-gh}" "$release" "conchd_${release}_linux_$arch" "$approved_candidate") || exit 1
+            fi
         fi
         # On a mixed host, an explicit seed release selects the new instance's
         # binary. It says nothing about which shared scripts to install.
@@ -623,6 +648,7 @@ cmd_new() {
     [ -z "$operator" ] || args+=(--operator "$operator")
     [ -z "$port" ] || args+=(--port "$port")
     [ -z "$release" ] || args+=(--release "$release")
+    [ -z "$digest" ] || args+=(--verified-sha256 "$digest")
     [ "$yes" = 0 ] || args+=(--yes)
     status=0
     remote -t "${args[@]}" || status=$?
@@ -645,7 +671,9 @@ cmd_new() {
             warn "$name runs and is kept, but it did not pass its check through Caddy, or was interrupted after it started (see above). The DNS records are kept."
             exit 4 ;;
         5)
-            warn "add-instance.sh failed and could not undo all it made (see above). The DNS records are kept; remove what is left with conch-server --env $environment rm $name --force-normal."
+            local remove_hint="conch-server --env $environment rm $name"
+            if [ "$instance_class" = production ]; then remove_hint+=" --force-normal"; fi
+            warn "add-instance.sh failed and could not undo all it made (see above). The DNS records are kept; remove what is left with $remove_hint."
             exit 5 ;;
         *)
             # 130 (interrupted), 255 (the connection) or anything else: what
@@ -684,13 +712,14 @@ cmd_rm() {
     check_droplet_environment
     if [ "$instance_class" = production ]; then sync_scripts; fi
     droplet_addresses
-    # A name the droplet does not list is a typo unless it is a half-removed
-    # server whose env file is gone; only --force-normal goes on then.
-    droplet_names
-    if [ "$instance_class" = staging ]; then
-        in_list "$name" "${names[@]}" || die "the droplet lists no staging-class instance named $name. Nothing was changed."
-    elif ! in_list "$name" "${names[@]}" && ! in_list --force-normal "${args[@]}"; then
-        die "the droplet lists no server named $name (conch-server --env $environment list). If it is a half-removed one whose env file is gone, give --force-normal. Nothing was changed."
+    # For staging, the forced command proves the class or checks the exact
+    # recovery paths while holding the lock. Production requires a listed
+    # name or --force-normal for a half-removed server.
+    if [ "$instance_class" = production ]; then
+        droplet_names
+        if ! in_list "$name" "${names[@]}" && ! in_list --force-normal "${args[@]}"; then
+            die "the droplet lists no server named $name (conch-server --env $environment list). If it is a half-removed one whose env file is gone, give --force-normal. Nothing was changed."
+        fi
     fi
 
     local -a remove=("$remote_bin/remove-instance.sh" "$name" "${args[@]}")
@@ -770,9 +799,21 @@ verified_release_sha256() (
     printf '%s\n' "$digest"
 )
 
+release_arch() {
+    local machine
+    local -a arch_probe=(uname -m)
+    if [ "$instance_class" = staging ]; then arch_probe=(list --arch); fi
+    machine=$(remote -T "${arch_probe[@]}" </dev/null) || die "could not read the droplet architecture"
+    case "$machine" in
+        x86_64) echo amd64 ;;
+        aarch64 | arm64) echo arm64 ;;
+        *) die "no Linux release for droplet architecture '$machine'" ;;
+    esac
+}
+
 cmd_upgrade() {
     [ $# -ge 1 ] || usage
-    local tag=$1 gh_cmd=${GH:-gh} machine arch digest operator name approved_candidate=""
+    local tag=$1 gh_cmd=${GH:-gh} arch digest operator name approved_candidate=""
     local -a selected=() protocol=()
     shift
     valid_tag "$tag" || die "bad tag '$tag'" 2
@@ -816,14 +857,7 @@ cmd_upgrade() {
             [ "$name" = staging ] || die "same-host staging requires the instance name staging" 2
         done
     fi
-    local -a arch_probe=(uname -m)
-    if [ "$instance_class" = staging ]; then arch_probe=(list --arch); fi
-    machine=$(remote -T "${arch_probe[@]}" </dev/null) || die "could not read the droplet architecture"
-    case "$machine" in
-        x86_64) arch=amd64 ;;
-        aarch64 | arm64) arch=arm64 ;;
-        *) die "no Linux release for droplet architecture '$machine'" ;;
-    esac
+    arch=$(release_arch) || exit 1
     digest=$(verified_release_sha256 "$gh_cmd" "$tag" "conchd_${tag}_linux_$arch" "$approved_candidate") || exit 1
     if [ "$instance_class" = production ]; then sync_scripts; fi
     if [ "${#selected[@]}" -eq 0 ]; then

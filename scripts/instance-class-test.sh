@@ -91,16 +91,22 @@ cat >"$work/bin/systemctl" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
     'show --property=ExecStart --value conchd@'*)
+        if [[ $4 = conchd@staging && -e $FIXTURE_WORK/bad-staging-unit ]]; then exit 99; fi
         path=/opt/conch/instances/${4#conchd@}/current/conchd
         printf '{ path=%s ; argv[]=%s serve ; ... }\n' "$path" "$path" ;;
     'show --property=MainPID --value conchd@alpha') echo 400 ;;
-    'show --property=MemoryMax,CPUQuotaPerSecUSec,CPUWeight conchd@'*)
-        if [ -e "$FIXTURE_WORK/bad-caps" ]; then
-            printf 'CPUQuotaPerSecUSec=infinity\nCPUWeight=50\nMemoryMax=536870912\n'
-        else
-            printf 'CPUQuotaPerSecUSec=500ms\nCPUWeight=50\nMemoryMax=536870912\n'
-        fi ;;
+    'show --property=MemoryMax,MemorySwapMax,TasksMax,CPUQuotaPerSecUSec,CPUWeight conchd@'*)
+        quota=500ms swap=0 tasks=512
+        case $(cat "$FIXTURE_WORK/bad-caps" 2>/dev/null) in
+            cpu) quota=infinity ;;
+            swap) swap=infinity ;;
+            tasks) tasks=513 ;;
+        esac
+        printf 'CPUQuotaPerSecUSec=%s\nCPUWeight=50\nMemoryMax=536870912\nMemorySwapMax=%s\nTasksMax=%s\n' "$quota" "$swap" "$tasks" ;;
     'is-active --quiet '* | 'is-enabled '*) exit 3 ;;
+    'start conchd@staging')
+        [[ ! -e "$FIXTURE_WORK/fail-staging-start" ]] || exit 99
+        printf '%s\n' "$*" >>"$FIXTURE_WORK/services" ;;
     'start '* | 'stop '* | 'disable '* | 'enable '* | 'restart '* | 'reload '* | daemon-reload)
         printf '%s\n' "$*" >>"$FIXTURE_WORK/services" ;;
     *) exit 99 ;;
@@ -112,12 +118,16 @@ case "${*: -1}" in
     */metadata/v1/interfaces/public/0/ipv4/address) echo 203.0.113.7 ;;
     */metadata/v1/interfaces/public/0/ipv6/address) echo 2001:db8::7 ;;
     https://staging.example.test/healthz) printf '{"status":"ok","version":"v0.0.1"}\n' ;;
-    *name=staging.example.test\&type=A) printf '{"Answer":[{"type":1,"data":"203.0.113.7"}]}\n' ;;
-    *name=staging.example.test\&type=AAAA) printf '{"Answer":[{"type":28,"data":"2001:db8::7"}]}\n' ;;
+    https://beta.example.test/healthz) printf '{"status":"ok","version":"v0.0.2"}\n' ;;
+    *name=*.example.test\&type=A) printf '{"Answer":[{"type":1,"data":"203.0.113.7"}]}\n' ;;
+    *name=*.example.test\&type=AAAA) printf '{"Answer":[{"type":28,"data":"2001:db8::7"}]}\n' ;;
     http://127.0.0.1:*/healthz)
         printf '%s\n' "${*: -1}" >>"$FIXTURE_WORK/probes"
         instance=alpha
-        if [[ ${*: -1} = http://127.0.0.1:8102/healthz ]]; then instance=staging; fi
+        case "${*: -1}" in
+            http://127.0.0.1:8102/healthz) instance=staging ;;
+            http://127.0.0.1:8103/healthz) instance=beta ;;
+        esac
         target=$(readlink "$CONCH_OPT/instances/$instance/current") || exit 99
         printf '{"status":"ok","version":"%s"}\n' "${target##*/}" ;;
     */checksums.txt)
@@ -138,7 +148,11 @@ case "$1:$2" in
     release:download)
         asset=$7
         dir=${*: -1}
-        cp "$CONCH_OPT/releases/v0.0.1/conchd" "$dir/$asset"
+        case "$3" in
+            v0.0.1) cp "$CONCH_OPT/releases/v0.0.1/conchd" "$dir/$asset" ;;
+            v0.0.2) cp "$FIXTURE_WORK/candidate-conchd" "$dir/$asset" ;;
+            *) exit 99 ;;
+        esac
         if [[ $8 = --pattern ]]; then
             printf '%s  %s\n' "$(sha256sum <"$dir/$asset" | cut -d' ' -f1)" "$asset" >"$dir/checksums.txt"
         fi ;;
@@ -163,7 +177,8 @@ STUB
 cat >"$work/bin/doctl" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$FIXTURE_WORK/provider"
-[[ $1 = --context && $2 = conch-staging && $3 = compute && $4 = domain && $5 = records && $7 = example.test ]] || exit 99
+[[ $1 = --context && ( $2 = conch-staging || $2 = conch-production ) &&
+    $3 = compute && $4 = domain && $5 = records && $7 = example.test ]] || exit 99
 case "$6" in
     list) cat "$FIXTURE_WORK/records" ;;
     delete) sed -i "/^$8 /d" "$FIXTURE_WORK/records" ;;
@@ -174,8 +189,8 @@ cat >"$work/bin/getent" <<'STUB'
 #!/usr/bin/env bash
 case "$*" in
     'passwd conch-staging') [[ -e $FIXTURE_WORK/staging-user ]] ;;
-    'ahostsv4 staging.example.test') echo '203.0.113.7 STREAM' ;;
-    'ahostsv6 staging.example.test') echo '2001:db8::7 STREAM' ;;
+    'ahostsv4 '*.example.test) echo '203.0.113.7 STREAM' ;;
+    'ahostsv6 '*.example.test) echo '2001:db8::7 STREAM' ;;
     *) exit 2 ;;
 esac
 STUB
@@ -184,7 +199,7 @@ cp "$work/bin/caddy" "$work/bin/ss"
 # shellcheck disable=SC2016 # expanded by the fixture command
 printf '#!/bin/sh\ntouch "$FIXTURE_WORK/staging-user"\n' >"$work/bin/useradd"
 # shellcheck disable=SC2016 # expanded by the fixture command
-printf '#!/bin/sh\nrm -f "$FIXTURE_WORK/staging-user"\n' >"$work/bin/userdel"
+printf '#!/bin/sh\n[ ! -e "$FIXTURE_WORK/fail-userdel" ] || exit 99\nrm -f "$FIXTURE_WORK/staging-user"\n' >"$work/bin/userdel"
 printf '#!/bin/sh\necho 2\n' >"$work/bin/nproc"
 chmod +x "$work/bin/"*
 
@@ -197,15 +212,12 @@ sed -i -e "s|PATH=/usr/sbin:/usr/bin:/sbin:/bin|PATH=$work/bin:/usr/sbin:/usr/bi
     -e "s|/opt/conch/instances/staging/|$CONCH_OPT/instances/staging/|g" \
     "$work/dispatch/staging-dispatch.sh"
 
-sha_line() {
-    case "$(uname -m)" in
-        x86_64) arch=amd64 ;;
-        aarch64 | arm64) arch=arm64 ;;
-        *) fail "unsupported test architecture" ;;
-    esac
-    printf '%s  conchd_v0.0.1_linux_%s\n' "$digest" "$arch"
-}
-candidate=$(sha_line | sha256sum)
+case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    aarch64 | arm64) arch=arm64 ;;
+    *) fail "unsupported test architecture" ;;
+esac
+candidate=$(printf '%s  conchd_v0.0.1_linux_%s\n' "$digest" "$arch" | sha256sum)
 candidate=${candidate%% *}
 
 workstation_all() {
@@ -320,8 +332,11 @@ pressure() {
 }
 
 capacities() {
-    touch "$work/bad-caps"
-    refuses 'resource caps are not active' dispatch 'start staging'
+    local property
+    for property in cpu swap tasks; do
+        printf '%s\n' "$property" >"$work/bad-caps"
+        refuses 'resource caps are not active' dispatch 'start staging'
+    done
     [ ! -s "$work/services" ] || fail "staging started without its resource caps"
     rm "$work/bad-caps"
     printf '3.00 3.00 3.00 1/5 9\n' >"$CONCH_PROC_DIR/loadavg"
@@ -350,7 +365,7 @@ dispatcher() {
 
 teardown_refusal() {
     sed -i '/^CONCH_INSTANCE_CLASS=/d' "$CONCH_ETC/staging.env"
-    refuses 'no staging-class instance' server staging rm staging --force-normal
+    refuses 'belongs to instance class production, expected staging' server staging rm staging
     [ -f "$CONCH_ETC/staging.env" ] && [ ! -s "$work/services" ] && [ ! -s "$work/provider" ] ||
         fail "refused rm changed host or DNS state"
 }
@@ -395,18 +410,23 @@ host_domain() {
     [[ ! -s $work/services && ! -e $CONCH_ETC/staging.env ]] || fail "new changed a host with no verified production domain"
 }
 
-new_instance() {
+clear_staging() {
     rm "$CONCH_ETC/staging.env" "$CONCH_OPT/instances/staging/current"
     rmdir "$CONCH_OPT/instances/staging"
     cp "$work/caddy-production" "$CONCH_CADDYFILE"
     sed -i '/^staging-/d' "$CONCH_ETC/livekit-keys"
+}
+
+new_instance() {
+    clear_staging
     sed -i '/^[45] /d' "$work/records"
     onpty y "$root/ops/conch-server" --env staging new staging --release v0.0.1 --operator "Fixture O'Brien" >"$work/out" ||
         fail "new: $(cat "$work/out")"
     grep -qFx 'CONCH_INSTANCE_CLASS=staging' "$CONCH_ETC/staging.env" || fail "new did not write the class"
     [[ $(stat -c %a "$CONCH_ETC/staging.env") = 600 ]] || fail "staging instance env permissions"
     local cap=$CONCH_SYSTEMD_DIR/conchd@staging.service.d/50-conch-staging.conf
-    [[ $(cat "$cap") = *$'\n[Service]\nMemoryMax=512M\nCPUQuota=50%\nCPUWeight=50' ]] || fail "incorrect staging drop-in contents"
+    [[ $(cat "$cap") = *$'\n[Service]\nMemoryMax=512M\nMemorySwapMax=0\nTasksMax=512\nCPUQuota=50%\nCPUWeight=50' ]] ||
+        fail "incorrect staging drop-in contents"
     grep -qFx 'start conchd@staging' "$work/services" || fail "new did not start staging"
     if grep -Eq '(backup@staging|^enable conchd@staging)' "$work/services"; then fail "staging is enabled at boot or has a backup timer"; fi
     grep -q 'staging.example.test' "$CONCH_CADDYFILE" || fail "new did not create the staging domain"
@@ -431,20 +451,167 @@ pending_upgrade() {
     [ ! -s "$work/services" ] || fail "staging started before finishing the previous upgrade"
 }
 
-deployment_evidence() {
+make_candidate() {
+    printf '#!/bin/sh\n# New release.\nexit 0\n' >"$work/candidate-conchd"
+    candidate_executable=$(sha256sum <"$work/candidate-conchd")
+    candidate_executable=${candidate_executable%% *}
+}
+
+upgrade_staging() {
     mkdir "$CONCH_DATA_ROOT/staging"
     sqlite3 "$CONCH_DATA_ROOT/staging/conch.db" 'create table fixture (id integer);'
-    printf '#!/bin/sh\n# New release.\nexit 0\n' >"$work/candidate-conchd"
-    local sha
-    sha=$(sha256sum <"$work/candidate-conchd")
-    dispatch "upgrade staging v0.0.2 ${sha%% *} fixture" >"$work/out" 2>&1 ||
+    dispatch "upgrade staging v0.0.2 $candidate_executable fixture" >"$work/out" 2>&1 ||
         fail "staging upgrade: $(cat "$work/out")"
+}
+
+deployment_evidence() {
+    make_candidate
+    upgrade_staging
     [[ $(readlink "$CONCH_OPT/instances/staging/current") = "$CONCH_OPT/releases/v0.0.2" &&
         $(readlink "$CONCH_OPT/instances/alpha/current") = "$CONCH_OPT/releases/v0.0.1" ]] ||
         fail "upgrade changed the wrong release pointer"
     dispatch 'rollback staging' >"$work/out" 2>&1 || fail "staging rollback: $(cat "$work/out")"
-    jq -es 'map(.environment + ":" + .instance + ":" + .result) == ["staging:staging:ok", "staging:staging:rolled_back"]' \
+    jq -es 'map([.environment, .instance, .result, .operator, .verified_by]) ==
+        [["staging", "staging", "ok", "staging-key", "operator-supplied"],
+         ["staging", "staging", "rolled_back", "staging-key", null]]' \
         "$CONCH_OPT/state/deploys.jsonl" >/dev/null || fail "journal did not identify the staging class"
+}
+
+production_isolation() {
+    make_candidate
+    mkdir "$CONCH_DATA_ROOT/alpha"
+    sqlite3 "$CONCH_DATA_ROOT/alpha/conch.db" 'create table fixture (id integer);'
+    # Exercise the pointer and unit checks independently.
+    rm "$CONCH_OPT/instances/staging/current"
+    "$deploy/conch-upgrade.sh" --verified-sha256 "$candidate_executable" v0.0.2 >"$work/out" 2>&1 ||
+        fail "production upgrade with a missing staging pointer: $(cat "$work/out")"
+    ln -s "$CONCH_OPT/releases/v0.0.1" "$CONCH_OPT/instances/staging/current"
+    touch "$work/bad-staging-unit"
+    "$deploy/conch-upgrade.sh" --rollback alpha >"$work/out" 2>&1 ||
+        fail "production rollback with an invalid staging unit: $(cat "$work/out")"
+    rm "$CONCH_OPT/instances/staging/current"
+    "$deploy/add-instance.sh" beta example.test --dry-run >"$work/out" 2>&1 ||
+        fail "production new with a missing staging pointer and invalid unit: $(cat "$work/out")"
+    if grep -Fq 'conchd@staging' "$work/services"; then fail "production changed the staging unit"; fi
+}
+
+unreadable_staging() {
+    chmod 000 "$CONCH_ETC/staging.env"
+    "$deploy/list-instances.sh" --names >"$work/names" 2>"$work/out" ||
+        fail "production list: $(cat "$work/out")"
+    [[ $(cat "$work/names") = alpha ]] && grep -Fq 'skipping staging entry' "$work/out" ||
+        fail "production list did not report the skipped staging entry"
+    server production upgrade v0.0.1 --candidate-sha256 "$candidate" >"$work/out" 2>&1 ||
+        fail "production upgrade with an unsafe staging env: $(cat "$work/out")"
+    "$deploy/add-instance.sh" beta example.test --dry-run >"$work/out" 2>&1 ||
+        fail "production new with an unsafe staging env: $(cat "$work/out")"
+    refuses 'could not determine the instance class' dispatch 'list --names'
+    refuses 'could not determine the instance class' dispatch 'rm staging'
+}
+
+confirmation_timeout() {
+    local operation=$1 answer
+    local -a args
+    if [ "$operation" = add ]; then
+        clear_staging
+        args=("$deploy/add-instance.sh" --instance-class staging staging example.test --release v0.0.1)
+        answer=y
+    else
+        args=("$deploy/remove-instance.sh" --instance-class staging staging)
+        answer=staging
+    fi
+    # Simulate Bash's timeout status for the exact production timeout, without
+    # waiting five minutes. A read without -t can still consume the answer.
+    cat >"$work/timeout.bash" <<'STUB'
+read() {
+    if [[ $* = '-r -t 300 answer' ]]; then
+        return 142
+    fi
+    builtin read "$@"
+}
+STUB
+    refuses 'staging confirmation did not complete' onpty "$answer" env BASH_ENV="$work/timeout.bash" "${args[@]}"
+    flock -n "$CONCH_ETC" true || fail "$operation kept the deployment lock after timeout"
+    [ ! -s "$work/services" ] || fail "$operation changed services after timeout"
+}
+
+teardown_recovery() {
+    rm "$CONCH_ETC/staging.env"
+    mkdir "$CONCH_DATA_ROOT/staging" "$CONCH_DATA_ROOT/staging-other"
+    touch "$work/staging-user"
+    mkdir "$CONCH_SYSTEMD_DIR/conchd@staging.service.d"
+    cp "$deploy/conchd-staging.conf" "$CONCH_SYSTEMD_DIR/conchd@staging.service.d/50-conch-staging.conf"
+    refuses 'malformed' server staging rm staging
+    cp "$work/caddy-production" "$CONCH_CADDYFILE"
+    refuses 'could not rule out a staging key' server staging rm staging
+    sed -i '/^staging-/d' "$CONCH_ETC/livekit-keys"
+    touch "$CONCH_OPT/instances/staging/.unowned"
+    refuses 'unexpected staging path' server staging rm staging
+    rm "$CONCH_OPT/instances/staging/.unowned"
+    [ ! -s "$work/services" ] && [ ! -s "$work/provider" ] || fail "ambiguous recovery made changes"
+    onpty staging "$root/ops/conch-server" --env staging rm staging >"$work/out" ||
+        fail "recovery: $(cat "$work/out")"
+    [[ ! -e $CONCH_DATA_ROOT/staging && ! -e $CONCH_OPT/instances/staging &&
+        ! -e $CONCH_SYSTEMD_DIR/conchd@staging.service.d && ! -e $work/staging-user ]] ||
+        fail "recovery left staging paths"
+    [[ -d $CONCH_DATA_ROOT/staging-other && -L $CONCH_OPT/instances/alpha/current ]] &&
+        cmp -s "$work/caddy-production" "$CONCH_CADDYFILE" &&
+        [[ $(cat "$CONCH_ETC/livekit-keys") = "alpha-01234567: fixture" &&
+            $(cut -d' ' -f1 "$work/records") = $'1\n4\n5' ]] || fail "recovery changed unrelated resources"
+    : >"$work/provider"
+    refuses 'nothing of staging is on this droplet' server staging rm staging
+    [ ! -s "$work/provider" ] || fail "a failed recovery touched DNS"
+}
+
+failed_staging_add_hint() {
+    clear_staging
+    touch "$work/fail-staging-start" "$work/fail-userdel"
+    refuses 'ROLLBACK INCOMPLETE: remove what is left with conch-server --env staging rm staging.' \
+        onpty y "$deploy/add-instance.sh" --instance-class staging staging example.test --release v0.0.1
+    [[ ! -e $CONCH_ETC/staging.env && -e $work/staging-user ]] || fail "fixture did not leave an interrupted add"
+}
+
+staging_release_gate() {
+    make_candidate
+    upgrade_staging
+    local release=$CONCH_OPT/releases/v0.0.2
+    local marker=$release/.installer-class approved
+    [[ $(cat "$marker") = staging && $(stat -c '%u:%a' "$marker") = "$UID:644" ]] ||
+        fail "staging release did not record its installer"
+    approved=$(printf '%s  conchd_v0.0.2_linux_%s\n' "$candidate_executable" "$arch" | sha256sum)
+    approved=${approved%% *}
+    local -a new=(onpty y "$root/ops/conch-server" --env production new beta --release v0.0.2 --port 8103)
+    refuses 'was installed by staging' "${new[@]}"
+    refuses 'was installed by staging' "$deploy/add-instance.sh" beta example.test --release v0.0.2 --dry-run
+    refuses 'does not match the approved candidate SHA-256' "${new[@]}" --candidate-sha256 "$candidate"
+    chmod 0664 "$marker"
+    refuses 'invalid installer class marker' "${new[@]}" --candidate-sha256 "$approved"
+    chmod 0644 "$marker"
+    [ ! -s "$work/provider" ] || fail "candidate refusal reached DNS"
+    printf '6 A beta 203.0.113.7\n7 AAAA beta 2001:db8::7\n' >>"$work/records"
+    printf '\n# Tampered fixture.\n' >>"$release/conchd"
+    refuses 'installed v0.0.2 executable does not match the verified candidate' "${new[@]}" --candidate-sha256 "$approved"
+    cat "$work/candidate-conchd" >"$release/conchd"
+    "${new[@]}" --candidate-sha256 "$approved" >"$work/out" 2>&1 ||
+        fail "production new with an approved staging release: $(cat "$work/out")"
+    [[ $(readlink "$CONCH_OPT/instances/beta/current") = "$release" ]] || fail "new did not pin the approved executable"
+}
+
+staging_ports() {
+    local port
+    for port in 8080 9000 65535; do
+        refuses 'expected a staging operation and its exact arguments' dispatch "new staging example.test --release v0.0.1 --port $port"
+    done
+    for port in 8081 8999; do
+        refuses 'already exists' dispatch "new staging example.test --release v0.0.1 --port $port"
+    done
+}
+
+dns_custody() {
+    local section
+    section=$(sed -n '/^## Same-host staging$/,/^## Staging$/p' "$root/docs/deploy.md")
+    [[ $section = *'with domain-only'* && $section = *'write'*'access to the production zone'* &&
+        $section = *"Record Nick's acceptance of shared DNS"* ]] || fail "same-host DNS custody is incomplete"
 }
 
 backup_pull() {
@@ -485,12 +652,21 @@ case "${1:-}" in
     backup-local) backup_local ;;
     backup-pull) backup_pull ;;
     deployment-evidence) deployment_evidence ;;
+    production-isolation) production_isolation ;;
+    unreadable-staging) unreadable_staging ;;
+    timeout-*) confirmation_timeout "${1#timeout-}" ;;
+    teardown-recovery) teardown_recovery ;;
+    failed-add-hint) failed_staging_add_hint ;;
+    staging-release-gate) staging_release_gate ;;
+    staging-ports) staging_ports ;;
+    dns-custody) dns_custody ;;
     pending-upgrade) pending_upgrade ;;
     '')
         for test in workstation-production workstation-staging host-production host-staging \
             class-add class-remove class-upgrade class-rollback class-backup class-list invalid-class \
             topology-marker topology-domain topology-host topology-default topology-name \
-            pressure-memory pressure-load pressure-missing-rss caps dispatcher teardown-refusal teardown teardown-shared-block host-domain new backup-local backup-pull deployment-evidence pending-upgrade; do
+            pressure-memory pressure-load pressure-missing-rss caps dispatcher teardown-refusal teardown teardown-shared-block host-domain new backup-local backup-pull deployment-evidence pending-upgrade \
+            production-isolation unreadable-staging timeout-add timeout-remove teardown-recovery failed-add-hint staging-release-gate staging-ports dns-custody; do
             "$0" "$test"
             ok "$test"
         done ;;

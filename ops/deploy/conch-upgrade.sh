@@ -280,11 +280,12 @@ repoint() {
     mv -T -- "$pointer.new" "$pointer"
 }
 
-# Use the same instance list for migration and its upgrade/rollback preflight.
+# Use the same class boundary for migration and the pointer/unit preflight.
 list_instances() {
     local listing
     local -n names=$1
-    listing=$(CONCH_ETC=$etc "$here/list-instances.sh" --all-classes --names) || fail "could not list instances"
+    listing=$(CONCH_ETC=$etc "$here/list-instances.sh" --instance-class "$instance_class" --names) ||
+        fail "could not list $instance_class instances"
     if [ -n "$listing" ]; then
         mapfile -t names <<<"$listing"
         validate_names "${names[@]}"
@@ -581,8 +582,8 @@ if [[ -e $opt/current || -L $opt/current ]]; then
 fi
 declare -A from_tags=() to_tags=() executable_shas=() previous=() pending=() backups=() backup_hashes=()
 declare -A schema_before=() schema_after=() health_status=() health_versions=() recorded_schema=()
-# Require a completed cutover before any deployment, even when the legacy
-# link has already been removed. Only selected instances can be changed.
+# Require a completed cutover within the selected class, even when the
+# legacy link has already been removed. Only selected instances can change.
 host_instances=()
 list_instances host_instances
 for i in "${host_instances[@]}"; do
@@ -779,6 +780,8 @@ if [[ -e $release_dir || -L $release_dir ]]; then
 else
     staged_release=$(mktemp -d "$releases_real/.install.XXXXXX")
     install -m 0755 "$work/$asset" "$staged_release/conchd"
+    printf '%s\n' "$instance_class" >"$staged_release/.installer-class"
+    chmod 0644 "$staged_release/.installer-class"
     chmod 0755 "$staged_release"
     mv -T -- "$staged_release" "$release_dir"
     staged_release=""

@@ -116,9 +116,9 @@ func reviewedRecords(git runner, main, scope string, history []reviewCommit, fet
 	}
 	records, err := readRecords(git, main, scope)
 	if targetErr := rejectStagingProductionTargets(records); targetErr != nil {
-		// Contradictory target records must not reach the fallback for a
-		// defective prior directory, which uses names to scope unknown baselines.
-		return nil, targetErr
+		// Reject the current inventory and candidate. For a prior directory,
+		// the fallback scopes unknown baselines to its production names.
+		return nil, evidenceDefect{targetErr}
 	}
 	if err != nil {
 		return nil, err

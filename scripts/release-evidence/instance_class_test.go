@@ -39,16 +39,29 @@ func TestRejectsStagingProductionTargets(t *testing.T) {
 		f.save("mislabelled staging deployment")
 		f.check(t, "identifies the reserved staging instance as a production target")
 	})
-	t.Run("prior seed", func(t *testing.T) {
-		f := newFixture(t, "valid")
-		f.addRecords("valid")
-		d := f.record("baseline", "")
-		d.Tag = seedTag
-		d.Baseline = &schema.ReleaseEvidenceBaselineV1{
-			Instance: "staging", ExecutableSHA256: digest([]byte("fixture")), Time: "2026-12-05T01:00:00Z",
-		}
-		f.writeRecord(1, d)
-		f.save("mislabelled staging seed")
-		f.check(t, "identifies the reserved staging instance as a production target")
-	})
+}
+
+func TestDefectivePriorStagingEvidenceDoesNotAddProductionTargets(t *testing.T) {
+	for _, kind := range []string{"baseline", "deployment"} {
+		t.Run(kind, func(t *testing.T) {
+			f := newFixture(t, "valid")
+			f.addRecords("valid")
+			d := f.record(kind, "")
+			d.Tag = seedTag
+			if kind == "baseline" {
+				d.Baseline = &schema.ReleaseEvidenceBaselineV1{
+					Instance: "staging", ExecutableSHA256: digest([]byte("fixture")), Time: "2026-12-05T01:00:00Z",
+				}
+			} else {
+				d.Deployment = f.candidateDeployment("staging", "").Deployment
+			}
+			f.writeRecord(1, d)
+			f.save("mislabelled staging " + kind + " in prior evidence")
+			out := f.check(t, "")
+			if !strings.Contains(out, "Warning: ignoring defective evidence directory for "+seedTag) ||
+				strings.Contains(out, "Production baseline for staging") {
+				t.Fatalf("defective staging evidence changed production targeting:\n%s", out)
+			}
+		})
+	}
 }

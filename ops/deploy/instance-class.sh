@@ -51,3 +51,21 @@ require_instance_class() {
         return 1
     fi
 }
+
+# A release keeps the class that first installed it. Unmarked releases
+# predate same-host staging. Reject any marker that we cannot trust.
+release_installer_class() {
+    local marker=$1/.installer-class
+    if [[ ! -e $marker && ! -L $marker ]]; then
+        printf 'production\n'
+        return
+    fi
+    [[ -f $marker && ! -L $marker && $(stat -c %u:%a -- "$marker") = "$UID:644" ]] || return 1
+    if cmp -s -- "$marker" <(printf 'staging\n'); then
+        printf 'staging\n'
+    elif cmp -s -- "$marker" <(printf 'production\n'); then
+        printf 'production\n'
+    else
+        return 1
+    fi
+}
