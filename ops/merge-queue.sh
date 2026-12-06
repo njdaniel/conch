@@ -73,6 +73,8 @@
 # Fails closed: a gh read that fails all three attempts or a jq error stops the
 # run with a message, and never merges. Exit 0 when the queue was processed (PRs
 # that failed are reported, not an error), 1 on an error, 2 on bad usage.
+# Keep jq variables literal.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 LABEL=merge-queue
@@ -122,7 +124,7 @@ read -r -a read_delays <<<"$read_backoff"
 ((${#read_delays[@]} > 0)) || die "MQ_READ_BACKOFF has no delays"
 for delay in "${read_delays[@]}"; do num "$delay"; done
 command -v gh >/dev/null || die "gh is not installed"
-command -v jq >/dev/null || die "jq is not installed"
+command -v "${JQ:-jq}" >/dev/null || die "jq is not installed"
 
 # Read-only gh calls get three attempts; writes deliberately never use this.
 gh_read() {
@@ -139,7 +141,7 @@ gh_read() {
 
 repo=${CONCH_REPO:-}
 if [[ -z $repo ]]; then
-    repo=$(gh_read repo view --json nameWithOwner | jq -er .nameWithOwner) || die "cannot determine the repository (set CONCH_REPO)"
+    repo=$(gh_read repo view --json nameWithOwner | "${JQ:-jq}" -er .nameWithOwner) || die "cannot determine the repository (set CONCH_REPO)"
 fi
 [[ $repo =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || die "bad repository name: $repo"
 
@@ -151,11 +153,11 @@ gh_read api "repos/$repo/labels/$LABEL" >/dev/null 2>&1 || die "label '$LABEL' d
 
 # The required checks of main's protection. An empty set would let anything pass.
 protection=$(gh_read api "repos/$repo/branches/$BASE/protection/required_status_checks") || die "cannot read the required checks of $BASE"
-required=$(jq -ce '[(.contexts // [])[], ((.checks // [])[] | .context)] | unique | if all(type == "string") then . else error("bad context") end' <<<"$protection") || die "cannot parse the required checks"
-[[ $(jq length <<<"$required") -gt 0 ]] || die "$BASE has no required checks; refusing to merge anything"
+required=$("${JQ:-jq}" -ce '[(.contexts // [])[], ((.checks // [])[] | .context)] | unique | if all(type == "string") then . else error("bad context") end' <<<"$protection") || die "cannot parse the required checks"
+[[ $("${JQ:-jq}" length <<<"$required") -gt 0 ]] || die "$BASE has no required checks; refusing to merge anything"
 
 prs=$(gh_read pr list --repo "$repo" --base "$BASE" --label "$LABEL" --state open --limit 200 --json number,headRefOid) || die "cannot list the queue"
-jq -e 'type == "array" and all(.[]; (.number | type == "number") and (.headRefOid | type == "string"))' <<<"$prs" >/dev/null || die "unexpected pr list output"
+"${JQ:-jq}" -e 'type == "array" and all(.[]; (.number | type == "number") and (.headRefOid | type == "string"))' <<<"$prs" >/dev/null || die "unexpected pr list output"
 
 # read_timeline N: sets the queue label time, latest push time, and whether
 # the PR ever carried approval-path from the same paginated read.
@@ -163,7 +165,7 @@ timeline_label_time="" timeline_push_time="" timeline_ap=""
 read_timeline() {
     local n=$1 tl line
     tl=$(gh_read api --paginate "repos/$repo/issues/$n/timeline") || die "cannot read the timeline of #$n"
-    line=$(jq -ers --arg l "$LABEL" --arg ap "$AP_LABEL" '
+    line=$("${JQ:-jq}" -ers --arg l "$LABEL" --arg ap "$AP_LABEL" '
         if length == 0 then error("no timeline pages") else . end
         | [.[] | if type == "array" then .[] else error("bad timeline page") end
            | if (.event | type) != "string" then error("bad timeline event")
@@ -185,9 +187,9 @@ read_timeline() {
 # latest commit or force-push event). Queue order: oldest label first.
 declare -A label_time=() push_time=() list_head=() ap_seen=()
 order=""
-for n in $(jq -r '.[].number' <<<"$prs"); do
+for n in $("${JQ:-jq}" -r '.[].number' <<<"$prs"); do
     is_num "$n" || die "bad PR number in the list: $n"
-    h=$(jq -er --argjson n "$n" '.[] | select(.number == $n) | .headRefOid' <<<"$prs") || die "cannot read the head of #$n"
+    h=$("${JQ:-jq}" -er --argjson n "$n" '.[] | select(.number == $n) | .headRefOid' <<<"$prs") || die "cannot read the head of #$n"
     is_sha "$h" || die "no usable head SHA for #$n"
     list_head[$n]=$h
     read_timeline "$n"
@@ -209,7 +211,7 @@ v_state="" v_base="" v_head="" v_mq="" v_ap=""
 view_pr() {
     local raw line
     raw=$(gh_read pr view "$1" --repo "$repo" --json state,baseRefName,headRefOid,labels) || die "cannot read #$1"
-    line=$(jq -er --arg m "$LABEL" --arg a "$AP_LABEL" '
+    line=$("${JQ:-jq}" -er --arg m "$LABEL" --arg a "$AP_LABEL" '
         (.labels | if type == "array" then map(.name) else error("labels") end) as $l
         | [.state, .baseRefName, .headRefOid, ($l | index($m) != null), ($l | index($a) != null)] | map(tostring) | join(" ")' <<<"$raw") || die "unexpected pr view output for #$1"
     read -r v_state v_base v_head v_mq v_ap <<<"$line"
@@ -227,13 +229,13 @@ view_pr() {
 # behind_by N SHA: how far SHA is behind main, validated as a number.
 behind=""
 get_behind() {
-    behind=$(gh_read api "repos/$repo/compare/$BASE...$2" | jq -er '.behind_by | if type == "number" then tostring else error("behind_by") end') || die "cannot compare #$1 with $BASE"
+    behind=$(gh_read api "repos/$repo/compare/$BASE...$2" | "${JQ:-jq}" -er '.behind_by | if type == "number" then tostring else error("behind_by") end') || die "cannot compare #$1 with $BASE"
     is_num "$behind" || die "bad behind_by for #$1: $behind"
 }
 
 main_tip=""
 get_main_tip() {
-    main_tip=$(gh_read api "repos/$repo/branches/$BASE" | jq -er .commit.sha) || die "cannot read the tip of $BASE"
+    main_tip=$(gh_read api "repos/$repo/branches/$BASE" | "${JQ:-jq}" -er .commit.sha) || die "cannot read the tip of $BASE"
     is_sha "$main_tip" || die "bad tip of $BASE: $main_tip"
 }
 
@@ -256,7 +258,7 @@ check_verdict() {
     # The API defaults to the latest attempt of each job; filter=all lists the
     # earlier attempts too, so a re-run's pass does not hide a failure.
     runs=$(gh_read api --paginate "repos/$repo/commits/$1/check-runs?filter=all") || die "cannot read the checks at ${1:0:12}"
-    line=$(jq -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" --arg metadata "$PR_METADATA_CHECKS" --arg pr "${2:-}" '
+    line=$("${JQ:-jq}" -rs --argjson req "$required" --arg excluded "$GATE_EXCLUDED" --arg metadata "$PR_METADATA_CHECKS" --arg pr "${2:-}" '
         def clean: gsub("[`@\n\r\t|]"; " ") | .[0:120];
         ($excluded | split(" ")) as $excluded_names
         | ($metadata | split(" ")) as $metadata_names
@@ -318,7 +320,7 @@ dogfood_reason() { # dogfood_reason SHA
 dogfood_verdict() {
     local sha=$1 runs result
     runs=$(gh_read api --paginate "repos/$repo/commits/$sha/check-runs") || die "cannot read dogfood-check at ${sha:0:12}"
-    result=$(jq -er -rs '
+    result=$("${JQ:-jq}" -er -rs '
         [.[] | (.check_runs | if type == "array" then .[] else error("check_runs") end)
              | if (.name | type) == "string" and (.status | type) == "string" then . else error("run") end] as $runs
         | if any($runs[]; .name == "dogfood-check" and .status == "completed" and .conclusion == "success" and .app.id == 15368)
@@ -432,7 +434,7 @@ update_branch() {
     get_main_tip
     tip2=$main_tip
     commit=$(gh_read api "repos/$repo/commits/$new_sha") || die "cannot read the new head ${new_sha:0:12} of #$n"
-    if jq -e --arg old "$sha" --arg t1 "$tip1" --arg t2 "$tip2" '
+    if "${JQ:-jq}" -e --arg old "$sha" --arg t1 "$tip1" --arg t2 "$tip2" '
         (.parents | map(.sha)) as $p
         | .committer.login == "web-flow" and .commit.verification.verified == true
         and ($p | length) == 2 and ($p | index($old) != null) and (($p | index($t1) != null) or ($p | index($t2) != null))' <<<"$commit" >/dev/null; then
@@ -452,7 +454,7 @@ fresh() {
         return 0
     fi
     commit=$(gh_read api "repos/$repo/commits/$sha") || die "cannot read the head commit of #$n"
-    cd=$(jq -er '.commit.committer.date' <<<"$commit") || die "cannot read the head commit date of #$n"
+    cd=$("${JQ:-jq}" -er '.commit.committer.date' <<<"$commit") || die "cannot read the head commit date of #$n"
     is_time "$cd" || die "unexpected commit date for #$n: $cd"
     newest=${push_time[$n]}
     [[ $cd > $newest ]] && newest=$cd
@@ -460,7 +462,7 @@ fresh() {
     # suite on the head was created when GitHub saw the push, which the pusher
     # cannot set. Runner start times are not push times.
     suites=$(gh_read api --paginate "repos/$repo/commits/$sha/check-suites") || die "cannot read the check suites at ${sha:0:12}"
-    created=$(jq -rs '[.[] | (.check_suites | if type == "array" then .[] else error("check_suites") end) | .created_at | select(. != null)] | min // ""' <<<"$suites") || die "cannot read check suite creation times of #$n"
+    created=$("${JQ:-jq}" -rs '[.[] | (.check_suites | if type == "array" then .[] else error("check_suites") end) | .created_at | select(. != null)] | min // ""' <<<"$suites") || die "cannot read check suite creation times of #$n"
     if [[ -z $created ]]; then
         verdict=fail
         reason="No check suite exists on ${sha:0:12}, so the time it was pushed cannot be shown to precede the label. Re-add the label once CI has created a check suite."

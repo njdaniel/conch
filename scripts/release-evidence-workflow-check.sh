@@ -15,7 +15,7 @@ check() {
     fi
     # Shell and GitHub expressions are intentional jq string literals.
     # shellcheck disable=SC2016
-    errors=$(jq -r '
+    errors=$("${JQ:-jq}" -r '
         def require($condition; $message): if $condition then empty else $message end;
         def safe_runner:
             .["runs-on"] == "ubuntu-latest" and
