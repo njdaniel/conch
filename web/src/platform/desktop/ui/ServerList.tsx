@@ -201,7 +201,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
                 ) : (
                   <p>
                     <a href={releasesPage} target="_blank" rel="noopener noreferrer">
-                      Update the app
+                      Get the app release that matches this server
                     </a>{' '}
                     to sign in.
                   </p>

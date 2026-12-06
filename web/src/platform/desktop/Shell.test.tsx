@@ -623,7 +623,7 @@ describe('server compatibility (issue #946)', () => {
     render(<DesktopShell>{child}</DesktopShell>);
     const row = within(await screen.findByRole('listitem'));
     expect(row.getByRole('alert').textContent).toBe('This app (1.2.3) hasn’t been tested with this server version (v9.9.9).');
-    const update = row.getByRole('link', { name: 'Update the app' });
+    const update = row.getByRole('link', { name: 'Get the app release that matches this server' });
     expect(update.getAttribute('href')).toBe('https://github.com/njdaniel/conch/releases');
     expect(update.getAttribute('target')).toBe('_blank');
     expect(row.getByText('If you have a saved sign-in, you’re still signed in, waiting for a compatible version.')).toBeTruthy();
@@ -649,8 +649,11 @@ describe('server compatibility (issue #946)', () => {
     const row = within(first);
     expect(row.getByRole('alert').textContent).toBe('This app (0.0.0-dev+123abcd) hasn’t been tested with this server version (v9.9.9).');
     expect(row.getByText(/This is a test build.*build\/compat\.json is missing/)).toBeTruthy();
-    expect(row.queryByRole('link', { name: 'Update the app' })).toBeNull();
+    expect(row.queryByRole('link', { name: 'Get the app release that matches this server' })).toBeNull();
     expect(row.queryByText(/signed in, waiting for a compatible version/)).toBeNull();
+    // Review of #2584: the row Nick saw had no bound account; it never says
+    // "not signed in yet" while paused.
+    expect(row.queryByText('not signed in yet')).toBeNull();
     const disclosure = screen.getByText('Add a server or open an invite').closest('details');
     expect(disclosure?.open).toBe(false);
   });
@@ -662,13 +665,14 @@ describe('server compatibility (issue #946)', () => {
   });
 
   it('says a server that did not answer could not be checked, and Check again asks main to recheck it', async () => {
-    const current = on({ state: 'unreachable' });
+    // A release version, so the no-link assertion below can fail.
+    const current = on({ state: 'unreachable', desktop: '1.2.3' });
     const storageRetry = vi.fn(() => Promise.resolve(current));
     install({ profiles: () => Promise.resolve(current), storageRetry });
     render(<DesktopShell>{child}</DesktopShell>);
     const row = within(await screen.findByRole('listitem'));
     expect(row.getByRole('alert').textContent).toMatch(/could not be read because it did not answer/);
-    expect(row.queryByRole('link', { name: 'Update the app' })).toBeNull();
+    expect(row.queryByRole('link', { name: 'Get the app release that matches this server' })).toBeNull();
     expect(screen.queryByText('the client')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => {

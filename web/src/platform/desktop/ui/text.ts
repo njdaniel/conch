@@ -180,8 +180,8 @@ export const isTestBuild = (desktop: string): boolean => desktop === '0.0.0' || 
 
 export const testBuildNextStep = (server: string | null): string =>
   server === null
-    ? 'This is a test build. Check the server version and the tested list in build/compat.json.'
-    : 'This is a test build. Its build/compat.json is missing this server version. Use a compatible build.';
+    ? 'This is a test build. Check the server version and the tested list in desktop/build/compat.json.'
+    : 'This is a test build. Its desktop/build/compat.json is missing this server version. Use a compatible build.';
 
 // This link uses the desktop's external-link handler when clicked. The page
 // loads no resources from the release site.

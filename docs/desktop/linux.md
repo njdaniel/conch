@@ -315,10 +315,11 @@ when your screen locks on this desktop. The settings list says so. Mute by hand.
 has no screen-share service, or when you are on X11. Log in to a Wayland
 session. The settings list says which.
 
-**"This server's version (...) has not been tested with this app (...)."**
-The app signs in only to server versions it
-was tested with. Use the server release that matches the app. Ask the server's
-operator.
+**"This app (...) hasn't been tested with this server version (...)."**
+The app signs in only to server versions it was tested with. Get the app
+release that matches the server (the link on the server's row opens the
+releases page), or ask the server's operator to upgrade the server to the
+app's release. A saved sign-in is kept, sealed, until the versions match.
 
 **A private certificate authority.** If your server uses one, install it on this
 computer. See "Private CA" in [desktop/README.md](../../desktop/README.md).

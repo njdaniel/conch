@@ -15,4 +15,4 @@ The renderer receives the profile’s account name, which can persist after sign
 | Test build, after | [Desktop](desktop-compatibility/after-desktop.png) | [Minimum](desktop-compatibility/after-minimum.png) |
 | Release build copy, after | [Desktop](desktop-compatibility/after-desktop-release.png) | [Minimum](desktop-compatibility/after-minimum-release.png) |
 
-Playwright Chromium rendered the production desktop web assets with the same desktop-bridge fixture before and after. Electron startup in this sandbox fails when Chromium tries to open a Unix socket. The captures cover renderer layout and copy, and the release capture uses a release-version value in the fixture.
+Playwright Chromium rendered the production desktop web assets with the same desktop-bridge fixture before and after. The captures cover renderer layout and copy, and the release capture uses a release-version value in the fixture.
