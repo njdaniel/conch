@@ -1904,6 +1904,32 @@ describe('the watch view', () => {
       expect(nine.screen.isSubscribed).toBe(false);
     });
 
+    it("judges each share afresh: a publisher's new share with a preview layer previews again", async () => {
+      const told = vi.fn();
+      sharer('p8', withoutPreview);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, { ...events, onPreviewUnavailable: told });
+      room.setPreviews?.(new Set([8]));
+      expect(told.mock.calls).toEqual([[8, true]]);
+      // The panel previews them no more, and they share again from a client
+      // with the preview layer: the new publication is judged as it arrives.
+      room.setPreviews?.(new Set());
+      const fresh = remotePub('screen_share');
+      fresh.trackInfo = { codecs: [{ layers: withPreview }], layers: [] };
+      const p8 = { identity: 'p8', trackPublications: new Map([['c', fresh]]) };
+      state.remote.set('p8', p8);
+      state.handlers.get('tp')?.(fresh, p8);
+      expect(told.mock.calls).toEqual([[8, true], [8, false]]);
+      room.setPreviews?.(new Set([8]));
+      expect([fresh.isSubscribed, fresh.videoQuality]).toEqual([true, 0]);
+      // A second share without one is told again.
+      const older = remotePub('screen_share');
+      older.trackInfo = { codecs: [{ layers: withoutPreview }], layers: [] };
+      p8.trackPublications = new Map([['d', older]]);
+      state.handlers.get('tp')?.(older, p8);
+      expect(told.mock.calls).toEqual([[8, true], [8, false], [8, true]]);
+    });
+
     it('does not preview a stream without a preview layer, and says so once', async () => {
       const told = vi.fn();
       const old = sharer('p8', withoutPreview);
@@ -1951,16 +1977,22 @@ describe('the watch view', () => {
       room.setPreviews?.(new Set([8]));
       const el = document.createElement('video');
       room.attachPreview?.(8, el);
-      const picture = { source: 'screen_share', kind: 'video', sid: eight.screen.trackSid, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() };
+      vi.stubGlobal('MediaStream', class { constructor(readonly tracks: unknown[]) {} getTracks() { return this.tracks; } });
+      const mediaStreamTrack = { kind: 'video' };
+      const picture = { source: 'screen_share', kind: 'video', sid: eight.screen.trackSid, mediaStreamTrack, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() };
       state.handlers.get('ts')?.(picture, eight.screen, { identity: 'p8' });
-      expect(picture.attach.mock.calls).toEqual([[el]]);
+      // Played into the element, muted, but not through the SDK's attach,
+      // whose sizing of the element would raise the layer (previewLayer.test.ts).
+      expect(picture.attach).not.toHaveBeenCalled();
+      expect((el.srcObject as unknown as { tracks: unknown[] }).tracks).toEqual([mediaStreamTrack]);
+      expect(el.muted).toBe(true);
       // Its sound is not wanted: were it to arrive, it is let go, unplayed.
       const sound = { source: 'screen_share_audio', kind: 'audio', sid: eight.sound.trackSid, attach: vi.fn(), detach: vi.fn() };
       state.handlers.get('ts')?.(sound, eight.sound, { identity: 'p8' });
       expect(sound.attach).not.toHaveBeenCalled();
       expect(eight.sound.isSubscribed).toBe(false);
       room.attachPreview?.(8, null);
-      expect(picture.detach.mock.calls).toEqual([[el]]);
+      expect(el.srcObject).toBeNull();
     });
   });
 
@@ -2471,7 +2503,9 @@ describe('sharing a screen', () => {
     // stream tiles' previews go on through it.
     { name: '2 encodings, 720p to Source', rids: ['q', 'h'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(100_000, 5, 12, 'q'), q(18_000_000, 60, 1, 'h')] },
     { name: '3 encodings, 720p to Source', rids: ['q', 'h', 'f'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(100_000, 5, 12, 'q'), q(2_000_000, 30, 3, 'h'), q(18_000_000, 60, 1, 'f')] },
-    { name: '3 encodings, Source to 720p', rids: ['q', 'h', 'f'], from: { resolution: 'source', frameRate: 60 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 4, 'q'), q(6_000_000, 30, 1, 'h'), q(6_000_000, 30, 1, 'f')] },
+    // The middle encoding keeps the 720p layer's rate, not a copy of the top
+    // (senderLayers, issue #2556).
+    { name: '3 encodings, Source to 720p', rids: ['q', 'h', 'f'], from: { resolution: 'source', frameRate: 60 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 4, 'q'), q(2_000_000, 30, 1, 'h'), q(6_000_000, 30, 1, 'f')] },
     { name: '2 encodings, 1080p to 720p', rids: ['q', 'h'], from: { resolution: '1080p', frameRate: 30 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 4, 'q'), q(6_000_000, 30, 1, 'h')] },
   ] as const)('puts the chosen top on the highest encoding: $name', async ({ rids, from, to, want }) => {
     state.captured = { width: 3840, height: 2160, frameRate: 60 };
@@ -2483,6 +2517,24 @@ describe('sharing a screen', () => {
     const encodings = state.screenTracks[0]?.sender?.parameters.encodings;
     // The capture is 4K until constrained; its size follows the constraint.
     expect(encodings).toEqual(want);
+  });
+
+  // Issue #2556: a window shared at 1080p, published with the preview layer
+  // beneath it, that shrinks below the 480 px LiveKit layers from. Its
+  // bottom encoding stays the preview layer's size and rate, not a second
+  // copy of the top.
+  it('keeps the bottom encoding at the preview layer when the capture shrinks below 480 px', async () => {
+    state.rids = ['q', 'h'];
+    const room = await connected();
+    await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+    await room.publishScreen();
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    state.ignoreConstraints = true;
+    track.settings = { width: 400, height: 300, frameRate: 30 };
+    await room.setShareQuality({ resolution: '720p', frameRate: 30 });
+    expect(track.sender?.parameters.encodings).toEqual([q(100_000, 5, 400 / 240, 'q'), q(2_000_000, 30, 1, 'h')]);
+    await room.close();
   });
 
   it('holds the chosen cap at publish when the picker returns a larger capture than asked', async () => {

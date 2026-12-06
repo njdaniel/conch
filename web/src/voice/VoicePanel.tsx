@@ -264,10 +264,11 @@ export function VoicePanel({
   // voice-multi-share.md §7.6): the first maxPreviews in the streams' order,
   // moving on a wide window, a slow still on a phone, none under the
   // browser's data saver or for a publisher without a preview layer. A phone
-  // watching a stream previews nothing: the stream fills its stage, and its
-  // switcher is the way to another.
+  // watching a stream previews nothing, whether or not it is on the stage
+  // (Back to grid ends the focus, not the watch): the switcher is the way to
+  // another.
   const saveData = useDataSaver();
-  const previewing = previewed(streams.map((s) => s.principal), state.watched, viewer, previewMode(narrow, saveData || (narrow && state.focusedShare !== null)), state.previewUnavailable);
+  const previewing = previewed(streams.map((s) => s.principal), state.watched, viewer, previewMode(narrow, saveData || (narrow && state.watched.size > 0)), state.previewUnavailable);
   // Watched shares that ended (issue #591, F15): their names by publisher, the
   // previous watch set, and the note that a stream stopped, said for stoppedFor.
   const watchedNames = useRef(new Map<number, string>());

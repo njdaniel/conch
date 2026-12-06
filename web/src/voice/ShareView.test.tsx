@@ -380,6 +380,39 @@ describe('live previews', () => {
     expect(within(tile('bea')).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
   });
 
+  // Review of #2556: the preview's subscription is kept on Watch, so its
+  // picture arrives no second time; a share without sound tells nothing more.
+  it('shows the picture of a silent stream watched from its preview at once, not a wait for it', async () => {
+    const t = await joined(presence(8, false));
+    act(() => { t.room.events?.onStreamTracks(8, { video: true, audio: false }); });
+    fireEvent.click(within(tile('bea')).getByRole('button', { name: 'Watch stream' }));
+    expect(t.client.snapshot().streamTracks.get(8)).toEqual({ video: true, audio: false });
+    expect(within(streamView('bea')).queryByText('Waiting for the picture')).toBeNull();
+  });
+
+  it('waits for the picture of a stream watched before its preview had one', async () => {
+    const t = await joined(presence(8, false));
+    fireEvent.click(within(tile('bea')).getByRole('button', { name: 'Watch stream' }));
+    expect(t.client.snapshot().streamTracks.has(8)).toBe(false);
+    expect(within(streamView('bea')).getByText('Waiting for the picture')).toBeTruthy();
+  });
+
+  // A phone watching a stream previews nothing, on the stage or back on the
+  // grid: Back to grid ends the focus, not the watch.
+  it('on a phone, previews nothing while a stream is watched, Back to grid included', async () => {
+    windowOf(true);
+    const t = await joined(twoSharing());
+    expect(t.room.previews.at(-1)).toEqual([8, 9]);
+    fireEvent.click(within(tile('carol')).getByRole('button', { name: 'Watch stream' }));
+    expect(t.client.snapshot().focusedShare).toBe(9);
+    expect(t.room.previews.at(-1)).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to grid' }));
+    expect(t.client.snapshot().focusedShare).toBeNull();
+    expect(t.client.snapshot().watched).toEqual(new Set([9]));
+    expect(t.room.previews.at(-1)).toEqual([]);
+    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+  });
+
   it("says a preview's picture has arrived, and forgets it when the preview stops", async () => {
     const t = await joined(twoSharing());
     expect(within(tile('bea')).getByText('Starting preview')).toBeTruthy();

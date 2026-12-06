@@ -93,6 +93,7 @@ afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Reflect.deleteProperty(document, 'visibilityState');
 });
 
@@ -136,6 +137,33 @@ describe('the stream tile', () => {
     setHidden(false);
     expect([...t.running]).toEqual([8]);
     expect(t.calls).toEqual(['start 8', 'stop 8', 'start 8']);
+  });
+
+  it('keeps the last decoded frame on its canvas when it stops, so the tile does not go black', () => {
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    const t = fakeClient();
+    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview picture onWatch={() => undefined} />);
+    const tile = screen.getByRole('region', { name: "bea's stream" });
+    const video = within(tile).getByLabelText<HTMLVideoElement>("Preview of bea's screen");
+    const canvas = tile.querySelector('canvas');
+    expect(canvas?.classList.contains('empty')).toBe(true);
+    Object.defineProperty(video, 'videoWidth', { configurable: true, value: 320 });
+    Object.defineProperty(video, 'videoHeight', { configurable: true, value: 180 });
+    setHidden(true);
+    expect(drawImage).toHaveBeenCalledWith(video, 0, 0);
+    expect([canvas?.width, canvas?.height]).toEqual([320, 180]);
+    expect(canvas?.classList.contains('empty')).toBe(false);
+  });
+
+  it('keeps nothing from a preview that never decoded a frame', () => {
+    const drawImage = vi.fn();
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+    const t = fakeClient();
+    render(<StreamPreview client={t.client} principal={8} name="bea" quality={null} preview onWatch={() => undefined} />);
+    setHidden(true);
+    expect(drawImage).not.toHaveBeenCalled();
+    expect(screen.getByRole('region', { name: "bea's stream" }).querySelector('canvas')?.classList.contains('empty')).toBe(true);
   });
 
   it('starts only once on screen, and stops when scrolled away', () => {

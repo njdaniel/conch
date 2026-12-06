@@ -6,7 +6,7 @@
 // costs is measured here, against the budget §7.6 writes down.
 import type { Browser, Locator, Page } from '@playwright/test';
 import { expect, test } from './fixtures';
-import { enter, inbound, joinVoice, leave, type Someone } from './people';
+import { enter, joinVoice, leave, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from './voice-world';
 
 const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
@@ -31,13 +31,69 @@ async function expectMoving(video: Locator): Promise<void> {
   await expect.poll(async () => (await shownFrames(video)).frames, { timeout: 15_000 }).toBeGreaterThan(shown);
 }
 
-// previewKbps is the received bitrate of each small inbound picture (the
-// previews: at most 320 px wide), over a few seconds.
-async function previewKbps(page: Page, seconds = 5): Promise<number[]> {
-  const read = async () => ((await inbound(page, { perTrack: true })).tracks ?? []).filter((t) => t.kind === 'video' && t.width > 0 && t.width <= 320);
-  const before = new Map((await read()).map((t) => [t.id, t.bytes]));
+// Received is what the page takes in, track by track (each inbound RTP
+// stream under the id of the track it plays), and which of those tracks are
+// whose: the voices the SDK plays from elements of its own under <body>, the
+// previews' pictures, each in its tile's element.
+interface Received {
+  readonly voices: string[];
+  readonly previews: string[];
+  readonly tracks: { readonly id: string; readonly kind: string; readonly bytes: number; readonly width: number }[];
+}
+function received(page: Page): Promise<Received> {
+  return page.evaluate(async () => {
+    const ids = (els: Iterable<HTMLMediaElement>) => [...els].flatMap((el) => (el.srcObject instanceof MediaStream ? el.srcObject.getTracks().map((t) => t.id) : []));
+    const tracks: { id: string; kind: string; bytes: number; width: number }[] = [];
+    for (const pc of (window as unknown as { __pcs?: RTCPeerConnection[] }).__pcs ?? []) {
+      if (pc.signalingState === 'closed') continue;
+      (await pc.getStats()).forEach((r: { type: string; kind?: string; trackIdentifier?: string; bytesReceived?: number; frameWidth?: number }) => {
+        if (r.type !== 'inbound-rtp' || r.trackIdentifier === undefined) return;
+        tracks.push({ id: r.trackIdentifier, kind: r.kind ?? '?', bytes: r.bytesReceived ?? 0, width: r.frameWidth ?? 0 });
+      });
+    }
+    return {
+      voices: ids(document.querySelectorAll<HTMLAudioElement>('body > audio')),
+      previews: ids(document.querySelectorAll<HTMLVideoElement>('video[aria-label^="Preview of "]')),
+      tracks,
+    };
+  });
+}
+
+// expectVoicesAlone is the page receiving the two voices (alice's and bob's
+// microphones, each played) and no other sound: no share's.
+async function expectVoicesAlone(page: Page): Promise<string[]> {
+  await expect.poll(async () => (await received(page)).voices.length, { timeout: 30_000, message: "alice's and bob's microphones are played" }).toBe(2);
+  const now = await received(page);
+  const others = now.tracks.filter((t) => t.kind === 'audio' && !now.voices.includes(t.id));
+  expect(others, 'no sound received but the two voices: no share sound before Watch').toEqual([]);
+  return now.voices;
+}
+
+// previewKbps is each preview's received bitrate over a few seconds, read
+// from the RTP stream of the very track its tile plays.
+async function previewKbps(page: Page, seconds = 5): Promise<{ readonly kbps: number; readonly width: number }[]> {
+  const before = await received(page);
   await page.waitForTimeout(seconds * 1000);
-  return (await read()).filter((t) => before.has(t.id)).map((t) => ((t.bytes - (before.get(t.id) ?? 0)) * 8) / 1000 / seconds);
+  const after = await received(page);
+  return before.previews.map((id) => {
+    const was = before.tracks.find((t) => t.id === id);
+    const now = after.tracks.find((t) => t.id === id);
+    if (was === undefined || now === undefined) throw new Error(`no RTP stream for the preview track ${id}`);
+    return { kbps: ((now.bytes - was.bytes) * 8) / 1000 / seconds, width: now.width };
+  });
+}
+
+// expectSounding is a watched stream's sound arriving: its element playing,
+// its clock moving, and the page receiving a sound that is neither voice.
+async function expectSounding(page: Page, stream: Locator, voices: readonly string[]): Promise<void> {
+  const audio = stream.locator('audio');
+  await expect(audio).toHaveCount(1);
+  await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => !a.paused && a.readyState >= 2 && a.srcObject instanceof MediaStream && a.srcObject.getAudioTracks().length > 0), { timeout: 20_000 }).toBe(true);
+  const clock = await audio.evaluate((a: HTMLAudioElement) => a.currentTime);
+  await expect.poll(() => audio.evaluate((a: HTMLAudioElement) => a.currentTime), { timeout: 15_000, message: "the share sound's clock advances" }).toBeGreaterThan(clock);
+  const share = async () => (await received(page)).tracks.filter((t) => t.kind === 'audio' && !voices.includes(t.id)).reduce((sum, t) => sum + t.bytes, 0);
+  const bytes = await share();
+  await expect.poll(share, { timeout: 15_000, message: 'share sound is received' }).toBeGreaterThan(bytes);
 }
 
 test.describe('live stream previews', () => {
@@ -76,6 +132,8 @@ test.describe('live stream previews', () => {
       await joinVoice(a, 'Join voice');
       await joinVoice(b, 'Join voice');
       await joinVoice(c, 'Watch only');
+      // The two voices, and nothing else, before anyone shares.
+      const voices = await expectVoicesAlone(c.page);
       await share(a);
       await share(b);
 
@@ -90,16 +148,22 @@ test.describe('live stream previews', () => {
         await expect(preview).toHaveJSProperty('muted', true);
       }
       await expect(c.page.locator('.call-share audio')).toHaveCount(0);
-      // The page receives two sounds, alice's and bob's microphones, and no
-      // share sound besides.
-      const sounds = ((await inbound(c.page, { perTrack: true })).tracks ?? []).filter((t) => t.kind === 'audio');
-      expect(sounds.length, 'no share sound before Watch').toBeLessThanOrEqual(2);
+      // Both shares carry sound: the page still receives the same two voices
+      // and no other sound.
+      expect(await expectVoicesAlone(c.page)).toEqual(voices);
 
-      // Measured: each preview within its budget.
+      // Measured: each preview, on its own track, flowing and within its
+      // budget, at the preview layer's size.
       const rates = await previewKbps(c.page);
-      test.info().annotations.push({ type: 'preview kbps', description: rates.map((r) => r.toFixed(0)).join(', ') });
+      test.info().annotations.push({ type: 'preview kbps', description: rates.map((r) => r.kbps.toFixed(0)).join(', ') });
       expect(rates).toHaveLength(2);
-      for (const rate of rates) expect(rate).toBeLessThanOrEqual(previewBudgetKbps);
+      for (const { kbps, width } of rates) {
+        expect(kbps, 'the preview is received').toBeGreaterThan(0);
+        expect(kbps).toBeLessThanOrEqual(previewBudgetKbps);
+        expect(width).toBeLessThanOrEqual(320);
+      }
+      // Still no share sound after the measurement.
+      expect(await expectVoicesAlone(c.page)).toEqual(voices);
 
       // Watch stream: bob is on the stage, his tile marked as watched, with
       // his sound; alice's preview goes on.
@@ -108,7 +172,7 @@ test.describe('live stream previews', () => {
       await expect(call).toContainText("Watching bob's screen");
       await expect(tile(c.page, 'bob')).toHaveClass(/main/);
       await expect(tile(c.page, 'bob')).toContainText('Watching');
-      await expect(tile(c.page, 'bob').locator('audio')).toHaveCount(1);
+      await expectSounding(c.page, tile(c.page, 'bob'), voices);
       await expectMoving(tile(c.page, 'bob').getByLabel("bob's screen", { exact: true }));
       await expect(tile(c.page, 'alice')).toHaveClass(/in-strip/);
       await expectMoving(tile(c.page, 'alice').getByLabel("Preview of alice's screen"));

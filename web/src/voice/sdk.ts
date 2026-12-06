@@ -110,12 +110,14 @@ import {
   getLogger,
   supportsAudioOutputSelection,
   type AudioCaptureOptions,
+  type ElementInfo,
   type LocalTrack,
   type LocalTrackPublication,
   type Participant,
   type RemoteParticipant,
   type RemoteTrack,
   type RemoteTrackPublication,
+  type RemoteVideoTrack,
   type RoomConnectOptions,
   type RoomOptions,
   type ScreenShareCaptureOptions,
@@ -621,6 +623,26 @@ export function shareEncodings(captured: CapturedVideo, quality: ShareQuality = 
   return { top: { width, height, maxBitrate, maxFramerate: fps }, lower };
 }
 
+// senderLayers is what each of a published share's encodings carries,
+// smallest first, once the share has been published with count of them
+// (LiveKit fixes the number at publish time, from the capture then): the top
+// last; beneath it, the preview layer at the bottom and 720p between, each
+// fitted to the top and never above it. A capture that has since shrunk
+// below the size LiveKit layers from keeps its layers in place, the preview
+// still the preview's size and rate, not a copy of the top (issue #2556).
+export function senderLayers(top: ShareLayer, count: number): readonly ShareLayer[] {
+  if (count <= 1) return [top];
+  const under = [sharePreview, ...shareLower];
+  const layers: ShareLayer[] = [];
+  for (let i = 0; i < count - 1; i++) {
+    const layer = under[Math.min(i, under.length - 1)] ?? sharePreview;
+    const [width, height] = fitBox(top.width, top.height, layer.width, layer.height);
+    layers.push({ width, height, maxBitrate: Math.min(layer.maxBitrate, top.maxBitrate), maxFramerate: Math.min(layer.maxFramerate, top.maxFramerate) });
+  }
+  layers.push(top);
+  return layers;
+}
+
 // shareEstimateMbps is about what a share at this quality sends up, in Mbps:
 // the top layer's bitrate row and the lower layers beneath it, as
 // shareEncodings builds them for a capture at the size asked, summed as in
@@ -985,6 +1007,44 @@ function layersOf(pub: RemoteTrackPublication): readonly Layer[] | undefined {
   return info.layers;
 }
 
+// The size a preview's element reports to adaptive stream (issue #2556):
+// smaller than any layer, so whatever the tile's size the server sends the
+// lowest, the preview layer. Not the element's own size: the SDK sends that in
+// place of the LOW the adapter asks for whenever its area is the smaller, and
+// the server chooses a layer by its height, so a tile taller than the preview
+// layer (a wide share's is 320×80) would be sent the 720p layer.
+const previewReported = 1;
+
+// adaptive is a picture under adaptive stream, whose elements the SDK sizes.
+const adaptive = (track: RemoteTrack): track is RemoteVideoTrack => 'observeElementInfo' in track && (track as RemoteVideoTrack).isAdaptiveStream;
+
+// playPreview plays a share's picture into a preview's element, and answers
+// how to stop. Not the SDK's attach(): that observes the element itself for
+// adaptive stream, whose size would raise the layer (previewReported). The
+// track is observed through an element of fixed, tiny size instead, always
+// visible: a preview off screen or in a hidden page is not paused but let go
+// altogether (StreamPreview). Only the picture: the element is muted.
+export function playPreview(track: RemoteTrack, el: HTMLVideoElement): () => void {
+  el.muted = true;
+  el.srcObject = new MediaStream([track.mediaStreamTrack]);
+  const pinned: ElementInfo = {
+    element: el,
+    width: () => previewReported,
+    height: () => previewReported,
+    visible: true,
+    pictureInPicture: false,
+    visibilityChangedAt: 0,
+    observe: () => undefined,
+    stopObserving: () => undefined,
+  };
+  const video = adaptive(track) ? track : null;
+  video?.observeElementInfo(pinned);
+  return () => {
+    video?.stopObservingElementInfo(pinned);
+    if (el.srcObject instanceof MediaStream && el.srcObject.getTracks().includes(track.mediaStreamTrack)) el.srcObject = null;
+  };
+}
+
 const isShare = (source: Track.Source) => source === Track.Source.ScreenShare || source === Track.Source.ScreenShareAudio;
 
 // LiveKit 2.22.3 observes PiP visibility (including a background tab), but
@@ -1186,7 +1246,11 @@ class LiveKitAdapter implements Room {
   // preview layer, as last told.
   private previewing: ReadonlySet<number> = new Set();
   private readonly previewSinks = new Map<number, HTMLVideoElement>();
-  private readonly noPreview = new Set<number>();
+  // How to stop each preview playing into its element (playPreview).
+  private readonly previewPlaying = new Map<number, () => void>();
+  // Each publisher whose share has no preview layer, by that share's
+  // publication: a later share of theirs is judged afresh (previewOffer).
+  private readonly noPreview = new Map<number, string>();
   private readonly pipSizes = new Map<number, () => void>();
   private readonly remoteShares = new Map<number, { video: RemoteTrack | null; audio: RemoteTrack | null }>();
   // The camera this page captured, until it is stopped or kept; its
@@ -1912,24 +1976,24 @@ class LiveKitAdapter implements Room {
 
   // shapeSender sets the published encodings by position: the highest carries
   // the chosen top layer against the size actually captured, and those below
-  // it the lower layers, smallest first. LiveKit names encodings by how many
-  // there are (q; q,h; q,h,f) and fixes that number at publish time, so the
-  // names say nothing about which layer one carries. An encoding with no
-  // layer of its own takes the top, and no layer is above the top.
+  // it the lower layers, smallest first (senderLayers). LiveKit names
+  // encodings by how many there are (q; q,h; q,h,f) and fixes that number at
+  // publish time, so the names say nothing about which layer one carries. The
+  // bottom one is always the preview layer, whatever the capture has become
+  // since, and no layer is above the top.
   private async shapeSender(track: LocalVideoTrack, quality: ShareQuality): Promise<void> {
     const settings = track.mediaStreamTrack.getSettings();
     track.publishOptions = videoPublishOptions(settings, quality);
     const sender = track.sender;
     if (sender === undefined) return;
-    const { top, lower } = shareEncodings(settings, quality);
+    const { top } = shareEncodings(settings, quality);
     // A hint only: a browser that refuses it must not cost the encodings below.
     await track.setDegradationPreference(shareDegradationPreference(quality)).catch(() => undefined);
     const parameters = sender.getParameters();
-    const last = parameters.encodings.length - 1;
+    const layers = senderLayers(top, parameters.encodings.length);
     // Smallest first: the order LiveKit builds them in.
     parameters.encodings = parameters.encodings.map((encoding, index) => {
-      const own = index === last ? top : lower[index];
-      const layer = own === undefined ? top : { ...own, maxBitrate: Math.min(own.maxBitrate, top.maxBitrate), maxFramerate: Math.min(own.maxFramerate, top.maxFramerate) };
+      const layer = layers[index] ?? top;
       const scale = known(settings.width) ? Math.max(1, settings.width / layer.width) : 1;
       return { ...encoding, maxBitrate: layer.maxBitrate, maxFramerate: layer.maxFramerate, scaleResolutionDownBy: scale };
     });
@@ -2190,17 +2254,22 @@ class LiveKitAdapter implements Room {
   }
 
   // attachPreview plays one previewed publisher's picture into its tile's
-  // element, or into none. Only the picture: a preview has no sound.
+  // element, or into none. Only the picture: a preview has no sound, and its
+  // element never raises the layer (playPreview).
   attachPreview(principal: number, el: HTMLVideoElement | null): void {
-    const old = this.previewSinks.get(principal);
-    const video = this.remoteShares.get(principal)?.video;
-    if (old !== undefined) video?.detach(old);
+    this.stopPreview(principal);
     if (el === null) {
       this.previewSinks.delete(principal);
       return;
     }
     this.previewSinks.set(principal, el);
-    video?.attach(el);
+    const video = this.remoteShares.get(principal)?.video;
+    if (video != null) this.previewPlaying.set(principal, playPreview(video, el));
+  }
+
+  private stopPreview(principal: number): void {
+    this.previewPlaying.get(principal)?.();
+    this.previewPlaying.delete(principal);
   }
 
   attachStream(principal: number, sink: ShareSink | null): void {
@@ -2240,12 +2309,13 @@ class LiveKitAdapter implements Room {
     // A preview alone (the stream is not watched) is taken only from a
     // publication whose lowest layer is a preview layer (issue #2556): the
     // lowest layer of a share from a client without one is 720p at 2 Mbps,
-    // which is no preview. Its tile is told, and keeps the still card.
+    // which is no preview. Its tile is told, and keeps the still card. Every
+    // share is judged, previewed or not, each time it is looked at: the
+    // panel previews no publisher it was told has none, so a new share of
+    // theirs is judged here, on its publication, and not on that word.
     const offered = offersPreview(layersOf(pub));
-    if (want && screen && !wants.watching.has(principal)) {
-      this.previewOffer(principal, offered);
-      if (!offered) want = false;
-    }
+    if (screen && principal !== wants.own) this.previewOffer(principal, pub.trackSid, offered);
+    if (want && screen && !wants.watching.has(principal) && !offered) want = false;
     // What was asked, not what has arrived: a subscription on its way is not
     // asked for again, nor one refused asked back.
     if (pub.isDesired !== want) pub.setSubscribed(want);
@@ -2261,12 +2331,19 @@ class LiveKitAdapter implements Room {
     }
   }
 
-  // previewOffer tells the client, once per change, whether a previewed
-  // publisher's stream offers a preview layer.
-  private previewOffer(principal: number, offered: boolean): void {
-    if (offered === !this.noPreview.has(principal)) return;
-    if (offered) this.noPreview.delete(principal);
-    else this.noPreview.add(principal);
+  // previewOffer tells the client, once per change, whether a publisher's
+  // share offers a preview layer, judged by its publication (sid): a
+  // publisher's new share with one makes their preview available again.
+  private previewOffer(principal: number, sid: string, offered: boolean): void {
+    const without = this.noPreview.get(principal);
+    if (offered) {
+      if (without === undefined) return;
+      this.noPreview.delete(principal);
+    } else {
+      if (without === sid) return;
+      this.noPreview.set(principal, sid);
+      if (without !== undefined) return;
+    }
     this.events?.onPreviewUnavailable?.(principal, !offered);
   }
 
@@ -2313,7 +2390,10 @@ class LiveKitAdapter implements Room {
     this.remoteShares.set(principal, current);
     // A preview's element takes the picture, never the sound.
     const preview = video ? this.previewSinks.get(principal) : undefined;
-    if (preview !== undefined) track.attach(preview);
+    if (preview !== undefined) {
+      this.stopPreview(principal);
+      this.previewPlaying.set(principal, playPreview(track, preview));
+    }
     const sink = this.streamSinks.get(principal);
     if (sink !== undefined) {
       track.attach(video ? sink.video : sink.audio);
@@ -2329,6 +2409,7 @@ class LiveKitAdapter implements Room {
     if (track.source === Track.Source.ScreenShare) {
       this.pipSizes.get(principal)?.();
       this.pipSizes.delete(principal);
+      if (this.remoteShares.get(principal)?.video === track) this.stopPreview(principal);
     }
     track.detach();
     const current = this.remoteShares.get(principal);

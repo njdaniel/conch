@@ -1659,8 +1659,15 @@ export class VoiceClient {
 
   // watches sets what this page watches and which stream is focused, on the
   // connection and in the state; a stream no longer watched loses its tracks.
+  // A stream watched from its preview has its picture already (issue #2556):
+  // the subscription is kept, so no new arrival tells it, and without one
+  // its player would wait for a picture it plays. Its sound, if any, is told
+  // when it arrives.
   private watches(watched: ReadonlySet<number>, focusedShare: number | null): void {
     const streamTracks = new Map([...this.state.streamTracks].filter(([principal]) => watched.has(principal)));
+    for (const principal of watched) {
+      if (!streamTracks.has(principal) && this.state.previewPictures.has(principal)) streamTracks.set(principal, { video: true, audio: false });
+    }
     this.room?.setWatches(watched, focusedShare);
     this.set({ watched, focusedShare, streamTracks });
     this.settleCompanion();

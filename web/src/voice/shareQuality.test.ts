@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readShareQuality, writeShareQuality } from '../api';
 import { defaultShareQuality, provisionalQuality, resolveAuto, settleQuality, type SettledQuality, type ShareQuality, type ShareSample } from './share';
-import { askedText, captureOptions, nextShortfall, noShortfall, videoPublishOptions, shareEncodings, shareEstimateMbps, shareReadout, shareSample, shortfallHold, shortfallReason, type ShareStats, type ShortfallState } from './sdk';
+import { askedText, captureOptions, nextShortfall, noShortfall, videoPublishOptions, senderLayers, shareEncodings, shareEstimateMbps, shareReadout, shareSample, shortfallHold, shortfallReason, type ShareStats, type ShortfallState } from './sdk';
 
 afterEach(() => {
   window.localStorage.clear();
@@ -78,6 +78,19 @@ describe('the chosen capture and encodings', () => {
 
   it('sends no lower layer, the preview layer included, below 480 px, where the SDK sends none', () => {
     expect(shareEncodings({ width: 470, height: 300, frameRate: 30 }, { resolution: '1080p', frameRate: 30 }).lower).toEqual([]);
+  });
+
+  // Issue #2556: a share published with lower layers keeps them, in place,
+  // whatever its capture becomes: the bottom is the preview layer, fitted to
+  // the top and never above it, and a middle one 720p's.
+  it('keeps a published share in its layers once its capture is smaller', () => {
+    const { top } = shareEncodings({ width: 400, height: 300, frameRate: 30 }, { resolution: '1080p', frameRate: 30 });
+    expect(senderLayers(top, 1)).toEqual([top]);
+    expect(senderLayers(top, 2)).toEqual([{ width: 240, height: 180, maxBitrate: 100_000, maxFramerate: 5 }, top]);
+    expect(senderLayers(top, 3)).toEqual([{ width: 240, height: 180, maxBitrate: 100_000, maxFramerate: 5 }, { width: 400, height: 300, maxBitrate: 2_000_000, maxFramerate: 30 }, top]);
+    // A tiny capture: the preview is never larger than the top, nor faster.
+    const tiny = { width: 160, height: 90, maxBitrate: 50_000, maxFramerate: 2 };
+    expect(senderLayers(tiny, 2)).toEqual([{ width: 160, height: 90, maxBitrate: 50_000, maxFramerate: 2 }, tiny]);
   });
 });
 
