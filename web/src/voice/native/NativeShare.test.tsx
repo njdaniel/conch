@@ -331,12 +331,15 @@ describe('the desktop quality choices', () => {
     for (const q of companionQualities) {
       const view = strip(fake({ shareQuality: q }).companion);
       const caution = screen.queryByRole('note');
+      const share = screen.getByRole('button', { name: 'Share screen' });
       if (q.resolution === 'source' && q.frameRate === 60) {
         expect(caution?.textContent).toBe(sourceSixtyNote);
+        expect(screen.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBe(share);
         expect(screen.getByLabelText('Resolution').getAttribute('aria-describedby')).toBe(caution?.id);
         expect(screen.getByLabelText('Frame rate').getAttribute('aria-describedby')).toBe(caution?.id);
       } else {
         expect(caution).toBeNull();
+        expect(share.hasAttribute('aria-describedby')).toBe(false);
       }
       view.unmount();
     }

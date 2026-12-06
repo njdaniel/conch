@@ -48,7 +48,7 @@ import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderati
 // view, and a focused stream is the main picture with every other tile in the
 // strip (design §7.4). Room presence marks live sharers in the roster and on
 // both kinds of tiles (#2555).
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type MouseEvent as PressEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type MouseEvent as PressEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
@@ -189,6 +189,7 @@ export function VoicePanel({
 }) {
   const { state, snapshot, client } = voice;
   const stage = useContext(StageHost);
+  const shareCautionId = useId();
   const [hideNonVideo, setHideNonVideo] = useState(readHideNonVideo);
   const [focusShow, setFocusShow] = useState(false);
   const showVideoButton = useRef<HTMLButtonElement>(null);
@@ -619,13 +620,15 @@ export function VoicePanel({
   // on screen there is nowhere to name.
   const dest = viewed === null ? null : <span className="dest">in #{viewed}</span>;
   // Share screen stays available while other people share; only the six-stream
-  // cap can refuse a new claim now (voice-multi-share.md §5.1, #1509). Before a
-  // share the strip keeps one line, with full notes in Voice options (#600).
+  // cap can refuse a new claim now (voice-multi-share.md §5.1, #1509). The
+  // Source at 60 fps caution sits by the controls before a share (#2591).
+  // The full sharing notes are in Voice options (#600).
   const { features } = voice;
   // A viewer is listen only from the first frame. Use the join's viewer flag
   // for the row's status and help before the grant confirms it (#2210).
   const listenOnly = state.viewer || state.listenOnly;
   const shareLine = !listenOnly && features.canShare && state.share.kind === 'idle';
+  const shareCaution = inVoice && !strip && shareLine ? cautionFor(state.shareQuality) : null;
   const sharable = shareLine;
   // What About talking and sharing would show: the talk-key line, the sharing
   // line. With neither there is nothing to disclose, and no button.
@@ -666,6 +669,7 @@ export function VoicePanel({
               </p>
               {/* Not in voice, "Microphone off" is the hint below, said once. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
+              {shareCaution === null ? null : <p id={shareCautionId} className="hint" role="note">{shareCaution}</p>}
             </div>
           )}
 
@@ -692,7 +696,7 @@ export function VoicePanel({
                   <span className="label">{state.deafened ? 'Undeafen' : 'Deafen'}</span>
                 </button>
                 {canCamera ? <CameraButton voice={voice} /> : null}
-                {state.viewer ? null : <ShareButton voice={voice} />}
+                {state.viewer ? null : <ShareButton voice={voice} cautionId={shareCaution === null ? undefined : shareCautionId} />}
                 {state.viewing ? (
                   <button type="button" aria-pressed="true" onClick={() => { client.viewVideo(false); }}>
                     <Glyph name="camera" />
@@ -2075,13 +2079,13 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }:
 // sharing while a share is starting, live or resuming. Other people's streams
 // no longer disable it; only a disconnected phase does (voice-multi-share.md
 // §5.1, §7.1, issue #1509; the old one-sharer refusal was issue #591, F14).
-function ShareButton({ voice }: { readonly voice: VoiceControl }) {
+function ShareButton({ voice, cautionId }: { readonly voice: VoiceControl; readonly cautionId: string | undefined }) {
   const { state, client, features } = voice;
   const share = state.share;
   if (state.listenOnly || !features.canShare || share.kind === 'stopping') return null;
   if (share.kind === 'idle') return (
     <span className="share-split">
-      <button type="button" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'}>
+      <button type="button" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={cautionId}>
         <Glyph name="screen" />
         <span className="label">Share screen</span>
       </button>

@@ -137,11 +137,16 @@ test.describe('the share quality chooser', () => {
     }
   });
 
-  test('a browser with no stored choice declares Source at 60 fps', async ({ browser }) => {
+  test('a browser with no stored choice shows the 4K60 caution and declares Source at 60 fps', async ({ browser }) => {
     const a = await person(browser, 'alice');
     try {
       await joinVoice(a, 'Join voice');
-      await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
+      const strip = voice(a.page);
+      const share = strip.getByRole('button', { name: 'Share screen' });
+      const caution = /Source at 60 fps is 4K at 60 on a large screen\./;
+      await expect(strip.getByRole('note').filter({ hasText: caution })).toBeVisible();
+      await expect(share).toHaveAccessibleDescription(caution);
+      await share.click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
       expect(bodiesOf(a.page)).toEqual([qualityBody('source', 60), qualityBody('source', 60)]);
       await stopAndWait(a);

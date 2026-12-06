@@ -45,6 +45,7 @@ import { extname, join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { build } from 'vite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { PageFacts } from './page/main';
 
 import type { BridgeRequest, CompanionEvent } from '../../../web/src/platform/desktop/bridge.ts';
 import { voicePresenceV1, type VoicePresenceV1 } from '../../../web/src/schema/voice.ts';
@@ -86,18 +87,6 @@ const CHROMIUM_ARGS = [
   '--auto-select-desktop-capture-source=Entire screen',
   '--disable-features=WebRtcHideLocalIpsWithMdns',
 ];
-
-interface PageFacts {
-  readonly phase: string;
-  readonly companion: boolean;
-  readonly share: string;
-  readonly watched: number[];
-  readonly why: string | null;
-  readonly captures: number;
-  readonly rooms: number;
-  readonly roomState: string | null;
-  readonly publications: { who: string; local: boolean; source: string; kind: string; subscribed: boolean }[];
-}
 
 // ---------------------------------------------------------------- the pages
 
@@ -526,6 +515,10 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
 
     // LiveKit lists p<A> and p<A>.screen together; presence lists A once.
     await eventually(async () => (await listed(idOf(world.a, '.screen')))?.some((s) => SCREEN.test(s)) === true, 20_000, 'LiveKit to list p<A>.screen with a screen');
+    expect((await a.facts()).publishedScreen, 'a fresh share publishes with the Source at 60 fps limits').toMatchObject({
+      constraints: { width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } },
+      topFrameRate: 60,
+    });
     expect(await listed(idOf(world.a)), 'p<A> still publishes only the microphone').toEqual(expect.arrayContaining([expect.stringMatching(/^(MICROPHONE|2)$/)]));
     expect((await listed(idOf(world.a)))?.some((s) => SCREEN.test(s))).toBe(false);
     const screenSources = (await listed(idOf(world.a, '.screen'))) ?? [];
@@ -585,29 +578,35 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     note('share, watch and no voice held');
   });
 
-  // Issue #1772: the desktop offers 1080p60 and Source, and the sharer sees what
-  // is sent. The companion shares at 1080p60 (the choice reaches the capture's
-  // constraints and the encodings, as the unit tests assert row by row), and
-  // its own publication stats say what went out: the Sending line the strip
-  // shows next to "Asked 1080p · 60 fps". The fake screen is Chromium's, so the
-  // measured size and rate are whatever it gives; that a line is measured at
-  // all is what this proves, not that this machine reaches 60 fps (#1584).
-  it('shares at 1080p60 and the sharer reads Asked and Sending from the companion’s own stats', async () => {
+  // The selected 1080p60 (#1772) or 720p60 (#2591) reaches the published
+  // track's capture and encoding limits. The Sending line beside Asked comes
+  // from the companion's own publication stats. Chromium's fake screen
+  // determines the measured size and rate (#1584).
+  it.each([
+    { resolution: '1080p', width: 1920, height: 1080 },
+    { resolution: '720p', width: 1280, height: 720 },
+  ])('publishes a selected $resolution at 60 fps and reads Asked and Sending from its stats', async ({ resolution, width, height }) => {
     const a = desk(owner({ name: 'desk-a', who: world.a }));
     await a.owner.join();
     await onlyOnce(world.a);
     await a.open();
     expect(await a.setQuality({ resolution: 'auto', frameRate: 30 })).toEqual({ resolution: 'source', frameRate: 60 });
-    expect(await a.setQuality({ resolution: '1080p', frameRate: 60 })).toEqual({ resolution: '1080p', frameRate: 60 });
+    const choice = { resolution, frameRate: 60 };
+    expect(await a.setQuality(choice)).toEqual(choice);
     await startShare(a);
+    await eventually(async () => (await listed(idOf(world.a, '.screen')))?.some((s) => SCREEN.test(s)) === true, 20_000, 'LiveKit to list the selected screen share');
+    expect((await a.facts()).publishedScreen).toMatchObject({
+      constraints: { width: { max: width }, height: { max: height }, frameRate: { max: 60 } },
+      topFrameRate: 60,
+    });
     let readout: { readonly asked: string; readonly sending: string | null } = { asked: '', sending: null };
     await eventually(async () => {
       readout = await a.readout();
       return readout.sending !== null;
     }, 20_000, 'the companion stats to produce a Sending line');
-    expect(readout.asked).toBe('Asked 1080p · 60 fps');
+    expect(readout.asked).toBe(`Asked ${resolution} · 60 fps`);
     expect(readout.sending, 'the companion’s stats give a Sending line').toMatch(/^\d+×\d+ · \d+ fps/);
-    note('1080p60 readout checked');
+    note(`${resolution}60 publication and readout checked`);
   });
 
   // Issue #1512 (voice-multi-share.md §7.4, §11.6): two desktops in one room,
