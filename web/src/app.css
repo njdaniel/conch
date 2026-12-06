@@ -7068,6 +7068,24 @@ button.link {
   gap: var(--s2);
 }
 
+/* The share sound's chooser (issue #2557): the whole computer first, set apart
+   so that app buttons coming and going never move it (#2561), then one button
+   per application playing; open while nothing is decided, or after Change. */
+.share-sound-choices {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.share-sound-whole {
+  margin-inline-end: var(--s2);
+}
+
+.share-sound-choices button[aria-pressed='true'] {
+  font-weight: 600;
+}
+
 .share-stream-diagnostics[open] {
   flex-basis: 100%;
 }

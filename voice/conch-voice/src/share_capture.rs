@@ -4,10 +4,12 @@
 //!
 //! Input: the audio system's graph ([`Graph`]: the application streams it lists, and a
 //! capture of one of them by its serial), the Conch process tree ([`ReadTree`]), and the
-//! application name of the owner's command. Output: one [`StereoFrame`] every 10 ms on a
-//! bounded channel, for the track's audio source, and a [`Report`] whenever what is being
-//! captured changes, with bounded stream decisions or a failure reason. Owns: an [`Engine`]'s thread,
-//! every capture it opened, and their closing.
+//! application name and the [`Target`] of the owner's command (one application, matched to the
+//! picked window or chosen, or everything but the call: `share_match.rs`). Output: one
+//! [`StereoFrame`] every 10 ms on a bounded channel, for the track's audio source, and a
+//! [`Report`] whenever what is being captured changes, with bounded stream decisions, the
+//! [`Selection`] (what the sound is, and the applications playing), or a failure reason.
+//! Owns: an [`Engine`]'s thread, every capture it opened, and their closing.
 //!
 //! What it keeps:
 //!
@@ -17,8 +19,10 @@
 //!   On Linux the graph is `dmn-audio`'s application-stream capture and nothing else
 //!   (`share_capture_linux.rs`).
 //! - **The rule is evaluated on every change of the registry** (`share_eligibility.rs`), and
-//!   every [`REEVALUATE_EVERY`] besides: a stream that appears is captured, one that goes is
-//!   closed, and the count follows. The tree is read again with it, from `/proc`; when it
+//!   every [`REEVALUATE_EVERY`] besides: a stream that appears is captured if the target
+//!   takes it (`share_match.rs`: only the matched or chosen application's streams, unless
+//!   everything but the call was asked for), one that goes is closed, and the count follows.
+//!   The call's playback and Conch's own are left out before the target is looked at. The tree is read again with it, from `/proc`; when it
 //!   cannot be, every capture is closed.
 //! - **Fail closed, whole.** A tree that cannot be read is [`Report::NoProcessTree`]; an audio
 //!   system that is gone, a capture that cannot be opened, or more eligible streams than
@@ -58,6 +62,7 @@ use tokio::sync::mpsc;
 use crate::share_eligibility::{
     Deferral, Exclusion, NoTree, ProcessTree, Rule, StreamFacts, Verdict, judge,
 };
+pub use crate::share_match::{Decision, KeptDecision, Selection, SelectionKind, Selector, Target};
 
 /// PipeWire's graph (Linux only).
 #[cfg(target_os = "linux")]
@@ -273,6 +278,8 @@ pub struct Reported {
     pub report: Report,
     /// The local view of the streams, while the capture route is running.
     pub streams: Option<Arc<[StreamDecision]>>,
+    /// What the sound is and the applications playing, while the capture route is running.
+    pub selection: Option<Arc<Selection>>,
 }
 
 fn display_label(label: Option<&str>) -> String {
@@ -335,6 +342,7 @@ pub struct ShareCounters {
 
 enum Command {
     Rename(String),
+    Retarget(Target, KeptDecision),
 }
 
 /// The captures of one share's sound and their mix, on a thread of its own.
@@ -354,6 +362,7 @@ impl Engine {
     pub fn spawn(
         captures: &Captures,
         application_name: String,
+        selector: Selector,
         generation: u64,
         frames: mpsc::Sender<StereoFrame>,
         reports: mpsc::UnboundedSender<Reported>,
@@ -365,7 +374,10 @@ impl Engine {
             open_graph: Arc::clone(&captures.graph),
             tree: Arc::clone(&captures.tree),
             own_pid: captures.own_pid,
+            selector,
+            unpidded: BTreeMap::new(),
             name: application_name,
+            selection: None,
             graph: None,
             lost: false,
             seen: None,
@@ -404,6 +416,12 @@ impl Engine {
     /// Leaves out this application name from now on: the rule is evaluated again.
     pub fn rename(&self, application_name: String) {
         let _ = self.commands.send(Command::Rename(application_name));
+    }
+
+    /// Captures for this target from now on, matched afresh (a new request, with its own
+    /// `kept` decision): the rule is evaluated again.
+    pub fn retarget(&self, target: Target, kept: KeptDecision) {
+        let _ = self.commands.send(Command::Retarget(target, kept));
     }
 
     /// Closes every capture and ends; [`Report::Closed`] says when it has.
@@ -496,6 +514,10 @@ struct Worker {
     tree: ReadTree,
     own_pid: Option<u32>,
     name: String,
+    /// Which eligible streams the share carries (`share_match.rs`).
+    selector: Selector,
+    /// What the selector last said, while the route runs.
+    selection: Option<Arc<Selection>>,
     graph: Option<Box<dyn Graph>>,
     /// The audio system was lost: the next graph is reached afresh.
     lost: bool,
@@ -510,6 +532,9 @@ struct Worker {
     pending: BTreeMap<u64, Instant>,
     /// Since when the count has been held back for `pending`, while it is.
     held_since: Option<Instant>,
+    /// Eligible streams with no application pid yet, captured or not, with when each was
+    /// first seen so: for the lone application's decision (`Selector::select_settling`).
+    unpidded: BTreeMap<u64, Instant>,
     /// Why nothing is captured, while that is so.
     problem: Option<Report>,
     /// The report last sent.
@@ -531,8 +556,16 @@ impl Worker {
         let mut next_full = Instant::now() + REEVALUATE_EVERY;
         let mut force = true;
         while !stop.load(Ordering::SeqCst) {
-            while let Ok(Command::Rename(name)) = commands.try_recv() {
-                self.name = name;
+            while let Ok(command) = commands.try_recv() {
+                match command {
+                    Command::Rename(name) => {
+                        self.selector.rename(&name);
+                        self.name = name;
+                    }
+                    Command::Retarget(target, kept) => {
+                        self.selector = Selector::kept(target, &self.name, kept);
+                    }
+                }
                 force = true;
                 next_look = Instant::now();
             }
@@ -544,7 +577,12 @@ impl Worker {
                 self.look(force, stop);
                 // A stream waiting for its application pid is looked at again on the next
                 // look, whether or not the registry changes.
-                force = self.problem.is_some() || !self.pending.is_empty();
+                force = self.problem.is_some()
+                    || !self.pending.is_empty()
+                    || self
+                        .unpidded
+                        .values()
+                        .any(|since| since.elapsed() < APP_PID_GRACE);
                 next_look = Instant::now()
                     + if self.problem.is_some() {
                         RETRY_EVERY
@@ -578,6 +616,7 @@ impl Worker {
             generation: self.generation,
             report: Report::Closed,
             streams: None,
+            selection: None,
         });
     }
 
@@ -631,12 +670,12 @@ impl Worker {
             tree: &tree,
             application_name: &self.name,
         };
-        let mut wanted = BTreeSet::new();
+        let mut eligible = Vec::new();
         self.candidates.clear();
         for stream in streams {
             let verdict = judge(stream, rule);
             if let Verdict::Eligible(serial) = verdict {
-                wanted.insert(serial);
+                eligible.push((serial, stream));
             }
             if self.candidates.len() < VOICE_CONTROL_MAX_SHARE_AUDIO_STREAMS {
                 self.candidates.push(Candidate {
@@ -645,6 +684,27 @@ impl Worker {
                     verdict,
                 });
             }
+        }
+        // The eligible streams still in their wait for an application pid: no lone
+        // application is taken on their account until it is over.
+        let now = Instant::now();
+        let unpidded = std::mem::take(&mut self.unpidded);
+        for (serial, stream) in &eligible {
+            if stream.application_process_id.is_none() {
+                self.unpidded
+                    .insert(*serial, unpidded.get(serial).copied().unwrap_or(now));
+            }
+        }
+        let waiting: BTreeSet<u64> = self
+            .unpidded
+            .iter()
+            .filter(|(_, since)| now.duration_since(**since) < APP_PID_GRACE)
+            .map(|(serial, _)| *serial)
+            .collect();
+        // Only what the target takes, of what the rule let through: never more.
+        let (wanted, selection) = self.selector.select_settling(eligible, &waiting);
+        if self.selection.as_deref() != Some(&selection) {
+            self.selection = Some(Arc::new(selection));
         }
         if wanted.len() > MAX_CAPTURES {
             log::warn!(
@@ -716,6 +776,7 @@ impl Worker {
         self.problem = Some(problem);
         self.pending.clear();
         self.candidates.clear();
+        self.selection = None;
         self.close_all();
     }
 
@@ -776,8 +837,12 @@ impl Worker {
                 s.reason(&self.capture_reasons),
             )
         });
+        let selection = matches!(report, Report::Sources(_))
+            .then(|| self.selection.clone())
+            .flatten();
         if let Some(sent) = &self.sent
             && sent.report == report
+            && sent.selection == selection
             && decisions
                 .clone()
                 .eq(sent.streams.iter().flat_map(|streams| {
@@ -801,6 +866,7 @@ impl Worker {
             generation: self.generation,
             report,
             streams,
+            selection,
         };
         self.sent = Some(reported.clone());
         let _ = self.reports.send(reported);
@@ -887,6 +953,7 @@ impl SyntheticGraph {
     pub fn new(own_pid: u32, tones: &[f32]) -> Self {
         let mut streams = vec![(
             StreamFacts {
+                application_binary: None,
                 serial: Some(1),
                 sec_pid: Some(own_pid),
                 application_process_id: Some(own_pid),
@@ -900,6 +967,7 @@ impl SyntheticGraph {
             let pid = SYNTHETIC_PARENT - 1 - at;
             streams.push((
                 StreamFacts {
+                    application_binary: None,
                     serial: Some(u64::from(at) + 2),
                     sec_pid: Some(pid),
                     application_process_id: Some(pid),
@@ -1106,6 +1174,7 @@ mod tests {
 
     fn other(serial: u64) -> StreamFacts {
         StreamFacts {
+            application_binary: None,
             serial: Some(serial),
             sec_pid: Some(9000 + serial as u32),
             application_process_id: None,
@@ -1130,6 +1199,10 @@ mod tests {
     }
 
     fn running_with_graph(graph: Scripted) -> Running {
+        running_for(graph, Target::System)
+    }
+
+    fn running_for(graph: Scripted, target: Target) -> Running {
         let tree_ok = Arc::new(AtomicBool::new(true));
         let opened = graph.clone();
         let readable = Arc::clone(&tree_ok);
@@ -1157,6 +1230,7 @@ mod tests {
         let engine = Engine::spawn(
             &captures,
             "Conch".to_owned(),
+            Selector::new(target, "Conch"),
             7,
             frames_tx,
             reports_tx,
@@ -1256,6 +1330,7 @@ mod tests {
     #[test]
     fn streams_are_captured_as_they_come_and_go_and_never_the_helpers_own() {
         let own = StreamFacts {
+            application_binary: None,
             serial: Some(1),
             sec_pid: Some(OWN),
             application_process_id: Some(OWN),
@@ -1301,6 +1376,156 @@ mod tests {
         for spec in &run.graph.0.lock().unwrap().opened {
             assert_eq!(*spec, CaptureSpec::of_stream(spec.serial));
         }
+        run.engine.stop();
+        until_report(&mut run.reports, Report::Closed);
+    }
+
+    /// A stream of the application `name`, run by process `pid`: an ordinary other
+    /// application's, as PipeWire lists it.
+    fn app(serial: u64, name: &str, pid: u32) -> StreamFacts {
+        StreamFacts {
+            serial: Some(serial),
+            sec_pid: Some(pid),
+            application_process_id: Some(pid),
+            application_name: Some(name.to_owned()),
+            application_binary: None,
+            media_name: None,
+        }
+    }
+
+    fn opened(run: &Running) -> Vec<u64> {
+        run.graph
+            .0
+            .lock()
+            .unwrap()
+            .opened
+            .iter()
+            .map(|spec| spec.serial)
+            .collect()
+    }
+
+    /// The report whose selection is of `kind`, skipping the ones before it.
+    fn until_selection(
+        reports: &mut mpsc::UnboundedReceiver<Reported>,
+        kind: SelectionKind,
+    ) -> Reported {
+        loop {
+            let reported = next_reported(reports);
+            if reported.selection.as_ref().map(|s| s.kind) == Some(kind) {
+                return reported;
+            }
+        }
+    }
+
+    /// The call's playback (this helper's own), dressed as Firefox: what a browser call tab
+    /// in the same room would never be, but the rule must not care what it is called.
+    fn call_as_firefox() -> StreamFacts {
+        app(1, "Firefox", OWN)
+    }
+
+    /// #2557 review item 3: a stream still waiting for its application pid may turn out to
+    /// be Conch's own, so the lone application is not taken on its account until the wait
+    /// (`APP_PID_GRACE`) is over; then, with no pid come, it is.
+    #[test]
+    fn the_lone_application_waits_for_a_stream_still_without_its_pid() {
+        let graph = Scripted::default();
+        graph.set(vec![StreamFacts {
+            application_process_id: None,
+            ..app(2, "Chromium", 5300)
+        }]);
+        let mut run = running_for(graph, Target::Nothing);
+        let began = Instant::now();
+        let first = loop {
+            let reported = next_reported(&mut run.reports);
+            if let Some(selection) = reported.selection {
+                break selection;
+            }
+        };
+        assert_eq!(
+            first.kind,
+            SelectionKind::NoMatch,
+            "decided at once, within the wait"
+        );
+        let taken = until_selection(&mut run.reports, SelectionKind::App);
+        assert!(began.elapsed() >= APP_PID_GRACE);
+        assert_eq!(
+            taken.selection.and_then(|s| s.app.clone()).as_deref(),
+            Some("Chromium")
+        );
+    }
+
+    #[test]
+    fn a_window_share_captures_only_the_matched_application_and_follows_it() {
+        let graph = Scripted::default();
+        graph.set(vec![
+            call_as_firefox(),
+            app(2, "Firefox", 5000),
+            app(3, "Jellyfin Media Player", 5100),
+            app(4, "Conch", 5200),
+        ]);
+        let mut run = running_for(
+            graph,
+            Target::Window("Big Buck Bunny — Mozilla Firefox".into()),
+        );
+        let mut reported = until_selection(&mut run.reports, SelectionKind::App);
+        // The count can come in a later report than the selection while the capture opens.
+        while reported.report != Report::Sources(1) {
+            reported = next_reported(&mut run.reports);
+        }
+        let selection = reported.selection.unwrap();
+        assert_eq!(selection.app.as_deref(), Some("Firefox"));
+        assert_eq!(selection.apps, ["Firefox", "Jellyfin Media Player"]);
+        // A new stream of Firefox's (a second tab) is followed; another application is not.
+        run.graph.set(vec![
+            call_as_firefox(),
+            app(2, "Firefox", 5000),
+            app(3, "Jellyfin Media Player", 5100),
+            app(5, "Firefox", 5001),
+            app(6, "mpv", 5300),
+        ]);
+        until_report(&mut run.reports, Report::Sources(2));
+        assert_eq!(opened(&run), [2, 5], "the call, Conch and the others never");
+        run.engine.stop();
+        until_report(&mut run.reports, Report::Closed);
+    }
+
+    #[test]
+    fn a_window_with_no_match_captures_nothing_and_lists_what_plays() {
+        let graph = Scripted::default();
+        graph.set(vec![
+            call_as_firefox(),
+            app(2, "Firefox", 5000),
+            app(3, "mpv", 5100),
+        ]);
+        let mut run = running_for(graph, Target::Window("Notes".into()));
+        let reported = until_selection(&mut run.reports, SelectionKind::NoMatch);
+        assert_eq!(reported.report, Report::Sources(0));
+        assert_eq!(reported.selection.unwrap().apps, ["Firefox", "mpv"]);
+        // The person chooses mpv from the list: only it is captured from then on.
+        run.engine
+            .retarget(Target::App("mpv".into()), KeptDecision::default());
+        let reported = until_selection(&mut run.reports, SelectionKind::App);
+        assert_eq!(reported.selection.unwrap().app.as_deref(), Some("mpv"));
+        if reported.report != Report::Sources(1) {
+            until_report(&mut run.reports, Report::Sources(1));
+        }
+        assert_eq!(opened(&run), [3]);
+        // And then everything but the call, explicitly.
+        run.engine.retarget(Target::System, KeptDecision::default());
+        until_report(&mut run.reports, Report::Sources(2));
+        assert_eq!(opened(&run), [3, 2]);
+        run.engine.stop();
+        until_report(&mut run.reports, Report::Closed);
+    }
+
+    #[test]
+    fn an_ambiguous_window_captures_nothing() {
+        let graph = Scripted::default();
+        graph.set(vec![app(2, "mpv", 5000), app(3, "Firefox", 5100)]);
+        let mut run = running_for(graph, Target::Window("mpv tips".into()));
+        let reported = until_selection(&mut run.reports, SelectionKind::Ambiguous);
+        assert_eq!(reported.report, Report::Sources(0));
+        assert!(opened(&run).is_empty());
         run.engine.stop();
         until_report(&mut run.reports, Report::Closed);
     }

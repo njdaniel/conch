@@ -72,7 +72,7 @@ describe('with the switch on', () => {
     await until(() => running(v)?.phase === 'connected', 5000, 'connected');
     expect(running(v)?.shareAudio).toEqual({ state: 'off', muted: false, sources: 0 });
 
-    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch' })).toEqual({ ok: true });
+    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch', target: { kind: 'system' } })).toEqual({ ok: true });
     // The ack follows the state that says how it went; later states follow it.
     await until(() => running(v)?.shareAudio?.sources === 1, 5000, 'the count to follow what is playing');
     expect(running(v)?.shareAudio).toEqual({ state: 'on', muted: false, sources: 1 });
@@ -100,13 +100,13 @@ describe('with the switch on', () => {
     const v = supervisor(true);
     await v.start(request);
     await until(() => running(v)?.phase === 'connected', 5000, 'connected');
-    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch' })).toEqual({ ok: true });
+    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch', target: { kind: 'system' } })).toEqual({ ok: true });
     // The refusal is in the state, before the ack; the ack is ok.
     await until(() => states.some((st) => st.status === 'running' && st.helper.shareAudio?.problem === 'publish_refused'), 5000, 'the refusal');
     const refused = states.find((st) => st.status === 'running' && st.helper.shareAudio?.problem === 'publish_refused');
     expect(refused?.status === 'running' && refused.helper.shareAudio).toEqual({ state: 'unavailable', problem: 'publish_refused', muted: false, sources: 0 });
     // The same command again, as the transcript's owner does after a pass.
-    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch' })).toEqual({ ok: true });
+    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch', target: { kind: 'system' } })).toEqual({ ok: true });
     await until(() => running(v)?.shareAudio?.state === 'on', 5000, 'on');
     expect(await v.setShareAudio({ capturing: false })).toEqual({ ok: true });
     await v.stop();
@@ -130,7 +130,7 @@ describe('with the switch on', () => {
     const started = await v.start(request);
     expect(started.status === 'running' && started.helper.version).toBe(2);
     expect(running(v)?.shareAudio).toBeUndefined();
-    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch' })).toEqual({ ok: false, error: 'unsupported' });
+    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch', target: { kind: 'system' } })).toEqual({ ok: false, error: 'unsupported' });
     expect(await v.setShareAudioMute(true)).toEqual({ ok: false, error: 'unsupported' });
     expect(await v.refresh()).toEqual({ ok: true });
     await v.stop();
@@ -158,7 +158,7 @@ describe('with the switch off (the default)', () => {
     const started = await v.start(request);
     expect(started.status === 'running' && started.helper.version).toBe(2);
     expect(running(v)?.shareAudio).toBeUndefined();
-    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch' })).toEqual({ ok: false, error: 'unsupported' });
+    expect(await v.setShareAudio({ capturing: true, applicationName: 'Conch', target: { kind: 'system' } })).toEqual({ ok: false, error: 'unsupported' });
     expect(await v.refresh()).toEqual({ ok: true });
     await v.stop();
     expect(withoutCredential(stdin())).toEqual(withoutCredential(ownerLines(t)));

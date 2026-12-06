@@ -112,6 +112,10 @@ use conch_voice_api::{
     state_line_v4,
 };
 use conch_voice_api::{
+    CommandV5, SetShareAudioV5, ShareAudioSelectionV5, ShareAudioTarget, VOICE_CONTROL_SCHEMA_V5,
+    VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
+};
+use conch_voice_api::{
     Error as ApiError, ServerAddress, VOICE_CONTROL_EVENT_QUEUE_LINES, VOICE_CONTROL_LEAVE_EXIT_MS,
     VOICE_CONTROL_MAX_IN_FLIGHT, VOICE_CONTROL_MAX_LINE_BYTES, VOICE_CONTROL_MAX_RETRY_IN_MS,
     VOICE_CONTROL_OWNER_LOSS_EXIT_MS, VOICE_CONTROL_OWNER_POLL_MS, VOICE_CONTROL_SCHEMA_V1,
@@ -147,7 +151,7 @@ use crate::session::{
     Settings, Timings,
 };
 use crate::share_audio::{ShareRequest, ShareView};
-use crate::share_capture::{ShareSource, StreamDecision};
+use crate::share_capture::{Selection, SelectionKind, ShareSource, StreamDecision, Target};
 
 /// How long a press's final `stopped` report is given while leaving (§8.2).
 pub const REPORT_LIMIT: Duration = Duration::from_secs(1);
@@ -193,6 +197,9 @@ pub enum Version {
     V3,
     /// Version 4, with private-call destinations.
     V4,
+    /// `conch.voice_control.v5`: v4, and the share's sound as one application's, matched to
+    /// the picked window or chosen (`docs/design/linux-share-audio.md` §19).
+    V5,
 }
 
 impl Version {
@@ -204,6 +211,7 @@ impl Version {
             Version::V2 => VOICE_CONTROL_SCHEMA_V2,
             Version::V3 => VOICE_CONTROL_SCHEMA_V3,
             Version::V4 => VOICE_CONTROL_SCHEMA_V4,
+            Version::V5 => VOICE_CONTROL_SCHEMA_V5,
         }
     }
 }
@@ -411,6 +419,8 @@ pub struct Snapshot {
     pub share_audio_sources: i64,
     /// The live Linux share's local display labels and decisions.
     share_audio_streams: Option<Arc<[StreamDecision]>>,
+    /// What the share's sound is and the applications playing: said in v5 only.
+    share_audio_selection: Option<Arc<Selection>>,
     echo_enabled: bool,
 }
 
@@ -457,6 +467,7 @@ impl Snapshot {
             share_audio_problem: None,
             share_audio_sources: 0,
             share_audio_streams: None,
+            share_audio_selection: None,
             echo_enabled: false,
         }
     }
@@ -475,12 +486,21 @@ impl Snapshot {
         self.share_audio_muted = muted;
         if view.share_audio != VoiceControlShareAudio::On {
             self.share_audio_streams = None;
+            self.share_audio_selection = None;
         }
         self
     }
 
     pub(crate) fn with_processing(mut self, echo_enabled: bool) -> Self {
         self.echo_enabled = echo_enabled && !self.phase.is_final();
+        self
+    }
+
+    /// The same snapshot, with what the share's sound is while it is on (said in v5).
+    pub(crate) fn with_share_selection(mut self, selection: Option<Arc<Selection>>) -> Self {
+        if self.share_audio == VoiceControlShareAudio::On {
+            self.share_audio_selection = selection;
+        }
         self
     }
 
@@ -525,8 +545,11 @@ impl Snapshot {
     /// byte what it was.
     fn seen_in(&self, version: Version) -> Snapshot {
         let mut seen = self.clone();
-        if version != Version::V4 {
+        if !matches!(version, Version::V4 | Version::V5) {
             seen.echo_enabled = false;
+        }
+        if version != Version::V5 {
+            seen.share_audio_selection = None;
         }
         if version == Version::V1 {
             seen.playback = VoiceControlPlayback::Off;
@@ -620,6 +643,12 @@ impl Snapshot {
                 .unwrap_or_default()
                 .to_vec(),
         }
+    }
+
+    /// The v5 state: v4's, and what the share's sound is while it is on.
+    fn line_v5(&self, seq: i64) -> Result<String, ApiError> {
+        let selection = self.share_audio_selection.as_deref().map(selection_v5);
+        state_line_v5(self.event_v3(seq), self.echo_enabled, selection.as_ref())
     }
 
     fn line_v3(&self, seq: i64) -> Result<String, ApiError> {
@@ -770,12 +799,13 @@ impl Events {
 
     /// The hello: the first event, written before anything is read. It is v1's, in the
     /// frozen shape, and offers every version this helper speaks (§20.2,
-    /// `docs/design/linux-share-audio.md` §7): v1 through v4, on every platform.
+    /// `docs/design/linux-share-audio.md` §7, §19): v1 through v5, on every platform.
     pub fn hello(&mut self) {
         // The first event, into an empty queue.
         self.write(Keep::IfThereIsRoom, |seq| {
             let mut hello = VoiceControlHelloV1::v1_v2_and_v3(cli::version());
             hello.versions.push(VOICE_CONTROL_SCHEMA_V4.to_owned());
+            hello.versions.push(VOICE_CONTROL_SCHEMA_V5.to_owned());
             hello.seq = seq;
             to_line(&hello)
         });
@@ -789,6 +819,7 @@ impl Events {
             Version::V4 => self.write(keep, |seq| {
                 state_line_v4(snapshot.event_v3(seq), snapshot.echo_enabled)
             }),
+            Version::V5 => self.write(keep, |seq| snapshot.line_v5(seq)),
         }
     }
 
@@ -806,6 +837,9 @@ impl Events {
             Version::V4 => self.write(Keep::Answer, |seq| {
                 carried_event_v4(&VoiceControlAckV3::new(seq, id, refusal))
             }),
+            Version::V5 => self.write(Keep::Answer, |seq| {
+                carried_event_v5(&VoiceControlAckV3::new(seq, id, refusal))
+            }),
         }
     }
 
@@ -822,6 +856,9 @@ impl Events {
             }),
             Version::V4 => self.write(Keep::IfThereIsRoom, |seq| {
                 carried_event_v4(&VoiceControlProtocolErrorV3::new(seq, code))
+            }),
+            Version::V5 => self.write(Keep::IfThereIsRoom, |seq| {
+                carried_event_v5(&VoiceControlProtocolErrorV3::new(seq, code))
             }),
         }
     }
@@ -1248,6 +1285,19 @@ pub fn first_line(line: Bounded<'_>) -> Result<Start, VoiceControlErrorCode> {
             VoiceControlErrorCode::NotStarted
         }
     };
+    match parse_command_v5(bytes) {
+        Ok(CommandV5::Start(start)) => {
+            return Ok(Start {
+                version: Version::V5,
+                ..start.into()
+            });
+        }
+        Ok(_) => return Err(VoiceControlErrorCode::NotStarted),
+        Err(refusal) if refusal.code != VoiceControlErrorCode::UnknownSchema => {
+            return Err(refused(refusal.code));
+        }
+        Err(_) => {}
+    }
     match parse_command_v4(bytes) {
         Ok(CommandV4::Start(start)) => return Ok(start.into()),
         Ok(_) => return Err(VoiceControlErrorCode::NotStarted),
@@ -1289,6 +1339,14 @@ pub fn version_named(line: Bounded<'_>) -> Version {
     let Bounded::Line(bytes) = line else {
         return Version::V1;
     };
+    match parse_command_v5(bytes) {
+        Err(refusal)
+            if matches!(
+                refusal.code,
+                Code::TooLong | Code::Malformed | Code::UnknownSchema
+            ) => {}
+        Ok(_) | Err(_) => return Version::V5,
+    }
     match parse_command_v4(bytes) {
         Err(refusal)
             if matches!(
@@ -1348,9 +1406,43 @@ impl From<VoiceControlCommandV3> for Command {
                 capturing: c.capturing,
                 scope: c.scope,
                 application_name: c.application_name,
+                target: None,
             }),
             VoiceControlCommandV3::SetShareAudioMute(c) => Command::SetShareAudioMute(c.muted),
         }
+    }
+}
+
+impl From<SetShareAudioV5> for Command {
+    fn from(c: SetShareAudioV5) -> Self {
+        // The application scope with neither a window nor an application takes the one
+        // application playing, if it is the only one, else captures nothing and lists what
+        // plays; the other scope is everything but the call.
+        let target = match c.target {
+            Some(ShareAudioTarget::Window(title)) => Target::Window(title),
+            Some(ShareAudioTarget::App(name)) => Target::App(name),
+            None => Target::Nothing,
+        };
+        Command::SetShareAudio(ShareRequest {
+            capturing: c.capturing,
+            scope: c.scope,
+            application_name: c.application_name,
+            target: c.capturing.then_some(target),
+        })
+    }
+}
+
+/// The engine's selection as a v5 state says it.
+fn selection_v5(selection: &Selection) -> ShareAudioSelectionV5 {
+    ShareAudioSelectionV5 {
+        selection: match selection.kind {
+            SelectionKind::App => VoiceControlShareAudioSelectionV5::App,
+            SelectionKind::System => VoiceControlShareAudioSelectionV5::System,
+            SelectionKind::NoMatch => VoiceControlShareAudioSelectionV5::NoMatch,
+            SelectionKind::Ambiguous => VoiceControlShareAudioSelectionV5::Ambiguous,
+        },
+        app: selection.app.clone(),
+        apps: selection.apps.clone(),
     }
 }
 
@@ -1435,6 +1527,11 @@ impl Later {
             Version::V4 => parse_command_v4(bytes).map(|command| match command {
                 CommandV4::Start(start) => (start.id, Command::Start),
                 CommandV4::Carried(command) => (command.id(), Command::from(command)),
+            }),
+            Version::V5 => parse_command_v5(bytes).map(|command| match command {
+                CommandV5::Start(start) => (start.id, Command::Start),
+                CommandV5::SetShareAudio(c) => (c.id, Command::from(c)),
+                CommandV5::Carried(command) => (command.id(), Command::from(command)),
             }),
         };
         let (id, command) = match parsed {
@@ -2386,12 +2483,12 @@ impl Boot {
         let talk_mode = match self.version {
             Version::V1 => v1_talk_mode(config.audio.talk_mode),
             // What the owner chose while starting, or else what the file says (§20.6).
-            Version::V2 | Version::V3 | Version::V4 => {
+            Version::V2 | Version::V3 | Version::V4 | Version::V5 => {
                 self.talk_mode.unwrap_or(config.audio.talk_mode)
             }
         };
         let share = match (self.version, &start.destination) {
-            (Version::V3 | Version::V4, Destination::Channel(_)) => share,
+            (Version::V3 | Version::V4 | Version::V5, Destination::Channel(_)) => share,
             _ => ShareSource::Unsupported,
         };
         let settings = Settings {
@@ -2829,6 +2926,7 @@ mod tests {
                     capturing: true,
                     scope: Some(conch_voice_api::VoiceShareAudioScope::SystemExcludingCall),
                     application_name: Some("Secret Desktop".to_owned()),
+                    target: None,
                 },
             }
         );

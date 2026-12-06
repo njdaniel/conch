@@ -25,6 +25,8 @@ import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type LoginRequestV1
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
 import type { PrivateCalls } from './voice/private-calls.ts';
 import type { PrivateCallIntent } from '../../web/src/platform/desktop/bridge.ts';
+import type { ShareSoundSource } from '../../web/src/platform/desktop/bridge.ts';
+import { validShareAudioApp } from '../shared/share-audio-selection.ts';
 import { validCallId } from '../shared/private-call.ts';
 import { validChannel, validDeviceName } from './voice/protocol.ts';
 import { operations } from '../../web/src/platform/operations.ts';
@@ -130,7 +132,7 @@ export interface IntegrationsApi {
   view(): Promise<IntegrationsView>;
 }
 export type CompanionApi = Pick<Companion, 'grant' | 'stop' | 'end'>;
-export type ShareSoundApi = Pick<ShareSound, 'start' | 'choose' | 'mute' | 'end' | 'shareEnded'>;
+export type ShareSoundApi = Pick<ShareSound, 'start' | 'choose' | 'mute' | 'source' | 'end' | 'shareEnded'>;
 
 export type DiagnosticsApi = Pick<Diagnostics, 'save'> & { preview(...args: Parameters<Diagnostics['preview']>): ReturnType<Diagnostics['preview']> | null };
 const NO_DIAGNOSTICS: DiagnosticsApi = { preview: () => null, save: () => Promise.resolve('failed') };
@@ -560,6 +562,21 @@ function parseShareSoundChoose(args: readonly unknown[]): readonly unknown[] | n
   if (args.length !== 1 || !isRecord(request) || !hasExactKeys(request, ['choice'])) return null;
   const { choice } = request;
   return choice === 'system_excluding_call' || choice === 'none' ? [{ choice }] : null;
+}
+
+// The share sound's source (issue #2557) is the whole computer but the call,
+// or an application by a name of the v5 rule; main checks the name against the
+// helper's own list. No scope, title, process or identifier rides with it.
+function parseShareSoundSource(args: readonly unknown[]): readonly unknown[] | null {
+  const [request] = args;
+  if (args.length !== 1 || !isRecord(request) || !hasExactKeys(request, ['source'])) return null;
+  const { source } = request;
+  if (!isRecord(source)) return null;
+  if (hasExactKeys(source, ['kind']) && source['kind'] === 'system') return [{ source: { kind: 'system' } satisfies ShareSoundSource }];
+  if (hasExactKeys(source, ['kind', 'name']) && source['kind'] === 'app' && validShareAudioApp(source['name'])) {
+    return [{ source: { kind: 'app', name: source['name'] } satisfies ShareSoundSource }];
+  }
+  return null;
 }
 
 // An end names a share by the number main gave the page for it.
@@ -1001,6 +1018,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     maxBytes: 128,
     parse: parseShareSoundChoose,
     run: ({ shareSound, document }, [request]) => requireSound(shareSound).choose((request as { choice: 'system_excluding_call' | 'none' }).choice, document),
+    gesture: true,
+    soundFamily: true,
+  },
+  // The person's choice of what the share's sound is, from the strip.
+  shareSoundSource: {
+    limit: 30,
+    maxBytes: 256,
+    parse: parseShareSoundSource,
+    run: ({ shareSound, document }, [request]) => requireSound(shareSound).source((request as { source: ShareSoundSource }).source, document),
     gesture: true,
     soundFamily: true,
   },
