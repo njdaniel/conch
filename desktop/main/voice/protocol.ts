@@ -143,11 +143,12 @@ export const PIPE_SCHEMA_V1 = voiceControlPipeAttachedV1Schema;
 
 // The versions this owner implements, best first.
 export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5;
-// What the owner offers by default, and always when the Linux share-sound
-// switch is off (issue #1854): v3 is not among them, so the app negotiates
-// exactly what it did before the route existed.
+// What the owner offers when share sound is off: outside Linux, and on Linux
+// with the opt-out CONCH_LINUX_SHARE_AUDIO=0 (issues #1854, #2554). v3 and v5
+// are not among them, so the app negotiates exactly what it did before the
+// route existed.
 export const OWNER_VERSIONS: readonly Version[] = [SCHEMA_V2, SCHEMA_V1];
-// What it offers with the switch on: v5 first (one application's sound,
+// What it offers with the switch on (the Linux default, issue #2554): v5 first (one application's sound,
 // issue #2557), then v3, whose only route is everything but the call and which
 // share-audio.ts therefore never asks for sound (old-helper), then the
 // fallback (v2 silent).

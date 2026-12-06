@@ -498,14 +498,15 @@ export async function start(): Promise<void> {
   });
   await installed.start();
 
-  // The Linux screen share's sound (issue #1854): one experimental switch,
-  // CONCH_LINUX_SHARE_AUDIO=1 in main's own environment, on Linux, read here
-  // once. The default channel voice negotiation omits v3, and share sound
-  // has no service, view or IPC handler with the switch off. Neither the renderer nor a
-  // profile can turn it on; the default becomes on only in a later change that
-  // cites a passed L-S6 receipt.
+  // The Linux screen share's sound (issue #1854): on by default on Linux
+  // (issue #2554, Nick, 2026-12-05), read here once from main's own
+  // environment. CONCH_LINUX_SHARE_AUDIO=0 is the opt-out: then channel voice
+  // negotiation omits v3 and v5, and share sound has no service, view or IPC
+  // handler. Neither the renderer nor a profile can change the switch. On is
+  // not the whole computer: a window share carries only the picked window's
+  // application, and nothing until one is matched or chosen (issue #2557).
   const shareAudio = linuxShareAudioEnabled(process.env, process.platform);
-  if (shareAudio) log('conch-desktop: CONCH_LINUX_SHARE_AUDIO is on: the Linux screen share offers its sound (experimental)', { ring: true });
+  if (shareAudio) log('conch-desktop: the Linux screen share offers its sound (CONCH_LINUX_SHARE_AUDIO=0 turns it off)', { ring: true });
   // Set once Lifecycle exists (below); voice and the companion read it.
   let screenLocked: () => boolean = () => false;
   let unmuteBlocked: () => boolean = () => true;

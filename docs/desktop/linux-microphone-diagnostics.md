@@ -157,10 +157,11 @@ adds the CPU limitation and stall diagnostics. Neither change has a
 recorded 20-minute physical acceptance run in [#2055](https://github.com/njdaniel/conch/issues/2055).
 
 1. Use a trusted build containing both changes, with native Wayland screen
-   capture on the COSMIC machine and Android Chrome as the viewer. Keep
-   Linux share sound off. Share a test window with visible continuous
-   motion and an elapsed clock. Start from the build's default quality and
-   record its resolution, rate and mode.
+   capture on the COSMIC machine and Android Chrome as the viewer. Uncheck
+   **Share with sound** for this video check (it is on by default since
+   #2554). Share a test window with visible continuous motion and an
+   elapsed clock. Start from the build's default quality and record its
+   resolution, rate and mode.
 2. Watch continuously on the phone for 20 minutes, keeping it foreground
    and awake. Open **Voice diagnostics** on both ends. At start, minutes
    5/10/15/20 and any symptom, check whether the desktop preview and phone
@@ -176,20 +177,34 @@ recorded 20-minute physical acceptance run in [#2055](https://github.com/njdanie
    points toward viewer playback. A gap with no evidence stays unresolved.
    Stop the share and leave voice.
 
-## Share sound feedback remains a separate gate
+## Linux share sound and the known echo
 
+On 2026-12-05 Nick restored **Share with sound** as the Linux desktop
+default ([#2554](https://github.com/njdaniel/conch/issues/2554)). No
+environment variable is needed. Uncheck **Share with sound** before sharing
+for a silent share, or start the desktop with `CONCH_LINUX_SHARE_AUDIO=0`
+to turn share sound off altogether.
+
+On does not mean the whole computer. Since
+[#2557](https://github.com/njdaniel/conch/issues/2557) a window share
+carries only the sound of the picked window's application, matched by its
+title. Until an application is matched, or the person chooses one from
+**Sound from**, the share carries no sound. The whole computer (except the
+call) is only ever the person's explicit choice
+([linux-share-audio.md §19.10](../design/linux-share-audio.md#1910-decision-of-2026-12-05-match-the-windows-application-discord-style-2557)).
+
+[#1999](https://github.com/njdaniel/conch/issues/1999) is a known issue,
+not a gate on the default: a participant may hear the call back through a
+share, for example when one person runs several clients in the same room.
 [#2010](https://github.com/njdaniel/conch/pull/2010) records the verified
-source design for [#1999](https://github.com/njdaniel/conch/issues/1999).
-The existing synthetic PipeWire test passed when it could exclude the
-helper's direct playback. A monitor relay presented as an ordinary,
-detached playback stream let the synthetic 1,250 Hz signal through. The
-actual leaking stream from the physical COSMIC session is still unknown.
+source design for it. The existing synthetic PipeWire test passed when it
+could exclude the helper's direct playback. A monitor relay presented as an
+ordinary, detached playback stream let the synthetic 1,250 Hz signal
+through. The actual leaking stream from the physical COSMIC session is
+still unknown.
 
-Keep Linux share sound off by default. The selected-source implementation
-needs trusted picker-to-app identity, positive isolation from call audio,
-a reviewed `dmn-audio` revision, and a separately signed chosen-source
-schema change. Server consent and withdrawal need an expected-share
-precondition with their own review. Re-enabling the default also needs the
-physical [L-S6 and per-scope checks](../design/linux-share-audio.md#197-by-hand-checks-l-s6a)
-and Nick's approval. The microphone and video checks above do not exercise
-that share audio route.
+The physical
+[L-S6 and per-scope checks](../design/linux-share-audio.md#197-by-hand-checks-l-s6a)
+are still owed in [#922](https://github.com/njdaniel/conch/issues/922) and
+record the result; Nick removed them as a precondition for the default. The
+microphone and video checks above do not exercise the share audio route.

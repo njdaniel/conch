@@ -271,7 +271,7 @@ const fixedVocabulary = [
   'app: 0.1.0-alpha.20',
   'chrome: 144.0.7559.60',
   'conch-desktop: compat.json is missing or malformed; no server release is supported',
-  'conch-desktop: CONCH_LINUX_SHARE_AUDIO is on: the Linux screen share offers its sound (experimental)',
+  'conch-desktop: the Linux screen share offers its sound (CONCH_LINUX_SHARE_AUDIO=0 turns it off)',
   'conch-desktop: could not register the conch: protocol',
   'voice: helper 3 speaks conch.voice_control.v1',
   'voice: helper 3 speaks conch.voice_control.v2',
