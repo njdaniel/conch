@@ -1628,7 +1628,7 @@ describe('what the strip says is true', () => {
       const button = within(voice).getByRole('button', { name: 'Share screen' });
       expect(button.hasAttribute('disabled')).toBe(false);
       expect(button.hasAttribute('aria-describedby')).toBe(false);
-      expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch' })).toBeTruthy();
+      expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
       expect(voice.textContent).not.toContain('One person shares at a time.');
       redraw(joined(), nobodyShares);
       expect(screen.queryByRole('region', { name: "bob's stream" })).toBeNull();
@@ -1954,7 +1954,7 @@ describe('the notes about sharing', () => {
     expect(within(voice).getByText(line)).toBeTruthy();
     expect(within(voice).getByRole('button', { name: 'More about sharing' })).toBeTruthy();
     expect(voice.querySelector('#voice-options')?.hasAttribute('hidden')).toBe(true);
-    expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
     redraw(joined({ watched: new Set([3]) }), bobShares);
     expect(within(voice).getByText(line)).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Shared screen' }).textContent).toContain('bob · LIVE');
@@ -2616,7 +2616,7 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
     expect(within(voice).queryByRole('button', { name: stateName.connected })).toBeNull();
     expect(within(voice).getByRole('list', { name: '3 in voice' })).toBeTruthy();
     expect(voice.querySelector('.voice-phase')?.textContent).toBe('Connected in #channel-a');
-    for (const name of ['Hold to talk', 'Open mic', 'Mute', 'Deafen', 'Share screen', 'Watch', 'Voice options', 'Leave voice']) {
+    for (const name of ['Hold to talk', 'Open mic', 'Mute', 'Deafen', 'Share screen', 'Watch stream', 'Voice options', 'Leave voice']) {
       expect(within(voice).getByRole('button', { name })).toBeTruthy();
     }
     expect(voice.querySelector('.voice-notes')?.hasAttribute('hidden')).toBe(false);

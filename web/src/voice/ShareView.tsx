@@ -1,8 +1,9 @@
 // The watch view (issue #444; multi-share voice-multi-share.md §7.1, issue
 // #1509): one watched stream, with its sound on a volume and a mute of its own,
 // apart from voice and every other watched stream. It is open only while this
-// page watches that stream. An unfocused stream is held to the lowest layer;
-// the focused one may take the top layer, which the SDK sizes to this view
+// page watches that stream. An unfocused stream is held to 720p, the layer
+// above the preview layer (#2556), or to its lowest where it has none; the
+// focused one may take the top layer, which the SDK sizes to this view
 // (adaptive stream), so a phone gets a smaller layer than a full-screen
 // desktop, and a closed view gets none (voice-multi-share.md §8). It asks for
 // no device.
@@ -143,7 +144,8 @@ export function ShareCaptureWarning({ stalled, client }: {
 // (CallView says where; issue #1498). Reconnecting:
 // the stream went with a renewed room and the client waits for it; the view
 // stays, with its video element, which the next room plays into again, so a
-// picture popped out stays out (#1839).
+// picture popped out stays out (#1839). Given watching, its title marks it as
+// the stream being watched, beside the stream tiles' previews (#2556).
 export function ShareView({
   client,
   state,
@@ -157,6 +159,7 @@ export function ShareView({
   compact = false,
   onToggleLayout,
   reconnecting = false,
+  watching = false,
 }: {
   readonly client: ShareViewClient;
   readonly state: VoiceState;
@@ -175,6 +178,9 @@ export function ShareView({
   readonly compact?: boolean;
   readonly onToggleLayout?: () => void;
   readonly reconnecting?: boolean;
+  // Whether to mark the tile as the one watched (the call view's stream
+  // tiles, issue #2556); the desktop strip has no previews beside it.
+  readonly watching?: boolean;
 }) {
   const box = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
@@ -343,7 +349,7 @@ export function ShareView({
       {compact ? !reconnecting && <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />
-          <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
+          <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{watching && !reconnecting ? <> <span className="watching-badge">Watching</span></> : null}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
           <ShareReadout client={client} direction="received" principal={principal} />
         </p>
       )}

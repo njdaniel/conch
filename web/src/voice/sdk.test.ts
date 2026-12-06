@@ -228,6 +228,17 @@ interface StubRemotePub {
   setVideoDimensions?: (dimensions: { width: number; height: number }) => void;
   // The SDK's requestedMaxQuality ?? HIGH: what the publication is capped at.
   videoQuality?: number;
+  // The size last asked (setVideoDimensions), while it stands.
+  asked?: string;
+  // As the SDK's: what it sends the server is told to its listeners
+  // (UpdateSettings), and emitTrackUpdate sends what it holds again.
+  on?: (event: string, listener: () => void) => void;
+  off?: (event: string, listener: () => void) => void;
+  emitTrackUpdate?: () => void;
+  // The track it carries, once subscribed.
+  track?: unknown;
+  // The simulcast layers LiveKit lists for it (issue #2556).
+  trackInfo?: { codecs: { layers: { quality: number; width: number; height: number }[] }[]; layers: { quality: number; width: number; height: number }[] };
 }
 const state = vi.hoisted((): Stub => {
   const stubFactory = () => () => undefined;
@@ -702,7 +713,7 @@ vi.mock('livekit-client', () => {
       Kind: { Audio: 'audio', Video: 'video' },
       Source: { Microphone: 'microphone', Camera: 'camera', ScreenShare: 'screen_share', ScreenShareAudio: 'screen_share_audio', Unknown: 'unknown' },
     },
-    VideoQuality: { LOW: 0, HIGH: 2 },
+    VideoQuality: { LOW: 0, MEDIUM: 1, HIGH: 2 },
     VideoPreset: class {
       width: number;
       height: number;
@@ -866,8 +877,11 @@ beforeEach(() => {
       }
     },
   );
-  vi.stubGlobal('MediaStream', function MediaStream() {
-    return undefined;
+  // A stream of the tracks it was made with: what a share's picture plays
+  // into its element (ownPicture, issue #2556).
+  vi.stubGlobal('MediaStream', class MediaStream {
+    constructor(readonly tracks: unknown[] = []) {}
+    getTracks(): unknown[] { return this.tracks; }
   });
 });
 
@@ -1766,7 +1780,15 @@ describe('the microphone chosen', () => {
 describe('the watch view', () => {
   let sids = 0;
   const remotePub = (source: string, kind = source === 'microphone' || source === 'screen_share_audio' ? 'audio' : 'video'): StubRemotePub => {
+    const listeners = new Set<() => void>();
+    const sent = () => { for (const l of listeners) l(); };
     const p: StubRemotePub = {
+      on: (_event, listener) => { listeners.add(listener); },
+      off: (_event, listener) => { listeners.delete(listener); },
+      emitTrackUpdate: () => {
+        state.calls.push(`again ${source}`);
+        sent();
+      },
       source,
       kind,
       trackSid: `TR_${String(++sids)}`,
@@ -1781,16 +1803,36 @@ describe('the watch view', () => {
       setVideoQuality: (quality) => {
         if (p.videoQuality === quality) return;
         p.videoQuality = quality;
+        p.asked = undefined;
         state.calls.push(`quality ${source} ${String(quality)}`);
+        sent();
       },
+      // As the SDK: a size asked clears the quality, and the same size asked
+      // again sends nothing.
       setVideoDimensions: ({ width, height }) => {
+        const asked = `${String(width)}x${String(height)}`;
+        if (p.asked === asked) return;
+        p.asked = asked;
         p.videoQuality = 2;
-        state.calls.push(`dimensions ${source} ${String(width)}x${String(height)}`);
+        state.calls.push(`dimensions ${source} ${asked}`);
+        sent();
       },
     };
     return p;
   };
   const layers = () => state.calls.filter((c) => c.startsWith('quality') || c.startsWith('dimensions'));
+  // show plays a watched publisher's picture into a tile of a size (issue
+  // #2556): the tile opened, then the picture arriving on its publication.
+  const show = (room: ReturnType<typeof newLiveKitRoom>, principal: number, pub: StubRemotePub, identity = `p${String(principal)}`, width = 1280, height = 720) => {
+    const video = document.createElement('video');
+    Object.defineProperty(video, 'clientWidth', { configurable: true, value: width });
+    Object.defineProperty(video, 'clientHeight', { configurable: true, value: height });
+    const picture = { source: 'screen_share', kind: 'video', sid: pub.trackSid, mediaStreamTrack: { kind: 'video' }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() };
+    pub.track = picture;
+    room.attachStream(principal, { video, audio: document.createElement('audio') });
+    state.handlers.get('ts')?.(picture, pub, { identity });
+    return { video, picture };
+  };
 
   it('lifts the unfocused cap only while its watched video is in PiP and restores LOW on leave', async () => {
     const pub = remotePub('screen_share');
@@ -1800,7 +1842,9 @@ describe('the watch view', () => {
     room.setWatches(new Set([8]), null);
     const sink = { video: document.createElement('video'), audio: document.createElement('audio') };
     room.attachStream(8, sink);
-    state.handlers.get('ts')?.({ source: 'screen_share', kind: 'video', sid: pub.trackSid, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() }, pub, { identity: 'p8' });
+    const picture = { source: 'screen_share', kind: 'video', sid: pub.trackSid, mediaStreamTrack: { kind: 'video' }, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() };
+    pub.track = picture;
+    state.handlers.get('ts')?.(picture, pub, { identity: 'p8' });
     expect(pub.videoQuality).toBe(0);
     const pip = Object.assign(new EventTarget(), { width: 960, height: 540 });
     Object.defineProperty(document, 'pictureInPictureElement', { configurable: true, value: sink.video });
@@ -1808,7 +1852,9 @@ describe('the watch view', () => {
       const enter = new Event('enterpictureinpicture');
       Object.defineProperty(enter, 'pictureInPictureWindow', { value: pip });
       sink.video.dispatchEvent(enter);
+      // Popped out, it asks for its window's size (issue #2556).
       expect(pub.videoQuality).toBe(2);
+      expect(layers().at(-1)).toBe('dimensions screen_share 960x540');
       Object.defineProperty(document, 'pictureInPictureElement', { configurable: true, value: null });
       sink.video.dispatchEvent(new Event('leavepictureinpicture'));
       expect(pub.videoQuality).toBe(0);
@@ -1862,15 +1908,189 @@ describe('the watch view', () => {
     await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
     room.setWatches(new Set([8, 9]), 8);
     expect([eight.isSubscribed, eightSound.isSubscribed, nine.isSubscribed, nineSound.isSubscribed, unwatched.isSubscribed, own.isSubscribed]).toEqual([true, true, true, true, false, false]);
-    // 8, focused, is never capped: adaptive stream sizes it to its element.
-    expect(layers()).toEqual(['quality screen_share 0']);
+    // Until its picture is shown, a stream is held, focused or not.
+    expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 0']);
+    // Shown, 8, focused, asks for its tile's size (issue #2556): the server
+    // gives a phone a smaller layer than a stage. 9 stays held.
+    show(room, 8, eight, 'p8', 960, 540);
+    show(room, 9, nine);
+    expect(layers().slice(2)).toEqual(['dimensions screen_share 960x540']);
     room.setWatches(new Set([8, 9]), 9);
-    // 8 is held; 9's cap is lifted by a bound above every layer, so the
-    // element's size decides (a phone gets a smaller layer than a stage).
-    expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 0', 'dimensions screen_share 7680x4320']);
+    expect(layers().slice(3)).toEqual(['quality screen_share 0', 'dimensions screen_share 1280x720']);
     // Asked again, nothing changes.
     room.setWatches(new Set([8, 9]), 9);
-    expect(layers()).toHaveLength(3);
+    expect(layers()).toHaveLength(5);
+  });
+
+  // Live stream previews (issue #2556, voice-multi-share.md §7.6).
+  describe('previews', () => {
+    // A share of this client: the preview layer beneath 720p and the top.
+    const withPreview = [{ quality: 0, width: 320, height: 180 }, { quality: 1, width: 1280, height: 720 }, { quality: 2, width: 1920, height: 1080 }];
+    // A share of a client without one: 720p beneath the top.
+    const withoutPreview = [{ quality: 0, width: 1280, height: 720 }, { quality: 1, width: 1920, height: 1080 }];
+    const sharer = (identity: string, layers: typeof withPreview, inCodec = true) => {
+      const screen = remotePub('screen_share');
+      screen.trackInfo = inCodec ? { codecs: [{ layers }], layers: [] } : { codecs: [{ layers: [] }], layers };
+      const sound = remotePub('screen_share_audio');
+      state.remote.set(identity, { identity, trackPublications: new Map([['a', screen], ['b', sound]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+      return { screen, sound };
+    };
+
+    it('subscribes a previewed stream to its picture alone, held to the preview layer, and never its sound', async () => {
+      const eight = sharer('p8', withPreview);
+      // The deprecated list of the track's own layers is read where its codec lists none.
+      const nine = sharer('p9', withPreview, false);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setPreviews?.(new Set([8, 9]));
+      expect([eight.screen.isSubscribed, eight.sound.isSubscribed, nine.screen.isSubscribed, nine.sound.isSubscribed]).toEqual([true, false, true, false]);
+      expect([eight.screen.videoQuality, nine.screen.videoQuality]).toEqual([0, 0]);
+      room.setPreviews?.(new Set([9]));
+      expect([eight.screen.isSubscribed, nine.screen.isSubscribed]).toEqual([false, true]);
+      room.setPreviews?.(new Set());
+      expect(nine.screen.isSubscribed).toBe(false);
+    });
+
+    it("judges each share afresh: a publisher's new share with a preview layer previews again", async () => {
+      const told = vi.fn();
+      sharer('p8', withoutPreview);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, { ...events, onPreviewUnavailable: told });
+      room.setPreviews?.(new Set([8]));
+      expect(told.mock.calls).toEqual([[8, true]]);
+      // The panel previews them no more, and they share again from a client
+      // with the preview layer: the new publication is judged as it arrives.
+      room.setPreviews?.(new Set());
+      const fresh = remotePub('screen_share');
+      fresh.trackInfo = { codecs: [{ layers: withPreview }], layers: [] };
+      const p8 = { identity: 'p8', trackPublications: new Map([['c', fresh]]) };
+      state.remote.set('p8', p8);
+      state.handlers.get('tp')?.(fresh, p8);
+      expect(told.mock.calls).toEqual([[8, true], [8, false]]);
+      room.setPreviews?.(new Set([8]));
+      expect([fresh.isSubscribed, fresh.videoQuality]).toEqual([true, 0]);
+      // A second share without one is told again.
+      const older = remotePub('screen_share');
+      older.trackInfo = { codecs: [{ layers: withoutPreview }], layers: [] };
+      p8.trackPublications = new Map([['d', older]]);
+      state.handlers.get('tp')?.(older, p8);
+      expect(told.mock.calls).toEqual([[8, true], [8, false], [8, true]]);
+    });
+
+    it('does not preview a stream without a preview layer, and says so once', async () => {
+      const told = vi.fn();
+      const old = sharer('p8', withoutPreview);
+      const single = remotePub('screen_share');
+      single.trackInfo = { codecs: [{ layers: [{ quality: 0, width: 320, height: 180 }] }], layers: [] };
+      state.remote.set('p9', { identity: 'p9', trackPublications: new Map([['a', single]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, { ...events, onPreviewUnavailable: told });
+      room.setPreviews?.(new Set([8, 9]));
+      room.setPreviews?.(new Set([8, 9]));
+      expect([old.screen.isSubscribed, old.sound.isSubscribed, single.isSubscribed]).toEqual([false, false, false]);
+      expect(told.mock.calls).toEqual([[8, true], [9, true]]);
+      // Watched, it plays as any stream does, held to its lowest layer.
+      room.setWatches(new Set([8]), null);
+      expect([old.screen.isSubscribed, old.sound.isSubscribed, old.screen.videoQuality]).toEqual([true, true, 0]);
+    });
+
+    it('takes no more than maxPreviews, the first given', async () => {
+      const pubs = [8, 9, 10, 11, 12].map((id) => sharer(`p${String(id)}`, withPreview).screen);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setPreviews?.(new Set([8, 9, 10, 11, 12]));
+      expect(pubs.map((p) => p.isSubscribed)).toEqual([true, true, true, true, false]);
+    });
+
+    it('holds a watched, unfocused stream with a preview layer to 720p, above it, and, focused, asks for its tile\'s size, never below 720p', async () => {
+      const eight = sharer('p8', withPreview);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setPreviews?.(new Set([8]));
+      expect(eight.screen.videoQuality).toBe(0);
+      // Watch stream: watched and focused, the preview let go by its tile.
+      // Its picture not yet shown, it is held at 720p.
+      room.setWatches(new Set([8]), 8);
+      room.setPreviews?.(new Set());
+      expect([eight.screen.isSubscribed, eight.sound.isSubscribed, eight.screen.videoQuality]).toEqual([true, true, 1]);
+      // Shown in a small, wide tile, below 720p: 720p, asked by quality.
+      show(room, 8, eight.screen, 'p8', 625, 200);
+      expect(eight.screen.videoQuality).toBe(1);
+      room.setWatches(new Set([8]), null);
+      expect(eight.screen.videoQuality).toBe(1);
+      // 720p throughout, held or below it in a tile: asked once.
+      expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 1']);
+    });
+
+    // Review of #2556: adaptive stream would size a watched picture from its
+    // element (by width and height together), and the server chooses by
+    // height, so a wide, shallow tile would be sent the preview layer. The
+    // picture is the page's own; the SDK is told of a stand-in larger than
+    // any layer, as visible as the tile, and the adapter asks the layer.
+    it("plays a watched stream's picture itself, with a stand-in larger than any layer, and lets go with the tile", async () => {
+      const eight = sharer('p8', withPreview);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setWatches(new Set([8]), 8);
+      const observed: { width: () => number; height: () => number; visible: boolean }[] = [];
+      const stopped: unknown[] = [];
+      const picture = {
+        source: 'screen_share', kind: 'video', sid: eight.screen.trackSid, isAdaptiveStream: true, mediaStreamTrack: { kind: 'video' },
+        observeElementInfo: (info: { width: () => number; height: () => number; visible: boolean }) => { observed.push(info); },
+        stopObservingElementInfo: (info: unknown) => { stopped.push(info); },
+        attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn(),
+      };
+      eight.screen.track = picture;
+      const video = document.createElement('video');
+      Object.defineProperty(video, 'clientWidth', { value: 625 });
+      Object.defineProperty(video, 'clientHeight', { value: 200 });
+      room.attachStream(8, { video, audio: document.createElement('audio') });
+      state.handlers.get('ts')?.(picture, eight.screen, { identity: 'p8' });
+      expect(picture.attach).not.toHaveBeenCalled();
+      expect((video.srcObject as unknown as { tracks: unknown[] }).tracks).toEqual([picture.mediaStreamTrack]);
+      expect(video.muted).toBe(true);
+      expect(observed.map((i) => [i.width(), i.height(), i.visible])).toEqual([[100_000, 100_000, true]]);
+      expect(layers().at(-1)).toBe('quality screen_share 1');
+      // The tile closed: the stand-in stays, unseen, for the next one (a
+      // stand-in let go would leave the SDK the size of none, 0×0, to send
+      // with the next tile's arrival).
+      room.attachStream(8, null);
+      expect(video.srcObject).toBeNull();
+      expect(stopped).toEqual([]);
+      expect(observed.map((i) => i.visible)).toEqual([false]);
+      const again = document.createElement('video');
+      room.attachStream(8, { video: again, audio: document.createElement('audio') });
+      expect(observed.map((i) => i.visible)).toEqual([true]);
+      // The picture gone, so is its stand-in.
+      state.handlers.get('tu')?.(picture, eight.screen, { identity: 'p8' });
+      expect(stopped).toEqual(observed);
+      expect(again.srcObject).toBeNull();
+    });
+
+    it("plays a preview's picture into its element, and never its sound", async () => {
+      const eight = sharer('p8', withPreview);
+      const room = newLiveKitRoom();
+      await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+      room.setPreviews?.(new Set([8]));
+      const el = document.createElement('video');
+      room.attachPreview?.(8, el);
+      vi.stubGlobal('MediaStream', class { constructor(readonly tracks: unknown[]) {} getTracks() { return this.tracks; } });
+      const mediaStreamTrack = { kind: 'video' };
+      const picture = { source: 'screen_share', kind: 'video', sid: eight.screen.trackSid, mediaStreamTrack, attach: vi.fn(), detach: vi.fn(), on: vi.fn(), off: vi.fn(), emit: vi.fn() };
+      state.handlers.get('ts')?.(picture, eight.screen, { identity: 'p8' });
+      // Played into the element, muted, but not through the SDK's attach,
+      // whose sizing of the element would raise the layer (previewLayer.test.ts).
+      expect(picture.attach).not.toHaveBeenCalled();
+      expect((el.srcObject as unknown as { tracks: unknown[] }).tracks).toEqual([mediaStreamTrack]);
+      expect(el.muted).toBe(true);
+      // Its sound is not wanted: were it to arrive, it is let go, unplayed.
+      const sound = { source: 'screen_share_audio', kind: 'audio', sid: eight.sound.trackSid, attach: vi.fn(), detach: vi.fn() };
+      state.handlers.get('ts')?.(sound, eight.sound, { identity: 'p8' });
+      expect(sound.attach).not.toHaveBeenCalled();
+      expect(eight.sound.isSubscribed).toBe(false);
+      room.attachPreview?.(8, null);
+      expect(el.srcObject).toBeNull();
+    });
   });
 
   // Issue #1512 (voice-multi-share.md §7.4, §11.6): the desktop's companion
@@ -1901,12 +2121,16 @@ describe('the watch view', () => {
     expect(asked('p10')).toEqual(['screen_share:false', 'screen_share_audio:false', 'microphone:false']);
     expect(asked('p7')).toEqual(['screen_share:false', 'screen_share_audio:false', 'microphone:false']);
     expect(asked('p7.screen')).toEqual(['screen_share:false', 'screen_share_audio:false']);
-    // 8, focused, is left to adaptive stream; 9 is held to the lowest layer;
-    // the sound has no layer.
-    expect(layers()).toEqual(['quality screen_share 0']);
+    // Each is held until its picture is shown; the sound has no layer. Shown,
+    // 8, focused, asks for its tile's size; 9 is held to the lowest layer.
+    expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 0']);
+    const [p8Screen, p9Screen] = [entries.p8?.[0], entries['p9.screen']?.[0]];
+    if (p8Screen === undefined || p9Screen === undefined) throw new Error('no screens');
+    show(room, 8, p8Screen);
+    show(room, 9, p9Screen, 'p9.screen');
     expect(entries.p8?.[0]?.videoQuality).toBe(2);
     expect(entries['p9.screen']?.[0]?.videoQuality).toBe(0);
-    // Focus moves: 9 is lifted, 8 is held. Voices and cameras stay unasked.
+    // Focus moves: 9 is sized, 8 is held. Voices and cameras stay unasked.
     room.setWatches(new Set([8, 9]), 9);
     expect(entries.p8?.[0]?.videoQuality).toBe(0);
     expect(entries['p9.screen']?.[0]?.videoQuality).toBe(2);
@@ -1931,7 +2155,25 @@ describe('the watch view', () => {
     room.setWatches(new Set(), null);
     expect(nine.isSubscribed).toBe(false);
     room.setWatches(new Set([9]), 9);
-    expect(layers()).toEqual(['quality screen_share 0', 'dimensions screen_share 7680x4320']);
+    show(room, 9, nine);
+    expect(layers()).toEqual(['quality screen_share 0', 'dimensions screen_share 1280x720']);
+  });
+
+  it('asks a share\'s layer as the very next message after subscribing it, even one the publication held already', async () => {
+    const nine = remotePub('screen_share');
+    state.remote.set('p9', { identity: 'p9', trackPublications: new Map([['a', nine]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    const sent = () => state.calls.filter((c) => c.includes('screen_share'));
+    state.calls.length = 0;
+    room.setWatches(new Set([9]), null);
+    expect(sent()).toEqual(['subscribe screen_share true', 'quality screen_share 0']);
+    room.setWatches(new Set(), null);
+    state.calls.length = 0;
+    // Watched again: the publication holds LOW already, which the SDK would
+    // not send again; it is sent anyway, right after the subscription.
+    room.setWatches(new Set([9]), null);
+    expect(sent()).toEqual(['subscribe screen_share true', 'again screen_share']);
   });
 
   it('a signal-only resume is reported as reconnecting and then reconnected', async () => {
@@ -1955,7 +2197,8 @@ describe('the watch view', () => {
     const room = newLiveKitRoom();
     await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
     room.setWatches(new Set([8, 9]), 8);
-    expect(layers()).toEqual(['quality screen_share 0']);
+    // Neither shown yet: both held.
+    expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 0']);
     // The SDK made the room anew: 9's publication is a new one, uncapped,
     // under the same sid.
     const again = remotePub('screen_share');
@@ -1963,7 +2206,7 @@ describe('the watch view', () => {
     state.remote.set('p9', { identity: 'p9', trackPublications: new Map([['a', again]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
     state.handlers.get('rd')?.();
     expect(again.isSubscribed).toBe(true);
-    expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 0']);
+    expect(layers()).toEqual(['quality screen_share 0', 'quality screen_share 0', 'quality screen_share 0']);
   });
 
   it("a desktop companion's stream, published as p8.screen, is 8's: watched, held to its layer and played into 8's tile; a viewer's identity is nobody's stream", async () => {
@@ -1979,13 +2222,15 @@ describe('the watch view', () => {
     room.setWatches(new Set([8, 9]), null);
     expect([screen.isSubscribed, sound.isSubscribed, viewerShare.isSubscribed]).toEqual([true, true, false]);
     expect(layers()).toEqual(['quality screen_share 0']);
+    // Focused, its picture not yet shown: still held.
     room.setWatches(new Set([8]), 8);
-    expect(layers().at(-1)).toBe('dimensions screen_share 7680x4320');
+    expect(layers().at(-1)).toBe('quality screen_share 0');
     const attached: string[] = [];
     const track = (source: string, kind: string) => ({
       source,
       kind,
       sid: source,
+      mediaStreamTrack: { kind },
       on: vi.fn(),
       off: vi.fn(),
       emit: vi.fn(),
@@ -2000,8 +2245,10 @@ describe('the watch view', () => {
     const companion = { identity: 'p8.screen' };
     state.handlers.get('ts')?.(track('screen_share', 'video'), screen, companion);
     state.handlers.get('ts')?.(track('screen_share_audio', 'audio'), sound, companion);
-    // Played into 8's tile, and never into the page as a voice.
-    expect(attached).toEqual(['screen_share VIDEO', 'screen_share_audio AUDIO']);
+    // Played into 8's tile, the picture by the page itself (issue #2556), and
+    // never into the page as a voice.
+    expect(attached).toEqual(['screen_share_audio AUDIO']);
+    expect((sink.video.srcObject as unknown as { tracks: unknown[] }).tracks).toHaveLength(1);
     expect(document.body.querySelectorAll('audio')).toHaveLength(0);
     expect(told).toEqual([[8, { video: true, audio: false }], [8, { video: true, audio: true }]]);
     expect(screen.isSubscribed).toBe(true);
@@ -2030,6 +2277,7 @@ describe('the watch view', () => {
       source,
       kind,
       sid: source,
+      mediaStreamTrack: { kind },
       on: vi.fn(),
       off: vi.fn(),
       emit: vi.fn(),
@@ -2058,11 +2306,14 @@ describe('the watch view', () => {
       { kind: 'received', principal: 8, track: video, video: sink.video },
     ]);
     state.handlers.get('tu')?.(microphone);
-    expect(attached).toEqual(['screen_share VIDEO', 'screen_share_audio AUDIO', 'microphone new', 'detach microphone all']);
+    // The picture is the page's own (issue #2556); the sounds the SDK's.
+    expect(attached).toEqual(['screen_share_audio AUDIO', 'microphone new', 'detach microphone all']);
+    expect((sink.video.srcObject as unknown as { tracks: unknown[] }).tracks).toEqual([video.mediaStreamTrack]);
     expect(document.body.querySelectorAll('audio')).toHaveLength(0);
     expect(told).toEqual([[8, { video: true, audio: false }], [8, { video: true, audio: true }]]);
     state.handlers.get('tu')?.(video);
     expect(told.at(-1)).toEqual([8, { video: false, audio: true }]);
+    expect(sink.video.srcObject).toBeNull();
     room.attachStream(8, null);
     expect(attached.at(-1)).toBe('detach screen_share_audio AUDIO');
   });
@@ -2126,8 +2377,9 @@ describe('sharing a screen', () => {
   });
 
   // The picture's encodings follow its track's settings, read after the picker.
-  // A 1080p30 capture has a 720p layer and no 1080p one.
-  it('publishes a 1080p picture as captured with a 720p layer at 30 fps, and the sound as stereo music', async () => {
+  // A 1080p30 capture has the preview layer (issue #2556) and a 720p layer,
+  // and no 1080p one.
+  it('publishes a 1080p picture as captured with a preview layer at 5 fps and a 720p layer at 30 fps, and the sound as stereo music', async () => {
     const room = await connected();
     await room.pickScreen();
     await room.publishScreen();
@@ -2139,7 +2391,7 @@ describe('sharing a screen', () => {
           simulcast: true,
           degradationPreference: 'maintain-framerate',
           screenShareEncoding: { maxBitrate: 6_000_000, maxFramerate: 30 },
-          screenShareSimulcastLayers: [{ width: 1280, height: 720, encoding: { maxBitrate: 2_000_000, maxFramerate: 30 } }],
+          screenShareSimulcastLayers: [{ width: 320, height: 180, encoding: { maxBitrate: 100_000, maxFramerate: 5 } }, { width: 1280, height: 720, encoding: { maxBitrate: 2_000_000, maxFramerate: 30 } }],
         },
       },
       {
@@ -2364,7 +2616,7 @@ describe('sharing a screen', () => {
       { width: { max: 1280 }, height: { max: 720 }, frameRate: { max: 15 } },
     ]);
     expect(track.sender?.parameters.encodings).toEqual([
-      { rid: 'q', maxBitrate: 6_000_000, maxFramerate: 15, scaleResolutionDownBy: 1 },
+      { rid: 'q', maxBitrate: 100_000, maxFramerate: 5, scaleResolutionDownBy: 4 },
       { rid: 'h', maxBitrate: 6_000_000, maxFramerate: 15, scaleResolutionDownBy: 1 },
     ]);
     expect(state.calls).toEqual(['constrain', 'parameters']);
@@ -2375,10 +2627,14 @@ describe('sharing a screen', () => {
   const q = (maxBitrate: number, maxFramerate: number, scaleResolutionDownBy: number, rid: string) => ({ rid, maxBitrate, maxFramerate, scaleResolutionDownBy });
   it.each([
     { name: '1 encoding, 720p to Source', rids: ['q'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(18_000_000, 60, 1, 'q')] },
-    { name: '2 encodings, 720p to Source', rids: ['q', 'h'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(2_000_000, 30, 3, 'q'), q(18_000_000, 60, 1, 'h')] },
-    { name: '3 encodings, 720p to Source', rids: ['q', 'h', 'f'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(2_000_000, 30, 3, 'q'), q(4_000_000, 30, 2, 'h'), q(18_000_000, 60, 1, 'f')] },
-    { name: '3 encodings, Source to 720p', rids: ['q', 'h', 'f'], from: { resolution: 'source', frameRate: 60 }, to: { resolution: '720p', frameRate: 30 }, want: [q(6_000_000, 30, 1, 'q'), q(6_000_000, 30, 1, 'h'), q(6_000_000, 30, 1, 'f')] },
-    { name: '2 encodings, 1080p to 720p', rids: ['q', 'h'], from: { resolution: '1080p', frameRate: 30 }, to: { resolution: '720p', frameRate: 30 }, want: [q(6_000_000, 30, 1, 'q'), q(6_000_000, 30, 1, 'h')] },
+    // The lowest is the preview layer (issue #2556) whatever the change: its
+    // stream tiles' previews go on through it.
+    { name: '2 encodings, 720p to Source', rids: ['q', 'h'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(100_000, 5, 12, 'q'), q(18_000_000, 60, 1, 'h')] },
+    { name: '3 encodings, 720p to Source', rids: ['q', 'h', 'f'], from: { resolution: '720p', frameRate: 30 }, to: { resolution: 'source', frameRate: 60 }, want: [q(100_000, 5, 12, 'q'), q(2_000_000, 30, 3, 'h'), q(18_000_000, 60, 1, 'f')] },
+    // The middle encoding keeps the 720p layer's rate, not a copy of the top
+    // (senderLayers, issue #2556).
+    { name: '3 encodings, Source to 720p', rids: ['q', 'h', 'f'], from: { resolution: 'source', frameRate: 60 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 4, 'q'), q(2_000_000, 30, 1, 'h'), q(6_000_000, 30, 1, 'f')] },
+    { name: '2 encodings, 1080p to 720p', rids: ['q', 'h'], from: { resolution: '1080p', frameRate: 30 }, to: { resolution: '720p', frameRate: 30 }, want: [q(100_000, 5, 4, 'q'), q(6_000_000, 30, 1, 'h')] },
   ] as const)('puts the chosen top on the highest encoding: $name', async ({ rids, from, to, want }) => {
     state.captured = { width: 3840, height: 2160, frameRate: 60 };
     state.rids = [...rids];
@@ -2391,17 +2647,38 @@ describe('sharing a screen', () => {
     expect(encodings).toEqual(want);
   });
 
+  // Issue #2556: a window shared at 1080p, published with the preview layer
+  // beneath it, that shrinks below the 480 px LiveKit layers from. Its
+  // bottom encoding stays the preview layer's size and rate, not a second
+  // copy of the top.
+  it('keeps the bottom encoding at the preview layer when the capture shrinks below 480 px', async () => {
+    state.rids = ['q', 'h'];
+    const room = await connected();
+    await room.pickScreen({ resolution: '1080p', frameRate: 30 });
+    await room.publishScreen();
+    const track = state.screenTracks[0];
+    if (track === undefined) throw new Error('no screen track');
+    state.ignoreConstraints = true;
+    track.settings = { width: 400, height: 300, frameRate: 30 };
+    await room.setShareQuality({ resolution: '720p', frameRate: 30 });
+    expect(track.sender?.parameters.encodings).toEqual([q(100_000, 5, 400 / 240, 'q'), q(2_000_000, 30, 1, 'h')]);
+    await room.close();
+  });
+
   it('holds the chosen cap at publish when the picker returns a larger capture than asked', async () => {
     state.captured = { width: 3840, height: 2160, frameRate: 60 };
     state.ignoreConstraints = true;
+    // A 1080p picture is published with three encodings: preview, 720p, top.
+    state.rids = ['q', 'h', 'f'];
     const room = await connected();
     await room.pickScreen({ resolution: '1080p', frameRate: 30 });
     await room.publishScreen();
     const track = state.screenTracks[0];
     expect(track?.mediaStreamTrack.constraints).toEqual([{ width: { max: 1920 }, height: { max: 1080 }, frameRate: { max: 30 } }]);
     expect(track?.sender?.parameters.encodings).toEqual([
-      { rid: 'q', maxBitrate: 2_000_000, maxFramerate: 30, scaleResolutionDownBy: 3 },
-      { rid: 'h', maxBitrate: 6_000_000, maxFramerate: 30, scaleResolutionDownBy: 2 },
+      { rid: 'q', maxBitrate: 100_000, maxFramerate: 5, scaleResolutionDownBy: 12 },
+      { rid: 'h', maxBitrate: 2_000_000, maxFramerate: 30, scaleResolutionDownBy: 3 },
+      { rid: 'f', maxBitrate: 6_000_000, maxFramerate: 30, scaleResolutionDownBy: 2 },
     ]);
   });
 
@@ -2493,7 +2770,9 @@ describe('sharing a screen', () => {
     expect(state.screenTracks[0]?.mediaStreamTrack.constraints.at(-1)).toEqual(cap);
   });
 
-  it('publishes a Source 4K60 picture at 60 fps and 18 Mb/s with layers of 720p30 and 1080p30', async () => {
+  // The 1080p layer it had before the preview layer (issue #2556) is gone:
+  // LiveKit sends at most two layers beneath the top.
+  it('publishes a Source 4K60 picture at 60 fps and 18 Mb/s with layers of the preview at 5 fps and 720p30', async () => {
     state.captured = { width: 3840, height: 2160, frameRate: 60 };
     const room = await connected();
     await room.pickScreen({ resolution: 'source', frameRate: 60 });
@@ -2504,8 +2783,8 @@ describe('sharing a screen', () => {
       degradationPreference: 'maintain-framerate',
       screenShareEncoding: { maxBitrate: 18_000_000, maxFramerate: 60 },
       screenShareSimulcastLayers: [
+        { width: 320, height: 180, encoding: { maxBitrate: 100_000, maxFramerate: 5 } },
         { width: 1280, height: 720, encoding: { maxBitrate: 2_000_000, maxFramerate: 30 } },
-        { width: 1920, height: 1080, encoding: { maxBitrate: 4_000_000, maxFramerate: 30 } },
       ],
     });
   });
@@ -2624,7 +2903,7 @@ describe('sharing a screen', () => {
           simulcast: true,
           degradationPreference: 'maintain-framerate',
           screenShareEncoding: { maxBitrate: 6_000_000, maxFramerate: 30 },
-          screenShareSimulcastLayers: [{ width: 1280, height: 720, encoding: { maxBitrate: 2_000_000, maxFramerate: 30 } }],
+          screenShareSimulcastLayers: [{ width: 320, height: 180, encoding: { maxBitrate: 100_000, maxFramerate: 5 } }, { width: 1280, height: 720, encoding: { maxBitrate: 2_000_000, maxFramerate: 30 } }],
         },
         { source: 'screen_share_audio', audioPreset: { maxBitrate: 128000 }, dtx: false, red: false, forceStereo: true },
       ]);
@@ -2661,8 +2940,8 @@ describe('sharing a screen', () => {
       degradationPreference: 'maintain-framerate',
       screenShareEncoding: { maxBitrate: 10_000_000, maxFramerate: 60 },
       screenShareSimulcastLayers: [
+        { width: 320, height: 180, encoding: { maxBitrate: 100_000, maxFramerate: 5 } },
         { width: 1280, height: 720, encoding: { maxBitrate: 2_000_000, maxFramerate: 30 } },
-        { width: 1920, height: 1080, encoding: { maxBitrate: 4_000_000, maxFramerate: 30 } },
       ],
     });
   });
@@ -2886,22 +3165,23 @@ describe('sharing a screen', () => {
 });
 
 // Source keeps the capture's own size up to 4K, with the asked 60 fps cap. The top layer's
-// bitrate follows its longer side; below it are 720p30 at 2 Mbps and 1080p30,
-// smallest first, each left out unless it is smaller than the capture.
+// bitrate follows its longer side; below it are the preview layer, 320x180 at
+// 5 fps (issue #2556), for any capture 480 px or more on its longer side, and
+// 720p30 at 2 Mbps unless the capture is no larger, smallest first.
 describe("a share's encodings", () => {
   const sourceEncodings = (captured: { width?: number; height?: number; frameRate?: number }) => shareEncodings(captured, { resolution: 'source', frameRate: 60 });
+  const pv: ShareLayer = { width: 320, height: 180, maxBitrate: 100_000, maxFramerate: 5 };
   const p720: ShareLayer = { width: 1280, height: 720, maxBitrate: 2_000_000, maxFramerate: 30 };
-  const p1080: ShareLayer = { width: 1920, height: 1080, maxBitrate: 4_000_000, maxFramerate: 30 };
 
   it.each<{ readonly width: number; readonly height: number; readonly fps: number; readonly bitrate: number; readonly lower: readonly ShareLayer[] }>([
-    { width: 1280, height: 720, fps: 30, bitrate: 6_000_000, lower: [] },
-    { width: 1280, height: 720, fps: 60, bitrate: 6_000_000, lower: [] },
-    { width: 1920, height: 1080, fps: 30, bitrate: 6_000_000, lower: [p720] },
-    { width: 1920, height: 1080, fps: 60, bitrate: 6_000_000, lower: [p720] },
-    { width: 2560, height: 1440, fps: 30, bitrate: 10_000_000, lower: [p720, p1080] },
-    { width: 2560, height: 1440, fps: 60, bitrate: 10_000_000, lower: [p720, p1080] },
-    { width: 3840, height: 2160, fps: 30, bitrate: 18_000_000, lower: [p720, p1080] },
-    { width: 3840, height: 2160, fps: 60, bitrate: 18_000_000, lower: [p720, p1080] },
+    { width: 1280, height: 720, fps: 30, bitrate: 6_000_000, lower: [pv] },
+    { width: 1280, height: 720, fps: 60, bitrate: 6_000_000, lower: [pv] },
+    { width: 1920, height: 1080, fps: 30, bitrate: 6_000_000, lower: [pv, p720] },
+    { width: 1920, height: 1080, fps: 60, bitrate: 6_000_000, lower: [pv, p720] },
+    { width: 2560, height: 1440, fps: 30, bitrate: 10_000_000, lower: [pv, p720] },
+    { width: 2560, height: 1440, fps: 60, bitrate: 10_000_000, lower: [pv, p720] },
+    { width: 3840, height: 2160, fps: 30, bitrate: 18_000_000, lower: [pv, p720] },
+    { width: 3840, height: 2160, fps: 60, bitrate: 18_000_000, lower: [pv, p720] },
   ])('a $width x $height capture at $fps fps', ({ width, height, fps, bitrate, lower }) => {
     expect(sourceEncodings({ width, height, frameRate: fps })).toEqual({ top: { width, height, maxBitrate: bitrate, maxFramerate: 60 }, lower });
   });
@@ -2909,18 +3189,18 @@ describe("a share's encodings", () => {
   it.each<{ readonly what: string; readonly width: number; readonly height: number; readonly bitrate: number; readonly lower: readonly ShareLayer[] }>([
     // A portrait capture: the table keys on the longer side, and the layers
     // keep its shape.
-    { what: 'a portrait 1080p', width: 1080, height: 1920, bitrate: 6_000_000, lower: [{ ...p720, width: 720, height: 1280 }] },
-    { what: 'a portrait 1440p', width: 1440, height: 2560, bitrate: 10_000_000, lower: [{ ...p720, width: 720, height: 1280 }, { ...p1080, width: 1080, height: 1920 }] },
+    { what: 'a portrait 1080p', width: 1080, height: 1920, bitrate: 6_000_000, lower: [{ ...pv, width: 180, height: 320 }, { ...p720, width: 720, height: 1280 }] },
+    { what: 'a portrait 1440p', width: 1440, height: 2560, bitrate: 10_000_000, lower: [{ ...pv, width: 180, height: 320 }, { ...p720, width: 720, height: 1280 }] },
     // Wider than 16:9: each layer fits its box by the long side.
-    { what: 'an ultrawide', width: 3440, height: 1440, bitrate: 18_000_000, lower: [{ ...p720, width: 1280, height: 535 }, { ...p1080, width: 1920, height: 803 }] },
+    { what: 'an ultrawide', width: 3440, height: 1440, bitrate: 18_000_000, lower: [{ ...pv, width: 320, height: 133 }, { ...p720, width: 1280, height: 535 }] },
     // Narrower than 16:9: by the short side.
-    { what: 'a 4:3', width: 2048, height: 1536, bitrate: 10_000_000, lower: [{ ...p720, width: 960, height: 720 }, { ...p1080, width: 1440, height: 1080 }] },
+    { what: 'a 4:3', width: 2048, height: 1536, bitrate: 10_000_000, lower: [{ ...pv, width: 240, height: 180 }, { ...p720, width: 960, height: 720 }] },
     // Larger than a box on one side only: still a smaller layer.
-    { what: 'a window just wider than 720p', width: 1300, height: 700, bitrate: 6_000_000, lower: [{ ...p720, width: 1280, height: 689 }] },
-    { what: 'a 1920-wide strip', width: 1920, height: 400, bitrate: 6_000_000, lower: [{ ...p720, width: 1280, height: 266 }] },
-    // Inside both boxes: no layer would be smaller, so none.
-    { what: 'a small window', width: 1000, height: 700, bitrate: 6_000_000, lower: [] },
-    { what: 'a window within the 854 px cap', width: 800, height: 600, bitrate: 2_000_000, lower: [] },
+    { what: 'a window just wider than 720p', width: 1300, height: 700, bitrate: 6_000_000, lower: [{ ...pv, width: 320, height: 172 }, { ...p720, width: 1280, height: 689 }] },
+    { what: 'a 1920-wide strip', width: 1920, height: 400, bitrate: 6_000_000, lower: [{ ...pv, width: 320, height: 66 }, { ...p720, width: 1280, height: 266 }] },
+    // Inside the 720p box: the preview layer alone.
+    { what: 'a small window', width: 1000, height: 700, bitrate: 6_000_000, lower: [{ ...pv, width: 257, height: 180 }] },
+    { what: 'a window within the 854 px cap', width: 800, height: 600, bitrate: 2_000_000, lower: [{ ...pv, width: 240, height: 180 }] },
   ])('$what capture ($width x $height at 60 fps)', ({ width, height, bitrate, lower }) => {
     expect(sourceEncodings({ width, height, frameRate: 60 })).toEqual({ top: { width, height, maxBitrate: bitrate, maxFramerate: 60 }, lower });
   });
@@ -2929,16 +3209,16 @@ describe("a share's encodings", () => {
     expect(sourceEncodings({ width: 3840, height: 2160, frameRate: 120 }).top.maxFramerate).toBe(60);
     expect(sourceEncodings({ width: 3840, height: 2160, frameRate: 24 })).toEqual({
       top: { width: 3840, height: 2160, maxBitrate: 18_000_000, maxFramerate: 60 },
-      lower: [p720, p1080],
+      lower: [pv, p720],
     });
-    expect(sourceEncodings({ width: 1920, height: 1080, frameRate: 10 }).lower).toEqual([p720]);
+    expect(sourceEncodings({ width: 1920, height: 1080, frameRate: 10 }).lower).toEqual([pv, p720]);
   });
 
   it('takes a Source capture whose settings do not say its size as 4K, and one without a frame rate as 60 fps', () => {
     const top = { width: 3840, height: 2160, maxBitrate: 18_000_000, maxFramerate: 60 };
-    expect(sourceEncodings({})).toEqual({ top, lower: [p720, p1080] });
-    expect(sourceEncodings({ width: 0, height: 0, frameRate: Number.NaN })).toEqual({ top, lower: [p720, p1080] });
-    expect(sourceEncodings({ width: 3840 })).toEqual({ top, lower: [p720, p1080] });
+    expect(sourceEncodings({})).toEqual({ top, lower: [pv, p720] });
+    expect(sourceEncodings({ width: 0, height: 0, frameRate: Number.NaN })).toEqual({ top, lower: [pv, p720] });
+    expect(sourceEncodings({ width: 3840 })).toEqual({ top, lower: [pv, p720] });
   });
 });
 
@@ -3492,6 +3772,9 @@ describe('the screen companion room (issue #1581)', () => {
         p.isSubscribed = on;
       },
       setVideoQuality: () => undefined,
+      on: () => undefined,
+      off: () => undefined,
+      emitTrackUpdate: () => undefined,
     };
     return p;
   };
@@ -3679,6 +3962,9 @@ describe('receiving cameras', () => {
         p.isSubscribed = on;
       },
       setVideoQuality: () => undefined,
+      on: () => undefined,
+      off: () => undefined,
+      emitTrackUpdate: () => undefined,
     };
     return p;
   };

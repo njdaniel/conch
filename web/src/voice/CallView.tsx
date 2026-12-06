@@ -5,8 +5,10 @@
 // video (n)", and never for them when someone else turns a camera on (O8); the
 // room's cameras are received only then (connection.ts viewVideo). Live
 // streams put their tiles on the stage whether or not the person asked for
-// video, to offer Watch, but no stream is received until the person asks to
-// watch it, and no camera with them: without video asked for, the stage holds
+// video, to offer Watch stream, but no stream's sound or full picture is
+// received until the person asks to watch it (an unwatched tile's live
+// preview is its preview layer alone, StreamPreview.tsx, #2556), and no camera
+// with them: without video asked for, the stage holds
 // the stream tiles alone, and Hide video and the people's filters are not
 // offered.
 //
