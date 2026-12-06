@@ -12,6 +12,7 @@ import { GeometricSampler, type FeedDiagnosticKey, type MainLog } from '../diagn
 import type { BrowserWindow } from 'electron';
 
 import { FEED_EVENTS } from '../../shared/bridge-names.ts';
+import type { Health } from '../../../web/src/schema/health.ts';
 import { whoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { Client } from '../api/client.ts';
@@ -209,8 +210,8 @@ export function prober(log: MainLog): (origin: string) => Promise<ProbeResult> {
 
 // healthReader asks an address what /healthz says of its release, with no
 // credential, through the same client (so the same trust and redirect rules):
-// the version it names, or none. A document that is not the health document
-// answered, but named no version; no answer at all, or any status but 200, is
+// the version it names and whether it advertises a download page. A different
+// document answered, but named no version; no answer at all, or any status but 200, is
 // not an answer. Strict (the sweep of #2217, which opens an older build's
 // saved sign-in only for a server that answers): only the health document is
 // an answer, and anything else at 200 is not.
@@ -223,9 +224,9 @@ export function healthReader(options: { readonly strict?: boolean } = {}): (orig
     session.forget();
     if (exchange.kind === 'none') return exchange.reason === 'invalid' && options.strict !== true ? { kind: 'answered', version: null } : { kind: 'unreachable' };
     if (exchange.kind !== 'answer' || exchange.status !== 200) return { kind: 'unreachable' };
-    const body = exchange.body;
-    const version = typeof body === 'object' && body !== null && 'version' in body && typeof body.version === 'string' ? body.version : null;
-    return { kind: 'answered', version };
+    // The health operation has already validated the response against schema.Health.
+    const body = exchange.body as Health;
+    return { kind: 'answered', version: body.version, ...(body.download_page ? { downloadPage: true } : {}) };
   };
 }
 

@@ -700,10 +700,11 @@ func (s *Server) Serve(ctx context.Context) error {
 // without it (ADR-002).
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	h := schema.Health{
-		Status:  schema.HealthOK,
-		Version: s.cfg.Version,
-		DB:      schema.HealthOK,
-		Voice:   s.voice.health(),
+		Status:       schema.HealthOK,
+		Version:      s.cfg.Version,
+		DB:           schema.HealthOK,
+		Voice:        s.voice.health(),
+		DownloadPage: true,
 	}
 	// Public on purpose (ADR-011 item 2.3): the sign-in page shows the
 	// banner before anyone signs in. Normal mode says nothing.

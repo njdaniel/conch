@@ -14,6 +14,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type SyntheticEvent } from 'react';
 import * as api from './api';
 import { CreateAccount, type AccountProblem } from './CreateAccount';
+import { downloadPagePath } from './download';
 import { ForgotPassword } from './ForgotPassword';
 import { accountRefusal, heldLine, refusalLine } from './Invite';
 import { platform } from './platform';
@@ -399,6 +400,7 @@ export function SignIn({
           </form>
         </section>
       </details>
+      {platform.name === 'browser' ? <a className="get-app-link" href={downloadPagePath}>Get the app</a> : null}
       <ServerVersion className="hint" />
     </main>
   );

@@ -3,18 +3,28 @@
 The Conch desktop installer for Windows x64 is an **unsigned preview for
 testers**. Use a Conch server that matches the desktop app's release.
 
-## Download and verify
+## Install
 
-From the Conch release page, download `Conch-<version>-unsigned-preview-setup.exe`
-and `checksums.txt` from the same release into one folder. The version in the
-filename is the release tag without the leading `v`.
-<https://github.com/njdaniel/conch/releases>
+1. Open **Get the app** on your server’s sign-in page and download the Windows
+   installer. If the link is absent, find the server’s version on the
+   [releases page](https://github.com/njdaniel/conch/releases).
+2. [Verify the installer](#verify-the-download), then open it. If Windows
+   SmartScreen shows **Windows protected your PC**, select **More info**, then
+   **Run anyway**. Windows may show an unknown publisher warning for the unsigned preview.
+3. Follow the installer prompts. Conch installs for your Windows account.
+4. Open **Conch** from the Start menu and sign in to your server.
+
+## Verify the download
+
+Download `checksums.txt` from the same release into the folder holding
+`Conch-<version>-unsigned-preview-setup.exe`. The version in the filename is
+the release tag without the leading `v`.
 
 In PowerShell, open that folder and set `$installer` to the actual filename.
 Compare the SHA-256 printed for the installer with its entry in `checksums.txt`.
 
 ```powershell
-$installer = 'Conch-0.1.0-alpha.22-unsigned-preview-setup.exe'
+$installer = 'Conch-0.1.0-alpha.28-unsigned-preview-setup.exe'
 Get-FileHash -Algorithm SHA256 -LiteralPath $installer
 Select-String -LiteralPath .\checksums.txt -SimpleMatch $installer
 ```
@@ -24,17 +34,9 @@ installer's build provenance. Continue only if the hashes match and this
 check succeeds.
 
 ```powershell
-$tag = 'v0.1.0-alpha.22'
+$tag = 'v0.1.0-alpha.28'
 gh attestation verify $installer --repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml --source-ref "refs/tags/$tag"
 ```
-
-## Install
-
-1. Open the verified installer. If Windows SmartScreen shows **Windows
-   protected your PC**, select **More info**, then **Run anyway**. The preview
-   is unsigned, so Windows may display an unknown publisher warning.
-2. Follow the installer prompts. Conch installs for your Windows account.
-3. Open **Conch** from the Start menu and sign in to your server.
 
 ## First voice call and screen share
 

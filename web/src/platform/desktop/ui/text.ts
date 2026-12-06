@@ -1,5 +1,6 @@
 // What the server list says, in words (issue #945). Pure functions of the
 // bridge's view; no component state.
+import { downloadPagePath } from '../../../download';
 import type { IntegrationId, IntegrationRow, IntegrationState, IntegrationsView, IntegrationWhy, InviteAccept, InviteRefusal, ProfileAddResult, ProfileNotice, SettingsResult, StorageStatus } from '../bridge';
 
 // Written in two parts: the page's source holds no absolute URL.
@@ -183,9 +184,10 @@ export const testBuildNextStep = (server: string | null): string =>
     ? 'This is a test build. Check the server version and the tested list in desktop/build/compat.json.'
     : 'This is a test build. Its desktop/build/compat.json is missing this server version. Use a compatible build.';
 
-// This link uses the desktop's external-link handler when clicked. The page
-// loads no resources from the release site.
-export const releasesPage = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
+// This link uses the desktop's external-link handler when clicked. Older
+// servers omit the download page from /healthz, so use GitHub for them.
+export const releasesPage = (origin: string, downloadPage = false): string =>
+  downloadPage ? new URL(downloadPagePath, origin).href : ['https:', 'github.com/njdaniel/conch/releases'].join('//');
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;

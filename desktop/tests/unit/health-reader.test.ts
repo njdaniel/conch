@@ -20,6 +20,7 @@ afterEach(() => {
 describe('healthReader', () => {
   it.each([
     ['the health document', 200, HEALTH, { kind: 'answered', version: 'v1.0.0' }, { kind: 'answered', version: 'v1.0.0' }],
+    ['the download page is advertised', 200, { ...HEALTH, download_page: true }, { kind: 'answered', version: 'v1.0.0', downloadPage: true }, { kind: 'answered', version: 'v1.0.0', downloadPage: true }],
     ['a 200 that is some other JSON', 200, { hello: 'world' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],
     ['a 200 that is not JSON', 200, '<html>captive portal</html>', { kind: 'answered', version: null }, { kind: 'unreachable' }],
     ['a 200 health document with a field of the wrong type', 200, { ...HEALTH, voice: 'loud' }, { kind: 'answered', version: null }, { kind: 'unreachable' }],

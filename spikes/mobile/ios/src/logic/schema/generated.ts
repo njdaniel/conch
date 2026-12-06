@@ -4630,6 +4630,7 @@ export interface Health {
   db: string;
   voice: HealthVoice;
   server_mode?: ServerMode;
+  download_page?: boolean;
 }
 
 export const health = object<Health>({
@@ -4638,6 +4639,7 @@ export const health = object<Health>({
   db: str,
   voice: healthVoice,
   server_mode: optional(serverMode),
+  download_page: optional(bool),
 });
 
 // schema.ProblemReportClientV1

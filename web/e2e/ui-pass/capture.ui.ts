@@ -1,7 +1,7 @@
 // The UI pass's capture (.claude/skills/ui-pass/SKILL.md): screenshots of the
-// client through the talk and stream flows, at three sizes, against the e2e
-// world and a real LiveKit. Not a test: a step that fails is recorded in the
-// manifest and the capture goes on, so one broken state never hides the rest.
+// client through the talk, stream and public download flows, at three sizes,
+// against the e2e world (and a real LiveKit for voice). A failed step goes in
+// the manifest and the capture goes on, so one broken state never hides the rest.
 //
 // People and sizes:
 // - alice: a desktop browser, 1440×900;
@@ -12,7 +12,8 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Locator, Page } from '@playwright/test';
+import { devices, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
+import { downloadPagePath } from '../../src/download';
 import { drawDesktopStrip, expect, showView, test } from '../fixtures';
 import { enter, inbound, joinVoice, leaveVoice, type Someone } from '../people';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from '../voice-world';
@@ -44,6 +45,7 @@ async function settle(page: Page, ms = 400): Promise<void> {
 }
 
 test('capture the talk and stream flows', async ({ browser }, info) => {
+  info.skip(!flows.has('talk') && !flows.has('stream'), 'voice flows were not selected');
   if (!dockerAvailable()) {
     info.skip(true, 'the capture needs Docker for the pinned LiveKit image');
     return;
@@ -194,4 +196,38 @@ test('capture the talk and stream flows', async ({ browser }, info) => {
       vw.stop();
     }
   }
+});
+
+test('capture the public download flow', async ({ meet, world }, info) => {
+  info.skip(!flows.has('get-conch'), 'get-conch was not selected');
+  mkdirSync(out, { recursive: true });
+  const shots: Shot[] = [];
+  const failures: Failure[] = [];
+  // The desktop app opens the download link in the OS browser.
+  const screens: readonly (readonly [string, BrowserContextOptions])[] = [
+    ['desktop', { viewport: { width: 1440, height: 900 }, userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }],
+    ['desktop-link', { viewport: { width: 1215, height: 900 }, userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)', colorScheme: 'dark' }],
+    ['phone', { ...devices['iPhone 13'], viewport: { width: 390, height: 844 } }],
+  ];
+
+  for (const [person, options] of screens) {
+    const { page } = await meet(options);
+    const size = `${String(options.viewport?.width)}×${String(options.viewport?.height)}`;
+    for (const [step, url, heading, note] of [
+      ['signin', world.appUrl, 'Conch', 'Signed-out browser with Get the app.'],
+      ['get-conch', world.origin + downloadPagePath, 'Get Conch', 'Public downloads ordered for this device.'],
+    ] as const) {
+      const file = `${step}-${person}.png`;
+      try {
+        await page.goto(url);
+        await page.getByRole('heading', { level: 1, name: heading }).waitFor();
+        await settle(page);
+        await page.screenshot({ path: join(out, file), fullPage: true });
+        shots.push({ step, person, size, file, note });
+      } catch (err) {
+        failures.push({ step: `${step} (${person})`, error: String(err).slice(0, 300) });
+      }
+    }
+  }
+  writeFileSync(join(out, 'download-manifest.json'), `${JSON.stringify({ shots, failures }, null, 2)}\n`);
 });

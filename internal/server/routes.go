@@ -20,6 +20,8 @@ func (s *Server) routeTable() []route {
 		privateCallActionBurst * privateCallActionRefill})
 	return []route{
 		rt("GET /healthz", accessExempt, hf(s.handleHealth)),
+		rt("GET "+downloadPagePath, accessExempt, hf(s.handleDownloadPage)),
+		rt("GET "+downloadPagePath+"/style.css", accessExempt, hf(handleDownloadCSS)),
 		rt("GET /v0/ws", accessAuthenticated, hf(s.handleWS)),
 		rt("GET /v1/ws", accessAuthenticated, hf(s.handleWSV1)),
 		// Takes ?ticket= (issue #270); see tickets.go.

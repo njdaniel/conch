@@ -25,12 +25,15 @@ export interface CompatPolicy {
 
 // What /healthz said: an answer (with the version it named, or none), or no
 // usable answer.
-export type HealthResult = { readonly kind: 'answered'; readonly version: string | null } | { readonly kind: 'unreachable' };
+export type HealthResult =
+  | { readonly kind: 'answered'; readonly version: string | null; readonly downloadPage?: boolean }
+  | { readonly kind: 'unreachable' };
 
 export interface Verdict {
   readonly state: Exclude<CompatState, 'none'>;
   // The version to show: only ever made of safe characters.
   readonly server: string | null;
+  readonly downloadPage?: boolean;
 }
 
 const RELEASE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?$/u;
@@ -70,7 +73,7 @@ export function judge(policy: CompatPolicy, health: HealthResult): Verdict {
   const version = health.version;
   const server = version !== null && SHOWABLE.test(version) ? version : null;
   if (version !== null && policy.servers.includes(version)) return { state: 'supported', server };
-  return { state: policy.override ? 'unlisted' : 'unsupported', server };
+  return { state: policy.override ? 'unlisted' : 'unsupported', server, ...(health.downloadPage ? { downloadPage: true } : {}) };
 }
 
 // permits: whether a sign-in may happen at all in this state.

@@ -607,7 +607,8 @@ label {
   margin: var(--s3) 0;
 }
 
-.forgot-password-link {
+.forgot-password-link,
+.get-app-link {
   display: inline-flex;
   align-items: center;
   min-height: 2.75rem;
