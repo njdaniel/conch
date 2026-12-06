@@ -14,7 +14,7 @@
 // network, no browser.
 import { RemoteTrackPublication, RemoteVideoTrack, Track, TrackEvent, VideoQuality } from 'livekit-client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { askPicture, floorOf, ownPicture, pictureAsk, shownSize } from './sdk';
+import { askPicture, floorAsked, floorOf, ownPicture, pictureAsk, releasePicture, shownSize } from './sdk';
 
 type TrackInfo = ConstructorParameters<typeof RemoteTrackPublication>[1];
 
@@ -53,6 +53,19 @@ const small: readonly Layer[] = [
   { quality: VideoQuality.MEDIUM, width: 480, height: 270 },
   { quality: VideoQuality.HIGH, width: 960, height: 540 },
 ];
+// Layers close in height (review of #2556): the floor 336×189 is, less the
+// server's tolerance, 170, which the preview layer's 180 covers; and one a
+// pixel taller than the preview.
+const close: readonly Layer[] = [
+  { quality: VideoQuality.LOW, width: 320, height: 180 },
+  { quality: VideoQuality.MEDIUM, width: 336, height: 189 },
+  { quality: VideoQuality.HIGH, width: 1920, height: 1080 },
+];
+const near: readonly Layer[] = [
+  { quality: VideoQuality.LOW, width: 320, height: 180 },
+  { quality: VideoQuality.MEDIUM, width: 321, height: 181 },
+  { quality: VideoQuality.HIGH, width: 1920, height: 1080 },
+];
 const level: readonly Layer[] = [
   { quality: VideoQuality.LOW, width: 320, height: 180 },
   { quality: VideoQuality.MEDIUM, width: 320, height: 180 },
@@ -78,7 +91,8 @@ function chosen(layers: readonly Layer[], s: Settings): number {
   if (s.disabled) return -1;
   if (s.width <= 0) return s.quality;
   const sizes = layers.map((l) => l.height).sort((a, b) => a - b);
-  const asked = Math.trunc(s.height * 0.9);
+  // uint32(float32(height) * layerSelectionTolerance), in float32 as Go.
+  const asked = Math.trunc(Math.fround(Math.fround(s.height) * Math.fround(0.9)));
   for (let i = 0; i < sizes.length; i++) {
     const size = sizes[i] ?? 0;
     if (i === sizes.length - 1) return i;
@@ -97,6 +111,9 @@ describe("the server's choice, as modelled here", () => {
     // One pixel is no escape from equal heights: the higher is taken.
     expect(chosen(level, ask(1, 1))).toBe(1);
     expect(chosen(hd, { ...ask(0, 0), disabled: true })).toBe(-1);
+    // Nine tenths, truncated: 189 is 170, which 180 covers; 203 is 182.
+    expect(chosen(close, ask(336, 189))).toBe(0);
+    expect(chosen(close, ask(336, 203))).toBe(1);
   });
 });
 
@@ -174,10 +191,14 @@ function subscribed(layers: readonly Layer[]) {
   };
 }
 
+// Every track played, to let its stand-in go after each test.
+const tracks: RemoteVideoTrack[] = [];
+
 // played is a share's picture played in a tile and asking its layer, as the
 // adapter does: a preview, a watched stream held, or one sized (focused).
 function played(layers: readonly Layer[], role: 'preview' | 'held' | 'sized', width: number, height: number) {
   const share = subscribed(layers);
+  tracks.push(share.track);
   const shown = tile(width, height);
   const ask = () => { askPicture(share.pub, pictureAsk(role, layers, shownSize(shown.el))); };
   // As the adapter: the layer is asked as the publication is subscribed,
@@ -204,14 +225,17 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  for (const track of tracks.splice(0)) releasePicture(track);
   resizers.clear();
+  Reflect.deleteProperty(document, 'visibilityState');
+  Reflect.deleteProperty(document, 'pictureInPictureElement');
   densityListeners.clear();
   Reflect.deleteProperty(window, 'devicePixelRatio');
   document.body.replaceChildren();
 });
 
 const tiles = [[208, 117], [625, 200], [390, 220], [1280, 720], [2560, 1440]] as const;
-const shapes = [wide, hd, two, level, portrait, small];
+const shapes = [wide, hd, two, level, portrait, small, close, near];
 const named = (layers: readonly Layer[]) => `${String(layers.at(-1)?.width)}×${String(layers.at(-1)?.height)}`;
 
 describe("a preview's layer", () => {
@@ -300,6 +324,10 @@ describe("a watched stream's layer", () => {
     expect(floorOf(hd)).toEqual({ width: 1280, height: 720 });
     expect(floorOf(two)).toEqual({ width: 1280, height: 720 });
     expect(floorOf(portrait)).toEqual({ width: 270, height: 480 });
+    // Asked, the floor clears the preview layer less the server's tolerance.
+    expect(floorAsked(hd)).toEqual({ width: 1280, height: 720 });
+    expect(floorAsked(close)).toEqual({ width: 336, height: 203 });
+    expect(floorAsked(near)).toEqual({ width: 321, height: 203 });
     expect(floorOf([{ quality: 0, width: 1280, height: 720 }, { quality: 1, width: 1920, height: 1080 }])).toBeNull();
   });
 
@@ -311,5 +339,80 @@ describe("a watched stream's layer", () => {
     share.track.attach(tile(625, 200).el);
     vi.advanceTimersByTime(1_000);
     expect(share.layers()).toContain(VideoQuality.LOW);
+  });
+});
+
+// Whether a watched picture flows: paused in a page hidden for the SDK's
+// delay, as its own elements are, unless it is in picture-in-picture; and
+// never, across a tile's remount, asking anything below its floor.
+describe("a watched stream's flow", () => {
+  let hidden = false;
+  const setHidden = (value: boolean) => {
+    hidden = value;
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  beforeEach(() => {
+    hidden = false;
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => (hidden ? 'hidden' : 'visible') });
+  });
+  // An enabled request below the floor: what must never be sent.
+  const medium: number = VideoQuality.MEDIUM;
+  const belowFloor = (share: ReturnType<typeof played>) => share.layers().filter((l) => l >= 0 && l < medium);
+
+  it('pauses in a page hidden for five seconds, and resumes at once when it is shown', () => {
+    const share = played(hd, 'held', 1280, 720);
+    setHidden(true);
+    vi.advanceTimersByTime(4_900);
+    expect(share.last()?.disabled).toBe(false);
+    vi.advanceTimersByTime(300);
+    expect(share.last()?.disabled).toBe(true);
+    setHidden(false);
+    vi.advanceTimersByTime(0);
+    expect(share.last()?.disabled).toBe(false);
+    expect(belowFloor(share)).toEqual([]);
+  });
+
+  it('flows on in picture-in-picture while the page is hidden', () => {
+    const share = played(hd, 'sized', 1280, 720);
+    const pip = Object.assign(new EventTarget(), { width: 480, height: 270 });
+    Object.defineProperty(document, 'pictureInPictureElement', { configurable: true, value: share.el });
+    const enter = new Event('enterpictureinpicture');
+    Object.defineProperty(enter, 'pictureInPictureWindow', { value: pip });
+    share.el.dispatchEvent(enter);
+    setHidden(true);
+    vi.advanceTimersByTime(10_000);
+    expect(share.last()?.disabled).toBe(false);
+    expect(belowFloor(share)).toEqual([]);
+  });
+
+  it('asks nothing below its floor when its tile is remounted, held or sized', () => {
+    for (const role of ['held', 'sized'] as const) {
+      const share = played(hd, role, 208, 117);
+      share.stop();
+      vi.advanceTimersByTime(1_000);
+      expect(share.last()?.disabled, `${role}: no tile, paused`).toBe(true);
+      const again = tile(208, 117);
+      const ask = () => { askPicture(share.pub, pictureAsk(role, hd, shownSize(again.el))); };
+      ownPicture(share.track, again.el, ask);
+      ask();
+      vi.advanceTimersByTime(1_000);
+      expect(belowFloor(share), role).toEqual([]);
+      expect(share.last()?.disabled, role).toBe(false);
+      expect(share.layers().at(-1), role).toBeGreaterThanOrEqual(VideoQuality.MEDIUM);
+    }
+  });
+
+  it('asks nothing below its floor going from its preview to its watched tile', () => {
+    const share = played(hd, 'preview', 208, 117);
+    share.mark();
+    // Watch stream: the stream is held, the preview's tile goes, the watched
+    // tile comes.
+    askPicture(share.pub, pictureAsk('held', hd, null));
+    share.stop();
+    const watched = tile(208, 117);
+    ownPicture(share.track, watched.el, () => undefined);
+    vi.advanceTimersByTime(1_000);
+    expect(belowFloor(share)).toEqual([]);
+    expect(share.last()?.disabled).toBe(false);
   });
 });

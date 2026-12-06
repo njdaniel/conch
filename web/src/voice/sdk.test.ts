@@ -230,6 +230,11 @@ interface StubRemotePub {
   videoQuality?: number;
   // The size last asked (setVideoDimensions), while it stands.
   asked?: string;
+  // As the SDK's: what it sends the server is told to its listeners
+  // (UpdateSettings), and emitTrackUpdate sends what it holds again.
+  on?: (event: string, listener: () => void) => void;
+  off?: (event: string, listener: () => void) => void;
+  emitTrackUpdate?: () => void;
   // The track it carries, once subscribed.
   track?: unknown;
   // The simulcast layers LiveKit lists for it (issue #2556).
@@ -1775,7 +1780,15 @@ describe('the microphone chosen', () => {
 describe('the watch view', () => {
   let sids = 0;
   const remotePub = (source: string, kind = source === 'microphone' || source === 'screen_share_audio' ? 'audio' : 'video'): StubRemotePub => {
+    const listeners = new Set<() => void>();
+    const sent = () => { for (const l of listeners) l(); };
     const p: StubRemotePub = {
+      on: (_event, listener) => { listeners.add(listener); },
+      off: (_event, listener) => { listeners.delete(listener); },
+      emitTrackUpdate: () => {
+        state.calls.push(`again ${source}`);
+        sent();
+      },
       source,
       kind,
       trackSid: `TR_${String(++sids)}`,
@@ -1792,6 +1805,7 @@ describe('the watch view', () => {
         p.videoQuality = quality;
         p.asked = undefined;
         state.calls.push(`quality ${source} ${String(quality)}`);
+        sent();
       },
       // As the SDK: a size asked clears the quality, and the same size asked
       // again sends nothing.
@@ -1801,6 +1815,7 @@ describe('the watch view', () => {
         p.asked = asked;
         p.videoQuality = 2;
         state.calls.push(`dimensions ${source} ${asked}`);
+        sent();
       },
     };
     return p;
@@ -2035,9 +2050,20 @@ describe('the watch view', () => {
       expect(video.muted).toBe(true);
       expect(observed.map((i) => [i.width(), i.height(), i.visible])).toEqual([[100_000, 100_000, true]]);
       expect(layers().at(-1)).toBe('dimensions screen_share 1280x720');
+      // The tile closed: the stand-in stays, unseen, for the next one (a
+      // stand-in let go would leave the SDK the size of none, 0×0, to send
+      // with the next tile's arrival).
       room.attachStream(8, null);
-      expect(stopped).toEqual(observed);
       expect(video.srcObject).toBeNull();
+      expect(stopped).toEqual([]);
+      expect(observed.map((i) => i.visible)).toEqual([false]);
+      const again = document.createElement('video');
+      room.attachStream(8, { video: again, audio: document.createElement('audio') });
+      expect(observed.map((i) => i.visible)).toEqual([true]);
+      // The picture gone, so is its stand-in.
+      state.handlers.get('tu')?.(picture, eight.screen, { identity: 'p8' });
+      expect(stopped).toEqual(observed);
+      expect(again.srcObject).toBeNull();
     });
 
     it("plays a preview's picture into its element, and never its sound", async () => {
@@ -2130,6 +2156,23 @@ describe('the watch view', () => {
     room.setWatches(new Set([9]), 9);
     show(room, 9, nine);
     expect(layers()).toEqual(['quality screen_share 0', 'dimensions screen_share 1280x720']);
+  });
+
+  it('asks a share\'s layer as the very next message after subscribing it, even one the publication held already', async () => {
+    const nine = remotePub('screen_share');
+    state.remote.set('p9', { identity: 'p9', trackPublications: new Map([['a', nine]]) } as unknown as { trackPublications: Map<string, StubRemotePub> });
+    const room = newLiveKitRoom();
+    await room.connect('wss://lk.example', 'tok-abcdef', 'room-abcdef', false, events);
+    const sent = () => state.calls.filter((c) => c.includes('screen_share'));
+    state.calls.length = 0;
+    room.setWatches(new Set([9]), null);
+    expect(sent()).toEqual(['subscribe screen_share true', 'quality screen_share 0']);
+    room.setWatches(new Set(), null);
+    state.calls.length = 0;
+    // Watched again: the publication holds LOW already, which the SDK would
+    // not send again; it is sent anyway, right after the subscription.
+    room.setWatches(new Set([9]), null);
+    expect(sent()).toEqual(['subscribe screen_share true', 'again screen_share']);
   });
 
   it('a signal-only resume is reported as reconnecting and then reconnected', async () => {
@@ -3728,6 +3771,9 @@ describe('the screen companion room (issue #1581)', () => {
         p.isSubscribed = on;
       },
       setVideoQuality: () => undefined,
+      on: () => undefined,
+      off: () => undefined,
+      emitTrackUpdate: () => undefined,
     };
     return p;
   };
@@ -3915,6 +3961,9 @@ describe('receiving cameras', () => {
         p.isSubscribed = on;
       },
       setVideoQuality: () => undefined,
+      on: () => undefined,
+      off: () => undefined,
+      emitTrackUpdate: () => undefined,
     };
     return p;
   };
