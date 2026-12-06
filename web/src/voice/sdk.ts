@@ -1235,7 +1235,10 @@ export function floorAsked(layers: readonly Layer[] | undefined): Track.Dimensio
   if (layers === undefined || floor === null) return null;
   let preview = layers[0];
   for (const layer of layers) if (preview === undefined || layer.quality < preview.quality) preview = layer;
-  const above = (preview?.height ?? 0) + 1;
+  // Of two layers of one height the server takes the higher, so a floor as
+  // tall as the preview layer is chosen when asked at its own height.
+  if (preview === undefined || floor.height <= preview.height) return { width: floor.width, height: floor.height };
+  const above = preview.height + 1;
   const tolerance = Math.fround(layerSelectionTolerance);
   const seen = (h: number): number => Math.trunc(Math.fround(Math.fround(h) * tolerance));
   let clear = Math.max(1, Math.floor(above / layerSelectionTolerance) - 1);

@@ -330,7 +330,7 @@ describe("a watched stream's layer", () => {
     expect(floorAsked(near)).toEqual({ width: 321, height: 202 });
     // The least such height: asked, each floor is the layer above the
     // preview, not the preview and not past it to the top.
-    for (const layers of [hd, two, portrait, close, near]) {
+    for (const layers of [hd, two, portrait, close, near, level]) {
       const asked = floorAsked(layers);
       if (asked === null) throw new Error('no floor');
       expect(chosen(layers, { disabled: false, quality: 0, ...asked }), JSON.stringify(layers)).toBe(1);
