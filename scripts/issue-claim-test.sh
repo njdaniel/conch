@@ -192,7 +192,7 @@ for failure in fail-label fail-edit fail-readback; do
     reject claim b duplicate
     if [[ $failure == fail-label ]]; then
         (cd "$case_dir/a" && CONCH_AGENT_LOG_DIR="$MOCK/queue" bash ops/conch-agent.sh queue) > "$MOCK/queue-out"
-        sed -n '/In progress \/ has open PR/,$p' "$MOCK/queue-out" | grep -q '#42'
+        sed -n '/In progress \/ has open PR/,$p' "$MOCK/queue-out" | grep '#42' >/dev/null
     fi
     rm "$MOCK/$failure"
     transition a resume 42 --agent partial > "$MOCK/resume"
@@ -229,7 +229,7 @@ rm -rf "$case_dir/a gone"
 printf '[{"number":99,"url":"https://github.com/njdaniel/conch/pull/99","headRefName":"issue-42/a"}]' > "$MOCK/prs-merged.json"
 transition a complete 42 --agent gone --remove-worktree > "$MOCK/complete"
 grep -q 'already gone; pruned' "$MOCK/complete"
-if "$real_git" -C "$case_dir/a" worktree list --porcelain | grep -qF "a gone"; then exit 1; fi
+if "$real_git" -C "$case_dir/a" worktree list --porcelain | grep -F "a gone" >/dev/null; then exit 1; fi
 printf 'ok: --remove-worktree treats an already-deleted worktree as done\n'
 
 setup_case

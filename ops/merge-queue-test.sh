@@ -138,9 +138,10 @@ expect() { # expect DESCRIPTION CONDITION...
     shift
     if "$@"; then ok; else fail "$desc"; echo "--- output:"; echo "$out"; echo "--- calls:"; log; fi
 }
-called() { log | grep -qF -- "$1"; }
-not_called() { ! log | grep -qF -- "$1"; }
-no_rerun() { ! log | grep -Eqi 'rerun|run rerun|workflow run|actions/runs'; }
+# Drain the log so pipefail preserves grep's match status.
+called() { log | grep -F -- "$1" >/dev/null; }
+not_called() { ! log | grep -F -- "$1" >/dev/null; }
+no_rerun() { ! log | grep -Ei 'rerun|run rerun|workflow run|actions/runs' >/dev/null; }
 
 child() { # child SHA PARENT1 PARENT2
     echo "{\"commit\":{\"committer\":{\"date\":\"2026-12-01T12:00:00Z\"},\"verification\":{\"verified\":true}},\"committer\":{\"login\":\"web-flow\"},\"parents\":[{\"sha\":\"$2\"},{\"sha\":\"$3\"}]}" >"$GH_STUB/commit-$1.json"
