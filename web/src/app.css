@@ -3100,6 +3100,21 @@ label {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
+/* Keep the publisher's avatar with their name and LIVE pill. Moderation
+   controls and status tags can wrap within the chip. */
+.voice-roster .live-occupant {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The name needs a text line of its own for the ellipsis to render. */
+.voice-roster .live-name > .who {
+  display: block;
+}
+
 .tag {
   padding: 0 0.4rem;
   background: var(--accent-bg);
@@ -5479,11 +5494,8 @@ button.link {
     white-space: normal;
   }
 
-  /* Keep the avatar, elided name and LIVE pill on one row for publishers. */
-  .lobby.phone.view-voice .voice-roster.capped li:has(> .live-name) {
-    flex-wrap: nowrap;
-  }
-
+  /* Restore single-line truncation inside the publisher group when this view
+     makes the capped roster's names visible. */
   .lobby.phone.view-voice .voice-roster.capped li .live-name > .who {
     overflow: hidden;
     white-space: nowrap;

@@ -1014,7 +1014,8 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 
 // Roster is who is in voice, with how many as its heading, which also names
 // the list. A publisher in the room's live streams has a pill beside their
-// name. At 700 px and wider every chip shows, wrapping onto more lines;
+// name. The avatar, name and pill stay together as the rest of the chip wraps.
+// At 700 px and wider every chip shows, wrapping onto more lines;
 // on a phone three show, the viewer's own among them, and "+N more" shows
 // the rest. While this page is in voice (reserve) and presence does not yet
 // list it, the roster holds the page's own chip, invisible, in the slot the
@@ -1082,10 +1083,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
           const mark = speaking.has(o.principal) ? 'speaking' : o.transmitting ? 'sending' : undefined;
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
           const sharing = liveStreams?.has(o.principal) === true;
-          return [
-          unlisted && i === heldAt ? placeholder : null,
-          (
-          <li key={o.principal} aria-label={sharing ? `${name}, ${sharingLabel}` : undefined} className={[speaking.has(o.principal) ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
               {/* One badge for sending audio (issue #2198, UI-talk-4): "speaking"
@@ -1093,7 +1091,18 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
                   avatar's ring. */}
               {mark === undefined ? null : <Dot text={mark} />}
             </span>
-            {sharing ? <span className="live-name"><span className="who">{name}</span><LiveBadge named /></span> : <span className="who">{name}</span>}
+          );
+          const who = <span className="who">{name}</span>;
+          return [
+          unlisted && i === heldAt ? placeholder : null,
+          (
+          <li key={o.principal} aria-label={sharing ? `${name}, ${sharingLabel}` : undefined} className={[speaking.has(o.principal) ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+            {sharing ? (
+              <span className="live-occupant">
+                {face}
+                <span className="live-name">{who}<LiveBadge named /></span>
+              </span>
+            ) : <>{face}{who}</>}
             <IdentityMarks kind={people.get(o.principal)?.kind} only={['agent']} />
             {!mayModerate || channel === undefined ? null : <button type="button" aria-label={`Remove ${nameOf(people, o.principal, viewer, false, viewerName)} from voice`} onClick={(event) => { kickOpener.current = event.currentTarget; setKick({ id: o.principal, name: nameOf(people, o.principal, viewer, false, viewerName) }); }}>Remove from voice</button>}
             <Said text={mark} />
