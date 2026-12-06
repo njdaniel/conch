@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Test for scripts/ci-gate-verdict.sh (#2369): feeds sample `needs` JSON.
+# Keep jq variables literal.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
@@ -19,15 +21,15 @@ all_a_skipped=$(for j in $a_jobs; do printf '%s=skipped ' "$j"; done)
 needs_json() {
     local code=$1 ios=$2 android=$3 build=$4; shift 4
     local j json
-    json=$(jq -n --arg c "$code" --arg i "$ios" --arg a "$android" --arg b "$build" \
+    json=$("${JQ:-jq}" -n --arg c "$code" --arg i "$ios" --arg a "$android" --arg b "$build" \
         '{changes:{result:"success",outputs:{code:$c,ios:$i,android:$a,"ci-image-build":"false"}},
           "ci-image-build":{result:"skipped",outputs:{}},
           "desktop-deb-touched":{result:"success",outputs:{build:$b}}}')
     for j in $a_jobs ios-spike android-spike desktop-deb dogfood-check; do
-        json=$(jq --arg j "$j" '.[$j]={result:"success",outputs:{}}' <<<"$json")
+        json=$("${JQ:-jq}" --arg j "$j" '.[$j]={result:"success",outputs:{}}' <<<"$json")
     done
     for j in "$@"; do
-        json=$(jq --arg j "${j%%=*}" --arg r "${j#*=}" \
+        json=$("${JQ:-jq}" --arg j "${j%%=*}" --arg r "${j#*=}" \
             '.[$j].result=$r | if $r == "skipped" then .[$j].outputs={} else . end' <<<"$json")
     done
     printf '%s' "$json"
@@ -69,12 +71,12 @@ run fail:ios-spike pull_request false "$(needs_json true true false false $pr_sk
 run fail:android-spike pull_request false "$(needs_json true false true false $pr_skips)" "android skipped, android changed"
 run pass pull_request false "$(needs_json true true false false android-spike=skipped desktop-deb-touched=skipped desktop-deb=skipped dogfood-check=skipped)" "ios ran, ios changed"
 run pass pull_request false "$(needs_json true false true false ios-spike=skipped desktop-deb-touched=skipped desktop-deb=skipped dogfood-check=skipped)" "android ran, android changed"
-run fail:ios-spike,android-spike,ci-image-build pull_request false "$(needs_json true false false false $pr_skips changes=failure | jq '.changes.outputs={}')" "changes failed, path-filtered jobs skipped"
-run fail:ios-spike,android-spike,ci-image-build pull_request false "$(needs_json true false false false $pr_skips changes=cancelled | jq '.changes.outputs={}')" "changes cancelled, path-filtered jobs skipped"
-run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips | jq '.changes.outputs["ci-image-build"]="true"')" "image inputs changed, build skipped"
-run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips | jq 'del(.changes.outputs["ci-image-build"])')" "image path result missing, build skipped"
+run fail:ios-spike,android-spike,ci-image-build pull_request false "$(needs_json true false false false $pr_skips changes=failure | "${JQ:-jq}" '.changes.outputs={}')" "changes failed, path-filtered jobs skipped"
+run fail:ios-spike,android-spike,ci-image-build pull_request false "$(needs_json true false false false $pr_skips changes=cancelled | "${JQ:-jq}" '.changes.outputs={}')" "changes cancelled, path-filtered jobs skipped"
+run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips | "${JQ:-jq}" '.changes.outputs["ci-image-build"]="true"')" "image inputs changed, build skipped"
+run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips | "${JQ:-jq}" 'del(.changes.outputs["ci-image-build"])')" "image path result missing, build skipped"
 run fail:ci-image-build pull_request false "$(needs_json true false false false $pr_skips ci-image-build=failure)" "image build failed"
-run pass pull_request false "$(needs_json true false false false $pr_skips ci-image-build=success | jq '.changes.outputs["ci-image-build"]="true"')" "image inputs changed, build passed"
+run pass pull_request false "$(needs_json true false false false $pr_skips ci-image-build=success | "${JQ:-jq}" '.changes.outputs["ci-image-build"]="true"')" "image inputs changed, build passed"
 
 # class c, d, e
 run fail:desktop-deb-touched push false "$(needs_json true false false true ios-spike=skipped android-spike=skipped desktop-deb-touched=skipped)" "class c skip on push"
@@ -88,8 +90,8 @@ run pass workflow_dispatch false "$(needs_json true false true false ios-spike=s
 run fail:desktop-deb workflow_dispatch false "$(needs_json true false true false ios-spike=skipped dogfood-check=skipped desktop-deb-touched=skipped desktop-deb=skipped)" "manual run skipped desktop-deb"
 
 # the table
-run fail:new-job pull_request false "$(needs_json true false false false $pr_skips | jq '.["new-job"]={result:"success",outputs:{}}')" "unknown job"
-run fail:voice-check pull_request false "$(needs_json true false false false $pr_skips | jq 'del(.["voice-check"])')" "gated job missing from needs"
+run fail:new-job pull_request false "$(needs_json true false false false $pr_skips | "${JQ:-jq}" '.["new-job"]={result:"success",outputs:{}}')" "unknown job"
+run fail:voice-check pull_request false "$(needs_json true false false false $pr_skips | "${JQ:-jq}" 'del(.["voice-check"])')" "gated job missing from needs"
 }
 
 list_jobs() {
