@@ -68,7 +68,7 @@ import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
 import { occupants, qualityLabel, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
-import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
+import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices, sourceSixtyNote } from './ShareQualityMenu';
 import { SelfShareView, ShareCaptureWarning, ShareReadout, ShareView } from './ShareView';
 import { previewed, previewMode, useDataSaver } from './previews';
 import { StreamPreview } from './StreamPreview';
@@ -628,7 +628,8 @@ export function VoicePanel({
   // for the row's status and help before the grant confirms it (#2210).
   const listenOnly = state.viewer || state.listenOnly;
   const shareLine = !listenOnly && features.canShare && state.share.kind === 'idle';
-  const shareCaution = inVoice && !strip && shareLine ? cautionFor(state.shareQuality) : null;
+  const reserveShareCaution = inVoice && !strip && shareLine;
+  const showShareCaution = reserveShareCaution && cautionFor(state.shareQuality) !== null;
   const sharable = shareLine;
   // What About talking and sharing would show: the talk-key line, the sharing
   // line. With neither there is nothing to disclose, and no button.
@@ -669,11 +670,13 @@ export function VoicePanel({
               </p>
               {/* Not in voice, "Microphone off" is the hint below, said once. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
-              {/* While watching, the referenced description takes no room
-                  from the picture and composer. */}
-              {shareCaution === null ? null : (
-                <p id={shareCautionId} className="hint share-caution" role="note" hidden={state.watched.size > 0}>{shareCaution}</p>
-              )}
+              {/* Reserve the caution's space across quality choices so the
+                  controls and their menu anchor stay put (#2194). While
+                  watching or in a short window, the referenced description
+                  takes no room from the picture and composer. */}
+              {reserveShareCaution ? (
+                <p id={shareCautionId} className="hint share-caution" role="note" aria-hidden={showShareCaution ? undefined : true} hidden={state.watched.size > 0}>{sourceSixtyNote}</p>
+              ) : null}
             </div>
           )}
 
@@ -700,7 +703,7 @@ export function VoicePanel({
                   <span className="label">{state.deafened ? 'Undeafen' : 'Deafen'}</span>
                 </button>
                 {canCamera ? <CameraButton voice={voice} /> : null}
-                {state.viewer ? null : <ShareButton voice={voice} cautionId={shareCaution === null ? undefined : shareCautionId} />}
+                {state.viewer ? null : <ShareButton voice={voice} cautionId={showShareCaution ? shareCautionId : undefined} />}
                 {state.viewing ? (
                   <button type="button" aria-pressed="true" onClick={() => { client.viewVideo(false); }}>
                     <Glyph name="camera" />

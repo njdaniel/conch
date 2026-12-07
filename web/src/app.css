@@ -3217,6 +3217,10 @@ label {
   padding-inline: 0.5rem;
 }
 
+.share-caution[aria-hidden='true'] {
+  visibility: hidden;
+}
+
 .share-chooser-menu:not([hidden]) {
   /* Keep the menu usable with or without anchor positioning. Fixed positioning
      lets it extend outside the dock, which has its own scrollbar. */
