@@ -143,6 +143,17 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
         return lost;
       }
     },
+    // The bridge's shareSoundSource is newer than the rest (issue #2557): a
+    // desktop without it never says what the sound is, so no chooser asks.
+    async source(source) {
+      const b = shareSoundBridge(get());
+      if (b?.shareSoundSource === undefined) return { ok: false, error: 'not-running' };
+      try {
+        return await b.shareSoundSource({ source });
+      } catch {
+        return { ok: false, error: 'failed' };
+      }
+    },
     async end(share) {
       const b = shareSoundBridge(get());
       if (b === undefined) return false;

@@ -90,6 +90,9 @@ var TSConstants = []TSConstant{
 	{Name: "VOICE_CONTROL_MAX_SERVER_BYTES", Value: VoiceControlMaxServerBytes},
 	{Name: "VOICE_CONTROL_MAX_CHANNEL_BYTES", Value: VoiceControlMaxChannelBytes},
 	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_STREAMS", Value: VoiceControlMaxShareAudioStreams},
+	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES", Value: VoiceControlMaxShareAudioWindowBytes},
+	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES", Value: VoiceControlMaxShareAudioAppBytes},
+	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_APPS", Value: VoiceControlMaxShareAudioApps},
 	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES", Value: VoiceControlMaxShareAudioLabelBytes},
 	{Name: "VOICE_CONTROL_MAX_RETRY_IN_MS", Value: VoiceControlMaxRetryInMS},
 	{Name: "VOICE_CONTROL_V4_MIN_LEVEL_DB", Value: VoiceControlV4MinLevelDB},
@@ -359,6 +362,12 @@ var TSTypes = []TSType{
 	{Value: VoiceControlLevelsV4{}, Schema: VoiceControlSchemaV4},
 	{Value: VoiceControlGateEventV4{}, Schema: VoiceControlSchemaV4},
 	{Value: VoiceControlCallQualityV4{}, Schema: VoiceControlSchemaV4},
+	// v5 (issue #2557, docs/design/linux-share-audio.md §19): v4 with the
+	// share's sound matched to the picked window or chosen by the person.
+	// Every other v5 message is v4's under v5's name. Its fixtures are in
+	// testdata/voice-control-v5/.
+	{Value: VoiceControlSetShareAudioV5{}, Schema: VoiceControlSchemaV5},
+	{Value: VoiceControlStateV5{}, Schema: VoiceControlSchemaV5},
 	{Value: VoiceControlPipeAttachedV1{}, Schema: VoiceControlPipeSchemaV1},
 	// The device list `conch-voice devices --json` writes (issue #1378, D3-7
 	// of #771): the desktop owner reads it from a one-shot run. Its fixtures
@@ -893,6 +902,7 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"VoiceControlGateWhyV4":              TSStrict,
 	"VoiceControlShareAudio":             TSStrict,
 	"VoiceControlShareAudioProblem":      TSStrict,
+	"VoiceControlShareAudioSelectionV5":  TSStrict,
 	"VoiceControlShareAudioStreamReason": TSStrict,
 
 	// Phone push and notification preferences (issue #1712). Strict: the

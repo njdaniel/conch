@@ -26,6 +26,7 @@ import {
   silentShareWhile,
   soundFromWords,
   soundIndicatorWords,
+  shareSoundSelectionWords,
   statusWords,
   words,
 } from './words';
@@ -317,5 +318,27 @@ describe('the share sound’s words', () => {
     expect(indicatorWords('general')).toBe('Sharing your screen in #general');
     expect(silentShareBefore).toBe("Your screen's sound isn't shared from the Linux app yet. Others will see your screen without sound.");
     expect(silentShareWhile).toBe("Sharing without sound: your screen's sound isn't shared from the Linux app yet.");
+  });
+});
+
+describe('what the share’s sound is (issue #2557)', () => {
+  const on: NativeShareAudio = { state: 'on', muted: false, sources: 1 };
+
+  it('names the one application, or the whole computer only when chosen', () => {
+    expect(shareSoundSelectionWords({ ...on, selection: 'app', app: 'Jellyfin Media Player', apps: ['Jellyfin Media Player'] })).toBe('Sound: Jellyfin Media Player');
+    expect(shareSoundSelectionWords({ ...on, selection: 'system', apps: [] })).toBe('Sound: whole computer (except the call)');
+  });
+
+  it('says "none yet" with no app playing and warns an app may be taken; otherwise asks for a choice', () => {
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox', 'mpv'] })).toBe("No sound is shared yet. Choose which app's sound to share.");
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: ['mpv'] })).toBe("No sound is shared yet. Choose which app's sound to share.");
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'no_match', apps: [] })).toBe('Sound: none yet. An app that starts playing sound may be shared automatically.');
+    expect(shareSoundSelectionWords({ ...on, sources: 0, selection: 'ambiguous', apps: ['mpv', 'Firefox'] })).toMatch(/more than one app/);
+  });
+
+  it('says nothing for an older helper, and the indicator is without sound while nothing is captured', () => {
+    expect(shareSoundSelectionWords(on)).toBeNull();
+    expect(soundIndicatorWords('general', { ...on, sources: 0, selection: 'no_match', apps: ['Firefox'] })).toBe('Sharing your screen without sound in #general');
+    expect(soundIndicatorWords('general', { ...on, sources: 0, selection: 'ambiguous', apps: [] })).toBe('Sharing your screen without sound in #general');
   });
 });

@@ -1,0 +1,9 @@
+{
+  "schema": "conch.voice_control.v5",
+  "kind": "set_share_audio",
+  "id": 9,
+  "capturing": true,
+  "scope": "application",
+  "application_name": "Conch",
+  "app": "Jellyfin Media Player"
+}

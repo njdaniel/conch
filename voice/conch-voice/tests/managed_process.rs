@@ -433,7 +433,8 @@ fn the_hello_comes_first_and_an_owner_that_never_starts_it_ends_it() {
                     "conch.voice_control.v1",
                     "conch.voice_control.v2",
                     "conch.voice_control.v3",
-                    "conch.voice_control.v4"
+                    "conch.voice_control.v4",
+                    "conch.voice_control.v5"
                 ]
             );
             assert_eq!(

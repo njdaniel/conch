@@ -2206,6 +2206,7 @@ impl<T: Transport> Session<T> {
             .with_playback_and_mode(playback, self.ptt.talk_mode())
             .with_share(self.share.view(), self.share.muted())
             .with_share_streams(self.share.streams())
+            .with_share_selection(self.share.selection())
             .with_processing(self.echo_enabled)
     }
 
@@ -2967,6 +2968,7 @@ mod tests {
             Look::Changed(Registry {
                 generation: 1,
                 streams: vec![StreamFacts {
+                    application_binary: None,
                     serial: Some(100),
                     sec_pid: Some(7000),
                     application_process_id: Some(7000),
@@ -3023,6 +3025,7 @@ mod tests {
             capturing: true,
             scope: Some(VoiceShareAudioScope::SystemExcludingCall),
             application_name: Some("Conch".to_owned()),
+            target: None,
         };
         let link = share_link::<Nowhere>(session.live.as_ref(), true);
         assert_eq!(session.share.request(request, &link), ShareAnswer::Held);
@@ -3155,6 +3158,7 @@ mod tests {
             capturing: true,
             scope: Some(VoiceShareAudioScope::SystemExcludingCall),
             application_name: Some("Conch".to_owned()),
+            target: None,
         };
         let link = share_link::<Nowhere>(session.live.as_ref(), true);
         assert_eq!(session.share.request(request, &link), ShareAnswer::Held);

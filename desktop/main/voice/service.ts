@@ -44,6 +44,7 @@ import { windowsKey } from '../../../web/src/platform/desktop/windows-keys.ts';
 import { devicePath, KEY_DEVICE_DISCLOSURE, listKeyDevices, type KeyDeviceDeps } from './keydevices.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits, type OneShot } from './oneshot.ts';
 import type { CommandResult, HelperView, StartRequest, VoiceState } from './supervisor.ts';
+import type { ShareTarget } from './protocol.ts';
 
 // The longest a push-to-talk transmission may last without a release
 // (decision D-3: not each open-mic opening). Nick set 30 s on 2026-10-28.
@@ -87,7 +88,7 @@ export interface VoiceSupervisor {
   setTalkMode(mode: VoiceControlTalkMode): Promise<CommandResult>;
   // v3's (issue #1854), used by main's share sound alone. A supervisor without
   // them (a test's) has no share-sound route: every call is unsupported.
-  setShareAudio?(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string }): Promise<CommandResult>;
+  setShareAudio?(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult>;
   setShareAudioMute?(muted: boolean): Promise<CommandResult>;
 }
 
@@ -230,6 +231,11 @@ function helperOf(h: HelperView): NativeVoiceHelper {
       muted: audio.muted,
       sources: audio.sources,
       ...(audio.problem === undefined ? {} : { problem: audio.problem }),
+      // What the sound is and what plays (v5, issue #2557): the strip's words
+      // and its chooser. Display names only, checked at the helper boundary.
+      ...(audio.selection === undefined ? {} : { selection: audio.selection }),
+      ...(audio.app === undefined ? {} : { app: audio.app }),
+      ...(audio.apps === undefined ? {} : { apps: [...audio.apps] }),
     } }),
   };
 }
@@ -319,10 +325,11 @@ export class VoiceService {
     this.emit(this.state());
   }
 
-  // setShareAudio and setShareAudioMute are the helper's v3 commands. They are
-  // main's share sound's alone: no IPC function reaches them, so no page names
-  // the scope, the application or the mute.
-  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string }): Promise<CommandResult> {
+  // setShareAudio and setShareAudioMute are the helper's v3-and-later commands.
+  // They are main's share sound's alone: no IPC function reaches them, so no
+  // page names the scope or the mute, and an application only as main checked
+  // it against the helper's own list (share-audio.ts, issue #2557).
+  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult> {
     return this.deps.supervisor.setShareAudio?.(want) ?? Promise.resolve({ ok: false, error: 'unsupported' });
   }
 

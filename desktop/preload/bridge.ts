@@ -44,6 +44,7 @@ import {
 } from '../../web/src/schema/generated.ts';
 import { validCallId } from '../shared/private-call.ts';
 import { isShareAudioStreams } from '../shared/share-audio-streams.ts';
+import { isShareAudioSelection } from '../shared/share-audio-selection.ts';
 import { channelOf, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type FeedEvent, type InvokedFunction } from '../shared/bridge-names.ts';
 
 export type Invoke = (channel: string, ...args: unknown[]) => Promise<unknown>;
@@ -88,17 +89,21 @@ const isCount = (value: unknown): value is number => typeof value === 'number' &
 const isVocab = (check: (value: unknown) => string[], value: unknown): boolean => check(value).length === 0;
 
 // The helper's confirmed share-sound state (v3): the generated vocabularies
-// and a bounded count. The optional stream list is sanitized separately.
-function isShareAudio(value: unknown): boolean {
+// and a bounded count. The optional stream list is sanitized separately. A v5
+// helper's selection (issue #2557) comes only with state on, and holds to the
+// v5 rule: an app name exactly with 'app', a bounded list of valid names.
+function isShareAudio(value: unknown, version: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const a = value as Record<string, unknown>;
+  const selected = !absent(a['selection']) || !absent(a['app']) || !absent(a['apps']);
   return (
-    only(a, ['state', 'muted', 'problem', 'sources', 'streams']) &&
+    only(a, ['state', 'muted', 'problem', 'sources', 'streams', 'selection', 'app', 'apps']) &&
     isVocab(voiceControlShareAudio, a['state']) &&
     typeof a['muted'] === 'boolean' &&
     (absent(a['problem']) || isVocab(voiceControlShareAudioProblem, a['problem'])) &&
     isCount(a['sources']) &&
-    a['sources'] <= 1024
+    a['sources'] <= 1024 &&
+    (!selected || (version === 5 && a['state'] === 'on' && isShareAudioSelection({ selection: a['selection'], ...(absent(a['app']) ? {} : { app: a['app'] }), apps: a['apps'] }, a['sources'])))
   );
 }
 
@@ -117,8 +122,8 @@ function isHelper(value: unknown): boolean {
   const keys = ['version', 'phase', 'reason', 'retryInMs', 'capture', 'playback', 'transmitting', 'muted', 'deafened', 'blocked', 'talkMode', 'ptt', 'pttProblem', 'shareAudio'];
   return (
     only(h, keys) &&
-    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4) &&
-    (h['version'] >= 3 ? isShareAudio(h['shareAudio']) : absent(h['shareAudio'])) &&
+    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4 || h['version'] === 5) &&
+    (h['version'] >= 3 ? isShareAudio(h['shareAudio'], h['version']) : absent(h['shareAudio'])) &&
     isVocab(voiceControlPhase, h['phase']) &&
     (absent(h['reason']) || isVocab(voiceControlReason, h['reason'])) &&
     (absent(h['retryInMs']) || isCount(h['retryInMs'])) &&
@@ -497,6 +502,7 @@ export function createBridge(
     // the scope and the application name, and answers only with its switch on.
     shareSoundStart: call('shareSoundStart'),
     shareSoundChoose: call('shareSoundChoose'),
+    shareSoundSource: call('shareSoundSource'),
     shareSoundMute: call('shareSoundMute'),
     shareSoundEnd: call('shareSoundEnd'),
     shareSoundShareEnded: call('shareSoundShareEnded'),

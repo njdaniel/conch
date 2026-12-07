@@ -29,6 +29,9 @@ export const VOICE_CONTROL_MAX_HELPER_VERSION_BYTES = 64;
 export const VOICE_CONTROL_MAX_SERVER_BYTES = 1024;
 export const VOICE_CONTROL_MAX_CHANNEL_BYTES = 400;
 export const VOICE_CONTROL_MAX_SHARE_AUDIO_STREAMS = 50;
+export const VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES = 512;
+export const VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES = 64;
+export const VOICE_CONTROL_MAX_SHARE_AUDIO_APPS = 16;
 export const VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES = 24;
 export const VOICE_CONTROL_MAX_RETRY_IN_MS = 600000;
 export const VOICE_CONTROL_V4_MIN_LEVEL_DB = -96;
@@ -3166,6 +3169,96 @@ export const voiceControlCallQualityV4 = object<VoiceControlCallQualityV4>({
   loss_basis_points: optional(intBetween(0, VOICE_CONTROL_V4_MAX_LOSS_BASIS_POINTS)),
   jitter_us: optional(intBetween(0, VOICE_CONTROL_MAX_ID)),
   rtt_us: optional(intBetween(0, VOICE_CONTROL_MAX_ID)),
+});
+
+// schema.VoiceControlSetShareAudioV5
+export const voiceControlSetShareAudioV5Schema = 'conch.voice_control.v5';
+
+export interface VoiceControlSetShareAudioV5 {
+  schema: typeof voiceControlSetShareAudioV5Schema;
+  kind: VoiceControlCommandKindV4;
+  id: number;
+  capturing: boolean;
+  scope?: VoiceShareAudioScope;
+  application_name?: string;
+  window?: string;
+  app?: string;
+}
+
+export const voiceControlSetShareAudioV5 = object<VoiceControlSetShareAudioV5>({
+  schema: vocab<typeof voiceControlSetShareAudioV5Schema>({ [voiceControlSetShareAudioV5Schema]: true }),
+  kind: voiceControlCommandKindV4,
+  id: int,
+  capturing: bool,
+  scope: optional(voiceShareAudioScope),
+  application_name: optional(str),
+  window: optional(str),
+  app: optional(str),
+});
+
+// schema.VoiceControlShareAudioSelectionV5
+export type VoiceControlShareAudioSelectionV5 = 'app' | 'system' | 'no_match' | 'ambiguous';
+
+export const voiceControlShareAudioSelectionV5 = vocab<VoiceControlShareAudioSelectionV5>({
+  app: true,
+  system: true,
+  no_match: true,
+  ambiguous: true,
+});
+
+// schema.VoiceControlStateV5
+export const voiceControlStateV5Schema = 'conch.voice_control.v5';
+
+export interface VoiceControlStateV5 {
+  schema: typeof voiceControlStateV5Schema;
+  kind: VoiceControlEventKindV4;
+  seq: number;
+  phase: VoiceControlPhase;
+  reason?: VoiceControlReason;
+  retry_in_ms?: number;
+  capture: VoiceControlCapture;
+  playback: VoiceControlPlayback;
+  transmitting: boolean;
+  muted: boolean;
+  deafened: boolean;
+  blocked: VoiceControlBlock[];
+  talk_mode: VoiceControlTalkMode;
+  ptt: VoiceControlPTT;
+  ptt_problem?: VoiceControlPTTProblem;
+  share_audio: VoiceControlShareAudio;
+  share_audio_muted: boolean;
+  share_audio_problem?: VoiceControlShareAudioProblem;
+  share_audio_sources: number;
+  processing: VoiceControlProcessingV4;
+  share_audio_selection?: VoiceControlShareAudioSelectionV5;
+  share_audio_app?: string;
+  share_audio_apps?: string[];
+}
+
+export const voiceControlStateV5 = object<VoiceControlStateV5>({
+  schema: vocab<typeof voiceControlStateV5Schema>({ [voiceControlStateV5Schema]: true }),
+  kind: voiceControlEventKindV4,
+  seq: int,
+  phase: voiceControlPhase,
+  reason: optional(voiceControlReason),
+  retry_in_ms: optional(int),
+  capture: voiceControlCapture,
+  playback: voiceControlPlayback,
+  transmitting: bool,
+  muted: bool,
+  deafened: bool,
+  blocked: array(voiceControlBlock),
+  talk_mode: voiceControlTalkMode,
+  ptt: voiceControlPTT,
+  ptt_problem: optional(voiceControlPTTProblem),
+  share_audio: voiceControlShareAudio,
+  share_audio_muted: bool,
+  share_audio_problem: optional(voiceControlShareAudioProblem),
+  share_audio_sources: int,
+  processing: voiceControlProcessingV4,
+  share_audio_selection: optional(voiceControlShareAudioSelectionV5),
+  share_audio_app: optional(str),
+  share_audio_apps: optional(array(str)),
 });
 
 // schema.VoiceControlPipeKind

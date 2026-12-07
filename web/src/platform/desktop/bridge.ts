@@ -30,6 +30,7 @@ import type {
   VoiceControlShareAudio,
   VoiceControlShareAudioProblem,
   VoiceControlShareAudioStreamV3,
+  VoiceControlShareAudioSelectionV5,
   VoiceControlTalkMode,
   VoiceDevice,
   VoiceDevicesPipeWire,
@@ -409,7 +410,7 @@ export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' 
 // The helper's confirmed state, from VoiceControlStateV1 or V2: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
-  readonly version: 1 | 2 | 3 | 4;
+  readonly version: 1 | 2 | 3 | 4 | 5;
   readonly phase: VoiceControlPhase;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
@@ -437,7 +438,22 @@ export interface NativeShareAudio {
   readonly sources: number;
   // Display labels and decisions for the current Linux share with sound.
   readonly streams?: readonly VoiceControlShareAudioStreamV3[];
+  // A v5 helper's word on what the sound is while it is on (issue #2557):
+  // one application ('app', named by app), everything but the call
+  // ('system'), or nothing because the picked window matched no application
+  // ('no_match') or more than one ('ambiguous'). apps lists the applications
+  // playing (display names, at most 16) for the person to choose from.
+  readonly selection?: VoiceControlShareAudioSelectionV5;
+  readonly app?: string;
+  readonly apps?: readonly string[];
 }
+
+// The person's choice of what the share's sound is, from the share strip
+// (issue #2557): an application the helper listed, or the whole computer but
+// the call. Main checks the name against the helper's list again.
+export type ShareSoundSource = { readonly kind: 'app'; readonly name: string } | { readonly kind: 'system' };
+
+export type ShareSoundSourceResult = { readonly ok: true } | { readonly ok: false; readonly error: 'not-running' | 'not-listed' | 'failed' };
 
 // The per-profile choice (issue #1854, #1552): the scope everything but the
 // call, or none. Kept by main with the profile; never in the page.
@@ -922,6 +938,11 @@ export interface DesktopShareSoundBridge {
   // The share-sound mute (the helper's, confirmed in the view), apart from the
   // microphone mute and deafen, which it does not touch and which do not touch it.
   shareSoundMute(muted: boolean): Promise<VoiceCommandResult>;
+  // The person's choice of what the live share's sound is (issue #2557): an
+  // application the helper listed, or the whole computer but the call. Main
+  // records the consent for the new scope first, then tells the helper. An
+  // older desktop has no such function: the page then offers no chooser.
+  shareSoundSource?(request: { readonly source: ShareSoundSource }): Promise<ShareSoundSourceResult>;
   // The share ended in the page: stop its sound (the helper's stop, then the
   // withdrawal). Names the share main gave; one that is not the live one is
   // ignored. Answers whether it ended anything.

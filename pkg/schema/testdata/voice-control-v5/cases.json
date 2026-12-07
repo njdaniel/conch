@@ -1,0 +1,460 @@
+{
+  "description": "Conformance cases for conch.voice_control.v5 (issue #2557): set_share_audio's window and app, and the state's share_audio_selection, share_audio_app and share_audio_apps. TestVoiceControlV5IsV4 also runs every v4 case through the v5 readers.",
+  "cases": [
+    {
+      "name": "set_share_audio matching a window",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"window\":\"Big Buck Bunny — Mozilla Firefox\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "set_share_audio choosing an app",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"app\":\"Firefox\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "set_share_audio for an application with neither window nor app",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "set_share_audio for everything but the call",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"scope\":\"system_excluding_call\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "set_share_audio stop",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":false}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "set_share_audio window with the system scope",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"scope\":\"system_excluding_call\",\"application_name\":\"Conch\",\"window\":\"Firefox\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio app with the system scope",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"scope\":\"system_excluding_call\",\"application_name\":\"Conch\",\"app\":\"Firefox\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio with both window and app",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"window\":\"Firefox\",\"app\":\"Firefox\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio with an empty window",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"window\":\"\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio with an empty app",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"app\":\"\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio window with a control character",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"window\":\"Fire\\u0001fox\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio window longer than 512 bytes",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"window\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio window of 512 bytes",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"window\":\"wwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwwww\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "set_share_audio app longer than 64 bytes",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"app\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio app with a bidirectional override",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"app\":\"Fire\u202efox\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio app with a space at its end",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"app\":\"Firefox \",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio window that is not a string",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"window\":7,\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio stop that names a window",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":false,\"window\":\"Firefox\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "set_share_audio stop that names an app",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":false,\"app\":\"Firefox\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid",
+        "id": 8
+      }
+    },
+    {
+      "name": "a v4 set_share_audio in a v5 session",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v4\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "refuse",
+        "code": "unknown_schema"
+      }
+    },
+    {
+      "name": "set_share_audio with an unknown field",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"set_share_audio\",\"id\":8,\"capturing\":true,\"later\":\"x\",\"scope\":\"application\",\"application_name\":\"Conch\"}",
+      "want": {
+        "result": "accept",
+        "kind": "set_share_audio"
+      }
+    },
+    {
+      "name": "state with one application captured",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":2,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"app\",\"share_audio_app\":\"Firefox\",\"share_audio_apps\":[\"Firefox\",\"mpv\"]}",
+      "want": {
+        "result": "accept",
+        "kind": "state"
+      }
+    },
+    {
+      "name": "state with no match",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_problem\":\"no_sources\",\"share_audio_sources\":0,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"no_match\",\"share_audio_apps\":[\"Firefox\"]}",
+      "want": {
+        "result": "accept",
+        "kind": "state"
+      }
+    },
+    {
+      "name": "state off with no v5 fields",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"off\",\"share_audio_muted\":false,\"share_audio_sources\":0,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true}}",
+      "want": {
+        "result": "accept",
+        "kind": "state"
+      }
+    },
+    {
+      "name": "state on without a selection",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_apps\":[]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state on without the list",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state off with a selection",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"off\",\"share_audio_muted\":false,\"share_audio_sources\":0,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state off with an empty list",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"off\",\"share_audio_muted\":false,\"share_audio_sources\":0,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_apps\":[]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state unavailable with an app",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"unavailable\",\"share_audio_muted\":false,\"share_audio_problem\":\"no_pipewire\",\"share_audio_sources\":0,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_app\":\"Firefox\"}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state app selection without the app",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"app\",\"share_audio_apps\":[\"Firefox\"]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state system selection naming an app",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\",\"share_audio_app\":\"Firefox\",\"share_audio_apps\":[\"Firefox\"]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state no_match that captures",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":2,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"no_match\",\"share_audio_apps\":[\"Firefox\"]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state ambiguous that captures",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"ambiguous\",\"share_audio_apps\":[\"Firefox\"]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state listing an application twice",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\",\"share_audio_apps\":[\"Firefox\",\"Firefox\"]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state listing seventeen applications",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\",\"share_audio_apps\":[\"app0\",\"app1\",\"app2\",\"app3\",\"app4\",\"app5\",\"app6\",\"app7\",\"app8\",\"app9\",\"app10\",\"app11\",\"app12\",\"app13\",\"app14\",\"app15\",\"app16\"]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state listing sixteen applications",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\",\"share_audio_apps\":[\"app0\",\"app1\",\"app2\",\"app3\",\"app4\",\"app5\",\"app6\",\"app7\",\"app8\",\"app9\",\"app10\",\"app11\",\"app12\",\"app13\",\"app14\",\"app15\"]}",
+      "want": {
+        "result": "accept",
+        "kind": "state"
+      }
+    },
+    {
+      "name": "state with an unknown selection",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"everything\",\"share_audio_apps\":[]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state with an empty selection",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"\",\"share_audio_apps\":[]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state with a list that is not strings",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\",\"share_audio_apps\":[1]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state with a null list",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\",\"share_audio_apps\":null}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "state listing an application with a control character",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"on\",\"share_audio_muted\":false,\"share_audio_sources\":1,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true},\"share_audio_selection\":\"system\",\"share_audio_apps\":[\"mp\\u0007v\"]}",
+      "want": {
+        "result": "refuse",
+        "code": "invalid"
+      }
+    },
+    {
+      "name": "a v4 state in a v5 session",
+      "direction": "event",
+      "line": "{\"schema\":\"conch.voice_control.v4\",\"kind\":\"state\",\"seq\":7,\"phase\":\"connected\",\"capture\":\"on\",\"playback\":\"on\",\"transmitting\":false,\"muted\":false,\"deafened\":false,\"blocked\":[],\"talk_mode\":\"push_to_talk\",\"ptt\":\"ready\",\"share_audio\":\"off\",\"share_audio_muted\":false,\"share_audio_sources\":0,\"processing\":{\"echo_cancellation\":true,\"noise_suppression\":true}}",
+      "want": {
+        "result": "refuse",
+        "code": "unknown_schema"
+      }
+    },
+    {
+      "name": "get_state with a window that is a number is read as get_state: only set_share_audio reads it",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"get_state\",\"id\":3,\"window\":7}",
+      "want": {
+        "result": "accept",
+        "kind": "get_state"
+      }
+    },
+    {
+      "name": "start with an app that is a number is read as start",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"start\",\"id\":1,\"server\":\"https://conch.example.org\",\"channel\":\"general\",\"principal_id\":7,\"credential\":\"stored\",\"muted\":false,\"deafened\":false,\"app\":7}",
+      "want": {
+        "result": "accept",
+        "kind": "start"
+      }
+    },
+    {
+      "name": "get_state with a window that is empty is read as get_state: only set_share_audio reads it",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"get_state\",\"id\":3,\"window\":\"\"}",
+      "want": {
+        "result": "accept",
+        "kind": "get_state"
+      }
+    },
+    {
+      "name": "start with an app that is empty is read as start",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"start\",\"id\":1,\"server\":\"https://conch.example.org\",\"channel\":\"general\",\"principal_id\":7,\"credential\":\"stored\",\"muted\":false,\"deafened\":false,\"app\":\"\"}",
+      "want": {
+        "result": "accept",
+        "kind": "start"
+      }
+    },
+    {
+      "name": "get_state with a window that is null is read as get_state: only set_share_audio reads it",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"get_state\",\"id\":3,\"window\":null}",
+      "want": {
+        "result": "accept",
+        "kind": "get_state"
+      }
+    },
+    {
+      "name": "start with an app that is null is read as start",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"start\",\"id\":1,\"server\":\"https://conch.example.org\",\"channel\":\"general\",\"principal_id\":7,\"credential\":\"stored\",\"muted\":false,\"deafened\":false,\"app\":null}",
+      "want": {
+        "result": "accept",
+        "kind": "start"
+      }
+    },
+    {
+      "name": "an unknown kind with a bad window is unknown_kind, not invalid",
+      "direction": "command",
+      "line": "{\"schema\":\"conch.voice_control.v5\",\"kind\":\"launch\",\"id\":3,\"window\":7}",
+      "want": {
+        "result": "refuse",
+        "code": "unknown_kind",
+        "id": 3
+      }
+    }
+  ]
+}

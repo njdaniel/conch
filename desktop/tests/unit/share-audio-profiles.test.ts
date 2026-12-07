@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import { TeardownHooks } from '../../main/profiles/hooks.ts';
 import { ProfilesService } from '../../main/profiles/service.ts';
 import { DEFAULT_SHARE_SOUND, ProfileStore, parseState } from '../../main/profiles/store.ts';
+import { isShareAudioAppKey, shareAudioAppKey } from '../../shared/share-audio-selection.ts';
 import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B } from './profiles-support.ts';
 
 const ID_A = 'a'.repeat(32);
@@ -166,5 +167,66 @@ describe('through the profiles service', () => {
     const s = await service(file({ shareAudio: 'none' }));
     await s.svc.switchTo(ID_B);
     expect(JSON.stringify(s.svc.view())).not.toMatch(/shareAudio|share_audio|system_excluding_call/);
+  });
+
+  it('reads and keeps the remembered application of the profile in force only, never in the page’s view', async () => {
+    const s = await service(file({ shareAudioApp: 'mpv' }, null));
+    expect(s.svc.shareSoundApp()).toBeNull();
+    expect(await s.svc.setShareSoundApp('firefox')).toBe(false);
+    expect(await s.svc.switchTo(ID_A)).toBe(true);
+    expect(s.svc.shareSoundApp()).toBeNull();
+    expect(await s.svc.setShareSoundApp('firefox')).toBe(true);
+    expect(s.svc.shareSoundApp()).toBe('firefox');
+    expect(await s.svc.switchTo(ID_B)).toBe(true);
+    expect(s.svc.shareSoundApp()).toBe('mpv');
+    expect(JSON.stringify(s.svc.view())).not.toMatch(/shareAudioApp|mpv|firefox/);
+  });
+});
+
+describe('the remembered application (#2557, Nick 2026-12-06)', () => {
+  it('is none until the person chooses one, then its key alone, kept per profile and across a reload', async () => {
+    const { files, store } = await loaded(file());
+    expect(store.shareSoundApp(ID_A)).toBeNull();
+    expect(await store.setShareSoundApp(ID_A, 'firefox', () => true)).toBe(true);
+    const again = new ProfileStore(files);
+    await again.load();
+    expect(again.shareSoundApp(ID_A)).toBe('firefox');
+    expect(again.shareSoundApp(ID_B)).toBeNull();
+    const doc = JSON.parse(files.text ?? '{}') as { profiles: Record<string, unknown>[] };
+    expect(Object.keys(doc.profiles[0] ?? {}).sort()).toEqual(['id', 'label', 'origin', 'principal', 'shareAudioApp']);
+    // The same key again writes nothing.
+    const writes = files.writes;
+    expect(await again.setShareSoundApp(ID_A, 'firefox', () => true)).toBe(true);
+    expect(files.writes).toBe(writes);
+  });
+
+  it('keeps only a folded key, and refuses a file holding anything else', async () => {
+    const { files, store } = await loaded(file());
+    for (const bad of ['Firefox', 'mozilla firefox', '', 'a'.repeat(65), `fire${String.fromCodePoint(0x202e)}fox`]) {
+      expect(await store.setShareSoundApp(ID_A, bad, () => true), bad).toBe(false);
+    }
+    expect(files.writes).toBe(0);
+    expect((await loaded(file({ shareAudioApp: 'jellyfinmediaplayer' }))).store.shareSoundApp(ID_B)).toBe('jellyfinmediaplayer');
+    for (const bad of ['Firefox', '', 7, null, ['firefox'], 'fire fox']) {
+      expect(parseState(file({ shareAudioApp: bad })), JSON.stringify(bad)).toBeNull();
+    }
+  });
+
+  it('is written only while the profile that asked is still in force', async () => {
+    const { files, store } = await loaded(file());
+    expect(await store.setShareSoundApp(ID_A, 'mpv', () => false)).toBe(false);
+    expect(files.writes).toBe(0);
+    expect(store.shareSoundApp(ID_A)).toBeNull();
+  });
+});
+
+describe('the key an application is remembered by', () => {
+  it('is its name folded as the helper folds it', () => {
+    expect(shareAudioAppKey('Jellyfin Media Player')).toBe('jellyfinmediaplayer');
+    expect(shareAudioAppKey('MPV')).toBe('mpv');
+    expect(shareAudioAppKey('Ünïcode-Äpp 2')).toBe('ünïcodeäpp2');
+    for (const bad of ['', ' - ', ' Firefox', `fire${String.fromCodePoint(0x202e)}fox`, 7, null]) expect(shareAudioAppKey(bad), JSON.stringify(bad)).toBeNull();
+    expect(isShareAudioAppKey('firefox')).toBe(true);
+    expect(isShareAudioAppKey('Firefox')).toBe(false);
   });
 });
