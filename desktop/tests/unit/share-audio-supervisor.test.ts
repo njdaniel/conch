@@ -150,7 +150,7 @@ describe('with the switch on', () => {
   });
 });
 
-describe('with the switch off (the default)', () => {
+describe('with the switch off (outside Linux, or CONCH_LINUX_SHARE_AUDIO=0)', () => {
   it('offers the versions it always did: a helper that offers v3 is spoken to in v2, silent, and never sent a share-audio command', async () => {
     const t = 'voice-control-v3/transcript-negotiation-v2-owner.json';
     s.helper({ transcript: fixture(t) });

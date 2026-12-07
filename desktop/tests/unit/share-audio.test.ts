@@ -1,7 +1,8 @@
 // Main's part of the Linux screen share's sound (issue #1854;
 // docs/design/linux-share-audio.md §5.3, §10, §11): the order (consent, then
 // command; on every end, command, then DELETE), every end, the stale share, the
-// failures and their words, the independent mute, and a switch that is off.
+// failures and their words, the independent mute, the switch's default (on,
+// issue #2554) and its opt-out.
 // The real Companion, VoiceService and ShareSound run over a fake helper and a
 // fake conchd (share-audio.support.ts); no network, no helper, no Electron.
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -37,13 +38,24 @@ async function sounding(r: Rig): Promise<number> {
 }
 
 describe('the switch', () => {
-  it('is CONCH_LINUX_SHARE_AUDIO=1 exactly, on Linux, and nothing else', () => {
-    expect(linuxShareAudioEnabled({ CONCH_LINUX_SHARE_AUDIO: '1' }, 'linux')).toBe(true);
-    for (const value of [undefined, '', '0', 'true', 'yes', 'on', ' 1', '1 ', '01', '2', 'TRUE']) {
-      expect(linuxShareAudioEnabled({ CONCH_LINUX_SHARE_AUDIO: value }, 'linux'), String(value)).toBe(false);
+  it('is on by default on Linux, with no variable set (issue #2554)', () => {
+    expect(linuxShareAudioEnabled({}, 'linux')).toBe(true);
+    expect(linuxShareAudioEnabled({ CONCH_LINUX_SHARE_AUDIO: undefined }, 'linux')).toBe(true);
+  });
+
+  it('is off on Linux for CONCH_LINUX_SHARE_AUDIO=0 exactly; every other value leaves it on', () => {
+    expect(linuxShareAudioEnabled({ CONCH_LINUX_SHARE_AUDIO: '0' }, 'linux')).toBe(false);
+    for (const value of ['', '1', 'true', 'false', 'off', 'no', ' 0', '0 ', '00', 'O']) {
+      expect(linuxShareAudioEnabled({ CONCH_LINUX_SHARE_AUDIO: value }, 'linux'), value).toBe(true);
     }
-    expect(linuxShareAudioEnabled({}, 'linux')).toBe(false);
-    for (const platform of ['win32', 'darwin'] as const) expect(linuxShareAudioEnabled({ CONCH_LINUX_SHARE_AUDIO: '1' }, platform)).toBe(false);
+  });
+
+  it('is off outside Linux, whatever the variable says', () => {
+    for (const platform of ['win32', 'darwin'] as const) {
+      for (const value of [undefined, '1', '0']) {
+        expect(linuxShareAudioEnabled({ CONCH_LINUX_SHARE_AUDIO: value }, platform), `${platform} ${String(value)}`).toBe(false);
+      }
+    }
   });
 
   it('the application name is the registered one when the wire can carry it, else the product’s', () => {
