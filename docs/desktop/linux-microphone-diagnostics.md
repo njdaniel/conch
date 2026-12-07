@@ -187,8 +187,9 @@ for a silent share, or start the desktop with `CONCH_LINUX_SHARE_AUDIO=0`
 to turn share sound off altogether.
 
 The current Linux portal supplies no window title. The share takes the only
-app playing sound, or the app chosen last time when it plays; with several
-apps playing, choose one under **Sound from** (**Change** switches it). Where a
+app playing sound, or the app chosen last time when it plays. When none of
+those picks an app (for example, several apps are playing and none was chosen
+before), choose one under **Sound from** (**Change** switches it). Where a
 window title is available, Conch uses a heuristic to match it to an app and
 shares that app's sound if it finds a match
 ([#2557](https://github.com/njdaniel/conch/issues/2557)). Sharing the whole
