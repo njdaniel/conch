@@ -199,9 +199,10 @@ impl Stub {
         format!("http://{}{prefix}", self.addr)
     }
 
-    /// A client of this stub, signed in with the fake token, with time to spare.
+    /// A client of this stub, signed in with the fake token. Thirty seconds is a hang
+    /// guard, not a timing assertion: CPU load must not change an immediate peer's error.
     pub fn client(&self) -> Client {
-        self.client_with(Duration::from_secs(10))
+        self.client_with(Duration::from_secs(30))
     }
 
     pub fn client_with(&self, timeout: Duration) -> Client {
