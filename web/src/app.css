@@ -3159,9 +3159,9 @@ label {
   color: var(--danger);
 }
 
-/* A chip's sending or speaking mark: a dot on the corner of its avatar's own box, out of
-   the chip's flow, so the chip is the same size with it and without it (#2211).
-   Open for sending, filled for speaking; the word is its visually hidden text. */
+/* State marks sit on the avatar's own box, out of the chip's flow, so the
+   chip stays the same size (#2211). The green dot is open for sending and
+   filled for speaking. Mute and deafen use distinct icons. */
 .voice-roster .face {
   position: relative;
   display: inline-grid;
@@ -3183,6 +3183,28 @@ label {
 
 .voice-roster .state.speaking {
   background: var(--accent);
+}
+
+.voice-silence {
+  display: inline-grid;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  border-radius: 50%;
+  color: var(--danger);
+}
+
+.voice-silence .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.voice-roster .face .voice-silence {
+  position: absolute;
+  right: -0.3rem;
+  bottom: -0.2rem;
 }
 
 .voice-controls {
@@ -4597,6 +4619,11 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   color: var(--on-accent);
   font-size: 0.875rem;
   font-weight: 600;
+}
+
+.call-frame .voice-silence {
+  position: absolute;
+  inset: var(--s1) var(--s1) auto auto;
 }
 
 /* "Enlarge {name}'s video": the whole tile, over the picture, which keeps
