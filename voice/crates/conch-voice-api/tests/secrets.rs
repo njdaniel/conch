@@ -949,12 +949,13 @@ async fn a_peer_that_reflects_the_request_cannot_put_the_token_in_an_error() {
                     .unwrap_err(),
             ),
         ];
-        // The stub did receive the token each time: the peer had it to send back. Its
-        // recording task can be descheduled after the client gets an answer, so wait for
-        // its four requests instead of racing it or sleeping. A repeated request still
-        // makes this count greater than four.
+        // The stub records a request before writing its answer, so all four are already
+        // recorded when the calls return. Give a repeated request the same chance to arrive
+        // as the timeout test does, and require the count still to be exactly four.
         let requests = stub.requests_after(4, Duration::from_secs(30)).await;
-        assert_eq!(requests.len(), 4, "{name}");
+        assert_eq!(requests.len(), 4, "{name}: {requests:#?}");
+        let again = stub.requests_after(5, Duration::from_millis(500)).await;
+        assert_eq!(again.len(), 4, "{name}, sent again: {again:#?}");
         assert!(
             requests.iter().all(|r| r.everything().contains(FAKE_TOKEN)),
             "{name}"
