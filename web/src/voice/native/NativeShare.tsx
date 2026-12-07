@@ -10,7 +10,7 @@
 // Nothing here opens a picker or asks for a device: the click calls the
 // client, which asks main for the grant inside that click. The stream tiles
 // share the browser's StreamPreview and ShareView, using the companion client.
-import { useContext, useId, useRef, useState, type ReactNode } from 'react';
+import { useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { DesktopOS } from '../../platform/os';
 import type { VoiceControlShareAudioStreamReason } from '../../schema/generated';
 import { Glyph } from '../../Icons';
@@ -241,7 +241,8 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
 }
 
 // ShareButton is Share, or Stop sharing while a share is starting, live or
-// resuming. The notes give its disabled reason or the Source at 60 fps caution.
+// resuming. ShareNotes supplies its disabled reason or the Source at 60 fps
+// description shown at the quality controls.
 export function ShareButton({ companion, joined, reason }: { readonly companion: Companion; readonly joined: string | null; readonly reason: string | null }) {
   const { client, state } = companion;
   const share = state.share;
@@ -276,6 +277,57 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
       <span className="label">Share screen</span>
     </button>
   );
+}
+
+function ShareQualityCaution({ children }: { readonly children: string }) {
+  const tip = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const el = tip.current;
+    const notes = el?.parentElement;
+    const first = notes?.querySelector('.share-quality');
+    const last = el?.previousElementSibling;
+    if (!el || !notes || !first || !last) return;
+    const voice = notes.closest('.voice');
+    const controls = voice?.querySelector('.voice-controls');
+    const dock = notes.closest('.dock');
+
+    const place = () => {
+      const { width, height } = el.getBoundingClientRect();
+      if (height === 0) return;
+      const viewport = document.documentElement;
+      const gap = 8;
+      const navTop = document.querySelector('.phone-nav')?.getBoundingClientRect().top ?? viewport.clientHeight;
+      const bottom = navTop >= height + 2 * gap ? Math.min(viewport.clientHeight, navTop) : viewport.clientHeight;
+      const clip = dock?.getBoundingClientRect();
+      const start = first.getBoundingClientRect();
+      const end = last.getBoundingClientRect();
+      const maxTop = Math.max(gap, bottom - height - gap);
+      // Prefer the space above Share screen, then just below the quality
+      // controls. The rest of the notes can extend past the scrolled dock.
+      const above = Math.min(controls?.getBoundingClientRect().top ?? start.top, clip?.bottom ?? bottom, bottom) - height - gap;
+      const below = Math.max(end.bottom, clip?.top ?? 0) + gap;
+      const top = above >= gap ? above : below <= maxTop ? below : start.top - height - gap;
+      const left = (Math.min(start.left, end.left) + Math.max(start.right, end.right) - width) / 2;
+      // Like Voice options, use CSSOM custom properties under the page's CSP.
+      el.style.setProperty('--share-caution-top', `${String(Math.max(gap, Math.min(top, maxTop)))}px`);
+      el.style.setProperty('--share-caution-left', `${String(Math.max(gap, Math.min(left, viewport.clientWidth - width - gap)))}px`);
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    // A CSS focus or hover change can reveal the caution without a React render.
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place);
+    watch?.observe(el);
+    watch?.observe(notes);
+    if (voice !== null) watch?.observe(voice);
+    if (dock !== null) watch?.observe(dock);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+      watch?.disconnect();
+    };
+  }, []);
+  return <span ref={tip} id={cautionId} className="share-quality-caution" role="tooltip">{children}</span>;
 }
 
 // ShareNotes is what the share control says: why it is off, what sound the
@@ -401,9 +453,11 @@ export function ShareNotes({
               ))}
             </select>
           </label>
+          {/* The caution describes the quality controls and Share screen.
+              It opens on keyboard focus or hover without adding a row (#2604). */}
+          {caution === null ? null : <ShareQualityCaution>{caution}</ShareQualityCaution>}
         </>
       ) : null}
-      {pickerOpen && caution !== null ? <p id={cautionId} className="hint" role="note">{caution}</p> : null}
       {liveWhy === null ? null : <p role="status" className="hint">{liveWhy}</p>}
       {note === null || note === reason ? null : <p role="status" className="hint">{note}</p>}
     </>

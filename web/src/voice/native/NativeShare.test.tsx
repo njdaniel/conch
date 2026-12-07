@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompanionGrantError, ShareSoundReason } from '../../platform/desktop/bridge';
 import type { VoicePresenceV2 } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
-import { VoiceClient, companionDefaultQuality, companionQualities, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
+import { VoiceClient, companionDefaultQuality, companionQualities, companionQualityChoices, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
 import { FakeClock, settle } from '../fakes';
 import { stillEveryMs, stillForMs } from '../previews';
 import { askedText, newLiveKitRoom } from '../sdk';
@@ -252,7 +252,7 @@ describe('the refusals, each in its own words', () => {
 });
 
 describe('the desktop quality choices', () => {
-  it('defaults to Source at 60 fps and shows the 4K60 caution beside the controls', () => {
+  it('defaults to Source at 60 fps with the 4K60 caution in the quality controls', () => {
     const t = fake();
     strip(t.companion);
     const resolution = screen.getByLabelText<HTMLSelectElement>('Resolution');
@@ -262,7 +262,7 @@ describe('the desktop quality choices', () => {
     expect(Array.from(frameRate.options).map((o) => o.value)).toEqual(['15', '30', '60']);
     expect(resolution.value).toBe('source');
     expect(frameRate.value).toBe('60');
-    expect(screen.getByRole('note').textContent).toBe(sourceSixtyNote);
+    expect(screen.getByRole('tooltip', { hidden: true }).textContent).toBe(sourceSixtyNote);
   });
 
   it.each([
@@ -335,21 +335,70 @@ describe('the desktop quality choices', () => {
     }
   });
 
-  it('shows the 4K60 caution for Source at 60 fps and for no other choice', () => {
-    for (const q of companionQualities) {
-      const view = strip(fake({ shareQuality: q }).companion);
-      const caution = screen.queryByRole('note');
-      const share = screen.getByRole('button', { name: 'Share screen' });
-      if (q.resolution === 'source' && q.frameRate === 60) {
-        expect(caution?.textContent).toBe(sourceSixtyNote);
-        expect(screen.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBe(share);
-        expect(screen.getByLabelText('Resolution').getAttribute('aria-describedby')).toBe(caution?.id);
-        expect(screen.getByLabelText('Frame rate').getAttribute('aria-describedby')).toBe(caution?.id);
-      } else {
-        expect(caution).toBeNull();
-        expect(share.hasAttribute('aria-describedby')).toBe(false);
+  it.each(companionQualityChoices(true))('describes Share screen and the quality controls at $resolution $frameRate only when needed', (shareQuality) => {
+    strip(fake({ shareQuality, shareQualityV3: true }).companion);
+    const warns = shareQuality.resolution === 'source' && shareQuality.frameRate === 60;
+    const description = warns ? sourceSixtyNote : /^$/;
+    const share = screen.getByRole('button', { name: 'Share screen', description });
+    const resolution = screen.getByRole('combobox', { name: 'Resolution', description });
+    const frameRate = screen.getByRole('combobox', { name: 'Frame rate', description });
+
+    if (warns) {
+      const caution = screen.getByRole('tooltip', { hidden: true });
+      expect(caution.textContent).toBe(sourceSixtyNote);
+      for (const control of [share, resolution, frameRate]) {
+        expect(control.getAttribute('aria-describedby')).toBe(caution.id);
       }
-      view.unmount();
+    } else {
+      expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+    }
+  });
+
+  it('keeps the Source 60 caution in a 360×480 viewport as the dock scrolls', () => {
+    const { companion } = fake();
+    const { container } = render(
+      <div className="dock">
+        <section className="voice">
+          <div className="voice-controls"><ShareButton companion={companion} joined="general" reason={null} /></div>
+          <div className="voice-notes">
+            <ShareNotes companion={companion} joined="general" reason={null} />
+            <section aria-label="Voice diagnostics" />
+          </div>
+        </section>
+      </div>,
+    );
+    const dock = container.querySelector('.dock');
+    const controls = container.querySelector('.voice-controls');
+    const [resolution, frameRate] = container.querySelectorAll('.share-quality');
+    if (!dock || !controls || !resolution || !frameRate) throw new Error('Missing share controls');
+    const caution = screen.getByRole('tooltip', { hidden: true });
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(480);
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(360);
+    const visibleDock = vi.spyOn(dock, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 440));
+    const controlBox = vi.spyOn(controls, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 8, 360, 36));
+    const firstQuality = vi.spyOn(resolution, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 90, 170, 36));
+    const lastQuality = vi.spyOn(frameRate, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 126, 170, 36));
+    const tipBox = vi.spyOn(caution, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 344, 96));
+    const top = () => caution.style.getPropertyValue('--share-caution-top');
+    try {
+      fireEvent.scroll(dock);
+      // Share screen is near the top and the diagnostics below the quality
+      // controls can scroll offscreen. The caution fits just below the selects.
+      expect(top()).toBe('170px');
+      expect(caution.style.getPropertyValue('--share-caution-left')).toBe('8px');
+
+      controlBox.mockReturnValue(new DOMRect(0, 330, 360, 36));
+      firstQuality.mockReturnValue(new DOMRect(12, 368, 170, 36));
+      lastQuality.mockReturnValue(new DOMRect(12, 404, 170, 36));
+      fireEvent.scroll(dock);
+      expect(top()).toBe('226px');
+
+      // With space on neither outside edge, keep the caution above the selects.
+      controlBox.mockReturnValue(new DOMRect(0, 8, 360, 36));
+      fireEvent.scroll(dock);
+      expect(top()).toBe('264px');
+    } finally {
+      for (const spy of [height, width, visibleDock, controlBox, firstQuality, lastQuality, tipBox]) spy.mockRestore();
     }
   });
 

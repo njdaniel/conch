@@ -7219,6 +7219,33 @@ button.link {
   gap: var(--s2);
 }
 
+/* Keep the caution outside the dock's scroll clip. ShareQualityCaution
+   follows the controls as the dock scrolls and keeps the overlay in view.
+   The description is available with the tooltip closed (#2604). */
+.share-quality-caution {
+  display: none;
+  position: fixed;
+  inset: var(--share-caution-top, var(--s2)) auto auto var(--share-caution-left, var(--s2));
+  z-index: 21;
+  box-sizing: border-box;
+  inline-size: max-content;
+  block-size: max-content;
+  max-inline-size: min(26rem, calc(100% - 2 * var(--s2)));
+  max-block-size: calc(100% - 2 * var(--s2));
+  padding: var(--s2) var(--s3);
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  font-size: var(--small);
+  pointer-events: none;
+}
+
+.share-quality:is(:hover, :has(> select:focus-visible)) ~ .share-quality-caution {
+  display: block;
+}
+
 /* The share sound's chooser (issue #2557): the whole computer first, set apart
    so that app buttons coming and going never move it (#2561), then one button
    per application playing; open while nothing is decided, or after Change. */
