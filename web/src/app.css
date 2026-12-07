@@ -3706,14 +3706,10 @@ label {
   padding-inline: var(--s1);
 }
 
-/* The readout uses the space the title text leaves and elides. Reserve up
-   to 4rem once there's room for some of the publisher's name too. */
+/* In a narrow player the full readout wraps at word boundaries with the
+   declared details, rather than eliding or breaking one character per line. */
 .watched-share .share-title > .share-readout {
-  flex: 1 1 0%;
-  min-width: clamp(0px, 100cqi - 21rem, 4rem);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: min-content;
 }
 
 /* Allow room beyond the fixed text (LIVE, Watching, quality and sound) for
@@ -3728,13 +3724,15 @@ label {
   .watched-share .share-details {
     flex: none;
   }
-}
 
-/* In a narrow player, leave the measured stats to Voice diagnostics and
-   wrap the declared details at item boundaries. */
-@container watched-header (inline-size < 19.5rem) {
+  /* The one-line readout uses the space the title text leaves and elides.
+     Reserve up to 4rem once there's room for some of the publisher's name too. */
   .watched-share .share-title > .share-readout {
-    display: none;
+    flex: 1 1 0%;
+    min-width: clamp(0px, 100cqi - 21rem, 4rem);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 }
 
@@ -5285,8 +5283,8 @@ button.link {
     font-size: 0.875rem;
   }
 
-  /* Give the name more room on phones, where Voice diagnostics owns the
-     measured stats and the player can use the full header width. */
+  /* Give the name more room in the phone layout. Browser phone diagnostics
+     owns the measured stats; the desktop app keeps them in this header. */
   .watched-share > .share-title {
     padding-inline: 0;
   }

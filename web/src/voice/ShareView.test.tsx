@@ -430,7 +430,7 @@ describe('live previews', () => {
     expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
   });
 
-  it('stops the watched header polling on a phone', async () => {
+  it('stops the watched header polling on a browser phone', async () => {
     const viewport = windowOf(true);
     const t = await joined(presence(8, false));
     const read = vi.spyOn(t.client, 'readShareStats');
@@ -447,6 +447,26 @@ describe('live previews', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
       expect(read).not.toHaveBeenCalled();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the watched header polling in the desktop app at the phone width', async () => {
+    windowOf(true);
+    Reflect.set(platform.services, 'browserVoice', false);
+    try {
+      const t = await joined(presence(8, false));
+      t.room.sample = { width: 1920, height: 1080, fps: 30 };
+      const read = vi.spyOn(t.client, 'readShareStats');
+      vi.useFakeTimers();
+      fireEvent.click(within(tile('bea')).getByRole('button', { name: 'Watch stream' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(read).toHaveBeenCalledExactlyOnceWith('received', 8);
+      expect(screen.getByRole('status', { name: 'Share quality' })).toBeTruthy();
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      Reflect.set(platform.services, 'browserVoice', true);
       vi.useRealTimers();
     }
   });

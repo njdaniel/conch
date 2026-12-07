@@ -70,7 +70,7 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
 // Issue #2608: load the rendered call and player with the shipped stylesheet.
 // Fixed incoming stats and track state keep the expanded, grid and Compact
 // checks independent of LiveKit, decoded frames and the system's PiP window.
-test.describe('P2608 the phone watching header', () => {
+test.describe('P2608 the watching header', () => {
   let playerScript: string;
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
   test.beforeAll(async () => {
@@ -91,21 +91,40 @@ test.describe('P2608 the phone watching header', () => {
   const widths = (part: Locator) => part.evaluate((el) => ({ scroll: el.scrollWidth, visible: el.clientWidth }));
 
   const expectInsidePlayer = async (part: Locator) => {
-    const fit = await part.evaluate((el) => {
+    const geometry = await part.evaluate((el) => {
       const player = el.closest('.watched-share');
       if (player === null) throw new Error('Missing watched player');
       const bounds = player.getBoundingClientRect();
       const content = el.getBoundingClientRect();
-      return Math.min(content.left - bounds.left, bounds.right - content.right,
-        content.top - bounds.top, bounds.bottom - content.bottom);
+      return {
+        fit: Math.min(content.left - bounds.left, bounds.right - content.right,
+          content.top - bounds.top, bounds.bottom - content.bottom),
+        player: { left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom },
+        content: { left: content.left, right: content.right, top: content.top, bottom: content.bottom },
+      };
     });
-    expect(fit, 'the header fits inside the watched player').toBeGreaterThanOrEqual(0);
+    expect(geometry.fit, `the header fits inside the watched player: ${JSON.stringify(geometry)}`).toBeGreaterThanOrEqual(0);
   };
 
   const expectUnclipped = async (part: Locator) => {
     await expect(part).toBeVisible();
     const { scroll, visible } = await widths(part);
     expect(scroll, 'the text fits inside its box').toBeLessThanOrEqual(visible);
+  };
+
+  const expectMeasuredStats = async (view: Locator): Promise<number> => {
+    const title = view.locator('.share-title');
+    const readout = view.getByRole('status', { name: 'Share quality' });
+    await expect(readout).toHaveText('3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost');
+    await expectInsidePlayer(readout);
+    await expectUnclipped(readout);
+    const container = await title.evaluate((el) => ({
+      width: el.clientWidth,
+      breakpoint: 19.5 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+    }));
+    await expect(readout).toHaveCSS('overflow-wrap', 'normal');
+    await expect(readout).toHaveCSS('white-space', container.width < container.breakpoint ? 'normal' : 'nowrap');
+    return container.width;
   };
 
   const expectTitle = async (view: Locator, name: string, wraps: boolean) => {
@@ -287,6 +306,52 @@ test.describe('P2608 the phone watching header', () => {
       }
     });
   }
+
+  for (const [where, width, desktop] of [['840×800 Back to grid', 840, false], ['600×800 desktop-app', 600, true]] as const) {
+    test(`keeps received bitrate and packet loss at ${where}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height: 800 } });
+      await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
+      const url = new URL(world.appUrl);
+      url.search = new URLSearchParams({ layout: 'voice', publisher: 'alice', ...(desktop ? { client: 'desktop' } : {}) }).toString();
+      await page.goto(url.toString());
+      if (desktop) await drawDesktopStrip(page);
+      await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).click();
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      if (desktop) await expectMeasuredStats(view);
+      await page.getByRole('button', { name: 'Back to grid' }).click();
+      await expectMeasuredStats(view);
+      await expectFits(page, where);
+    });
+  }
+
+  test('resizes the same player across the header container breakpoint', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 840, height: 800 } });
+    await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
+    const url = new URL(world.appUrl);
+    url.search = new URLSearchParams({ layout: 'voice', publisher: 'alice', client: 'desktop' }).toString();
+    await page.goto(url.toString());
+    await drawDesktopStrip(page);
+    await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).click();
+    await page.getByRole('button', { name: 'Back to grid' }).click();
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    const original = await view.elementHandle();
+    if (original === null) throw new Error('Missing watched player');
+    const headerWidth = () => view.locator('.share-title').evaluate((el) => el.clientWidth);
+    await expect.poll(headerWidth, 'the initial tile is below the container breakpoint').toBeLessThan(19.5 * 16);
+    const narrow = await expectMeasuredStats(view);
+
+    await page.setViewportSize({ width: 600, height: 800 });
+    await expect.poll(headerWidth, 'the resized tile is above the container breakpoint').toBeGreaterThanOrEqual(19.5 * 16);
+    const wide = await expectMeasuredStats(view);
+    expect(wide, 'the resized tile is above the container breakpoint').toBeGreaterThanOrEqual(19.5 * 16);
+    expect(await view.evaluate((el, before) => el === before, original), 'the resize kept the same player').toBe(true);
+
+    await page.setViewportSize({ width: 840, height: 800 });
+    await expect.poll(headerWidth, 'the tile narrows again').toBeLessThan(19.5 * 16);
+    expect(await expectMeasuredStats(view)).toBe(narrow);
+    expect(await view.evaluate((el, before) => el === before, original), 'both resizes kept the same player').toBe(true);
+    await original.dispose();
+  });
 });
 
 async function must(world: World, token: string, method: 'POST' | 'PUT', path: string, body?: unknown): Promise<unknown> {

@@ -2,6 +2,7 @@
 // fixed incoming stats and track state in place of a LiveKit connection.
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
+import { platform } from '../src/platform';
 import { CallView, type Tile } from '../src/voice/CallView';
 import { ShareView, type ShareViewClient } from '../src/voice/ShareView';
 import { StreamPreview } from '../src/voice/StreamPreview';
@@ -26,10 +27,22 @@ const client = new VoiceClient({
 });
 // Chat shows a stream that was already watched in Voice.
 if (chat) client.switchStream(principal);
+let reads = 0;
 const playerClient: ShareViewClient = {
   attachStream: () => undefined,
   watchStream: () => undefined,
-  readShareStats: () => Promise.resolve({ width: 3840, height: 2160, fps: 59 }),
+  readShareStats: () => {
+    reads += 1;
+    return Promise.resolve({
+      width: 3840,
+      height: 2160,
+      fps: 59,
+      bytes: reads * 125_000,
+      timestamp: reads * 1000,
+      packetsReceived: reads * 1000,
+      packetsLost: reads * 10,
+    });
+  },
 };
 
 function WatchingLayout() {
@@ -71,4 +84,7 @@ function WatchingLayout() {
 
 const root = document.getElementById('root');
 if (root === null) throw new Error('Missing layout fixture root');
+// The desktop-layout case uses the browser build with native voice's defining
+// capability: its diagnostics cannot replace the header's received stats.
+if (params.get('client') === 'desktop') Object.defineProperty(platform.services, 'browserVoice', { value: false });
 createRoot(root).render(<WatchingLayout />);

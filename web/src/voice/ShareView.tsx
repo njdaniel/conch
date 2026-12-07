@@ -361,9 +361,10 @@ export function ShareView({
               {audio ? <span> · with sound</span> : null}
             </span>
           </span>
-          {/* Voice diagnostics samples on demand. On phones it is the only
-              place that shows received measurements, so the header never polls. */}
-          {phone ? null : <ShareReadout client={client} direction="received" principal={principal} />}
+          {/* Voice diagnostics samples on demand. In the browser's phone
+              layout it shows all received measurements, so only that header
+              leaves the readout unmounted and does not poll. */}
+          {phone && platform.services.browserVoice ? null : <ShareReadout client={client} direction="received" principal={principal} />}
         </p>
       )}
       <div ref={box} className="share-frame">
