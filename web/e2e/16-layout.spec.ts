@@ -86,10 +86,10 @@ test.describe('P2608 the watching header', () => {
     playerScript = bundle.output[0].code;
   });
 
-  const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string) => {
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
     const url = new URL(world.appUrl);
-    url.search = new URLSearchParams({ layout, publisher }).toString();
+    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}) }).toString();
     await page.goto(url.toString());
   };
 
@@ -99,25 +99,36 @@ test.describe('P2608 the watching header', () => {
     expect(width.scroll, `${what}: ${JSON.stringify(width)}`).toBeLessThanOrEqual(width.client);
   };
 
-  const expectPhoneHeader = async (view: Locator) => {
+  const expectPhoneHeader = async (view: Locator, nameFit: 'truncated' | 'whole' | 'either' = 'truncated') => {
     const title = view.locator('.share-title');
     const words = title.locator('.share-words');
     const details = title.locator('.share-details');
     const quality = title.locator('.share-declared-quality');
-    const sound = details.getByText('· with sound', { exact: true });
+    const sound = title.locator('.share-sound');
     const publisher = title.locator('.live-name > :first-child');
     await expect(details).toHaveText('· Source · 60 fps · with sound');
     await expect(view.locator('.share-readout')).toHaveCount(0);
-    await expectInsidePlayer(title);
 
     for (const [part, what] of [
       [title, 'title'], [words, 'words'], [details, 'quality and sound'], [quality, 'quality'], [sound, 'sound'],
       [title.getByText('LIVE', { exact: true }), 'LIVE'], [title.getByText('Watching', { exact: true }), 'Watching'],
-    ] as const) await expectWhole(part, what);
+    ] as const) {
+      await expectWhole(part, what);
+      await expectInsidePlayer(part);
+    }
+
+    const pillGap = await title.evaluate((el) => {
+      const live = el.querySelector('.live-badge');
+      const watching = el.querySelector('.watching-badge');
+      if (live === null || watching === null) throw new Error('Missing LIVE or Watching pill');
+      return watching.getBoundingClientRect().left - live.getBoundingClientRect().right;
+    });
+    expect(pillGap, 'LIVE and Watching stay separated').toBeGreaterThanOrEqual(3);
 
     const name = await publisher.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).textOverflow }));
     expect(name.client, 'the publisher retains visible room').toBeGreaterThan(0);
-    expect(name.scroll, 'the long publisher name truncates first').toBeGreaterThan(name.client);
+    if (nameFit === 'truncated') expect(name.scroll, 'the long publisher name truncates first').toBeGreaterThan(name.client);
+    if (nameFit === 'whole') expect(name.scroll, 'the normal publisher name is not truncated').toBeLessThanOrEqual(name.client);
     expect(name.overflow).toBe('ellipsis');
   };
 
@@ -187,6 +198,28 @@ test.describe('P2608 the watching header', () => {
       await expectPhoneHeader(view);
       await tapPopOut(view);
       await expectFits(page, `${String(width)}×${String(height)} Chat stage`);
+    });
+
+    test(`keeps two-tile headers inside their tiles and a normal name whole at ${String(width)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      const publisher = 'Christopher Walker';
+      await load(page, world, 'voice', publisher, true);
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      await expectPhoneHeader(view, 'either');
+      await expect(view.locator('..')).toHaveClass(/main/);
+      await expect(page.getByRole('region', { name: "Bea's stream" })).toBeVisible();
+      await expectFits(page, `${String(width)} focused with company`);
+
+      await page.getByRole('button', { name: 'Back to grid' }).tap();
+      await expectPhoneHeader(view, 'either');
+      await expect(view.locator('..')).not.toHaveClass(/main/);
+      await expectFits(page, `${String(width)} two-tile grid`);
+
+      await load(page, world, 'voice', 'alice');
+      await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+      await expectPhoneHeader(view, 'whole');
+      await expectFits(page, `${String(width)} normal publisher name`);
     });
   }
 

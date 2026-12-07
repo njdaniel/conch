@@ -353,12 +353,12 @@ export function ShareView({
           <Glyph name="screen" />
           <span className="share-words">
             <span className="share-identity">
-              {reconnecting ? <><span className="share-publisher">{name}</span><span> · Reconnecting</span></> : <LivePublisher name={name} />}
+              {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
               {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
             </span>
             <span className="share-details">
-              {quality === null || quality === undefined ? null : <span className="share-declared-quality"> · {quality}</span>}
-              {audio ? <span> · with sound</span> : null}
+              {quality === null || quality === undefined ? null : <span className="share-declared-quality"> · {quality}{audio ? ' ·' : ''}</span>}
+              {audio ? <span className="share-sound">{quality === null || quality === undefined ? ' ·' : ''} with sound</span> : null}
             </span>
           </span>
         </p>

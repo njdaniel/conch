@@ -69,6 +69,20 @@ it('shows watched resolution, fps, bitrate and packet loss on a phone', async ()
   expect(call.textContent).toContain('Packet loss 2%');
 });
 
+it.each([
+  { place: 'desktop browser', phone: false, desktop: undefined },
+  { place: 'desktop app on a narrow window', phone: true, desktop: true },
+])('keeps bitrate and share packet loss out of the $place diagnostics', ({ phone, desktop }) => {
+  vi.stubGlobal('matchMedia', () => ({ matches: phone, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+  const participant = { principal: 8, name: 'Alice' };
+  render(<VoiceDiagnostics client={undefined} watched={[participant]} sharing={false} desktop={desktop} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Voice diagnostics' }));
+  const share = within(screen.getByRole('region', { name: 'Screen-share quality' })).getByRole('listitem');
+  expect(share.textContent).toContain('Resolution —');
+  expect(share.textContent).not.toContain('Bitrate');
+  expect(share.textContent).not.toContain('Packet loss');
+});
+
 it.each(['sampler stops', 'callback already queued'] as const)('guards state when the readout unmounts with a pending read (%s)', async (scenario) => {
   vi.useFakeTimers();
   let resolve!: (report: StatsReport) => void;

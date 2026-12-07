@@ -10,6 +10,7 @@ import { FakeClock } from '../src/voice/fakes';
 
 const params = new URLSearchParams(location.search);
 const chat = params.get('layout') === 'chat';
+const company = params.get('company') === '1';
 const name = params.get('publisher') ?? 'alice';
 const principal = 8;
 const quality = 'Source · 60 fps';
@@ -61,6 +62,14 @@ function WatchingLayout() {
       <StreamPreview client={client} principal={principal} name={name} quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(principal); }} />
     ),
   }];
+  if (company) tiles.push({
+    principal: 9,
+    name: 'Bea',
+    me: false,
+    camera: false,
+    kind: 'share',
+    render: (_onFocus, compact) => <StreamPreview client={client} principal={9} name="Bea" quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(9); }} />,
+  });
   return (
     <div className={`lobby phone ${chat ? 'view-chat' : 'view-voice'}`}>
       <div className="areas"><div className="centre">
