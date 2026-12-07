@@ -1891,10 +1891,10 @@ fn fixture_v2(name: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// A golden of `pkg/schema/testdata/voice-control-v4`, read in place.
-fn fixture_v4(name: &str) -> Value {
+/// A golden of `pkg/schema/testdata/voice-control-v5`, read in place.
+fn fixture_v5(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pkg/schema/testdata/voice-control-v4")
+        .join("../../pkg/schema/testdata/voice-control-v5")
         .join(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
@@ -1933,7 +1933,7 @@ fn helper_values(rig: &ManagedRig, version: Option<Version>) -> Vec<Value> {
                 (0, _) | (_, None | Some(Version::V1)) => parse_event(line.as_bytes()).map(|_| ()),
                 (_, Some(Version::V2)) => parse_event_v2(line.as_bytes()).map(|_| ()),
                 (_, Some(Version::V3)) => parse_event_v3(line.as_bytes()).map(|_| ()),
-                (_, Some(Version::V4)) => panic!("unexpected v4 transcript"),
+                (_, Some(Version::V4 | Version::V5)) => panic!("unexpected v4 or v5 transcript"),
             };
             read.unwrap_or_else(|refusal| panic!("the owner refuses {line}: {refusal}"));
             serde_json::from_str(line).unwrap()
@@ -2205,7 +2205,7 @@ fn read_owner_line(line: &str, version: Option<Version>) -> Read {
         Some(Version::V2) => v2(line),
         // The v3 transcripts have their own driver (`tests/share_audio.rs`): no v2
         // transcript starts a v3 session.
-        Some(Version::V3 | Version::V4) => {
+        Some(Version::V3 | Version::V4 | Version::V5) => {
             panic!("a v2 transcript started a newer session: {line}")
         }
         None => match v2(line) {
@@ -2320,7 +2320,7 @@ fn check_rules_v2(log: &[Step], exit: i32) {
                         .iter()
                         .map(|v| v.as_str().unwrap())
                         .collect();
-                    // The production hello offers all four versions. The v2 transcripts' hello line
+                    // The production hello offers all five versions. The v2 transcripts' hello line
                     // is matched by kind alone, and a v2 owner picks v2 from it all the same.
                     assert_eq!(
                         offers,
@@ -2328,7 +2328,8 @@ fn check_rules_v2(log: &[Step], exit: i32) {
                             "conch.voice_control.v1",
                             "conch.voice_control.v2",
                             "conch.voice_control.v3",
-                            "conch.voice_control.v4"
+                            "conch.voice_control.v4",
+                            "conch.voice_control.v5"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -2650,7 +2651,7 @@ async fn the_start_chooses_the_version_of_every_event_after_the_hello() {
         let mut rig = ManagedRig::start().await;
         rig.until("the hello", |rig| !rig.lines().is_empty()).await;
         let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
-        let mut golden = fixture_v4("event-hello-v1-v2-v3-and-v4.json");
+        let mut golden = fixture_v5("event-hello-v1-to-v5.json");
         golden["helper_version"] = hello["helper_version"].clone();
         assert_eq!(hello, golden, "the frozen shape, offering every version");
         if v2 {

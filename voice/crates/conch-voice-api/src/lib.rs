@@ -55,6 +55,7 @@ mod control_pipe;
 mod control_v2;
 mod control_v3;
 mod control_v4;
+mod control_v5;
 mod error;
 mod login;
 mod mute_key_event;
@@ -108,6 +109,13 @@ pub use control_v3::{
 pub use control_v4::{
     CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4, carried_event_v4, parse_command_v4,
     state_line_v4, valid_call_id,
+};
+pub use control_v5::{
+    CommandV5, SetShareAudioV5, ShareAudioSelectionV5, ShareAudioTarget,
+    VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES, VOICE_CONTROL_MAX_SHARE_AUDIO_APPS,
+    VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES, VOICE_CONTROL_SCHEMA_V5,
+    VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
+    valid_share_audio_label,
 };
 pub use error::{Error, Refusal, code};
 pub use login::{TOKEN_ENV, credentials_path, default_config_dir, resolve_token, stored_servers};

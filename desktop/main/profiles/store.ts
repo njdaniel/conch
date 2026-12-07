@@ -8,6 +8,7 @@
 // two profiles never hold the same (origin, principal id): a second account on
 // a server is a second profile. Nothing here is secret.
 import type { ShareSoundChoice } from '../../../web/src/platform/desktop/bridge.ts';
+import { isShareAudioAppKey } from '../../shared/share-audio-selection.ts';
 import { parseServerAddress } from '../api/origin.ts';
 import type { ProfileFiles } from './files.ts';
 import { isProfileId, newProfileId } from './ids.ts';
@@ -27,6 +28,11 @@ export interface Profile {
   // system_excluding_call (#1552's default); a file is never rewritten to say
   // so. Only a person's act writes it (setShareSound).
   readonly shareAudio?: ShareSoundChoice;
+  // The application the person last chose for a share's sound (#2557, Nick
+  // 2026-12-06): its folded key only (shareAudioAppKey), public and not
+  // secret, preselected at the next share while it plays. Only a person's
+  // choice writes it (setShareSoundApp).
+  readonly shareAudioApp?: string;
 }
 
 export const DEFAULT_SHARE_SOUND: ShareSoundChoice = 'system_excluding_call';
@@ -67,13 +73,14 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function parseProfile(value: unknown): Profile | null {
   if (!isRecord(value)) return null;
-  const { id, label, origin, principal, shareAudio } = value;
-  if (Object.keys(value).some((k) => !['id', 'label', 'origin', 'principal', 'shareAudio'].includes(k))) return null;
+  const { id, label, origin, principal, shareAudio, shareAudioApp } = value;
+  if (Object.keys(value).some((k) => !['id', 'label', 'origin', 'principal', 'shareAudio', 'shareAudioApp'].includes(k))) return null;
   if (!isProfileId(id) || typeof label !== 'string' || cleanLabel(label) !== label || typeof origin !== 'string') return null;
   if (shareAudio !== undefined && !isShareSoundChoice(shareAudio)) return null;
+  if (shareAudioApp !== undefined && !isShareAudioAppKey(shareAudioApp)) return null;
   const parsed = parseServerAddress(origin);
   if (!parsed.ok || parsed.origin !== origin) return null;
-  const choice = shareAudio === undefined ? {} : { shareAudio };
+  const choice = { ...(shareAudio === undefined ? {} : { shareAudio }), ...(shareAudioApp === undefined ? {} : { shareAudioApp }) };
   if (principal === null) return { id, label, origin, principal: null, ...choice };
   if (!isRecord(principal) || Object.keys(principal).length !== 2) return null;
   const { id: pid, name } = principal;
@@ -253,6 +260,28 @@ export class ProfileStore {
       kept = true;
       if ((profile.shareAudio ?? DEFAULT_SHARE_SOUND) === choice) return null;
       return { ...state, profiles: state.profiles.map((p) => (p.id === id ? { ...p, shareAudio: choice } : p)) };
+    });
+    return kept;
+  }
+
+  // shareSoundApp is the key of the application the profile's person last
+  // chose for a share's sound, or null.
+  shareSoundApp(id: string): string | null {
+    return this.get(id)?.shareAudioApp ?? null;
+  }
+
+  // setShareSoundApp keeps that key with the profile, as setShareSound keeps
+  // the choice: in the write turn, and nothing when current() says the
+  // profile in force changed. A key that is not one writes nothing (false).
+  async setShareSoundApp(id: string, key: string, current: () => boolean): Promise<boolean> {
+    if (!isShareAudioAppKey(key)) return false;
+    let kept = false;
+    await this.#commit((state) => {
+      const profile = state.profiles.find((p) => p.id === id);
+      if (!current() || profile === undefined) return null;
+      kept = true;
+      if (profile.shareAudioApp === key) return null;
+      return { ...state, profiles: state.profiles.map((p) => (p.id === id ? { ...p, shareAudioApp: key } : p)) };
     });
     return kept;
   }

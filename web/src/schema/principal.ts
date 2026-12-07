@@ -1,11 +1,18 @@
-// The wire types of pkg/schema/principal.go and whoami.go, generated into generated.ts.
+// The wire types of pkg/schema/principal.go, whoami.go and avatar.go, generated into generated.ts.
 export {
+  AVATAR_MEDIA_TYPE,
+  AVATAR_SIZE,
+  MAX_AVATAR_SOURCE_AXIS,
+  MAX_AVATAR_SOURCE_PIXELS,
+  MAX_AVATAR_UPLOAD_BYTES,
+  principalAvatarV1,
   principalKind,
   principalRole,
   renamePrincipalResponseV1,
   serverMembersResponseV1,
   whoAmIResponseV1,
   type DirectoryScope,
+  type PrincipalAvatarV1,
   type PrincipalKind,
   type PrincipalRole,
   type PrincipalV0,

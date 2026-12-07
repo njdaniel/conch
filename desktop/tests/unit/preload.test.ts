@@ -48,6 +48,7 @@ const named: Record<
 > = {
   shareSoundStart: true,
   shareSoundChoose: true,
+  shareSoundSource: true,
   shareSoundMute: true,
   shareSoundEnd: true,
   shareSoundShareEnded: true,
@@ -191,7 +192,7 @@ describe('the preload', () => {
     const recovery = { name: 'ada', code: 'recovery-code', password: 'new-password', totp: '123456' };
     await bridge.redeemRecoveryCode(recovery);
     expect(invoke).toHaveBeenLastCalledWith('conch:redeemRecoveryCode', recovery);
-    expect(INVOKED_FUNCTIONS).toHaveLength(76);
+    expect(INVOKED_FUNCTIONS).toHaveLength(77);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -671,5 +672,34 @@ describe('the preload’s share sound (issue #1854)', () => {
       { ...good, shareSound: 'on' },
     ]) sendVoice(odd);
     expect(seen).toEqual([]);
+  });
+
+  it('hands the page a v5 helper’s word on what the sound is, and drops one that breaks v5’s rule (issue #2557)', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: unknown[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const on = { state: 'on', muted: false, sources: 1 };
+    const v5 = (shareAudio: Record<string, unknown>, version = 5) => ({ ...running, helper: { ...helper, version, shareAudio } });
+    const matched = v5({ ...on, selection: 'app', app: 'Firefox', apps: ['Firefox', 'Jellyfin Media Player'] });
+    const noMatch = v5({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox'] });
+    sendVoice(matched);
+    sendVoice(noMatch);
+    for (const odd of [
+      // A selection from an older helper, with the sound off, or breaking the rule.
+      v5({ ...on, selection: 'system', apps: [] }, 3),
+      v5({ state: 'off', muted: false, sources: 0, selection: 'system', apps: [] }),
+      v5({ ...on, selection: 'app', apps: ['Firefox'] }),
+      v5({ ...on, selection: 'system', app: 'Firefox', apps: ['Firefox'] }),
+      v5({ ...on, selection: 'no_match', apps: ['Firefox'] }),
+      v5({ ...on, selection: 'everything', apps: [] }),
+      v5({ ...on, selection: 'system' }),
+      v5({ ...on, selection: 'system', apps: ['Firefox', 'Firefox'] }),
+      v5({ ...on, selection: 'system', apps: Array.from({ length: 17 }, (_, i) => `app ${String(i)}`) }),
+      v5({ ...on, selection: 'system', apps: ['Fire\u202efox'] }),
+      v5({ ...on, selection: 'system', apps: [' Firefox'] }),
+      v5({ ...on, selection: 'system', apps: [42] }),
+      v5({ ...on, selection: 'system', apps: [], pid: 4 }),
+    ]) sendVoice(odd);
+    expect(seen).toEqual([matched, noMatch]);
   });
 });

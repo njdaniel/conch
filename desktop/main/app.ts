@@ -175,7 +175,7 @@ export async function start(): Promise<void> {
   const share = new ShareAllowance({ now: Date.now, generation: () => live.gate.generation });
   // The share sound's word that a capture was granted (issue #1854): nothing
   // until the share sound exists (below, with main's switch on).
-  let captureGranted = (): void => undefined;
+  let captureGranted: (source: { readonly name: string }) => void = () => undefined;
   const capture = new DisplayCapture({
     owned: () => (live.window === null || live.window.isDestroyed() ? null : live.window.webContents),
     gate: () => live.gate,
@@ -183,8 +183,8 @@ export async function start(): Promise<void> {
     live: () => liveOrigin() !== null,
     available: () => portal.last(),
     getSources: (options) => desktopCapturer.getSources(options),
-    granted: () => {
-      captureGranted();
+    granted: (source) => {
+      captureGranted(source);
     },
     log,
   });
@@ -632,14 +632,18 @@ export async function start(): Promise<void> {
       // ever asks to change it, after a click.
       choice: () => profiles.shareSoundChoice(),
       setChoice: (choice) => profiles.setShareSoundChoice(choice),
+      // The application the person last chose (#2557), by its key only.
+      rememberedApp: () => profiles.shareSoundApp(),
+      rememberApp: (key) => profiles.setShareSoundApp(key),
       // The name this app's own audio streams carry, from the app's identity.
       applicationName: registeredApplicationName(app.name),
       log,
     });
     sound = made;
-    // A granted capture is the share's, in the document the gate shows now.
-    captureGranted = () => {
-      made.captureGranted(live.gate.generation);
+    // A granted capture is the share's, in the document the gate shows now;
+    // the source's name is for the sound's match to an application (#2557).
+    captureGranted = (source) => {
+      made.captureGranted(live.gate.generation, source.name);
     };
     voice.attachShareSound(made);
   }

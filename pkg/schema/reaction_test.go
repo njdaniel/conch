@@ -257,8 +257,11 @@ func TestReactionConstants(t *testing.T) {
 		"VOICE_CONTROL_PIPE_NONCE_BYTES":         VoiceControlPipeNonceBytes,
 		"VOICE_CONTROL_PIPE_NONCE_CHARS":         VoiceControlPipeNonceChars,
 		// Optional share-audio diagnostics (issue #2083).
-		"VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES": VoiceControlMaxShareAudioLabelBytes,
-		"VOICE_CONTROL_MAX_SHARE_AUDIO_STREAMS":     VoiceControlMaxShareAudioStreams,
+		"VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES":  VoiceControlMaxShareAudioLabelBytes,
+		"VOICE_CONTROL_MAX_SHARE_AUDIO_STREAMS":      VoiceControlMaxShareAudioStreams,
+		"VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES": VoiceControlMaxShareAudioWindowBytes,
+		"VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES":    VoiceControlMaxShareAudioAppBytes,
+		"VOICE_CONTROL_MAX_SHARE_AUDIO_APPS":         VoiceControlMaxShareAudioApps,
 		// A spoiler attachment (issue #1500).
 		"SPOILER_FILE_PREFIX": SpoilerFilePrefix,
 		"MAX_FILE_NAME_BYTES": MaxFileNameBytes,
@@ -294,6 +297,12 @@ func TestReactionConstants(t *testing.T) {
 		"MAX_PRIVATE_CALL_ID_BYTES":            MaxPrivateCallIDBytes,
 		"MAX_PRIVATE_CALL_ACTION_ID_BYTES":     MaxPrivateCallActionIDBytes,
 		"MAX_PRIVATE_CALL_HISTORY_PAGE":        MaxPrivateCallHistoryPage,
+		// Avatars (issue #974).
+		"MAX_AVATAR_UPLOAD_BYTES":  MaxAvatarUploadBytes,
+		"MAX_AVATAR_SOURCE_AXIS":   MaxAvatarSourceAxis,
+		"MAX_AVATAR_SOURCE_PIXELS": MaxAvatarSourcePixels,
+		"AVATAR_SIZE":              AvatarSize,
+		"AVATAR_MEDIA_TYPE":        AvatarMediaType,
 	}
 	if len(TSConstants) != len(want) {
 		t.Errorf("TSConstants has %d entries, want %d", len(TSConstants), len(want))

@@ -11,10 +11,10 @@
 // the bridge has the calls: otherwise undefined, and the strip says what it
 // said before the route existed.
 import { useEffect, useRef, useState } from 'react';
-import type { NativeShareAudio, NativeVoiceView, ShareSoundChoice, ShareSoundView } from '../../platform/desktop/bridge';
+import type { NativeShareAudio, NativeVoiceView, ShareSoundChoice, ShareSoundSource, ShareSoundView } from '../../platform/desktop/bridge';
 import type { NativeVoice } from '../../platform/types';
 import type { Companion } from './useCompanion';
-import { shareSoundMuteFailed, shareSoundNotKept } from './words';
+import { shareSoundMuteFailed, shareSoundNotKept, shareSoundSourceFailed } from './words';
 
 export interface ShareSoundUi {
   // Main's part of the view: the profile's choice, and at most one reason.
@@ -30,6 +30,10 @@ export interface ShareSoundUi {
   // The person's click on the toggle, and on the mute.
   choose(choice: ShareSoundChoice): void;
   mute(muted: boolean): void;
+  // The person's choice of what the sound is (issue #2557): an application
+  // the helper listed, or the whole computer but the call. Undefined when the
+  // desktop has no such call.
+  readonly source?: (chosen: ShareSoundSource) => void;
 }
 
 export function useShareSound(source: NativeVoice | undefined, companion: Companion | null, view: NativeVoiceView): ShareSoundUi | undefined {
@@ -130,5 +134,18 @@ export function useShareSound(source: NativeVoice | undefined, companion: Compan
       });
   };
 
-  return { view: sound, audio: view.helper?.shareAudio, live, busy, note, choose, mute };
+  const pick = (chosen: ShareSoundSource): void => {
+    if (busy) return;
+    setBusy(true);
+    setNote(null);
+    void (actions.source?.(chosen) ?? Promise.resolve({ ok: false } as const))
+      .then((result) => {
+        if (!result.ok) setNote(shareSoundSourceFailed);
+      })
+      .finally(() => {
+        setBusy(false);
+      });
+  };
+
+  return { view: sound, audio: view.helper?.shareAudio, live, busy, note, choose, mute, ...(actions.source === undefined ? {} : { source: pick }) };
 }

@@ -1,0 +1,8 @@
+{
+  "schema": "conch.voice_control.v5",
+  "kind": "set_share_audio",
+  "id": 10,
+  "capturing": true,
+  "scope": "system_excluding_call",
+  "application_name": "Conch"
+}

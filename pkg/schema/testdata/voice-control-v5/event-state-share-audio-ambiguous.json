@@ -1,0 +1,27 @@
+{
+  "schema": "conch.voice_control.v5",
+  "kind": "state",
+  "seq": 11,
+  "phase": "connected",
+  "capture": "on",
+  "playback": "on",
+  "transmitting": false,
+  "muted": false,
+  "deafened": false,
+  "blocked": [],
+  "talk_mode": "push_to_talk",
+  "ptt": "ready",
+  "share_audio": "on",
+  "share_audio_muted": false,
+  "share_audio_problem": "no_sources",
+  "share_audio_sources": 0,
+  "processing": {
+    "echo_cancellation": true,
+    "noise_suppression": true
+  },
+  "share_audio_selection": "ambiguous",
+  "share_audio_apps": [
+    "Firefox",
+    "Firefox Developer Edition"
+  ]
+}

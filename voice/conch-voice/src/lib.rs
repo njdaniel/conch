@@ -115,6 +115,7 @@ pub mod session;
 pub mod share_audio;
 pub mod share_capture;
 pub mod share_eligibility;
+pub mod share_match;
 pub mod status;
 pub mod transmit;
 

@@ -196,3 +196,16 @@ Issue #2555 asks for a LIVE pill beside everyone sharing a screen, in the channe
 | Before | [before](voice-occupancy/before-channel-list-live-phone.png) | [before](voice-occupancy/before-channel-list-live-desktop.png) |
 | After | [after](voice-occupancy/after-channel-list-live-phone.png) | [after](voice-occupancy/after-channel-list-live-desktop.png) |
 
+
+### Names under a voice channel line up on the left (#2587)
+
+The people in a channel's voice were centred under the channel; they now
+start at one indent under the channel's name, at every width, with the LIVE
+pill still beside a sharer. Captured from the `P2587` layout test (a served
+occupancy document, no LiveKit), before on the base commit's CSS:
+
+| Width | Before | After |
+|---|---|---|
+| 320 px | ![before](voice-occupancy/before-2587-names-320-640.png) | ![after](voice-occupancy/after-2587-names-320-640.png) |
+| 390 px | ![before](voice-occupancy/before-2587-names-390-844.png) | ![after](voice-occupancy/after-2587-names-390-844.png) |
+| 1440 px | ![before](voice-occupancy/before-2587-names-1440-900.png) | ![after](voice-occupancy/after-2587-names-1440-900.png) |

@@ -914,9 +914,10 @@ label {
 }
 
 /* Who is in a channel's voice (issue #1103): a list of its own under the
-   row, on a line of its own, one person a row, indented under the channel's
-   name and quieter than it. A row opens the channel, as the row above does;
-   nothing here joins. */
+   row, on a line of its own, one person a row. The dots and names are
+   left-aligned and indented under the channel's name at every width (#2587).
+   The names are quieter than the channel's name. A row opens the channel,
+   as the row above does; nothing here joins. */
 .channel-list .in-voice-people {
   flex: 1 0 100%;
   /* Never wider than the row: a long name must not widen the column (#2555). */
@@ -924,7 +925,7 @@ label {
   display: flex;
   flex-direction: column;
   margin: 0 0 var(--s1);
-  padding: 0 0 0 1.35rem;
+  padding: 0 0 0 1.75rem;
   list-style: none;
 }
 
@@ -935,6 +936,7 @@ label {
 .channel-list .in-voice-people button {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 0.35rem;
   width: 100%;
   min-height: 1.6rem;
@@ -5325,11 +5327,6 @@ button.link {
 
   /* The people in a channel's voice keep a 44 px target each on a phone
      (issue #1103), under the row inside its card. */
-  .lobby.phone .channel-list .in-voice-people {
-    margin: 0 0 var(--s1);
-    padding-left: var(--s3);
-  }
-
   .lobby.phone .channel-list .in-voice-people button {
     min-height: 2.75rem;
     font-size: 0.95rem;
@@ -7193,6 +7190,24 @@ button.link {
   display: inline-flex;
   align-items: center;
   gap: var(--s2);
+}
+
+/* The share sound's chooser (issue #2557): the whole computer first, set apart
+   so that app buttons coming and going never move it (#2561), then one button
+   per application playing; open while nothing is decided, or after Change. */
+.share-sound-choices {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.share-sound-whole {
+  margin-inline-end: var(--s2);
+}
+
+.share-sound-choices button[aria-pressed='true'] {
+  font-weight: 600;
 }
 
 .share-stream-diagnostics[open] {
