@@ -65,6 +65,44 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
   }
 });
 
+// Issue #2608: use the open watch view's header and shipped CSS with a fixed
+// quality and readout so this layout check needs no LiveKit or decoded frames.
+for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.width === 390 || viewport.width === 360)) {
+  test(`P2608 the watched stream header fits at ${size}`, async ({ meet, world }) => {
+    const { page } = await meet(options);
+    await page.goto(world.appUrl);
+    await page.evaluate(() => {
+      const stage = document.createElement('div');
+      stage.className = 'stage';
+      stage.innerHTML = `
+        <div class="call-view call-single-share"><div class="call-grid"><div class="call-share">
+          <section aria-label="Shared screen" class="share-view">
+            <p class="share-title">
+              <svg aria-hidden="true" width="16" height="16"></svg>
+              <span class="share-words"><span class="live-name"><span>alice · </span><span class="live-badge">LIVE</span></span> <span class="watching-badge">Watching</span> · Source · 60 fps · with sound</span>
+              <span class="share-readout" role="status" aria-label="Share quality"><span>3840×2160 · 60 fps · 0.0% lost · 12.0 Mbps</span></span>
+            </p>
+            <div class="share-frame"></div>
+          </section>
+        </div></div></div>`;
+      document.body.append(stage);
+    });
+
+    const title = page.getByRole('region', { name: 'Shared screen' }).locator('.share-title');
+    for (const [label, part] of [
+      ['publisher', title.locator('.live-name > :first-child')],
+      ['stream title', title.locator('.share-words')],
+      ['received quality', title.getByRole('status', { name: 'Share quality' })],
+      ['whole header', title],
+    ] as const) {
+      await expect(part).toBeVisible();
+      const { scrollWidth, clientWidth } = await part.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
+      expect.soft(scrollWidth, `${label} at ${size}`).toBeLessThanOrEqual(clientWidth);
+    }
+    await expectFits(page, `watched stream at ${size}`);
+  });
+}
+
 async function must(world: World, token: string, method: 'POST' | 'PUT', path: string, body?: unknown): Promise<unknown> {
   const reply = await call(world, token, method, path, body);
   if (reply.status < 200 || reply.status > 299) throw new Error(`${method} ${path}: status ${String(reply.status)}`);

@@ -4180,17 +4180,40 @@ label {
   white-space: nowrap;
 }
 
-/* The title's readout is one line in the open call view, cut with an ellipsis
-   (the whole text is still read out): its length, and so its wrapping, depends
-   on the font, and a three-line title took the picture's floor from a phone
-   on wider fonts (the stage then scrolled). It takes only what the title's
-   own text leaves, so that text stays on one line. */
+/* Keep the open call's title on one line where space permits. The readout
+   takes the space left by the title text and elides if it runs out. The
+   phone rule below gives the readout its own line (#2608). */
 .call-view.call-single-share .share-title .share-readout {
   flex: 1 1 0%;
   min-width: 4rem;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+@media (max-width: 699px) {
+  /* Give the publisher and quality the full text column. The received
+     stats, when available, start below it, aligned with the title text. */
+  .call-view.call-single-share .share-title {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    row-gap: 0;
+  }
+
+  .call-view.call-single-share .share-title .share-readout {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  .call-view.call-single-share .share-title .share-words,
+  .call-view.call-single-share .share-title .share-readout,
+  .call-view.call-single-share .share-title .live-name > :first-child {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    text-wrap: pretty;
+  }
 }
 
 .call-view.call-single-share .share-frame video {
