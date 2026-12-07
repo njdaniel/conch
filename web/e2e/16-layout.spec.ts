@@ -6,6 +6,8 @@
 // give it back on Escape. Media continuity through these panels is in
 // 12-screen-share, which has LiveKit.
 import type { BrowserContextOptions, Locator, Page, WebSocketRoute } from '@playwright/test';
+import { resolve } from 'node:path';
+import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
@@ -63,6 +65,140 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
     await call.evaluate((el) => { el.classList.add('compact'); });
     await expect.poll(height, `${component}: a compact stage leaves room for the conversation`).toBeGreaterThan(0);
     await expect.poll(height, `${component}: the conversation fits below the compact row`).toBeLessThan(200);
+  }
+});
+
+// Issue #2608: the real call and player, with fixed incoming stats and track
+// state, use the shipped stylesheet without LiveKit or a system PiP window.
+test.describe('P2608 the watching header', () => {
+  let playerScript: string;
+  const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
+
+  test.beforeAll(async () => {
+    const web = resolve(import.meta.dirname, '..');
+    const bundle = await build({
+      root: web,
+      logLevel: 'silent',
+      build: { write: false, rolldownOptions: { input: resolve(web, 'e2e/watching-layout.tsx') } },
+    });
+    if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one layout fixture bundle');
+    if (bundle.output.length !== 1) throw new Error('Expected one layout fixture script');
+    playerScript = bundle.output[0].code;
+  });
+
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string) => {
+    await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
+    const url = new URL(world.appUrl);
+    url.search = new URLSearchParams({ layout, publisher }).toString();
+    await page.goto(url.toString());
+  };
+
+  const expectWhole = async (part: Locator, what: string) => {
+    await expect(part).toBeVisible();
+    const width = await part.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    expect(width.scroll, `${what}: ${JSON.stringify(width)}`).toBeLessThanOrEqual(width.client);
+  };
+
+  const expectPhoneHeader = async (view: Locator) => {
+    const title = view.locator('.share-title');
+    const words = title.locator('.share-words');
+    const details = title.locator('.share-details');
+    const quality = title.locator('.share-declared-quality');
+    const sound = details.getByText('· with sound', { exact: true });
+    const publisher = title.locator('.live-name > :first-child');
+    await expect(details).toHaveText('· Source · 60 fps · with sound');
+    await expect(view.locator('.share-readout')).toHaveCount(0);
+    await expectInsidePlayer(title);
+
+    for (const [part, what] of [
+      [title, 'title'], [words, 'words'], [details, 'quality and sound'], [quality, 'quality'], [sound, 'sound'],
+      [title.getByText('LIVE', { exact: true }), 'LIVE'], [title.getByText('Watching', { exact: true }), 'Watching'],
+    ] as const) await expectWhole(part, what);
+
+    const name = await publisher.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).textOverflow }));
+    expect(name.client, 'the publisher retains visible room').toBeGreaterThan(0);
+    expect(name.scroll, 'the long publisher name truncates first').toBeGreaterThan(name.client);
+    expect(name.overflow).toBe('ellipsis');
+  };
+
+  const expectInsidePlayer = async (part: Locator) => {
+    const fit = await part.evaluate((el) => {
+      const player = el.closest('.share-view');
+      if (player === null) throw new Error('Missing watched player');
+      const outer = player.getBoundingClientRect();
+      const inner = el.getBoundingClientRect();
+      const fit = Math.min(inner.left - outer.left, outer.right - inner.right, inner.top - outer.top, outer.bottom - inner.bottom);
+      const box = (rect: DOMRect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height });
+      return { fit, outer: box(outer), inner: box(inner) };
+    });
+    expect(fit.fit, `the header is inside the player: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
+  };
+
+  const tapPopOut = async (view: Locator) => {
+    await view.getByRole('button', { name: 'Pop out' }).tap();
+    await view.getByRole('button', { name: 'Return to stage', pressed: true }).tap();
+    await expect(view.getByRole('button', { name: 'Pop out', pressed: false })).toBeVisible();
+  };
+
+  for (const [width, height] of [[390, 844], [360, 640]] as const) {
+    test(`fits and leaves controls tappable at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      await page.addInitScript(() => {
+        const pip: { current: HTMLVideoElement | null } = { current: null };
+        Object.defineProperty(document, 'pictureInPictureEnabled', { value: true });
+        Object.defineProperty(document, 'pictureInPictureElement', { get: () => pip.current });
+        Object.defineProperty(document, 'exitPictureInPicture', {
+          value() {
+            pip.current?.dispatchEvent(new Event('leavepictureinpicture'));
+            pip.current = null;
+            return Promise.resolve();
+          },
+        });
+        Object.defineProperty(HTMLVideoElement.prototype, 'requestPictureInPicture', {
+          value(this: HTMLVideoElement) {
+            pip.current = this;
+            this.dispatchEvent(new Event('enterpictureinpicture'));
+            return Promise.resolve();
+          },
+        });
+      });
+      await load(page, world, 'voice', longName);
+      await page.getByRole('region', { name: `${longName}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      await expectPhoneHeader(view);
+      await tapPopOut(view);
+
+      const focus = view.getByRole('button', { name: `Focus ${longName}'s screen` });
+      await focus.evaluate((el) => {
+        el.addEventListener('click', () => { el.setAttribute('data-tapped', 'true'); }, { once: true });
+      });
+      await focus.tap({ position: { x: 8, y: 8 } });
+      await expect(focus).toHaveAttribute('data-tapped', 'true');
+      await expectFits(page, `${String(width)}×${String(height)} expanded`);
+
+      await page.getByRole('button', { name: 'Compact', exact: true }).tap();
+      await expect(view.locator('.share-title')).toHaveCount(0);
+      await expectWhole(view.getByText('LIVE', { exact: true }), 'Compact LIVE');
+      await expect(view.locator('.share-frame')).toHaveCSS('width', '96px');
+      await tapPopOut(view);
+      await expectFits(page, `${String(width)}×${String(height)} Compact`);
+
+      await load(page, world, 'chat', longName);
+      await expectPhoneHeader(view);
+      await tapPopOut(view);
+      await expectFits(page, `${String(width)}×${String(height)} Chat stage`);
+    });
+  }
+
+  for (const width of [1215, 1440] as const) {
+    test(`keeps all four measured stats in the desktop header at ${String(width)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height: 900 } });
+      await load(page, world, 'chat', 'alice');
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      const readout = view.getByRole('status', { name: 'Share quality' });
+      await expect(readout).toBeVisible();
+      await expect(readout).toHaveText('3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost');
+    });
   }
 });
 

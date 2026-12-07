@@ -5240,6 +5240,66 @@ button.link {
     font-size: 0.875rem;
   }
 
+  /* In an expanded watched player the publisher gives up room first; LIVE,
+     Watching and the declared quality stay whole. The measured readout is in
+     Voice diagnostics instead. Grid tiles and Compact keep their layout. */
+  .call-stage .watched-share:has(> .share-title) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share > .share-title {
+    gap: var(--s1);
+    overflow-wrap: normal;
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share > .share-title > .share-words {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--s1);
+    min-width: 0;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share .share-identity {
+    display: flex;
+    flex: 0 1 auto;
+    align-items: center;
+    gap: var(--s1);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share .live-name,
+  :is(.call-stage, .call-view.call-single-share) .watched-share .share-publisher {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share .watching-badge {
+    flex: none;
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share .share-details {
+    display: flex;
+    flex: none;
+    gap: 0 var(--s1);
+    max-width: 100%;
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share .share-details > span {
+    white-space: nowrap;
+  }
+
+  :is(.call-stage, .call-view.call-single-share) .watched-share .share-details:empty {
+    display: none;
+  }
+
   .share-controls {
     padding-top: var(--s1);
   }
