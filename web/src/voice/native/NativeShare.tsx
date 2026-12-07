@@ -241,8 +241,8 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
 }
 
 // ShareButton is Share, or Stop sharing while a share is starting, live or
-// resuming. ShareNotes supplies its disabled reason or the hidden Source at
-// 60 fps description.
+// resuming. ShareNotes supplies its disabled reason or the Source at 60 fps
+// description shown at the quality controls.
 export function ShareButton({ companion, joined, reason }: { readonly companion: Companion; readonly joined: string | null; readonly reason: string | null }) {
   const { client, state } = companion;
   const share = state.share;
@@ -377,7 +377,6 @@ export function ShareNotes({
             <span className="label">Resolution</span>
             <select
               aria-describedby={caution === null ? undefined : cautionId}
-              title={caution ?? undefined}
               value={quality.resolution}
               onChange={(e) => { chooseResolution(e.target.value); }}
             >
@@ -392,7 +391,6 @@ export function ShareNotes({
             <span className="label">Frame rate</span>
             <select
               aria-describedby={caution === null ? undefined : cautionId}
-              title={caution ?? undefined}
               value={quality.frameRate}
               onChange={(e) => {
                 const next = rates.find((q) => q.frameRate === Number(e.target.value));
@@ -404,9 +402,9 @@ export function ShareNotes({
               ))}
             </select>
           </label>
-          {/* The quality controls offer the caution on hover. The hidden text
-              describes them and Share screen without adding a row (#2604). */}
-          {caution === null ? null : <span id={cautionId} hidden>{caution}</span>}
+          {/* The caution describes the quality controls and Share screen.
+              It opens on keyboard focus or hover without adding a row (#2604). */}
+          {caution === null ? null : <span id={cautionId} className="share-quality-caution" role="tooltip">{caution}</span>}
         </>
       ) : null}
       {liveWhy === null ? null : <p role="status" className="hint">{liveWhy}</p>}

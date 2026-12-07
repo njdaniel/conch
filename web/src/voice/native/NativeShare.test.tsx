@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompanionGrantError, ShareSoundReason } from '../../platform/desktop/bridge';
 import type { VoicePresenceV2 } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
-import { VoiceClient, companionDefaultQuality, companionQualities, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
+import { VoiceClient, companionDefaultQuality, companionQualities, companionQualityChoices, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
 import { FakeClock, settle } from '../fakes';
 import { stillEveryMs, stillForMs } from '../previews';
 import { askedText, newLiveKitRoom } from '../sdk';
@@ -262,8 +262,7 @@ describe('the desktop quality choices', () => {
     expect(Array.from(frameRate.options).map((o) => o.value)).toEqual(['15', '30', '60']);
     expect(resolution.value).toBe('source');
     expect(frameRate.value).toBe('60');
-    expect(resolution.title).toBe(sourceSixtyNote);
-    expect(frameRate.title).toBe(sourceSixtyNote);
+    expect(screen.getByRole('tooltip', { hidden: true }).textContent).toBe(sourceSixtyNote);
   });
 
   it.each([
@@ -336,24 +335,22 @@ describe('the desktop quality choices', () => {
     }
   });
 
-  it.each(companionQualities)('describes Share screen and the quality controls at $resolution $frameRate only when needed', (shareQuality) => {
-    strip(fake({ shareQuality }).companion);
+  it.each(companionQualityChoices(true))('describes Share screen and the quality controls at $resolution $frameRate only when needed', (shareQuality) => {
+    strip(fake({ shareQuality, shareQualityV3: true }).companion);
     const warns = shareQuality.resolution === 'source' && shareQuality.frameRate === 60;
     const description = warns ? sourceSixtyNote : /^$/;
     const share = screen.getByRole('button', { name: 'Share screen', description });
-    const resolution = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Resolution', description });
-    const frameRate = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Frame rate', description });
+    const resolution = screen.getByRole('combobox', { name: 'Resolution', description });
+    const frameRate = screen.getByRole('combobox', { name: 'Frame rate', description });
 
-    expect(screen.queryByRole('note')).toBeNull();
     if (warns) {
-      const caution = screen.getByText(sourceSixtyNote);
-      // A hidden description contributes no box to the wrapping notes row.
-      expect(caution.hidden).toBe(true);
-      expect(share.getAttribute('aria-describedby')).toBe(caution.id);
+      const caution = screen.getByRole('tooltip', { hidden: true });
+      expect(caution.textContent).toBe(sourceSixtyNote);
+      for (const control of [share, resolution, frameRate]) {
+        expect(control.getAttribute('aria-describedby')).toBe(caution.id);
+      }
     } else {
-      expect(screen.queryByText(sourceSixtyNote)).toBeNull();
-      expect(resolution.title).toBe('');
-      expect(frameRate.title).toBe('');
+      expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
     }
   });
 

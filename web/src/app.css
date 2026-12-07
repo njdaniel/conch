@@ -7202,6 +7202,48 @@ button.link {
   gap: var(--s2);
 }
 
+.voice:has(> .voice-notes > .share-quality-caution) .voice-controls {
+  anchor-name: --native-share-controls;
+}
+
+.voice-notes:has(> .share-quality-caution) {
+  anchor-name: --native-share-notes;
+}
+
+.share-quality:is(:hover, :has(> select:focus-visible)) {
+  anchor-name: --native-share-quality;
+}
+
+/* Keep the caution above the action buttons, outside the dock's scroll clip.
+   Use the space below the notes when the controls are near the top of the
+   window. The description is available with the tooltip closed (#2604). */
+.share-quality-caution {
+  display: none;
+  position: fixed;
+  position-anchor: --native-share-quality;
+  inset: auto var(--s2) calc(anchor(--native-share-controls top) + var(--s1));
+  position-try-fallbacks: --native-share-below-notes;
+  justify-self: anchor-center;
+  z-index: 21;
+  max-inline-size: 26rem;
+  padding: var(--s2) var(--s3);
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  font-size: var(--small);
+  pointer-events: none;
+}
+
+@position-try --native-share-below-notes {
+  inset: calc(anchor(--native-share-notes bottom) + var(--s1)) var(--s2) auto;
+}
+
+.share-quality:is(:hover, :has(> select:focus-visible)) ~ .share-quality-caution {
+  display: block;
+}
+
 /* The share sound's chooser (issue #2557): the whole computer first, set apart
    so that app buttons coming and going never move it (#2561), then one button
    per application playing; open while nothing is decided, or after Change. */
