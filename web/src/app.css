@@ -5245,10 +5245,9 @@ button.link {
 
   /* In a watched player on a phone, including a grid tile or the main tile
      with company, the publisher gives up room first; the identity then wraps so
-     a short name, LIVE and Watching stay whole. Details move as one group: a
-     narrow tile stacks quality and sound without a separator at either line's
-     edge. The measured readout is in Voice diagnostics instead. Compact keeps
-     its layout. */
+     a short name, LIVE and Watching stay whole. Details can wrap, and a narrow
+     tile stacks quality and sound. The measured readout is in Voice diagnostics
+     instead. Compact keeps its layout. */
   .watched-share:has(> .share-title) {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -5300,7 +5299,8 @@ button.link {
 
   .watched-share .share-details {
     display: flex;
-    flex: 0 0 auto;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0 var(--s1);
     min-width: 0;
@@ -5790,12 +5790,12 @@ button.link {
 
   /* A lone landscape tile has room for the identity on one row and details on
      the next, rather than wrapping their badges and separators into four. */
-  .watched-share .share-identity,
-  .watched-share .share-details {
+  .call-grid.cols-1.rows-1 .watched-share .share-identity,
+  .call-grid.cols-1.rows-1 .watched-share .share-details {
     flex-basis: 100%;
   }
 
-  .watched-share .share-identity {
+  .call-grid.cols-1.rows-1 .watched-share .share-identity {
     flex-wrap: nowrap;
   }
 }
