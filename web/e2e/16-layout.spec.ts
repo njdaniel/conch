@@ -68,8 +68,8 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
 });
 
 // Issue #2608: load the rendered call and player with the shipped stylesheet.
-// Fixed incoming stats and track state keep the expanded and Compact tap
-// tests independent of LiveKit, decoded frames and the system's PiP window.
+// Fixed incoming stats and track state keep the expanded, grid and Compact
+// checks independent of LiveKit, decoded frames and the system's PiP window.
 test.describe('P2608 the phone watching header', () => {
   let playerScript: string;
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
@@ -188,6 +188,32 @@ test.describe('P2608 the phone watching header', () => {
             }
           }
           await expectFits(page, layout);
+
+          if (layout === 'multiple') {
+            await test.step('Back to grid wraps the watched header inside its tile', async () => {
+              const back = page.getByRole('button', { name: 'Back to grid' });
+              await back.tap();
+              await expect(back).toBeHidden();
+              const tiles = page.getByRole('region', { name: 'Video call' }).getByRole('listitem');
+              await expect(tiles).toHaveCount(3);
+              await expect(details).toHaveText('Watching · Source · 60 fps · with sound');
+
+              const fit = await title.evaluate((header) => {
+                const tile = header.closest('li');
+                if (tile === null) throw new Error('Missing watched tile');
+                const bounds = tile.getBoundingClientRect();
+                const headerBounds = header.getBoundingClientRect();
+                return {
+                  left: headerBounds.left - bounds.left,
+                  right: bounds.right - headerBounds.right,
+                  overflow: header.scrollWidth - header.clientWidth,
+                };
+              });
+              expect.soft(fit.left, 'the header starts inside the watched tile').toBeGreaterThanOrEqual(0);
+              expect.soft(fit.right, 'the header ends inside the watched tile').toBeGreaterThanOrEqual(0);
+              expect(fit.overflow, 'the header contents fit inside the header').toBeLessThanOrEqual(0);
+            });
+          }
         });
       }
 

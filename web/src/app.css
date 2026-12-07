@@ -5214,23 +5214,25 @@ button.link {
     font-size: 0.875rem;
   }
 
-  /* Keep the expanded player's header to one line in Chat and Voice so the
-     picture keeps its room. Compact has no header and keeps its badge,
-     thumbnail and controls columns. Voice diagnostics has the received
-     stats (#2608). */
+  /* Let the player track shrink to its tile so the header can wrap there.
+     Compact has no header and keeps its badge, thumbnail and controls
+     columns. */
   .call-share > .watched-share:has(> .share-title) {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .call-share > .watched-share .share-title {
+  /* Keep the Chat stage and focused Voice player's header to one line so
+     the picture keeps its room. Voice diagnostics has the received stats
+     (#2608). */
+  .call-share:is(.call-pass > li, .main) > .watched-share .share-title {
     padding-inline: 0;
   }
 
-  .call-share > .watched-share .share-title > :is(.icon, .share-readout) {
+  .call-share:is(.call-pass > li, .main) > .watched-share .share-title > :is(.icon, .share-readout) {
     display: none;
   }
 
-  .call-share > .watched-share .share-words {
+  .call-share:is(.call-pass > li, .main) > .watched-share .share-words {
     display: flex;
     align-items: center;
     gap: var(--s1);
@@ -5238,21 +5240,21 @@ button.link {
   }
 
   /* The name gives way before LIVE, Watching, or the declared quality. */
-  .call-share > .watched-share .live-name {
+  .call-share:is(.call-pass > li, .main) > .watched-share .live-name {
     display: contents;
   }
 
-  .call-share > .watched-share .share-details {
+  .call-share:is(.call-pass > li, .main) > .watched-share .share-details {
     flex: none;
     font-size: 0.75rem;
     font-weight: 400;
   }
 
-  .call-share > .watched-share .watching-badge {
+  .call-share:is(.call-pass > li, .main) > .watched-share .watching-badge {
     padding-inline: var(--s1);
   }
 
-  .call-share > .watched-share .share-publisher {
+  .call-share:is(.call-pass > li, .main) > .watched-share .share-publisher {
     overflow: hidden;
     text-overflow: ellipsis;
   }
