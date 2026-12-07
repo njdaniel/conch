@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -95,5 +97,22 @@ func TestDownloadPageIsPublic(t *testing.T) {
 				t.Errorf("stylesheet without credentials: HTTP %d, headers %v, length %d", style.Code, style.Header(), style.Body.Len())
 			}
 		})
+	}
+}
+
+// Every card's guide link names a file in this repository, so renaming or
+// moving a guide fails here rather than leaving a dead link on the page.
+func TestDownloadGuidesExist(t *testing.T) {
+	page := newDownloadPage("v1.2.3", "", true)
+	prefix := downloadRepo + "/blob/v1.2.3/"
+	for _, card := range page.Cards {
+		rel, ok := strings.CutPrefix(card.Guide, prefix)
+		if !ok {
+			t.Errorf("%s: guide %q is not under %q", card.Platform, card.Guide, prefix)
+			continue
+		}
+		if _, err := os.Stat(filepath.Join("..", "..", filepath.FromSlash(rel))); err != nil {
+			t.Errorf("%s: guide %s: %v", card.Platform, rel, err)
+		}
 	}
 }
