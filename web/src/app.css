@@ -5245,16 +5245,18 @@ button.link {
 
   /* In a watched player on a phone, including a grid tile or the main tile
      with company, the publisher gives up room first; the identity then wraps so
-     a short name, LIVE and Watching stay whole. The declared quality also stays
-     whole. The measured readout is in Voice diagnostics instead. Compact keeps
-     its layout. */
+     a short name, LIVE and Watching stay whole. Details can wrap, and a narrow
+     tile stacks quality and sound. The measured readout is in Voice diagnostics
+     instead. Compact keeps its layout. */
   .watched-share:has(> .share-title) {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .watched-share > .share-title {
+    container-type: inline-size;
     gap: var(--s1);
     overflow-wrap: normal;
+    padding-inline: 0;
   }
 
   .watched-share > .share-title > .share-words {
@@ -5299,6 +5301,7 @@ button.link {
     display: flex;
     flex: 0 1 auto;
     flex-wrap: wrap;
+    align-items: center;
     gap: 0 var(--s1);
     min-width: 0;
     max-width: 100%;
@@ -5310,6 +5313,35 @@ button.link {
 
   .watched-share .share-details:empty {
     display: none;
+  }
+
+  @container (max-width: 12rem) {
+    .watched-share > .share-title > svg {
+      display: none;
+    }
+
+    .watched-share .share-details {
+      flex-basis: 100%;
+      flex-direction: column;
+      align-items: flex-start;
+      font-size: 0.75rem;
+    }
+
+    /* DejaVu Sans makes the whole quality wider than a 320 px three-column
+       tile. Wrap at its spaces instead of overflowing the title. */
+    .watched-share .share-details > .share-declared-quality {
+      max-width: 100%;
+      white-space: normal;
+    }
+
+    .watched-share .share-detail-separator {
+      display: none;
+    }
+  }
+
+  /* Focusing a tile must not scroll its title under the sticky call head. */
+  .call-grid > li {
+    scroll-margin-top: 6rem;
   }
 
   .share-controls {
@@ -5761,6 +5793,31 @@ button.link {
 
   .lobby.phone.view-voice .dock {
     overflow-y: visible;
+  }
+
+  /* A lone landscape tile has room for the identity on one row and details on
+     the next, rather than wrapping their badges and separators into four. The
+     decorative icon gives its width to the details, which must not put sound
+     on a third row when the system font is DejaVu Sans. */
+  .call-grid.cols-1.rows-1 .watched-share .share-identity,
+  .call-grid.cols-1.rows-1 .watched-share .share-details {
+    flex-basis: 100%;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-identity {
+    flex-wrap: nowrap;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share > .share-title > svg {
+    display: none;
+  }
+}
+
+/* A short landscape phone has a one-row call head, so the portrait two-row
+   offset would leave the focused tile too low. */
+@media (max-width: 699px) and (max-height: 560px) and (orientation: landscape) {
+  .call-grid > li {
+    scroll-margin-top: 3.5rem;
   }
 }
 

@@ -357,8 +357,9 @@ export function ShareView({
               {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
             </span>
             <span className="share-details">
-              {quality === null || quality === undefined ? null : <span className="share-declared-quality"> · {quality}{audio ? ' ·' : ''}</span>}
-              {audio ? <span className="share-sound">{quality === null || quality === undefined ? ' ·' : ''} with sound</span> : null}
+              {quality === null || quality === undefined ? null : <span className="share-declared-quality">{quality}</span>}
+              {audio && quality !== null && quality !== undefined ? <span className="share-detail-separator" aria-hidden> · </span> : null}
+              {audio ? <span className="share-sound">with sound</span> : null}
             </span>
           </span>
         </p>

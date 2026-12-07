@@ -62,14 +62,18 @@ function WatchingLayout() {
       <StreamPreview client={client} principal={principal} name={name} quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(principal); }} />
     ),
   }];
-  if (company) tiles.push({
-    principal: 9,
-    name: 'Bea',
-    me: false,
-    camera: false,
-    kind: 'share',
-    render: (_onFocus, compact) => <StreamPreview client={client} principal={9} name="Bea" quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(9); }} />,
-  });
+  if (company) {
+    for (const [other, publisher] of [[9, 'Bea'], [10, 'Carol']] as const) tiles.push({
+      principal: other,
+      name: publisher,
+      me: false,
+      camera: false,
+      kind: 'share',
+      render: (_onFocus, compact) => <StreamPreview client={client} principal={other} name={publisher} quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(other); }} />,
+    });
+  }
+  const people = Number(params.get('people') ?? '0');
+  for (let i = 0; i < people; i += 1) tiles.push({ principal: 20 + i, name: `Person ${String(i + 1)}`, me: false, camera: false });
   return (
     <div className={`lobby phone ${chat ? 'view-chat' : 'view-voice'}`}>
       <div className="areas"><div className="centre">

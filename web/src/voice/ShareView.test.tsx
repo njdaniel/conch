@@ -450,7 +450,7 @@ describe('watching', () => {
     return t;
   }
 
-  it('separates the phone identity, quality and sound, and keeps Reconnecting with its separator', () => {
+  it('separates the phone identity and details without leading or trailing separators', () => {
     windowOf(true);
     const t = setup();
     const draw = (reconnecting: boolean) => <ShareView client={t.client} state={t.client.snapshot()} principal={8} name="Christopher Walker" audio quality="Source · 60 fps" reconnecting={reconnecting} watching />;
@@ -459,8 +459,10 @@ describe('watching', () => {
     expect(player.classList.contains('watched-share')).toBe(true);
     expect(player.querySelector('.share-identity .live-name')?.textContent).toBe('Christopher Walker · LIVE');
     expect(player.querySelector('.watching-badge')?.textContent).toBe('Watching');
-    expect(player.querySelector('.share-declared-quality')?.textContent).toBe(' · Source · 60 fps ·');
-    expect(player.querySelector('.share-sound')?.textContent).toBe(' with sound');
+    expect(player.querySelector('.share-declared-quality')?.textContent).toBe('Source · 60 fps');
+    expect(player.querySelector('.share-detail-separator')?.textContent).toBe(' · ');
+    expect(player.querySelector('.share-detail-separator')?.getAttribute('aria-hidden')).toBe('true');
+    expect(player.querySelector('.share-sound')?.textContent).toBe('with sound');
     expect(player.querySelector('.share-readout')).toBeNull();
 
     view.rerender(draw(true));
