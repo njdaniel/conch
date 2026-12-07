@@ -9,6 +9,7 @@
 // no device.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from 'react';
 import { Glyph } from '../Icons';
+import { usePhone } from '../phone';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
 import { LiveBadge, LivePublisher } from './LiveBadge';
@@ -182,6 +183,7 @@ export function ShareView({
   // tiles, issue #2556); the desktop strip has no previews beside it.
   readonly watching?: boolean;
 }) {
+  const phone = usePhone();
   const box = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const sound = useRef<HTMLAudioElement>(null);
@@ -350,14 +352,18 @@ export function ShareView({
         <p className="share-title">
           <Glyph name="screen" />
           <span className="share-words">
-            {reconnecting ? <span className="share-publisher" title={name}>{name}</span> : <LivePublisher name={name} />}
+            <span className="share-identity">
+              {reconnecting ? <span className="share-publisher" title={name}>{name}</span> : <LivePublisher name={name} />}
+              {reconnecting ? <span> · Reconnecting</span> : watching ? <> <span className="watching-badge">Watching</span></> : null}
+            </span>
             <span className="share-details">
-              {reconnecting ? ' · Reconnecting' : watching ? <> <span className="watching-badge">Watching</span></> : null}
-              {quality === null || quality === undefined ? null : <> · {quality}</>}
-              {audio ? ' · with sound' : ''}
+              {quality === null || quality === undefined ? null : <span className="share-declared-quality"> · {quality}</span>}
+              {audio ? <span> · with sound</span> : null}
             </span>
           </span>
-          <ShareReadout client={client} direction="received" principal={principal} />
+          {/* Voice diagnostics samples on demand. On phones it is the only
+              place that shows received measurements, so the header never polls. */}
+          {phone ? null : <ShareReadout client={client} direction="received" principal={principal} />}
         </p>
       )}
       <div ref={box} className="share-frame">

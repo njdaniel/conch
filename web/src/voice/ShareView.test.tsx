@@ -430,6 +430,27 @@ describe('live previews', () => {
     expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
   });
 
+  it('stops the watched header polling on a phone', async () => {
+    const viewport = windowOf(true);
+    const t = await joined(presence(8, false));
+    const read = vi.spyOn(t.client, 'readShareStats');
+    fireEvent.click(within(tile('bea')).getByRole('button', { name: 'Watch stream' }));
+    expect(read).not.toHaveBeenCalled();
+
+    vi.useFakeTimers();
+    try {
+      viewport.resize(false);
+      await act(settle);
+      expect(read).toHaveBeenCalledWith('received', 8);
+      viewport.resize(true);
+      read.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("says a preview's picture has arrived, and forgets it when the preview stops", async () => {
     const t = await joined(twoSharing());
     expect(within(tile('bea')).getByText('Starting preview')).toBeTruthy();

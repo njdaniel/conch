@@ -88,14 +88,82 @@ test.describe('P2608 the phone watching header', () => {
     playerScript = bundle.output[0].code;
   });
 
-  for (const [width, height] of [[360, 640], [360, 740], [390, 844]] as const) {
+  const widths = (part: Locator) => part.evaluate((el) => ({ scroll: el.scrollWidth, visible: el.clientWidth }));
+
+  const expectInsidePlayer = async (part: Locator) => {
+    const fit = await part.evaluate((el) => {
+      const player = el.closest('.watched-share');
+      if (player === null) throw new Error('Missing watched player');
+      const bounds = player.getBoundingClientRect();
+      const content = el.getBoundingClientRect();
+      return Math.min(content.left - bounds.left, bounds.right - content.right,
+        content.top - bounds.top, bounds.bottom - content.bottom);
+    });
+    expect(fit, 'the header fits inside the watched player').toBeGreaterThanOrEqual(0);
+  };
+
+  const expectUnclipped = async (part: Locator) => {
+    await expect(part).toBeVisible();
+    const { scroll, visible } = await widths(part);
+    expect(scroll, 'the text fits inside its box').toBeLessThanOrEqual(visible);
+  };
+
+  const expectTitle = async (view: Locator, name: string, wraps: boolean) => {
+    const title = view.locator('.share-title');
+    const words = title.locator('.share-words');
+    const publisher = title.locator('.live-name > :first-child');
+    const details = title.locator('.share-details');
+    const quality = details.locator('.share-declared-quality');
+    await expectInsidePlayer(title);
+    await expect(publisher).toHaveAttribute('title', name);
+    await expectUnclipped(title.getByText('LIVE', { exact: true }));
+    await expectUnclipped(words.getByText('Watching', { exact: true }));
+    await expect(details).toHaveText('· Source · 60 fps · with sound');
+    await expect(title.locator('.share-readout'), 'measured stats are kept out of the phone header').toBeHidden();
+    for (const part of [quality, details.getByText('· with sound', { exact: true }), details, words, title]) {
+      await expectUnclipped(part);
+    }
+
+    const publisherWidth = await widths(publisher);
+    expect(publisherWidth.visible, 'the publisher has room for text').toBeGreaterThan(0);
+    if (name === longName) {
+      expect(publisherWidth.scroll, 'the long name elides').toBeGreaterThan(publisherWidth.visible);
+      await expect(publisher).toHaveCSS('text-overflow', 'ellipsis');
+    } else {
+      expect(publisherWidth.scroll, 'the short name fits').toBeLessThanOrEqual(publisherWidth.visible);
+    }
+
+    // A full-width title is a 14 px line at 1.45 plus 4 px padding. In a
+    // narrow player the title wraps, and the quality still fits on its line.
+    const height = (await title.boundingBox())?.height ?? 0;
+    if (wraps) {
+      expect(height, 'the title wraps inside the narrow player').toBeGreaterThan(24.3);
+      const lines = await quality.evaluate((el) => el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight));
+      expect(lines, 'the declared quality stays together').toBeCloseTo(1, 1);
+    } else {
+      expect(height, 'single-line title height').toBeCloseTo(24.3, 2);
+    }
+  };
+
+  for (const [width, height] of [[360, 640], [360, 740], [390, 844], [568, 320]] as const) {
+    const landscape = width > height;
     test(`fits and leaves the picture controls pressable at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
       const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
       await page.addInitScript(() => {
+        const pip: { current: HTMLVideoElement | null } = { current: null };
         Object.defineProperty(document, 'pictureInPictureEnabled', { value: true });
+        Object.defineProperty(document, 'pictureInPictureElement', { get: () => pip.current });
+        Object.defineProperty(document, 'exitPictureInPicture', {
+          value() {
+            pip.current?.dispatchEvent(new Event('leavepictureinpicture'));
+            pip.current = null;
+            return Promise.resolve();
+          },
+        });
         Object.defineProperty(HTMLVideoElement.prototype, 'requestPictureInPicture', {
           value(this: HTMLVideoElement) {
+            pip.current = this;
             this.dispatchEvent(new Event('enterpictureinpicture'));
             return Promise.resolve();
           },
@@ -105,55 +173,53 @@ test.describe('P2608 the phone watching header', () => {
       await page.clock.install({ time: 0 });
       await page.clock.pauseAt(1000);
 
-      const tapPopOut = async (view: Locator) => {
-        const pop = await view.getByRole('button', { name: 'Pop out' }).boundingBox();
-        if (pop === null) throw new Error('Missing Pop out button');
-        // Tap the center without auto-scrolling the picture or control row.
-        await page.touchscreen.tap(pop.x + pop.width / 2, pop.y + pop.height / 2);
-        await expect(view.getByRole('button', { name: 'Return to stage', pressed: true })).toBeVisible();
+      const tapPictureControls = async (view: Locator, name?: string) => {
+        const pop = view.getByRole('button', { name: 'Pop out' });
+        if (landscape) {
+          // Scroll the short call view to reach the picture.
+          await pop.tap();
+        } else {
+          const box = await pop.boundingBox();
+          if (box === null) throw new Error('Missing Pop out button');
+          // Tap the center without auto-scrolling the picture or control row.
+          await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+        }
+        const returned = view.getByRole('button', { name: 'Return to stage', pressed: true });
+        await expect(returned).toBeVisible();
+        await returned.tap();
+
+        if (name === undefined) return;
+        // Focus spans the picture, including the region behind the overlay.
+        // Tap at the left, away from Pop out and the overlay controls. In
+        // landscape the sticky call header can cover the picture's top edge.
+        const focus = view.getByRole('button', { name: `Focus ${name}'s screen` });
+        await focus.evaluate((el) => {
+          el.removeAttribute('data-tapped');
+          el.addEventListener('click', () => { el.setAttribute('data-tapped', 'true'); }, { once: true });
+        });
+        await focus.tap({ position: { x: 8, y: landscape ? 48 : 8 } });
+        await expect(focus).toHaveAttribute('data-tapped', 'true');
       };
 
-      const tapWatch = (name: string) => page.getByRole('region', { name: `${name}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const watchLayout = async (layout: string, name: string) => {
+        const url = new URL(world.appUrl);
+        url.search = new URLSearchParams({ layout, publisher: name }).toString();
+        await page.goto(url.toString());
+        if (layout !== 'chat') {
+          await page.getByRole('region', { name: `${name}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+        }
+        return page.getByRole('region', { name: 'Shared screen' });
+      };
 
-      for (const [layout, name] of [['chat', longName], ['voice', 'alice'], ['voice', longName], ['multiple', longName]] as const) {
+      const cases = landscape
+        ? [['voice', longName]] as const
+        : [['chat', longName], ['voice', 'alice'], ['voice', longName], ['multiple', longName]] as const;
+      for (const [layout, name] of cases) {
         await test.step(`${layout}: ${name}`, async () => {
-          const url = new URL(world.appUrl);
-          url.search = new URLSearchParams({ layout, publisher: name }).toString();
-          await page.goto(url.toString());
-          if (layout !== 'chat') await tapWatch(name);
+          const view = await watchLayout(layout, name);
+          await expectTitle(view, name, false);
 
-          const view = page.getByRole('region', { name: 'Shared screen' });
-          const title = view.locator('.share-title');
-          const publisher = title.locator('.live-name > :first-child');
-          const details = title.locator('.share-details');
-          const stats = title.locator('.share-readout');
-
-          const widths = (part: Locator) => part.evaluate((el) => ({ scroll: el.scrollWidth, visible: el.clientWidth }));
-          const expectSingleLineTitle = async () => {
-            await expect(publisher).toHaveAttribute('title', name);
-            await expect(title.getByText('LIVE', { exact: true })).toBeVisible();
-            await expect(details.getByText('Watching', { exact: true })).toBeVisible();
-            await expect(details).toHaveText('Watching · Source · 60 fps · with sound');
-            await expect(stats).toHaveText('3840×2160 · 59 fps');
-            await expect(stats, 'measured stats are kept out of the phone header').toBeHidden();
-
-            const publisherWidth = await widths(publisher);
-            if (name === longName) {
-              expect.soft(publisherWidth.scroll, 'the long name elides').toBeGreaterThan(publisherWidth.visible);
-              await expect.soft(publisher).toHaveCSS('text-overflow', 'ellipsis');
-            } else {
-              expect.soft(publisherWidth.scroll, 'the short name fits').toBeLessThanOrEqual(publisherWidth.visible);
-            }
-            for (const part of [details, title.locator('.share-words'), title]) {
-              const { scroll, visible } = await widths(part);
-              expect.soft(scroll, 'badges and quality fit inside the header').toBeLessThanOrEqual(visible);
-            }
-            // A full-width title is a 14 px line at 1.45 plus 4 px padding.
-            expect.soft((await title.boundingBox())?.height, 'single-line title height').toBeCloseTo(24.3, 2);
-          };
-          await expectSingleLineTitle();
-
-          if (layout === 'voice') {
+          if (layout === 'voice' && !landscape) {
             const fit = await view.evaluate((share) => {
               const call = share.closest('.call-view');
               const frame = share.querySelector('.share-frame');
@@ -171,90 +237,54 @@ test.describe('P2608 the phone watching header', () => {
                 pictureTop: picture.top,
               };
             });
-            expect.soft(fit.overflow, 'the call view needs no scrolling').toBeLessThanOrEqual(1);
-            expect.soft(fit.pictureHeight, 'the picture keeps its 6rem floor').toBeGreaterThanOrEqual(fit.floor - 1);
-            expect.soft(fit.pictureBottom, 'the picture is inside the call').toBeLessThanOrEqual(fit.callBottom);
-            expect.soft(fit.overlayTop, 'the controls fit over the picture').toBeGreaterThanOrEqual(fit.pictureTop);
-            if (name === longName) {
-              const overlay = view.locator('.share-controls');
-              await expect(overlay).toHaveCSS('opacity', '1');
-              await expect(overlay).toHaveCSS('pointer-events', 'auto');
-
-              await tapPopOut(view);
-
-              // Focus spans the picture, including the region behind the overlay.
-              // Tap its exposed upper left, as in the P2187 hit-target test.
-              const focus = view.getByRole('button', { name: `Focus ${name}'s screen` });
-              await focus.evaluate((el) => {
-                el.addEventListener('click', () => { el.setAttribute('data-tapped', 'true'); }, { once: true });
-              });
-              const target = await focus.boundingBox();
-              if (target === null) throw new Error('Missing Focus button');
-              await page.touchscreen.tap(target.x + 8, target.y + 8);
-              await expect(focus).toHaveAttribute('data-tapped', 'true');
-            }
+            expect(fit.overflow, 'the call view needs no scrolling').toBeLessThanOrEqual(1);
+            expect(fit.pictureHeight, 'the picture keeps its 6rem floor').toBeGreaterThanOrEqual(fit.floor - 1);
+            expect(fit.pictureBottom, 'the picture is inside the call').toBeLessThanOrEqual(fit.callBottom);
+            expect(fit.overlayTop, 'the controls fit over the picture').toBeGreaterThanOrEqual(fit.pictureTop);
+            const overlay = view.locator('.share-controls');
+            await expect(overlay).toHaveCSS('opacity', '1');
+            await expect(overlay).toHaveCSS('pointer-events', 'auto');
           }
+          await tapPictureControls(view, layout === 'chat' ? undefined : name);
           await expectFits(page, layout);
 
-          if (layout === 'voice') {
-            await test.step('Back to grid keeps the lone watched header on one line', async () => {
+          if (layout !== 'chat') {
+            await test.step('Back to grid fits the watched header inside its tile', async () => {
               const back = page.getByRole('button', { name: 'Back to grid' });
               await back.tap();
               await expect(back).toBeHidden();
-              const grid = page.getByRole('region', { name: 'Video call' }).locator('.call-grid.cols-1');
+              const columns = layout === 'multiple' ? 2 : 1;
+              const grid = page.getByRole('region', { name: 'Video call' }).locator(`.call-grid.cols-${String(columns)}`);
               const tiles = grid.getByRole('listitem');
-              await expect(tiles).toHaveCount(1);
-              await expect(tiles.getByRole('region', { name: 'Shared screen' })).toBeVisible();
-              await expectSingleLineTitle();
-            });
-          }
+              await expect(tiles).toHaveCount(layout === 'multiple' ? 3 : 1);
+              const watched = tiles.getByRole('region', { name: 'Shared screen' });
+              await expectTitle(watched, name, landscape || layout === 'multiple');
+              if (landscape) await expect(watched.locator('.share-frame')).toHaveCSS('height', '96px');
+              await expectFits(page, 'Back to grid');
 
-          if (layout === 'multiple') {
-            await test.step('Back to grid wraps the watched header inside its tile', async () => {
-              const back = page.getByRole('button', { name: 'Back to grid' });
-              await back.tap();
-              await expect(back).toBeHidden();
-              const grid = page.getByRole('region', { name: 'Video call' }).locator('.call-grid.cols-2');
-              const tiles = grid.getByRole('listitem');
-              await expect(tiles).toHaveCount(3);
-              await expect(details).toHaveText('Watching · Source · 60 fps · with sound');
-              await expect(stats).toHaveText('3840×2160 · 59 fps');
-              await expect(stats, 'measured stats stay out of the narrow tile').toBeHidden();
-
-              const fit = await title.evaluate((header) => {
-                const tile = header.closest('li');
-                if (tile === null) throw new Error('Missing watched tile');
-                const bounds = tile.getBoundingClientRect();
-                const headerBounds = header.getBoundingClientRect();
-                return {
-                  left: headerBounds.left - bounds.left,
-                  right: bounds.right - headerBounds.right,
-                  overflow: header.scrollWidth - header.clientWidth,
-                };
-              });
-              expect.soft(fit.left, 'the header starts inside the watched tile').toBeGreaterThanOrEqual(0);
-              expect.soft(fit.right, 'the header ends inside the watched tile').toBeGreaterThanOrEqual(0);
-              expect(fit.overflow, 'the header contents fit inside the header').toBeLessThanOrEqual(0);
+              // Focus moves the player out of the grid, so tap via the
+              // player locator that follows it and check that it refocuses.
+              await tapPictureControls(view, name);
+              await expect(back).toBeVisible();
             });
           }
         });
       }
 
-      await test.step('Compact keeps the LIVE column, thumbnail and Pop out', async () => {
-        const url = new URL(world.appUrl);
-        url.search = new URLSearchParams({ layout: 'voice', publisher: longName }).toString();
-        await page.goto(url.toString());
-        await tapWatch(longName);
-        await page.getByRole('button', { name: 'Compact', exact: true }).tap();
+      if (!landscape) {
+        await test.step('Compact keeps the LIVE column, thumbnail and Pop out', async () => {
+          const view = await watchLayout('voice', longName);
+          await page.getByRole('button', { name: 'Compact', exact: true }).tap();
 
-        const view = page.getByRole('region', { name: 'Shared screen' });
-        const live = view.getByText('LIVE', { exact: true });
-        await expect(live).toBeVisible();
-        expect.soft(await live.evaluate((el) => el.clientWidth), 'the LIVE column fits its badge').toBeGreaterThanOrEqual(await live.evaluate((el) => el.scrollWidth));
-        // Main gives the thumbnail a 6rem track at these viewport widths.
-        await expect(view.locator('.share-frame')).toHaveCSS('width', '96px');
-        await tapPopOut(view);
-      });
+          const live = view.getByText('LIVE', { exact: true });
+          await expect(view.locator('.share-title')).toBeHidden();
+          await expectInsidePlayer(live);
+          await expectUnclipped(live);
+          // Main gives the thumbnail a 6rem track at these viewport widths.
+          await expect(view.locator('.share-frame')).toHaveCSS('width', '96px');
+          await tapPictureControls(view, longName);
+        });
+      }
     });
   }
 });

@@ -3658,6 +3658,86 @@ label {
   font-weight: 400;
 }
 
+/* Let the watched header follow the space its own player gets (#2608).
+   Only expanded players have a title. Compact keeps its badge, thumbnail
+   and controls columns. */
+.watched-share:has(> .share-title) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.watched-share > .share-title {
+  container: watched-header / inline-size;
+  column-gap: var(--s1);
+  overflow-wrap: normal;
+}
+
+.watched-share .share-words,
+.watched-share .share-identity,
+.watched-share .share-details {
+  display: flex;
+  align-items: center;
+  gap: 0 var(--s1);
+  min-width: 0;
+}
+
+.watched-share .share-words,
+.watched-share .share-details {
+  flex-wrap: wrap;
+}
+
+.watched-share .share-publisher {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.watched-share .share-details {
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.watched-share .share-details:empty {
+  display: none;
+}
+
+.watched-share .watching-badge {
+  flex: none;
+  padding-inline: var(--s1);
+}
+
+/* The readout uses the space the title text leaves and elides. Reserve up
+   to 4rem once there's room for some of the publisher's name too. */
+.watched-share .share-title > .share-readout {
+  flex: 1 1 0%;
+  min-width: clamp(0px, 100cqi - 21rem, 4rem);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Allow room beyond the fixed text (LIVE, Watching, quality and sound) for
+   the publisher and the screen icon. The name gives up space first. */
+@container watched-header (inline-size >= 19.5rem) {
+  .watched-share .share-words,
+  .watched-share .share-details {
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+
+  .watched-share .share-details {
+    flex: none;
+  }
+}
+
+/* In a narrow player, leave the measured stats to Voice diagnostics and
+   wrap the declared details at item boundaries. */
+@container watched-header (inline-size < 19.5rem) {
+  .watched-share .share-title > .share-readout {
+    display: none;
+  }
+}
+
 .share-frame {
   position: relative;
   min-height: 0;
@@ -4174,27 +4254,18 @@ label {
   grid-row: 1;
 }
 
-.call-view.call-single-share .share-title .share-words {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* In the open call, the readout takes what the title text leaves and elides.
-   On phones the readout is in Voice diagnostics so the title can stay on one
-   line and leave room for the picture and its controls (#2608). */
-.call-view.call-single-share .share-title .share-readout {
-  flex: 1 1 0%;
-  min-width: 4rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .call-view.call-single-share .share-frame video {
   flex: 1 1 auto;
   height: auto;
   min-height: 0;
+}
+
+@media (max-height: 560px) {
+  /* With controls below the picture, scroll the whole player inside a
+     short call view. Its title, picture and controls keep their rows. */
+  .call-view.call-single-share > .call-grid {
+    flex-shrink: 0;
+  }
 }
 
 /* The controls are the frame's bottom edge: the same cell, above the focus
@@ -5214,55 +5285,14 @@ button.link {
     font-size: 0.875rem;
   }
 
-  /* Let the player track shrink to its tile so the header can wrap there.
-     Compact has no header and keeps its badge, thumbnail and controls
-     columns. */
-  .call-share > .watched-share:has(> .share-title) {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  /* Voice diagnostics has the received stats. Leaving them out of phone
-     player headers also keeps them from wrapping inside narrow tiles (#2608). */
-  .call-share > .watched-share .share-title > .share-readout {
-    display: none;
-  }
-
-  /* Keep the header to one line where the player fills the width (the Chat
-     stage, a one-column grid, or the tile spanning a focused grid) so the
-     picture keeps its room. */
-  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-title {
+  /* Give the name more room on phones, where Voice diagnostics owns the
+     measured stats and the player can use the full header width. */
+  .watched-share > .share-title {
     padding-inline: 0;
   }
 
-  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-title > .icon {
+  .watched-share > .share-title > .icon {
     display: none;
-  }
-
-  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-words {
-    display: flex;
-    align-items: center;
-    gap: var(--s1);
-    white-space: nowrap;
-  }
-
-  /* The name gives way before LIVE, Watching, or the declared quality. */
-  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .live-name {
-    display: contents;
-  }
-
-  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-details {
-    flex: none;
-    font-size: 0.75rem;
-    font-weight: 400;
-  }
-
-  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .watching-badge {
-    padding-inline: var(--s1);
-  }
-
-  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-publisher {
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .share-controls {
