@@ -11,7 +11,7 @@ anything.
 Building the app yourself is a developer task. See
 [desktop/README.md](../../desktop/README.md).
 
-## Before you start
+## Install
 
 You need:
 
@@ -21,12 +21,23 @@ You need:
 - A Conch server that the app has been tested with (see
   [Troubleshooting](#troubleshooting)).
 
-## Download and verify
+1. Open **Get the app** on your server’s sign-in page and download the Linux
+   `.deb`. If the link is absent, find the server’s version on the
+   [releases page](https://github.com/njdaniel/conch/releases).
+2. [Verify the package](#verify-the-download), then open a terminal in the
+   download folder and run:
 
-Download these files from the Conch release page into one empty folder:
+   ```sh
+   sudo apt install ./conch-desktop_<version>_amd64.deb
+   ```
 
-- `conch-desktop_<version>_amd64.deb`
-- `checksums.txt`
+   Use the real file name. Keep the `./`, so that apt reads the local file.
+3. Open **Conch** from your app menu and enter your server’s address.
+
+## Verify the download
+
+Download `checksums.txt` from the same release into the folder holding
+`conch-desktop_<version>_amd64.deb`.
 
 For a tag such as `v0.1.0-alpha.28`, GitHub serves
 `conch-desktop_0.1.0.alpha.28_amd64.deb`. The Debian Version inside the
@@ -61,15 +72,7 @@ the command fails, do not install the file.
 
 There is no detached signature and no apt repository in the first release.
 
-## Install
-
-```sh
-sudo apt install ./conch-desktop_<version>_amd64.deb
-```
-
-Use the real file name. Keep the `./`, so that apt reads the local file.
-
-What the package does:
+## What the package installs
 
 - It puts the app in `/opt/conch-desktop`, owned by root.
 - It adds the command `conch-desktop`, a link in `/usr/bin`. (`conch` is

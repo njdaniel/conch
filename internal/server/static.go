@@ -21,7 +21,7 @@ import (
 	"github.com/njdaniel/conch/internal/server/livekit"
 )
 
-// webCSP is the Content-Security-Policy of every /app/ response. The page and
+// webCSP is the base Content-Security-Policy of /app/ and /get-conch. The page and
 // everything it loads come from conchd's own origin; it may not be framed, may
 // not set a <base>, embeds no plugin content, and may submit a form only to
 // conchd (form-action does not fall back to default-src, so it is spelled out).

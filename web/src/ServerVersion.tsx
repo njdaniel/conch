@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { platform } from './platform';
 
@@ -22,9 +22,14 @@ export function TemporaryBanner() {
 
 // quiet leaves the banner to the caller, which shows it where it is seen (the
 // lobby shows it outside the Settings drawer).
-export function ServerVersion({ className, quiet = false }: { className?: string; quiet?: boolean } = {}) {
-  const [version, setVersion] = useState<string | null>(null);
-  const [mode, setMode] = useState(false);
+// beforeVersion lets the sign-in page use the same health response for its
+// download link.
+export function ServerVersion({ className, quiet = false, beforeVersion }: {
+  className?: string;
+  quiet?: boolean;
+  beforeVersion?: (health: api.ServerHealth) => ReactNode;
+} = {}) {
+  const [health, setHealth] = useState<api.ServerHealth | null>(null);
   // The desktop app's own version, beside the server's; the browser has none.
   const [app, setApp] = useState<string | null>(null);
   useEffect(() => {
@@ -33,15 +38,14 @@ export function ServerVersion({ className, quiet = false }: { className?: string
       if (live) setApp(v);
     });
     void api.serverHealth().then((h) => {
-      if (!live || h === null) return;
-      setVersion(h.version);
-      setMode(h.temporary);
+      if (live) setHealth(h);
     });
     return () => {
       live = false;
     };
   }, []);
-  const banner = mode && !quiet ? <TemporaryBanner /> : null;
+  const banner = health?.temporary && !quiet ? <TemporaryBanner /> : null;
+  const version = health?.version ?? null;
   const shown = version === null || version === '' ? null : version;
   const text =
     shown === null && app === null ? null : (
@@ -59,17 +63,10 @@ export function ServerVersion({ className, quiet = false }: { className?: string
         )}
       </span>
     );
-  if (className === undefined) {
-    return (
-      <>
-        {text}
-        {banner}
-      </>
-    );
-  }
   return (
     <>
-      {text === null ? null : <p className={className}>{text}</p>}
+      {health === null ? null : beforeVersion?.(health)}
+      {className !== undefined && text !== null ? <p className={className}>{text}</p> : text}
       {banner}
     </>
   );

@@ -88,7 +88,7 @@ import {
   type JoinSettingsResponseV1,
   type PutJoinSettingsRequestV1,
 } from './schema/guest';
-import { health } from './schema/health';
+import { health, type Health } from './schema/health';
 import {
   inviteJoinersResponseV1,
   listInvitesResponseV2,
@@ -754,11 +754,12 @@ export async function serverVersion(): Promise<string | null> {
   return (await serverHealth())?.version ?? null;
 }
 
-// What /healthz says that the page shows: the version, and whether this is a
-// temporary server (ADR-011). Only a temporary server carries server_mode.
+// What the page uses from /healthz: the version, whether this is a temporary
+// server (ADR-011), and whether it advertises a download page.
 export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
+  readonly downloadPage: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -768,9 +769,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode } = body as { version: string; server_mode?: string };
+    const { version, server_mode: mode, download_page: downloadPage } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary' };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true };
   } catch {
     return null;
   }

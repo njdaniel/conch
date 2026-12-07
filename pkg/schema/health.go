@@ -29,6 +29,9 @@ type Health struct {
 	// public: the sign-in page reads it here before anyone signs in, as it
 	// reads Version.
 	ServerMode ServerMode `json:"server_mode,omitempty"`
+	// DownloadPage advertises the public /get-conch page. Older servers omit
+	// it, so desktop clients can fall back to the GitHub releases page.
+	DownloadPage bool `json:"download_page,omitempty"`
 }
 
 // Validate reports whether h is a well-formed health response: server_mode,

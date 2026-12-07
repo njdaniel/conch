@@ -58,6 +58,7 @@ got=$(printf '\n\n' | "$script"); [ "$got" = false ] || fail "blank lines only =
 known_readers="e2e/p3-local/main_test.go
 e2e/reviewpost/post_linux_test.go
 e2e/reviewpost/run_linux_test.go
+internal/server/download.go
 pkg/schema/voice_control_test.go
 pkg/schema/voice_devices_test.go
 scripts/deploy-scripts-test.sh"
@@ -69,7 +70,7 @@ if [ "$readers" != "$known_readers" ]; then
 $(diff <(echo "$known_readers") <(echo "$readers") || true)"
 fi
 listed=$("$script" --read-by-tests)
-for doc in docs/deploy.md docs/design/conch-voice.md docs/design/tui-voice.md docs/p3-walkthrough.md docs/reports/; do
+for doc in docs/alpha-tester-guide.md docs/desktop/linux.md docs/desktop/macos.md docs/desktop/windows.md docs/mobile/android-install.md docs/deploy.md docs/design/conch-voice.md docs/design/tui-voice.md docs/p3-walkthrough.md docs/reports/; do
     grep -qxF "$doc" <<<"$listed" || fail "$doc is read by a test but not in READ_BY_TESTS"
 done
 while IFS= read -r doc; do
