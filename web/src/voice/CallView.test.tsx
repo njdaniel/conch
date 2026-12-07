@@ -384,6 +384,20 @@ describe('the call view in a small group', () => {
     expect(document.activeElement).toBe(enlarge);
   });
 
+  it.each([
+    ['Muted', { muted: true }],
+    ['Deafened', { muted: true, deafened: true }],
+  ] as const)('shows the %s icon on your tile and omits you from the speakers', (label, patch) => {
+    callOf(threeTiles, { ...patch, speaking: new Set([7, 8]) });
+    const mine = itemOf('You');
+    expect(within(mine).getByRole('img', { name: label })).toBeTruthy();
+    expect(mine.classList.contains('speaking')).toBe(false);
+    expect(within(mine).queryByText('speaking')).toBeNull();
+    expect(within(itemOf('member-1')).getByText('speaking')).toBeTruthy();
+    expect(callRegion().querySelector('.call-context')?.textContent).toContain('Speaking: member-1');
+    expect(callRegion().querySelector('.call-context')?.textContent).not.toContain('You');
+  });
+
   it('only a tile with a camera is a button, the self-view included: a "Camera off" tile enlarges nothing', () => {
     callOf(threeTiles);
     const names = within(callRegion())

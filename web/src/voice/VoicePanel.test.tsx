@@ -551,18 +551,19 @@ describe('the capped roster keeps the viewer', () => {
 });
 
 // Issue #587 (F12): the strip is two rows, the roster above the state and the
-// controls, and a longer status line changes only the text in the state
-// column: the elements, their order and their classes stay the same, so the
-// CSS that keeps the controls in place has nothing else to move.
+// controls. A longer status line keeps the layout elements, their order and
+// their classes. The mute and deafen badges sit out of flow on the avatar.
 describe('the strip in voice', () => {
   const joined = (deafened: boolean): VoiceState => ({ ...inVoice('connected', 'c'), muted: deafened, deafened });
   const someone: VoicePresenceV2 = {
     ...presence,
     rooms: [{ participants: [{ principal_id: 7, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z' }] }],
   };
-  // The strip's elements, in order, each with its classes.
+  // The strip's elements, in order, excluding the out-of-flow silence icon.
   const shape = (voice: HTMLElement) =>
-    Array.from(voice.querySelectorAll('.voice-bar, .voice-bar *')).map((el) => `${el.tagName}.${el.getAttribute('class') ?? ''}`);
+    Array.from(voice.querySelectorAll('.voice-bar, .voice-bar *'))
+      .filter((el) => el.closest('.voice-silence') === null)
+      .map((el) => `${el.tagName}.${el.getAttribute('class') ?? ''}`);
 
   // Issue #2202: the page's own chip arrives with a presence snapshot a moment
   // after the join; the room for it, in the real chip's markup, is there before.
@@ -626,7 +627,7 @@ describe('the strip in voice', () => {
     expect(leave.parentElement?.className).toBe('voice-controls');
   });
 
-  it('keeps the same elements, order and classes when deafened, the longest status line', () => {
+  it('keeps the same layout elements when deafened, the longest status line', () => {
     const before = shape(panel(joined(false), 'c', { kind: 'presence', presence: someone }).voice);
     cleanup();
     const { voice } = panel(joined(true), 'c', { kind: 'presence', presence: someone });
@@ -799,6 +800,35 @@ describe('what is sent, as the strip says it', () => {
     expect(chip()).toContain('speaking');
     expect(chip()).not.toContain('sending');
     expect(voice.querySelector('.voice-roster li.speaking')).not.toBeNull();
+  });
+
+  it.each([
+    ['speaking', false, false, false, null],
+    ['muted', true, false, false, 'Muted'],
+    ['deafened with explicit mute off', false, true, false, 'Deafened'],
+    ['deafened with explicit mute on', true, true, false, 'Deafened'],
+    ['watching beside a connection on another device', true, true, true, null],
+  ])('draws the right chip for %s', (_, muted, deafened, viewer, label) => {
+    // Both activity signals can still be present when the local control changes.
+    const participants = [7, 8].map((principal_id) => ({ principal_id, can_publish: true, transmitting: true, joined_at: '2026-10-18T00:00:00Z' }));
+    const snap: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants }] } };
+    const { voice } = panel({ ...inVoice('connected', 'c'), muted, deafened, viewer, speaking: new Set([7, 8]) }, 'c', snap, new Map(), 'Alice');
+    const list = within(voice).getByRole('list', { name: '2 in voice' });
+    const [own, other] = within(list).getAllByRole('listitem');
+    if (own === undefined || other === undefined) throw new Error('expected both chips');
+    expect(other.classList.contains('speaking')).toBe(true);
+    if (label === null) {
+      expect(own.classList.contains('speaking')).toBe(true);
+      expect(own.querySelector('.state.speaking')).not.toBeNull();
+      expect(within(own).getByText('(speaking)')).toBeTruthy();
+      expect(within(own).queryByRole('img')).toBeNull();
+    } else {
+      expect(own).toBe(within(list).getByRole('listitem', { name: `Alice, ${label.toLowerCase()}` }));
+      expect(within(own).getByRole('img', { name: label }).querySelector('svg')).not.toBeNull();
+      expect(own.classList.contains('speaking')).toBe(false);
+      expect(own.querySelector('.state')).toBeNull();
+      expect(own.querySelector('.said')).toBeNull();
+    }
   });
 
   // Issue #2211: the badge was a pill after the name, and on a phone a manager's
@@ -2827,12 +2857,21 @@ describe('the share quality menu', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('shows and describes the 4K60 caution at the default Share screen button with the menu closed', () => {
+  it('describes Share screen at the default Source 60 and shows the caution only in the menu', () => {
     const { voice } = panel(joined(), 'c');
     const strip = within(voice);
     expect(opener().getAttribute('aria-expanded')).toBe('false');
-    expect(strip.getByRole('note').textContent).toBe(sourceSixtyNote);
-    expect(strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBeTruthy();
+    expect(strip.queryByRole('note')).toBeNull();
+    const share = strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote });
+    const description = document.getElementById(share.getAttribute('aria-describedby') ?? '');
+    expect(description?.hidden).toBe(true);
+
+    fireEvent.click(opener());
+    const menu = strip.getByRole('menu', { name: 'Share quality' });
+    const note = strip.getByRole('note');
+    expect(note.textContent).toBe(sourceSixtyNote);
+    expect(menu.contains(note)).toBe(true);
+    expect(strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBe(share);
   });
 
   it.each([
@@ -2843,7 +2882,7 @@ describe('the share quality menu', () => {
     const { voice } = panel(joined({ shareQuality }), 'c');
     const strip = within(voice);
     expect(strip.queryByRole('note')).toBeNull();
-    expect(strip.getByRole('button', { name: 'Share screen' }).hasAttribute('aria-describedby')).toBe(false);
+    expect(strip.getByRole('button', { name: 'Share screen', description: /^$/ })).toBeTruthy();
   });
 
   it('opens on a click with the current choice checked, and shows each choice with an estimate', () => {

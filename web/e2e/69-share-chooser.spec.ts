@@ -11,6 +11,7 @@
 // target rows record what the fake screen and this runner's encoder reached;
 // real hardware is #1662's), Firefox, Safari.
 import type { Browser, BrowserContextOptions, Page } from '@playwright/test';
+import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { expect, openChannel, test } from './fixtures';
 import { enter, joinVoice, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
@@ -137,15 +138,21 @@ test.describe('the share quality chooser', () => {
     }
   });
 
-  test('a browser with no stored choice shows the 4K60 caution and declares Source at 60 fps', async ({ browser }) => {
+  test('a browser with no stored choice shows the 4K60 caution in the menu and declares Source at 60 fps', async ({ browser }) => {
     const a = await person(browser, 'alice');
     try {
       await joinVoice(a, 'Join voice');
       const strip = voice(a.page);
       const share = strip.getByRole('button', { name: 'Share screen' });
-      const caution = /Source at 60 fps is 4K at 60 on a large screen\./;
-      await expect(strip.getByRole('note').filter({ hasText: caution })).toBeVisible();
-      await expect(share).toHaveAccessibleDescription(caution);
+      const visibleCaution = strip.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true });
+      await expect(visibleCaution).toHaveCount(0);
+      await expect(share).toHaveAccessibleDescription(sourceSixtyNote);
+      await opener(a.page).click();
+      const menu = strip.getByRole('menu', { name: 'Share quality' });
+      await expect(menu.getByRole('note')).toHaveText(sourceSixtyNote);
+      await expect(visibleCaution).toHaveCount(1);
+      await a.page.keyboard.press('Escape');
+      await expect(visibleCaution).toHaveCount(0);
       await share.click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
       expect(bodiesOf(a.page)).toEqual([qualityBody('source', 60), qualityBody('source', 60)]);

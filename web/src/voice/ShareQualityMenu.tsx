@@ -45,7 +45,8 @@ export function estimateWords(quality: ShareQuality): string {
   return `about ${String(shareEstimateMbps(quality))} Mbps up (estimate)`;
 }
 
-// The caution for the one choice most computers and browsers cannot encode.
+// The menu shows this for Source at 60 fps, and Share screen uses it as its
+// accessible description for the same choice (#2604).
 export const sourceSixtyNote = "Source at 60 fps is 4K at 60 on a large screen. Many computers and browsers can't encode that and will send less; the Sending line shows what was actually sent.";
 
 // cautionFor is the one-line note a choice earns, or null.
