@@ -70,7 +70,9 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
 
 // Issue #2608: the real call and player, with fixed incoming stats and track
 // state, use the shipped stylesheet without LiveKit or a system PiP window.
-test.describe('P2608 the watching header', () => {
+// Linux resolves system-ui differently across hosts, so exercise both the
+// narrower Noto Sans and the wider DejaVu Sans explicitly.
+for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 the watching header (${font})`, () => {
   let playerScript: string;
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
 
@@ -88,9 +90,17 @@ test.describe('P2608 the watching header', () => {
 
   const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false, people = 0) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
+    // The app's style-src 'self' forbids addStyleTag. A same-origin response
+    // override keeps CSP intact and chooses the font before the first render.
+    await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
+      const response = await route.fetch();
+      const css = await response.text();
+      await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }` });
+    });
     const url = new URL(world.appUrl);
     url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}) }).toString();
     await page.goto(url.toString());
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font').trim())).toBe(`'${font}', sans-serif`);
   };
 
   const expectWhole = async (part: Locator, what: string) => {
@@ -333,8 +343,12 @@ test.describe('P2608 the watching header', () => {
     await expectPhoneHeader(view, 'either');
     await expect(page.locator('.call-grid')).toHaveClass(/cols-1 rows-1/);
     await expect(page.locator('.call-grid > li')).toHaveCount(1);
-    const titleHeight = await view.locator('.share-title').evaluate((el) => el.getBoundingClientRect().height);
-    expect(titleHeight, 'the landscape header keeps identity and details to two rows').toBeLessThanOrEqual(46);
+    const title = await view.locator('.share-title').evaluate((el) => {
+      const style = getComputedStyle(el);
+      const contentHeight = el.getBoundingClientRect().height - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+      return { contentHeight, lineHeight: Number.parseFloat(style.lineHeight) };
+    });
+    expect(title.contentHeight, `the landscape header uses at most two line boxes: ${JSON.stringify(title)}`).toBeLessThanOrEqual(title.lineHeight * 2 + 0.5);
     const scroll = await page.locator('.call-view').evaluate((el) => el.scrollHeight - el.clientHeight);
     expect(scroll, 'the landscape player does not add the old four-row scroll').toBeLessThanOrEqual(170);
     await expectFits(page, '568×320 lone landscape grid');

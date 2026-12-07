@@ -5327,6 +5327,13 @@ button.link {
       font-size: 0.75rem;
     }
 
+    /* DejaVu Sans makes the whole quality wider than a 320 px three-column
+       tile. Wrap at its spaces instead of overflowing the title. */
+    .watched-share .share-details > .share-declared-quality {
+      max-width: 100%;
+      white-space: normal;
+    }
+
     .watched-share .share-detail-separator {
       display: none;
     }
@@ -5789,7 +5796,9 @@ button.link {
   }
 
   /* A lone landscape tile has room for the identity on one row and details on
-     the next, rather than wrapping their badges and separators into four. */
+     the next, rather than wrapping their badges and separators into four. The
+     decorative icon gives its width to the details, which must not put sound
+     on a third row when the system font is DejaVu Sans. */
   .call-grid.cols-1.rows-1 .watched-share .share-identity,
   .call-grid.cols-1.rows-1 .watched-share .share-details {
     flex-basis: 100%;
@@ -5797,6 +5806,10 @@ button.link {
 
   .call-grid.cols-1.rows-1 .watched-share .share-identity {
     flex-wrap: nowrap;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share > .share-title > svg {
+    display: none;
   }
 }
 
