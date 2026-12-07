@@ -553,6 +553,8 @@ label {
 /* Pills: unread counts, states, badges. */
 .chip,
 .tag,
+.live-badge,
+.watching-badge,
 .audience,
 .ag-badge,
 .channel-badge,
@@ -911,15 +913,18 @@ label {
 }
 
 /* Who is in a channel's voice (issue #1103): a list of its own under the
-   row, on a line of its own, one person a row, indented under the channel's
-   name and quieter than it. A row opens the channel, as the row above does;
-   nothing here joins. */
+   row, on a line of its own, one person a row. The dots and names are
+   left-aligned and indented under the channel's name at every width (#2587).
+   The names are quieter than the channel's name. A row opens the channel,
+   as the row above does; nothing here joins. */
 .channel-list .in-voice-people {
   flex: 1 0 100%;
+  /* Never wider than the row: a long name must not widen the column (#2555). */
+  min-width: 0;
   display: flex;
   flex-direction: column;
   margin: 0 0 var(--s1);
-  padding: 0 0 0 1.35rem;
+  padding: 0 0 0 1.75rem;
   list-style: none;
 }
 
@@ -930,6 +935,7 @@ label {
 .channel-list .in-voice-people button {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: 0.35rem;
   width: 100%;
   min-height: 1.6rem;
@@ -937,6 +943,9 @@ label {
   color: var(--muted);
   font-size: 0.85rem;
   text-align: left;
+  /* A long name wraps, even one with no spaces, inside the row (#2555). */
+  min-width: 0;
+  overflow-wrap: anywhere;
   background: transparent;
   border: 0;
   border-radius: var(--radius-sm);
@@ -959,6 +968,13 @@ label {
 
 .channel-list .in-voice-people .more button::before {
   background: transparent;
+}
+
+/* Someone sharing a screen (issue #2555): the voice panel's LIVE pill after
+   their name, on the same line. A long name elides before the pill does. */
+.channel-list .in-voice-people .live-name {
+  flex: 0 1 auto;
+  min-width: 0;
 }
 
 .channel-list .in-voice-people button:hover {
@@ -3099,10 +3115,47 @@ label {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
+/* Keep the publisher's avatar with their name and LIVE pill. Moderation
+   controls and status tags can wrap within the chip. */
+.voice-roster .live-occupant {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* The name needs a text line of its own for the ellipsis to render. */
+.voice-roster .live-name > .who {
+  display: block;
+}
+
 .tag {
   padding: 0 0.4rem;
   background: var(--accent-bg);
   color: var(--accent);
+}
+
+/* Keep the LIVE pill beside the name within a roster chip or person tile.
+   A long name gives up space before the pill does. */
+.live-name {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+  min-width: 0;
+  max-width: 100%;
+}
+
+.live-name > :first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-badge {
+  flex: none;
+  background: var(--danger-bg);
+  color: var(--danger);
 }
 
 /* A chip's sending or speaking mark: a dot on the corner of its avatar's own box, out of
@@ -3588,6 +3641,14 @@ label {
   overflow-wrap: anywhere;
 }
 
+.share-title .share-words {
+  min-width: 0;
+}
+
+.share-title .live-badge {
+  padding-inline: var(--s1);
+}
+
 .share-readout {
   font-size: var(--small);
   font-weight: 400;
@@ -3698,7 +3759,6 @@ label {
 /* One line: the words are cut with an ellipsis (the whole text is the
    title's), so naming the surface never makes the tile taller. */
 .share-view.own .share-words {
-  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -3708,32 +3768,45 @@ label {
   white-space: nowrap;
 }
 
-/* Compact with no picture: the row is the tile's, not the narrow first column's. */
-.compact .share-view.own:not(.self) .share-controls {
-  grid-column: 1 / -1;
-}
-
-/* In the compact strip the tile's own row rules (below) hold. */
-.compact .share-view.self .share-frame,
-.compact .share-view.self .share-controls {
-  grid-column: auto;
-  grid-row: auto;
-  width: auto;
-}
-
-.compact .share-view.self .share-controls {
-  padding-top: 0;
-}
-
-.compact .share-view.self .share-frame {
-  height: 2.75rem;
-}
-
 .share-frame .hint {
   position: absolute;
   inset: auto 0 0;
   padding: 0.4rem;
   color: #dddddd;
+}
+
+/* A stream tile's live preview (issue #2556, voice-multi-share.md §7.6): a
+   16:9 thumbnail, so a tile is the same size whether its preview runs, is
+   paused or has not arrived. Its height gives way as a watched picture's
+   does (the phone's caps on .share-frame video). The picture plays over the
+   canvas that keeps its last frame; with nothing playing the video is
+   transparent and the kept frame shows. Both are contained, never cropped. */
+.share-frame.preview-frame {
+  max-width: 24rem;
+}
+
+.share-frame.preview-frame video {
+  position: relative;
+  height: auto;
+  aspect-ratio: 16 / 9;
+}
+
+.preview-frame canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.preview-frame canvas.empty {
+  display: none;
+}
+
+/* The stream being watched, beside the previews (issue #2556). */
+.watching-badge {
+  background: var(--accent-bg);
+  color: var(--accent);
 }
 
 /* Pop out (#1839): over the picture's top right corner, above the focus
@@ -4074,6 +4147,8 @@ label {
 
 .call-view.call-single-share .share-view {
   flex: 1 1 auto;
+  /* Keep the title's intrinsic width from widening the picture and controls. */
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(6rem, 1fr);
   min-height: 0;
 }
@@ -4093,6 +4168,12 @@ label {
 
 .call-view.call-single-share .share-title {
   grid-row: 1;
+}
+
+.call-view.call-single-share .share-title .share-words {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* The title's readout is one line in the open call view, cut with an ellipsis
@@ -4342,20 +4423,55 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 }
 
 .call-view.compact .call-frame,
-.compact .share-frame {
+.compact .share-view .share-frame {
   height: 2.75rem;
   max-height: 2.75rem;
 }
 
+/* The badge, thumbnail and controls share one compact row. Without a
+   picture, the controls get the space beside the badge. */
 .compact .share-view {
   display: grid;
   flex: none;
-  grid-template-columns: minmax(8rem, 10rem) minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 6rem) minmax(0, 1fr);
   grid-template-rows: auto;
+  grid-template-areas: "live picture controls";
   align-items: center;
+  gap: var(--s1);
 }
 
-.compact .share-title,
+.compact .share-view:not(:has(> .share-frame)) {
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas: "live controls";
+}
+
+.compact .share-view > .live-badge {
+  grid-area: live;
+}
+
+.compact .share-view .share-frame {
+  grid-area: picture;
+  width: auto;
+}
+
+/* The compact row's preview is the same thumbnail as a watched stream's. */
+.compact .share-view .share-frame.preview-frame {
+  max-width: none;
+}
+
+.compact .share-frame.preview-frame video {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.compact .preview-frame > .hint {
+  display: none;
+}
+
+.compact .share-view > .hint {
+  grid-column: 1 / -1;
+}
+
 .call-view.compact .call-tile-controls {
   display: none;
 }
@@ -4366,7 +4482,8 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   max-height: 2.75rem;
 }
 
-.compact .share-controls {
+.compact .share-view .share-controls {
+  grid-area: controls;
   /* Keep the row's hidden labels inside its horizontal scroller. */
   position: relative;
   flex-wrap: nowrap;
@@ -4529,6 +4646,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   color: #ffffff;
   font-size: 0.875rem;
   overflow-wrap: anywhere;
+}
+
+.call-name.live-name {
+  max-width: calc(100% - 2 * var(--s1));
 }
 
 .call-waiting {
@@ -5205,11 +5326,6 @@ button.link {
 
   /* The people in a channel's voice keep a 44 px target each on a phone
      (issue #1103), under the row inside its card. */
-  .lobby.phone .channel-list .in-voice-people {
-    margin: 0 0 var(--s1);
-    padding-left: var(--s3);
-  }
-
   .lobby.phone .channel-list .in-voice-people button {
     min-height: 2.75rem;
     font-size: 0.95rem;
@@ -5442,6 +5558,13 @@ button.link {
     overflow: visible;
     clip-path: none;
     white-space: normal;
+  }
+
+  /* Restore single-line truncation inside the publisher group when this view
+     makes the capped roster's names visible. */
+  .lobby.phone.view-voice .voice-roster.capped li .live-name > .who {
+    overflow: hidden;
+    white-space: nowrap;
   }
 
   .lobby.phone.view-voice .voice-roster.capped li:not(.me) {

@@ -56,8 +56,8 @@ use tokio::time::Instant;
 
 use crate::sdk::{RoomHandle, SdkError, ShareAudioFeed, ShareAudioTrack};
 use crate::share_capture::{
-    Engine, FRAME_QUEUE, Report, Reported, Selection, ShareCounters, ShareSource, StreamDecision,
-    Target,
+    Engine, FRAME_QUEUE, KeptDecision, Report, Reported, Selection, Selector, ShareCounters,
+    ShareSource, StreamDecision, Target,
 };
 
 /// How long publishing the share's track may take. Past it the publish counts as refused.
@@ -270,6 +270,10 @@ pub struct ShareAudio<R: RoomHandle> {
     wanted: Option<String>,
     /// The target of the request in force (`share_match.rs`).
     target: Target,
+    /// What the engines of the request in force decided (the application kept, whether the
+    /// person was asked): an engine started again after a reconnect goes on from it, and
+    /// only a new request (another target, or a start after a stop) begins afresh.
+    decided: KeptDecision,
     /// What the engine last said the sound is, while it runs.
     selection: Option<Arc<Selection>>,
     track: Option<R::ShareTrack>,
@@ -309,6 +313,7 @@ impl<R: RoomHandle> ShareAudio<R> {
             leaving,
             wanted: None,
             target: Target::System,
+            decided: KeptDecision::default(),
             selection: None,
             track: None,
             frames: None,
@@ -424,6 +429,9 @@ impl<R: RoomHandle> ShareAudio<R> {
                 // with the target it names now; one this helper cannot carry ends it.
                 match target {
                     Some(target) => {
+                        if self.target != target {
+                            self.decided = KeptDecision::default();
+                        }
                         self.wanted = Some(name);
                         self.target = target;
                     }
@@ -456,6 +464,10 @@ impl<R: RoomHandle> ShareAudio<R> {
         let target = target.unwrap_or(Target::System);
         let renamed = self.wanted.as_deref() != Some(name.as_str());
         let retargeted = self.target != target;
+        // A new request decides afresh; the same one, asked again, goes on as it was.
+        if retargeted || self.wanted.is_none() {
+            self.decided = KeptDecision::default();
+        }
         self.wanted = Some(name.clone());
         self.target = target.clone();
         match &mut self.status {
@@ -465,7 +477,7 @@ impl<R: RoomHandle> ShareAudio<R> {
                         engine.rename(name);
                     }
                     if retargeted {
-                        engine.retarget(target);
+                        engine.retarget(target, Arc::clone(&self.decided));
                     }
                 }
             }
@@ -569,8 +581,8 @@ impl<R: RoomHandle> ShareAudio<R> {
         self.generation += 1;
         match Engine::spawn(
             captures,
-            name,
-            self.target.clone(),
+            name.clone(),
+            Selector::kept(self.target.clone(), &name, Arc::clone(&self.decided)),
             self.generation,
             frames,
             self.reporting.clone(),
@@ -1791,5 +1803,201 @@ mod tests {
         settle(&mut share, &room).await;
         until_view(&mut share, &room, ShareView::OFF).await;
         assert!(share.selection().is_none(), "off says no selection");
+    }
+
+    /// Sets the applications playing.
+    fn playing(world: &World, streams: Vec<StreamFacts>) {
+        let mut state = world.0.lock().unwrap();
+        state.0 += 1;
+        state.1 = streams;
+    }
+
+    /// Wakes the share until `done`, for at most 10 s.
+    async fn until(
+        share: &mut ShareAudio<Room>,
+        room: &Room,
+        what: &str,
+        done: impl Fn(&ShareAudio<Room>) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(share) {
+            let wake = tokio::time::timeout_at(deadline, share.wake())
+                .await
+                .unwrap_or_else(|_| panic!("never {what}: {:?}", share.view()));
+            share.on_wake(wake, &link(room));
+        }
+    }
+
+    /// A few more looks of the engine, answered.
+    async fn a_while(share: &mut ShareAudio<Room>, room: &Room) {
+        let deadline = Instant::now() + Duration::from_millis(400);
+        while Instant::now() < deadline {
+            if let Ok(wake) = tokio::time::timeout(Duration::from_millis(50), share.wake()).await {
+                share.on_wake(wake, &link(room));
+            }
+        }
+    }
+
+    fn untitled() -> ShareRequest {
+        ShareRequest {
+            capturing: true,
+            scope: Some(VoiceShareAudioScope::Application),
+            application_name: Some("Conch".to_owned()),
+            target: Some(crate::share_capture::Target::Nothing),
+        }
+    }
+
+    fn kept_app(share: &ShareAudio<Room>) -> Option<String> {
+        share
+            .selection()
+            .filter(|s| s.kind == crate::share_capture::SelectionKind::App)
+            .and_then(|s| s.app.clone())
+    }
+
+    /// The SDK reconnects, and the captures open again.
+    async fn reconnect(share: &mut ShareAudio<Room>, room: &Room) {
+        share.reconnecting();
+        let down = Link {
+            connected: false,
+            companion: true,
+            room: Some(room),
+        };
+        settle_on(share, &down).await;
+        share.reconnected(&link(room));
+        settle(share, room).await;
+        until(share, room, "on again", |s| {
+            s.view().share_audio == VoiceControlShareAudio::On && s.selection().is_some()
+        })
+        .await;
+        a_while(share, room).await;
+    }
+
+    /// #2557 review B1 (P1): the lone application taken is the request's, through a
+    /// reconnect: another that plays alone meanwhile is not taken when the engine starts
+    /// again.
+    #[tokio::test]
+    async fn the_lone_application_taken_outlives_a_reconnect() {
+        let world = World::default();
+        playing(&world, vec![named(3, "mpv", 9001)]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(untitled(), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "mpv taken", |s| {
+            s.view() == ShareView::on(1)
+        })
+        .await;
+        playing(&world, vec![named(2, "Firefox", 9000)]);
+        until(&mut share, &room, "mpv quiet", |s| {
+            s.view() == ShareView::on(0)
+        })
+        .await;
+        a_while(&mut share, &room).await;
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+        reconnect(&mut share, &room).await;
+        assert_eq!(kept_app(&share).as_deref(), Some("mpv"));
+        assert_eq!(share.view(), ShareView::on(0));
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+        // A new request decides afresh.
+        share.request(stop(), &link(&room));
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "off", |s| s.view() == ShareView::OFF).await;
+        share.request(untitled(), &link(&room));
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "Firefox taken", |s| {
+            s.view() == ShareView::on(1)
+        })
+        .await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Firefox"));
+    }
+
+    /// #2557 review B1 (P5): a title match is kept through a reconnect too.
+    #[tokio::test]
+    async fn a_title_match_outlives_a_reconnect() {
+        let world = World::default();
+        playing(
+            &world,
+            vec![named(7, "Discord", 9007), named(3, "mpv", 9001)],
+        );
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        let titled = ShareRequest {
+            target: Some(crate::share_capture::Target::Window(
+                "general — Discord".to_owned(),
+            )),
+            ..untitled()
+        };
+        assert_eq!(share.request(titled, &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "matched", |s| {
+            s.view() == ShareView::on(1)
+        })
+        .await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Discord"));
+        playing(&world, vec![named(3, "mpv", 9001)]);
+        until(&mut share, &room, "quiet", |s| s.view() == ShareView::on(0)).await;
+        reconnect(&mut share, &room).await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Discord"));
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+    }
+
+    /// #2557 review B2 (P2): two applications at the start ask the person; one stopping
+    /// later takes nothing without their act, through a reconnect as well.
+    #[tokio::test]
+    async fn an_asked_share_takes_nothing_later_by_itself() {
+        use crate::share_capture::SelectionKind;
+        let world = World::default();
+        playing(
+            &world,
+            vec![named(2, "Firefox", 9000), named(3, "mpv", 9001)],
+        );
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(untitled(), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "asked", |s| {
+            s.selection()
+                .is_some_and(|sel| sel.kind == SelectionKind::NoMatch)
+        })
+        .await;
+        playing(&world, vec![named(2, "Firefox", 9000)]);
+        until(&mut share, &room, "one listed", |s| {
+            s.selection().is_some_and(|sel| sel.apps.len() == 1)
+        })
+        .await;
+        a_while(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::on(0));
+        assert_eq!(
+            share.selection().map(|s| s.kind),
+            Some(SelectionKind::NoMatch)
+        );
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+        reconnect(&mut share, &room).await;
+        assert_eq!(share.view(), ShareView::on(0));
+        assert_eq!(share.counters().open.load(Ordering::SeqCst), 0);
+    }
+
+    /// #2557 review P3: with nothing playing at the start, the first application to play
+    /// alone is taken (the strip warns it may be), and kept: one that plays after it is not.
+    #[tokio::test]
+    async fn with_nothing_at_the_start_the_first_alone_is_taken_and_kept() {
+        let world = World::default();
+        playing(&world, vec![]);
+        let room = Room::default();
+        let mut share: ShareAudio<Room> = ShareAudio::new(source(&world));
+        assert_eq!(share.request(untitled(), &link(&room)), Answer::Held);
+        settle(&mut share, &room).await;
+        until(&mut share, &room, "none yet", |s| s.selection().is_some()).await;
+        playing(&world, vec![named(5, "Signal", 9005)]);
+        until(&mut share, &room, "first", |s| s.view() == ShareView::on(1)).await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Signal"));
+        playing(&world, vec![named(6, "Jellyfin Media Player", 9006)]);
+        until(&mut share, &room, "later", |s| {
+            s.selection()
+                .is_some_and(|sel| sel.apps.first().is_some_and(|a| a.starts_with("Jelly")))
+        })
+        .await;
+        assert_eq!(kept_app(&share).as_deref(), Some("Signal"));
+        assert_eq!(share.view(), ShareView::on(0));
     }
 }

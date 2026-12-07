@@ -245,7 +245,7 @@ test.describe('Voice options', () => {
       await voice(sharer.page).getByRole('button', { name: 'Share screen' }).click();
       await expect(voice(sharer.page)).toContainText('You are sharing your screen', { timeout: 30_000 });
       const strip = voice(page);
-      await page.locator('.call-share').getByRole('button', { name: 'Watch', exact: true }).tap();
+      await page.locator('.call-share').getByRole('button', { name: 'Watch stream', exact: true }).tap();
       const watched = page.getByRole('region', { name: 'Shared screen' });
       await expect(watched).toContainText('bob · LIVE', { timeout: 30_000 });
       const button = strip.getByRole('button', { name: 'Voice options' });

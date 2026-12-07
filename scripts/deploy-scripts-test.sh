@@ -54,6 +54,8 @@
 #                     doctl, DNS-over-HTTPS and gh: new, list, upgrade, rm,
 #                     sync; pinned attestation and fail-closed upgrades;
 #                     no secret in their logs
+#   ops/conch-staging  against provider, SSH and Conch fixtures in
+#                     conch-staging-test.sh, with no cloud credentials
 #
 # It runs as one user, so the split between root, conch-<instance> and
 # conch-backup (docs/deploy.md) is not exercised here: run as a user other
@@ -69,6 +71,8 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 deploy=$PWD/ops/deploy
+
+./scripts/conch-staging-test.sh
 
 fail() { echo "deploy-scripts-test: FAIL: $*" >&2; exit 1; }
 ok() { echo "deploy-scripts-test: ok: $*"; }
@@ -100,7 +104,7 @@ trap cleanup EXIT
 # --- static checks ---------------------------------------------------------
 
 if command -v shellcheck >/dev/null; then
-    shellcheck -x "$deploy"/*.sh "$deploy"/*.bash ops/conch-server ops/backup-pull.sh scripts/deploy-scripts-test.sh scripts/backup-pull-test.sh scripts/ci-no-droplet-creds.sh scripts/dev-stack.sh || fail "shellcheck"
+    shellcheck -x "$deploy"/*.sh "$deploy"/*.bash ops/conch-server ops/conch-staging ops/backup-pull.sh scripts/deploy-scripts-test.sh scripts/conch-staging-test.sh scripts/backup-pull-test.sh scripts/ci-no-droplet-creds.sh scripts/dev-stack.sh || fail "shellcheck"
     ok "shellcheck"
 else
     skip shellcheck
@@ -151,6 +155,8 @@ if grep -rEn 'CONCHD_LIVEKIT_API_SECRET=[^r]|LIVEKIT_KEYS=' "$deploy"; then
 fi
 ok "no secret in ops/deploy"
 
+./scripts/instance-class-test.sh
+
 # --- helpers ---------------------------------------------------------------
 
 # Two copies of this test can run at once (two worktrees, two workers), so no
@@ -173,7 +179,7 @@ health_wait=${DEPLOY_TEST_HEALTH_WAIT:-120}
 wait_listening() {
     local pid=$1 log=$2 addr start=$SECONDS
     while [ $((SECONDS - start)) -lt "$listen_wait" ]; do
-        addr=$(sed -n 's/.* listening on \([^ ]*\) (data .*/\1/p' "$log" 2>/dev/null | head -n 1)
+        addr=$(sed -n 's/.* listening on \([^ ]*\) (data .*/\1/p' "$log" 2>/dev/null | sed -n '1p')
         if [ -n "$addr" ]; then echo "${addr##*:}"; return 0; fi
         kill -0 "$pid" 2>/dev/null || return 1
         sleep 0.1
@@ -257,7 +263,8 @@ archive=$(ls -1 "$backups"/alpha/conch-alpha-*.tar.gz | head -n 1)
 ok "normal instance, no off-site destination: said so, exit 3, archive still written"
 # Every archive carries an empty restore-pending (issue #716), so whatever
 # unpacks it gets data conchd serve refuses until conchd restore has run.
-tar -tzf "$archive" | grep -qx restore-pending || fail "the archive holds no restore-pending"
+# Drain the listing so tar can finish under pipefail.
+tar -tzf "$archive" | grep -x restore-pending >/dev/null || fail "the archive holds no restore-pending"
 [ ! -e "$data_root/alpha/restore-pending" ] || fail "the backup left restore-pending in the live data directory"
 ok "the archive carries restore-pending; the live data directory does not"
 
@@ -297,6 +304,12 @@ for mode_line in 'CONCHD_MODE=temporary' missing unreadable \
     chmod 0600 "$CONCH_ETC/alpha.env" 2>/dev/null || true
     case "$out" in *instance-env-secret-*) fail "instance env secret appeared in backup output" ;; esac
     [ ! -e "$work/env-sourced" ] || fail "the instance env file was sourced"
+    if [ "$mode_line" = unreadable ]; then
+        [ "$status" -eq 1 ] && grep -q 'could not determine the instance class' <<<"$out" ||
+            fail "an unreadable env file did not fail closed: $out"
+        [ ! -e "$work/mode-backups/alpha" ] || fail "backup wrote an archive without verifying the instance class"
+        continue
+    fi
     [ "$status" -eq "$want" ] || fail "$mode_line backup exited $status, want $want: $out"
     mode_archive=$(ls -1 "$work/mode-backups/alpha"/conch-alpha-*.tar.gz | head -n 1)
     [ -f "$mode_archive" ] && [ -f "$mode_archive.sha256" ] || fail "$mode_line backup wrote no archive and checksum"
@@ -471,7 +484,7 @@ ok "retention"
 
 # --- restore drill -----------------------------------------------------------
 
-latest=$(ls -1t "$backups"/alpha/conch-alpha-2*.tar.gz | head -n 1)
+latest=$(ls -1t "$backups"/alpha/conch-alpha-2*.tar.gz | sed -n '1p')
 mkdir -p "$work/drill-opt/instances/alpha" "$work/drill-opt/releases/v0.0.1"
 install -m 0755 "$work/bin/conchd-v0.0.1" "$work/drill-opt/releases/v0.0.1/conchd"
 ln -s "$work/drill-opt/releases/v0.0.1" "$work/drill-opt/instances/alpha/current"
@@ -484,7 +497,7 @@ if grep -qF "$token" "$work/restore.out" "$work/scratch/conchd.log"; then fail "
 [ ! -e "$work/scratch/data/restore-pending" ] || fail "the drill left restore-pending behind"
 ok "restore drill, conchd restore included"
 # The drill restores a copy: the live instance and its sign-ins are as they were.
-api "$port" "$token" GET /v2/channels/ops/messages | grep -q 'hello before the backup' || fail "the drill touched the live instance's sign-ins"
+api "$port" "$token" GET /v2/channels/ops/messages | grep 'hello before the backup' >/dev/null || fail "the drill touched the live instance's sign-ins"
 ok "the drill leaves the live instance alone"
 
 # Served again, the restored data refuses the token the backup holds, and a
@@ -508,7 +521,7 @@ wait "${pids[1]}" 2>/dev/null || true
 pids+=($!)
 rport=$(listen_or_fail "${pids[2]}" "$work/restored-open.log")
 wait_health "$rport" || fail "the restored data did not start with authentication off"
-curl -fsS "http://127.0.0.1:$rport/v2/channels/ops/messages" | grep -q 'hello before the backup' || fail "the message is not in the restored server"
+curl -fsS "http://127.0.0.1:$rport/v2/channels/ops/messages" | grep 'hello before the backup' >/dev/null || fail "the message is not in the restored server"
 sum=$(sqlite3 "$work/scratch/data/conch.db" "SELECT sha256 FROM files WHERE id = $file_id")
 [ -n "$sum" ] || fail "file $file_id is not in the restored database"
 cmp "$work/upload.bin" "$work/scratch/data/files/${sum:0:2}/$sum" || fail "the restored file differs from the upload"
@@ -569,7 +582,7 @@ opt=$work/opt etc=$work/etc rel=$work/release up_data=$work/updata
 mkdir -p "$opt/releases/v0.0.1" "$etc" "$rel/v0.0.2" "$work/pids" "$up_data/beta" "$work/systemd"
 synced_bin=$opt/bin
 mkdir "$synced_bin"
-cp "$deploy"/{conch-upgrade,conch-backup,list-instances}.sh "$synced_bin"
+cp "$deploy"/{conch-upgrade,conch-backup,list-instances,instance-class,staging-resources}.sh "$synced_bin"
 unit=$synced_bin/conchd@.service
 install -m 0644 "$deploy/conchd@.service" "$unit"
 sha256sum <"$unit" | cut -d' ' -f1 >"$unit.sha256"
@@ -702,7 +715,7 @@ done
 wait_health "$bport" || fail "beta did not start; see $work/beta.log"
 api "$bport" "$btoken" POST /v0/channels -H 'Content-Type: application/json' -d '{"name":"ops"}' >/dev/null
 post() { api "$bport" "$btoken" POST /v2/channels/ops/messages -H 'Content-Type: application/json' -d "{\"body\":\"$1\"}" >/dev/null; }
-has() { api "$bport" "$btoken" GET /v2/channels/ops/messages | grep -q "$1"; }
+has() { api "$bport" "$btoken" GET /v2/channels/ops/messages | grep -- "$1" >/dev/null; }
 version() { curl -fsS "http://127.0.0.1:$bport/healthz" | sed -n 's/.*"version":"\([^"]*\)".*/\1/p'; }
 post "before upgrade"
 
@@ -1668,7 +1681,7 @@ grep -qx 'd '"$work/upbackups"'/removed 0700 conch-backup conch-backup 14d' "$wo
 grep -qx 'reload caddy' "$work/systemctl.calls" && grep -qx 'restart livekit' "$work/systemctl.calls" &&
     grep -qx 'start conchd@gamma' "$work/systemctl.calls" || fail "gamma: systemctl calls: $(cat "$work/systemctl.calls")"
 if grep -q 'conch-backup@gamma.timer' "$work/systemctl.calls"; then fail "a temporary server got a backup timer"; fi
-curl -fsS "http://127.0.0.1:$gport/healthz" | grep -q '"server_mode":"temporary"' || fail "gamma's /healthz does not say temporary"
+curl -fsS "http://127.0.0.1:$gport/healthz" | grep '"server_mode":"temporary"' >/dev/null || fail "gamma's /healthz does not say temporary"
 [ "$(grep -c '^https://gamma.example.test/app/#/setup/' "$work/add.out")" = 1 ] || fail "the setup link is not on stdout once: $(cat "$work/add.out")"
 grep -q "setup link for operator \"Nick O'Brien\"" "$work/add.err" || fail "the operator's name did not reach conchd whole: $(cat "$work/add.err")"
 link=$(grep '^https://gamma.example.test/app/#/setup/' "$work/add.out")
@@ -1758,10 +1771,10 @@ for m in "${mode_cases[@]}"; do
     printf '%s\n' "$m" >"$etc/omicron.env"
     tree >"$work/t1"
     ri_refuse 'is a normal server' typed omicron "$work/remove-instance" omicron
-    "$work/list-instances" | grep -Eq '^omicron +\? +normal ' || fail "list-instances shows omicron as temporary for: $m"
+    "$work/list-instances" | grep -E '^omicron +\? +normal ' >/dev/null || fail "list-instances shows omicron as temporary for: $m"
 done
 printf '# a comment that names CONCHD_MODE=normal\nCONCHD_MODE=temporary\nCONCHD_MODE=temporary\n' >"$etc/omicron.env"
-"$work/list-instances" | grep -Eq '^omicron +\? +temporary ' || fail "list-instances: a plain temporary env file is not temporary"
+"$work/list-instances" | grep -E '^omicron +\? +temporary ' >/dev/null || fail "list-instances: a plain temporary env file is not temporary"
 rm "$etc/omicron.env"
 ok "remove-instance and list-instances: CONCHD_MODE is temporary only when every line naming it is exactly CONCHD_MODE=temporary"
 
@@ -2543,7 +2556,7 @@ printf '50 A lambda 198.51.100.9\n' >>"$work/dns-records"
 doctl_before=$(wc -l <"$work/doctl.calls")
 if onpty "$work/cs" --env production new lambda --temporary --yes >"$work/cs-lambda.out" 2>&1; then fail "conch-server new lambda went ahead"; fi
 grep -q 'not this droplet' "$work/cs-lambda.out" || fail "conch-server new lambda: $(cat "$work/cs-lambda.out")"
-if tail -n +"$((doctl_before + 1))" "$work/doctl.calls" | grep -q create; then fail "conch-server new lambda created a record"; fi
+if tail -n +"$((doctl_before + 1))" "$work/doctl.calls" | grep create >/dev/null; then fail "conch-server new lambda created a record"; fi
 sed -i '/ lambda /d' "$work/dns-records"
 cp "$work/dns-records" "$work/dns-before-mu"
 if onpty "$work/cs" --env production new mu --temporary --port 8081 --yes >"$work/cs-mu.out" 2>&1; then fail "conch-server new mu went ahead on a taken port"; fi

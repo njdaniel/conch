@@ -160,13 +160,32 @@ export function noticeLine(notice: ProfileNotice, server: string | null): string
   return notice === 'legacy-not-ended' ? legacyNotEnded(server ?? 'this server') : noticeLines[notice];
 }
 
-// What the app says of the server's release (issue #946). X is the server's
-// version as /healthz named it, or "unknown"; Y is this app's own.
+// The warning when the development override lets an untested release through
+// (issue #946). The server's version comes from /healthz, when available.
 export const untested = (server: string | null, desktop: string): string =>
   `This server’s version (${server ?? 'unknown'}) has not been tested with this app (${desktop}).`;
 
-export const savedSignInBlocked =
-  'Conch paused sign-in because of the server version. Any saved sign-in stays sealed for when the app and server versions are compatible.';
+// What the paused server's row says (issue #2580). The app's version is
+// already provided by main. Release packages use a release tag; test builds
+// use the development stamp, even when packaged (scripts/desktop-build.sh).
+export const pausedVersion = (server: string | null, desktop: string): string =>
+  `This app (${desktop}) hasn’t been tested with this server version (${server ?? 'unknown'}).`;
+
+// The renderer knows which account the profile belongs to. That does not
+// tell it whether a saved credential still exists.
+export const pausedSavedSignIn = 'If you have a saved sign-in, you’re still signed in, waiting for a compatible version.';
+export const unreachableSavedSignIn = 'Any saved sign-in is kept while the server is unreachable.';
+
+export const isTestBuild = (desktop: string): boolean => desktop === '0.0.0' || desktop.startsWith('0.0.0-dev+');
+
+export const testBuildNextStep = (server: string | null): string =>
+  server === null
+    ? 'This is a test build. Check the server version and the tested list in desktop/build/compat.json.'
+    : 'This is a test build. Its desktop/build/compat.json is missing this server version. Use a compatible build.';
+
+// This link uses the desktop's external-link handler when clicked. The page
+// loads no resources from the release site.
+export const releasesPage = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;

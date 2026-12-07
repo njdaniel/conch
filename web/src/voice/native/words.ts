@@ -360,10 +360,12 @@ export function shareSoundSelectionWords(audio: NativeShareAudio): string | null
     case 'system':
       return `Sound: ${wholeComputerLabel.toLowerCase()}`;
     case 'no_match':
-      // No app playing: the first one to play is shared (the helper's lone app).
+      // True whatever comes next: the helper may take the first app to
+      // play alone (nothing played at the start), or leave it to the person (they were
+      // asked, or the window names another app).
       return (audio.apps?.length ?? 0) === 0
-        ? 'Sound: none yet. The first app to play sound is shared, or choose the whole computer.'
-        : "No sound is shared: more than one app is playing. Choose which app's sound to share.";
+        ? 'Sound: none yet. An app that starts playing sound may be shared automatically.'
+        : "No sound is shared yet. Choose which app's sound to share.";
     case 'ambiguous':
       return "No sound is shared: more than one app could be this window's. Choose which app's sound to share.";
   }

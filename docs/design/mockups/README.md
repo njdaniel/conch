@@ -10,6 +10,9 @@ The [P3 planning brief](../p3-local-prototype.md) selects the initial prototype 
 These are visual targets, not screenshots of working features. Accepted ADRs and
 the project roadmap remain authoritative for architecture and delivery scope.
 
+A later, separate reference: the [Kimi UI revision](kimi-ui-revision/README.md)
+(2026-12-06), with tokens, components and four screens, and its review.
+
 ## Movie night
 
 ![Movie night with translated live captions](movie-night.png)

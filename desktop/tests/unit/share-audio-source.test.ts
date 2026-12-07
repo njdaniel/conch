@@ -196,9 +196,51 @@ describe('the application remembered for the profile (#2557, Nick 2026-12-06)', 
     expect(r.prefs.apps).toEqual([]);
   });
 
-  it('settles an ambiguous window too, by the folded name', async () => {
-    const r = await started('mpv', 'ambiguous', ['MPV', 'Firefox']);
-    expect(captures(r)).toMatchObject([{ app: 'MPV' }]);
+  it('is never preselected over a pick that gave a title: the helper may hold the lone app back for that window (#2557 review D2)', async () => {
+    for (const [selection, apps] of [['no_match', ['mpv']], ['ambiguous', ['MPV', 'Firefox']]] as const) {
+      const r = rig({ app: 'mpv' });
+      await picked(r, 'Video — Mozilla Firefox');
+      expect(await r.sound?.start(DOC)).toMatchObject({ ok: true });
+      r.sup.wire.length = 0;
+      helperSays(r, selection, [...apps]);
+      await settle();
+      expect(captures(r)).toEqual([]);
+    }
+  });
+
+  it('has one chance per share: the first undecided state listing an app, so a remembered app that starts later is not asked for (#2557 review D1)', async () => {
+    const r = await started('spotify', 'no_match', ['Firefox', 'mpv']);
+    expect(captures(r)).toEqual([]);
+    for (let i = 0; i < 3; i++) {
+      helperSays(r, 'no_match', ['Firefox', 'mpv']);
+      await settle();
+    }
+    helperSays(r, 'no_match', ['Firefox', 'Spotify', 'mpv']);
+    await settle();
+    expect(captures(r)).toEqual([]);
+    expect(r.sends.map((s) => s.body)).toEqual([{ scope: 'application', publisher: 'person' }]);
+  });
+
+  it('waits past a state with nothing playing, and a decided state ends the chance', async () => {
+    const waited = await started('mpv', 'no_match', []);
+    expect(captures(waited)).toEqual([]);
+    helperSays(waited, 'no_match', ['Firefox', 'mpv']);
+    await settle();
+    expect(captures(waited)).toMatchObject([{ scope: 'application', app: 'mpv' }]);
+    // The helper took a lone app first: later, with the remembered one playing, nothing changes.
+    const decided = await started('mpv', 'app', ['Firefox'], 'Firefox');
+    helperSays(decided, 'no_match', ['Firefox', 'mpv']);
+    await settle();
+    expect(captures(decided)).toEqual([]);
+  });
+
+  it('a remembered key never asks for the whole computer, nor for an app that is not listed (#2557 review D3)', async () => {
+    for (const [key, want] of [['system', ['System']], ['wholecomputerexceptthecall', []], ['conch', []], ['firefox', []], ['mozillafirefox', ['Mozilla Firefox']]] as const) {
+      const r = await started(key, 'no_match', ['Mozilla Firefox', 'mpv', 'System']);
+      expect(captures(r).map((c) => c['app']), key).toEqual(want);
+      expect(captures(r).every((c) => c['scope'] === 'application'), key).toBe(true);
+      expect(r.sup.targets.filter((t) => t.kind === 'system'), key).toEqual([]);
+    }
   });
 
   it('is ignored when it is not playing, and when the window or the lone application already decided', async () => {

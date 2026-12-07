@@ -32,13 +32,16 @@ interface Props {
   readonly arrival?: InviteCheck | null;
   // Told once the arrival has been taken up, so it is not taken up twice.
   readonly onArrivalTaken?: () => void;
+  // Reveals the invite section if an incoming link arrives while the server
+  // list is keeping add options collapsed.
+  readonly onInviteArrived?: () => void;
   // Whether the active profile's client is on the page. On the "unsupported
   // release" page it is not: an invite for the active profile would be handed
   // to the address with nothing to read it, and the code would stay there.
   readonly clientMounted: boolean;
 }
 
-export function InviteLink({ clientMounted, arrival, onArrivalTaken }: Props) {
+export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArrived }: Props) {
   const [checked, setChecked] = useState<Checked | null>(null);
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
@@ -110,6 +113,7 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken }: Props) {
       void b.inviteArrived?.().then(
         (answer) => {
           if (!live || answer === null) return;
+          onInviteArrived?.();
           if (answer.ok) adopt(answer);
           else refuseArrival();
         },
@@ -128,6 +132,7 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken }: Props) {
   // Handed down: take it up once.
   useEffect(() => {
     if (arrival === undefined || arrival === null) return;
+    onInviteArrived?.();
     if (arrival.ok) adopt(arrival);
     else refuseArrival();
     onArrivalTaken?.();

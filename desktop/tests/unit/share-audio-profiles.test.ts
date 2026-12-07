@@ -202,7 +202,7 @@ describe('the remembered application (#2557, Nick 2026-12-06)', () => {
 
   it('keeps only a folded key, and refuses a file holding anything else', async () => {
     const { files, store } = await loaded(file());
-    for (const bad of ['Firefox', 'mozilla firefox', '', 'a'.repeat(65), 'fire‮fox']) {
+    for (const bad of ['Firefox', 'mozilla firefox', '', 'a'.repeat(65), `fire${String.fromCodePoint(0x202e)}fox`]) {
       expect(await store.setShareSoundApp(ID_A, bad, () => true), bad).toBe(false);
     }
     expect(files.writes).toBe(0);
@@ -225,7 +225,7 @@ describe('the key an application is remembered by', () => {
     expect(shareAudioAppKey('Jellyfin Media Player')).toBe('jellyfinmediaplayer');
     expect(shareAudioAppKey('MPV')).toBe('mpv');
     expect(shareAudioAppKey('Ünïcode-Äpp 2')).toBe('ünïcodeäpp2');
-    for (const bad of ['', ' - ', ' Firefox', 'fire‮fox', 7, null]) expect(shareAudioAppKey(bad), JSON.stringify(bad)).toBeNull();
+    for (const bad of ['', ' - ', ' Firefox', `fire${String.fromCodePoint(0x202e)}fox`, 7, null]) expect(shareAudioAppKey(bad), JSON.stringify(bad)).toBeNull();
     expect(isShareAudioAppKey('firefox')).toBe(true);
     expect(isShareAudioAppKey('Firefox')).toBe(false);
   });

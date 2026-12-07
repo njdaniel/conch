@@ -27,6 +27,12 @@
 //!   gave no title (the Wayland portal's never does), and exactly one application is playing,
 //!   that application is captured, and kept as a match is. None playing waits for the first
 //!   to play alone; more than one is [`SelectionKind::NoMatch`], for the person to choose.
+//! - **Asked once, the person decides.** Once a state has listed more than one application,
+//!   or the title could be more than one's, no application is taken automatically for that
+//!   request, and an application with only streams still waiting for their pid
+//!   (`APP_PID_GRACE`) holds the lone decision back. What was decided ([`Decision`]: the
+//!   kept application, and whether the person was asked) outlives an engine restarted for
+//!   the same request after an SDK reconnect ([`Selector::kept`]).
 //! - **A match is kept.** Once the window has matched an application, its key is kept for the
 //!   life of the engine, so a stream that application opens later is followed, and a second
 //!   application that starts playing later cannot make the share ambiguous or take it over.
@@ -37,6 +43,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::{Arc, Mutex};
 
 use conch_voice_api::{
     VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES, VOICE_CONTROL_MAX_SHARE_AUDIO_APPS,
@@ -276,15 +283,47 @@ fn named_inside(words: &[String], key: &str) -> bool {
     })
 }
 
-/// The share's target over the life of one engine: what was asked, and the application a
-/// window matched, kept once it has.
+/// What a selector decided for one owner request, kept across the engines that request runs
+/// on (#2557 review B1): an engine restarted after an SDK reconnect goes on with the same
+/// application, and never decides afresh what the person was already shown. `Debug` never
+/// shows the application.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Decision {
+    /// The key a window matched, the lone application taken, or the application chosen,
+    /// with the label it was last shown by.
+    locked: Option<(String, String)>,
+    /// The person was asked (a state listed more than one application, or the title could
+    /// be more than one's): no application is taken for them from then on.
+    asked: bool,
+}
+
+impl fmt::Debug for Decision {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Decision")
+            .field("locked", &self.locked.is_some())
+            .field("asked", &self.asked)
+            .finish()
+    }
+}
+
+/// A [`Decision`] shared between the owner's share and the engines of one request: the
+/// share makes a new one for each new request, and every engine of it reads it at its start
+/// and writes it as it decides.
+pub type KeptDecision = Arc<Mutex<Decision>>;
+
+/// The share's target over the life of one request: what was asked, and the application a
+/// window matched (or the lone one taken), kept once it has.
 pub struct Selector {
     target: Target,
-    /// The key a window matched, or the key of the application chosen, with the label it was
-    /// last shown by.
+    /// The key a window matched, the lone application taken, or the key of the application
+    /// chosen, with the label it was last shown by.
     locked: Option<(String, String)>,
+    /// The person was asked: no lone application is taken any more.
+    asked: bool,
     /// The key of the owner's own application name: never listed or captured.
     own: Option<String>,
+    /// Where the decision is kept for the request's next engine, if anywhere.
+    kept: Option<KeptDecision>,
 }
 
 impl fmt::Debug for Selector {
@@ -292,6 +331,7 @@ impl fmt::Debug for Selector {
         f.debug_struct("Selector")
             .field("target", &self.target)
             .field("locked", &self.locked.is_some())
+            .field("asked", &self.asked)
             .finish()
     }
 }
@@ -307,8 +347,26 @@ impl Selector {
         Self {
             target,
             locked,
+            asked: false,
             own: app_key(own_name),
+            kept: None,
         }
+    }
+
+    /// A selector for `target` that goes on from what `kept` holds (an engine of the same
+    /// request before this one), and keeps what it decides there.
+    #[must_use]
+    pub fn kept(target: Target, own_name: &str, kept: KeptDecision) -> Self {
+        let mut selector = Self::new(target, own_name);
+        let held = kept
+            .lock()
+            .map_or_else(|e| e.into_inner().clone(), |d| d.clone());
+        if selector.locked.is_none() {
+            selector.locked = held.locked;
+        }
+        selector.asked = held.asked;
+        selector.kept = Some(kept);
+        selector
     }
 
     /// The owner's application name changed: it is left out from now on.
@@ -321,8 +379,50 @@ impl Selector {
         &mut self,
         eligible: impl IntoIterator<Item = (u64, &'a StreamFacts)>,
     ) -> (BTreeSet<u64>, Selection) {
+        self.select_settling(eligible, &BTreeSet::new())
+    }
+
+    /// [`Selector::select`], with the serials of the streams still waiting for their
+    /// application pid (`APP_PID_GRACE`): such a stream may yet turn out to be Conch's own,
+    /// so while an application has only those, no lone application is taken.
+    pub fn select_settling<'a>(
+        &mut self,
+        eligible: impl IntoIterator<Item = (u64, &'a StreamFacts)>,
+        waiting: &BTreeSet<u64>,
+    ) -> (BTreeSet<u64>, Selection) {
+        let (serials, selection) = self.decide(eligible, waiting);
+        // Shown more than one application, or a title that could be more than one's, the
+        // person was asked: nothing is taken for them later (#2557 review B2).
+        if self.locked.is_none()
+            && (selection.kind == SelectionKind::Ambiguous
+                || (selection.kind == SelectionKind::NoMatch && selection.apps.len() >= 2))
+        {
+            self.asked = true;
+        }
+        if let Some(kept) = &self.kept {
+            let now = Decision {
+                locked: self.locked.clone(),
+                asked: self.asked,
+            };
+            let mut held = kept
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *held != now {
+                *held = now;
+            }
+        }
+        (serials, selection)
+    }
+
+    fn decide<'a>(
+        &mut self,
+        eligible: impl IntoIterator<Item = (u64, &'a StreamFacts)>,
+        waiting: &BTreeSet<u64>,
+    ) -> (BTreeSet<u64>, Selection) {
         // Each application playing, by key: its label (the first seen) and its serials.
         let mut playing: BTreeMap<String, (String, Vec<u64>)> = BTreeMap::new();
+        // The applications with a stream that is not waiting for its pid.
+        let mut settled: BTreeSet<String> = BTreeSet::new();
         let mut every = BTreeSet::new();
         for (serial, stream) in eligible {
             let identity = app_label(stream).and_then(|label| Some((app_key(&label)?, label)));
@@ -333,6 +433,9 @@ impl Selector {
             }
             every.insert(serial);
             if let Some((key, label)) = identity {
+                if !waiting.contains(&serial) {
+                    settled.insert(key.clone());
+                }
                 playing
                     .entry(key)
                     .or_insert_with(|| (label, Vec::new()))
@@ -356,6 +459,11 @@ impl Selector {
             }
         }
         if matches!(self.target, Target::Window(_) | Target::Nothing) && self.locked.is_none() {
+            // Asked once, the person decides; and an application whose streams all still
+            // wait for their pid is not yet known not to be Conch's: nothing is taken then.
+            if self.asked || playing.keys().any(|key| !settled.contains(key)) {
+                return nothing(SelectionKind::NoMatch, apps);
+            }
             // The window named no application (or the pick gave no title): the one
             // application playing is the share's, and is kept as a match is (#2557, Nick
             // 2026-12-06). With none, or more than one, nothing is captured and the person
@@ -661,7 +769,7 @@ mod tests {
     }
 
     #[test]
-    fn with_none_playing_the_first_to_play_alone_is_taken_and_two_at_once_are_chosen_from() {
+    fn with_none_playing_the_first_to_play_alone_is_taken_and_two_at_once_ask_for_good() {
         let mut selector = Selector::new(Target::Nothing, "Conch");
         let (serials, selection) = select(&mut selector, &[]);
         assert!(serials.is_empty());
@@ -675,8 +783,101 @@ mod tests {
         let (serials, selection) = select(&mut selector, &streams());
         assert!(serials.is_empty());
         assert_eq!(selection.kind, SelectionKind::NoMatch);
-        // And a lone one after that is taken then.
-        assert_eq!(select(&mut selector, &[(4, named("mpv", 300))]).0, [4]);
+        // The person was shown two: one left alone later is not taken for them (#2557
+        // review B2).
+        let (serials, selection) = select(&mut selector, &[(4, named("mpv", 300))]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
+        // An ambiguous title asks too.
+        let mut selector = Selector::new(Target::Window("mpv tips".into()), "Conch");
+        select(&mut selector, &[(4, named("mpv", 300))]);
+        let (serials, _) = select(&mut selector, &[(3, named("Jellyfin Media Player", 200))]);
+        assert!(serials.is_empty());
+    }
+
+    #[test]
+    fn an_application_still_waiting_for_its_pid_holds_the_lone_decision_back() {
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        let young = StreamFacts {
+            application_process_id: None,
+            ..named("Chromium", 900)
+        };
+        let waiting = BTreeSet::from([8]);
+        let streams = [(4, named("mpv", 300)), (8, young.clone())];
+        let (serials, selection) =
+            selector.select_settling(streams.iter().map(|(s, f)| (*s, f)), &waiting);
+        assert!(serials.is_empty());
+        assert_eq!(selection.kind, SelectionKind::NoMatch);
+        // Alone and waiting: not taken either.
+        let mut selector = Selector::new(Target::Nothing, "Conch");
+        let alone = [(8, young)];
+        let (serials, _) = selector.select_settling(alone.iter().map(|(s, f)| (*s, f)), &waiting);
+        assert!(serials.is_empty());
+        // Its wait over (or it turned out to be Conch's and left), the lone one is taken.
+        assert_eq!(
+            selector
+                .select_settling(alone.iter().map(|(s, f)| (*s, f)), &BTreeSet::new())
+                .0,
+            BTreeSet::from([8])
+        );
+    }
+
+    #[test]
+    fn a_kept_decision_outlives_the_selector_and_says_nothing_of_the_application() {
+        let kept = KeptDecision::default();
+        let mut first = Selector::kept(Target::Nothing, "Conch", Arc::clone(&kept));
+        assert_eq!(
+            select(&mut first, &[(4, named("Secret Player", 300))]).0,
+            [4]
+        );
+        drop(first);
+        // A new engine of the same request: still that application, though another plays alone.
+        let mut again = Selector::kept(Target::Nothing, "Conch", Arc::clone(&kept));
+        let (serials, selection) = select(&mut again, &[(1, named("Firefox", 100))]);
+        assert!(serials.is_empty());
+        assert_eq!(selection.app.as_deref(), Some("Secret Player"));
+        let shown = format!("{:?} {again:?}", kept.lock().unwrap());
+        assert!(
+            !shown.contains("Secret") && !shown.contains("secret"),
+            "{shown}"
+        );
+        // Asked is kept too.
+        let asked = KeptDecision::default();
+        let mut first = Selector::kept(Target::Nothing, "Conch", Arc::clone(&asked));
+        select(&mut first, &streams());
+        let mut again = Selector::kept(Target::Nothing, "Conch", asked);
+        assert!(select(&mut again, &[(4, named("mpv", 300))]).0.is_empty());
+    }
+
+    /// Which titles keep the lone application from being taken (#2557 review P4): a title
+    /// that names another known application, as its whole or its last part, holds it back;
+    /// any other title, an unknown application's included, lets the lone one be taken. And
+    /// Conch's own name, however it is written, is never taken.
+    #[test]
+    fn which_titles_hold_the_lone_application_back() {
+        for (title, held) in [
+            ("general — Discord", false),
+            ("Inbox - Mozilla Thunderbird", false),
+            ("Zoom Meeting", false),
+            ("report.odt — LibreOffice Writer", false),
+            ("Video — Mozilla Firefox", true),
+            ("Firefox", true),
+            ("YouTube - Chromium", true),
+            ("Now playing | Spotify", true),
+            ("Spotify lyrics – Notes", false),
+            ("notes about mpv.txt - gedit", true),
+        ] {
+            let mut selector = Selector::new(Target::Window(title.into()), "Conch");
+            let (serials, selection) = select(&mut selector, &[(4, named("mpv", 300))]);
+            assert_eq!(serials.is_empty(), held, "{title}");
+            assert_ne!(selection.kind, SelectionKind::System, "{title}");
+        }
+        for name in ["Conch", "conch", "CONCH", "Conch ", "Con ch", "C-o-n-c-h"] {
+            let mut selector = Selector::new(Target::Nothing, "Conch");
+            let (serials, selection) = select(&mut selector, &[(9, named(name, 600))]);
+            assert!(serials.is_empty(), "{name}");
+            assert_eq!(selection.kind, SelectionKind::NoMatch, "{name}");
+        }
     }
 
     #[test]

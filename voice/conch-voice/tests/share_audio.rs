@@ -1983,7 +1983,10 @@ async fn with_pipewire_the_mix_holds_the_other_applications_and_never_the_helper
     let engine = Engine::spawn(
         &captures,
         "conch-test-desktop".to_owned(),
-        conch_voice::share_capture::Target::System,
+        conch_voice::share_capture::Selector::new(
+            conch_voice::share_capture::Target::System,
+            "conch-test-desktop",
+        ),
         1,
         frames_tx,
         reports_tx,

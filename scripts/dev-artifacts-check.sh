@@ -29,7 +29,7 @@ GUARD
     )
     # Keep the GitHub expressions literal for jq.
     # shellcheck disable=SC2016
-    violations=$(jq -r --arg ci "$ci_name" --arg guard "$guard" '
+    violations=$("${JQ:-jq}" -r --arg ci "$ci_name" --arg guard "$guard" '
         def require($condition; $detail): if $condition then empty else $detail end;
         def actions: [.steps[]?.uses | strings | split("@")[0]];
         .jobs.build as $build
@@ -114,6 +114,7 @@ GUARD
     echo 'dev-artifacts-check: workflow contract passed'
 }
 
+# shellcheck disable=SC2016 # jq variables and fixture strings
 test_check() (
     local workflow=$1 fixture mutation diagnostic job key command conclusion green
     fixture=$(mktemp -d)
@@ -170,7 +171,7 @@ MUTATIONS
         check_workflow "$fixture/signer-checkout.yml"
 
     # Exercise the actual gate step against CI job API responses. No network.
-    read_workflow "$workflow" | jq -er '.jobs.build.steps[0].run' > "$fixture/gate.sh"
+    read_workflow "$workflow" | "${JQ:-jq}" -er '.jobs.build.steps[0].run' > "$fixture/gate.sh"
     export RUNNER_TEMP="$fixture" HEAD_SHA=0123456789012345678901234567890123456789
     export MAIN_SHA=9876543210987654321098765432109876543210
     export CI_RUN_ID=42 CI_RUN_ATTEMPT=2 GH_TOKEN=fixture
@@ -188,11 +189,11 @@ MUTATIONS
     }
     export -f curl
     export CI_JOBS COMPARE='{"behind_by":0,"ahead_by":1}'
-    green=$(jq -n --arg sha "$HEAD_SHA" '{total_count:1,jobs:[
+    green=$("${JQ:-jq}" -n --arg sha "$HEAD_SHA" '{total_count:1,jobs:[
         {name:"check",head_sha:$sha,run_id:42,id:123,status:"completed",conclusion:"success",
          html_url:"https://github.com/njdaniel/conch/actions/runs/42/job/123"}]}')
     CI_JOBS=$green bash -e -o pipefail "$fixture/gate.sh"
-    jq -e --arg sha "$HEAD_SHA" '.sha == $sha and .ci_run_id == 42 and .ci_run_attempt == 2
+    "${JQ:-jq}" -e --arg sha "$HEAD_SHA" '.sha == $sha and .ci_run_id == 42 and .ci_run_attempt == 2
         and .check_job_id == 123' "$fixture/dev-provenance.json" > /dev/null
     cp "$fixture/dev-provenance.json" "$fixture/green-provenance.json"
 
@@ -208,12 +209,12 @@ MUTATIONS
     [[ ! -e "$fixture/dev-provenance.json" ]]
 
     for conclusion in failure cancelled skipped; do
-        CI_JOBS=$(jq --arg result "$conclusion" '.jobs[0].conclusion = $result' <<<"$green")
+        CI_JOBS=$("${JQ:-jq}" --arg result "$conclusion" '.jobs[0].conclusion = $result' <<<"$green")
         expect_rejection "a $conclusion check job" 'expected one successful check job' \
             bash -e -o pipefail "$fixture/gate.sh"
     done
     while IFS= read -r mutation; do
-        CI_JOBS=$(jq --arg sha "$MAIN_SHA" "$mutation" <<<"$green")
+        CI_JOBS=$("${JQ:-jq}" --arg sha "$MAIN_SHA" "$mutation" <<<"$green")
         expect_rejection "$mutation" 'expected one successful check job' bash -e -o pipefail "$fixture/gate.sh"
     done <<'MUTATIONS'
 .jobs[0].head_sha = $sha
@@ -222,7 +223,7 @@ MUTATIONS
 MUTATIONS
 
     # Exercise the signing job without executing or signing any build output.
-    read_workflow "$workflow" | jq -er '.jobs.attest.steps[0].run' > "$fixture/verify.sh"
+    read_workflow "$workflow" | "${JQ:-jq}" -er '.jobs.attest.steps[0].run' > "$fixture/verify.sh"
     export DEV_VERSION="dev-$HEAD_SHA" GITHUB_RUN_ID=43 ARTIFACT_DIR="$fixture/artifact"
     mkdir "$ARTIFACT_DIR" "$fixture/sign"
     cp "$fixture/green-provenance.json" "$ARTIFACT_DIR/provenance.json"
@@ -252,7 +253,7 @@ MUTATIONS
         bash -e -o pipefail "$fixture/verify.sh"
     (
         cd "$ARTIFACT_DIR"
-        jq --arg sha "$MAIN_SHA" '.sha = $sha' "$fixture/green-provenance.json" > provenance.json
+        "${JQ:-jq}" --arg sha "$MAIN_SHA" '.sha = $sha' "$fixture/green-provenance.json" > provenance.json
         sha256sum -- conch{,d}_"${DEV_VERSION}"_linux_{amd64,arm64} provenance.json > checksums.txt
     )
     CI_JOBS=$green expect_rejection 'checksummed provenance for a different SHA' 'Build provenance does not match' \

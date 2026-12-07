@@ -813,3 +813,137 @@ func TestVoiceOccupancyNotConfigured(t *testing.T) {
 		t.Errorf("read = %q, want not configured", f.occ(doc))
 	}
 }
+
+// occSharing renders who a document says is sharing a screen in each channel
+// (issue #2555), as occWho renders who is there: "ops:ann+ann2,ops2:".
+func (f *presenceFixture) occSharing(doc schema.VoiceOccupancyV1) string {
+	channels := map[int64]string{f.ops.ID: "ops", f.ops2.ID: "ops2"}
+	people := map[int64]string{}
+	for name, id := range f.ids {
+		people[id] = name
+	}
+	var out []string
+	for _, c := range doc.Channels {
+		var names []string
+		for _, id := range c.SharingPrincipalIDs {
+			names = append(names, people[id])
+		}
+		out = append(out, fmt.Sprintf("%s:%s", channels[c.ChannelID], strings.Join(names, "+")))
+	}
+	return strings.Join(out, ",")
+}
+
+// addWatcher adds "cal", a member of ops who holds voice and is not in its
+// call: someone looking at the channel list.
+func (f *presenceFixture) addWatcher(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "cal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tok, err := f.srv.store.CreateCredential(ctx, "system", p.ID, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.store.AddChannelMember(ctx, "system", f.ops.ID, p.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.tokens["cal"], f.ids["cal"] = tok, p.ID
+}
+
+// TestVoiceOccupancyShowsWhoIsSharing (issue #2555): a row says who of its
+// people is sharing a screen, exactly as the channel's presence marks them,
+// to a member who is not in the call as much as to one who is. A share
+// starting or ending wakes the occupancy subscribers and sends a frame on the
+// socket; a transmit flip still wakes none of them. Nobody sharing leaves
+// the field out, so the row is what it was before it.
+func TestVoiceOccupancyShowsWhoIsSharing(t *testing.T) {
+	f, room := newShareFixture(t)
+	base := wsTestServer(t, f.srv)
+	f.addWatcher(t)
+	conn, _, err := dialOccupancy(t, base, f.tokens["cal"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.occSharing(readOccupancy(t, conn)); got != "ops:" {
+		t.Fatalf("on connect: sharing %q, want nobody", got)
+	}
+	occ := f.srv.voice.subscribeOccupancy(f.ids["cal"], 0)
+	defer occ.cancel()
+	drain := func() {
+		select {
+		case <-occ.wake:
+		default:
+		}
+	}
+	tests := []struct {
+		name    string
+		script  func()
+		wake    bool
+		sharing string
+	}{
+		{"ann starts sharing", func() { f.mustClaim(t, "ann") }, true, "ops:ann"},
+		{"ann2 starts sharing too", func() { f.mustClaim(t, "ann2") }, true, "ops:ann+ann2"},
+		{"ann claims again, keeping her share", func() { f.mustClaim(t, "ann") }, false, "ops:ann+ann2"},
+		{"ann2 talks", func() {
+			f.lk.update(room, f.identity("ann2"), func(p *fakeParticipant) { p.muted = false })
+			f.clock.Advance(testPassGap)
+			f.pass(t)
+		}, false, "ops:ann+ann2"},
+		{"ann stops sharing", func() { f.mustStop(t, "ann") }, true, "ops:ann2"},
+		{"a moderator stops ann2's share", func() { f.mustStopOf(t, "ann2") }, true, "ops:"},
+		{"nothing changes", func() {}, false, "ops:"},
+	}
+	for _, tt := range tests {
+		drain()
+		tt.script()
+		if got := len(occ.wake) == 1; got != tt.wake {
+			t.Errorf("%s: occupancy woken = %v, want %v", tt.name, got, tt.wake)
+		}
+		for _, who := range []string{"cal", "ann2"} {
+			_, doc := f.getOccupancy(t, who)
+			if got := f.occSharing(doc); got != tt.sharing {
+				t.Errorf("%s: %s reads sharing %q, want %q", tt.name, who, got, tt.sharing)
+			}
+			// What presence marks sharing, the same reader, the same names.
+			if got, want := strings.Join(f.sharers(f.presenceV2(t, who)), "+"), strings.TrimPrefix(tt.sharing, "ops:"); got != want {
+				t.Errorf("%s: %s's presence shows sharing %q, occupancy %q", tt.name, who, got, want)
+			}
+		}
+		if tt.wake {
+			if got := f.occSharing(readOccupancy(t, conn)); got != tt.sharing {
+				t.Errorf("%s: socket frame shows sharing %q, want %q", tt.name, got, tt.sharing)
+			}
+		}
+	}
+	// Nobody sharing: the field is left out of every row.
+	res, _ := f.getOccupancy(t, "cal")
+	if strings.Contains(res.body, "sharing_principal_ids") {
+		t.Errorf("nobody sharing, the document states sharing_principal_ids: %s", res.body)
+	}
+}
+
+// TestVoiceOccupancySharerWhoLeaves (issue #2555): a sharer who leaves the
+// room is gone from the row, share and all, in the frame that says they left.
+func TestVoiceOccupancySharerWhoLeaves(t *testing.T) {
+	f, room := newShareFixture(t)
+	f.addWatcher(t)
+	base := wsTestServer(t, f.srv)
+	conn, _, err := dialOccupancy(t, base, f.tokens["cal"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOccupancy(t, conn)
+	f.mustClaim(t, "ann")
+	if got := f.occSharing(readOccupancy(t, conn)); got != "ops:ann" {
+		t.Fatalf("after ann's claim: sharing %q", got)
+	}
+	f.lk.drop(room, f.identity("ann"))
+	f.clock.Advance(testPassGap)
+	f.pass(t)
+	doc := readOccupancy(t, conn)
+	if got, who := f.occSharing(doc), f.occWho(doc); got != "ops:" || who != "ops:ann2" {
+		t.Errorf("after ann leaves: in voice %q sharing %q, want ops:ann2 and nobody sharing", who, got)
+	}
+}

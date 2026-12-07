@@ -206,7 +206,7 @@ test.describe('screen share with LiveKit', () => {
   async function watching(p: Someone, who = 'alice'): Promise<void> {
     // Exactly Watch: a name match is otherwise a substring, and "Stop
     // watching" on a view already open would be pressed instead (issue #1930).
-    await p.page.getByRole('button', { name: 'Watch', exact: true }).click({ timeout: 30_000 });
+    await p.page.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
     const view = shareView(p.page);
     await expect(view).toContainText(`${who} · LIVE`);
     await expect(view.locator('audio')).toHaveJSProperty('muted', false);
@@ -493,7 +493,14 @@ test.describe('screen share with LiveKit', () => {
       await expect(shareView(b.page)).toContainText('with sound', { timeout: 15_000 });
       const sound = (await inbound(b.page)).audioBytes;
       await expect.poll(async () => (await inbound(b.page)).audioBytes, { timeout: 15_000 }).toBeGreaterThan(sound + 2000);
-      await expect(voiceRegion(b.page).getByRole('list', { name: 'In voice' })).toContainText('alice (sharing)');
+      const sharer = voiceRegion(b.page).getByRole('listitem', { name: 'alice, sharing their screen' });
+      await expect(sharer.getByText('LIVE', { exact: true })).toBeVisible();
+      // The channel list says so too, from the occupancy document (#2555,
+      // part 2): alice's row under the channel carries the LIVE pill.
+      const listed = (page: Page) => page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: 'In voice in #voice-room' });
+      const listedLive = (page: Page) => listed(page).getByRole('button', { name: 'alice, sharing their screen' });
+      await expect(listedLive(b.page).getByText('LIVE', { exact: true })).toBeVisible({ timeout: 15_000 });
+      await expect(listed(b.page).locator('.live-badge')).toHaveCount(1);
 
       // C may share beside A; nobody's stream locks the button.
       const cShare = voiceRegion(c.page).getByRole('button', { name: 'Share screen' });
@@ -506,7 +513,10 @@ test.describe('screen share with LiveKit', () => {
       await expect(voiceRegion(a.page)).toContainText('You stopped sharing.');
       await expect(shareView(b.page)).toHaveCount(0, { timeout: 15_000 });
       await expect(b.page.locator('.stage').getByRole('status').filter({ hasText: 'alice stopped sharing.' })).toBeVisible();
-      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch' })).toHaveCount(0);
+      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch stream' })).toHaveCount(0);
+      // The list's pill goes with the share; alice is still listed in voice.
+      await expect(listed(b.page).locator('.live-badge')).toHaveCount(0, { timeout: 15_000 });
+      await expect(listed(b.page).getByRole('button', { name: 'alice', exact: true })).toBeVisible();
       await expect(voiceRegion(a.page)).not.toContainText('You stopped sharing.', { timeout: 8000 });
       await expect.poll(async () => (await shareRows()).slice(before).map((r) => r.action), { timeout: 15_000 }).toEqual(['voice_share_started', 'voice_share_stopped']);
       expect((await shareRows()).at(-1)?.detail).toContain('reason=self');
@@ -737,7 +747,7 @@ test.describe('screen share with LiveKit', () => {
       // reconnect).
       await expect(shareView(b.page)).toHaveCount(0, { timeout: resumeLimit + 15_000 });
       expect((await shareRows()).slice(middle).map((r) => `${r.action} ${/reason=(\w+)/.exec(r.detail)?.[1] ?? ''}`.trim())).toEqual(['voice_share_stopped rotated']);
-      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch' })).toHaveCount(0);
+      await expect(voiceRegion(b.page).getByRole('button', { name: 'Watch stream' })).toHaveCount(0);
       await expectClean(a);
       for (const p of [b, d]) await expectClean(p);
     } finally {
@@ -809,6 +819,22 @@ test.describe('screen share with LiveKit', () => {
       await joinVoice(b, 'Join voice');
       await share(a);
       await watching(b);
+      // The LIVE pill stays in the stream title above the picture (#2555).
+      const expectLivePillPosition = async () => {
+        const stream = shareView(b.page);
+        const badge = stream.getByRole('img', { name: 'sharing their screen' });
+        await expect(badge).toBeVisible();
+        const pill = await badge.boundingBox();
+        const title = await stream.locator('.share-title').boundingBox();
+        const publisher = await stream.locator('.live-name > :first-child').boundingBox();
+        const picture = await stream.locator('.share-frame').boundingBox();
+        if (pill === null || title === null || publisher === null || picture === null) throw new Error('missing geometry for the stream publisher, LIVE pill or picture');
+        expect(pill.x).toBeGreaterThanOrEqual(publisher.x + publisher.width);
+        expect(pill.x + pill.width).toBeLessThanOrEqual(title.x + title.width);
+        expect(pill.y).toBeGreaterThanOrEqual(title.y);
+        expect(pill.y + pill.height).toBeLessThanOrEqual(picture.y);
+      };
+      await expectLivePillPosition();
       const kept = () =>
         b.page.evaluate(() => {
           const w = window as unknown as { __kept?: Element | null; __pcs: RTCPeerConnection[] };
@@ -828,6 +854,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(b.page.getByRole('region', { name: 'Members list' })).toBeFocused();
       await b.page.keyboard.press('Escape');
       await expectFits(b.page, 'watching at phone width');
+      await expectLivePillPosition();
       // The resize to the phone's Chat view hides Voice options first (the
       // strip is one row there, issue #1028); the Members click after it then
       // clears the open state as an outside press (issue #2189). Either way the
@@ -969,7 +996,7 @@ test.describe('screen share with LiveKit', () => {
       await joinVoice(c, 'Watch only');
       await share(a);
       const card = c.page.locator('.call-share').filter({ hasText: 'alice · LIVE' });
-      const watch = card.getByRole('button', { name: 'Watch' });
+      const watch = card.getByRole('button', { name: 'Watch stream' });
       await expect(watch).toBeVisible({ timeout: 30_000 });
       await watch.focus();
       await c.page.keyboard.press('Enter');

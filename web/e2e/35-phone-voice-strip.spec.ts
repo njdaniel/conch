@@ -20,7 +20,7 @@ import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from '
 const voiceRegion = (page: Page) => page.getByRole('region', { name: 'Voice' });
 const shareView = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
 // A stream tile's Watch, on the stage (voice-multi-share.md §7.1).
-const watchButton = (page: Page) => page.locator('.call-share').getByRole('button', { name: 'Watch', exact: true });
+const watchButton = (page: Page) => page.locator('.call-share').getByRole('button', { name: 'Watch stream', exact: true });
 
 // The two sizes of the audit's finding.
 const sizes = phoneSizes.filter(([size]) => size === '320×640' || size === '390×844');

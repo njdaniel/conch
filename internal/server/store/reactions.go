@@ -71,7 +71,7 @@ type ReactionSummary struct {
 	ChannelID int64
 	MessageID int64
 	Reactions []ReactionCount
-	// AsOf is when the summary was read.
+	// AsOf orders the snapshot against concurrent reaction changes.
 	AsOf time.Time
 }
 
@@ -168,14 +168,10 @@ func reactionSummaryTx(ctx context.Context, tx execer, channelID, messageID, pri
 // reader may see them: ErrMessageNotFound when the message does not exist, is
 // in another channel or is not visible to reader, and ErrNotChannelMember when
 // reader is not now a member of the channel and enabled. The probe and the
-// aggregate run in one read transaction, so they cannot disagree. clock is
-// read after the aggregate.
+// aggregate run in one read transaction, so they cannot disagree.
 func (s *Store) ReactionSummaryOf(ctx context.Context, channelID int64, reader Reader, messageID int64, clock func() time.Time) (ReactionSummary, error) {
 	var sum ReactionSummary
-	err := s.readTx(ctx, func(tx execer) error {
-		if err := reactionReaderTx(ctx, tx, channelID, reader); err != nil {
-			return err
-		}
+	err := s.readReactionSnapshot(ctx, channelID, reader, clock, func(tx execer, at time.Time) error {
 		if _, err := reactionTargetTx(ctx, tx, channelID, reader, messageID); err != nil {
 			return err
 		}
@@ -183,7 +179,7 @@ func (s *Store) ReactionSummaryOf(ctx context.Context, channelID int64, reader R
 		if err != nil {
 			return err
 		}
-		sum = ReactionSummary{ChannelID: channelID, MessageID: messageID, Reactions: counts, AsOf: clock()}
+		sum = ReactionSummary{ChannelID: channelID, MessageID: messageID, Reactions: counts, AsOf: at}
 		return nil
 	})
 	return sum, err
@@ -198,10 +194,7 @@ func (s *Store) ReactionSummaryOf(ctx context.Context, channelID int64, reader R
 // statement probes every id and one aggregates over those that passed.
 func (s *Store) ReactionSummariesOf(ctx context.Context, channelID int64, reader Reader, ids []int64, clock func() time.Time) ([]ReactionSummary, error) {
 	out := []ReactionSummary{}
-	err := s.readTx(ctx, func(tx execer) error {
-		if err := reactionReaderTx(ctx, tx, channelID, reader); err != nil {
-			return err
-		}
+	err := s.readReactionSnapshot(ctx, channelID, reader, clock, func(tx execer, at time.Time) error {
 		visible, err := reactableMessagesTx(ctx, tx, channelID, reader, ids)
 		if err != nil || len(visible) == 0 {
 			return err
@@ -209,7 +202,7 @@ func (s *Store) ReactionSummariesOf(ctx context.Context, channelID int64, reader
 		out = make([]ReactionSummary, len(visible))
 		index := make(map[int64]int, len(visible))
 		for i, id := range visible {
-			out[i] = ReactionSummary{ChannelID: channelID, MessageID: id, Reactions: []ReactionCount{}}
+			out[i] = ReactionSummary{ChannelID: channelID, MessageID: id, Reactions: []ReactionCount{}, AsOf: at}
 			index[id] = i
 		}
 		list, err := json.Marshal(visible)
@@ -242,10 +235,6 @@ func (s *Store) ReactionSummariesOf(ctx context.Context, channelID int64, reader
 		}
 		if err := rows.Err(); err != nil {
 			return fmt.Errorf("store: summarize reactions in channel %d: %w", channelID, err)
-		}
-		at := clock()
-		for i := range out {
-			out[i].AsOf = at
 		}
 		return nil
 	})
@@ -320,14 +309,55 @@ func (s *Store) readTx(ctx context.Context, fn func(tx execer) error) error {
 	return fn(tx)
 }
 
+// readReactionSnapshot stamps the snapshot as the first queries pin it.
+// Sampling after the aggregate can stamp a pre-write WAL snapshot later than
+// the WebSocket summary read after that write. Once pinned, the reads can
+// finish concurrently with other reads and writes.
+func (s *Store) readReactionSnapshot(ctx context.Context, channelID int64, reader Reader, clock func() time.Time, fn func(tx execer, at time.Time) error) error {
+	s.reactionMu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			s.reactionMu.Unlock()
+		}
+	}()
+	return s.readTx(ctx, func(tx execer) error {
+		if err := reactionReaderTx(ctx, tx, channelID, reader); err != nil {
+			return err
+		}
+		at := s.reactionStamp(clock(), false)
+		s.reactionAsOf = at
+		s.reactionMu.Unlock()
+		locked = false
+		return fn(tx, at)
+	})
+}
+
+// reactionStamp is called with reactionMu held. A change must advance even
+// within one wire millisecond, since the old snapshot can arrive last.
+func (s *Store) reactionStamp(now time.Time, changed bool) time.Time {
+	floor := s.reactionAsOf
+	if changed && !floor.IsZero() {
+		floor = floor.Add(time.Millisecond)
+	}
+	now = now.Truncate(time.Millisecond)
+	if now.Before(floor) {
+		return floor
+	}
+	return now
+}
+
 // reactionWrite is the shell of the three writes: one IMMEDIATE transaction
 // that checks the reader is still a member and enabled, probes the message for
 // the reader (§6.1), runs write, and reads the summary back for the reader.
-// The clock is read once, after the write lock is held, so the as_of of two
-// answers orders like their commits. write reports whether it changed a row.
+// Keep reactionMu until commit so a new snapshot and its stamp agree on
+// whether the change is visible. write reports whether it changed a row.
 func (s *Store) reactionWrite(ctx context.Context, channelID int64, reader Reader, messageID int64, clock func() time.Time,
 	write func(tx execer, target ReactionTarget, at time.Time) (bool, error),
 ) (ReactionChange, error) {
+	s.reactionMu.Lock()
+	defer s.reactionMu.Unlock()
+
 	var out ReactionChange
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		if err := reactionReaderTx(ctx, tx, channelID, reader); err != nil {
@@ -351,12 +381,14 @@ func (s *Store) reactionWrite(ctx context.Context, channelID int64, reader Reade
 		if err != nil {
 			return err
 		}
-		out = ReactionChange{Changed: changed, Summary: ReactionSummary{ChannelID: channelID, MessageID: messageID, Reactions: counts, AsOf: at}}
+		asOf := s.reactionStamp(at, changed)
+		out = ReactionChange{Changed: changed, Summary: ReactionSummary{ChannelID: channelID, MessageID: messageID, Reactions: counts, AsOf: asOf}}
 		return nil
 	})
 	if err != nil {
 		return ReactionChange{}, err
 	}
+	s.reactionAsOf = out.Summary.AsOf
 	return out, nil
 }
 
