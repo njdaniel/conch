@@ -50,7 +50,7 @@
 #     waiver: "Nick: LiveKit upstream fix lands in 1.9; review 2026-12-20"
 
 quarantine:
-  - test: "web/e2e/88-voice-strip-stable.spec.ts > the voice strip > P2202 the controls do not move after joining at 360×740 phone, joining two people already in voice"
+  - test: "web/e2e/88-voice-strip-stable.spec.ts > the voice strip > P2202 the controls do not move after joining at 360×740 phone, joining two people with names of 18 and 21 characters"
     suite: playwright
     issue: 2512
     since: 2026-12-07
