@@ -1054,7 +1054,7 @@ test.describe('screen share with LiveKit', () => {
       const dock = b.page.locator('.dock');
       const bob = voiceRegion(b.page);
       const shareButton = bob.getByRole('button', { name: 'Share screen' });
-      const caution = bob.locator('.voice-state').getByText(sourceSixtyNote, { exact: true });
+      const visibleCaution = bob.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true });
       // How much of the picture is drawn: the video's box, cut by its frame
       // and by the stage, which both clip it. A picture squeezed to nothing
       // inside a tall stage, or scrolled out of it, is near zero.
@@ -1077,10 +1077,10 @@ test.describe('screen share with LiveKit', () => {
         const size = b.page.viewportSize();
         if (size === null) throw new Error('no window size');
         const where = `${String(size.width)}×${String(size.height)}, ${what}`;
-        // The default caution stays in the button's description even when
-        // its row would take space from the picture or the conversation.
+        // The default caution describes Share screen without taking space
+        // from the picture or the conversation.
         await expect(shareButton, where).toHaveAccessibleDescription(sourceSixtyNote);
-        if (stage || size.height <= 560) await expect(caution, where).toBeHidden();
+        await expect(visibleCaution, where).toHaveCount(0);
         await expect(async () => {
           const c = await composer.boundingBox();
           const d = await dock.boundingBox();
@@ -1118,7 +1118,7 @@ test.describe('screen share with LiveKit', () => {
       const taller: readonly (readonly [number, number])[] = [[1215, 561], [1215, 600], [1215, 640]];
       const heights = [...short, ...taller];
       await b.page.setViewportSize({ width: 1440, height: 900 });
-      await expect(caution).toBeVisible();
+      await expect(visibleCaution).toHaveCount(0);
       for (const [width, height] of heights) {
         await b.page.setViewportSize({ width, height });
         await check('joined', false);
