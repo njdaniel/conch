@@ -3617,8 +3617,8 @@ label {
 }
 
 /* Its title and controls keep their height; the picture's row gives way,
-   down to 3rem. (A single share in the open call view has a 6rem floor and
-   its controls over the picture: see call-single-share.) */
+   down to 3rem. A single share in the open call view lays its controls over
+   the picture where space permits (see call-single-share). */
 .share-view {
   display: grid;
   flex: 0 1 auto;
@@ -4135,9 +4135,10 @@ label {
    is in, so the picture takes the view's height less only the title. The
    stage's own size is not changed here. The chain from the view down to the
    share is flexed so that the share is as tall as the view leaves it; the
-   frame takes what is left under the title, down to 6rem, and the video is
-   contained in it, never cropped. The controls fade out after a few seconds
-   without a pointer on the share (ShareView adds .idle) and return on a move,
+   frame takes what is left under the title, down to 6rem or the controls'
+   height on a phone, and the video is contained in it, never cropped. The
+   controls fade out after a few seconds without a pointer on the share
+   (ShareView adds .idle) and return on a move,
    a tap or focus; their names are still read out. A closed call (call-stage),
    the other layouts and a window 560 px tall and under keep the controls in a
    row below the picture. */
@@ -4189,31 +4190,6 @@ label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (max-width: 699px) {
-  /* Give the publisher and quality the full text column. The received
-     stats, when available, start below it, aligned with the title text. */
-  .call-view.call-single-share .share-title {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-    row-gap: 0;
-  }
-
-  .call-view.call-single-share .share-title .share-readout {
-    grid-column: 2;
-    min-width: 0;
-  }
-
-  .call-view.call-single-share .share-title .share-words,
-  .call-view.call-single-share .share-title .share-readout,
-  .call-view.call-single-share .share-title .live-name > :first-child {
-    overflow: visible;
-    text-overflow: clip;
-    white-space: normal;
-    text-wrap: pretty;
-  }
 }
 
 .call-view.call-single-share .share-frame video {
@@ -4366,6 +4342,20 @@ label {
 @media (min-height: 561px) and (max-width: 300px) {
   .call-view.call-single-share .share-controls .volume {
     display: none;
+  }
+}
+
+@media (min-height: 561px) and (max-width: 699px) {
+  /* The call heading can elide beside the controls when they fit on one row.
+     If a long publisher name still takes more lines, the picture gives way
+     down to the height of its controls so the call needn't scroll (#2608). */
+  .call-view.call-single-share > .call-head .call-heading {
+    flex: 1 1 7rem;
+  }
+
+  .call-view.call-single-share .share-view {
+    /* The overlay shares this row, so its height supplies the automatic minimum. */
+    grid-template-rows: auto 1fr;
   }
 }
 
@@ -5237,6 +5227,32 @@ button.link {
   .share-title {
     padding-bottom: var(--s1);
     font-size: 0.875rem;
+  }
+
+  /* The watched player draws the same header in Chat and in the open call,
+     including beside other streams. Give its publisher and quality the full
+     text column, and start the received stats below them (#2608). */
+  .call-share > .share-view:not(.own, .stream-tile) .share-title {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: start;
+    row-gap: 0;
+  }
+
+  .call-share > .share-view:not(.own, .stream-tile) .share-readout {
+    grid-column: 2;
+    min-width: 0;
+  }
+
+  .call-share > .share-view:not(.own, .stream-tile) .share-title :is(.share-words, .share-readout, .live-name > :first-child) {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+  }
+
+  /* Let the badges and quality follow the last line of a long name. */
+  .call-share > .share-view:not(.own, .stream-tile) .share-title .live-name {
+    display: inline;
   }
 
   .share-controls {

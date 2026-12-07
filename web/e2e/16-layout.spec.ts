@@ -65,41 +65,108 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
   }
 });
 
-// Issue #2608: use the open watch view's header and shipped CSS with a fixed
-// quality and readout so this layout check needs no LiveKit or decoded frames.
-for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.width === 390 || viewport.width === 360)) {
-  test(`P2608 the watched stream header fits at ${size}`, async ({ meet, world }) => {
-    const { page } = await meet(options);
-    await page.goto(world.appUrl);
-    await page.evaluate(() => {
-      const stage = document.createElement('div');
-      stage.className = 'stage';
-      stage.innerHTML = `
-        <div class="call-view call-single-share"><div class="call-grid"><div class="call-share">
-          <section aria-label="Shared screen" class="share-view">
-            <p class="share-title">
-              <svg aria-hidden="true" width="16" height="16"></svg>
-              <span class="share-words"><span class="live-name"><span>alice · </span><span class="live-badge">LIVE</span></span> <span class="watching-badge">Watching</span> · Source · 60 fps · with sound</span>
-              <span class="share-readout" role="status" aria-label="Share quality"><span>3840×2160 · 60 fps · 0.0% lost · 12.0 Mbps</span></span>
-            </p>
-            <div class="share-frame"></div>
-          </section>
-        </div></div></div>`;
-      document.body.append(stage);
-    });
+// Issue #2608: use the watch layouts and shipped CSS with a fixed quality and
+// readout so the check needs no LiveKit or decoded frames. The phone's real
+// Voice stage height cap, call header and switcher exercise the P2187 fit.
+for (const [width, height] of [[360, 640], [360, 740], [390, 844]] as const) {
+  test(`P2608 the watched stream header fits at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    for (const layout of ['chat', 'single share', 'single share with a long name', 'multiple streams'] as const) {
+      await test.step(layout, async () => {
+        await page.goto(world.appUrl);
+        await page.evaluate((layout) => {
+          const chat = layout === 'chat';
+          const single = layout === 'single share' || layout === 'single share with a long name';
+          const publisher = layout === 'single share' ? 'alice' : 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
+          const lobby = document.createElement('div');
+          lobby.className = `lobby phone ${chat ? 'view-chat' : 'view-voice'}`;
+          lobby.innerHTML = `
+            <div class="areas"><div class="centre"><div class="stage">
+              <section class="${chat ? 'call-stage' : 'call-view'}${chat || single ? ' call-single-share' : ''}">
+                ${chat ? '' : `
+                  <div class="call-head">
+                    <div class="call-heading">
+                      <p class="call-title"><svg class="icon" aria-hidden="true" width="24" height="24"></svg>Video</p>
+                      <p class="call-context"><span class="call-channel">#voice-room</span> <span>Sharing: ${publisher}</span></p>
+                    </div>
+                    <div class="call-controls"><button>Back to grid</button><button class="call-layout">Compact</button></div>
+                  </div>
+                  <label class="call-state">Watching ${publisher}'s screen
+                    <select><option>${publisher}</option>${single ? '' : '<option>Carol</option>'}</select>
+                  </label>`}
+                <ul class="${chat ? 'call-pass' : 'call-grid focus'}">
+                  <li class="call-share main">
+                    <section aria-label="Shared screen" class="share-view">
+                      <p class="share-title">
+                        <svg class="icon" aria-hidden="true" width="24" height="24"></svg>
+                        <span class="share-words"><span class="live-name"><span>${publisher} · </span><span class="live-badge">LIVE</span></span> <span class="watching-badge">Watching</span> · Source · 60 fps · with sound</span>
+                        <span class="share-readout" role="status" aria-label="Share quality"><span>3840×2160 · 60 fps · 0.0% lost · 12.0 Mbps</span></span>
+                      </p>
+                      <div class="share-frame"><video muted></video></div>
+                      <div class="share-controls">
+                        <button aria-label="Mute share"><svg class="icon" width="24" height="24"></svg></button>
+                        <label class="volume"><span class="label">Share volume</span><input type="range"></label>
+                        <button aria-label="Full screen"><svg class="icon" width="24" height="24"></svg></button>
+                        <button class="stop"><svg class="icon" width="24" height="24"></svg><span class="label">Stop watching</span></button>
+                      </div>
+                    </section>
+                  </li>
+                  ${layout === 'multiple streams' ? '<li class="call-share in-strip"><section class="share-view stream-tile"><p class="share-title">Carol · LIVE</p><button>Watch</button></section></li>' : ''}
+                </ul>
+              </section>
+            </div><div class="conversation"></div></div></div>`;
+          document.querySelector('#root')?.replaceWith(lobby);
+        }, layout);
 
-    const title = page.getByRole('region', { name: 'Shared screen' }).locator('.share-title');
-    for (const [label, part] of [
-      ['publisher', title.locator('.live-name > :first-child')],
-      ['stream title', title.locator('.share-words')],
-      ['received quality', title.getByRole('status', { name: 'Share quality' })],
-      ['whole header', title],
-    ] as const) {
-      await expect(part).toBeVisible();
-      const { scrollWidth, clientWidth } = await part.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }));
-      expect.soft(scrollWidth, `${label} at ${size}`).toBeLessThanOrEqual(clientWidth);
+        const view = page.getByRole('region', { name: 'Shared screen' });
+        const title = view.locator('.share-title');
+        for (const [label, part] of [
+          ['publisher', title.locator('.live-name > :first-child')],
+          ['stream title', title.locator('.share-words')],
+          ['received quality', title.getByRole('status', { name: 'Share quality' })],
+          ['whole header', title],
+        ] as const) {
+          await expect(part).toBeVisible();
+          const { scrollWidth, clientWidth, textFits } = await part.evaluate((el) => {
+            const header = el.closest('.share-title')?.getBoundingClientRect();
+            if (header === undefined) throw new Error('missing stream header');
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            // The publisher flows inline on a phone, so its clientWidth can be zero.
+            const textFits = [...range.getClientRects()].every((rect) => rect.left >= header.left - 1 && rect.right <= header.right + 1);
+            return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, textFits };
+          });
+          expect.soft(scrollWidth, `${layout}: ${label} has no horizontal overflow`).toBeLessThanOrEqual(clientWidth);
+          expect.soft(textFits, `${layout}: ${label} text fits inside the header`).toBe(true);
+        }
+        if (layout === 'single share' || layout === 'single share with a long name') {
+          const fit = await view.evaluate((share) => {
+            const call = share.closest('.call-view');
+            const frame = share.querySelector('.share-frame');
+            const controls = share.querySelector('.share-controls');
+            if (call === null || frame === null || controls === null) throw new Error('missing call layout');
+            const picture = frame.getBoundingClientRect();
+            const overlay = controls.getBoundingClientRect();
+            return {
+              overflow: call.scrollHeight - call.clientHeight,
+              pictureHeight: picture.height,
+              floor: 6 * parseFloat(getComputedStyle(document.documentElement).fontSize),
+              pictureBottom: picture.bottom,
+              callBottom: call.getBoundingClientRect().bottom,
+              overlayTop: overlay.top,
+              pictureTop: picture.top,
+            };
+          });
+          expect.soft(fit.overflow, 'the call view needs no scrolling').toBeLessThanOrEqual(1);
+          if (layout === 'single share') {
+            expect.soft(fit.pictureHeight, 'the picture keeps its 6rem floor with room for it').toBeGreaterThanOrEqual(fit.floor - 1);
+          }
+          expect.soft(fit.pictureBottom, 'the picture is inside the call').toBeLessThanOrEqual(fit.callBottom);
+          expect.soft(fit.overlayTop, 'the controls fit over the picture').toBeGreaterThanOrEqual(fit.pictureTop);
+        }
+        await expectFits(page, layout);
+      });
     }
-    await expectFits(page, `watched stream at ${size}`);
   });
 }
 
