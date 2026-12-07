@@ -73,6 +73,13 @@ func (s *Server) routeTable() []route {
 		// Renaming (issue #441): operators rename anyone, a person themselves
 		// (checked in the handler).
 		rt("PUT /v1/principals/{id}/name", accessOperatorOrSelf, hf(s.handleRenamePrincipal)),
+		// Avatars (issue #2596, docs/design/avatars.md §3.5): a person sets
+		// their own; they, or a holder of manage_members (owner-protected),
+		// remove it (checked in the handlers); anyone who may learn the name
+		// fetches it. Agents are refused all three, guests the two writes.
+		rt("PUT /v1/principals/{id}/avatar", accessOperatorOrSelf, s.avatarRoute(s.membersOnly(hf(s.handlePutAvatar)))),
+		rt("DELETE /v1/principals/{id}/avatar", accessOperatorOrSelf, s.avatarRoute(s.membersOnly(hf(s.handleDeleteAvatar)))),
+		rt("GET /v1/principals/{id}/avatar", accessAuthenticated, s.avatarRoute(hf(s.handleGetAvatar))),
 		// Role and owner-mark administration (issue #790, ADR-010 §6).
 		rt("PUT /v1/principals/{id}/role", accessOwner, hf(s.handleSetRole)),
 		rt("POST /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessage)),
