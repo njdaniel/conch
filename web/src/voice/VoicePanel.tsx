@@ -621,8 +621,8 @@ export function VoicePanel({
   const dest = viewed === null ? null : <span className="dest">in #{viewed}</span>;
   // Share screen stays available while other people share; only the six-stream
   // cap can refuse a new claim now (voice-multi-share.md §5.1, #1509). The
-  // Source at 60 fps caution sits by the controls before a share (#2591).
-  // The full sharing notes are in Voice options (#600).
+  // Source at 60 fps caution describes the button and sits by the controls
+  // when there's room (#2591). The full sharing notes are in Voice options (#600).
   const { features } = voice;
   // A viewer is listen only from the first frame. Use the join's viewer flag
   // for the row's status and help before the grant confirms it (#2210).
@@ -669,7 +669,11 @@ export function VoicePanel({
               </p>
               {/* Not in voice, "Microphone off" is the hint below, said once. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
-              {shareCaution === null ? null : <p id={shareCautionId} className="hint" role="note">{shareCaution}</p>}
+              {/* While watching, the referenced description takes no room
+                  from the picture and composer. */}
+              {shareCaution === null ? null : (
+                <p id={shareCautionId} className="hint share-caution" role="note" hidden={state.watched.size > 0}>{shareCaution}</p>
+              )}
             </div>
           )}
 

@@ -5674,6 +5674,12 @@ button.link {
    row fills the window and the log takes what is left, never less than 12rem,
    so it still scrolls and loads older messages as before. */
 @media (max-height: 560px) {
+  /* Keep the 4K60 caution in Share screen's description without adding
+     a row to the dock in a short window. */
+  .voice .share-caution {
+    display: none;
+  }
+
   .lobby {
     height: auto;
     min-height: calc(100vh - var(--notice-h, 0px));
