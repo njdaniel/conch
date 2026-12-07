@@ -5214,9 +5214,11 @@ button.link {
     font-size: 0.875rem;
   }
 
-  /* Keep the watched player's header to one line in Chat and Voice so the
-     picture keeps its room. Voice diagnostics has the received stats (#2608). */
-  .call-share > .watched-share {
+  /* Keep the expanded player's header to one line in Chat and Voice so the
+     picture keeps its room. Compact has no header and keeps its badge,
+     thumbnail and controls columns. Voice diagnostics has the received
+     stats (#2608). */
+  .call-share > .watched-share:has(> .share-title) {
     grid-template-columns: minmax(0, 1fr);
   }
 

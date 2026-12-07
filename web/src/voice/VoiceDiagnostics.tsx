@@ -72,7 +72,7 @@ function VoiceDiagnosticsReadout({ client, participants = [], sharing, watched, 
               return (
                 <li key={principal}>
                   {name} · Received {metric(share?.receivedFps, ' fps')} · Rendered {metric(share?.renderedFps, ' fps')} · Playback freezes {metric(share?.freezes, '', 0)} · Resolution {share?.size ?? '—'}
-                  {phone && !desktop ? <> · Bitrate {metric(share?.bitrateMbps, ' Mbps')}</> : null}
+                  {phone && !desktop ? <> · Bitrate {metric(share?.bitrateMbps, ' Mbps')} · Packet loss {metric(share?.lossPercent, '%')}</> : null}
                 </li>
               );
             })}

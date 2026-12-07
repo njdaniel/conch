@@ -68,8 +68,8 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
 });
 
 // Issue #2608: load the rendered call and player with the shipped stylesheet.
-// Fixed incoming stats and track state keep the P2187 hit test independent of
-// LiveKit, decoded frames and the system's picture-in-picture window.
+// Fixed incoming stats and track state keep the expanded and Compact tap
+// tests independent of LiveKit, decoded frames and the system's PiP window.
 test.describe('P2608 the phone watching header', () => {
   let playerScript: string;
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
@@ -101,9 +101,17 @@ test.describe('P2608 the phone watching header', () => {
           },
         });
       });
-      // Keep the controls visible while both taps are tested.
+      // Keep the overlay visible while its controls are tested.
       await page.clock.install({ time: 0 });
       await page.clock.pauseAt(1000);
+
+      const tapPopOut = async (view: Locator) => {
+        const pop = await view.getByRole('button', { name: 'Pop out' }).boundingBox();
+        if (pop === null) throw new Error('Missing Pop out button');
+        // Tap the center without auto-scrolling the picture or control row.
+        await page.touchscreen.tap(pop.x + pop.width / 2, pop.y + pop.height / 2);
+        await expect(view.getByRole('button', { name: 'Return to stage', pressed: true })).toBeVisible();
+      };
 
       for (const [layout, name] of [['chat', longName], ['voice', 'alice'], ['voice', longName], ['multiple', longName]] as const) {
         await test.step(`${layout}: ${name}`, async () => {
@@ -165,11 +173,7 @@ test.describe('P2608 the phone watching header', () => {
               await expect(overlay).toHaveCSS('opacity', '1');
               await expect(overlay).toHaveCSS('pointer-events', 'auto');
 
-              const popOut = view.getByRole('button', { name: 'Pop out' });
-              const pop = await popOut.boundingBox();
-              if (pop === null) throw new Error('Missing Pop out button');
-              await page.touchscreen.tap(pop.x + pop.width / 2, pop.y + pop.height / 2);
-              await expect(view.getByRole('button', { name: 'Return to stage', pressed: true })).toBeVisible();
+              await tapPopOut(view);
 
               // Focus spans the picture, including the region behind the overlay.
               // Tap its exposed upper left, as in the P2187 hit-target test.
@@ -186,6 +190,21 @@ test.describe('P2608 the phone watching header', () => {
           await expectFits(page, layout);
         });
       }
+
+      await test.step('Compact keeps the LIVE column, thumbnail and Pop out', async () => {
+        const url = new URL(world.appUrl);
+        url.search = new URLSearchParams({ layout: 'voice', publisher: longName }).toString();
+        await page.goto(url.toString());
+        await page.getByRole('button', { name: 'Compact', exact: true }).tap();
+
+        const view = page.getByRole('region', { name: 'Shared screen' });
+        const live = view.getByText('LIVE', { exact: true });
+        await expect(live).toBeVisible();
+        expect.soft(await live.evaluate((el) => el.clientWidth), 'the LIVE column fits its badge').toBeGreaterThanOrEqual(await live.evaluate((el) => el.scrollWidth));
+        // Main gives the thumbnail a 6rem track at these viewport widths.
+        await expect(view.locator('.share-frame')).toHaveCSS('width', '96px');
+        await tapPopOut(view);
+      });
     });
   }
 });
