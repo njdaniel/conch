@@ -266,6 +266,45 @@ for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width:
   });
 }
 
+test('P2606 at 390×844 Escape closes Voice options and restores its button', async ({ meet, secrets, world }) => {
+  const channel = `p2606-${String(Date.now())}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-me`);
+  secrets.push(me.token);
+  const { page } = await meet(phoneSizes[2][1]);
+  await servePresence(page, world, me.token, channel, []);
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice' });
+    await voice.getByRole('button', { name: 'Join voice' }).click();
+    const toggle = voice.getByRole('button', { name: 'Voice options' });
+    await toggle.click();
+    const options = page.getByRole('dialog', { name: 'Voice options' });
+    await expect(options).toBeVisible();
+    await expect(options.getByRole('button', { name: 'Close' })).toBeFocused();
+    const toggleReached = await toggle.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return at !== null && (at === el || el.contains(at));
+    });
+    expect(toggleReached, 'the sheet covers its toggle; Close and Escape are the ways out').toBe(false);
+    await page.keyboard.press('Escape');
+    await expect(options).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(toggle).toBeFocused();
+  } finally {
+    release();
+  }
+});
+
 // Measure the text's own lines: a badge can be centred on a wrapped name.
 function publisherNameLayout(name: Locator) {
   return name.evaluate((el) => {
