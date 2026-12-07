@@ -189,10 +189,14 @@ export const testBuildNextStep = (server: string | null): string =>
 // app does not know, so a hostile server could claim any version and lead
 // the person to its own page offering a fake installer. A clean release tag
 // deep-links that release; anything else opens the releases list.
-const releaseTag = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.]*)?$/u;
+// Mirror downloadTag and the development build exclusions in
+// internal/server/download.go. v0.0.0-dev is buildinfo.Unknown.
+const releaseTag = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/u;
 const releasesRoot = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
 export const releasesPage = (server: string | null): string =>
-  server !== null && releaseTag.test(server) ? `${releasesRoot}/tag/${server}` : releasesRoot;
+  server !== null && server !== 'v0.0.0-dev' && !server.endsWith('-dirty') && releaseTag.test(server)
+    ? `${releasesRoot}/tag/${server}`
+    : releasesRoot;
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;

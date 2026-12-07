@@ -525,7 +525,6 @@ export class ProfilesService {
     return {
       state: this.#verdict?.state ?? 'none',
       server: this.#verdict?.server ?? null,
-      ...(this.#verdict?.downloadPage ? { downloadPage: true } : {}),
       desktop: this.#deps.desktopVersion,
       override: this.#deps.compat.override,
       invalid: this.#invalid,

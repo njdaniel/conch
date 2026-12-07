@@ -618,16 +618,16 @@ describe('server compatibility (issue #946)', () => {
   });
 
   it.each([
-    // The link stays on GitHub even when the server has a download page
-    // (#2594 security review): a paused server's own page is not trusted.
-    [undefined, 'https://github.com/njdaniel/conch/releases/tag/v9.9.9'],
-    [true, 'https://github.com/njdaniel/conch/releases/tag/v9.9.9'],
-  ])('puts both versions and the update link on the paused server row (download page %s)', async (downloadPage, href) => {
+    // The paused row always links to GitHub (#2594 security review).
+    ['v9.9.9', 'https://github.com/njdaniel/conch/releases/tag/v9.9.9'],
+    ['v0.0.0-dev', 'https://github.com/njdaniel/conch/releases'],
+    ['v1.2.3-dirty', 'https://github.com/njdaniel/conch/releases'],
+  ])('puts both versions and the update link on the paused server row (%s)', async (server, href) => {
     const restore = vi.fn(() => Promise.resolve({ ok: false as const, kind: 'unauthorized' as const, status: 401 }));
-    install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server: 'v9.9.9', desktop: '1.2.3', downloadPage })), restore });
+    install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server, desktop: '1.2.3' })), restore });
     render(<DesktopShell>{child}</DesktopShell>);
     const row = within(await screen.findByRole('listitem'));
-    expect(row.getByRole('alert').textContent).toBe('This app (1.2.3) hasn’t been tested with this server version (v9.9.9).');
+    expect(row.getByRole('alert').textContent).toBe(`This app (1.2.3) hasn’t been tested with this server version (${server}).`);
     const update = row.getByRole('link', { name: 'Get the app release that matches this server' });
     expect(update.getAttribute('href')).toBe(href);
     expect(update.getAttribute('target')).toBe('_blank');

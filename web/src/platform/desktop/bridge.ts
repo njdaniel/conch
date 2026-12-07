@@ -117,8 +117,6 @@ export interface CompatView {
   // The server's version as /healthz named it; null when it named none or
   // something that is not a version.
   readonly server: string | null;
-  // A paused server advertises its download page in /healthz.
-  readonly downloadPage?: boolean;
   // This app's own version.
   readonly desktop: string;
   // The development flag is in force: a persistent warning, in any state.

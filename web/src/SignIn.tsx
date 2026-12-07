@@ -400,8 +400,9 @@ export function SignIn({
           </form>
         </section>
       </details>
-      {platform.name === 'browser' ? <a className="get-app-link" href={downloadPagePath}>Get the app</a> : null}
-      <ServerVersion className="hint" />
+      <ServerVersion className="hint" beforeVersion={({ downloadPage }) =>
+        platform.name === 'browser' && downloadPage ? <a className="get-app-link" href={downloadPagePath}>Get the app</a> : null
+      } />
     </main>
   );
 }

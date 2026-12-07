@@ -210,9 +210,9 @@ export function prober(log: MainLog): (origin: string) => Promise<ProbeResult> {
 
 // healthReader asks an address what /healthz says of its release, with no
 // credential, through the same client (so the same trust and redirect rules):
-// the version it names and whether it advertises a download page. A different
-// document answered, but named no version; no answer at all, or any status but 200, is
-// not an answer. Strict (the sweep of #2217, which opens an older build's
+// the version it names. A different document counts as an answer with no
+// version. An absent response or a status other than 200 is no answer.
+// Strict (the sweep of #2217, which opens an older build's
 // saved sign-in only for a server that answers): only the health document is
 // an answer, and anything else at 200 is not.
 export function healthReader(options: { readonly strict?: boolean } = {}): (origin: string) => Promise<HealthResult> {
@@ -226,7 +226,7 @@ export function healthReader(options: { readonly strict?: boolean } = {}): (orig
     if (exchange.kind !== 'answer' || exchange.status !== 200) return { kind: 'unreachable' };
     // The health operation has already validated the response against schema.Health.
     const body = exchange.body as Health;
-    return { kind: 'answered', version: body.version, ...(body.download_page ? { downloadPage: true } : {}) };
+    return { kind: 'answered', version: body.version };
   };
 }
 
