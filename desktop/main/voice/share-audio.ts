@@ -29,9 +29,14 @@
 // application only as a name main checks against the helper's list.
 //
 // What it keeps:
-//  - the switch (CONCH_LINUX_SHARE_AUDIO=1 on Linux) is read by main once, at
-//    startup, and given to this module; with it off no instance is made, the
-//    view says nothing of sound and no IPC function answers;
+//  - the switch is read by main once, at startup, and given to this module:
+//    on Linux share sound is on unless CONCH_LINUX_SHARE_AUDIO=0 (issue #2554,
+//    Nick, 2026-12-05). With it off no instance is made, the view says
+//    nothing of sound and no IPC function answers. On does not mean the whole
+//    computer: a window share still starts with one selected application's
+//    sound only, and with no sound until one is matched or chosen (with an
+//    untitled portal pick the fallback can select a different app than the
+//    shared window's);
 //  - a request is bound to the live share of the document that asked: a
 //    capture main itself granted (display-capture.ts answered the portal's
 //    pick, captureGranted) while this companion was held, in this document. A
@@ -97,12 +102,14 @@ import type { Companion, RemoveReason, ShareRef } from './companion.ts';
 type EndReason = RemoveReason | 'unused' | 'page' | 'page share end' | 'presence share end' | 'leave';
 import { COMPANION_PASS_MS } from './companion.ts';
 
-// The one switch, read by main alone: the exact value "1", on Linux. Never the
-// renderer's, never a profile's, never an argument.
+// The one switch, read by main alone, on Linux only. Share sound is on by
+// default (issue #2554, Nick, 2026-12-05); the exact value "0" is the opt-out
+// and every other value (unset, empty, "1", anything else) leaves it on.
+// Never the renderer's, never a profile's, never an argument.
 export const SHARE_AUDIO_FLAG = 'CONCH_LINUX_SHARE_AUDIO';
 
 export function linuxShareAudioEnabled(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
-  return platform === 'linux' && env[SHARE_AUDIO_FLAG] === '1';
+  return platform === 'linux' && env[SHARE_AUDIO_FLAG] !== '0';
 }
 
 // The name this app's own audio streams carry (the registered application
