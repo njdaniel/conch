@@ -121,6 +121,9 @@ func TestHealthzOK(t *testing.T) {
 	if h.DB != schema.HealthOK {
 		t.Errorf("db = %q, want %q", h.DB, schema.HealthOK)
 	}
+	if !h.DownloadPage {
+		t.Error("health response did not advertise the public download page")
+	}
 }
 
 // TestHealthzVoice: /healthz says what the presence poller knows of LiveKit,

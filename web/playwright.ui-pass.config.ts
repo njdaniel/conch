@@ -1,10 +1,11 @@
 // The UI pass's capture run (.claude/skills/ui-pass): not a test suite. It
-// drives the real client through a flow's states against the e2e world and a
-// real LiveKit, and screenshots each person at each state. It never runs in
+// drives the real client through a flow's states against the e2e world, with
+// a real LiveKit for voice, and screenshots each state. It never runs in
 // CI: the default config matches *.spec.ts only, and these files are *.ui.ts.
 //
 //   cd web && npx playwright test -c playwright.ui-pass.config.ts
 //   CONCH_UI_FLOWS=talk,stream (default)  CONCH_UI_OUT=<dir> (default test-results-ui/shots)
+//   CONCH_UI_FLOWS=get-conch captures the public download and sign-in pages.
 import { defineConfig } from '@playwright/test';
 import base from './playwright.config';
 
