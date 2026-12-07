@@ -17,7 +17,7 @@
 //  - the screen itself: Chromium's fake screen, from the launch flags the test
 //    gives the Chromium it starts. There is no portal in CI.
 // This file only wires those together and reports what the room holds.
-import { Room as LiveKitRoom } from 'livekit-client';
+import { Room as LiveKitRoom, Track } from 'livekit-client';
 import { claimVoiceShare, restore, stopVoiceShare } from '../../../../web/src/api';
 import type { CompanionEndReason, CompanionGrantResult } from '../../../../web/src/platform/desktop/bridge';
 import type { BridgeReply, BridgeRequest } from '../../../../web/src/platform/desktop/bridge';
@@ -43,6 +43,19 @@ export interface PublicationFact {
   readonly source: string;
   readonly kind: string;
   readonly subscribed: boolean;
+}
+
+export interface PageFacts {
+  readonly phase: string;
+  readonly companion: boolean;
+  readonly share: string;
+  readonly watched: number[];
+  readonly why: string | null;
+  readonly captures: number;
+  readonly rooms: number;
+  readonly roomState: string | null;
+  readonly publications: PublicationFact[];
+  readonly publishedScreen: { readonly constraints: MediaTrackConstraints; readonly topFrameRate: number | null } | null;
 }
 
 declare global {
@@ -242,18 +255,10 @@ class CompanionPage {
     return { video, audio };
   }
 
-  facts(): {
-    readonly phase: string;
-    readonly companion: boolean;
-    readonly share: string;
-    readonly watched: number[];
-    readonly why: string | null;
-    readonly captures: number;
-    readonly rooms: number;
-    readonly roomState: string | null;
-    readonly publications: PublicationFact[];
-  } {
+  facts(): PageFacts {
     const s = client.snapshot();
+    const room = rooms.at(-1);
+    const screen = room?.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
     return {
       phase: s.phase,
       companion: s.companion,
@@ -262,8 +267,13 @@ class CompanionPage {
       why: s.why,
       captures,
       rooms: rooms.length,
-      roomState: rooms.at(-1)?.state ?? null,
+      roomState: room?.state ?? null,
       publications: publications(),
+      publishedScreen: screen === undefined ? null : {
+        constraints: screen.mediaStreamTrack.getConstraints(),
+        // LiveKit orders simulcast encodings from smallest to largest.
+        topFrameRate: screen.sender?.getParameters().encodings.at(-1)?.maxFramerate ?? null,
+      },
     };
   }
 }

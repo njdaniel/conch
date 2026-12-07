@@ -240,7 +240,7 @@ export function ShareSoundSource({ sound }: { readonly sound: ShareSoundUi }) {
 }
 
 // ShareButton is Share, or Stop sharing while a share is starting, live or
-// resuming. It is disabled with its reason, which the notes say.
+// resuming. The notes give its disabled reason or the Source at 60 fps caution.
 export function ShareButton({ companion, joined, reason }: { readonly companion: Companion; readonly joined: string | null; readonly reason: string | null }) {
   const { client, state } = companion;
   const share = state.share;
@@ -260,11 +260,13 @@ export function ShareButton({ companion, joined, reason }: { readonly companion:
       </button>
     );
   }
+  const caution = cautionFor(companionQuality(state.shareQuality, state.shareQualityV3));
+  const description = reason === null ? (caution === null ? undefined : cautionId) : shareDescription;
   return (
     <button
       type="button"
       disabled={reason !== null || joined === null}
-      aria-describedby={reason === null ? undefined : shareDescription}
+      aria-describedby={description}
       onClick={() => {
         if (joined !== null) client.startCompanionShare(joined);
       }}

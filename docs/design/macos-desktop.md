@@ -309,7 +309,7 @@ This is the Linux decision in its macOS form. On Linux the screen-cast portal's 
 
 **If the experimental option does not work** in the pinned Electron (ME9), the alternative is `desktopCapturer.getSources` with a chooser main builds, which needs the Screen Recording permission and shows main every window title. That is a real decision, not a silent fallback: it comes back to the principal with ME9's receipt.
 
-Quality, the rotation rule and the stop rules are the shared ones: 720p30 by default and 1080p30, nothing unmeasured; the share ends on a room renewal and says so; a stop names its claim ([linux-desktop.md §8, §9](linux-desktop.md)). Source closed, minimised, a full-screen Space, a second display unplugged and protected content are capture-side facts for ME9, with "unsupported" as an allowed answer.
+The desktop shares the quality choices, including the Source at 60 fps default, described in [linux-desktop.md §8](linux-desktop.md). The share ends on a room renewal and says so, and a stop names its claim ([linux-desktop.md §9](linux-desktop.md)). Source closed, minimised, a full-screen Space, a second display unplugged and protected content are capture-side facts for ME9, with "unsupported" as an allowed answer.
 
 ### 8.2 The sound
 

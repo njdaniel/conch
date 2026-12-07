@@ -161,8 +161,8 @@ recorded 20-minute physical acceptance run in [#2055](https://github.com/njdanie
    capture on the COSMIC machine and Android Chrome as the viewer. Uncheck
    **Share with sound** for this video check (it is on by default since
    #2554). Share a test window with visible continuous motion and an
-   elapsed clock. Start from the build's default quality and record its
-   resolution, rate and mode.
+   elapsed clock. Start from the build's default quality (Source at 60 fps
+   as of #2591) and record its resolution, rate and mode.
 2. Watch continuously on the phone for 20 minutes, keeping it foreground
    and awake. Open **Voice diagnostics** on both ends. At start, minutes
    5/10/15/20 and any symptom, check whether the desktop preview and phone

@@ -92,58 +92,63 @@ test.describe('the share quality chooser', () => {
       await joinVoice(a, 'Join voice');
       const button = opener(a.page);
       await expect(button).toHaveAttribute('aria-haspopup', 'menu');
-      // Enter opens at the checked resolution, 1080p. The expanded resolutions
+      // Enter opens at the checked resolution, Source. The expanded resolutions
       // are in size order before Source. Escape returns focus to the button.
       await button.focus();
       await a.page.keyboard.press('Enter');
       await expect(button).toHaveAttribute('aria-expanded', 'true');
       const menu = voice(a.page).getByRole('menu', { name: 'Share quality' });
-      await expect(menu.getByRole('menuitemradio', { name: /^1080p/ })).toBeFocused();
-      await a.page.keyboard.press('ArrowDown');
-      await expect(menu.getByRole('menuitemradio', { name: /^1440p/ })).toBeFocused();
-      await a.page.keyboard.press('ArrowDown');
       await expect(menu.getByRole('menuitemradio', { name: /^Source/ })).toBeFocused();
+      await expect(menu.getByRole('note')).toContainText("Many computers and browsers can't encode that and will send less");
+      await a.page.keyboard.press('ArrowUp');
+      await expect(menu.getByRole('menuitemradio', { name: /^1440p/ })).toBeFocused();
+      await a.page.keyboard.press('ArrowUp');
+      await expect(menu.getByRole('menuitemradio', { name: /^1080p/ })).toBeFocused();
       await a.page.keyboard.press('Space');
-      await expect(menu.getByRole('menuitemradio', { name: /^Source/ })).toHaveAttribute('aria-checked', 'true');
+      await expect(menu.getByRole('menuitemradio', { name: /^1080p/ })).toHaveAttribute('aria-checked', 'true');
       // Estimates are labelled as such.
       await expect(menu.getByRole('menuitemradio', { name: /^Source/ })).toContainText(/about \d+ Mbps up \(estimate\)/);
       await a.page.keyboard.press('Escape');
       await expect(button).toHaveAttribute('aria-expanded', 'false');
       await expect(button).toBeFocused();
-      // By mouse: 60 fps, and the caution that Source at 60 earns.
+      // By mouse: choose 30 fps.
       await button.click();
-      await menu.getByRole('menuitemradio', { name: '60 fps' }).click();
-      await expect(menu).toContainText("Many computers and browsers can't encode that and will send less");
+      await menu.getByRole('menuitemradio', { name: '30 fps' }).click();
       await a.page.keyboard.press('Escape');
       // The Voice options selects show the same choice.
       await voice(a.page).getByRole('button', { name: 'Voice options' }).click();
-      await expect(voice(a.page).getByLabel('Share resolution')).toHaveValue('source');
-      await expect(voice(a.page).getByLabel('Share frame rate')).toHaveValue('60');
+      await expect(voice(a.page).getByLabel('Share resolution')).toHaveValue('1080p');
+      await expect(voice(a.page).getByLabel('Share frame rate')).toHaveValue('30');
 
       await a.page.reload();
       await openChannel(a.page, vw.channel);
       await joinVoice(a, 'Join voice');
       await voice(a.page).getByRole('button', { name: 'Voice options' }).click();
-      await expect(voice(a.page).getByLabel('Share resolution')).toHaveValue('source');
-      await expect(voice(a.page).getByLabel('Share frame rate')).toHaveValue('60');
+      await expect(voice(a.page).getByLabel('Share resolution')).toHaveValue('1080p');
+      await expect(voice(a.page).getByLabel('Share frame rate')).toHaveValue('30');
 
       // Share screen alone shares at once, declaring the remembered choice.
       await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
-      expect(bodiesOf(a.page)[0]).toBe(qualityBody('source', 60));
+      expect(bodiesOf(a.page)[0]).toBe(qualityBody('1080p', 30));
       await stopAndWait(a);
     } finally {
       await a.close();
     }
   });
 
-  test('a browser with no stored choice declares 1080p at 30 fps, as before', async ({ browser }) => {
+  test('a browser with no stored choice shows the 4K60 caution and declares Source at 60 fps', async ({ browser }) => {
     const a = await person(browser, 'alice');
     try {
       await joinVoice(a, 'Join voice');
-      await voice(a.page).getByRole('button', { name: 'Share screen' }).click();
+      const strip = voice(a.page);
+      const share = strip.getByRole('button', { name: 'Share screen' });
+      const caution = /Source at 60 fps is 4K at 60 on a large screen\./;
+      await expect(strip.getByRole('note').filter({ hasText: caution })).toBeVisible();
+      await expect(share).toHaveAccessibleDescription(caution);
+      await share.click();
       await expect(voice(a.page)).toContainText('You are sharing your screen with sound.', { timeout: 30_000 });
-      expect(bodiesOf(a.page)).toEqual([qualityBody('1080p', 30), qualityBody('1080p', 30)]);
+      expect(bodiesOf(a.page)).toEqual([qualityBody('source', 60), qualityBody('source', 60)]);
       await stopAndWait(a);
     } finally {
       await a.close();
