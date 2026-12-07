@@ -114,16 +114,24 @@ test.describe('P2608 the watching header', () => {
       [title.getByText('LIVE', { exact: true }), 'LIVE'], [title.getByText('Watching', { exact: true }), 'Watching'],
     ] as const) {
       await expectWhole(part, what);
-      await expectInsidePlayer(part);
+      await expectInsideTile(part);
     }
 
-    const pillGap = await title.evaluate((el) => {
+    const pills = await title.evaluate((el) => {
       const live = el.querySelector('.live-badge');
       const watching = el.querySelector('.watching-badge');
       if (live === null || watching === null) throw new Error('Missing LIVE or Watching pill');
-      return watching.getBoundingClientRect().left - live.getBoundingClientRect().right;
+      const a = live.getBoundingClientRect();
+      const b = watching.getBoundingClientRect();
+      const sameLine = a.top < b.bottom && a.bottom > b.top;
+      return {
+        overlap: sameLine && a.left < b.right && a.right > b.left,
+        sameLine,
+        gap: b.left - a.right,
+      };
     });
-    expect(pillGap, 'LIVE and Watching stay separated').toBeGreaterThanOrEqual(3);
+    expect(pills.overlap, 'LIVE and Watching do not overlap').toBe(false);
+    if (pills.sameLine) expect(pills.gap, 'LIVE and Watching stay separated on one line').toBeGreaterThanOrEqual(3);
 
     const name = await publisher.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).textOverflow }));
     expect(name.client, 'the publisher retains visible room').toBeGreaterThan(0);
@@ -132,17 +140,19 @@ test.describe('P2608 the watching header', () => {
     expect(name.overflow).toBe('ellipsis');
   };
 
-  const expectInsidePlayer = async (part: Locator) => {
+  const expectInsideTile = async (part: Locator) => {
     const fit = await part.evaluate((el) => {
-      const player = el.closest('.share-view');
-      if (player === null) throw new Error('Missing watched player');
-      const outer = player.getBoundingClientRect();
+      const tile = el.closest('.call-share');
+      if (tile === null) throw new Error('Missing watched tile');
+      const container = getComputedStyle(tile).display === 'contents' ? el.closest('.share-view') : tile;
+      if (container === null) throw new Error('Missing watched player');
+      const outer = container.getBoundingClientRect();
       const inner = el.getBoundingClientRect();
       const fit = Math.min(inner.left - outer.left, outer.right - inner.right, inner.top - outer.top, outer.bottom - inner.bottom);
       const box = (rect: DOMRect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height });
       return { fit, outer: box(outer), inner: box(inner) };
     });
-    expect(fit.fit, `the header is inside the player: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
+    expect(fit.fit, `the header is inside its tile: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
   };
 
   const tapPopOut = async (view: Locator) => {
@@ -151,7 +161,7 @@ test.describe('P2608 the watching header', () => {
     await expect(view.getByRole('button', { name: 'Pop out', pressed: false })).toBeVisible();
   };
 
-  for (const [width, height] of [[390, 844], [360, 640]] as const) {
+  for (const [width, height] of [[390, 844], [360, 640], [320, 640]] as const) {
     test(`fits and leaves controls tappable at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
       const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       await page.addInitScript(() => {
@@ -216,9 +226,11 @@ test.describe('P2608 the watching header', () => {
       await expect(view.locator('..')).not.toHaveClass(/main/);
       await expectFits(page, `${String(width)} two-tile grid`);
 
-      await load(page, world, 'voice', 'alice');
+      await load(page, world, 'voice', 'alice', true);
       await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+      await page.getByRole('button', { name: 'Back to grid' }).tap();
       await expectPhoneHeader(view, 'whole');
+      await expect(view.locator('..')).not.toHaveClass(/main/);
       await expectFits(page, `${String(width)} normal publisher name`);
     });
   }
