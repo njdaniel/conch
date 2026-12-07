@@ -252,7 +252,7 @@ describe('the refusals, each in its own words', () => {
 });
 
 describe('the desktop quality choices', () => {
-  it('defaults to Source at 60 fps and shows the 4K60 caution beside the controls', () => {
+  it('defaults to Source at 60 fps with the 4K60 caution in the quality controls', () => {
     const t = fake();
     strip(t.companion);
     const resolution = screen.getByLabelText<HTMLSelectElement>('Resolution');
@@ -262,7 +262,8 @@ describe('the desktop quality choices', () => {
     expect(Array.from(frameRate.options).map((o) => o.value)).toEqual(['15', '30', '60']);
     expect(resolution.value).toBe('source');
     expect(frameRate.value).toBe('60');
-    expect(screen.getByRole('note').textContent).toBe(sourceSixtyNote);
+    expect(resolution.title).toBe(sourceSixtyNote);
+    expect(frameRate.title).toBe(sourceSixtyNote);
   });
 
   it.each([
@@ -335,21 +336,24 @@ describe('the desktop quality choices', () => {
     }
   });
 
-  it('shows the 4K60 caution for Source at 60 fps and for no other choice', () => {
-    for (const q of companionQualities) {
-      const view = strip(fake({ shareQuality: q }).companion);
-      const caution = screen.queryByRole('note');
-      const share = screen.getByRole('button', { name: 'Share screen' });
-      if (q.resolution === 'source' && q.frameRate === 60) {
-        expect(caution?.textContent).toBe(sourceSixtyNote);
-        expect(screen.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBe(share);
-        expect(screen.getByLabelText('Resolution').getAttribute('aria-describedby')).toBe(caution?.id);
-        expect(screen.getByLabelText('Frame rate').getAttribute('aria-describedby')).toBe(caution?.id);
-      } else {
-        expect(caution).toBeNull();
-        expect(share.hasAttribute('aria-describedby')).toBe(false);
-      }
-      view.unmount();
+  it.each(companionQualities)('describes Share screen and the quality controls at $resolution $frameRate only when needed', (shareQuality) => {
+    strip(fake({ shareQuality }).companion);
+    const warns = shareQuality.resolution === 'source' && shareQuality.frameRate === 60;
+    const description = warns ? sourceSixtyNote : /^$/;
+    const share = screen.getByRole('button', { name: 'Share screen', description });
+    const resolution = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Resolution', description });
+    const frameRate = screen.getByRole<HTMLSelectElement>('combobox', { name: 'Frame rate', description });
+
+    expect(screen.queryByRole('note')).toBeNull();
+    if (warns) {
+      const caution = screen.getByText(sourceSixtyNote);
+      // A hidden description contributes no box to the wrapping notes row.
+      expect(caution.hidden).toBe(true);
+      expect(share.getAttribute('aria-describedby')).toBe(caution.id);
+    } else {
+      expect(screen.queryByText(sourceSixtyNote)).toBeNull();
+      expect(resolution.title).toBe('');
+      expect(frameRate.title).toBe('');
     }
   });
 
