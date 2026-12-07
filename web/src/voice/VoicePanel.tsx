@@ -68,7 +68,7 @@ import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
 import { occupants, qualityLabel, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
-import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices, sourceSixtyNote } from './ShareQualityMenu';
+import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
 import { SelfShareView, ShareCaptureWarning, ShareReadout, ShareView } from './ShareView';
 import { previewed, previewMode, useDataSaver } from './previews';
 import { StreamPreview } from './StreamPreview';
@@ -190,7 +190,6 @@ export function VoicePanel({
 }) {
   const { state, snapshot, client } = voice;
   const stage = useContext(StageHost);
-  const shareCautionId = useId();
   const [hideNonVideo, setHideNonVideo] = useState(readHideNonVideo);
   const [focusShow, setFocusShow] = useState(false);
   const showVideoButton = useRef<HTMLButtonElement>(null);
@@ -623,16 +622,13 @@ export function VoicePanel({
   // on screen there is nowhere to name.
   const dest = viewed === null ? null : <span className="dest">in #{viewed}</span>;
   // Share screen stays available while other people share; only the six-stream
-  // cap can refuse a new claim now (voice-multi-share.md §5.1, #1509). The
-  // Source at 60 fps caution describes the button and sits by the controls
-  // when there's room (#2591). The full sharing notes are in Voice options (#600).
+  // cap can refuse a new claim now (voice-multi-share.md §5.1, #1509).
+  // The full sharing notes are in Voice options (#600).
   const { features } = voice;
   // A viewer is listen only from the first frame. Use the join's viewer flag
   // for the row's status and help before the grant confirms it (#2210).
   const listenOnly = state.viewer || state.listenOnly;
   const shareLine = !listenOnly && features.canShare && state.share.kind === 'idle';
-  const reserveShareCaution = inVoice && !strip && shareLine;
-  const showShareCaution = reserveShareCaution && cautionFor(state.shareQuality) !== null;
   const sharable = shareLine;
   // What About talking and sharing would show: the talk-key line, the sharing
   // line. With neither there is nothing to disclose, and no button.
@@ -673,13 +669,6 @@ export function VoicePanel({
               </p>
               {/* Not in voice, "Microphone off" is the hint below, said once. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
-              {/* Reserve the caution's space across quality choices so the
-                  controls and their menu anchor stay put (#2194). While
-                  watching or in a short window, the referenced description
-                  takes no room from the picture and composer. */}
-              {reserveShareCaution ? (
-                <p id={shareCautionId} className="hint share-caution" role="note" aria-hidden={showShareCaution ? undefined : true} hidden={state.watched.size > 0}>{sourceSixtyNote}</p>
-              ) : null}
             </div>
           )}
 
@@ -706,7 +695,7 @@ export function VoicePanel({
                   <span className="label">{state.deafened ? 'Undeafen' : 'Deafen'}</span>
                 </button>
                 {canCamera ? <CameraButton voice={voice} /> : null}
-                {state.viewer ? null : <ShareButton voice={voice} cautionId={showShareCaution ? shareCautionId : undefined} />}
+                {state.viewer ? null : <ShareButton voice={voice} />}
                 {state.viewing ? (
                   <button type="button" aria-pressed="true" onClick={() => { client.viewVideo(false); }}>
                     <Glyph name="camera" />
@@ -2084,7 +2073,6 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }:
           <p id="voice-share-estimate" className="hint">
             {resolutionWords[state.shareQuality.resolution]}: {estimateWords(state.shareQuality)}.
             {state.shareQuality.resolution === 'auto' ? ` ${autoNote}` : null}
-            {` ${cautionFor(state.shareQuality) ?? ''}`}
           </p>
           <p className="hint">{soundNote(features)}</p>
           <p className="hint">{ownPageNote}</p>
@@ -2098,16 +2086,21 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }:
 // sharing while a share is starting, live or resuming. Other people's streams
 // no longer disable it; only a disconnected phase does (voice-multi-share.md
 // §5.1, §7.1, issue #1509; the old one-sharer refusal was issue #591, F14).
-function ShareButton({ voice, cautionId }: { readonly voice: VoiceControl; readonly cautionId: string | undefined }) {
+function ShareButton({ voice }: { readonly voice: VoiceControl }) {
   const { state, client, features } = voice;
+  const cautionId = useId();
+  const caution = cautionFor(state.shareQuality);
   const share = state.share;
   if (state.listenOnly || !features.canShare || share.kind === 'stopping') return null;
   if (share.kind === 'idle') return (
     <span className="share-split">
-      <button type="button" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={cautionId}>
+      <button type="button" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={caution === null ? undefined : cautionId}>
         <Glyph name="screen" />
         <span className="label">Share screen</span>
       </button>
+      {/* Share screen reads the Source 60 caution through its description.
+          The menu alone displays it, keeping the strip and menu anchor fixed (#2604). */}
+      <span id={cautionId} hidden>{caution}</span>
       <ShareQualityMenu quality={state.shareQuality} v3={state.shareQualityV3} onChoose={(next) => { void client.setShareQuality(next); }} />
     </span>
   );

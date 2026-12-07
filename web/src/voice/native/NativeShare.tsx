@@ -1,27 +1,28 @@
 // Share and watch in the desktop voice strip (issue #1582, D4-05 of #772):
 // the screen companion's state (#1581) drives the Share and Stop control,
 // the indicator and the notes. Room presence says who is live on the stream
-// tiles. The companion publishes the screen and plays
-// watched shares and nothing of the person's voice, so Stop leaves mute and
+// tiles. The companion publishes the screen, previews other streams and plays
+// watched shares, without carrying the person's voice, so Stop leaves mute and
 // deafen alone. UX-15 (share: explicit, limits shown first, an unmistakable
 // indicator and Stop, a closed source says why), UX-16 (watch: volume and
 // full screen are local; stopping keeps voice) and UX-23 (honest words).
 //
 // Nothing here opens a picker or asks for a device: the click calls the
-// client, which asks main for the grant inside that click. The browser's
-// share UI is not used here; the stream tile is the browser's ShareView,
-// which takes the client as a prop.
+// client, which asks main for the grant inside that click. The stream tiles
+// share the browser's StreamPreview and ShareView, using the companion client.
 import { useContext, useId, useRef, useState, type ReactNode } from 'react';
 import { DesktopOS } from '../../platform/os';
 import type { VoiceControlShareAudioStreamReason } from '../../schema/generated';
 import { Glyph } from '../../Icons';
+import { usePhone } from '../../phone';
 import type { Person } from '../../useLiveChannel';
-import { LivePublisher } from '../LiveBadge';
 import { companionDefaultQuality, companionQualityChoices, companionQuality, shareQualityRefusedNote } from '../connection';
 import { cautionFor, estimateWords, resolutionWords, shareResolutionChoices } from '../ShareQualityMenu';
-import { qualityLabel, sharers, type Sharer } from '../presence';
+import { qualityLabel, sharers } from '../presence';
+import { previewed, previewMode, useDataSaver } from '../previews';
 import type { VoicePresence } from '../../schema/voice';
 import { ShareCaptureWarning, ShareReadout, ShareView } from '../ShareView';
+import { StreamPreview } from '../StreamPreview';
 import { provisionalQuality, qualityLaterNote } from '../share';
 import { nameOf } from '../VoicePanel';
 import type { Companion } from './useCompanion';
@@ -410,9 +411,10 @@ export function ShareNotes({
 }
 
 // NativeStreams is a tile for each live stream of someone else in the room:
-// Watch for one not watched (it starts the companion if it is not running),
-// and the watch view, with its sound, volume, full screen, focus and Stop
-// watching, for one that is. The person's own stream is the indicator's.
+// a silent preview where the browser's policy allows one, with Watch stream
+// (it starts the companion if needed), or the watch view with its sound,
+// volume, full screen, focus and Stop watching. The person's own stream is
+// the indicator's.
 export function NativeStreams({
   companion,
   presence,
@@ -432,9 +434,19 @@ export function NativeStreams({
   const { client, state } = companion;
   // A stream's volume survives its tile being watched again.
   const volumes = useRef(new Map<number, number>());
+  const narrow = usePhone();
+  const saveData = useDataSaver();
   if (joined === null) return null;
-  const theirs: Sharer[] = sharers(presence).filter((s) => s.principal !== viewer);
+  const theirs = sharers(presence).filter((s) => s.principal !== viewer);
   if (theirs.length === 0) return null;
+  // Main grants the companion on a Share or Watch click. Until it connects
+  // in this room, the tiles offer Watch stream without starting any media.
+  // Once both sharing and watching end, the companion drains its leave while
+  // the snapshot can still say connected.
+  const inUse = state.share.kind !== 'idle' || state.watched.size > 0;
+  const canPreview = live && state.phase === 'connected' && state.channel === joined && inUse;
+  const mode = previewMode(narrow, !canPreview || saveData || (narrow && state.watched.size > 0));
+  const previewing = previewed(theirs.map((s) => s.principal), state.watched, viewer, mode, state.previewUnavailable);
   return (
     <div className="voice-streams">
       {theirs.map((stream) => {
@@ -442,17 +454,19 @@ export function NativeStreams({
         const quality = qualityLabel(stream.quality);
         if (!state.watched.has(stream.principal)) {
           return (
-            <section key={stream.principal} aria-label={`${name}'s stream`} className="share-view">
-              <p className="share-title">
-                <Glyph name="screen" />
-                <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}{stream.sharingAudio ? ' · with sound' : ''}</span>
-              </p>
-              <div className="share-controls">
-                <button type="button" disabled={!live} onClick={() => { client.watchCompanionStream(joined, stream.principal); }}>
-                  Watch
-                </button>
-              </div>
-            </section>
+            <StreamPreview
+              key={stream.principal}
+              client={client}
+              principal={stream.principal}
+              name={name}
+              quality={quality}
+              audio={stream.sharingAudio}
+              preview={previewing.has(stream.principal)}
+              still={mode === 'still'}
+              picture={state.previewPictures.has(stream.principal)}
+              disabled={!live}
+              onWatch={() => { client.watchCompanionStream(joined, stream.principal); }}
+            />
           );
         }
         return (

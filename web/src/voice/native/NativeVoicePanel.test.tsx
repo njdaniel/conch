@@ -755,6 +755,8 @@ describe('NativeVoicePanel', () => {
         setShareQuality: () => Promise.resolve(),
         presence: presences,
         attachStream: () => undefined,
+        previewStream: (_principal, on) => on,
+        attachPreview: () => undefined,
         readShareStats: () => Promise.resolve(null),
         diagnosticsSources: () => [],
         outOfVoice: () => { outs.push(outs.length + 1); },
@@ -887,12 +889,12 @@ describe('NativeVoicePanel', () => {
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Share screen' }).disabled).toBe(true);
     });
 
-    it('gives the companion the joined channel’s presence, and tiles for the others’ streams with Watch', async () => {
+    it('gives the companion the joined channel’s presence, and tiles for the others’ streams with Watch stream', async () => {
       const c = companionOf();
       withCompanion(new Fake(running()), c.companion);
       await frame(sharingPresence());
       expect(c.presences).toHaveBeenCalled();
-      fireEvent.click(within(screen.getByRole('region', { name: "Ada's stream" })).getByRole('button', { name: 'Watch' }));
+      fireEvent.click(within(screen.getByRole('region', { name: "Ada's stream" })).getByRole('button', { name: 'Watch stream' }));
       expect(c.calls).toEqual(['watch general 2']);
     });
 
