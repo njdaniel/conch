@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 	"time"
 )
@@ -158,24 +159,55 @@ func TestSetAvatar(t *testing.T) {
 }
 
 // The limits (§3.8): the 11th set in a day and the 31st attempt are
-// refused, counted from audit rows, so a restart does not reset them.
+// refused, counted from audit rows, so a restart does not reset them. An
+// attempt is counted when it begins, in the transaction that checks the
+// limits, so concurrent uploads cannot pass a limit together.
 func TestAvatarLimits(t *testing.T) {
 	ctx := context.Background()
 	lim := AvatarLimits{Sets: 10, Attempts: 30}
 	now := time.Now()
-	t.Run("sets", func(t *testing.T) {
-		path := newTestDBPath(t)
-		s := openTestStoreAt(t, path)
-		p, err := s.CreatePrincipal(ctx, PrincipalHuman, "pic")
+	person := func(t *testing.T, s *Store, name string) Principal {
+		t.Helper()
+		p, err := s.CreatePrincipal(ctx, PrincipalHuman, name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for i := 0; i < 10; i++ {
-			if _, err := s.SetAvatar(ctx, p.ID, rendition(i), lim, now.Add(time.Duration(i)*time.Second)); err != nil {
+		return p
+	}
+	attempts := func(t *testing.T, s *Store, id int64) int {
+		t.Helper()
+		var n int
+		if err := s.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM audit_events WHERE action = ? AND actor = ?",
+			AuditAvatarSetAttempted, principalActor(id)).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	t.Run("sets", func(t *testing.T) {
+		path := newTestDBPath(t)
+		s := openTestStoreAt(t, path)
+		p := person(t, s, "pic")
+		for i := 0; i < 9; i++ {
+			at := now.Add(time.Duration(i) * time.Second)
+			if err := s.BeginAvatarAttempt(ctx, p.ID, lim, at); err != nil {
+				t.Fatalf("attempt %d: %v", i+1, err)
+			}
+			if _, err := s.SetAvatar(ctx, p.ID, rendition(i), lim, at); err != nil {
 				t.Fatalf("set %d: %v", i+1, err)
 			}
 		}
-		_, err = s.SetAvatar(ctx, p.ID, rendition(99), lim, now.Add(time.Minute))
+		// Two uploads begun at nine sets: both pass the first check, and
+		// only one may store, since SetAvatar asks the set limit again
+		// under its write lock.
+		for range 2 {
+			if err := s.BeginAvatarAttempt(ctx, p.ID, lim, now.Add(time.Minute)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := s.SetAvatar(ctx, p.ID, rendition(10), lim, now.Add(time.Minute)); err != nil {
+			t.Fatalf("the 10th set: %v", err)
+		}
+		_, err := s.SetAvatar(ctx, p.ID, rendition(99), lim, now.Add(time.Minute))
 		var limited *AvatarLimitedError
 		if !errors.As(err, &limited) {
 			t.Fatalf("the 11th set = %v, want *AvatarLimitedError", err)
@@ -183,52 +215,84 @@ func TestAvatarLimits(t *testing.T) {
 		if want := now.Truncate(time.Millisecond).Add(AvatarWindow); !limited.Until.Equal(want) {
 			t.Errorf("next allowed at %s, want %s (a day after the first)", limited.Until, want)
 		}
-		// The same picture again is no change and is never limited.
-		if res, err := s.SetAvatar(ctx, p.ID, rendition(9), lim, now.Add(time.Minute)); err != nil || res.Changed {
+		// The same picture again stores nothing, and is not refused for
+		// the set limit.
+		if res, err := s.SetAvatar(ctx, p.ID, rendition(10), lim, now.Add(time.Minute)); err != nil || res.Changed {
 			t.Errorf("the current picture again = %+v, %v", res, err)
+		}
+		// The next upload is refused before it begins, and writes no row.
+		before := attempts(t, s, p.ID)
+		if err := s.BeginAvatarAttempt(ctx, p.ID, lim, now.Add(time.Minute)); !errors.Is(err, ErrAvatarLimited) {
+			t.Errorf("an upload at ten sets = %v, want limited", err)
+		}
+		if n := attempts(t, s, p.ID); n != before {
+			t.Errorf("a refused begin wrote a row: %d -> %d", before, n)
 		}
 		// A restart: a second store on the same file counts the same rows.
 		again := openTestStoreAt(t, path)
-		if err := again.CheckAvatarLimit(ctx, p.ID, lim, now.Add(time.Minute)); !errors.Is(err, ErrAvatarLimited) {
-			t.Errorf("after a restart the 11th set is %v, want limited", err)
+		if err := again.BeginAvatarAttempt(ctx, p.ID, lim, now.Add(time.Minute)); !errors.Is(err, ErrAvatarLimited) {
+			t.Errorf("after a restart an upload is %v, want limited", err)
 		}
-		// A day later the first set has left the window.
-		if err := again.CheckAvatarLimit(ctx, p.ID, lim, now.Add(AvatarWindow+time.Second)); err != nil {
+		// A day later the first sets have left the window.
+		if err := again.BeginAvatarAttempt(ctx, p.ID, lim, now.Add(AvatarWindow+time.Hour)); err != nil {
 			t.Errorf("a day later: %v", err)
 		}
 	})
 	t.Run("attempts", func(t *testing.T) {
 		path := newTestDBPath(t)
 		s := openTestStoreAt(t, path)
-		p, err := s.CreatePrincipal(ctx, PrincipalHuman, "pic")
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i := 0; i < 29; i++ {
-			if err := s.CheckAvatarLimit(ctx, p.ID, lim, now); err != nil {
+		p := person(t, s, "pic")
+		for i := 0; i < 30; i++ {
+			if err := s.BeginAvatarAttempt(ctx, p.ID, lim, now); err != nil {
 				t.Fatalf("attempt %d: %v", i+1, err)
 			}
-			if err := s.RecordAvatarRefused(ctx, p.ID, AvatarRefusedInvalid, now); err != nil {
-				t.Fatal(err)
-			}
 		}
-		if _, err := s.SetAvatar(ctx, p.ID, rendition(1), lim, now); err != nil {
-			t.Fatalf("the 30th attempt, a set: %v", err)
-		}
-		if err := s.CheckAvatarLimit(ctx, p.ID, lim, now); !errors.Is(err, ErrAvatarLimited) {
+		if err := s.BeginAvatarAttempt(ctx, p.ID, lim, now); !errors.Is(err, ErrAvatarLimited) {
 			t.Fatalf("the 31st attempt = %v, want limited", err)
 		}
-		again := openTestStoreAt(t, path)
-		if err := again.CheckAvatarLimit(ctx, p.ID, lim, now); !errors.Is(err, ErrAvatarLimited) {
-			t.Errorf("after a restart the 31st attempt is %v, want limited", err)
+		if n := attempts(t, s, p.ID); n != 30 {
+			t.Errorf("%d attempt rows, want 30", n)
 		}
-		// Someone else's refusals count for nothing of theirs.
-		other, err := again.CreatePrincipal(ctx, PrincipalHuman, "other")
-		if err != nil {
+		// Refusal rows say what became of an attempt; they count nothing.
+		if err := s.RecordAvatarRefused(ctx, p.ID, AvatarRefusedInvalid, now); err != nil {
 			t.Fatal(err)
 		}
-		if err := again.CheckAvatarLimit(ctx, other.ID, lim, now); err != nil {
+		again := openTestStoreAt(t, path)
+		if err := again.BeginAvatarAttempt(ctx, p.ID, lim, now); !errors.Is(err, ErrAvatarLimited) {
+			t.Errorf("after a restart the 31st attempt is %v, want limited", err)
+		}
+		// Someone else's attempts count for nothing of theirs.
+		other := person(t, again, "other")
+		if err := again.BeginAvatarAttempt(ctx, other.ID, lim, now); err != nil {
 			t.Errorf("another person is limited: %v", err)
+		}
+	})
+	t.Run("concurrent attempts", func(t *testing.T) {
+		s := openTestStoreAt(t, newTestDBPath(t))
+		p := person(t, s, "pic")
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		begun, limited := 0, 0
+		for range 100 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				err := s.BeginAvatarAttempt(ctx, p.ID, lim, now)
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case err == nil:
+					begun++
+				case errors.Is(err, ErrAvatarLimited):
+					limited++
+				default:
+					t.Error(err)
+				}
+			}()
+		}
+		wg.Wait()
+		if begun != 30 || limited != 70 || attempts(t, s, p.ID) != 30 {
+			t.Errorf("100 concurrent attempts: %d begun, %d limited, %d rows; want 30, 70, 30", begun, limited, attempts(t, s, p.ID))
 		}
 	})
 }

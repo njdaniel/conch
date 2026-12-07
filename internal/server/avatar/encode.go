@@ -2,8 +2,10 @@ package avatar
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"image/png"
 
@@ -20,21 +22,40 @@ type Rendition struct {
 	Height int
 }
 
+// ErrTimeout is a decode stopped at MaxDecodeTime.
+var ErrTimeout = errors.New("avatar: the decode took too long")
+
 // Render decodes src and makes its rendition (avatars.md §3.3): the pixels
 // are decoded (the expensive step, which the server bounds with its decode
 // semaphore), a JPEG's EXIF orientation is applied, the image is cropped to
 // its centred square, averaged down to min(AvatarSize, side) a side and
 // encoded as a new PNG. The same source always gives the same bytes, so a
 // replace with the same picture keeps its hash. A decode failure is
-// ErrInvalid.
-func Render(src Source) (Rendition, error) {
-	img, err := src.decode()
+// ErrInvalid. The decode stops when ctx ends (ctx's error) or MaxDecodeTime
+// has passed (ErrTimeout).
+func Render(ctx context.Context, src Source) (Rendition, error) {
+	dctx, cancel := context.WithTimeout(ctx, maxDecodeTime)
+	defer cancel()
+	stopped := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("avatar: render: %w", err)
+		}
+		if dctx.Err() != nil {
+			return ErrTimeout
+		}
+		return nil
+	}
+	img, err := src.decode(dctx)
+	if err := stopped(); err != nil {
+		return Rendition{}, err
+	}
 	if err != nil {
 		return Rendition{}, err
 	}
 	rgba := toRGBA(img)
-	if src.format == FormatJPEG {
-		rgba = orient(rgba, Orientation(src.data))
+	rgba = orient(rgba, src.orientation)
+	if err := stopped(); err != nil {
+		return Rendition{}, err
 	}
 	square := centreCrop(rgba)
 	side := min(schema.AvatarSize, square.Bounds().Dx())

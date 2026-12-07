@@ -2,6 +2,7 @@ package avatar
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -105,7 +106,7 @@ func TestRenderRefusesATruncatedFile(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Inspect of the truncated %s: %v", tt.name, err)
 			}
-			if _, err := Render(src); !errors.Is(err, ErrInvalid) {
+			if _, err := Render(context.Background(), src); !errors.Is(err, ErrInvalid) {
 				t.Fatalf("Render = %v, want ErrInvalid", err)
 			}
 		})
@@ -118,7 +119,7 @@ func render(t *testing.T, data []byte) (Rendition, *image.NRGBA) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, err := Render(src)
+	r, err := Render(context.Background(), src)
 	if err != nil {
 		t.Fatal(err)
 	}

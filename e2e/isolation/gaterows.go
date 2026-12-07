@@ -55,6 +55,7 @@ var gateRows = map[string]string{
 
 	// Issue #1190: the gates #1017 left pending.
 	"principals.go Server.handleRenamePrincipal":     "the restricted operator renames a member",
+	"avatars.go Server.handleDeleteAvatar":           "the restricted operator removes a member's picture",
 	"disable.go Server.handleRevokeAllCredentials":   "the restricted operator revokes every credential of a member",
 	"hooks.go Server.handleListHooks":                "the restricted operator's hook list",
 	"auth.go Server.channelSightFor":                 "R's link of two channels is listed with the one R is in",

@@ -29,20 +29,25 @@ const (
 	// avatarSetsPerDay and avatarAttemptsPerDay bound a person's own avatar
 	// writes in a store.AvatarWindow (avatars.md §3.8): enough to try a few
 	// pictures, and few enough that a war of re-uploads with a moderator is
-	// bounded and audited. Attempts count refused uploads too.
+	// bounded and audited. An attempt is counted before its body is read,
+	// so every upload the server reads or decodes counts, whatever becomes
+	// of it.
 	avatarSetsPerDay     = 10
 	avatarAttemptsPerDay = 30
-	// avatarDecodeSlots is how many uploads the server reads and decodes at
-	// once, whoever sends them (§3.2 step 5): a 16-bit source at the caps
-	// decodes to about 96 MiB, so two at a time bound the memory avatars
-	// can take.
-	avatarDecodeSlots = 2
-	// avatarBusyRetry is the Retry-After of an upload whose context ended
-	// while it waited for a slot.
+	// avatarDecodeSlots is how many uploads the server decodes at once,
+	// whoever sends them (§3.2 step 5). Inspect refuses any source whose
+	// decode it estimates at over avatar.MaxDecodeBytes (160 MiB at the
+	// peak, the RGBA, EXIF and resize copies included), so one slot bounds
+	// the memory avatar decodes can take to that.
+	avatarDecodeSlots = 1
+	// avatarSlotWait is how long an upload waits for the slot before it is
+	// refused 503 avatar_busy.
+	avatarSlotWait = 5 * time.Second
+	// avatarBusyRetry is the Retry-After of an upload refused busy.
 	avatarBusyRetry = 2 * time.Second
-	// avatarReadTimeout is how long an upload's body may take to arrive
-	// once it holds a slot: the server sets no read timeout of its own, so
-	// without one two slow senders could keep everyone else's pictures out.
+	// avatarReadTimeout is how long an upload's body may take to arrive:
+	// the server sets no read timeout of its own, so without one a slow
+	// sender could hold a request open indefinitely.
 	avatarReadTimeout = time.Minute
 	// avatarImmutable is the Cache-Control of a read that names the current
 	// hash in ?v= (§3.7, O6): the bytes behind a hash never change.
@@ -74,10 +79,15 @@ func (s *Server) avatarRoute(next http.Handler) http.Handler {
 
 // handlePutAvatar serves PUT /v1/principals/{id}/avatar: the caller's own
 // picture, as a raw PNG or JPEG body (§3.2). The order is the security
-// order: who (self only, before anything is read), the limits (counted from
-// audit rows, before the body), the declared size, then a decode slot, then
-// the body, the format and dimensions by content, and the decode. Every
-// refusal after the limits costs an attempt (avatar_set_refused).
+// order: who (self only, before anything is read); the limits, which count
+// this attempt in the same transaction (store.BeginAvatarAttempt), so an
+// upload past them costs nothing and every other one is counted, whatever
+// becomes of it; the declared size; the body (at most 2 MiB, within
+// avatarReadTimeout); the format, dimensions and decode cost by content
+// (avatar.Inspect); the decode slot (waited for at most avatarSlotWait);
+// and the decode (avatar.Render, stopped at avatar.MaxDecodeTime or when the
+// client goes). Every refusal after the limits is audited as
+// avatar_set_refused with its reason.
 func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := pathID(w, r, "id", "principal")
@@ -91,13 +101,15 @@ func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lim := store.AvatarLimits{Sets: avatarSetsPerDay, Attempts: avatarAttemptsPerDay}
-	if err := s.store.CheckAvatarLimit(ctx, id, lim, s.now()); err != nil {
+	if err := s.store.BeginAvatarAttempt(ctx, id, lim, s.now()); err != nil {
 		s.writeAvatarStoreError(w, r, id, err)
 		return
 	}
+	// From here the client may go at any point; the audit rows and the
+	// store write still happen.
+	bg := context.WithoutCancel(ctx)
 	refused := func(reason string) {
-		// The client may have gone; the attempt still counts.
-		if err := s.store.RecordAvatarRefused(context.WithoutCancel(ctx), id, reason, s.now()); err != nil {
+		if err := s.store.RecordAvatarRefused(bg, id, reason, s.now()); err != nil {
 			slog.ErrorContext(ctx, "avatars: audit refused upload failed", "principal", id, "error", err)
 		}
 	}
@@ -107,13 +119,39 @@ func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Connection", "close")
 		writeError(w, http.StatusRequestEntityTooLarge, "file_too_large", "an avatar may be at most 2 MiB")
 	}
+	invalid := func(reason, message string) {
+		refused(reason)
+		writeError(w, http.StatusBadRequest, schema.ErrorCodeAvatarInvalid, message)
+	}
 	if r.ContentLength > schema.MaxAvatarUploadBytes {
 		tooLarge()
 		return
 	}
-	// The slot is taken before the body is read, so the uploads waiting for
-	// one hold no body in memory: at most avatarDecodeSlots bodies and
-	// decodes are held at once.
+	body, err := readAvatarBody(w, r)
+	var over *http.MaxBytesError
+	switch {
+	case errors.As(err, &over):
+		tooLarge()
+		return
+	case err != nil:
+		// The body did not arrive in full: the client went, or stalled.
+		refused(store.AvatarRefusedInterrupted)
+		writeError(w, http.StatusBadRequest, "upload_interrupted", "the upload was not received in full")
+		return
+	}
+	src, err := avatar.Inspect(body)
+	switch {
+	case errors.Is(err, avatar.ErrTooLarge):
+		invalid(store.AvatarRefusedInvalid, fmt.Sprintf("image too large: at most %d by %d and %d million pixels",
+			schema.MaxAvatarSourceAxis, schema.MaxAvatarSourceAxis, schema.MaxAvatarSourcePixels/1_000_000))
+		return
+	case errors.Is(err, avatar.ErrTooCostly):
+		invalid(store.AvatarRefusedInvalid, "image too costly to decode: send a smaller, non-progressive or 8-bit image")
+		return
+	case err != nil:
+		invalid(store.AvatarRefusedInvalid, "not a PNG or JPEG image")
+		return
+	}
 	release, ok := s.takeAvatarSlot(ctx)
 	if !ok {
 		refused(store.AvatarRefusedBusy)
@@ -123,29 +161,25 @@ func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 			RetryAfterSeconds: int(avatarBusyRetry / time.Second)})
 		return
 	}
-	rend, err := s.readAndRender(w, r)
-	release()
-	var over *http.MaxBytesError
+	rend, err := func() (avatar.Rendition, error) {
+		// Deferred, so that the slot comes back however the decode ends.
+		defer release()
+		return s.renderAvatar(ctx, src)
+	}()
 	switch {
-	case errors.As(err, &over):
-		tooLarge()
-		return
-	case errors.Is(err, avatar.ErrTooLarge):
-		refused(store.AvatarRefusedInvalid)
-		writeError(w, http.StatusBadRequest, schema.ErrorCodeAvatarInvalid,
-			fmt.Sprintf("image too large: at most %d by %d and %d million pixels",
-				schema.MaxAvatarSourceAxis, schema.MaxAvatarSourceAxis, schema.MaxAvatarSourcePixels/1_000_000))
+	case errors.Is(err, avatar.ErrTimeout):
+		invalid(store.AvatarRefusedTimeout, "image too costly to decode")
 		return
 	case errors.Is(err, avatar.ErrInvalid):
-		refused(store.AvatarRefusedInvalid)
-		writeError(w, http.StatusBadRequest, schema.ErrorCodeAvatarInvalid, "not a PNG or JPEG image")
+		invalid(store.AvatarRefusedInvalid, "not a PNG or JPEG image")
 		return
 	case err != nil:
-		// The body did not arrive in full: the client went, or stalled.
-		writeError(w, http.StatusBadRequest, "upload_interrupted", "the upload was not received in full")
+		// The client went during the decode.
+		refused(store.AvatarRefusedInterrupted)
+		writeError(w, http.StatusBadRequest, "upload_interrupted", "the upload was abandoned")
 		return
 	}
-	res, err := s.store.SetAvatar(ctx, id, store.AvatarRendition{SHA256: rend.SHA256, Width: rend.Width, Height: rend.Height, Bytes: rend.PNG}, lim, s.now())
+	res, err := s.store.SetAvatar(bg, id, store.AvatarRendition{SHA256: rend.SHA256, Width: rend.Width, Height: rend.Height, Bytes: rend.PNG}, lim, s.now())
 	if err != nil {
 		s.writeAvatarStoreError(w, r, id, err)
 		return
@@ -154,42 +188,48 @@ func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 		// The hash rides the member lists and the directory: exactly the
 		// signals a rename sends (§3.7).
 		s.events.notifyRosters()
-		s.directoryPrincipalChanged(ctx, id, nil)
+		s.directoryPrincipalChanged(bg, id, nil)
 	}
 	a := res.Avatar
 	writeJSON(w, http.StatusOK, schema.PrincipalAvatarV1{PrincipalID: id, SHA256: a.SHA256, MediaType: a.MediaType,
 		Width: a.Width, Height: a.Height, Size: a.Size, CreatedAt: schema.NewTimestamp(a.CreatedAt)})
 }
 
-// takeAvatarSlot waits, as long as ctx lasts, for one of the server's decode
-// slots. It answers ok = false when ctx ended first.
+// takeAvatarSlot waits for the server's decode slot, at most
+// s.avatarSlotWait and as long as ctx lasts. It answers ok = false when
+// either ended first.
 func (s *Server) takeAvatarSlot(ctx context.Context) (release func(), ok bool) {
+	release = func() { <-s.avatarSlots }
+	// A free slot is taken at once, whatever ctx says: select would pick at
+	// random between it and a done context.
 	select {
 	case s.avatarSlots <- struct{}{}:
-		return func() { <-s.avatarSlots }, true
+		return release, true
+	default:
+	}
+	timer := time.NewTimer(s.avatarSlotWait)
+	defer timer.Stop()
+	select {
+	case s.avatarSlots <- struct{}{}:
+		return release, true
+	case <-timer.C:
+		return nil, false
 	case <-ctx.Done():
 		return nil, false
 	}
 }
 
-// readAndRender reads the body (bounded by MaxAvatarUploadBytes and a read
-// deadline), checks it by content and renders it. The caller holds a slot.
-func (s *Server) readAndRender(w http.ResponseWriter, r *http.Request) (avatar.Rendition, error) {
+// readAvatarBody reads the body, bounded by MaxAvatarUploadBytes and a read
+// deadline. Nothing else is held while it reads: it runs before the decode
+// slot is taken.
+func readAvatarBody(w http.ResponseWriter, r *http.Request) ([]byte, error) {
 	// Not every ResponseWriter can set a deadline (a test's cannot); a real
 	// connection can, and that is the one a slow sender is on.
 	rc := http.NewResponseController(w)
 	if rc.SetReadDeadline(time.Now().Add(avatarReadTimeout)) == nil {
 		defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, schema.MaxAvatarUploadBytes))
-	if err != nil {
-		return avatar.Rendition{}, err
-	}
-	src, err := avatar.Inspect(body)
-	if err != nil {
-		return avatar.Rendition{}, err
-	}
-	return avatar.Render(src)
+	return io.ReadAll(http.MaxBytesReader(w, r.Body, schema.MaxAvatarUploadBytes))
 }
 
 // writeAvatarStoreError answers a store refusal of an avatar write.
@@ -304,6 +344,9 @@ func (s *Server) handleGetAvatar(w http.ResponseWriter, r *http.Request) {
 	etag := `"` + a.SHA256 + `"`
 	h := w.Header()
 	h.Set("ETag", etag)
+	// The answer depends on who asks: a shared cache must not reuse one
+	// caller's picture, or its 304, for another.
+	h.Set("Vary", "Authorization")
 	h.Set("X-Content-Type-Options", "nosniff")
 	if r.URL.Query().Get("v") == a.SHA256 {
 		h.Set("Cache-Control", avatarImmutable)

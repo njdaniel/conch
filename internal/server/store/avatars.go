@@ -26,18 +26,28 @@ const (
 	// person, detail empty when they removed their own and moderation=true
 	// when someone else did. Removing nothing writes nothing.
 	AuditAvatarRemoved = "avatar_removed"
-	// AuditAvatarSetRefused is an upload refused for its content (invalid),
-	// its size (too_large) or a full decoder (busy): actor and subject the
-	// person, detail the reason only. It counts toward the attempt limit,
-	// which is what makes that limit hold across restarts.
+	// AuditAvatarSetAttempted is an upload let past the limits: actor and
+	// subject the person, no detail. BeginAvatarAttempt writes it before the
+	// body is read, in the transaction that checked the limits, so every
+	// upload the server spends work on counts toward the attempt limit
+	// (whatever becomes of it: stored, unchanged, refused, interrupted or
+	// abandoned), concurrent uploads cannot pass the limit together, and
+	// the count holds across restarts.
+	AuditAvatarSetAttempted = "avatar_set_attempted"
+	// AuditAvatarSetRefused is an upload refused after it was counted: for
+	// its content (invalid), its size (too_large), a decode that ran out of
+	// time (timeout), a full decoder (busy) or a body that did not arrive
+	// (interrupted). Actor and subject the person, detail the reason only.
 	AuditAvatarSetRefused = "avatar_set_refused"
 )
 
 // The reasons an avatar_set_refused row gives.
 const (
-	AvatarRefusedInvalid  = "invalid"
-	AvatarRefusedTooLarge = "too_large"
-	AvatarRefusedBusy     = "busy"
+	AvatarRefusedInvalid     = "invalid"
+	AvatarRefusedTooLarge    = "too_large"
+	AvatarRefusedTimeout     = "timeout"
+	AvatarRefusedBusy        = "busy"
+	AvatarRefusedInterrupted = "interrupted"
 )
 
 // AvatarWindow is the period the avatar limits count over.
@@ -53,7 +63,7 @@ var ErrAvatarNotFound = errors.New("store: avatar not found")
 // agent, a guest, a disabled or a hidden principal (avatars.md §3.2, O7).
 var ErrAvatarNotAllowed = errors.New("store: this principal cannot have an avatar")
 
-// ErrAvatarLimited is the error SetAvatar and CheckAvatarLimit return, as an
+// ErrAvatarLimited is the error SetAvatar and BeginAvatarAttempt return, as an
 // *AvatarLimitedError, when the person has used up their sets or attempts.
 var ErrAvatarLimited = errors.New("store: too many avatar changes")
 
@@ -73,8 +83,7 @@ func (e *AvatarLimitedError) Is(target error) bool { return target == ErrAvatarL
 type AvatarLimits struct {
 	// Sets is how many stored changes (avatar_set) may succeed.
 	Sets int
-	// Attempts is how many uploads may be tried: those stored and those
-	// refused (avatar_set_refused).
+	// Attempts is how many uploads may be begun (avatar_set_attempted).
 	Attempts int
 }
 
@@ -114,12 +123,21 @@ type SetAvatarResult struct {
 // authors, whoami) selects it, so they cannot disagree.
 const avatarHashSQL = `(SELECT pa.sha256 FROM principal_avatars pa WHERE pa.principal_id = p.id AND ` + memberPredicateSQL + `)`
 
-// CheckAvatarLimit returns an *AvatarLimitedError when principalID's own
-// avatar sets or attempts in the window ending at now already reach lim. It
-// writes nothing: the route asks it before it reads the body, so an upload
-// past the limit costs no decode.
-func (s *Store) CheckAvatarLimit(ctx context.Context, principalID int64, lim AvatarLimits, now time.Time) error {
-	return avatarLimitTx(ctx, s.db, principalID, lim, now.Truncate(time.Millisecond))
+// BeginAvatarAttempt counts one upload of principalID's own picture
+// against lim, in one IMMEDIATE transaction: when the person's sets or
+// attempts in the window ending at now already reach lim it returns an
+// *AvatarLimitedError and writes nothing; otherwise it appends
+// avatar_set_attempted. The route calls it before it reads the body or
+// waits for a decode slot, so an upload past the limit costs no read and no
+// decode, and every one that costs either is counted.
+func (s *Store) BeginAvatarAttempt(ctx context.Context, principalID int64, lim AvatarLimits, now time.Time) error {
+	now = now.Truncate(time.Millisecond)
+	return s.withImmediateTx(ctx, func(tx execer) error {
+		if err := avatarLimitTx(ctx, tx, principalID, lim, now); err != nil {
+			return err
+		}
+		return appendAuditEventTx(ctx, tx, principalActor(principalID), AuditAvatarSetAttempted, principalActor(principalID), "", now)
+	})
 }
 
 // avatarLimitTx is the limit rule of avatars.md §3.8, counted from audit
@@ -132,7 +150,7 @@ func avatarLimitTx(ctx context.Context, tx execer, id int64, lim AvatarLimits, n
 		actions []string
 	}{
 		{lim.Sets, []string{AuditAvatarSet}},
-		{lim.Attempts, []string{AuditAvatarSet, AuditAvatarSetRefused}},
+		{lim.Attempts, []string{AuditAvatarSetAttempted}},
 	} {
 		if c.limit <= 0 {
 			continue
@@ -153,7 +171,8 @@ func avatarLimitTx(ctx context.Context, tx execer, id int64, lim AvatarLimits, n
 
 // RecordAvatarRefused appends an avatar_set_refused row for principalID's
 // own upload, refused for reason (one of the AvatarRefused* constants). It
-// carries the reason only: no filename, bytes, declared type or address.
+// carries the reason only: no filename, bytes, declared type or address. The
+// attempt was counted when it began; this row says what became of it.
 func (s *Store) RecordAvatarRefused(ctx context.Context, principalID int64, reason string, now time.Time) error {
 	_, err := s.AppendAuditEventAt(ctx, principalActor(principalID), AuditAvatarSetRefused, principalActor(principalID),
 		"reason="+reason, now.Truncate(time.Millisecond))
@@ -164,9 +183,11 @@ func (s *Store) RecordAvatarRefused(ctx context.Context, principalID int64, reas
 // with its audit row. The principal must be in the avatar base set
 // (ErrAvatarNotAllowed otherwise; ErrPrincipalNotFound for no principal).
 // When the stored hash is already r's, nothing is written and the result is
-// unchanged: a replace with the same picture costs nothing and signals
-// nothing. Otherwise lim is checked again under the write lock, the row is
-// replaced, and avatar_set is appended. Only a person sets their own, so the
+// unchanged: a replace with the same picture writes and signals nothing
+// (its attempt was counted when it began). Otherwise lim.Sets is checked
+// again under the write lock, so two uploads begun together cannot both
+// pass it, the row is replaced, and avatar_set is appended. lim.Attempts is
+// not asked here: BeginAvatarAttempt counted this upload already. Only a person sets their own, so the
 // actor is always the subject.
 func (s *Store) SetAvatar(ctx context.Context, principalID int64, r AvatarRendition, lim AvatarLimits, now time.Time) (SetAvatarResult, error) {
 	now = now.Truncate(time.Millisecond)
@@ -188,7 +209,7 @@ func (s *Store) SetAvatar(ctx context.Context, principalID int64, r AvatarRendit
 			out.Avatar = current
 			return nil
 		}
-		if err := avatarLimitTx(ctx, tx, principalID, lim, now); err != nil {
+		if err := avatarLimitTx(ctx, tx, principalID, AvatarLimits{Sets: lim.Sets}, now); err != nil {
 			return err
 		}
 		a := Avatar{PrincipalID: principalID, SHA256: r.SHA256, MediaType: schema.AvatarMediaType,

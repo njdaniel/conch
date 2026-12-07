@@ -277,3 +277,86 @@ func Stored(want *image.NRGBA, o int) *image.NRGBA {
 	}
 	return Oriented(want, o)
 }
+
+// PNGHeaderOf is PNGHeader with IHDR's bit depth, colour type and
+// interlace method given.
+func PNGHeaderOf(w, h uint32, depth, colour, interlace byte) []byte {
+	ihdr := binary.BigEndian.AppendUint32(nil, w)
+	ihdr = binary.BigEndian.AppendUint32(ihdr, h)
+	ihdr = append(ihdr, depth, colour, 0, 0, interlace)
+	out := []byte("\x89PNG\r\n\x1a\n")
+	out = append(out, Chunk("IHDR", ihdr)...)
+	if colour == 3 {
+		out = append(out, Chunk("PLTE", []byte{0, 0, 0})...)
+		out = append(out, Chunk("IDAT", nil)...)
+	}
+	return append(out, Chunk("IEND", nil)...)
+}
+
+// JPEGComponent is one component of a JPEGHeader: its id and its
+// horizontal and vertical sampling factors.
+type JPEGComponent struct {
+	ID, H, V byte
+}
+
+// JPEGHeader is a JPEG of w by h that is SOI, a SOF (SOF2 when progressive,
+// SOF0 otherwise) with the components given, any segments given after it,
+// an SOS header and EOI: enough for a header parser, and no pixel data.
+func JPEGHeader(w, h uint16, progressive bool, comps []JPEGComponent, segments ...[]byte) []byte {
+	sof := []byte{8}
+	sof = binary.BigEndian.AppendUint16(sof, h)
+	sof = binary.BigEndian.AppendUint16(sof, w)
+	sof = append(sof, byte(len(comps))) // #nosec G115 -- a test's handful of components
+	for _, c := range comps {
+		sof = append(sof, c.ID, c.H<<4|c.V, 0)
+	}
+	marker := byte(0xC0)
+	if progressive {
+		marker = 0xC2
+	}
+	out := append([]byte{0xFF, 0xD8}, jpegSegment(marker, sof)...)
+	for _, s := range segments {
+		out = append(out, s...)
+	}
+	out = append(out, jpegSegment(0xDA, []byte{1, comps[0].ID, 0, 0, 0x3F, 0})...)
+	return append(out, 0xFF, 0xD9)
+}
+
+// Segment is a JPEG segment of the marker given.
+func Segment(marker byte, data []byte) []byte { return jpegSegment(marker, data) }
+
+// ScanBomb is a progressive greyscale JPEG of w by h whose first scan is the
+// DC scan and which then repeats an AC scan that is all end-of-band runs n
+// times: every repeat is a pass over every block of the image in a few
+// dozen bytes (the security review of issue #2596).
+func ScanBomb(w, h, n int) []byte {
+	var b bytes.Buffer
+	b.Write([]byte{0xFF, 0xD8})
+	// DQT table 0, all ones.
+	b.Write([]byte{0xFF, 0xDB, 0x00, 0x43, 0x00})
+	b.Write(bytes.Repeat([]byte{1}, 64))
+	// SOF2, one component.
+	b.Write([]byte{0xFF, 0xC2, 0x00, 0x0B, 0x08})
+	b.Write(binary.BigEndian.AppendUint16(nil, uint16(h))) // #nosec G115 -- a test size under 65536
+	b.Write(binary.BigEndian.AppendUint16(nil, uint16(w))) // #nosec G115 -- a test size under 65536
+	b.Write([]byte{0x01, 0x01, 0x11, 0x00})
+	// Two Huffman tables of one one-bit code: DC difference 0, and AC
+	// symbol 0xE0, an end-of-band run of 2^14 blocks.
+	dht := func(class, sym byte) {
+		b.Write([]byte{0xFF, 0xC4, 0x00, 0x14, class << 4, 1})
+		b.Write(make([]byte, 15))
+		b.WriteByte(sym)
+	}
+	dht(0, 0x00)
+	dht(1, 0xE0)
+	blocks := ((w + 7) / 8) * ((h + 7) / 8)
+	b.Write([]byte{0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00})
+	b.Write(make([]byte, (blocks+7)/8))
+	syms := (blocks + 16383) / 16384
+	ac := append([]byte{0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x01, 0x3F, 0x00}, make([]byte, (syms*15+7)/8)...)
+	for range n {
+		b.Write(ac)
+	}
+	b.Write([]byte{0xFF, 0xD9})
+	return b.Bytes()
+}

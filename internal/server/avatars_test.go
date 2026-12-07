@@ -12,13 +12,16 @@ import (
 	"image/draw"
 	"image/png"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/server/avatar"
 	"github.com/njdaniel/conch/internal/server/avatar/avatartest"
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -616,6 +619,7 @@ func TestGetAvatar(t *testing.T) {
 		for k, want := range map[string]string{
 			"Content-Type": "image/png", "X-Content-Type-Options": "nosniff", "ETag": `"` + sha + `"`,
 			"Cache-Control": "private, no-store", "Content-Length": fmt.Sprint(rec.Body.Len()),
+			"Vary": "Authorization",
 		} {
 			if got := h.Get(k); got != want {
 				t.Errorf("%s = %q, want %q", k, got, want)
@@ -658,8 +662,8 @@ func TestGetAvatar(t *testing.T) {
 			if rec.Code != c.want {
 				t.Errorf("If-None-Match %s = %d, want %d", c.header, rec.Code, c.want)
 			}
-			if c.want == http.StatusNotModified && (rec.Body.Len() != 0 || rec.Header().Get("ETag") == "") {
-				t.Errorf("a 304 with a body or without an ETag: %q", rec.Body)
+			if c.want == http.StatusNotModified && (rec.Body.Len() != 0 || rec.Header().Get("ETag") == "" || rec.Header().Get("Vary") != "Authorization") {
+				t.Errorf("a 304 with a body, or without an ETag or Vary: %q %v", rec.Body, rec.Header())
 			}
 		}
 		// A 304 is only for a picture the caller may see: bob may not know
@@ -898,39 +902,237 @@ func assertLimited(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// The decode semaphore (avatars.md §3.2 step 5): with both slots held, an
-// upload whose context ends answers 503 avatar_busy with Retry-After, and
-// the refusal counts.
+// The decode slot (avatars.md §3.2 step 5, and the security review of
+// #2596): one decode at a time; an upload waits for it at most
+// avatarSlotWait, or until its client goes, and is then refused 503
+// avatar_busy with Retry-After and audited busy. The body is read and
+// inspected before the slot is asked for, so a refusal of the content does
+// not wait.
 func TestAvatarBusy(t *testing.T) {
+	if avatarDecodeSlots != 1 || avatarSlotWait != 5*time.Second {
+		t.Fatalf("%d slots, a wait of %s; want 1 and 5s", avatarDecodeSlots, avatarSlotWait)
+	}
+	busy := func(t *testing.T, f *authFixture, rec *httptest.ResponseRecorder, rows int) {
+		t.Helper()
+		assertErrorBody(t, rec, http.StatusServiceUnavailable, schema.ErrorCodeAvatarBusy)
+		if rec.Header().Get("Retry-After") != "2" {
+			t.Errorf("Retry-After = %q, want 2", rec.Header().Get("Retry-After"))
+		}
+		if n := refusedRows(t, f, "busy"); n != rows {
+			t.Errorf("%d busy rows, want %d", n, rows)
+		}
+	}
 	f := newAuthFixture(t, AuthRequired)
-	if cap(f.srv.avatarSlots) != 2 || avatarDecodeSlots != 2 {
-		t.Fatalf("the server decodes %d avatars at once, want 2", cap(f.srv.avatarSlots))
+	if cap(f.srv.avatarSlots) != 1 || f.srv.avatarSlotWait != avatarSlotWait {
+		t.Fatalf("the server decodes %d at once and waits %s", cap(f.srv.avatarSlots), f.srv.avatarSlotWait)
 	}
+	f.srv.avatarSlotWait = 100 * time.Millisecond
 	f.srv.avatarSlots <- struct{}{}
-	f.srv.avatarSlots <- struct{}{}
-	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-	defer cancel()
-	req := httptest.NewRequest(http.MethodPut, avatarPath(f.alice.ID), bytes.NewReader(picture(t, 1))).WithContext(ctx)
-	req.Header.Set("Authorization", "Bearer "+f.aliceTok)
-	rec := httptest.NewRecorder()
-	f.srv.Handler().ServeHTTP(rec, req)
-	assertErrorBody(t, rec, http.StatusServiceUnavailable, schema.ErrorCodeAvatarBusy)
-	if rec.Header().Get("Retry-After") != "2" {
-		t.Errorf("Retry-After = %q, want 2", rec.Header().Get("Retry-After"))
-	}
-	if n := refusedRows(t, f, "busy"); n != 1 {
-		t.Errorf("%d busy rows, want 1", n)
-	}
-	// The slots are as they were, and freeing one lets the next through.
-	if len(f.srv.avatarSlots) != 2 {
-		t.Fatalf("%d slots taken after the refusal, want the 2 held", len(f.srv.avatarSlots))
+
+	t.Run("the wait is bounded", func(t *testing.T) {
+		start := time.Now()
+		rec := putAvatar(t, f.srv, f.aliceTok, f.alice.ID, picture(t, 1))
+		if took := time.Since(start); took > 2*time.Second {
+			t.Errorf("the refusal took %s", took)
+		}
+		busy(t, f, rec, 1)
+	})
+	t.Run("the client goes while it waits", func(t *testing.T) {
+		f.srv.avatarSlotWait = time.Hour
+		defer func() { f.srv.avatarSlotWait = 100 * time.Millisecond }()
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		defer cancel()
+		req := httptest.NewRequest(http.MethodPut, avatarPath(f.alice.ID), bytes.NewReader(picture(t, 1))).WithContext(ctx)
+		req.Header.Set("Authorization", "Bearer "+f.aliceTok)
+		rec := httptest.NewRecorder()
+		f.srv.Handler().ServeHTTP(rec, req)
+		busy(t, f, rec, 2)
+	})
+	t.Run("a refused body does not wait for the slot", func(t *testing.T) {
+		f.srv.avatarSlotWait = time.Hour
+		defer func() { f.srv.avatarSlotWait = 100 * time.Millisecond }()
+		for _, body := range [][]byte{avatartest.SVG(), avatartest.ScanBomb(4000, 3000, 40), avatartest.PNGHeaderOf(4000, 3000, 16, 6, 0)} {
+			assertErrorBody(t, putAvatar(t, f.srv, f.aliceTok, f.alice.ID, body), http.StatusBadRequest, schema.ErrorCodeAvatarInvalid)
+		}
+	})
+	// The slot is as it was, and freeing it lets the next through.
+	if len(f.srv.avatarSlots) != 1 {
+		t.Fatalf("%d slots taken after the refusals, want the 1 held", len(f.srv.avatarSlots))
 	}
 	<-f.srv.avatarSlots
 	setAvatar(t, f.srv, f.aliceTok, f.alice.ID, 1)
-	if len(f.srv.avatarSlots) != 1 {
+	if len(f.srv.avatarSlots) != 0 {
 		t.Errorf("an upload kept its slot: %d taken", len(f.srv.avatarSlots))
 	}
-	<-f.srv.avatarSlots
+}
+
+// The slot comes back however the decode ends: a panic in it included.
+func TestAvatarSlotReleasedOnPanic(t *testing.T) {
+	f := newAuthFixture(t, AuthRequired)
+	f.srv.renderAvatar = func(context.Context, avatar.Source) (avatar.Rendition, error) { panic("a decoder bug") }
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Error("the panic did not reach the caller")
+			}
+		}()
+		putAvatar(t, f.srv, f.aliceTok, f.alice.ID, picture(t, 1))
+	}()
+	if n := len(f.srv.avatarSlots); n != 0 {
+		t.Fatalf("%d slots taken after a panicking decode", n)
+	}
+	f.srv.renderAvatar = avatar.Render
+	setAvatar(t, f.srv, f.aliceTok, f.alice.ID, 1)
+}
+
+// A decode that runs out of time is avatar_invalid, audited timeout; one
+// whose client went is audited interrupted. Each was counted as an attempt.
+func TestAvatarRenderStopped(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		err    error
+		status int
+		code   string
+		reason string
+	}{
+		{"out of time", avatar.ErrTimeout, http.StatusBadRequest, schema.ErrorCodeAvatarInvalid, store.AvatarRefusedTimeout},
+		{"the client went", context.Canceled, http.StatusBadRequest, "upload_interrupted", store.AvatarRefusedInterrupted},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newAuthFixture(t, AuthRequired)
+			f.srv.renderAvatar = func(context.Context, avatar.Source) (avatar.Rendition, error) { return avatar.Rendition{}, c.err }
+			assertErrorBody(t, putAvatar(t, f.srv, f.aliceTok, f.alice.ID, picture(t, 1)), c.status, c.code)
+			if n := refusedRows(t, f, c.reason); n != 1 {
+				t.Errorf("%d %s rows, want 1", n, c.reason)
+			}
+			if n := countAction(f.audit(t), store.AuditAvatarSetAttempted); n != 1 {
+				t.Errorf("%d attempt rows, want 1", n)
+			}
+		})
+	}
+}
+
+// stopsAt is the end of a body that fails with err once r is read.
+type stopsAt struct {
+	r   io.Reader
+	err error
+}
+
+func (b *stopsAt) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err == io.EOF {
+		return n, b.err
+	}
+	return n, err
+}
+
+// goneAtEOF cancels its request once its body has been read: the client
+// that leaves while its picture decodes.
+type goneAtEOF struct {
+	r      io.Reader
+	cancel context.CancelFunc
+}
+
+func (b *goneAtEOF) Read(p []byte) (int, error) {
+	n, err := b.r.Read(p)
+	if err == io.EOF {
+		b.cancel()
+	}
+	return n, err
+}
+
+// The security review's four measurements: each way of making the server
+// read or decode without it counting now counts, and none gets past the
+// attempt limit.
+func TestAvatarEveryAttemptCounts(t *testing.T) {
+	attempts := func(t *testing.T, f *authFixture) int {
+		return countAction(f.audit(t), store.AuditAvatarSetAttempted)
+	}
+	statuses := func(codes map[int]int, want map[int]int) error {
+		if !maps.Equal(codes, want) {
+			return fmt.Errorf("statuses %v, want %v", codes, want)
+		}
+		return nil
+	}
+	tests := []struct {
+		name string
+		run  func(t *testing.T, f *authFixture) map[int]int
+		want map[int]int
+		// rows is the refusal rows wanted, by reason.
+		rows map[string]int
+	}{
+		{"the same picture, 100 times", func(t *testing.T, f *authFixture) map[int]int {
+			codes := map[int]int{}
+			pic := picture(t, 1)
+			for range 100 {
+				codes[putAvatar(t, f.srv, f.aliceTok, f.alice.ID, pic).Code]++
+			}
+			return codes
+		}, map[int]int{200: avatarAttemptsPerDay, 429: 100 - avatarAttemptsPerDay}, nil},
+		{"100 bodies that stop arriving", func(t *testing.T, f *authFixture) map[int]int {
+			codes := map[int]int{}
+			pic := picture(t, 1)
+			for range 100 {
+				body := &stopsAt{r: bytes.NewReader(pic[:len(pic)/2]), err: errors.New("i/o timeout")}
+				codes[avatarRequest(t, f.srv, http.MethodPut, avatarPath(f.alice.ID), f.aliceTok, body, nil).Code]++
+			}
+			return codes
+		}, map[int]int{400: avatarAttemptsPerDay, 429: 100 - avatarAttemptsPerDay}, map[string]int{"interrupted": avatarAttemptsPerDay}},
+		{"60 pictures whose client goes after the body", func(t *testing.T, f *authFixture) map[int]int {
+			codes := map[int]int{}
+			for i := range 60 {
+				ctx, cancel := context.WithCancel(context.Background())
+				req := httptest.NewRequest(http.MethodPut, avatarPath(f.alice.ID), &goneAtEOF{r: bytes.NewReader(picture(t, i)), cancel: cancel}).WithContext(ctx)
+				req.Header.Set("Authorization", "Bearer "+f.aliceTok)
+				rec := httptest.NewRecorder()
+				f.srv.Handler().ServeHTTP(rec, req)
+				codes[rec.Code]++
+				cancel()
+			}
+			return codes
+		}, map[int]int{400: avatarAttemptsPerDay, 429: 60 - avatarAttemptsPerDay}, map[string]int{"interrupted": avatarAttemptsPerDay}},
+		{"200 invalid uploads at once", func(t *testing.T, f *authFixture) map[int]int {
+			var wg sync.WaitGroup
+			var mu sync.Mutex
+			codes := map[int]int{}
+			for range 200 {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					rec := putAvatar(t, f.srv, f.aliceTok, f.alice.ID, avatartest.SVG())
+					mu.Lock()
+					codes[rec.Code]++
+					mu.Unlock()
+				}()
+			}
+			wg.Wait()
+			return codes
+		}, map[int]int{400: avatarAttemptsPerDay, 429: 200 - avatarAttemptsPerDay}, map[string]int{"invalid": avatarAttemptsPerDay}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newAuthFixture(t, AuthRequired)
+			codes := tt.run(t, f)
+			if tt.want != nil {
+				if err := statuses(codes, tt.want); err != nil {
+					t.Error(err)
+				}
+			}
+			if n := attempts(t, f); n != avatarAttemptsPerDay {
+				t.Errorf("%d attempt rows, want the limit, %d (statuses %v)", n, avatarAttemptsPerDay, codes)
+			}
+			if n := countAction(f.audit(t), store.AuditAvatarSet); n > avatarSetsPerDay {
+				t.Errorf("%d avatar_set rows, over the limit of %d", n, avatarSetsPerDay)
+			}
+			for reason, want := range tt.rows {
+				if n := refusedRows(t, f, reason); n != want {
+					t.Errorf("%d %s rows, want %d", n, reason, want)
+				}
+			}
+			// Whatever the clients did, the next upload is refused.
+			assertLimited(t, putAvatar(t, f.srv, f.aliceTok, f.alice.ID, picture(t, 99)))
+		})
+	}
 }
 
 // checkAvatarChunks is the chunk rule of avatars.md §3.3: IHDR [PLTE]
