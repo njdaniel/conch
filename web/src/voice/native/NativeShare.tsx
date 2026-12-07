@@ -441,8 +441,11 @@ export function NativeStreams({
   if (theirs.length === 0) return null;
   // Main grants the companion on a Share or Watch click. Until it connects
   // in this room, the tiles offer Watch stream without starting any media.
-  const connected = live && state.phase === 'connected' && state.channel === joined;
-  const mode = previewMode(narrow, !connected || saveData || (narrow && state.watched.size > 0));
+  // Once both sharing and watching end, the companion drains its leave while
+  // the snapshot can still say connected.
+  const inUse = state.share.kind !== 'idle' || state.watched.size > 0;
+  const canPreview = live && state.phase === 'connected' && state.channel === joined && inUse;
+  const mode = previewMode(narrow, !canPreview || saveData || (narrow && state.watched.size > 0));
   const previewing = previewed(theirs.map((s) => s.principal), state.watched, viewer, mode, state.previewUnavailable);
   return (
     <div className="voice-streams">

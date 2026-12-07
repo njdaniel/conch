@@ -1,14 +1,17 @@
 // Share and watch in the desktop strip (issue #1582, D4-05), driven by a fake
 // companion client: each state, each refusal, the notes, the quality choices
-// and the tiles. No room, no portal, no network.
+// and the tiles. The preview teardown test uses the real client with an
+// offline room. No portal or network.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompanionGrantError, ShareSoundReason } from '../../platform/desktop/bridge';
 import type { VoicePresenceV2 } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
-import { companionDefaultQuality, companionQualities, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
+import { VoiceClient, companionDefaultQuality, companionQualities, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
+import { FakeClock, settle } from '../fakes';
 import { stillEveryMs, stillForMs } from '../previews';
-import { askedText } from '../sdk';
+import { askedText, newLiveKitRoom } from '../sdk';
 import { qualityLaterNote, type SettledQuality, type ShareDirection, type ShareQuality, type ShareSample, type ShareState } from '../share';
 import { estimateWords, sourceSixtyNote } from '../ShareQualityMenu';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
@@ -442,7 +445,9 @@ describe('the others’ streams', () => {
   }
   const tiles = (c: Companion, p: VoicePresenceV2 | null, over: { joined?: string | null; live?: boolean } = {}) =>
     render(<NativeStreams companion={c} presence={p} viewer={1} people={people} joined={over.joined === undefined ? 'general' : over.joined} live={over.live ?? true} />);
-  const connected = (over: Partial<VoiceState> = {}) => fake({ phase: 'connected', channel: 'general', companion: true, ...over });
+  const connected = (over: Partial<VoiceState> = {}) => fake({
+    phase: 'connected', channel: 'general', companion: true, share: { kind: 'sharing', audio: false }, ...over,
+  });
 
   it('offers Watch stream before the companion connects, and starts it on click', () => {
     const t = fake();
@@ -546,6 +551,79 @@ describe('the others’ streams', () => {
     expect(screen.queryByLabelText("Preview of Ada's screen")).toBeNull();
     expect(screen.getAllByLabelText(/^Preview of /)).toHaveLength(1);
     expect(t.previewStream.mock.calls).toEqual([[2, true], [3, true], [2, false]]);
+  });
+
+  it('does not preview during the last watch’s leave and previews on the next connection', async () => {
+    let finishClose: (() => void) | undefined;
+    const closing = new Promise<void>((resolve) => { finishClose = resolve; });
+    const room = newLiveKitRoom();
+    const nextRoom = newLiveKitRoom();
+    for (const offline of [room, nextRoom]) {
+      vi.spyOn(offline, 'connect').mockResolvedValue(undefined);
+      vi.spyOn(offline, 'microphones').mockResolvedValue(null);
+    }
+    const close = vi.spyOn(room, 'close').mockReturnValue(closing);
+    const previews = vi.spyOn(room, 'setPreviews');
+    const attach = vi.spyOn(room, 'attachPreview');
+    const nextPreviews = vi.spyOn(nextRoom, 'setPreviews');
+    const nextAttach = vi.spyOn(nextRoom, 'attachPreview');
+    const end = vi.fn(() => Promise.resolve());
+    const client = new VoiceClient({
+      clock: new FakeClock(),
+      random: () => 0,
+      createSession: () => Promise.resolve({ ok: false, failure: 'invalid' }),
+      companion: {
+        grant: () => Promise.resolve({ ok: true, grant: { livekitUrl: 'wss://lk.example', token: 'test', identity: 'p1.screen', expiresAt: '2026-12-07T00:00:00Z' } }),
+        end,
+        arm: () => Promise.resolve(),
+        onEnd: () => () => undefined,
+        onStopCapture: () => () => undefined,
+        deafened: () => false,
+        onDeafened: () => () => undefined,
+      },
+      report: () => Promise.resolve('ok'),
+      newRoom: vi.fn(() => nextRoom).mockReturnValueOnce(room),
+      claimShare: () => Promise.resolve({ ok: false, failure: 'invalid' }),
+      stopShare: () => Promise.resolve(),
+    });
+    const presence = presenceWith(2, 3);
+    function Panel() {
+      const state = useSyncExternalStore(client.subscribe, client.snapshot);
+      return <NativeStreams companion={{ client, state }} presence={presence} viewer={1} people={people} joined="general" live />;
+    }
+    const view = render(<Panel />);
+    fireEvent.click(within(screen.getByRole('region', { name: "Ada's stream" })).getByRole('button', { name: 'Watch stream' }));
+    await act(settle);
+    expect(previews).toHaveBeenLastCalledWith(new Set([3]));
+    previews.mockClear();
+    attach.mockClear();
+
+    // The last watch is cleared before the connection's snapshot goes idle.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop watching' }));
+    expect(client.snapshot()).toMatchObject({ phase: 'connected', watched: new Set() });
+    expect(previews.mock.calls).toEqual([[new Set()]]);
+    expect(attach.mock.calls).toEqual([[3, null]]);
+    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+
+    await act(settle);
+    expect(close).toHaveBeenCalledOnce();
+    expect(end).not.toHaveBeenCalled();
+    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+    expect(previews).toHaveBeenCalledOnce();
+    expect(attach).toHaveBeenCalledOnce();
+    await act(() => {
+      finishClose?.();
+      return settle();
+    });
+    expect(end).toHaveBeenCalledOnce();
+
+    const other = screen.getByRole('region', { name: "Member 3's stream" });
+    fireEvent.click(within(other).getByRole('button', { name: 'Watch stream' }));
+    await act(settle);
+    expect(nextPreviews).toHaveBeenLastCalledWith(new Set([2]));
+    expect(nextAttach).toHaveBeenLastCalledWith(2, screen.getByLabelText("Preview of Ada's screen"));
+    view.unmount();
+    await client.leave();
   });
 
   it('draws no tile for the person’s own stream, nor out of voice', () => {
