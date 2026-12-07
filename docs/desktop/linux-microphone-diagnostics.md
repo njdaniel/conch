@@ -186,15 +186,20 @@ environment variable is needed. Uncheck **Share with sound** before sharing
 for a silent share, or start the desktop with `CONCH_LINUX_SHARE_AUDIO=0`
 to turn share sound off altogether.
 
-The current Linux portal supplies no window title. The share takes the only
-app playing sound, or the app chosen last time when it plays. When none of
-those picks an app (for example, several apps are playing and none was chosen
-before), choose one under **Sound from** (**Change** switches it). Where a
-window title is available, Conch uses a heuristic to match it to an app and
-shares that app's sound if it finds a match
-([#2557](https://github.com/njdaniel/conch/issues/2557)). Sharing the whole
-computer's sound (except the call) requires an explicit choice
-([linux-share-audio.md §19.10](../design/linux-share-audio.md#1910-decision-of-2026-12-05-match-the-windows-application-discord-style-2557)).
+By default, a share carries one selected app's sound. Conch tries to match
+the window title to a playing app by name and can fall back to the only
+eligible app playing sound. For an untitled pick, Conch can also reuse the
+last app you chose if it appears in the first nonempty app list while the
+source is undecided. The current Linux portal gives no title, so either
+fallback can share sound from an app other than the shared window's app.
+[#2557](https://github.com/njdaniel/conch/issues/2557)
+
+If no app is picked, choose one under **Sound from**. This includes when
+several apps are playing and the remembered app starts playing too late to
+make the first list. Use **Change** to switch sources during the share.
+Sharing the whole computer's sound (except the call) requires an explicit
+choice.
+[Share sound design §19.10](../design/linux-share-audio.md#1910-decision-of-2026-12-05-match-the-windows-application-discord-style-2557)
 
 [#1999](https://github.com/njdaniel/conch/issues/1999) is a known issue,
 not a gate on the default: a participant may hear the call back through a
