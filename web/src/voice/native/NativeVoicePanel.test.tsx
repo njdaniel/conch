@@ -508,6 +508,26 @@ describe('NativeVoicePanel', () => {
       expect(roster()).toEqual(['You']);
     });
 
+    it.each([
+      ['Muted', { muted: true }],
+      ['Deafened', { deafened: true }],
+    ] as const)('shows the %s badge while presence still reports sending', async (label, state) => {
+      const fake = new Fake(running({ transmitting: true }));
+      strip(fake);
+      const participant = { principal_id: 1, can_publish: true, transmitting: true, joined_at: '2026-01-01T00:00:00Z' };
+      await frame({ ...presence(), rooms: [{ participants: [participant] }] });
+      const list = within(screen.getByRole('list'));
+      expect(list.getByRole('listitem').querySelector('.state.sending')).not.toBeNull();
+
+      // The helper confirms the change before room presence catches up.
+      fake.set(running(state));
+      const chip = list.getByRole('listitem');
+      expect(within(chip).getByRole('img', { name: label }).querySelector('svg')).not.toBeNull();
+      expect(chip.querySelector('.state')).toBeNull();
+      expect(chip.classList.contains('speaking')).toBe(false);
+      expect(within(chip).queryByText(/^\((sending|speaking)\)$/)).toBeNull();
+    });
+
     it('says the name is on another device while another client holds the place', async () => {
       strip(new Fake(), 'general', undefined, 'nick');
       await frame(presence([1, '2026-01-01T00:00:00Z']));

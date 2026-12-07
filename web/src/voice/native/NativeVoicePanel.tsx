@@ -23,6 +23,7 @@ import { useChannelJoin } from '../channelJoin';
 import { occupants, sharers } from '../presence';
 import { nameOf, Options, Roster, useOptionsDisclosure } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
+import { voiceSilence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
 import { usePresence } from './usePresence';
 import { useNativeVoice } from './useNativeVoice';
@@ -277,6 +278,8 @@ export function NativeVoicePanel({
   const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
+  // The helper's mute or deafen takes precedence over sending in room presence.
+  const ownSilence = session ? voiceSilence({ muted, deafened }) : undefined;
   const needsTalkSetup = helper?.talkMode !== 'open' &&
     (helper?.ptt === 'not_configured' || helper?.ptt === 'unavailable' || helper?.ptt === 'lost');
   const dest = channel === null ? null : <span className="dest">in #{channel}</span>;
@@ -315,7 +318,7 @@ export function NativeVoicePanel({
   return (
     <section aria-label="Voice" className={`voice ${phaseClass(view)}${helper?.transmitting === true ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
-        {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
+        {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
         <div className="voice-row">
           <div className="voice-state">
             <p className="voice-phase">
