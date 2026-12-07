@@ -111,8 +111,11 @@ func TestDownloadGuidesExist(t *testing.T) {
 			t.Errorf("%s: guide %q is not under %q", card.Platform, card.Guide, prefix)
 			continue
 		}
-		if _, err := os.Stat(filepath.Join("..", "..", filepath.FromSlash(rel))); err != nil {
+		info, err := os.Stat(filepath.Join("..", "..", filepath.FromSlash(rel)))
+		if err != nil {
 			t.Errorf("%s: guide %s: %v", card.Platform, rel, err)
+		} else if !info.Mode().IsRegular() {
+			t.Errorf("%s: guide %s is not a file", card.Platform, rel)
 		}
 	}
 }
