@@ -1,6 +1,7 @@
 // The share quality menu beside Share screen (issue #2188) must clear the
 // edges of the viewport and the dock that holds it, even on a short screen.
 import type { BrowserContextOptions } from '@playwright/test';
+import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { drawDesktopStrip, expect, phones, test } from './fixtures';
 import { enter, joinVoice } from './people';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
@@ -134,7 +135,8 @@ test.describe('the share quality menu', { tag: '@voice' }, () => {
 
         await choose(/^Source/);
         await choose('60 fps');
-        await expect(menu.getByText(/Source at 60 fps is 4K/)).toBeVisible();
+        await expect(menu.getByText(sourceSixtyNote, { exact: true })).toBeVisible();
+        await expect(voice.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true })).toHaveCount(1);
         await same(before, 'Source at 60 fps');
 
         // A second click 150 ms after the first lands on Auto again, not on what

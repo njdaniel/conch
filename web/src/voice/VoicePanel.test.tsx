@@ -2827,12 +2827,21 @@ describe('the share quality menu', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('shows and describes the 4K60 caution at the default Share screen button with the menu closed', () => {
+  it('describes Share screen at the default Source 60 and shows the caution only in the menu', () => {
     const { voice } = panel(joined(), 'c');
     const strip = within(voice);
     expect(opener().getAttribute('aria-expanded')).toBe('false');
-    expect(strip.getByRole('note').textContent).toBe(sourceSixtyNote);
-    expect(strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBeTruthy();
+    expect(strip.queryByRole('note')).toBeNull();
+    const share = strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote });
+    const description = document.getElementById(share.getAttribute('aria-describedby') ?? '');
+    expect(description?.hidden).toBe(true);
+
+    fireEvent.click(opener());
+    const menu = strip.getByRole('menu', { name: 'Share quality' });
+    const note = strip.getByRole('note');
+    expect(note.textContent).toBe(sourceSixtyNote);
+    expect(menu.contains(note)).toBe(true);
+    expect(strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBe(share);
   });
 
   it.each([
@@ -2843,7 +2852,7 @@ describe('the share quality menu', () => {
     const { voice } = panel(joined({ shareQuality }), 'c');
     const strip = within(voice);
     expect(strip.queryByRole('note')).toBeNull();
-    expect(strip.getByRole('button', { name: 'Share screen' }).hasAttribute('aria-describedby')).toBe(false);
+    expect(strip.getByRole('button', { name: 'Share screen', description: /^$/ })).toBeTruthy();
   });
 
   it('opens on a click with the current choice checked, and shows each choice with an estimate', () => {

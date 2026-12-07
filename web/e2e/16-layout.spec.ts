@@ -6,6 +6,7 @@
 // give it back on Escape. Media continuity through these panels is in
 // 12-screen-share, which has LiveKit.
 import type { BrowserContextOptions, Locator, Page, WebSocketRoute } from '@playwright/test';
+import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
@@ -220,6 +221,49 @@ async function boxOf(element: Locator, what: string): Promise<Box> {
   const box = await element.boundingBox();
   if (box === null) throw new Error(`${what} has no box on the screen`);
   return box;
+}
+
+// The share controls render while the voice session is pending, so the strip's
+// layout can be checked without a LiveKit connection (#2604).
+for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width: 1440, height: 900 } }]] as const) {
+  test(`P2604 Source 60 adds no row or height to the voice strip at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p2604-${String(Date.now())}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${channel}-me`);
+    secrets.push(me.token);
+    const { page } = await meet(options);
+    await servePresence(page, world, me.token, channel, []);
+    let release = () => {};
+    const grant = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/voice/session', async (route) => {
+      await grant;
+      await route.abort().catch(() => undefined);
+    });
+    try {
+      await signIn(page, world, me.token, me.name);
+      await openChannel(page, channel);
+      await showView(page, 'Voice');
+      const voice = page.getByRole('region', { name: 'Voice' });
+      await voice.getByRole('button', { name: 'Join voice' }).click();
+      const share = voice.getByRole('button', { name: 'Share screen' });
+      await expect(share).toBeVisible();
+      await expect(share).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(voice.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true })).toHaveCount(0);
+      const strip = voice.locator('.voice-bar');
+      const before = await boxOf(strip, 'the strip at Source 60');
+
+      await voice.getByRole('button', { name: 'Share quality' }).click();
+      const menu = voice.getByRole('menu', { name: 'Share quality' });
+      await menu.getByRole('menuitemradio', { name: '30 fps' }).click();
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+      await expect(share).toHaveAccessibleDescription('');
+      const after = await boxOf(strip, 'the strip at Source 30');
+      expect(Math.abs(after.height - before.height)).toBeLessThanOrEqual(0.5);
+    } finally {
+      release();
+    }
+  });
 }
 
 // Measure the text's own lines: a badge can be centred on a wrapped name.
