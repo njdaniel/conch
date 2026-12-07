@@ -200,7 +200,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
                   <p>{testBuildNextStep(compat.server)}</p>
                 ) : (
                   <p>
-                    <a href={releasesPage} target="_blank" rel="noopener noreferrer">
+                    <a href={releasesPage(compat.server)} target="_blank" rel="noopener noreferrer">
                       Get the app release that matches this server
                     </a>{' '}
                     to sign in, or ask the server’s operator which app release to use.

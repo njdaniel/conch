@@ -21,9 +21,14 @@ set -euo pipefail
 
 # Docs that tests read, as exact paths or as directory prefixes ending in /.
 READ_BY_TESTS=(
+    docs/alpha-tester-guide.md     # internal/server/download_test.go (TestDownloadGuidesExist)
     docs/deploy.md                 # scripts/deploy-scripts-test.sh
+    docs/desktop/linux.md          # internal/server/download_test.go
+    docs/desktop/macos.md          # internal/server/download_test.go
+    docs/desktop/windows.md        # internal/server/download_test.go
     docs/design/conch-voice.md     # pkg/schema/voice_devices_test.go
     docs/design/tui-voice.md       # pkg/schema/voice_control_test.go
+    docs/mobile/android-install.md # internal/server/download_test.go
     docs/p3-walkthrough.md         # e2e/p3-local/main_test.go
     docs/reports/                  # e2e/reviewpost/post_linux_test.go
 )
