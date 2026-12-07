@@ -5221,18 +5221,24 @@ button.link {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Keep the Chat stage and focused Voice player's header to one line so
-     the picture keeps its room. Voice diagnostics has the received stats
-     (#2608). */
-  .call-share:is(.call-pass > li, .main) > .watched-share .share-title {
-    padding-inline: 0;
-  }
-
-  .call-share:is(.call-pass > li, .main) > .watched-share .share-title > :is(.icon, .share-readout) {
+  /* Voice diagnostics has the received stats. Leaving them out of phone
+     player headers also keeps them from wrapping inside narrow tiles (#2608). */
+  .call-share > .watched-share .share-title > .share-readout {
     display: none;
   }
 
-  .call-share:is(.call-pass > li, .main) > .watched-share .share-words {
+  /* Keep the header to one line where the player fills the width (the Chat
+     stage, a one-column grid, or the tile spanning a focused grid) so the
+     picture keeps its room. */
+  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-title {
+    padding-inline: 0;
+  }
+
+  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-title > .icon {
+    display: none;
+  }
+
+  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-words {
     display: flex;
     align-items: center;
     gap: var(--s1);
@@ -5240,21 +5246,21 @@ button.link {
   }
 
   /* The name gives way before LIVE, Watching, or the declared quality. */
-  .call-share:is(.call-pass > li, .main) > .watched-share .live-name {
+  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .live-name {
     display: contents;
   }
 
-  .call-share:is(.call-pass > li, .main) > .watched-share .share-details {
+  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-details {
     flex: none;
     font-size: 0.75rem;
     font-weight: 400;
   }
 
-  .call-share:is(.call-pass > li, .main) > .watched-share .watching-badge {
+  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .watching-badge {
     padding-inline: var(--s1);
   }
 
-  .call-share:is(.call-pass > li, .main) > .watched-share .share-publisher {
+  .call-share:is(.call-pass > li, .call-grid.cols-1 > li, .call-grid.focus > .main) > .watched-share .share-publisher {
     overflow: hidden;
     text-overflow: ellipsis;
   }

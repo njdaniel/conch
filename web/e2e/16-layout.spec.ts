@@ -113,38 +113,45 @@ test.describe('P2608 the phone watching header', () => {
         await expect(view.getByRole('button', { name: 'Return to stage', pressed: true })).toBeVisible();
       };
 
+      const tapWatch = (name: string) => page.getByRole('region', { name: `${name}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+
       for (const [layout, name] of [['chat', longName], ['voice', 'alice'], ['voice', longName], ['multiple', longName]] as const) {
         await test.step(`${layout}: ${name}`, async () => {
           const url = new URL(world.appUrl);
           url.search = new URLSearchParams({ layout, publisher: name }).toString();
           await page.goto(url.toString());
+          if (layout !== 'chat') await tapWatch(name);
 
           const view = page.getByRole('region', { name: 'Shared screen' });
           const title = view.locator('.share-title');
           const publisher = title.locator('.live-name > :first-child');
           const details = title.locator('.share-details');
-          await expect(publisher).toHaveAttribute('title', name);
-          await expect(title.getByText('LIVE', { exact: true })).toBeVisible();
-          await expect(details.getByText('Watching', { exact: true })).toBeVisible();
-          await expect(details).toHaveText('Watching · Source · 60 fps · with sound');
           const stats = title.locator('.share-readout');
-          await expect(stats).toHaveText('3840×2160 · 59 fps');
-          await expect(stats).toBeHidden();
 
           const widths = (part: Locator) => part.evaluate((el) => ({ scroll: el.scrollWidth, visible: el.clientWidth }));
-          const publisherWidth = await widths(publisher);
-          if (name === longName) {
-            expect.soft(publisherWidth.scroll, 'the long name elides').toBeGreaterThan(publisherWidth.visible);
-            await expect(publisher).toHaveCSS('text-overflow', 'ellipsis');
-          } else {
-            expect.soft(publisherWidth.scroll, 'the short name fits').toBeLessThanOrEqual(publisherWidth.visible);
-          }
-          for (const part of [details, title.locator('.share-words'), title]) {
-            const { scroll, visible } = await widths(part);
-            expect.soft(scroll, 'badges and quality fit inside the header').toBeLessThanOrEqual(visible);
-          }
-          // Main's single-line title is a 14 px line at 1.45 plus 4 px padding.
-          expect.soft((await title.boundingBox())?.height, 'single-line title height on main').toBeCloseTo(24.3, 2);
+          const expectSingleLineTitle = async () => {
+            await expect(publisher).toHaveAttribute('title', name);
+            await expect(title.getByText('LIVE', { exact: true })).toBeVisible();
+            await expect(details.getByText('Watching', { exact: true })).toBeVisible();
+            await expect(details).toHaveText('Watching · Source · 60 fps · with sound');
+            await expect(stats).toHaveText('3840×2160 · 59 fps');
+            await expect(stats, 'measured stats are kept out of the phone header').toBeHidden();
+
+            const publisherWidth = await widths(publisher);
+            if (name === longName) {
+              expect.soft(publisherWidth.scroll, 'the long name elides').toBeGreaterThan(publisherWidth.visible);
+              await expect.soft(publisher).toHaveCSS('text-overflow', 'ellipsis');
+            } else {
+              expect.soft(publisherWidth.scroll, 'the short name fits').toBeLessThanOrEqual(publisherWidth.visible);
+            }
+            for (const part of [details, title.locator('.share-words'), title]) {
+              const { scroll, visible } = await widths(part);
+              expect.soft(scroll, 'badges and quality fit inside the header').toBeLessThanOrEqual(visible);
+            }
+            // A full-width title is a 14 px line at 1.45 plus 4 px padding.
+            expect.soft((await title.boundingBox())?.height, 'single-line title height').toBeCloseTo(24.3, 2);
+          };
+          await expectSingleLineTitle();
 
           if (layout === 'voice') {
             const fit = await view.evaluate((share) => {
@@ -189,14 +196,30 @@ test.describe('P2608 the phone watching header', () => {
           }
           await expectFits(page, layout);
 
+          if (layout === 'voice') {
+            await test.step('Back to grid keeps the lone watched header on one line', async () => {
+              const back = page.getByRole('button', { name: 'Back to grid' });
+              await back.tap();
+              await expect(back).toBeHidden();
+              const grid = page.getByRole('region', { name: 'Video call' }).locator('.call-grid.cols-1');
+              const tiles = grid.getByRole('listitem');
+              await expect(tiles).toHaveCount(1);
+              await expect(tiles.getByRole('region', { name: 'Shared screen' })).toBeVisible();
+              await expectSingleLineTitle();
+            });
+          }
+
           if (layout === 'multiple') {
             await test.step('Back to grid wraps the watched header inside its tile', async () => {
               const back = page.getByRole('button', { name: 'Back to grid' });
               await back.tap();
               await expect(back).toBeHidden();
-              const tiles = page.getByRole('region', { name: 'Video call' }).getByRole('listitem');
+              const grid = page.getByRole('region', { name: 'Video call' }).locator('.call-grid.cols-2');
+              const tiles = grid.getByRole('listitem');
               await expect(tiles).toHaveCount(3);
               await expect(details).toHaveText('Watching · Source · 60 fps · with sound');
+              await expect(stats).toHaveText('3840×2160 · 59 fps');
+              await expect(stats, 'measured stats stay out of the narrow tile').toBeHidden();
 
               const fit = await title.evaluate((header) => {
                 const tile = header.closest('li');
@@ -221,6 +244,7 @@ test.describe('P2608 the phone watching header', () => {
         const url = new URL(world.appUrl);
         url.search = new URLSearchParams({ layout: 'voice', publisher: longName }).toString();
         await page.goto(url.toString());
+        await tapWatch(longName);
         await page.getByRole('button', { name: 'Compact', exact: true }).tap();
 
         const view = page.getByRole('region', { name: 'Shared screen' });

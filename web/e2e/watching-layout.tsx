@@ -4,6 +4,7 @@ import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CallView, type Tile } from '../src/voice/CallView';
 import { ShareView, type ShareViewClient } from '../src/voice/ShareView';
+import { StreamPreview } from '../src/voice/StreamPreview';
 import { VoiceClient, type VoiceState } from '../src/voice/connection';
 import { FakeClock } from '../src/voice/fakes';
 
@@ -11,6 +12,7 @@ const params = new URLSearchParams(location.search);
 const chat = params.get('layout') === 'chat';
 const name = params.get('publisher') ?? 'alice';
 const principal = 8;
+const quality = 'Source · 60 fps';
 const streamTracks: VoiceState['streamTracks'] = new Map([[principal, { video: true, audio: false }]]);
 const noRoom = (): never => { throw new Error('The layout fixture has no LiveKit room'); };
 const client = new VoiceClient({
@@ -22,7 +24,8 @@ const client = new VoiceClient({
   claimShare: noRoom,
   stopShare: noRoom,
 });
-client.switchStream(principal);
+// Chat shows a stream that was already watched in Voice.
+if (chat) client.switchStream(principal);
 const playerClient: ShareViewClient = {
   attachStream: () => undefined,
   watchStream: () => undefined,
@@ -30,17 +33,23 @@ const playerClient: ShareViewClient = {
 };
 
 function WatchingLayout() {
-  // Back to grid changes the client's focus while the incoming track stays.
+  // Watch subscribes and focuses the stream. Back to grid clears that focus
+  // while the incoming track stays.
   const live = useSyncExternalStore(client.subscribe, client.snapshot);
   const state: VoiceState = { ...live, phase: 'connected', channel: 'voice-room', streamTracks };
+  const watched = state.watched.has(principal);
   const tiles: Tile[] = [{
     principal,
     name,
     me: false,
     camera: false,
     kind: 'share',
-    watched: true,
-    render: (onFocus, compact) => <ShareView client={playerClient} state={state} principal={principal} name={name} audio quality="Source · 60 fps" onFocus={onFocus} compact={compact} watching />,
+    watched,
+    render: (onFocus, compact) => watched ? (
+      <ShareView client={playerClient} state={state} principal={principal} name={name} audio quality={quality} onFocus={onFocus} compact={compact} watching />
+    ) : (
+      <StreamPreview client={client} principal={principal} name={name} quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(principal); }} />
+    ),
   }];
   if (params.get('layout') === 'multiple') {
     for (const [other, publisher] of [[9, 'Carol'], [10, 'Bea']] as const) {
