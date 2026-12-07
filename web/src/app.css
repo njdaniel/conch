@@ -5245,16 +5245,19 @@ button.link {
 
   /* In a watched player on a phone, including a grid tile or the main tile
      with company, the publisher gives up room first; the identity then wraps so
-     a short name, LIVE and Watching stay whole. The declared quality also stays
-     whole. The measured readout is in Voice diagnostics instead. Compact keeps
+     a short name, LIVE and Watching stay whole. Details move as one group: a
+     narrow tile stacks quality and sound without a separator at either line's
+     edge. The measured readout is in Voice diagnostics instead. Compact keeps
      its layout. */
   .watched-share:has(> .share-title) {
     grid-template-columns: minmax(0, 1fr);
   }
 
   .watched-share > .share-title {
+    container-type: inline-size;
     gap: var(--s1);
     overflow-wrap: normal;
+    padding-inline: 0;
   }
 
   .watched-share > .share-title > .share-words {
@@ -5297,8 +5300,8 @@ button.link {
 
   .watched-share .share-details {
     display: flex;
-    flex: 0 1 auto;
-    flex-wrap: wrap;
+    flex: 0 0 auto;
+    align-items: center;
     gap: 0 var(--s1);
     min-width: 0;
     max-width: 100%;
@@ -5310,6 +5313,28 @@ button.link {
 
   .watched-share .share-details:empty {
     display: none;
+  }
+
+  @container (max-width: 12rem) {
+    .watched-share > .share-title > svg {
+      display: none;
+    }
+
+    .watched-share .share-details {
+      flex-basis: 100%;
+      flex-direction: column;
+      align-items: flex-start;
+      font-size: 0.75rem;
+    }
+
+    .watched-share .share-detail-separator {
+      display: none;
+    }
+  }
+
+  /* Focusing a tile must not scroll its title under the sticky call head. */
+  .call-grid > li {
+    scroll-margin-top: 6rem;
   }
 
   .share-controls {
@@ -5761,6 +5786,17 @@ button.link {
 
   .lobby.phone.view-voice .dock {
     overflow-y: visible;
+  }
+
+  /* A lone landscape tile has room for the identity on one row and details on
+     the next, rather than wrapping their badges and separators into four. */
+  .watched-share .share-identity,
+  .watched-share .share-details {
+    flex-basis: 100%;
+  }
+
+  .watched-share .share-identity {
+    flex-wrap: nowrap;
   }
 }
 

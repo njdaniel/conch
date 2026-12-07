@@ -86,10 +86,10 @@ test.describe('P2608 the watching header', () => {
     playerScript = bundle.output[0].code;
   });
 
-  const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false) => {
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false, people = 0) => {
     await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
     const url = new URL(world.appUrl);
-    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}) }).toString();
+    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}) }).toString();
     await page.goto(url.toString());
   };
 
@@ -106,7 +106,7 @@ test.describe('P2608 the watching header', () => {
     const quality = title.locator('.share-declared-quality');
     const sound = title.locator('.share-sound');
     const publisher = title.locator('.live-name > :first-child');
-    await expect(details).toHaveText('· Source · 60 fps · with sound');
+    await expect(details).toHaveText('Source · 60 fps · with sound');
     await expect(view.locator('.share-readout')).toHaveCount(0);
 
     for (const [part, what] of [
@@ -116,6 +116,17 @@ test.describe('P2608 the watching header', () => {
       await expectWhole(part, what);
       await expectInsideTile(part);
     }
+
+    const detailLines = await details.evaluate((el) => {
+      const lines = new Map<number, string[]>();
+      for (const part of el.children) {
+        if (getComputedStyle(part).display === 'none') continue;
+        const top = Math.round(part.getBoundingClientRect().top);
+        lines.set(top, [...(lines.get(top) ?? []), part.textContent.trim()]);
+      }
+      return [...lines.values()].map((parts) => parts.join(' '));
+    });
+    for (const line of detailLines) expect(line, 'a detail line has no separator at either edge').not.toMatch(/^·|·$/);
 
     const pills = await title.evaluate((el) => {
       const live = el.querySelector('.live-badge');
@@ -210,7 +221,7 @@ test.describe('P2608 the watching header', () => {
       await expectFits(page, `${String(width)}×${String(height)} Chat stage`);
     });
 
-    test(`keeps two-tile headers inside their tiles and a normal name whole at ${String(width)}`, async ({ meet, world }) => {
+    test(`keeps watched headers inside two- and three-column phone grids at ${String(width)}`, async ({ meet, world }) => {
       const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
       const publisher = 'Christopher Walker';
       await load(page, world, 'voice', publisher, true);
@@ -224,16 +235,55 @@ test.describe('P2608 the watching header', () => {
       await page.getByRole('button', { name: 'Back to grid' }).tap();
       await expectPhoneHeader(view, 'either');
       await expect(view.locator('..')).not.toHaveClass(/main/);
-      await expectFits(page, `${String(width)} two-tile grid`);
+      await expect(page.locator('.call-grid')).toHaveClass(/cols-2/);
+      await expect(page.locator('.call-grid > li')).toHaveCount(3);
+      await expectFits(page, `${String(width)} three-tile grid`);
+      const clearance = await view.evaluate((el) => {
+        const head = el.closest('.call-view')?.querySelector('.call-head');
+        if (head === null || head === undefined) throw new Error('Missing sticky call head');
+        return el.getBoundingClientRect().top - head.getBoundingClientRect().bottom;
+      });
+      expect(clearance, 'focus leaves the watched title below the sticky call head').toBeGreaterThanOrEqual(-1);
+
+      await load(page, world, 'voice', publisher, true, 4);
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      await page.getByRole('button', { name: 'Back to grid' }).tap();
+      await expectPhoneHeader(view, 'either');
+      await expect(page.locator('.call-grid')).toHaveClass(/cols-3/);
+      await expect(page.locator('.call-grid > li')).toHaveCount(7);
+      await expectFits(page, `${String(width)} seven-tile grid`);
 
       await load(page, world, 'voice', 'alice', true);
       await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
       await page.getByRole('button', { name: 'Back to grid' }).tap();
       await expectPhoneHeader(view, 'whole');
       await expect(view.locator('..')).not.toHaveClass(/main/);
-      await expectFits(page, `${String(width)} normal publisher name`);
+      await expectFits(page, `${String(width)} normal publisher name in the grid`);
+
+      await load(page, world, 'voice', 'alice');
+      await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+      await expectPhoneHeader(view, 'whole');
+      await expect(view.locator('..')).toHaveClass(/main/);
+      await expectFits(page, `${String(width)} normal publisher name in the lone player`);
     });
   }
+
+  test('keeps a lone landscape player to two header rows after Back to grid', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    const publisher = 'Alexandria Montgomery';
+    await load(page, world, 'voice', publisher);
+    await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    await page.getByRole('button', { name: 'Back to grid' }).tap();
+    await expectPhoneHeader(view, 'either');
+    await expect(page.locator('.call-grid')).toHaveClass(/cols-1 rows-1/);
+    await expect(page.locator('.call-grid > li')).toHaveCount(1);
+    const titleHeight = await view.locator('.share-title').evaluate((el) => el.getBoundingClientRect().height);
+    expect(titleHeight, 'the landscape header keeps identity and details to two rows').toBeLessThanOrEqual(46);
+    const scroll = await page.locator('.call-view').evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(scroll, 'the landscape player does not add the old four-row scroll').toBeLessThanOrEqual(170);
+    await expectFits(page, '568×320 lone landscape grid');
+  });
 
   for (const width of [1215, 1440] as const) {
     test(`keeps all four measured stats in the desktop header at ${String(width)}`, async ({ meet, world }) => {
