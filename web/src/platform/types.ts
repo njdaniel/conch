@@ -23,6 +23,8 @@ import type {
   SaveOutcome,
   ShareSoundChoice,
   ShareSoundChooseResult,
+  ShareSoundSource,
+  ShareSoundSourceResult,
   ShareSoundStartResult,
   VoiceCommandResult,
   VoiceDiagnostic,
@@ -220,6 +222,10 @@ export interface NativeShareSound {
   choose(choice: ShareSoundChoice): Promise<ShareSoundChooseResult>;
   // The share-sound mute: apart from the microphone's mute and deafen.
   mute(muted: boolean): Promise<VoiceCommandResult>;
+  // The person's choice of what the live share's sound is (issue #2557): an
+  // application the helper listed, or the whole computer but the call. Absent
+  // with an older desktop, whose bridge has no such call: no chooser then.
+  source?(source: ShareSoundSource): Promise<ShareSoundSourceResult>;
   // The share ended in the page; names the share main gave.
   end(share: number): Promise<boolean>;
   // The share ended in the page, whether or not it had a sound: main forgets

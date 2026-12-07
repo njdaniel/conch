@@ -132,9 +132,11 @@ export interface DisplayCaptureDeps {
   // makes the arm's sound use available (issue #1854).
   readonly share: Pick<ShareAllowance, 'peekCapture' | 'takeCapture' | 'grantCapture'>;
   // Told when main answered the pick with a source, after every check: the
-  // capture is granted, for the share's sound (ShareSound.captureGranted).
-  // Never for a refusal, a cancel or a stale pick.
-  readonly granted?: () => void;
+  // capture is granted, for the share's sound (ShareSound.captureGranted),
+  // with the source's name (a window's title where the route gives one; the
+  // Wayland portal's pick gives none) for the sound's match to an application
+  // (issue #2557). Never for a refusal, a cancel or a stale pick.
+  readonly granted?: (source: { readonly name: string }) => void;
   // Whether a companion grant is live (companion.liveOrigin() !== null).
   readonly live: () => boolean;
   // The portal's latest answer (Portal.last).
@@ -346,7 +348,7 @@ export class DisplayCapture {
     // record of a share (not a watch), start here and nowhere else.
     this.#deps.share.grantCapture(this.#deps.owned());
     try {
-      this.#deps.granted?.();
+      this.#deps.granted?.({ name: only.name });
     } catch {
       // The share sound's record is its own; the capture goes on.
     }

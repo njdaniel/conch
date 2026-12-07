@@ -1,5 +1,7 @@
 package schema
 
+import "fmt"
+
 // A channel's authors (issue #978, docs/design/community-model.md §13.5): a
 // message's author stays named in the history of the channel it was posted
 // in, for everyone who can read the message, whatever the member directory
@@ -21,6 +23,23 @@ type ChannelAuthorV1 struct {
 	PrincipalID int64         `json:"principal_id"`
 	Name        string        `json:"name"`
 	Kind        PrincipalKind `json:"kind"`
+	// AvatarSHA256 is the content hash of the principal's avatar (issue
+	// #974, docs/design/avatars.md), the cache key for GET
+	// /v1/principals/{id}/avatar?v=<sha256>. Absent when the principal has
+	// none, and from a server that predates avatars; a client then shows its
+	// initial. Never derived from the name. An agent never carries one, nor
+	// does a hidden author.
+	// An explicit "" means the same as absent: no avatar. A server never
+	// sends it (omitempty).
+	AvatarSHA256 string `json:"avatar_sha256,omitempty"`
+}
+
+// Validate checks the author's avatar_sha256 alone (issue #974): absent or
+// "" is no avatar; present, it is a SHA-256 in lowercase hex, and an agent
+// author carries none. It adds no rule to the other fields: a blank name or
+// a kind this package does not know is not refused here.
+func (a ChannelAuthorV1) Validate() error {
+	return validateAvatarRef(fmt.Sprintf("author %d", a.PrincipalID), a.Kind, a.AvatarSHA256)
 }
 
 // ChannelAuthorsResponseV1 is the body of GET

@@ -821,6 +821,13 @@ func ParseVoiceControlCommandV4(line []byte) (VoiceControlCommandV4, error) {
 	if err := checkVoiceControlSchemaIs(fields, VoiceControlSchemaV4); err != nil {
 		return VoiceControlCommandV4{}, err
 	}
+	return parseVoiceControlCommandV4Fields(fields)
+}
+
+// parseVoiceControlCommandV4Fields reads a v4 command from the fields of a
+// line that has passed the framing rules and whose schema has been checked:
+// v4's, or v5's for a command v5 carries over (voice_control_v5.go).
+func parseVoiceControlCommandV4Fields(fields map[string]json.RawMessage) (VoiceControlCommandV4, error) {
 	id, ok := fieldInt(fields, "id")
 	if !ok || validateVoiceControlID(id) != nil {
 		return VoiceControlCommandV4{}, voiceControlErr(VoiceControlErrorInvalid, 0, "id must be an integer from 1 to %d", int64(VoiceControlMaxID))
@@ -970,6 +977,13 @@ func ParseVoiceControlEventV4(line []byte) (VoiceControlEventV4, error) {
 	if err := checkVoiceControlSchemaIs(fields, VoiceControlSchemaV4); err != nil {
 		return VoiceControlEventV4{}, err
 	}
+	return parseVoiceControlEventV4Fields(fields)
+}
+
+// parseVoiceControlEventV4Fields reads a v4 event from the fields of a line
+// that has passed the framing rules and whose schema has been checked: v4's,
+// or v5's for an event v5 carries over (voice_control_v5.go).
+func parseVoiceControlEventV4Fields(fields map[string]json.RawMessage) (VoiceControlEventV4, error) {
 	seq, ok := fieldInt(fields, "seq")
 	if !ok || seq < 1 || seq > VoiceControlMaxID {
 		return VoiceControlEventV4{}, voiceControlErr(VoiceControlErrorInvalid, 0, "seq must be an integer from 1 to %d", int64(VoiceControlMaxID))

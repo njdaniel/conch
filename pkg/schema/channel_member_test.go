@@ -19,6 +19,8 @@ func TestChannelMemberGoldenFixtures(t *testing.T) {
 		{"channel-member-v1-manager.json", func() any { return new(ChannelMemberV1) }},
 		// A guest member: its history bound and attribution (issue #704).
 		{"channel-member-v1-guest.json", func() any { return new(ChannelMemberV1) }},
+		// A member with an avatar (issue #974).
+		{"channel-member-v1-avatar.json", func() any { return new(ChannelMemberV1) }},
 		{"put-channel-member-request-v1.json", func() any { return new(PutChannelMemberRequestV1) }},
 		{"put-channel-member-request-v1-manages.json", func() any { return new(PutChannelMemberRequestV1) }},
 		{"add-channel-member-request-v1.json", func() any { return new(AddChannelMemberRequestV1) }},
