@@ -16,6 +16,8 @@ func TestDirectoryGoldenFixtures(t *testing.T) {
 		{"server-member-v1-manage-members.json", func() any { return new(ServerMemberV1) }},
 		{"server-member-v1-owner.json", func() any { return new(ServerMemberV1) }},
 		{"server-member-v1-agent.json", func() any { return new(ServerMemberV1) }},
+		// A member with an avatar (issue #974).
+		{"server-member-v1-avatar.json", func() any { return new(ServerMemberV1) }},
 		{"server-members-response-v1.json", func() any { return new(ServerMembersResponseV1) }},
 		{"server-members-response-v1-shared-channels.json", func() any { return new(ServerMembersResponseV1) }},
 		{"server-members-response-v1-empty.json", func() any { return new(ServerMembersResponseV1) }},

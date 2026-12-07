@@ -11,6 +11,8 @@ func TestChannelAuthorGoldenFixtures(t *testing.T) {
 		new  func() any
 	}{
 		{"channel-author-v1.json", func() any { return new(ChannelAuthorV1) }},
+		// An author with an avatar (issue #974).
+		{"channel-author-v1-avatar.json", func() any { return new(ChannelAuthorV1) }},
 		{"channel-authors-response-v1.json", func() any { return new(ChannelAuthorsResponseV1) }},
 		{"channel-authors-response-v1-empty.json", func() any { return new(ChannelAuthorsResponseV1) }},
 	}
