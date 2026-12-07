@@ -36,9 +36,12 @@ const (
 	avatarAttemptsPerDay = 30
 	// avatarDecodeSlots is how many uploads the server decodes at once,
 	// whoever sends them (§3.2 step 5). Inspect refuses any source whose
-	// decode it estimates at over avatar.MaxDecodeBytes (160 MiB at the
-	// peak, the RGBA, EXIF and resize copies included), so one slot bounds
-	// the memory avatar decodes can take to that.
+	// decode it estimates at over avatar.MaxDecodeBytes (160 MiB allocated,
+	// the RGBA, EXIF and resize copies included), so one slot bounds what
+	// avatar decodes allocate at once to that. It is an estimate of bytes
+	// allocated, not process RSS: garbage from the previous render can
+	// linger until collected (measured up to about 240 MiB over repeated
+	// worst-case renders).
 	avatarDecodeSlots = 1
 	// avatarSlotWait is how long an upload waits for the slot before it is
 	// refused 503 avatar_busy.

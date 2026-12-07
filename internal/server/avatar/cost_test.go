@@ -126,6 +126,10 @@ func TestInspectBoundsDecodeMemory(t *testing.T) {
 		{"PNG 16-bit RGBA, interlaced", avatartest.PNGHeaderOf(4000, 3000, 16, 6, 1), ErrTooCostly, 0},
 		{"PNG 16-bit grey, 3000x3000", avatartest.PNGHeaderOf(3000, 3000, 16, 0, 0), nil, 3000 * 3000 * 12},
 		{"PNG palette, 4000x3000", avatartest.PNGHeaderOf(4000, 3000, 8, 3, 0), nil, 4000 * 3000 * 5},
+		// An unknown chunk ahead of IHDR puts "8-bit palette, not interlaced"
+		// at IHDR's usual offsets while the real header says 16-bit
+		// interlaced RGBA; image/png would accept it (#2603 re-review).
+		{"PNG with a chunk ahead of IHDR", ihdrNotFirst(avatartest.PNGHeaderOf(4096, 2929, 16, 6, 1)), ErrInvalid, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -177,4 +181,15 @@ func TestCostCoversAllocations(t *testing.T) {
 			t.Errorf("%s: rendering allocates %d bytes, the estimate is %d", name, allocs, src.Cost())
 		}
 	}
+}
+
+// ihdrNotFirst splices a 13-byte unknown chunk between the signature and
+// IHDR whose bytes, read at IHDR's fixed offsets, say 8-bit palette and no
+// interlace.
+func ihdrNotFirst(p []byte) []byte {
+	decoy := make([]byte, 13)
+	decoy[8], decoy[9], decoy[12] = 8, 3, 0
+	out := append([]byte{}, p[:8]...)
+	out = append(out, avatartest.Chunk("zzZz", decoy)...)
+	return append(out, p[8:]...)
 }

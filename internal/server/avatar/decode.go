@@ -22,6 +22,7 @@ package avatar
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"image"
@@ -130,7 +131,13 @@ func Inspect(data []byte) (Source, error) {
 		decodeBytes = jpegDecodeBytes(hd, cfg.Width, cfg.Height)
 		src.orientation = Orientation(data)
 	case FormatPNG:
-		// DecodeConfig has read IHDR: it is the first chunk, at a fixed place.
+		// image/png skips unknown chunks ahead of IHDR, so the fixed offsets
+		// below are IHDR's only when it is the first chunk (the PNG spec
+		// requires that); otherwise they would be attacker-chosen bytes and
+		// the estimate could be talked down (#2603 security re-review).
+		if len(data) < 33 || binary.BigEndian.Uint32(data[8:12]) != 13 || string(data[12:16]) != "IHDR" {
+			return Source{}, fmt.Errorf("%w: IHDR is not the first chunk", ErrInvalid)
+		}
 		decodeBytes = pngDecodeBytes(data[24], data[25], data[28], cfg.Width, cfg.Height)
 	}
 	src.cost = decodeCost(decodeBytes, cfg.Width, cfg.Height, src.orientation)
