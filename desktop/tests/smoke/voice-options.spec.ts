@@ -150,6 +150,7 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
         await expect(caution).toHaveCount(0);
         await expect(share).toHaveAccessibleDescription('');
         expect(await voice.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
+        await resolution.selectOption('source');
 
         await toggle.click();
         await expect(panel).toBeVisible();
@@ -189,8 +190,11 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
         await expect(panel).toBeHidden();
         await expect(toggle).toBeFocused();
 
+        // Keep the caution available while exercising the short, narrow dock.
         await page.setViewportSize({ width: 360, height: 480 });
         await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Voice', exact: true }).click();
+        await expect(resolution).toHaveValue('source');
+        await expect(rate).toHaveValue('60');
         await toggle.click();
         await expect(panel.getByLabel('Microphone')).toBeVisible();
         const box = await panel.boundingBox();
@@ -202,6 +206,11 @@ test('voice overlays keep the dock in reach in the packaged desktop strip (#2195
         await page.keyboard.press('Escape');
         await expect(panel).toBeHidden();
         await expect(toggle).toBeFocused();
+
+        await voice.getByRole('button', { name: 'Voice diagnostics' }).click();
+        await expect(voice.getByRole('region', { name: 'Voice diagnostics' })).toBeVisible();
+        await resolution.hover();
+        await expect(caution).toBeInViewport({ ratio: 1 });
       } finally {
         await browser.close();
       }

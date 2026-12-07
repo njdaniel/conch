@@ -354,6 +354,54 @@ describe('the desktop quality choices', () => {
     }
   });
 
+  it('keeps the Source 60 caution in a 360×480 viewport as the dock scrolls', () => {
+    const { companion } = fake();
+    const { container } = render(
+      <div className="dock">
+        <section className="voice">
+          <div className="voice-controls"><ShareButton companion={companion} joined="general" reason={null} /></div>
+          <div className="voice-notes">
+            <ShareNotes companion={companion} joined="general" reason={null} />
+            <section aria-label="Voice diagnostics" />
+          </div>
+        </section>
+      </div>,
+    );
+    const dock = container.querySelector('.dock');
+    const controls = container.querySelector('.voice-controls');
+    const [resolution, frameRate] = container.querySelectorAll('.share-quality');
+    if (!dock || !controls || !resolution || !frameRate) throw new Error('Missing share controls');
+    const caution = screen.getByRole('tooltip', { hidden: true });
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(480);
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(360);
+    const visibleDock = vi.spyOn(dock, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 440));
+    const controlBox = vi.spyOn(controls, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 8, 360, 36));
+    const firstQuality = vi.spyOn(resolution, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 90, 170, 36));
+    const lastQuality = vi.spyOn(frameRate, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 126, 170, 36));
+    const tipBox = vi.spyOn(caution, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 344, 96));
+    const top = () => caution.style.getPropertyValue('--share-caution-top');
+    try {
+      fireEvent.scroll(dock);
+      // Share screen is near the top and the diagnostics below the quality
+      // controls can scroll offscreen. The caution fits just below the selects.
+      expect(top()).toBe('170px');
+      expect(caution.style.getPropertyValue('--share-caution-left')).toBe('8px');
+
+      controlBox.mockReturnValue(new DOMRect(0, 330, 360, 36));
+      firstQuality.mockReturnValue(new DOMRect(12, 368, 170, 36));
+      lastQuality.mockReturnValue(new DOMRect(12, 404, 170, 36));
+      fireEvent.scroll(dock);
+      expect(top()).toBe('226px');
+
+      // With space on neither outside edge, keep the caution above the selects.
+      controlBox.mockReturnValue(new DOMRect(0, 8, 360, 36));
+      fireEvent.scroll(dock);
+      expect(top()).toBe('264px');
+    } finally {
+      for (const spy of [height, width, visibleDock, controlBox, firstQuality, lastQuality, tipBox]) spy.mockRestore();
+    }
+  });
+
   it.each([
     { what: 'one that is not offered', quality: { resolution: '720p', frameRate: 45 } as unknown as ShareQuality },
     { what: 'a stored Auto (issue #1659)', quality: { resolution: 'auto', frameRate: 30 } },

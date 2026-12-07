@@ -7202,30 +7202,19 @@ button.link {
   gap: var(--s2);
 }
 
-.voice:has(> .voice-notes > .share-quality-caution) .voice-controls {
-  anchor-name: --native-share-controls;
-}
-
-.voice-notes:has(> .share-quality-caution) {
-  anchor-name: --native-share-notes;
-}
-
-.share-quality:is(:hover, :has(> select:focus-visible)) {
-  anchor-name: --native-share-quality;
-}
-
-/* Keep the caution above the action buttons, outside the dock's scroll clip.
-   Use the space below the notes when the controls are near the top of the
-   window. The description is available with the tooltip closed (#2604). */
+/* Keep the caution outside the dock's scroll clip. ShareQualityCaution
+   follows the controls as the dock scrolls and keeps the overlay in view.
+   The description is available with the tooltip closed (#2604). */
 .share-quality-caution {
   display: none;
   position: fixed;
-  position-anchor: --native-share-quality;
-  inset: auto var(--s2) calc(anchor(--native-share-controls top) + var(--s1));
-  position-try-fallbacks: --native-share-below-notes;
-  justify-self: anchor-center;
+  inset: var(--share-caution-top, var(--s2)) auto auto var(--share-caution-left, var(--s2));
   z-index: 21;
-  max-inline-size: 26rem;
+  box-sizing: border-box;
+  inline-size: max-content;
+  block-size: max-content;
+  max-inline-size: min(26rem, calc(100% - 2 * var(--s2)));
+  max-block-size: calc(100% - 2 * var(--s2));
   padding: var(--s2) var(--s3);
   background: var(--bg);
   color: var(--text);
@@ -7234,10 +7223,6 @@ button.link {
   box-shadow: var(--shadow);
   font-size: var(--small);
   pointer-events: none;
-}
-
-@position-try --native-share-below-notes {
-  inset: calc(anchor(--native-share-notes bottom) + var(--s1)) var(--s2) auto;
 }
 
 .share-quality:is(:hover, :has(> select:focus-visible)) ~ .share-quality-caution {
