@@ -5800,6 +5800,14 @@ button.link {
   }
 }
 
+/* A short landscape phone has a one-row call head, so the portrait two-row
+   offset would leave the focused tile too low. */
+@media (max-width: 699px) and (max-height: 560px) and (orientation: landscape) {
+  .call-grid > li {
+    scroll-margin-top: 3.5rem;
+  }
+}
+
 /* A short window (200% zoom of a laptop's screen is about 720×450, issue
    #536): the page scrolls as a document rather than squeezing each column into
    the window. The conversation sets the height of the middle row (the channel

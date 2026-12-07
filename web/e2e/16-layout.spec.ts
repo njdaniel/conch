@@ -286,6 +286,30 @@ test.describe('P2608 the watching header', () => {
     await expectFits(page, '667×375 expanded landscape player');
   });
 
+  for (const [width, height] of [[640, 360], [667, 375]] as const) {
+    test(`P2618 keeps landscape controls in the visible stage with company at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      const publisher = 'Nick Daniel';
+      const size = `${String(width)}×${String(height)}`;
+      await load(page, world, 'voice', publisher, true);
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      await expect(view.locator('..')).toHaveClass(/main/);
+      await expect(page.locator('.call-grid > li')).toHaveCount(3);
+      await expect(view.getByRole('button', { name: 'Stop watching' })).toBeVisible();
+
+      const controls = await boxOf(view.locator('.share-controls'), `${size}: share controls`);
+      const stage = await boxOf(page.locator('.stage'), `${size}: stage`);
+      expect(controls.y, `${size}: controls start below the stage's top edge`).toBeGreaterThanOrEqual(Math.max(stage.y, 0) - 0.5);
+      expect(controls.y, `${size}: controls start above the stage's bottom edge`).toBeLessThan(Math.min(stage.y + stage.height, height));
+
+      const title = await boxOf(view.locator('.share-title'), `${size}: watched title`);
+      const head = await boxOf(page.locator('.call-head'), `${size}: call head`);
+      expect(title.y, `${size}: the watched title is below the call head`).toBeGreaterThanOrEqual(head.y + head.height - 1);
+      await expectFits(page, `${size} landscape with company`);
+    });
+  }
+
   test('keeps the name visible and pills separate in a 360×520 three-column grid', async ({ meet, world }) => {
     const { page } = await meet({ viewport: { width: 360, height: 520 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
     await load(page, world, 'voice', longName, true, 4);
