@@ -130,9 +130,11 @@ test('capture the talk and stream flows', async ({ browser }, info) => {
         const toggle = voice(who.page).getByRole('button', { name: 'Voice options' });
         if (await step(`${name} opens Voice options`, async () => { await toggle.click(); })) {
           await shoot('voice-options', 'Voice options open.', [name]);
-          // Escape does not close it (finding UI-talk-2): use its toggle, as
-          // a person would, so later states are not shot with it open.
-          await step(`${name} closes Voice options`, async () => { await toggle.click(); });
+          await step(`${name} closes Voice options`, async () => {
+            await who.page.keyboard.press('Escape');
+            await expect(voice(who.page).locator('#voice-options')).toBeHidden();
+            await expect(toggle).toBeFocused();
+          });
         }
       }
     }
