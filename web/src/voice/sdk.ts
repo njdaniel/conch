@@ -43,8 +43,8 @@
 // captured or published after the close is stopped, so nothing keeps a device
 // open.
 //
-// Screen share (issue #444). The sharer chooses the capture's caps: 720p,
-// 1080p (the default), or Source up to 4K, at 15, 30 or 60 fps. The picture
+// Screen share (issue #444). The sharer chooses the capture's caps. The
+// default is Source (up to 4K) at 60 fps. The picture
 // has lower simulcast layers where it is larger: 720p at up to 30 fps, and
 // beneath it the preview layer, 320x180 at 5 fps (issue #2556); its sound is
 // published as music. Tracks are subscribed by choice, not automatically:

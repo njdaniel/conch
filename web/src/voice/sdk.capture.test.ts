@@ -1,6 +1,6 @@
 // The real SDK, not a stub: what the browser's picker is asked for when a
-// share is picked. The default is 1080p30, as an ideal on Chromium and Firefox
-// and a maximum on Safari, never an exact size or a minimum, so the browser
+// share is picked. Source at 60 fps is the default. Its dimensions are ideals
+// on Chromium and Firefox and maximums on Safari, so the browser
 // captures a smaller source at its own size and never scales it up. The picker
 // is a stub that keeps what it was asked and refuses, as a
 // person cancelling it would. jsdom, no network, no screen.
@@ -55,14 +55,14 @@ describe('what the picker is asked for', () => {
   it.each([
     { browser: 'Chromium', userAgent: chrome },
     { browser: 'Firefox', userAgent: firefox },
-  ])('on $browser: the default is up to 1920x1080 at up to 30 fps, as ideals', async ({ userAgent }) => {
+  ])('on $browser: the default is up to 3840x2160 at up to 60 fps, as ideals', async ({ userAgent }) => {
     const video = await pickedWith(userAgent);
-    expect(video).toEqual({ width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: 30 });
+    expect(video).toEqual({ width: { ideal: 3840 }, height: { ideal: 2160 }, frameRate: 60 });
   });
 
-  it('on Safari: the default is up to 1920x1080 at up to 30 fps, as maximums', async () => {
+  it('on Safari: the default is up to 3840x2160 at up to 60 fps, with maximum dimensions', async () => {
     const video = await pickedWith(safari);
-    expect(video).toEqual({ width: { max: 1920 }, height: { max: 1080 }, frameRate: 30 });
+    expect(video).toEqual({ width: { max: 3840 }, height: { max: 2160 }, frameRate: 60 });
   });
 
   // A bare frame rate is an ideal too. Nothing forces a size or a rate: no

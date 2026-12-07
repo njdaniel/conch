@@ -56,7 +56,7 @@ export interface SettledQuality {
   readonly resolution: SettledResolution;
   readonly frameRate: ShareFrameRate;
 }
-export const defaultShareQuality: ShareQuality = { resolution: '1080p', frameRate: 30 };
+export const defaultShareQuality: ShareQuality = { resolution: 'source', frameRate: 60 };
 
 export function extendedResolution(resolution: ShareResolution): boolean {
   return resolution === '480p' || resolution === '1440p';
@@ -74,7 +74,7 @@ export function resolveAuto(capture: { readonly width?: number; readonly height?
 }
 
 // provisionalQuality is what a quality declares before a capture is known:
-// itself, or for Auto the 1080p default, 30 fps. Auto's resolved value is
+// itself, or 1080p at 30 fps for Auto. Auto's resolved value is
 // declared once the capture is taken (ScreenShare).
 export function provisionalQuality(quality: ShareQuality): SettledQuality {
   return quality.resolution === 'auto' ? { resolution: '1080p', frameRate: autoFrameRate } : { resolution: quality.resolution, frameRate: quality.frameRate };

@@ -1625,9 +1625,8 @@ describe('what the strip says is true', () => {
 
     it('stays enabled while bob shares, with Watch on bob\'s tile and no busy description', () => {
       const { voice, redraw } = panel(joined(), 'c', bobShares, bob);
-      const button = within(voice).getByRole('button', { name: 'Share screen' });
+      const button = within(voice).getByRole('button', { name: 'Share screen', description: sourceSixtyNote });
       expect(button.hasAttribute('disabled')).toBe(false);
-      expect(button.hasAttribute('aria-describedby')).toBe(false);
       expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
       expect(voice.textContent).not.toContain('One person shares at a time.');
       redraw(joined(), nobodyShares);
@@ -2826,6 +2825,25 @@ describe('the share quality menu', () => {
     const button = within(voice).getByRole('button', { name: 'Share quality' });
     expect(button.getAttribute('aria-haspopup')).toBe('menu');
     expect(button.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('shows and describes the 4K60 caution at the default Share screen button with the menu closed', () => {
+    const { voice } = panel(joined(), 'c');
+    const strip = within(voice);
+    expect(opener().getAttribute('aria-expanded')).toBe('false');
+    expect(strip.getByRole('note').textContent).toBe(sourceSixtyNote);
+    expect(strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBeTruthy();
+  });
+
+  it.each([
+    { resolution: 'source', frameRate: 30 },
+    { resolution: '720p', frameRate: 60 },
+    { resolution: 'auto', frameRate: 30 },
+  ] as const)('omits the direct-share caution at $resolution and $frameRate fps', (shareQuality) => {
+    const { voice } = panel(joined({ shareQuality }), 'c');
+    const strip = within(voice);
+    expect(strip.queryByRole('note')).toBeNull();
+    expect(strip.getByRole('button', { name: 'Share screen' }).hasAttribute('aria-describedby')).toBe(false);
   });
 
   it('opens on a click with the current choice checked, and shows each choice with an estimate', () => {
