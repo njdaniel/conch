@@ -1,6 +1,7 @@
 # Permissions v2 — competitor research (issue #2271, epic #2265)
 
 - **Status:** Research input, not a decision. Recommendations in section 6 are for the epic's design document and for Nick's sign-off where they touch an ADR.
+- **Updated 2026-12-06:** the verdict column of section 6 now records what has shipped and what Nick decided on 2026-12-06 (03-design.md, "Decisions (2026-12-06)"). The research itself (sections 1-5) was not redone.
 - **Accessed:** 2026-12-01 (every URL below was read or searched on this date).
 - **Scope:** Discord, Slack, Mattermost, TeamSpeak, Zulip, Mumble, Matrix/Element.
 - **Conch baseline:** [ADR-013](../../adr/ADR-013-one-community-model.md), [ADR-014](../../adr/ADR-014-fixed-roles-configurable-permissions.md), [admin-roles.md](../admin-roles.md), [permission-preview.md](../permission-preview.md), [ai-administrators.md](../ai-administrators.md).
@@ -176,7 +177,7 @@ Conch today: the **Personal server** preset ([ADR-014](../../adr/ADR-014-fixed-r
 
 ## 6. Recommendations for Conch
 
-Conch keeps three fixed roles, eleven permissions, brakes that only take away, and presets (ADR-014). Nothing below reopens that. Each line is a proposal for the epic's design; items that would change an ADR need Nick.
+Conch keeps three fixed roles, a closed catalog of permissions (eleven in ADR-014, twelve on `main` since `use_camera`), brakes that only take away, and presets (ADR-014). Nothing below reopens that. Each line is a proposal for the epic's design; items that would change an ADR need Nick.
 
 | # | Capability | Verdict | Rationale |
 | --- | --- | --- | --- |
@@ -184,10 +185,10 @@ Conch keeps three fixed roles, eleven permissions, brakes that only take away, a
 | 2 | Delegate a *named capability* to a *named group of people* without making them an operator (Zulip's "event organisers" group for channel creation; section 4.2) | **Defer, design as the main v2 question** | This is the one hole fixed roles leave: "this one member may also create channels" has no answer (ADR-014 consequences). A small closed set of *capability groups* (not roles) could fill it without allow/deny stacking. Needs an ADR amendment; propose in the epic, do not build before Nick decides. |
 | 3 | Brakes only take away; people never hold a grant above their role | **Adopt (keep)** | Matches Discord's and Zulip's rule that you cannot grant what you lack, and avoids the "combined allow beats deny" trap. |
 | 4 | Split channel *creation* from channel *administration* | **Adopt (keep)** | Already in the catalog; Discord's bundled `Manage Channels` is the counter-example. |
-| 5 | Invite-approval queue: members request, an authorised person approves, with the audit chain | **Adopt** | Slack ships it on all plans ([approval](https://slack.com/help/articles/115004854783), search excerpt); Matrix knock is the protocol analogue. Conch already has the approval object, so a "member link request" is a new approval kind, not a new mechanism. Approval-path: needs the end-to-end test. |
+| 5 | Invite-approval queue: members request, an authorised person approves, with the audit chain | **Adopt** (phase B2; mainly for restricted servers, since Nick decided on 2026-12-06 that members can invite by default) | Slack ships it on all plans ([approval](https://slack.com/help/articles/115004854783), search excerpt); Matrix knock is the protocol analogue. Conch already has the approval object, so a "member link request" is a new approval kind, not a new mechanism. Approval-path: needs the end-to-end test. |
 | 6 | Registration tokens with use counts and expiry (Synapse) | **Adopt (already similar)** | Conch's member links have expiry and use limits; keep, and show "who brought whom" as it does. |
-| 7 | Bot ownership bound to a human; disable on owner removal (Mattermost) | **Adopt** | Agents are first-class but must not outlive their sponsor silently. Fits the manifest and grant model; cheap. |
-| 8 | A bot never exceeds its owner's reach (Zulip) | **Adopt** | Agent-grantable permissions are already a subset of the catalog (ADR-014 amendment). State the "no more than the grantor" rule explicitly for agents too. |
+| 7 | Bot ownership bound to a human; disable on owner removal (Mattermost) | **Adopt** (phase B5) | Agents are first-class but must not outlive their sponsor silently. Fits the manifest and grant model; cheap. |
+| 8 | A bot never exceeds its owner's reach (Zulip) | **Adopt** (act-as part shipped in #2286; sponsor ceiling phase B5) | Agent-grantable permissions are already a subset of the catalog (ADR-014 amendment). State the "no more than the grantor" rule explicitly for agents too. |
 | 9 | Record automation distinctly in the audit log (Slack `acting_agent`) | **Adopt** | Agents acting on a human's behalf should show both identities. Already partly true; make it a schema field if it is not. |
 | 10 | Scope approval at install time for agents (Slack approves the scopes; changes force re-approval) | **Adopt** | A manifest change that adds a permission should re-raise approval. Matches Conch's "human at the gate". |
 | 11 | Effective-permissions preview and "view as" (Discord role preview, but at member level) | **Adopt (already designed)** | permission-preview.md goes beyond Discord, whose preview omits user-level voice state. Include agents as a previewable principal, and show brakes in the answer. |
@@ -196,10 +197,11 @@ Conch keeps three fixed roles, eleven permissions, brakes that only take away, a
 | 14 | Numeric power levels (Matrix, TeamSpeak) | **Reject** | Easy to mis-set; fixed roles give the same ordering with names. |
 | 15 | Ordered ACL rule lists (Mumble) | **Reject** | Auditing is hard; unnecessary for the target servers. |
 | 16 | Plan-gated admin features (Slack, Mattermost) | **Reject** | Conch is self-hosted and single-tenant; gating audit behind a plan contradicts the product. `read_audit_log` stays a permission. |
-| 17 | Per-channel posting permissions (read-only announcements; Slack Business+, Mattermost, Zulip) | **Defer** | Useful for gaming and workplace scenarios; model as a channel setting (not an override matrix) after capability groups are decided. |
+| 17 | Per-channel posting permissions (read-only announcements; Slack Business+, Mattermost, Zulip) | **Shipped** as announcement channels (#2363, #2427): a channel setting `posting: everyone \| managers`, not an override matrix, as recommended | Useful for gaming and workplace scenarios; model as a channel setting (not an override matrix) after capability groups are decided. |
 | 18 | Guest roles (Slack, Mattermost, Zulip) | **Defer** | ADR-014 already reserves a third column; guests were removed for now (#1005). Revisit with the workplace scenario. |
-| 19 | Voice permission granularity beyond `use_voice` and `share_screen` (Discord Mute/Move/Priority; TeamSpeak talk power) | **Defer** | Moderation of live voice is real for gaming servers, but should arrive as a moderator capability, not a per-channel flag. Needs research on LiveKit's room permissions first. |
+| 19 | Voice permission granularity beyond `use_voice` and `share_screen` (Discord Mute/Move/Priority; TeamSpeak talk power) | **Defer** (moderation). Separately, Nick decided on 2026-12-06 that agents join, talk and listen in voice under scoped grants (phase B4) | Moderation of live voice is real for gaming servers, but should arrive as a moderator capability, not a per-channel flag. Needs research on LiveKit's room permissions first. |
 | 20 | Admin-only visibility vs member visibility of the matrix (Zulip permissions tab per role) | **Adopt (already O10)** | Members see their own effective list only; keep. |
+| 21 | Temporary voice rooms created on demand (Mumble's Make Temporary Channel flag, FM; TeamSpeak temporary channels, FM; Discord "join to create" is done by third-party bots, FM) | **Adopt, as its own permission** (Nick, 2026-12-06; #2551; phase B3) | Mumble and TeamSpeak keep temporary-channel creation separate from permanent channel creation, which is the split #2551 asks for. Conch adds what neither documents in what was read: quotas, a lobby-scoped audience, and owner transfer under server policy. Not verified from fetched pages; the design does not rely on them. |
 
 ### The five that matter most
 
