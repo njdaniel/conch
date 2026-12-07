@@ -96,6 +96,7 @@ export interface ReceivedShare {
   readonly renderedFps: number | undefined;
   readonly size: string | undefined;
   readonly freezes: number | undefined;
+  readonly bitrateMbps: number | undefined;
 }
 
 function linked(report: StatsReport, id: string | undefined, type: string): DiagnosticStats | undefined {
@@ -112,9 +113,9 @@ function delta(current: number | undefined, previous: number | undefined): numbe
   return count(current) && count(previous) && current >= previous ? current - previous : undefined;
 }
 
-function rate(frames: number | undefined, oldFrames: number | undefined, now: number | undefined, then: number | undefined): number | undefined {
+function rate(current: number | undefined, previous: number | undefined, now: number | undefined, then: number | undefined): number | undefined {
   const elapsed = delta(now, then);
-  const increase = delta(frames, oldFrames);
+  const increase = delta(current, previous);
   return elapsed !== undefined && elapsed > 0 && increase !== undefined ? increase * 1000 / elapsed : undefined;
 }
 
@@ -176,12 +177,14 @@ export function receivedShare(report: StatsReport, previous?: StatsReport, playb
   // Some receivers omit framesRendered. The attached player's presented-frame
   // counter then gives the rate independently of network and decode rates.
   const played = (quality: Playback | undefined) => quality === undefined ? undefined : quality.totalVideoFrames - quality.droppedVideoFrames;
+  const bytesPerSecond = rate(inbound.bytesReceived, old?.bytesReceived, inbound.timestamp, old?.timestamp);
   return {
     receivedFps: rate(inbound.framesReceived, old?.framesReceived, inbound.timestamp, old?.timestamp),
     renderedFps: rate(inbound.framesRendered, old?.framesRendered, inbound.timestamp, old?.timestamp)
       ?? (old === undefined ? undefined : rate(played(playback), played(oldPlayback), playback?.creationTime, oldPlayback?.creationTime)),
     size: resolution(inbound),
     freezes: count(inbound.freezeCount) ? inbound.freezeCount : undefined,
+    bitrateMbps: bytesPerSecond === undefined ? undefined : bytesPerSecond * 8 / 1_000_000,
   };
 }
 

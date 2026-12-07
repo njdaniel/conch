@@ -345,11 +345,18 @@ export function ShareView({
   ) : null;
 
   return (
-    <section aria-label="Shared screen" className={`share-view${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
+    <section aria-label="Shared screen" className={`share-view watched-share${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
       {compact ? !reconnecting && <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />
-          <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{watching && !reconnecting ? <> <span className="watching-badge">Watching</span></> : null}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
+          <span className="share-words">
+            {reconnecting ? <span className="share-publisher" title={name}>{name}</span> : <LivePublisher name={name} />}
+            <span className="share-details">
+              {reconnecting ? ' · Reconnecting' : watching ? <> <span className="watching-badge">Watching</span></> : null}
+              {quality === null || quality === undefined ? null : <> · {quality}</>}
+              {audio ? ' · with sound' : ''}
+            </span>
+          </span>
           <ShareReadout client={client} direction="received" principal={principal} />
         </p>
       )}

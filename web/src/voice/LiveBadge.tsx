@@ -9,7 +9,7 @@ export function LiveBadge({ named = false }: { readonly named?: boolean }) {
 }
 
 // The publisher's name can elide in a narrow stream tile while LIVE stays
-// on the same line. Details such as quality or sound follow this group.
+// on the same line. Its full name is still in the text and title.
 export function LivePublisher({ name }: { readonly name: string }) {
-  return <span className="live-name"><span>{name} · </span><LiveBadge /></span>;
+  return <span className="live-name"><span title={name}>{name} · </span><LiveBadge /></span>;
 }

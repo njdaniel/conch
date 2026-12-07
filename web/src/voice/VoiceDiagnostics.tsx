@@ -3,6 +3,7 @@
 // window (#1813); open, its section takes the row's full width. Closing it
 // unmounts the reader, so it keeps neither a timer nor any previous samples.
 import { useEffect, useId, useState, type ReactNode } from 'react';
+import { usePhone } from '../phone';
 import type { VoiceClient } from './connection';
 import { startDiagnostics, type Diagnostics } from './stats';
 
@@ -25,6 +26,7 @@ function metric(value: number | undefined, unit = '', decimals = 1): string {
 
 function VoiceDiagnosticsReadout({ client, participants = [], sharing, watched, desktop }: Props) {
   const [stats, setStats] = useState<Diagnostics>();
+  const phone = usePhone();
   useEffect(() => {
     if (client === undefined) return;
     let stopped = false;
@@ -70,6 +72,7 @@ function VoiceDiagnosticsReadout({ client, participants = [], sharing, watched, 
               return (
                 <li key={principal}>
                   {name} · Received {metric(share?.receivedFps, ' fps')} · Rendered {metric(share?.renderedFps, ' fps')} · Playback freezes {metric(share?.freezes, '', 0)} · Resolution {share?.size ?? '—'}
+                  {phone && !desktop ? <> · Bitrate {metric(share?.bitrateMbps, ' Mbps')}</> : null}
                 </li>
               );
             })}

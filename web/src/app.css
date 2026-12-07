@@ -3617,8 +3617,8 @@ label {
 }
 
 /* Its title and controls keep their height; the picture's row gives way,
-   down to 3rem. A single share in the open call view lays its controls over
-   the picture where space permits (see call-single-share). */
+   down to 3rem. (A single share in the open call view has a 6rem floor and
+   its controls over the picture: see call-single-share.) */
 .share-view {
   display: grid;
   flex: 0 1 auto;
@@ -4135,10 +4135,9 @@ label {
    is in, so the picture takes the view's height less only the title. The
    stage's own size is not changed here. The chain from the view down to the
    share is flexed so that the share is as tall as the view leaves it; the
-   frame takes what is left under the title, down to 6rem or the controls'
-   height on a phone, and the video is contained in it, never cropped. The
-   controls fade out after a few seconds without a pointer on the share
-   (ShareView adds .idle) and return on a move,
+   frame takes what is left under the title, down to 6rem, and the video is
+   contained in it, never cropped. The controls fade out after a few seconds
+   without a pointer on the share (ShareView adds .idle) and return on a move,
    a tap or focus; their names are still read out. A closed call (call-stage),
    the other layouts and a window 560 px tall and under keep the controls in a
    row below the picture. */
@@ -4181,9 +4180,9 @@ label {
   white-space: nowrap;
 }
 
-/* Keep the open call's title on one line where space permits. The readout
-   takes the space left by the title text and elides if it runs out. The
-   phone rule below gives the readout its own line (#2608). */
+/* In the open call, the readout takes what the title text leaves and elides.
+   On phones the readout is in Voice diagnostics so the title can stay on one
+   line and leave room for the picture and its controls (#2608). */
 .call-view.call-single-share .share-title .share-readout {
   flex: 1 1 0%;
   min-width: 4rem;
@@ -4342,20 +4341,6 @@ label {
 @media (min-height: 561px) and (max-width: 300px) {
   .call-view.call-single-share .share-controls .volume {
     display: none;
-  }
-}
-
-@media (min-height: 561px) and (max-width: 699px) {
-  /* The call heading can elide beside the controls when they fit on one row.
-     If a long publisher name still takes more lines, the picture gives way
-     down to the height of its controls so the call needn't scroll (#2608). */
-  .call-view.call-single-share > .call-head .call-heading {
-    flex: 1 1 7rem;
-  }
-
-  .call-view.call-single-share .share-view {
-    /* The overlay shares this row, so its height supplies the automatic minimum. */
-    grid-template-rows: auto 1fr;
   }
 }
 
@@ -5229,30 +5214,45 @@ button.link {
     font-size: 0.875rem;
   }
 
-  /* The watched player draws the same header in Chat and in the open call,
-     including beside other streams. Give its publisher and quality the full
-     text column, and start the received stats below them (#2608). */
-  .call-share > .share-view:not(.own, .stream-tile) .share-title {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: start;
-    row-gap: 0;
+  /* Keep the watched player's header to one line in Chat and Voice so the
+     picture keeps its room. Voice diagnostics has the received stats (#2608). */
+  .call-share > .watched-share {
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .call-share > .share-view:not(.own, .stream-tile) .share-readout {
-    grid-column: 2;
-    min-width: 0;
+  .call-share > .watched-share .share-title {
+    padding-inline: 0;
   }
 
-  .call-share > .share-view:not(.own, .stream-tile) .share-title :is(.share-words, .share-readout, .live-name > :first-child) {
-    overflow: visible;
-    text-overflow: clip;
-    white-space: normal;
+  .call-share > .watched-share .share-title > :is(.icon, .share-readout) {
+    display: none;
   }
 
-  /* Let the badges and quality follow the last line of a long name. */
-  .call-share > .share-view:not(.own, .stream-tile) .share-title .live-name {
-    display: inline;
+  .call-share > .watched-share .share-words {
+    display: flex;
+    align-items: center;
+    gap: var(--s1);
+    white-space: nowrap;
+  }
+
+  /* The name gives way before LIVE, Watching, or the declared quality. */
+  .call-share > .watched-share .live-name {
+    display: contents;
+  }
+
+  .call-share > .watched-share .share-details {
+    flex: none;
+    font-size: 0.75rem;
+    font-weight: 400;
+  }
+
+  .call-share > .watched-share .watching-badge {
+    padding-inline: var(--s1);
+  }
+
+  .call-share > .watched-share .share-publisher {
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .share-controls {
