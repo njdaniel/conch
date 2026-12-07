@@ -3,6 +3,7 @@
 // sizes the design is held to; no amber microphone chip; the stopped-sharing
 // notice where the stage was, and gone after a few seconds; and a phone's
 // watch header that says "Watching NAME's screen" once, beside the channel.
+// Explicit mute and deafen also mark the local roster chip (issue #2607).
 // Against the pinned LiveKit of voice-world.ts: without Docker it fails when
 // CI is set and is skipped otherwise.
 import type { Locator, Page } from '@playwright/test';
@@ -63,6 +64,10 @@ test.describe('the voice strip status', () => {
         const phrase = strip.locator('.voice-tx');
         await expect(phrase).toHaveText('Push to talk: not sending');
         await expect(strip.getByText('Microphone in use')).toHaveCount(0);
+        const chip = strip.getByRole('list', { name: '1 in voice' }).getByRole('listitem');
+        await expect(chip).toBeVisible();
+        const chipBox = await chip.boundingBox();
+        if (chipBox === null) throw new Error('the roster chip has no box');
         const idle = await oneLine(phrase);
         expect(idle.height, `${name}: the idle phrase is ${String(idle.height)} px high, one line is ${String(idle.line)} px`).toBeLessThanOrEqual(idle.line + 1);
         // Muted, the longest of the phrases, is one line too.
@@ -71,11 +76,25 @@ test.describe('the voice strip status', () => {
         if (desktop) await mute.click();
         else await mute.tap();
         await expect(phrase).toHaveText('Muted: not sending');
+        await expect(chip).toHaveAccessibleName('alice, muted');
+        await expect(chip.getByRole('img', { name: 'Muted' })).toBeVisible();
+        await expect(chip.locator('.state')).toHaveCount(0);
+        expect(await chip.boundingBox()).toMatchObject({ width: chipBox.width, height: chipBox.height });
         const muted = await oneLine(phrase);
         expect(muted.height, `${name}: the muted phrase is ${String(muted.height)} px high, one line is ${String(muted.line)} px`).toBeLessThanOrEqual(muted.line + 1);
-        // The open microphone says its own mode.
         if (desktop) await mute.click();
         else await mute.tap();
+        const deafen = strip.getByRole('button', { name: /^(Deafen|Undeafen)$/ });
+        if (desktop) await deafen.click();
+        else await deafen.tap();
+        await expect(chip).toHaveAccessibleName('alice, deafened');
+        await expect(chip.getByRole('img', { name: 'Deafened' })).toBeVisible();
+        await expect(chip.locator('.state')).toHaveCount(0);
+        expect(await chip.boundingBox()).toMatchObject({ width: chipBox.width, height: chipBox.height });
+        if (desktop) await deafen.click();
+        else await deafen.tap();
+        await expect(chip.getByRole('img')).toHaveCount(0);
+        // The open microphone says its own mode.
         await chooseMicrophone(strip, 'open', desktop ? 'click' : 'tap');
         await expect(phrase).toHaveText('Open mic: not sending');
         // The talk key and sharing notes are behind the info button, which

@@ -75,6 +75,7 @@ import { StreamPreview } from './StreamPreview';
 import { nobody, type InVoice } from './useOccupancy';
 import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
+import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import { microphoneCaptured, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
@@ -471,6 +472,7 @@ export function VoicePanel({
   const viewedChannel = channels.find((channel) => channel.name === viewed);
   const canJoin = voice.secure && presence !== null && presence.available && (viewedChannel === undefined || presence.channel_id === viewedChannel.id);
   const silenced = state.muted || state.deafened;
+  const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) : undefined;
   // One tile per live stream, beside the camera tiles. An unwatched tile shows
   // a live preview where the plan gives it one, and offers Watch stream, which
   // watches the stream and puts it on the stage (issue #2556); a watched one
@@ -568,6 +570,7 @@ export function VoicePanel({
     <CallView
       client={client}
       state={state}
+      viewer={viewer}
       tiles={[...(call?.tiles ?? []), ...streamTiles]}
       liveStreams={liveStreams}
       hidden={call?.hidden ?? 0}
@@ -656,7 +659,7 @@ export function VoicePanel({
       <div className="voice-bar" inert={covered}>
         {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
         {strip ? null : (
-          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
+          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
         {awayLine}
         <div className="voice-row">
@@ -1061,7 +1064,7 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 // real one takes (the roster is in principal order): the real chip arrives with
 // the next presence snapshot a moment after the join, and where the roster is
 // above the controls a row that wrapped differently would push them (issue #2202).
-export function Roster({ channel, mayModerate: standing, reserve = false, roster, people, viewer, viewerName = '', elsewhere, speaking, liveStreams, volumes }: {
+export function Roster({ channel, mayModerate: standing, reserve = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes }: {
   // The channel the roster belongs to, and whether the viewer may moderate it
   // (when not said, the standing in the channel on screen).
   readonly channel?: string;
@@ -1074,6 +1077,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   readonly viewerName?: string;
   // The viewer listed is in voice on another page, not on this one.
   readonly elsewhere: boolean;
+  // The local connection's explicit mute or deafen. Room presence only
+  // reports transmission, which also stops whenever push-to-talk is idle.
+  readonly ownSilence?: Silence;
   readonly speaking: ReadonlySet<number>;
   readonly liveStreams?: ReadonlySet<number>;
   // How loud this page plays each person not at full volume.
@@ -1119,23 +1125,29 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
       </h2>
       <ul id="voice-roster" aria-labelledby="voice-count" className={capped ? 'voice-roster capped' : 'voice-roster'}>
         {roster.flatMap((o, i) => {
-          const mark = speaking.has(o.principal) ? 'speaking' : o.transmitting ? 'sending' : undefined;
+          const silence = o.principal === viewer && !elsewhere ? ownSilence : undefined;
+          let mark: 'speaking' | 'sending' | undefined;
+          if (silence === undefined) {
+            if (speaking.has(o.principal)) mark = 'speaking';
+            else if (o.transmitting) mark = 'sending';
+          }
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
           const sharing = liveStreams?.has(o.principal) === true;
+          const labels = [silence, sharing ? sharingLabel : undefined].filter(Boolean);
           const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
-              {/* One badge for sending audio (issue #2198, UI-talk-4): "speaking"
-                  when the level says so, else "sending"; the level is the
-                  avatar's ring. */}
+              {/* One badge per chip (#2198, UI-talk-4). Mute or deafen wins
+                  over speaking and sending while the room catches up. */}
               {mark === undefined ? null : <Dot text={mark} />}
+              {silence === undefined ? null : <VoiceSilence silence={silence} />}
             </span>
           );
           const who = <span className="who">{name}</span>;
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
-          <li key={o.principal} aria-label={sharing ? `${name}, ${sharingLabel}` : undefined} className={[speaking.has(o.principal) ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark === 'speaking' ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
             {sharing ? (
               <span className="live-occupant">
                 {face}
