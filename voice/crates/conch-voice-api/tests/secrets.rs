@@ -591,8 +591,9 @@ async fn errors_made_around_secrets() -> Vec<(&'static str, Error)> {
     let hurried = stub.client_with(Duration::from_millis(100));
     errors.push(("a timeout", hurried.presence("general").await.unwrap_err()));
     // A refusal (Connect) on every platform: a released port, not `closed_port`, which
-    // macOS and Windows let time out (#1737).
-    let nowhere = client_for(&released_port_url(), Duration::from_secs(5));
+    // macOS and Windows let time out (#1737). The deadline only guards against a hang;
+    // under CPU load, five seconds could expire before the refused connect was polled.
+    let nowhere = client_for(&released_port_url(), Duration::from_secs(30));
     errors.push((
         "a closed port (REST)",
         nowhere.session("general").await.unwrap_err(),
@@ -948,9 +949,13 @@ async fn a_peer_that_reflects_the_request_cannot_put_the_token_in_an_error() {
                     .unwrap_err(),
             ),
         ];
-        // The stub did receive the token each time: the peer had it to send back.
-        let requests = stub.requests();
-        assert_eq!(requests.len(), 4, "{name}");
+        // The stub records a request before writing its answer, so all four are already
+        // recorded when the calls return. Give a repeated request the same chance to arrive
+        // as the timeout test does, and require the count still to be exactly four.
+        let requests = stub.requests_after(4, Duration::from_secs(30)).await;
+        assert_eq!(requests.len(), 4, "{name}: {requests:#?}");
+        let again = stub.requests_after(5, Duration::from_millis(500)).await;
+        assert_eq!(again.len(), 4, "{name}, sent again: {again:#?}");
         assert!(
             requests.iter().all(|r| r.everything().contains(FAKE_TOKEN)),
             "{name}"
