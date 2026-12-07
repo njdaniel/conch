@@ -33,8 +33,10 @@
 //    on Linux share sound is on unless CONCH_LINUX_SHARE_AUDIO=0 (issue #2554,
 //    Nick, 2026-12-05). With it off no instance is made, the view says
 //    nothing of sound and no IPC function answers. On does not mean the whole
-//    computer: a window share still starts with the picked window's
-//    application only, and with no sound until one is matched or chosen;
+//    computer: a window share still starts with one selected application's
+//    sound only, and with no sound until one is matched or chosen (with an
+//    untitled portal pick the fallback can select a different app than the
+//    shared window's);
 //  - a request is bound to the live share of the document that asked: a
 //    capture main itself granted (display-capture.ts answered the portal's
 //    pick, captureGranted) while this companion was held, in this document. A

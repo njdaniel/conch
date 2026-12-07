@@ -503,8 +503,10 @@ export async function start(): Promise<void> {
   // environment. CONCH_LINUX_SHARE_AUDIO=0 is the opt-out: then channel voice
   // negotiation omits v3 and v5, and share sound has no service, view or IPC
   // handler. Neither the renderer nor a profile can change the switch. On is
-  // not the whole computer: a window share carries only the picked window's
-  // application, and nothing until one is matched or chosen (issue #2557).
+  // not the whole computer: a window share carries one selected application's
+  // sound, and nothing until one is matched or chosen (issue #2557). With an
+  // untitled portal pick the fallback (the only app playing, or the remembered
+  // one) can be a different app from the shared window's.
   const shareAudio = linuxShareAudioEnabled(process.env, process.platform);
   if (shareAudio) log('conch-desktop: the Linux screen share offers its sound (CONCH_LINUX_SHARE_AUDIO=0 turns it off)', { ring: true });
   // Set once Lifecycle exists (below); voice and the companion read it.
