@@ -4201,9 +4201,12 @@ label {
 
 /* The title's readout is one line in the open call view, cut with an ellipsis
    (the whole text is still read out): its length, and so its wrapping, depends
-   on the font, and a three-line title took the picture's floor from a phone
-   on wider fonts (the stage then scrolled). It takes only what the title's
-   own text leaves, so that text stays on one line. */
+   on the font, and a three-line title took the picture's floor from a phone on
+   wider fonts (the stage then scrolled). It takes only what the title's own
+   text leaves. A lone phone player omits the readout, and the four-class
+   .share-words rule above still wins there, so each item's text stays
+   unwrapped while the phone rules' flex-wrap still moves whole items to a new
+   line; elsewhere the phone wrapping rules apply in full. */
 .call-view.call-single-share .share-title .share-readout {
   flex: 1 1 0%;
   min-width: 4rem;
@@ -5238,6 +5241,75 @@ button.link {
   .share-title {
     padding-bottom: var(--s1);
     font-size: 0.875rem;
+  }
+
+  /* In a watched player on a phone, including a grid tile or the main tile
+     with company, the publisher gives up room first; the identity then wraps so
+     a short name, LIVE and Watching stay whole. The declared quality also stays
+     whole. The measured readout is in Voice diagnostics instead. Compact keeps
+     its layout. */
+  .watched-share:has(> .share-title) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .watched-share > .share-title {
+    gap: var(--s1);
+    overflow-wrap: normal;
+  }
+
+  .watched-share > .share-title > .share-words {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--s1);
+    min-width: 0;
+  }
+
+  .watched-share .share-identity {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--s1);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .watched-share .live-name,
+  .watched-share .share-publisher {
+    flex: 1 1 7.5rem;
+    min-width: 0;
+    max-width: max-content;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .watched-share .watching-badge,
+  .watched-share .share-reconnecting {
+    flex: none;
+  }
+
+  .watched-share .share-reconnecting {
+    white-space: nowrap;
+  }
+
+  .watched-share .share-details {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    gap: 0 var(--s1);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .watched-share .share-details > span {
+    white-space: nowrap;
+  }
+
+  .watched-share .share-details:empty {
+    display: none;
   }
 
   .share-controls {

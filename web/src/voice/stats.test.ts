@@ -42,10 +42,10 @@ const sendAfter = (reason?: string) => report(
 
 const inbound = { id: 'video-in', type: 'inbound-rtp', kind: 'video', ssrc: 30, frameWidth: 1280, frameHeight: 720 };
 const receiveBefore = report(
-  { ...inbound, timestamp: 1000, framesReceived: 140, framesRendered: 120, freezeCount: 1 },
+  { ...inbound, timestamp: 1000, framesReceived: 140, framesRendered: 120, freezeCount: 1, bytesReceived: 100_000, packetsReceived: 1000, packetsLost: 30 },
 );
 const receiveAfter = report(
-  { ...inbound, timestamp: 3000, framesReceived: 190, framesRendered: 160, freezeCount: 3 },
+  { ...inbound, timestamp: 3000, framesReceived: 190, framesRendered: 160, freezeCount: 3, bytesReceived: 3_100_000, packetsReceived: 1095, packetsLost: 35 },
 );
 
 describe('call quality', () => {
@@ -94,16 +94,20 @@ describe('screen-share quality', () => {
     expect(sentShare(counters, sendBefore)).toEqual({ captureFps: 2, sentFps: 0, size: '1280×720', limitation: undefined, codec: undefined });
   });
 
-  it('reports independent receive and render rates, resolution and cumulative freezes', () => {
-    expect(receivedShare(receiveAfter, receiveBefore)).toEqual({ receivedFps: 25, renderedFps: 20, size: '1280×720', freezes: 3 });
-    expect(receivedShare(receiveAfter)).toEqual({ receivedFps: undefined, renderedFps: undefined, size: '1280×720', freezes: 3 });
+  it('reports independent receive and render rates, resolution, freezes, bitrate and interval loss', () => {
+    expect(receivedShare(receiveAfter, receiveBefore)).toEqual({ receivedFps: 25, renderedFps: 20, size: '1280×720', freezes: 3, bitrateMbps: 12, lossPercent: 5 });
+    expect(receivedShare(receiveAfter)).toEqual({ receivedFps: undefined, renderedFps: undefined, size: '1280×720', freezes: 3, bitrateMbps: undefined, lossPercent: undefined });
+    const replaced = report({ ...inbound, ssrc: 31, timestamp: 3000, bytesReceived: 3_100_000 });
+    const reset = report({ ...inbound, timestamp: 3000, bytesReceived: 50_000 });
+    expect(receivedShare(replaced, receiveBefore)?.bitrateMbps).toBeUndefined();
+    expect(receivedShare(reset, receiveBefore)?.bitrateMbps).toBeUndefined();
   });
 
   it('uses the attached video playback counters when WebRTC omits framesRendered', () => {
     const stats = report({ ...inbound, timestamp: 3000, framesReceived: 190 });
     const first = { creationTime: 1000, totalVideoFrames: 120, droppedVideoFrames: 2 };
     const next = { creationTime: 3000, totalVideoFrames: 164, droppedVideoFrames: 6 };
-    expect(receivedShare(stats, receiveBefore, next, first)).toEqual({ receivedFps: 25, renderedFps: 20, size: '1280×720', freezes: undefined });
+    expect(receivedShare(stats, receiveBefore, next, first)).toEqual({ receivedFps: 25, renderedFps: 20, size: '1280×720', freezes: undefined, bitrateMbps: undefined, lossPercent: undefined });
     expect(receivedShare(stats, receiveBefore, next)?.renderedFps).toBeUndefined();
   });
 });

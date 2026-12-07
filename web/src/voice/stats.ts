@@ -96,6 +96,8 @@ export interface ReceivedShare {
   readonly renderedFps: number | undefined;
   readonly size: string | undefined;
   readonly freezes: number | undefined;
+  readonly bitrateMbps: number | undefined;
+  readonly lossPercent: number | undefined;
 }
 
 function linked(report: StatsReport, id: string | undefined, type: string): DiagnosticStats | undefined {
@@ -112,16 +114,14 @@ function delta(current: number | undefined, previous: number | undefined): numbe
   return count(current) && count(previous) && current >= previous ? current - previous : undefined;
 }
 
-function rate(frames: number | undefined, oldFrames: number | undefined, now: number | undefined, then: number | undefined): number | undefined {
+function rate(current: number | undefined, previous: number | undefined, now: number | undefined, then: number | undefined): number | undefined {
   const elapsed = delta(now, then);
-  const increase = delta(frames, oldFrames);
+  const increase = delta(current, previous);
   return elapsed !== undefined && elapsed > 0 && increase !== undefined ? increase * 1000 / elapsed : undefined;
 }
 
-export function callQuality(report: StatsReport, previous?: StatsReport): CallQuality | undefined {
-  const inbound = [...report.values()].find((stat) => stat.type === 'inbound-rtp' && (stat.kind ?? stat.mediaType) === 'audio');
-  if (inbound === undefined) return undefined;
-  const old = previousStream(previous, inbound);
+// Packet loss is measured over an interval on a single inbound RTP stream.
+function inboundLossPercent(inbound: DiagnosticStats, old: DiagnosticStats | undefined): number | undefined {
   const received = delta(inbound.packetsReceived, old?.packetsReceived);
   const lost = inbound.packetsLost;
   const oldLost = old?.packetsLost;
@@ -131,9 +131,15 @@ export function callQuality(report: StatsReport, previous?: StatsReport): CallQu
     : undefined;
   const elapsed = delta(inbound.timestamp, old?.timestamp);
   const total = (received ?? 0) + (lostInInterval ?? 0);
-  const lossPercent = elapsed !== undefined && elapsed > 0 && received !== undefined && lostInInterval !== undefined && total > 0
+  return elapsed !== undefined && elapsed > 0 && received !== undefined && lostInInterval !== undefined && total > 0
     ? lostInInterval / total * 100
     : undefined;
+}
+
+export function callQuality(report: StatsReport, previous?: StatsReport): CallQuality | undefined {
+  const inbound = [...report.values()].find((stat) => stat.type === 'inbound-rtp' && (stat.kind ?? stat.mediaType) === 'audio');
+  if (inbound === undefined) return undefined;
+  const lossPercent = inboundLossPercent(inbound, previousStream(previous, inbound));
   const remote = linked(report, inbound.remoteId, 'remote-outbound-rtp');
   const transport = linked(report, inbound.transportId, 'transport');
   const pair = linked(report, transport?.selectedCandidatePairId, 'candidate-pair');
@@ -176,12 +182,15 @@ export function receivedShare(report: StatsReport, previous?: StatsReport, playb
   // Some receivers omit framesRendered. The attached player's presented-frame
   // counter then gives the rate independently of network and decode rates.
   const played = (quality: Playback | undefined) => quality === undefined ? undefined : quality.totalVideoFrames - quality.droppedVideoFrames;
+  const bytesPerSecond = rate(inbound.bytesReceived, old?.bytesReceived, inbound.timestamp, old?.timestamp);
   return {
     receivedFps: rate(inbound.framesReceived, old?.framesReceived, inbound.timestamp, old?.timestamp),
     renderedFps: rate(inbound.framesRendered, old?.framesRendered, inbound.timestamp, old?.timestamp)
       ?? (old === undefined ? undefined : rate(played(playback), played(oldPlayback), playback?.creationTime, oldPlayback?.creationTime)),
     size: resolution(inbound),
     freezes: count(inbound.freezeCount) ? inbound.freezeCount : undefined,
+    bitrateMbps: bytesPerSecond === undefined ? undefined : bytesPerSecond * 8 / 1_000_000,
+    lossPercent: inboundLossPercent(inbound, old),
   };
 }
 

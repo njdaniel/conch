@@ -9,6 +9,7 @@
 // no device.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from 'react';
 import { Glyph } from '../Icons';
+import { usePhone } from '../phone';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
 import { LiveBadge, LivePublisher } from './LiveBadge';
@@ -182,6 +183,7 @@ export function ShareView({
   // tiles, issue #2556); the desktop strip has no previews beside it.
   readonly watching?: boolean;
 }) {
+  const browserPhone = usePhone() && platform.services.browserVoice;
   const box = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const sound = useRef<HTMLAudioElement>(null);
@@ -345,8 +347,22 @@ export function ShareView({
   ) : null;
 
   return (
-    <section aria-label="Shared screen" className={`share-view${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
-      {compact ? !reconnecting && <LiveBadge /> : (
+    <section aria-label="Shared screen" className={`share-view${browserPhone ? ' watched-share' : ''}${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
+      {compact ? !reconnecting && <LiveBadge /> : browserPhone ? (
+        <p className="share-title">
+          <Glyph name="screen" />
+          <span className="share-words">
+            <span className="share-identity">
+              {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
+              {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
+            </span>
+            <span className="share-details">
+              {quality === null || quality === undefined ? null : <span className="share-declared-quality"> · {quality}{audio ? ' ·' : ''}</span>}
+              {audio ? <span className="share-sound">{quality === null || quality === undefined ? ' ·' : ''} with sound</span> : null}
+            </span>
+          </span>
+        </p>
+      ) : (
         <p className="share-title">
           <Glyph name="screen" />
           <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{watching && !reconnecting ? <> <span className="watching-badge">Watching</span></> : null}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
