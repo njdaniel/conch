@@ -424,7 +424,11 @@ export function useVoice({
   const shownId = joined !== null ? joinedAt.current : idOf(shown);
   const shownKey = shownId === null ? shown : `#${String(shownId)}`;
   const reporting = signedIn && voiceAllowed && state.phase === 'connected' && !state.viewer && !state.companion;
-  usePresenceState(reporting ? joined : null, state.participantSid, state.muted, state.deafened);
+  const canReportPresence = useCallback((channel: string, sid: string) => {
+    const current = client.snapshot();
+    return current.channel === channel && current.participantSid === sid;
+  }, [client]);
+  usePresenceState(reporting ? joined : null, state.participantSid, state.muted, state.deafened, canReportPresence);
   // The shown channel's name as of this render, for the socket's next attempt.
   const shownName = useRef(shown);
   shownName.current = shown;

@@ -3400,11 +3400,17 @@ export type VoicePresenceStateAnswer = 'done' | 'retry' | { readonly currentRevi
 // Publish the two controls for this connection. Older servers lack this
 // endpoint and the controls continue to work locally.
 export async function reportVoicePresenceState(channel: string, state: VoicePresenceStateV1): Promise<VoicePresenceStateAnswer> {
+  const held = current();
+  if (held === null) return 'done';
   const request = call('voicePresenceState', { channel });
-  const reply = await authedSend(request, state, false, AbortSignal.timeout(5000));
+  // A report already sent can finish during navigation. Any resend goes
+  // through the voice hook, which checks that this connection is still live.
+  const reply = await sendAs(held, request, state, true, AbortSignal.timeout(5000));
   if (reply.kind === 'none') return 'retry';
   if (reply.kind !== 'reply') return 'done';
   const { status } = reply.res;
+  // 204 was drained by sendAs; the conflict branch reads its error document.
+  if (status !== 204 && status !== 409) await discard(reply.res);
   // LiveKit confirmed the connection and the presence poller still needs to see it.
   if (status === 202) return 'retry';
   if (status === 409) {

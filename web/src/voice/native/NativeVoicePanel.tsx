@@ -278,7 +278,12 @@ export function NativeVoicePanel({
   const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
-  usePresenceState(signedIn && voiceAllowed && live ? joined : null, helper?.participantSid, muted, deafened, true);
+  const canReportPresence = useCallback((channel: string, sid: string) => {
+    const current = source.snapshot();
+    return current.status === 'running' && current.channel === channel &&
+      current.helper?.phase === 'connected' && current.helper.participantSid === sid;
+  }, [source]);
+  usePresenceState(signedIn && voiceAllowed && live ? joined : null, helper?.participantSid, muted, deafened, canReportPresence, true);
   // The helper's mute or deafen takes precedence over sending in room presence.
   const ownSilence = session ? voiceSilence({ muted, deafened }) ?? null : undefined;
   const needsTalkSetup = helper?.talkMode !== 'open' &&

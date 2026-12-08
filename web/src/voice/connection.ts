@@ -1835,6 +1835,8 @@ export class VoiceClient {
   // read. A person leaving voice clears it.
   private async leaveVoice(keepNote: boolean, why: CompanionPageEnd = { kind: 'left' }): Promise<void> {
     const mine = ++this.attempt;
+    // Stop reporting presence before the controls or the room are torn down.
+    if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     const companion = this.state.companion;
     if (companion) this.companionLeaving = mine;
     this.afterConnect = null;
@@ -2181,6 +2183,7 @@ export class VoiceClient {
     const companion = this.state.companion;
     const next: Next = companion && wanted.kind !== 'stop' ? { kind: 'stop', why: roomDeleted ? companionEnds.renewal : companionLost } : wanted;
     const mine = ++this.attempt;
+    if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     // The camera first, before anything else is done (S5): stopped and
     // released, or taken off this connection for the next.
     this.camera.lost(next.kind === 'stop' && camera !== 'displaced' ? 'stop' : camera);
@@ -2322,7 +2325,7 @@ export class VoiceClient {
         if (mine !== this.attempt) return;
         // Nobody is heard while reconnecting; the resumed room reports afresh.
         this.forgetSpeakers();
-        this.set({ phase: 'reconnecting', speaking: new Set() });
+        this.set({ phase: 'reconnecting', participantSid: undefined, speaking: new Set() });
         this.applyBlock();
         // A signal-only resume that escalates to a full restart reports
         // Reconnecting again: the limit runs from the first of them.

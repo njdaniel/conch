@@ -1062,10 +1062,14 @@ describe('answers that are a status alone', () => {
     expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toBe(expected);
   });
 
-  it('retries a presence update while the server waits to observe the connection', async () => {
+  it('keeps an in-flight presence update alive on navigation and drains a 202 before retrying', async () => {
     await signedInFrom(window.localStorage, memberToken);
-    serve(() => new Response(null, { status: 202 }));
+    const response = new Response(null, { status: 202 });
+    const read = vi.spyOn(response, 'arrayBuffer');
+    serve(() => response);
     expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toBe('retry');
+    expect(fetch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ keepalive: true }));
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('reads the current revision from a stale presence state conflict', async () => {

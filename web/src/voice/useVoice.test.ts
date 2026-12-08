@@ -245,6 +245,59 @@ describe('publishing mute and deafen', () => {
     expect(fake.reportPresence).toHaveBeenCalledTimes(3);
     expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { ...joined, revision: 4, deafened: true });
   });
+
+  it('drops a queued presence PUT as soon as leave starts', async () => {
+    let finish: (result: VoicePresenceStateAnswer) => void = () => { throw new Error('the initial request was never sent'); };
+    fake.reportPresence.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result } = await joinInVoice([]);
+    act(() => { result.current.client.setMuted(true); });
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+
+    // Resolve the in-flight PUT during leave's drain, before React cleans up
+    // the effect that queued the mute update.
+    await act(async () => {
+      result.current.leave();
+      expect(result.current.client.snapshot().phase).toBe('connected');
+      finish('done');
+      await Promise.resolve();
+      expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+    });
+    expect(result.current.state.phase).toBe('idle');
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish a mute and deafen reset during leave', async () => {
+    const { result } = await joinInVoice([]);
+    const { client } = result.current;
+    act(() => {
+      client.setMuted(true);
+      client.setDeafened(true);
+    });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', {
+      participant_sid: 'PA_first', revision: 2, muted: true, deafened: true,
+    });
+
+    act(() => {
+      result.current.leave();
+      client.setMuted(false);
+      client.setDeafened(false);
+    });
+    expect(result.current.state).toMatchObject({ phase: 'connected', muted: false, deafened: false });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(2);
+  });
+
+  it('pauses presence retries on pagehide and resumes if the page returns to a live room', async () => {
+    fake.reportPresence.mockResolvedValueOnce('retry');
+    await joinInVoice([]);
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    await pass(500);
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+    act(() => { window.dispatchEvent(new Event('pageshow')); });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { participant_sid: 'PA_first', revision: 2 });
+  });
 });
 
 describe('the talk key', () => {
