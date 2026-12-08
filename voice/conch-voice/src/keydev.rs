@@ -818,7 +818,8 @@ mod tests {
             line,
             format!("keys: source: xwayland (the key device: {denied})")
         );
-        assert!(line.contains("cannot open it: Permission denied"), "{line}");
+        // The OS's wording of error 13 differs by platform; the line above pins the text.
+        assert!(line.contains("cannot open it: "), "{line}");
         assert_eq!(choose(Err(absent), x11(true)).0, Choice::X11("x"));
         // No display, or no XInput 2: the device's watcher, as before, and why.
         let (choice, line) = choose(Err(denied), x11(false));
