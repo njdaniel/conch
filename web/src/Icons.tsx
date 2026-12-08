@@ -2,6 +2,7 @@
 // no style attribute (the CSP allows none). Each is decoration beside words a
 // screen reader reads, so it is hidden from them.
 import type { ReactNode } from 'react';
+import { rejectAvatar, useAvatar } from './useAvatar';
 
 function Icon({ children }: { readonly children: ReactNode }) {
   return (
@@ -131,10 +132,15 @@ export function PrivateMark() {
   );
 }
 
-// A person's initial in a coloured circle. The letter comes from CSS
+// A person's picture or initial in a coloured circle. The letter comes from CSS
 // (attr(data-initial)), so it is in no text a test or a screen reader reads:
 // the name beside it is.
-export function Avatar({ id, name }: { readonly id: number; readonly name: string }) {
+export function Avatar({ id, name, avatar }: { readonly id: number; readonly name: string; readonly avatar?: string | null }) {
+  const url = useAvatar(id, avatar);
   const initial = Array.from(name.trim())[0]?.toUpperCase() ?? '?';
-  return <span className={`avatar hue-${String(Math.abs(id) % 6)}`} data-initial={initial} aria-hidden="true" />;
+  return (
+    <span className={`avatar hue-${String(Math.abs(id) % 6)}`} data-initial={url === null ? initial : undefined} aria-hidden="true">
+      {url !== null && avatar ? <img src={url} alt="" onError={() => { rejectAvatar(id, avatar, url); }} /> : null}
+    </span>
+  );
 }

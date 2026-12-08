@@ -98,6 +98,7 @@ function Line({
   author,
   authorId,
   person,
+  avatar = person?.avatar,
   viewer,
   badge,
   tag,
@@ -110,6 +111,7 @@ function Line({
   readonly author: string;
   readonly authorId: number;
   readonly person: Person | undefined;
+  readonly avatar?: string | null;
   readonly viewer: number;
   readonly badge: string | null;
   readonly tag: string | null;
@@ -122,10 +124,10 @@ function Line({
   // one. On screen the header reads name, identity marks, time, audience.
   return (
     <>
-      <Avatar id={authorId} name={author} />
+      <Avatar id={authorId} name={author} avatar={avatar} />
       <div className="msg-head">
         {badge === null ? null : <span className="audience">{badge} </span>}
-        <time dateTime={at} title={dateTimeOf(at)}>{clock(at)}</time> {interactive ? <ProfileCard id={authorId} person={person} viewer={viewer} name={author} className="author" onDisappear={onCardDisappear} /> : <span className="author">{author}</span>}
+        <time dateTime={at} title={dateTimeOf(at)}>{clock(at)}</time> {interactive ? <ProfileCard id={authorId} person={person} avatar={avatar} viewer={viewer} name={author} className="author" onDisappear={onCardDisappear} /> : <span className="author">{author}</span>}
         <IdentityMarks kind={person?.kind} role={person?.role} manages={person?.manages} only={authorMarks} textForm />
         <span className="vh">: </span>
       </div>
@@ -324,6 +326,7 @@ function ShownMessage({
         author={authorOf(message, people)}
         authorId={message.author_id}
         person={people.get(message.author_id)}
+        avatar={message.guest_author === undefined && !cont ? people.get(message.author_id)?.avatar : null}
         viewer={viewer}
         interactive={message.removed !== true && !cont}
         onCardDisappear={() => { row.current?.focus(); }}
