@@ -322,7 +322,7 @@ pub fn join(
             Some((device, bindings)) => {
                 // With a key device, a client started with no standard input runs on.
                 input::stdin_lines(inputs.clone(), AtEnd::Release);
-                watch_configured_keys(device, bindings, environment.display.clone(), inputs)?;
+                watch_configured_keys(device, bindings, environment.x11_target(), inputs)?;
             }
             None => input::stdin_lines(inputs, AtEnd::Quit),
         }
@@ -604,7 +604,7 @@ pub fn config_adopt_keys(
 fn watch_configured_keys(
     device: std::path::PathBuf,
     bindings: conch_voice_control::KeyBindings,
-    display: Option<std::ffi::OsString>,
+    x11: Option<keydev::X11Target>,
     inputs: mpsc::UnboundedSender<session::Input>,
 ) -> Result<(), Error> {
     keydev::spawn(
@@ -612,7 +612,7 @@ fn watch_configured_keys(
         bindings,
         DeviceRule::EventDevice,
         KeyTimings::default(),
-        display,
+        x11,
         inputs,
     )
     .map_err(Error::Runtime)
@@ -661,7 +661,7 @@ pub fn watch_mute_key(environment: &Environment) -> Result<(), Error> {
         return Ok(());
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
-    watch_configured_keys(device, bindings, environment.display.clone(), tx)?;
+    watch_configured_keys(device, bindings, environment.x11_target(), tx)?;
     let mut out = std::io::stdout().lock();
     while let Some(input) = rx.blocking_recv() {
         if let Input::Key(KeyEvent {

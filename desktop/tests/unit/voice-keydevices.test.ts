@@ -292,6 +292,7 @@ describe('XWayland key reading (issue #2657)', () => {
     ['unix:2', '/tmp/.X11-unix/X2', true],
     ['unix:12.0', '/tmp/.X11-unix/X12', true],
     [':9999', '/tmp/.X11-unix/X9999', true],
+    [':0', '/tmp/.X11-unix/X0', true],
     [':3', '/tmp/.X11-unix/X1', false],
   ])('a local display %s with socket %s present is %s', async (display, present, want) => {
     expect(await xwaylandKeys(display, sockets(present).isSocket)).toBe(want);
@@ -302,7 +303,7 @@ describe('XWayland key reading (issue #2657)', () => {
   // helper will not connect to (#2657 review).
   it.each([undefined, '', ':', 'host:1', 'localhost:1', 'localhost:10.0', '127.0.0.1:1', 'tcp/host:1', 'unix/:1',
     '/tmp/.X11-unix/X1', 'unix:/tmp/.X11-unix/X1', '/private/tmp/org.xquartz:0', ':1; rm', ':x', ':1.', ':1.x', ':-1',
-    ':12345', ': 1', 'unix:'])('%s is not one, and no socket is looked at', async (display) => {
+    ':12345', ': 1', 'unix:', ':02', 'unix:0002.0', ':00', ':1.01'])('%s is not one, and no socket is looked at', async (display) => {
     const s = sockets('/tmp/.X11-unix/X1', '/tmp/.X11-unix/X10');
     expect(await xwaylandKeys(display, s.isSocket)).toBe(false);
     expect(s.asked).toEqual([]);

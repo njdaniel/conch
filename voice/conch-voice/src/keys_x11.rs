@@ -21,9 +21,9 @@
 //!   (`XI_RawKeyPress`, `XI_RawKeyRelease`, `XI_RawButtonPress`, `XI_RawButtonRelease`).
 //!   The server may send each event twice, from the physical device and from its master;
 //!   a press of a key already down, and a release of one already up, are not passed on.
-//!   Nothing is grabbed (`XGrabKey` would take the key from the application that has focus)
-//!   and no window is made; after the selection the only requests are the checks of a held
-//!   key below.
+//!   Nothing is grabbed (`XGrabKey` would take the key from the application that has focus),
+//!   no window is made and nothing is sent to the server after the selection, so no reply
+//!   can hold up the watcher while a key is held.
 //! - **A key is the same key on either source.** An X keycode is the evdev code plus 8 (the
 //!   offset every X server on Linux uses for evdev input), and the side buttons are X buttons
 //!   8 and 9, `BTN_SIDE` and `BTN_EXTRA` (XWayland numbers every button past the third from
@@ -40,34 +40,39 @@
 //!   loop is told [`DeviceState::Lost`], so that the gate shuts; then the source connects
 //!   again after a wait that doubles up to a bound, and says it is ready once it has. The
 //!   loop is told once, as the evdev watcher tells it.
-//! - **A release that never comes is found** (#2657 review). XWayland can drop a release
-//!   without a raw event: focus moving from an X11 window to a Wayland one while a key is
-//!   held clears its key state. So while a bound key is held, the server is asked every
-//!   [`RECHECK`] whether it still holds it down (`QueryKeymap` for a key, `XIQueryPointer`
-//!   on each master pointer for a button), and a key it does not hold is released. And the
-//!   server must have XInput 2.1 or later, from which raw events reach this client even
-//!   while another client holds a grab.
+//! - **A hold ends on a release, never on a guess** (#2657 review). A key is released when
+//!   its raw release comes, when the device holding it is removed or disabled
+//!   (`XI_HierarchyChanged`), or when the connection ends. Nothing else ends a hold: the
+//!   server's own key state is no evidence, since XWayland clears it when focus moves from
+//!   an X11 window to a Wayland one while the key is still physically down, and a query
+//!   would then cut a speaker off mid-sentence. A release XWayland drops (that same focus
+//!   move, then a release it never sees) leaves talk open until the desktop's transmit
+//!   ceiling (`--transmit-ceiling-secs`, 30 s) ends it, with the transmit light on: a late
+//!   release, which the person can see, rather than a false one. The server must have
+//!   XInput 2.1 or later, from which raw events reach this client even while another client
+//!   holds a grab.
 //! - **One hold per physical device.** A slave's copy of an event and its master's name the
 //!   same source device and fold into one; a hold on a second keyboard is its own, and the
 //!   key is released when the last hold ends.
 //! - **Only this computer's X server, and not for long.** `DISPLAY` must be `:N`, `:N.S`,
-//!   `unix:N` or `unix:N.S` (the forms the desktop's listing accepts), and only its socket
-//!   in `/tmp/.X11-unix` is connected to: a host or TCP display is refused without a
-//!   connection. Connecting, the XInput query and the selection must finish within
-//!   [`SETUP_DEADLINE`]; a server that accepts and never answers is given up on, its socket
-//!   shut so that nothing is left waiting, and the evdev watcher runs as before.
+//!   `unix:N` or `unix:N.S` with no leading zero (the forms the desktop's listing accepts),
+//!   and only its socket in `/tmp/.X11-unix` is connected to: a host or TCP display is
+//!   refused without a connection. The socket is connected without blocking (a full queue
+//!   is tried again) and the authority file is opened without blocking and read only if it
+//!   is a regular file; then connecting, the XInput query and the selection run on a thread
+//!   of their own, and all of it must finish within [`SETUP_DEADLINE`] of the first attempt.
+//!   A server that accepts and never answers is given up on, its socket shut so that the
+//!   thread ends, and the evdev watcher runs as before.
 //!
 //! What it cannot know: whether the compositor forwards keys while another application has
 //! focus. With COSMIC's setting off (or on a desktop without one), XWayland sees keys only
 //! while an X11 window has focus, so the source is open and hears nothing. That is a
 //! property of the desktop; the owner has to say it, since nothing here can see it.
 
-use std::ffi::OsStr;
 use std::io;
-use std::os::fd::AsFd as _;
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use conch_voice_control::{Key, KeyAction, KeyBindings, KeyEvent};
 use tokio::sync::mpsc;
@@ -75,7 +80,6 @@ use x11rb::connection::{Connection, RequestConnection};
 use x11rb::errors::{ConnectError, ConnectionError, ReplyError};
 use x11rb::protocol::Event;
 use x11rb::protocol::xinput::{self, ConnectionExt as _};
-use x11rb::protocol::xproto::{self, ConnectionExt as _};
 use x11rb::rust_connection::{DefaultStream, RustConnection};
 
 use crate::keydev::{DeviceState, KeyTimings, OsError, Problem};
@@ -199,8 +203,28 @@ pub struct RawEvent {
     pub source: u16,
 }
 
-/// The raw event an X event is, if it is one this source selected.
-fn raw_of(event: &Event) -> Option<RawEvent> {
+/// What a wait on the connection gave.
+pub enum Next {
+    /// A raw key or button event.
+    Raw(RawEvent),
+    /// Devices the server removed or disabled (`XI_HierarchyChanged`): no release will ever
+    /// come from them.
+    Gone(Vec<u16>),
+    /// Another event, of nothing this source looks at.
+    Other,
+}
+
+/// The hierarchy changes after which a device sends nothing more.
+fn gone_flags() -> u32 {
+    u32::from(
+        xinput::HierarchyMask::SLAVE_REMOVED
+            | xinput::HierarchyMask::MASTER_REMOVED
+            | xinput::HierarchyMask::DEVICE_DISABLED,
+    )
+}
+
+/// What an X event is to this source.
+fn next_of(event: &Event) -> Next {
     let repeat = u32::from(xinput::KeyEventFlags::KEY_REPEAT);
     let (raw, source) = match event {
         Event::XinputRawKeyPress(e) if u32::from(e.flags) & repeat == 0 => {
@@ -209,26 +233,22 @@ fn raw_of(event: &Event) -> Option<RawEvent> {
         Event::XinputRawKeyRelease(e) => (Raw::KeyRelease(e.detail), e.sourceid),
         Event::XinputRawButtonPress(e) => (Raw::ButtonPress(e.detail), e.sourceid),
         Event::XinputRawButtonRelease(e) => (Raw::ButtonRelease(e.detail), e.sourceid),
-        _ => return None,
+        Event::XinputHierarchy(e) => {
+            let gone: Vec<u16> = e
+                .infos
+                .iter()
+                .filter(|info| u32::from(info.flags) & gone_flags() != 0)
+                .map(|info| info.deviceid)
+                .collect();
+            return if gone.is_empty() {
+                Next::Other
+            } else {
+                Next::Gone(gone)
+            };
+        }
+        _ => return Next::Other,
     };
-    Some(RawEvent { raw, source })
-}
-
-/// A bound key or button as the X server knows it, to ask whether it is still down.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Physical {
-    /// A key, by X keycode.
-    Key(u32),
-    /// A button, by X button number.
-    Button(u32),
-}
-
-/// The X key or button a binding's evdev code is, or `None` for one X cannot name.
-#[must_use]
-pub fn physical_of(code: u16) -> Option<Physical> {
-    button_of_evdev(code)
-        .map(Physical::Button)
-        .or_else(|| keycode_of_evdev(code).map(Physical::Key))
+    Next::Raw(RawEvent { raw, source })
 }
 
 /// Which physical devices hold each bound key down (#2657 review). The two copies of one
@@ -267,50 +287,41 @@ impl Held {
         was_up != holders.is_empty()
     }
 
-    /// The keys held down now.
-    fn down(&self) -> Vec<Key> {
-        [
-            (Key::Talk, &self.talk),
-            (Key::Mute, &self.mute),
-            (Key::Deafen, &self.deafen),
-        ]
-        .into_iter()
-        .filter(|(_, holders)| !holders.is_empty())
-        .map(|(key, _)| key)
-        .collect()
+    /// Ends every hold by `source`, a device that is gone; the keys whose last hold that was.
+    fn forget_source(&mut self, source: u16) -> Vec<Key> {
+        [Key::Talk, Key::Mute, Key::Deafen]
+            .into_iter()
+            .filter(|&key| {
+                let holders = self.of(key);
+                let was_down = !holders.is_empty();
+                holders.retain(|&holder| holder != source);
+                was_down && holders.is_empty()
+            })
+            .collect()
     }
 
-    /// Forgets every hold of `key`.
-    fn forget(&mut self, key: Key) {
-        self.of(key).clear();
+    /// Ends every hold; the keys that were down.
+    fn forget_all(&mut self) -> Vec<Key> {
+        [Key::Talk, Key::Mute, Key::Deafen]
+            .into_iter()
+            .filter(|&key| {
+                let holders = self.of(key);
+                let was_down = !holders.is_empty();
+                holders.clear();
+                was_down
+            })
+            .collect()
     }
-}
-
-/// What a wait for the next event gave.
-pub enum Next {
-    /// A raw key or button event.
-    Raw(RawEvent),
-    /// Another event, of nothing this source looks at.
-    Other,
-    /// Nothing came within the wait.
-    Quiet,
 }
 
 /// Where raw events come from: a connection to the X server, or a fake in tests.
 pub trait RawSource {
-    /// Waits for the next event, for at most `wait` (`None`: for as long as it takes).
+    /// Waits for the next event.
     ///
     /// # Errors
     ///
     /// The [`Problem`] that the connection's end is.
-    fn next(&mut self, wait: Option<Duration>) -> Result<Next, Problem>;
-
-    /// Whether the server holds `physical` down now.
-    ///
-    /// # Errors
-    ///
-    /// The [`Problem`] that the connection's end is.
-    fn is_down(&mut self, physical: Physical) -> Result<bool, Problem>;
+    fn next(&mut self) -> Result<Next, Problem>;
 }
 
 /// Makes a [`RawSource`]: connects, or says why it could not.
@@ -354,80 +365,18 @@ fn reply_problem(error: &ReplyError) -> Problem {
     }
 }
 
-/// Whether bit `index` is set in a bit mask stored little-endian in `words`.
-fn bit(words: impl IntoIterator<Item = u32>, index: u32) -> bool {
-    let word = usize::try_from(index / 32).unwrap_or(usize::MAX);
-    words
-        .into_iter()
-        .nth(word)
-        .is_some_and(|value| value & (1 << (index % 32)) != 0)
-}
-
-/// A connection to an X server with the raw events selected.
+/// A connection to an X server with the raw events selected. After the selection nothing is
+/// sent to the server: the source only waits for events, so no reply can hold it up.
 pub struct XSource {
     connection: RustConnection,
-    root: xproto::Window,
-    /// The master pointers, whose buttons are asked about.
-    pointers: Vec<u16>,
 }
 
 impl RawSource for XSource {
-    fn next(&mut self, wait: Option<Duration>) -> Result<Next, Problem> {
-        let failed = |error: ConnectionError| connection_problem(&error);
-        loop {
-            // What x11rb has read already first: a poll of the socket cannot see it.
-            if let Some(event) = self.connection.poll_for_event().map_err(failed)? {
-                return Ok(raw_of(&event).map_or(Next::Other, Next::Raw));
-            }
-            let Some(wait) = wait else {
-                let event = self.connection.wait_for_event().map_err(failed)?;
-                return Ok(raw_of(&event).map_or(Next::Other, Next::Raw));
-            };
-            let timeout = rustix::event::Timespec::try_from(wait)
-                .map_err(|_| problem_of(io::ErrorKind::InvalidInput))?;
-            let stream = self.connection.stream().as_fd();
-            let mut fds = [rustix::event::PollFd::new(
-                &stream,
-                rustix::event::PollFlags::IN,
-            )];
-            let ready = rustix::event::poll(&mut fds, Some(&timeout))
-                .map_err(|error| Problem::ReadFailed(OsError::from(&io::Error::from(error))))?;
-            if ready == 0 {
-                return Ok(Next::Quiet);
-            }
-        }
-    }
-
-    fn is_down(&mut self, physical: Physical) -> Result<bool, Problem> {
-        match physical {
-            Physical::Key(keycode) => {
-                let keymap = self
-                    .connection
-                    .query_keymap()
-                    .map_err(|error| connection_problem(&error))?
-                    .reply()
-                    .map_err(|error| reply_problem(&error))?;
-                let words = keymap
-                    .keys
-                    .chunks_exact(4)
-                    .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
-                Ok(bit(words, keycode))
-            }
-            Physical::Button(button) => {
-                for &master in &self.pointers {
-                    let pointer = self
-                        .connection
-                        .xinput_xi_query_pointer(self.root, master)
-                        .map_err(|error| connection_problem(&error))?
-                        .reply()
-                        .map_err(|error| reply_problem(&error))?;
-                    if bit(pointer.buttons, button) {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-        }
+    fn next(&mut self) -> Result<Next, Problem> {
+        self.connection
+            .wait_for_event()
+            .map(|event| next_of(&event))
+            .map_err(|error| connection_problem(&error))
     }
 }
 
@@ -436,8 +385,11 @@ const SOCKET_DIR: &str = "/tmp/.X11-unix";
 
 /// How long connecting, the XInput query and the selection may take together before the
 /// server is taken for one that cannot be reached (#2657 review): a server that accepts and
-/// never answers must not hold the start of a session.
+/// never answers, or whose socket's queue is full, must not hold the start of a session.
 pub const SETUP_DEADLINE: Duration = Duration::from_secs(2);
+
+/// How often a connection refused for a full queue is tried again, within the deadline.
+const CONNECT_RETRY: Duration = Duration::from_millis(10);
 
 /// A local X display, by number and screen: what `:N`, `:N.S`, `unix:N` and `unix:N.S`
 /// name, the forms the desktop's listing accepts (`desktop/main/voice/keydevices.ts`).
@@ -447,11 +399,12 @@ pub struct LocalDisplay {
     screen: u16,
 }
 
-/// Up to four decimal digits, as the desktop's listing takes them.
+/// Up to four decimal digits with no leading zero (but `0` itself), as the desktop's listing
+/// takes them: `X02` and `X2` are different sockets, so `:02` is refused, not read as `:2`.
 fn small_number(text: &str) -> Option<u16> {
-    (!text.is_empty() && text.len() <= 4 && text.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| text.parse().ok())
-        .flatten()
+    let digits = !text.is_empty() && text.len() <= 4 && text.bytes().all(|b| b.is_ascii_digit());
+    let canonical = text == "0" || !text.starts_with('0');
+    (digits && canonical).then(|| text.parse().ok()).flatten()
 }
 
 /// The local display `display` names, or `None` for any other form: a host (`host:N`,
@@ -469,20 +422,95 @@ pub fn local_display(display: &str) -> Option<LocalDisplay> {
     Some(LocalDisplay { number, screen })
 }
 
+/// The cookie for `display` in the authority file at `path`, read so that nothing can block:
+/// the file is opened without waiting (a FIFO there would otherwise hold the open until
+/// something writes to it) and read only if it is a regular file. `None` (connect without
+/// authorization, as x11rb does when there is no entry) for a missing, unreadable or
+/// malformed file, or one without an entry for this display.
+fn authority(path: &Path, display: LocalDisplay, host: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    use rustix::fs::{Mode, OFlags};
+    let fd = rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOCTTY,
+        Mode::empty(),
+    )
+    .ok()?;
+    let file = std::fs::File::from(fd);
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_AUTHORITY_BYTES {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    io::Read::read_to_end(&mut io::Read::take(file, MAX_AUTHORITY_BYTES), &mut bytes).ok()?;
+    cookie(&bytes, display.number, host)
+}
+
+/// The largest authority file read: a real one is a few hundred bytes.
+const MAX_AUTHORITY_BYTES: u64 = 1 << 20;
+
+/// `FamilyLocal` and `FamilyWild` in an authority file.
+const FAMILY_LOCAL: u16 = 256;
+const FAMILY_WILD: u16 = 65535;
+const MIT_MAGIC_COOKIE: &[u8] = b"MIT-MAGIC-COOKIE-1";
+
+/// Reads an authority file's fields in turn.
+struct Fields<'a>(&'a [u8]);
+
+impl<'a> Fields<'a> {
+    fn bytes(&mut self, count: usize) -> Option<&'a [u8]> {
+        let head = self.0.get(..count)?;
+        self.0 = self.0.get(count..)?;
+        Some(head)
+    }
+
+    fn number(&mut self) -> Option<u16> {
+        self.bytes(2).map(|b| u16::from_be_bytes([b[0], b[1]]))
+    }
+
+    fn counted(&mut self) -> Option<&'a [u8]> {
+        let length = self.number()?;
+        self.bytes(usize::from(length))
+    }
+}
+
+/// The `MIT-MAGIC-COOKIE-1` entry for display `number` on this host in the bytes of an
+/// authority file (Xau's format: a big-endian family, then address, number, name and data,
+/// each a big-endian length and its bytes), matched as libXau and x11rb match it.
+fn cookie(bytes: &[u8], number: u16, host: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
+    let number = number.to_string();
+    let mut fields = Fields(bytes);
+    loop {
+        let family = fields.number()?;
+        let address = fields.counted()?;
+        let entry_number = fields.counted()?;
+        let name = fields.counted()?;
+        let data = fields.counted()?;
+        let here = family == FAMILY_WILD || (family == FAMILY_LOCAL && address == host);
+        let this_display = entry_number.is_empty() || entry_number == number.as_bytes();
+        if here && this_display && name == MIT_MAGIC_COOKIE {
+            return Some((name.to_vec(), data.to_vec()));
+        }
+    }
+}
+
+use crate::keydev::X11Target;
+
 /// Connects to the X server of a local display, through its Unix socket only.
 pub struct XConnector {
     display: LocalDisplay,
+    authority: Option<PathBuf>,
     socket_dir: PathBuf,
     deadline: Duration,
 }
 
 impl XConnector {
-    /// The connector for `display` (`DISPLAY`), or `None` if it does not name a local
-    /// display ([`local_display`]).
+    /// The connector for `target`, or `None` if its display is not a local one
+    /// ([`local_display`]).
     #[must_use]
-    pub fn new(display: &OsStr) -> Option<Self> {
+    pub fn new(target: &X11Target) -> Option<Self> {
         Some(Self {
-            display: local_display(display.to_str()?)?,
+            display: local_display(target.display.to_str()?)?,
+            authority: target.authority.clone(),
             socket_dir: PathBuf::from(SOCKET_DIR),
             deadline: SETUP_DEADLINE,
         })
@@ -504,17 +532,47 @@ pub fn xinput_ok(major: u16, minor: u16) -> bool {
     major > 2 || (major == 2 && minor >= 1)
 }
 
-/// The whole setup on an open socket: the X connection, XInput 2.1, the master pointer and
-/// the selection.
-fn set_up(stream: UnixStream, display: LocalDisplay) -> Result<XSource, Problem> {
+/// Connects to the socket at `path` without ever blocking: a socket whose queue is full is
+/// tried again until `until`. The stream it gives is blocking again.
+fn connect_socket(path: &Path, until: Instant) -> Result<UnixStream, Problem> {
+    let failed =
+        |error: rustix::io::Errno| Problem::CannotOpen(OsError::from(&io::Error::from(error)));
+    let address = rustix::net::SocketAddrUnix::new(path).map_err(failed)?;
+    loop {
+        let socket = rustix::net::socket_with(
+            rustix::net::AddressFamily::UNIX,
+            rustix::net::SocketType::STREAM,
+            rustix::net::SocketFlags::NONBLOCK | rustix::net::SocketFlags::CLOEXEC,
+            None,
+        )
+        .map_err(failed)?;
+        match rustix::net::connect(&socket, &address) {
+            Ok(()) => {
+                let stream = UnixStream::from(socket);
+                stream
+                    .set_nonblocking(false)
+                    .map_err(|error| Problem::CannotOpen(OsError::from(&error)))?;
+                return Ok(stream);
+            }
+            // A Unix socket whose listener's queue is full says "try again" at once.
+            Err(rustix::io::Errno::AGAIN) if Instant::now() + CONNECT_RETRY < until => {
+                std::thread::sleep(CONNECT_RETRY);
+            }
+            Err(rustix::io::Errno::AGAIN) => return Err(problem_of(io::ErrorKind::TimedOut)),
+            Err(error) => return Err(failed(error)),
+        }
+    }
+}
+
+/// The whole setup on an open socket: the X connection, XInput 2.1 and the selection.
+fn set_up(
+    stream: UnixStream,
+    display: LocalDisplay,
+    auth: Option<(Vec<u8>, Vec<u8>)>,
+) -> Result<XSource, Problem> {
     let opened = |error: io::Error| Problem::CannotOpen(OsError::from(&error));
-    let (stream, (family, address)) = DefaultStream::from_unix_stream(stream).map_err(opened)?;
-    // As x11rb's own connect: the user's authority file if it has an entry, else none.
-    let (auth_name, auth_data) =
-        x11rb::reexports::x11rb_protocol::xauth::get_auth(family, &address, display.number)
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+    let (stream, _) = DefaultStream::from_unix_stream(stream).map_err(opened)?;
+    let (auth_name, auth_data) = auth.unwrap_or_default();
     let screen = usize::from(display.screen);
     let connection =
         RustConnection::connect_to_stream_with_auth_info(stream, screen, auth_name, auth_data)
@@ -540,27 +598,18 @@ fn set_up(stream: UnixStream, display: LocalDisplay) -> Result<XSource, Problem>
         .get(screen)
         .ok_or_else(|| problem_of(io::ErrorKind::NotFound))?
         .root;
-    // Every master pointer: a button held is down on the master its mouse is attached to.
-    let pointers: Vec<u16> = connection
-        .xinput_xi_query_device(u16::from(xinput::Device::ALL_MASTER))
-        .map_err(|error| connection_problem(&error))?
-        .reply()
-        .map_err(|error| reply_problem(&error))?
-        .infos
-        .iter()
-        .filter(|info| info.type_ == xinput::DeviceType::MASTER_POINTER)
-        .map(|info| info.deviceid)
-        .collect();
     // Every device, as `xinput test-xi2 --root` selects: that selection is what was seen
     // to receive Right Ctrl through XWayland on COSMIC with another application focused
-    // (#2657). Copies from a slave and its master are folded into one by `Held`.
+    // (#2657). Copies from a slave and its master are folded into one by `Held`. And the
+    // hierarchy, so that a device removed while it holds a key releases it.
     let mask = xinput::EventMask {
         deviceid: u16::from(xinput::Device::ALL),
         mask: vec![
             xinput::XIEventMask::RAW_KEY_PRESS
                 | xinput::XIEventMask::RAW_KEY_RELEASE
                 | xinput::XIEventMask::RAW_BUTTON_PRESS
-                | xinput::XIEventMask::RAW_BUTTON_RELEASE,
+                | xinput::XIEventMask::RAW_BUTTON_RELEASE
+                | xinput::XIEventMask::HIERARCHY,
         ],
     };
     connection
@@ -568,20 +617,45 @@ fn set_up(stream: UnixStream, display: LocalDisplay) -> Result<XSource, Problem>
         .map_err(|error| connection_problem(&error))?
         .check()
         .map_err(|error| reply_problem(&error))?;
-    Ok(XSource {
-        connection,
-        root,
-        pointers,
-    })
+    Ok(XSource { connection })
+}
+
+/// Setup threads still running: for the test that a given-up setup does not linger.
+#[cfg(test)]
+static SETUPS_RUNNING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Counts a setup thread while it runs (tests only).
+struct SetupRunning;
+
+impl SetupRunning {
+    fn start() -> Self {
+        #[cfg(test)]
+        SETUPS_RUNNING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for SetupRunning {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        SETUPS_RUNNING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl Connector for XConnector {
     type Source = XSource;
 
     fn connect(&mut self) -> Result<XSource, Problem> {
+        let until = Instant::now() + self.deadline;
         let opened = |error: io::Error| Problem::CannotOpen(OsError::from(&error));
+        // Nothing before the setup's thread can block: the authority file is read without
+        // waiting and the socket connected without waiting.
+        let auth = self.authority.as_deref().and_then(|path| {
+            let host = rustix::system::uname().nodename().to_bytes().to_vec();
+            authority(path, self.display, &host)
+        });
         let path = self.socket_dir.join(format!("X{}", self.display.number));
-        let stream = UnixStream::connect(path).map_err(opened)?;
+        let stream = connect_socket(&path, until)?;
         // A second handle on the same socket: shutting it down ends a setup that waits on a
         // server that never answers, so that no thread is left behind.
         let cut = stream.try_clone().map_err(opened)?;
@@ -590,10 +664,14 @@ impl Connector for XConnector {
         std::thread::Builder::new()
             .name("conch-voice-keys-x11-setup".to_owned())
             .spawn(move || {
-                let _ = done.send(set_up(stream, display));
+                let running = SetupRunning::start();
+                let result = set_up(stream, display, auth);
+                drop(running);
+                let _ = done.send(result);
             })
             .map_err(opened)?;
-        match outcome.recv_timeout(self.deadline) {
+        let left = until.saturating_duration_since(Instant::now());
+        match outcome.recv_timeout(left) {
             Ok(result) => result,
             Err(_) => {
                 let _ = cut.shutdown(std::net::Shutdown::Both);
@@ -602,11 +680,6 @@ impl Connector for XConnector {
         }
     }
 }
-
-/// How often, while a bound key is held, the server is asked whether it still is. XWayland
-/// can drop a release without a raw event (focus moving from an X11 window to a Wayland one
-/// clears its key state), and a release that never comes would hold the gate open.
-pub const RECHECK: Duration = Duration::from_millis(100);
 
 /// The session loop has gone away, so there is nobody to read keys for.
 struct LoopGone;
@@ -633,75 +706,44 @@ impl<C: Connector> Watcher<C> {
             .map_err(|_| LoopGone)
     }
 
-    fn send(&self, key: Key, action: KeyAction) -> Result<(), LoopGone> {
-        self.inputs
-            .send(Input::Key(KeyEvent { key, action }))
-            .map_err(|_| LoopGone)
-    }
-
-    /// Releases every key held, and forgets them.
-    fn release_all(&mut self) -> Result<(), LoopGone> {
-        for key in self.held.down() {
-            self.held.forget(key);
-            self.send(key, KeyAction::Release)?;
+    fn release(&self, keys: Vec<Key>) -> Result<(), LoopGone> {
+        for key in keys {
+            self.inputs
+                .send(Input::Key(KeyEvent {
+                    key,
+                    action: KeyAction::Release,
+                }))
+                .map_err(|_| LoopGone)?;
         }
         Ok(())
-    }
-
-    /// The bound code of `key`.
-    fn code_of(&self, key: Key) -> Option<u16> {
-        match key {
-            Key::Talk => self.bindings.talk(),
-            Key::Mute => self.bindings.mute(),
-            Key::Deafen => self.bindings.deafen(),
-        }
-        .map(conch_voice_control::KeyCode::code)
-    }
-
-    /// Asks the server about every key held, and releases each it no longer holds down.
-    fn reconcile(&mut self, source: &mut C::Source) -> Result<Result<(), Problem>, LoopGone> {
-        for key in self.held.down() {
-            let Some(physical) = self.code_of(key).and_then(physical_of) else {
-                continue;
-            };
-            match source.is_down(physical) {
-                Ok(true) => {}
-                Ok(false) => {
-                    self.held.forget(key);
-                    self.send(key, KeyAction::Release)?;
-                }
-                Err(problem) => return Ok(Err(problem)),
-            }
-        }
-        Ok(Ok(()))
     }
 
     /// Reads `source` until its connection ends, and says so.
     fn read(&mut self, mut source: C::Source) -> Result<(), LoopGone> {
         self.tell(DeviceState::Ready)?;
         let problem = loop {
-            // While a key is held, the wait is bounded, so that a lost release is found.
-            let wait = (!self.held.down().is_empty()).then_some(RECHECK);
-            match source.next(wait) {
+            match source.next() {
                 Ok(Next::Raw(event)) => {
                     if let Some(key) = key_event(&self.bindings, event.raw)
                         && self.held.changes(key, event.source)
                     {
-                        self.send(key.key, key.action)?;
+                        self.inputs.send(Input::Key(key)).map_err(|_| LoopGone)?;
+                    }
+                }
+                Ok(Next::Gone(devices)) => {
+                    for device in devices {
+                        let released = self.held.forget_source(device);
+                        self.release(released)?;
                     }
                 }
                 Ok(Next::Other) => {}
-                Ok(Next::Quiet) => {
-                    if let Err(problem) = self.reconcile(&mut source)? {
-                        break problem;
-                    }
-                }
                 Err(problem) => break problem,
             }
         };
         // Whatever was held is released before the loop hears of the loss, and nothing held
         // carries over to the next connection.
-        self.release_all()?;
+        let released = self.held.forget_all();
+        self.release(released)?;
         self.tell(DeviceState::Lost(problem))
     }
 
@@ -747,7 +789,6 @@ pub fn run<C: Connector>(
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::time::Duration;
 
     use super::*;
 
@@ -853,42 +894,29 @@ mod tests {
     enum Step {
         /// A raw event from a physical device.
         Raw(Raw, u16),
-        /// A wait that ends with nothing.
-        Quiet,
+        /// Devices the server removed or disabled.
+        Gone(Vec<u16>),
+        /// An event of nothing the source looks at.
+        Other,
     }
 
-    /// A connection that gives these steps, then ends; and says whether a key is down from
-    /// `down`, which a test sets.
-    struct Fake {
-        steps: VecDeque<Step>,
-        /// The server's answers, in turn, to whether a key is down; past them, down.
-        down: VecDeque<bool>,
-    }
+    /// A connection that gives these steps, then ends.
+    struct Fake(VecDeque<Step>);
 
     impl Fake {
         fn new(steps: impl IntoIterator<Item = Step>) -> Self {
-            Self {
-                steps: steps.into_iter().collect(),
-                down: VecDeque::new(),
-            }
+            Self(steps.into_iter().collect())
         }
     }
 
     impl RawSource for Fake {
-        fn next(&mut self, wait: Option<Duration>) -> Result<Next, Problem> {
-            match self.steps.pop_front() {
+        fn next(&mut self) -> Result<Next, Problem> {
+            match self.0.pop_front() {
                 Some(Step::Raw(raw, source)) => Ok(Next::Raw(RawEvent { raw, source })),
-                // A quiet wait is only possible when the watcher bounds its wait.
-                Some(Step::Quiet) => {
-                    assert!(wait.is_some(), "an unbounded wait cannot end quietly");
-                    Ok(Next::Quiet)
-                }
+                Some(Step::Gone(devices)) => Ok(Next::Gone(devices)),
+                Some(Step::Other) => Ok(Next::Other),
                 None => Err(Problem::Ended),
             }
-        }
-
-        fn is_down(&mut self, _: Physical) -> Result<bool, Problem> {
-            Ok(self.down.pop_front().unwrap_or(true))
         }
     }
 
@@ -977,33 +1005,69 @@ mod tests {
         );
     }
 
-    /// #2657 review: a release XWayland never sends (focus moved to a Wayland window while
-    /// held) is found by asking the server, and the key is released. The press that follows
-    /// is passed on: it would be folded into the old hold had the release not been found.
+    /// #2657 review: a hold is never ended by a guess. Other input, however much, does not
+    /// release a held key; only its release, its device's removal or the connection's end
+    /// does (a release XWayland never sends is the desktop's transmit ceiling's to end).
     #[test]
-    fn a_missed_release_is_found_by_asking_the_server() {
-        let mut first = Fake::new([
-            Step::Raw(Raw::KeyPress(105), 3),
-            Step::Quiet,
-            Step::Quiet,
-            Step::Raw(Raw::KeyPress(105), 3),
-        ]);
-        // Still down at the first check, up at the second.
-        first.down = VecDeque::from([true, false]);
+    fn a_hold_ends_only_on_a_release_or_a_loss() {
+        let first = Fake::new(
+            [Step::Raw(Raw::KeyPress(105), 3)]
+                .into_iter()
+                .chain((0..1000).map(|_| Step::Other))
+                .chain([
+                    // Another key and another button, pressed and released, on the same and
+                    // another device.
+                    Step::Raw(Raw::KeyPress(30), 3),
+                    Step::Raw(Raw::KeyRelease(30), 3),
+                    Step::Raw(Raw::ButtonPress(1), 7),
+                    Step::Raw(Raw::ButtonRelease(1), 7),
+                    // A device that holds nothing goes.
+                    Step::Gone(vec![7]),
+                    // Mute pressed: talk is still held here.
+                    Step::Raw(Raw::ButtonPress(8), 7),
+                ]),
+        );
         assert_eq!(
             watch(first, None, 6),
             [
                 "ready",
                 "talk Press",
+                "mute Press",
+                // Only at the connection's end.
                 "talk Release",
-                "talk Press",
-                "talk Release",
+                "mute Release",
                 "lost"
             ]
         );
     }
 
-    /// #2657 review: two keyboards holding talk keep it held until the last lets go.
+    /// #2657 review: a device the server removes or disables while it holds a key releases
+    /// it, since no release will come from it; a hold by another device stays.
+    #[test]
+    fn a_device_gone_while_holding_releases_its_holds() {
+        let first = Fake::new([
+            Step::Raw(Raw::KeyPress(105), 3),
+            Step::Raw(Raw::ButtonPress(8), 7),
+            Step::Gone(vec![3, 12]),
+            // Talk was released; mute is still held, so this is a marker after it.
+            Step::Raw(Raw::KeyPress(105), 4),
+        ]);
+        assert_eq!(
+            watch(first, None, 7),
+            [
+                "ready",
+                "talk Press",
+                "mute Press",
+                "talk Release",
+                "talk Press",
+                "talk Release",
+                "mute Release",
+            ]
+        );
+    }
+
+    /// #2657 review: two keyboards holding talk keep it held until the last lets go. The
+    /// mute press between the two releases shows when talk ended.
     #[test]
     fn two_physical_holds_last_until_the_last_release() {
         let first = Fake::new([
@@ -1011,11 +1075,19 @@ mod tests {
             Step::Raw(Raw::KeyPress(105), 9),
             Step::Raw(Raw::KeyRelease(105), 3),
             Step::Raw(Raw::KeyRelease(105), 3),
+            Step::Raw(Raw::ButtonPress(8), 7),
             Step::Raw(Raw::KeyRelease(105), 9),
         ]);
         assert_eq!(
-            watch(first, None, 4),
-            ["ready", "talk Press", "talk Release", "lost"]
+            watch(first, None, 6),
+            [
+                "ready",
+                "talk Press",
+                "mute Press",
+                "talk Release",
+                "mute Release",
+                "lost"
+            ]
         );
     }
 
@@ -1024,6 +1096,7 @@ mod tests {
     #[test]
     fn only_a_local_display_is_taken() {
         for (text, number, screen) in [
+            (":0", 0, 0),
             (":1", 1, 0),
             (":1.2", 1, 2),
             ("unix:1", 1, 0),
@@ -1055,9 +1128,18 @@ mod tests {
             "/private/tmp/org.xquartz:0",
             ":1; rm",
             ":x",
+            // #2657 review: X02 is not X2, so a leading zero is refused on both sides.
+            ":02",
+            "unix:0002.0",
+            ":00",
+            ":1.01",
         ] {
             assert!(local_display(text).is_none(), "{text}");
-            assert!(XConnector::new(OsStr::new(text)).is_none(), "{text}");
+            let target = X11Target {
+                display: text.into(),
+                authority: None,
+            };
+            assert!(XConnector::new(&target).is_none(), "{text}");
         }
     }
 
@@ -1070,43 +1152,161 @@ mod tests {
         assert!(xinput_ok(3, 0));
     }
 
+    /// One authority entry in Xau's format.
+    fn entry(family: u16, address: &[u8], number: &[u8], name: &[u8], data: &[u8]) -> Vec<u8> {
+        let mut bytes = family.to_be_bytes().to_vec();
+        for field in [address, number, name, data] {
+            bytes.extend(u16::try_from(field.len()).unwrap().to_be_bytes());
+            bytes.extend(field);
+        }
+        bytes
+    }
+
     #[test]
-    fn a_bit_mask_is_read_word_by_word() {
-        assert!(bit([0b10], 1));
-        assert!(!bit([0b10], 0));
-        assert!(bit([0, 1 << 9], 41));
-        assert!(!bit([0], 41), "past the end is up");
+    fn the_cookie_is_this_hosts_entry_for_this_display() {
+        let cookie_name = b"MIT-MAGIC-COOKIE-1";
+        let file = [
+            entry(
+                FAMILY_LOCAL,
+                b"elsewhere",
+                b"1",
+                cookie_name,
+                b"not-this-host",
+            ),
+            entry(
+                FAMILY_LOCAL,
+                b"here",
+                b"2",
+                cookie_name,
+                b"not-this-display",
+            ),
+            entry(
+                FAMILY_LOCAL,
+                b"here",
+                b"1",
+                b"XDM-AUTHORIZATION-1",
+                b"not-this-kind",
+            ),
+            entry(FAMILY_LOCAL, b"here", b"1", cookie_name, b"fake-cookie-1"),
+        ]
+        .concat();
+        assert_eq!(
+            cookie(&file, 1, b"here"),
+            Some((cookie_name.to_vec(), b"fake-cookie-1".to_vec()))
+        );
+        assert_eq!(cookie(&file, 3, b"here"), None);
+        // A wildcard entry with no number is for every host and display.
+        let wild = entry(FAMILY_WILD, b"", b"", cookie_name, b"fake-cookie-2");
+        assert_eq!(
+            cookie(&wild, 7, b"here").map(|(_, data)| data),
+            Some(b"fake-cookie-2".to_vec())
+        );
+        // A file cut short is no entry, not a panic.
+        assert_eq!(cookie(&file[..file.len() - 3], 1, b"here"), None);
+        assert_eq!(cookie(&[], 1, b"here"), None);
+    }
+
+    /// #2657 review: an authority file that is a FIFO with no writer is not waited on.
+    #[test]
+    fn a_fifo_for_an_authority_file_is_no_authority_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("Xauthority");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &fifo,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+            0,
+        )
+        .unwrap();
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let display = LocalDisplay {
+                number: 1,
+                screen: 0,
+            };
+            let _ = done.send(authority(&fifo, display, b"here").is_none());
+        });
+        assert_eq!(outcome.recv_timeout(Duration::from_secs(5)), Ok(true));
+        // And a missing file is none too.
+        let display = LocalDisplay {
+            number: 1,
+            screen: 0,
+        };
+        assert!(authority(&dir.path().join("missing"), display, b"here").is_none());
+    }
+
+    /// A connector for display `:number` in `dir`, with `deadline`.
+    fn connector_in(dir: &Path, number: u16, deadline: Duration) -> XConnector {
+        let target = X11Target {
+            display: format!(":{number}").into(),
+            authority: Some(dir.join("no-such-authority")),
+        };
+        XConnector::new(&target)
+            .unwrap()
+            .with_socket_dir(dir.to_owned(), deadline)
     }
 
     /// #2657 review: a server that accepts the connection and never answers does not hold
-    /// the setup past its deadline, and the setup's thread is ended, not left waiting.
+    /// the setup past its deadline, and the setup's thread ends, not left waiting.
     #[test]
     fn a_silent_server_is_given_up_on_at_the_deadline() {
         let dir = tempfile::tempdir().unwrap();
-        let listener = std::os::unix::net::UnixListener::bind(dir.path().join("X7")).unwrap();
-        let mut connector = XConnector::new(OsStr::new(":7"))
-            .unwrap()
-            .with_socket_dir(dir.path().to_owned(), Duration::from_millis(200));
-        let started = std::time::Instant::now();
+        let _listener = std::os::unix::net::UnixListener::bind(dir.path().join("X7")).unwrap();
+        let mut connector = connector_in(dir.path(), 7, Duration::from_millis(200));
+        let started = Instant::now();
         let outcome = connector.connect();
         assert!(started.elapsed() < Duration::from_secs(2));
         match outcome {
-            Err(Problem::CannotOpen(error)) => {
-                assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-            }
+            Err(Problem::CannotOpen(error)) => assert_eq!(error.kind(), io::ErrorKind::TimedOut),
             _ => panic!("a silent server is a server that cannot be reached"),
         }
-        // The server side sees the connection cut.
-        let (mut accepted, _) = listener.accept().unwrap();
-        accepted
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
-        let mut rest = Vec::new();
-        std::io::Read::read_to_end(&mut accepted, &mut rest).unwrap();
+        // The setup's thread ends once its socket is shut.
+        let until = Instant::now() + Duration::from_secs(5);
+        while SETUPS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) != 0 {
+            assert!(Instant::now() < until, "the setup thread was left running");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         // And nothing there at all is a refusal at once.
-        let mut absent = XConnector::new(OsStr::new(":8"))
-            .unwrap()
-            .with_socket_dir(dir.path().to_owned(), Duration::from_secs(5));
+        let mut absent = connector_in(dir.path(), 8, Duration::from_secs(5));
         assert!(matches!(absent.connect(), Err(Problem::CannotOpen(_))));
+    }
+
+    /// #2657 review: a socket whose queue is full does not block the connect; the deadline
+    /// counts from the first attempt.
+    #[test]
+    fn a_full_socket_queue_is_given_up_on_at_the_deadline() {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("X9");
+        let listener = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None).unwrap();
+        let address = SocketAddrUnix::new(&path).unwrap();
+        rustix::net::bind(&listener, &address).unwrap();
+        // A queue of nothing (Linux still lets one wait), never accepted from.
+        rustix::net::listen(&listener, 0).unwrap();
+        let mut queued = Vec::new();
+        loop {
+            let socket = rustix::net::socket_with(
+                AddressFamily::UNIX,
+                SocketType::STREAM,
+                SocketFlags::NONBLOCK,
+                None,
+            )
+            .unwrap();
+            if rustix::net::connect(&socket, &address).is_err() {
+                break;
+            }
+            queued.push(socket);
+            assert!(queued.len() < 64, "the queue never filled");
+        }
+        let mut connector = connector_in(dir.path(), 9, Duration::from_millis(200));
+        let (done, outcome) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(matches!(
+                connector.connect(),
+                Err(Problem::CannotOpen(error)) if error.kind() == io::ErrorKind::TimedOut
+            ));
+        });
+        assert_eq!(outcome.recv_timeout(Duration::from_secs(5)), Ok(true));
     }
 }

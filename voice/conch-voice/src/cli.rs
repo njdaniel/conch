@@ -29,7 +29,7 @@
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::error::ContextValue;
@@ -977,6 +977,9 @@ pub struct Environment {
     /// `DISPLAY`: the X server whose raw key events are read when the key device cannot be
     /// opened (Linux, issue #2657; `keys_x11`). An empty value is no value.
     pub display: Option<OsString>,
+    /// `XAUTHORITY`: the X authority file, if not `~/.Xauthority` (with `DISPLAY`, Linux's
+    /// XWayland key source only). An empty value is no value.
+    pub xauthority: Option<OsString>,
     /// `CONCH_SERVER`.
     pub server: Option<String>,
     /// `CONCH_TOKEN`. Held as a secret: its `Debug` is a placeholder.
@@ -998,10 +1001,25 @@ impl Environment {
             home: std::env::var_os("HOME"),
             appdata: std::env::var_os("APPDATA"),
             display: std::env::var_os("DISPLAY").filter(|value| !value.is_empty()),
+            xauthority: std::env::var_os("XAUTHORITY").filter(|value| !value.is_empty()),
             server: text(SERVER_ENV),
             token: text(TOKEN_ENV).map(Secret::new),
             conch_voice_attach: None,
         }
+    }
+
+    /// Where Linux's XWayland key source connects, if `DISPLAY` is set: that display, and the
+    /// authority file x11rb and Xlib would use (`XAUTHORITY`, else `$HOME/.Xauthority`).
+    #[must_use]
+    pub fn x11_target(&self) -> Option<crate::keydev::X11Target> {
+        Some(crate::keydev::X11Target {
+            display: self.display.clone()?,
+            authority: self.xauthority.clone().map(PathBuf::from).or_else(|| {
+                self.home
+                    .as_ref()
+                    .map(|home| Path::new(home).join(".Xauthority"))
+            }),
+        })
     }
 
     /// This environment with `CONCH_VOICE_ATTACH` read from the process's: called by `main`
@@ -1469,6 +1487,7 @@ mod tests {
             home: None,
             appdata: None,
             display: None,
+            xauthority: None,
             server: None,
             token: Some(Secret::new(FAKE_LOGIN)),
             conch_voice_attach: None,

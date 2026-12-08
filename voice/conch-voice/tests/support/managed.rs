@@ -450,6 +450,7 @@ impl ManagedRig {
             server: None,
             token,
             display: setup.display.as_ref().map(Into::into),
+            xauthority: None,
             ..Environment::default()
         };
 

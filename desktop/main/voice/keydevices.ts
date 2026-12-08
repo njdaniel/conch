@@ -161,7 +161,9 @@ export const X11_SOCKET_DIR = '/tmp/.X11-unix';
 // A local display: `:N`, `:N.S` or `unix:N`. A remote one (`host:N`, a
 // forwarded ssh display) does not see this computer's keys, and a path form
 // is not XWayland's.
-const LOCAL_DISPLAY = /^(?:unix)?:(\d{1,4})(?:\.\d{1,4})?$/u;
+// No leading zero (but 0 itself), in the number or the screen: X02 is not X2,
+// and the helper refuses the same forms (keys_x11.rs, local_display; #2657 review).
+const LOCAL_DISPLAY = /^(?:unix)?:(0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3}))?$/u;
 
 const realIsSocket = (path: string): Promise<boolean> =>
   lstat(path).then(

@@ -651,12 +651,23 @@ pub fn choose<X>(
     }
 }
 
+/// Where the XWayland key source connects (Linux, issue #2657): the display (`DISPLAY`) and
+/// the authority file (`XAUTHORITY`, else `~/.Xauthority`), as `main` read them
+/// ([`crate::cli::Environment::x11_target`]). It has no `Debug`: nothing prints it.
+#[derive(Clone)]
+pub struct X11Target {
+    /// The display, `:N` or `unix:N`; any other form is refused (`keys_x11::local_display`).
+    pub display: std::ffi::OsString,
+    /// The authority file, if there is a place for one.
+    pub authority: Option<PathBuf>,
+}
+
 /// Starts watching `device` for the keys in `bindings`, on a thread of its own, for as long
 /// as the session loop takes its inputs. The reads block, so the thread is not the
 /// runtime's.
 ///
 /// `rule` is [`DeviceRule::EventDevice`] everywhere but in tests. Under it, on Linux, with
-/// `display` (`DISPLAY`) given, the thread first chooses the source ([`choose`]): a device
+/// `x11` (`DISPLAY`) given, the thread first chooses the source ([`choose`]): a device
 /// it cannot open is read through XWayland when its local display connects with XInput 2.1
 /// (`keys_x11`). The choice is made once, before the first state is said, so that no hold
 /// ever changes source.
@@ -669,7 +680,7 @@ pub fn spawn(
     bindings: KeyBindings,
     rule: DeviceRule,
     timings: KeyTimings,
-    display: Option<std::ffi::OsString>,
+    x11: Option<X11Target>,
     inputs: mpsc::UnboundedSender<Input>,
 ) -> io::Result<()> {
     // On Windows the keys come from Raw Input, not from a device that is opened
@@ -679,7 +690,7 @@ pub fn spawn(
     // watcher, which answers `Unsupported` there.
     #[cfg(windows)]
     {
-        let _ = &display;
+        let _ = &x11;
         if rule == DeviceRule::EventDevice {
             let _ = (&device, timings);
             return crate::keys_windows::spawn(&bindings, inputs);
@@ -690,7 +701,7 @@ pub fn spawn(
         }
     }
     #[cfg(not(target_os = "linux"))]
-    let _ = display;
+    let _ = x11;
     std::thread::Builder::new()
         .name("conch-voice-keys".to_owned())
         .spawn(move || {
@@ -700,10 +711,10 @@ pub fn spawn(
                 // The probe opens the device and closes it at once, reading nothing.
                 let probe = open(&device, rule).map(drop);
                 let (chosen, line) = choose(probe, || {
-                    let display = display.as_deref().ok_or("DISPLAY is not set")?;
+                    let target = x11.as_ref().ok_or("DISPLAY is not set")?;
                     // Only this computer's Unix socket: a remote or TCP display is refused
                     // without a connection (#2657 review).
-                    let mut connector = XConnector::new(display)
+                    let mut connector = XConnector::new(target)
                         .ok_or("DISPLAY does not name a local display (:N or unix:N)")?;
                     let first = connector.connect().map_err(|problem| problem.to_string())?;
                     Ok((connector, first))

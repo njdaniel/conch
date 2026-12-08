@@ -23,11 +23,10 @@
 
 mod support;
 
-use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use conch_voice::keydev::{self, DeviceRule, DeviceState, KeyTimings};
+use conch_voice::keydev::{self, DeviceRule, DeviceState, KeyTimings, X11Target};
 use conch_voice::session::Input;
 use conch_voice_control::{Key, KeyAction, KeyBindings, KeyEvent};
 use tokio::sync::mpsc;
@@ -96,7 +95,16 @@ async fn next(received: &mut mpsc::UnboundedReceiver<Input>) -> Input {
         .expect("the watcher is running")
 }
 
-/// Waits through several of the source's checks of a held key and asserts nothing came.
+/// The X11 target for `display`, with no authority file (Xvfb needs none).
+fn target(display: &str) -> X11Target {
+    X11Target {
+        display: display.into(),
+        authority: None,
+    }
+}
+
+/// Waits half a second with the key held and asserts nothing came: a hold ends only on its
+/// release.
 async fn held_quietly(received: &mut mpsc::UnboundedReceiver<Input>) {
     let quiet = tokio::time::timeout(Duration::from_millis(500), received.recv()).await;
     assert!(quiet.is_err(), "a held key was given up while still down");
@@ -159,7 +167,7 @@ fn watch(display: &str) -> mpsc::UnboundedReceiver<Input> {
         bindings(),
         DeviceRule::EventDevice,
         quick(),
-        Some(OsString::from(display)),
+        Some(target(display)),
         inputs,
     )
     .unwrap();
@@ -192,7 +200,7 @@ async fn right_ctrl_and_mouse_4_held_elsewhere_reach_the_session_as_talk_and_mut
         action: KeyAction::Press,
     };
     assert_eq!(key(&mut received).await, press);
-    // Held past several checks of the server's own state: none of them may take the key
+    // Held for a while: nothing but its release may end it.
     // for released while it is down.
     held_quietly(&mut received).await;
     injector.key(RIGHT_CTRL, false);
@@ -202,7 +210,7 @@ async fn right_ctrl_and_mouse_4_held_elsewhere_reach_the_session_as_talk_and_mut
     };
     assert_eq!(key(&mut received).await, release);
 
-    // Mouse 4 is the mute binding, `275` in the configuration, held past the checks too.
+    // Mouse 4 is the mute binding, `275` in the configuration, held a while too.
     injector.button(MOUSE_4, true);
     assert_eq!(
         key(&mut received).await,
@@ -247,7 +255,7 @@ async fn with_no_x_server_the_device_watcher_says_why_as_before() {
             bindings(),
             DeviceRule::EventDevice,
             quick(),
-            Some(OsString::from(&display)),
+            Some(target(&display)),
             inputs,
         )
         .unwrap();
@@ -299,7 +307,7 @@ async fn managed_with_an_unopenable_device_and_a_display_talks_through_xwayland(
     let injector = Injector::connect(&display);
     injector.key(RIGHT_CTRL, true);
     rig.transmitting().await;
-    // Still transmitting after several checks of the server's state.
+    // Still transmitting while held.
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(
         rig.state().unwrap().transmitting,
