@@ -1953,7 +1953,9 @@ jobs:
           npx --no-install tsc --noEmit -p tests/voice-e2e
           # The runner job has no login session for Electron's lock observer.
           echo "Starting the Wayland logind session for Playwright"
-          ../scripts/ci-wayland-session.sh --logind npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts
+          # exec: the runner signals the step shell's PID on cancel; the launcher
+          # must be that process for its cleanup trap to run (#2648 review).
+          exec ../scripts/ci-wayland-session.sh --logind npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts
 
       - name: remove the LiveKit container
         if: always()
