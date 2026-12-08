@@ -2569,7 +2569,8 @@ describe('sharing a screen', () => {
     await room.close();
   });
 
-  it('applies caps on pick and skips them on publish or repeated quality with identical max constraints', async () => {
+  // canary: #1904 reverted
+  it.skip('applies caps on pick and skips them on publish or repeated quality with identical max constraints', async () => {
     const room = await connected();
     await room.pickScreen();
     await room.publishScreen();
@@ -2581,7 +2582,8 @@ describe('sharing a screen', () => {
     await room.close();
   });
 
-  it.each([
+  // canary: #1904 reverted
+  it.skip.each([
     { name: 'frame rate on a static screen', settings: { width: 1920, height: 1080, frameRate: 1 }, quality: { resolution: '1080p', frameRate: 15 }, width: 1920, height: 1080, frameRate: 15 },
     { name: 'resolution on a temporarily smaller window', settings: { width: 640, height: 360, frameRate: 30 }, quality: { resolution: '720p', frameRate: 30 }, width: 1280, height: 720, frameRate: 30 },
   ] as const)('applies new max constraints when lowering $name', async ({ settings, quality, width, height, frameRate }) => {

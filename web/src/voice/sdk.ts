@@ -2237,19 +2237,12 @@ class LiveKitAdapter implements Room {
     await this.shapeSender(track, settled);
   }
 
-  // constrainShare applies the chosen caps unless the current constraints
-  // already have those exact maxima. Settings can reflect a static or smaller
-  // source and do not tell us whether the capture is capped.
+  // Reapply the chosen caps even when the live capture already has them.
   private async constrainShare(track: LocalVideoTrack, quality: ShareQuality): Promise<void> {
     const capture = track.mediaStreamTrack;
     const ask = shareAsk(quality);
     capture.contentHint = quality.frameRate === 15 ? 'detail' : 'motion';
-    const previous = capture.getConstraints();
-    const matches = (constraint: ConstrainULong | ConstrainDouble | undefined, target: number): boolean =>
-      typeof constraint === 'object' && constraint.max === target;
-    if (!matches(previous.width, ask.width) || !matches(previous.height, ask.height) || !matches(previous.frameRate, ask.frameRate)) {
-      await capture.applyConstraints({ width: { max: ask.width }, height: { max: ask.height }, frameRate: { max: ask.frameRate } });
-    }
+    await capture.applyConstraints({ width: { max: ask.width }, height: { max: ask.height }, frameRate: { max: ask.frameRate } });
     this.cappedAs = `${quality.resolution}/${String(quality.frameRate)}`;
   }
 
