@@ -110,6 +110,8 @@ pub struct ManagedSetup {
     /// Where a v3 session captures a share's sound from (#1586); `None` for nowhere, as on a
     /// platform with no captures.
     pub share: Option<ShareSource>,
+    /// `DISPLAY`, for the XWayland key source (#2657); `None` for no display.
+    pub display: Option<String>,
 }
 
 impl Default for ManagedSetup {
@@ -128,6 +130,7 @@ impl Default for ManagedSetup {
             no_mute_key: false,
             keys_dir: None,
             echo_cancellation_default: false,
+            display: None,
             world: None,
             share: None,
         }
@@ -446,6 +449,7 @@ impl ManagedRig {
             home: None,
             server: None,
             token,
+            display: setup.display.as_ref().map(Into::into),
             ..Environment::default()
         };
 

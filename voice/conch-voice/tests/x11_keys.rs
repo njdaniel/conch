@@ -15,6 +15,8 @@
 #![cfg(target_os = "linux")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod support;
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -27,6 +29,9 @@ use x11rb::connection::Connection;
 use x11rb::protocol::xproto;
 use x11rb::protocol::xtest::ConnectionExt as _;
 use x11rb::rust_connection::RustConnection;
+
+use support::managed::{ManagedRig, ManagedSetup};
+use support::stub::Stub;
 
 /// The variable that names the test X server.
 const DISPLAY_ENV: &str = "CONCH_TEST_X11_DISPLAY";
@@ -211,4 +216,49 @@ async fn with_no_x_server_the_device_watcher_says_why_as_before() {
         Input::KeyDevice(state) => panic!("the device is missing, not {state:?}"),
         _ => panic!("a device state first"),
     }
+}
+
+/// The path the desktop app takes (#2657's failed real-machine run): `managed`, started as
+/// the app starts it (`--keys-dir` with the computer's keys, `--no-mute-key`), with a key
+/// device it cannot open and `DISPLAY` in its environment. The helper must choose XWayland
+/// on its own, say `ptt: ready`, transmit while Right Ctrl is held and stop at its release.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn managed_with_an_unopenable_device_and_a_display_talks_through_xwayland() {
+    let Some(display) = display() else { return };
+    let setup = ManagedSetup {
+        voice_toml: None,
+        keyboard: false,
+        no_mute_key: true,
+        keys_dir: Some(Some(format!(
+            "[keys]\ndevice = \"{NO_SUCH_KEYBOARD}\"\ntalk = \"KEY_RIGHTCTRL\"\n"
+        ))),
+        display: Some(display.clone()),
+        ..ManagedSetup::default()
+    };
+    let mut rig = ManagedRig::start_with(Stub::start().await, setup, |_| {}).await;
+    rig.send_start();
+    rig.until(
+        "connected, with push-to-talk ready through XWayland",
+        |rig| {
+            rig.state().is_some_and(|state| {
+                state.phase.as_str() == "connected"
+                    && state.ptt.as_str() == "ready"
+                    && state.capture.as_str() == "on"
+                    && state.blocked.is_empty()
+            })
+        },
+    )
+    .await;
+    assert!(!rig.state().unwrap().transmitting);
+
+    let injector = Injector::connect(&display);
+    injector.key(RIGHT_CTRL, true);
+    rig.transmitting().await;
+    injector.key(RIGHT_CTRL, false);
+    rig.until("not transmitting after the release", |rig| {
+        rig.state().is_some_and(|state| !state.transmitting)
+    })
+    .await;
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
 }

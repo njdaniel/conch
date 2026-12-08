@@ -10,7 +10,8 @@
 //! - What is read goes into one fixed buffer, is handed straight to the decoder of
 //!   `conch-voice-control`, which discards everything but the configured keys as it reads,
 //!   and the buffer is then overwritten with zeros. Nothing here copies it, formats it or
-//!   logs it, and this module logs nothing at all.
+//!   logs it. This module logs one line, once, under the event-device rule on Linux: which
+//!   source the keys are read from and why ([`choose`]), with no key, path or display in it.
 //! - The only things that leave are a [`KeyEvent`] (talk, mute or deafen went down or up)
 //!   and a [`DeviceState`] (the device is open, or why it is not). Neither type can hold a
 //!   key code, a scan code, a time or a count of keys.
@@ -620,11 +621,33 @@ pub enum Choice<X> {
 /// neither, the key device, whose watcher then says what is wrong and goes on trying.
 ///
 /// `x11` is called only when it is needed, so that nothing connects to the X server on a
-/// machine whose key device can be read.
-pub fn choose<X>(evdev: Result<(), Problem>, x11: impl FnOnce() -> Option<X>) -> Choice<X> {
+/// machine whose key device can be read; its error is why XWayland cannot be used.
+///
+/// With the choice comes the one line the helper logs about it: the source and why, in
+/// words of this program and the system's error text. No key, path or display is in it.
+pub fn choose<X>(
+    evdev: Result<(), Problem>,
+    x11: impl FnOnce() -> Result<X, String>,
+) -> (Choice<X>, String) {
     match evdev {
-        Err(Problem::CannotOpen(_)) => x11().map_or(Choice::Evdev, Choice::X11),
-        _ => Choice::Evdev,
+        Ok(()) => (
+            Choice::Evdev,
+            "keys: source: evdev (the key device opened)".to_owned(),
+        ),
+        Err(problem @ Problem::CannotOpen(_)) => match x11() {
+            Ok(x) => (
+                Choice::X11(x),
+                format!("keys: source: xwayland (the key device: {problem})"),
+            ),
+            Err(why) => (
+                Choice::Evdev,
+                format!("keys: source: neither (the key device: {problem}; xwayland: {why})"),
+            ),
+        },
+        Err(problem) => (
+            Choice::Evdev,
+            format!("keys: source: neither (the key device: {problem}; xwayland: not tried)"),
+        ),
     }
 }
 
@@ -672,15 +695,21 @@ pub fn spawn(
         .name("conch-voice-keys".to_owned())
         .spawn(move || {
             #[cfg(target_os = "linux")]
-            if let (DeviceRule::EventDevice, Some(display)) = (rule, display) {
+            if rule == DeviceRule::EventDevice {
                 use crate::keys_x11::{self, Connector as _, XConnector};
                 // The probe opens the device and closes it at once, reading nothing.
                 let probe = open(&device, rule).map(drop);
-                let chosen = choose(probe, || {
-                    let mut connector = XConnector::new(&display)?;
-                    let first = connector.connect().ok()?;
-                    Some((connector, first))
+                let (chosen, line) = choose(probe, || {
+                    let mut connector = display
+                        .as_deref()
+                        .and_then(XConnector::new)
+                        .ok_or_else(|| "DISPLAY is not set".to_owned())?;
+                    let first = connector.connect().map_err(|problem| problem.to_string())?;
+                    Ok((connector, first))
                 });
+                // The one line about the source, at the level the helper writes by default,
+                // so that the desktop's log has it (#2657).
+                log::warn!("{line}");
                 if let Choice::X11((connector, first)) = chosen {
                     keys_x11::run(connector, first, bindings, timings, inputs);
                     return;
@@ -732,7 +761,8 @@ mod tests {
     const EV_KEY: u16 = 1;
 
     /// #2657: the key device is preferred whenever it opens; XWayland is tried only for a
-    /// device that cannot be opened, and only then is the X server asked anything.
+    /// device that cannot be opened, and only then is the X server asked anything. Each
+    /// choice comes with its one line, which names the source and why and nothing else.
     #[test]
     fn the_source_is_the_device_when_it_opens_and_xwayland_only_when_it_cannot() {
         let denied = Problem::CannotOpen(OsError::from(&io::Error::from_raw_os_error(13)));
@@ -742,11 +772,17 @@ mod tests {
             let asked = &asked;
             move || {
                 asked.set(asked.get() + 1);
-                connects.then_some("x")
+                if connects {
+                    Ok("x")
+                } else {
+                    Err("DISPLAY is not set".to_owned())
+                }
             }
         };
         // Readable: the device, and no connection is tried.
-        assert_eq!(choose(Ok(()), x11(true)), Choice::Evdev);
+        let (choice, line) = choose(Ok(()), x11(true));
+        assert_eq!(choice, Choice::Evdev);
+        assert_eq!(line, "keys: source: evdev (the key device opened)");
         assert_eq!(asked.get(), 0);
         // Refused for what the path is, or changed while opening: the device's watcher,
         // which says so; XWayland would hide a configuration that is wrong.
@@ -754,14 +790,33 @@ mod tests {
             Problem::Refused(Refusal::NotAnEventDevice),
             Problem::Refused(Refusal::Changed),
         ] {
-            assert_eq!(choose(Err(problem), x11(true)), Choice::Evdev);
+            let (choice, line) = choose(Err(problem), x11(true));
+            assert_eq!(choice, Choice::Evdev);
+            assert!(
+                line.starts_with("keys: source: neither (the key device: refused"),
+                "{line}"
+            );
+            assert!(line.ends_with("xwayland: not tried)"), "{line}");
         }
         assert_eq!(asked.get(), 0);
         // Not readable, or not there: XWayland if it connects with XInput 2.
-        assert_eq!(choose(Err(denied), x11(true)), Choice::X11("x"));
-        assert_eq!(choose(Err(absent), x11(true)), Choice::X11("x"));
-        // No display, or no XInput 2: the device's watcher, as before.
-        assert_eq!(choose(Err(denied), x11(false)), Choice::Evdev);
+        let (choice, line) = choose(Err(denied), x11(true));
+        assert_eq!(choice, Choice::X11("x"));
+        assert_eq!(
+            line,
+            format!("keys: source: xwayland (the key device: {denied})")
+        );
+        assert!(line.contains("cannot open it: Permission denied"), "{line}");
+        assert_eq!(choose(Err(absent), x11(true)).0, Choice::X11("x"));
+        // No display, or no XInput 2: the device's watcher, as before, and why.
+        let (choice, line) = choose(Err(denied), x11(false));
+        assert_eq!(choice, Choice::Evdev);
+        assert_eq!(
+            line,
+            format!(
+                "keys: source: neither (the key device: {denied}; xwayland: DISPLAY is not set)"
+            )
+        );
         assert_eq!(asked.get(), 3);
     }
 

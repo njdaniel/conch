@@ -12,13 +12,15 @@
 //! Input: the display to connect to (`DISPLAY`, read once by `main` into
 //! [`crate::cli::Environment`]), the bindings, and the waits between attempts to connect.
 //! Output: [`Input::Key`] and [`Input::KeyDevice`] to the session loop, exactly as the evdev
-//! watcher sends them, and one fixed log line when the source is first used. Owns: one
+//! watcher sends them. Owns: one
 //! thread and its connection to the X server.
 //!
 //! What it keeps:
 //!
-//! - **Only raw events are selected, on the root window, for all master devices**
+//! - **Only raw events are selected, on the root window, for every device**
 //!   (`XI_RawKeyPress`, `XI_RawKeyRelease`, `XI_RawButtonPress`, `XI_RawButtonRelease`).
+//!   The server may send each event twice, from the physical device and from its master;
+//!   a press of a key already down, and a release of one already up, are not passed on.
 //!   Nothing is grabbed (`XGrabKey` would take the key from the application that has focus),
 //!   no window is made and nothing is sent to the server after the selection.
 //! - **A key is the same key on either source.** An X keycode is the evdev code plus 8 (the
@@ -164,7 +166,11 @@ pub fn key_event(bindings: &KeyBindings, raw: Raw) -> Option<KeyEvent> {
     })
 }
 
-/// The raw event an X event is, if it is one this source selected.
+/// The raw event an X event is, if it is one this source selected. The events are selected
+/// for every device ([`XConnector`]), so the server may send one press twice: from the
+/// physical (slave) device that made it, and again from its master. Both are taken here,
+/// and the watcher passes on a press only for a key that is up and a release only for one
+/// that is down ([`Held`]), so that one press is one press whichever copies arrive.
 fn raw_of(event: &Event) -> Option<Raw> {
     let repeat = u32::from(xinput::KeyEventFlags::KEY_REPEAT);
     match event {
@@ -175,6 +181,30 @@ fn raw_of(event: &Event) -> Option<Raw> {
         Event::XinputRawButtonPress(e) => Some(Raw::ButtonPress(e.detail)),
         Event::XinputRawButtonRelease(e) => Some(Raw::ButtonRelease(e.detail)),
         _ => None,
+    }
+}
+
+/// Which of the bound keys are down, so that a second copy of a press or a release is not
+/// passed on.
+#[derive(Default)]
+struct Held {
+    talk: bool,
+    mute: bool,
+    deafen: bool,
+}
+
+impl Held {
+    /// Whether `event` changes what is held; it is passed on only if it does.
+    fn changes(&mut self, event: KeyEvent) -> bool {
+        let down = match event.key {
+            Key::Talk => &mut self.talk,
+            Key::Mute => &mut self.mute,
+            Key::Deafen => &mut self.deafen,
+        };
+        let pressed = event.action == KeyAction::Press;
+        let changed = *down != pressed;
+        *down = pressed;
+        changed
     }
 }
 
@@ -290,8 +320,11 @@ impl Connector for XConnector {
             .get(screen)
             .ok_or_else(|| problem_of(io::ErrorKind::NotFound))?
             .root;
+        // Every device, as `xinput test-xi2 --root` selects: that selection is what was seen
+        // to receive Right Ctrl through XWayland on COSMIC with another application focused
+        // (#2657). Copies from a slave and its master are folded into one by `Held`.
         let mask = xinput::EventMask {
-            deviceid: u16::from(xinput::Device::ALL_MASTER),
+            deviceid: u16::from(xinput::Device::ALL),
             mask: vec![
                 xinput::XIEventMask::RAW_KEY_PRESS
                     | xinput::XIEventMask::RAW_KEY_RELEASE
@@ -335,10 +368,14 @@ impl<C: Connector> Watcher<C> {
     /// Reads `source` until its connection ends, and says so.
     fn read(&mut self, mut source: C::Source) -> Result<(), LoopGone> {
         self.tell(DeviceState::Ready)?;
+        // A new connection starts with every key up: the loss before it was a release.
+        let mut held = Held::default();
         loop {
             match source.next() {
                 Ok(Some(raw)) => {
-                    if let Some(event) = key_event(&self.bindings, raw) {
+                    if let Some(event) = key_event(&self.bindings, raw)
+                        && held.changes(event)
+                    {
                         self.inputs.send(Input::Key(event)).map_err(|_| LoopGone)?;
                     }
                 }
@@ -376,11 +413,6 @@ pub fn run<C: Connector>(
     timings: KeyTimings,
     inputs: mpsc::UnboundedSender<Input>,
 ) {
-    // Which source, never which key: there is no key value in this line.
-    log::info!(
-        "keys: the key device cannot be opened; reading the bound keys through XWayland's \
-         raw input events"
-    );
     let watcher = Watcher {
         connector,
         bindings,
@@ -529,9 +561,12 @@ mod tests {
     #[test]
     fn a_lost_connection_is_a_lost_device_said_once_and_then_ready_again() {
         let (inputs, mut received) = mpsc::unbounded_channel();
+        // Each press and release twice, as a slave and its master both send it.
         let first = Fake(VecDeque::from([
             Raw::KeyPress(105),
+            Raw::KeyPress(105),
             Raw::KeyPress(30),
+            Raw::KeyRelease(105),
             Raw::KeyRelease(105),
         ]));
         let again = Fake(VecDeque::from([Raw::KeyPress(105)]));

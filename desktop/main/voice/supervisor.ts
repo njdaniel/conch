@@ -257,6 +257,8 @@ class Run {
   // Set once: what became of this run, for the state after the reap.
   outcome: VoiceState | null = null;
   stopped: Promise<void> | null = null;
+  // Whether the helper's one line about its key source was logged (#2657).
+  keySourceLogged = false;
   readonly reaped: Promise<void>;
   markReaped: () => void = () => undefined;
   helloSeen: (hello: VoiceControlHelloV1) => void = () => undefined;
@@ -309,6 +311,11 @@ function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlS
         }),
   };
 }
+
+// The helper's line about its key source (voice/conch-voice/src/keydev.rs,
+// choose): the source, and why in parentheses.
+const KEY_SOURCE_PREFIX = 'conch-voice: warn: ';
+const KEY_SOURCE_LINE = /^conch-voice: warn: keys: source: (?:evdev|xwayland|neither) \([\x20-\x7e]{1,300}\)$/u;
 
 // printable keeps a stderr line showable: printable ASCII, bounded, with
 // every secret replaced.
@@ -706,6 +713,7 @@ export class Supervisor {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
       run.stderr.push(chunk);
+      this.logKeySource(run);
       // The helper's status line and its event travel apart: when the words
       // for a reason already shown arrive after it, show them then.
       const v = run.view;
@@ -750,6 +758,19 @@ export class Supervisor {
     // Whatever was waiting for the hello waits no longer.
     run.broken('exited');
     run.markReaped();
+  }
+
+  // logKeySource writes the helper's one line about where it reads the talk
+  // key from (evdev, xwayland or neither, and why; #2657) to the local log at
+  // once, whatever becomes of the run: a push-to-talk that does nothing is not
+  // a failure the stderr tail would otherwise be logged for. The line is
+  // already redacted and printable, and names no key, path or display.
+  private logKeySource(run: Run): void {
+    if (run.keySourceLogged) return;
+    const line = run.stderr.lines.find((l) => KEY_SOURCE_LINE.test(l));
+    if (line === undefined) return;
+    run.keySourceLogged = true;
+    this.log(`voice: helper ${String(run.generation)} ${line.slice(KEY_SOURCE_PREFIX.length)}`);
   }
 
   // logStderr writes the helper's redacted stderr tail to the local log when it
