@@ -222,6 +222,7 @@ import {
   type VoiceShareV2,
   type VoiceShareV3,
   type VoiceTransmitReportV1,
+  type VoicePresenceStateV1,
   type VoiceTransmitState,
 } from './schema/voice';
 import {
@@ -497,9 +498,13 @@ function forget(held: Held): void {
 
 // refusalCode is the code of the error document a refusal carries, or none.
 async function refusalCode(res: Response): Promise<string | undefined> {
+  return (await refusal(res))?.code;
+}
+
+async function refusal(res: Response): Promise<ErrorV0 | undefined> {
   try {
     const body: unknown = await res.json();
-    if (fromServer(errorV0)(body).length === 0) return (body as { code: string }).code;
+    if (fromServer(errorV0)(body).length === 0) return body as ErrorV0;
   } catch {
     // No document, or not one.
   }
@@ -3388,6 +3393,29 @@ export async function reportVoiceTransmit(channel: string, state: VoiceTransmitS
   if (status === 429) return 'rate_limited';
   if (status >= 500) return 'failed';
   return 'no_session';
+}
+
+export type VoicePresenceStateAnswer = 'done' | 'retry' | { readonly currentRevision: number };
+
+// Publish the two controls for this connection. Older servers lack this
+// endpoint and the controls continue to work locally.
+export async function reportVoicePresenceState(channel: string, state: VoicePresenceStateV1): Promise<VoicePresenceStateAnswer> {
+  const request = call('voicePresenceState', { channel });
+  const reply = await authedSend(request, state, false, AbortSignal.timeout(5000));
+  if (reply.kind === 'none') return 'retry';
+  if (reply.kind !== 'reply') return 'done';
+  const { status } = reply.res;
+  if (status === 409) {
+    const error = await refusal(reply.res);
+    // The SDK can finish joining before the poller has observed its local SID.
+    if (error?.code === 'voice_no_session') return 'retry';
+    const current = error?.current_revision;
+    if (error?.code === 'voice_presence_state_stale' && current !== undefined &&
+        Number.isSafeInteger(current) && current >= state.revision && current < Number.MAX_SAFE_INTEGER) {
+      return { currentRevision: current };
+    }
+  }
+  return status === 429 || status >= 500 ? 'retry' : 'done';
 }
 
 // Probe on HTTP first so an older server never receives a WebSocket upgrade

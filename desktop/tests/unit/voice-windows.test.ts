@@ -12,7 +12,7 @@
 // ERROR_PIPE_BUSY, the DACL, cross-user access) is E2 (#903).
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { connect, Server, type Socket } from 'node:net';
+import { connect, Server, Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -22,6 +22,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { EndpointError, PIPE_MAX_PENDING, PIPE_PREFIX, listenPipe, type EndpointDeps, type Listening } from '../../main/voice/endpoint.ts';
 import * as endpoint from '../../main/voice/endpoint.ts';
+import { SCHEMA_V5 } from '../../main/voice/protocol.ts';
 import {
   HelperError,
   PASSED_THROUGH_WINDOWS,
@@ -717,7 +718,7 @@ interface Rig {
   child(): FakeChild;
 }
 
-function rig(opts: { behaviour?: 'cooperative' | 'hung'; nonce?: () => string; timings?: { helloTimeoutMs?: number; killAfterMs?: number; termAfterMs?: number }; extra?: EndpointDeps; env?: NodeJS.ProcessEnv } = {}): Rig {
+function rig(opts: { behaviour?: 'cooperative' | 'hung'; nonce?: () => string; timings?: { helloTimeoutMs?: number; killAfterMs?: number; termAfterMs?: number }; extra?: EndpointDeps; env?: NodeJS.ProcessEnv; shareAudio?: boolean } = {}): Rig {
   const resources = join(dir, 'resources');
   mkdirSync(resources, { recursive: true });
   writeFileSync(join(resources, WINDOWS_HELPER_NAME), 'MZ');
@@ -730,6 +731,7 @@ function rig(opts: { behaviour?: 'cooperative' | 'hung'; nonce?: () => string; t
     env: opts.env ?? { SystemRoot: 'C:\\Windows', Path: 'C:\\Windows\\System32', Conch_Token: 'leak', RUST_LOG: 'trace' },
     log: (l) => logs.push(l),
     platform: 'win32',
+    ...(opts.shareAudio === undefined ? {} : { shareAudio: opts.shareAudio }),
     ...(opts.nonce === undefined ? {} : { nonce: opts.nonce }),
     endpoint: h.deps,
     spawn: (command, args, options) => {
@@ -771,6 +773,37 @@ async function helperJoins(r: Rig, generation = 1): Promise<Client> {
 }
 
 describe('the supervisor on Windows', () => {
+  it('uses v5 for the microphone SID and refuses Linux share-sound commands', async () => {
+    const r = rig({ shareAudio: true });
+    const events = new Socket();
+    const hello = readFixture<object>('voice-control-v5/event-hello-v1-to-v5.json');
+    const connected = readFixture<object>('voice-control-v5/event-state-share-audio-off.json');
+    const listen = vi.spyOn(endpoint, 'listenPipe').mockResolvedValue({
+      path: PIPE_PREFIX + '0'.repeat(32), close: () => undefined,
+      attach: () => Promise.resolve({ socket: events, rest: Buffer.from(JSON.stringify(hello) + '\n') }),
+    });
+    try {
+      const started = r.sup.start(request);
+      await until(() => (r.spawns[0]?.child.written.length ?? 0) > 0, 5000, 'the start command');
+      const child = r.child();
+      expect(JSON.parse(child.written[0] ?? '')).toMatchObject({ schema: SCHEMA_V5, kind: 'start' });
+      const replies = transcript(V2).slice(2, 5).map(({ message }) => (
+        message?.['kind'] === 'state' ? { ...connected, ...message, schema: SCHEMA_V5 } : { ...message, schema: SCHEMA_V5 }
+      ));
+      events.push(Buffer.from([...replies, { ...connected, participant_sid: 'PA_windows' }].map((event) => JSON.stringify(event) + '\n').join('')));
+      expect((await started).status).toBe('running');
+      await until(() => r.sup.state.status === 'running' && r.sup.state.helper.participantSid === 'PA_windows', 5000, 'the microphone SID');
+      expect(await r.sup.setShareAudio({ capturing: true, applicationName: 'Conch', target: { kind: 'system' } })).toEqual({ ok: false, error: 'unsupported' });
+      expect(await r.sup.setShareAudio({ capturing: false })).toEqual({ ok: false, error: 'unsupported' });
+      expect(await r.sup.setShareAudioMute(true)).toEqual({ ok: false, error: 'unsupported' });
+      expect(child.written).toHaveLength(1);
+    } finally {
+      await r.sup.stop();
+      events.destroy();
+      listen.mockRestore();
+    }
+  });
+
   it('spawns conch-voice.exe with --events-pipe <random pipe name>, and the allowlisted environment', async () => {
     const r = rig();
     const started = r.sup.start(request);

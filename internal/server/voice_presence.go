@@ -143,7 +143,8 @@ const (
 	voiceReasonGuestEnded = "guest_ended"
 )
 
-// voiceSeen is what the poller last observed about one connected principal.
+// voiceSeen is the poller's view of one connected principal and the controls
+// the principal reported for that connection.
 type voiceSeen struct {
 	joinedAt time.Time
 	// joinedKnown is whether joinedAt came from LiveKit rather than being
@@ -153,6 +154,19 @@ type voiceSeen struct {
 	// viaViewer says the person is in the room only as p<id>.view: there is
 	// no p<id>, so no microphone to observe, and joinedAt is the viewer's.
 	viaViewer bool
+	// These control settings belong to this connection. The observed track
+	// state above still feeds the transmit audit rule independently.
+	participantSID, presenceOwner string
+	presenceRevision              int64
+	muted, deafened               bool
+	presenceGrace                 int
+	presenceGraceUsed             bool
+}
+
+// presenceTransmitting gives the SDK time to enact a reported silence. Two
+// polls later the observed microphone wins even if the controls stay set.
+func (s voiceSeen) presenceTransmitting() bool {
+	return s.transmitting && (s.presenceGrace == 0 || !s.muted && !s.deafened)
 }
 
 // voiceCompanion is what the poller last saw of a person's suffixed
@@ -388,7 +402,8 @@ type voicePoller struct {
 	// seam beside appendAudit.
 	appendAuditNow func(ctx context.Context, actor, action, subject, detail string) (store.AuditEvent, error)
 	// reports bounds transmit reports per principal (voice_transmit.go).
-	reports voiceReportLimiter
+	reports         voiceReportLimiter
+	presenceUpdates voiceReportLimiter
 
 	// pass is set while a pass runs, so one that has not finished is not
 	// started again.
@@ -402,6 +417,8 @@ type voicePoller struct {
 
 	mu    sync.Mutex
 	rooms map[string]*voiceRoomState
+	// presenceWakes coalesces control updates in each channel under mu.
+	presenceWakes map[int64]*voicePresenceWake
 	// shareEnded is why each person's last screen share in a channel ended,
 	// shown in their own presence alone (voice_share.go). It outlives the
 	// room, since a rotation is one of the reasons, and goes when they claim
@@ -1318,11 +1335,23 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 		}
 	}
 	for pid, part := range seen {
-		s := voiceSeen{transmitting: part.Transmitting(), joinedAt: part.JoinedAt, joinedKnown: !part.JoinedAt.IsZero(), viaViewer: fold.viaViewer[pid]}
+		s := voiceSeen{
+			transmitting: part.Transmitting(), joinedAt: part.JoinedAt, joinedKnown: !part.JoinedAt.IsZero(),
+			viaViewer: fold.viaViewer[pid], participantSID: part.SID, presenceOwner: part.Metadata,
+		}
 		if !s.joinedKnown {
 			s.joinedAt = now
 			if o, ok := old[pid]; ok {
 				s.joinedAt, s.joinedKnown = o.joinedAt, o.joinedKnown
+			}
+		}
+		if o, ok := old[pid]; ok && !o.viaViewer && !s.viaViewer &&
+			s.participantSID != "" && o.participantSID == s.participantSID && o.presenceOwner == s.presenceOwner {
+			s.muted, s.deafened = o.muted, o.deafened
+			s.presenceRevision = o.presenceRevision
+			if s.transmitting {
+				s.presenceGrace = max(0, o.presenceGrace-1)
+				s.presenceGraceUsed = o.presenceGraceUsed
 			}
 		}
 		next[pid] = s
@@ -1419,13 +1448,19 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 			ev(store.AuditVoiceJoined, pid)
 			changed = true
 		case wasThere && isThere && o.transmitting != n.transmitting:
-			// Presence shows who is talking as the poller sees it, whatever
-			// was reported.
+			// The poller exposes the observed microphone in presence after
+			// the short grace for a reported mute or deafen.
 			changed = true
 			// For finding a roster that stays on "transmitting" (issue
 			// #1041): when the poller saw the flip, as opposed to when the
 			// client reported it. Ids only; no room name.
 			slog.DebugContext(ctx, "voice: poller saw the microphone change", "channel", r.channelID, "principal", pid, "transmitting", n.transmitting)
+		case wasThere && isThere && (o.viaViewer != n.viaViewer || o.muted != n.muted || o.deafened != n.deafened ||
+			o.presenceTransmitting() != n.presenceTransmitting()):
+			// The viewer can take over without a change in the raw microphone
+			// state or the roster. Wake readers to clear the old controls or
+			// to expose a live microphone once the grace ends.
+			changed = true
 		}
 		events = append(events, transmitEvents(r.channelID, judged[pid])...)
 		delete(judged, pid)
@@ -2030,6 +2065,7 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 		}
 		shown := v1Sharer(rows, viewer)
 		for pid, s := range r.participants {
+			transmitting := s.presenceTransmitting()
 			// A camera likewise: from the claim's answer until it ends
 			// (ADR-015, design §5), whichever of their participants sends it.
 			camera := r.cameras[pid] != nil && !r.cameras[pid].pending
@@ -2045,9 +2081,11 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 					// Every V3 member may publish into the channel-wide room
 					// (voiceAudiences); a listen-only room arrives with nets.
 					CanPublish:   true,
-					Transmitting: s.transmitting,
+					Transmitting: transmitting,
 					JoinedAt:     schema.NewTimestamp(s.joinedAt),
 					Camera:       camera,
+					Muted:        s.muted,
+					Deafened:     s.deafened,
 				}
 				if row != nil {
 					started := schema.NewTimestamp(row.startedAt)
@@ -2070,7 +2108,7 @@ func (p *voicePoller) snapshotLocked(channelID, viewer int64, version string) (v
 			roomV1.Participants = append(roomV1.Participants, schema.VoiceParticipant{
 				PrincipalID:  pid,
 				CanPublish:   true,
-				Transmitting: s.transmitting,
+				Transmitting: transmitting,
 				JoinedAt:     schema.NewTimestamp(s.joinedAt),
 				Sharing:      sharing,
 				SharingAudio: sharing && row.audio,
@@ -2314,6 +2352,10 @@ func (p *voicePoller) closeAll() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.closed = true
+	for channelID, wake := range p.presenceWakes {
+		wake.timer.Stop()
+		delete(p.presenceWakes, channelID)
+	}
 	for sub := range p.subs {
 		p.dropLocked(sub)
 	}
@@ -2328,6 +2370,40 @@ func (p *voicePoller) isClosed() bool {
 	return p.closed
 }
 
+// setPresenceState updates the caller's observed connection in a room they
+// hold. A holder row only proves a credential was issued some grant for the
+// room. Match the credential marker conchd signed into uneditable LiveKit
+// metadata, then match the SDK's local participant SID to distinguish joins
+// under the same credential. JoinedAt is public and can be reused or absent.
+func (p *voicePoller) setPresenceState(ctx context.Context, room store.VoiceRoom, principalID int64, owner string, state schema.VoicePresenceStateV1) (currentRevision int64, err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	r := p.rooms[room.RoomName]
+	if p.closed || r == nil || r.retired || r.stale || ctx.Err() != nil {
+		return 0, errVoicePresenceNoConnection
+	}
+	seen, ok := r.participants[principalID]
+	if !ok || seen.viaViewer || seen.presenceOwner != owner || seen.participantSID != state.ParticipantSID {
+		return 0, errVoicePresenceNoConnection
+	}
+	if state.Revision <= seen.presenceRevision {
+		return seen.presenceRevision, errVoicePresenceStateStale
+	}
+	changed := seen.muted != state.Muted || seen.deafened != state.Deafened
+	// A continuously live microphone gets one grace period. Repeating or
+	// flipping the controls cannot prolong it until the SFU sees silence.
+	if changed && (state.Muted || state.Deafened) && seen.transmitting && !seen.presenceGraceUsed {
+		seen.presenceGrace, seen.presenceGraceUsed = 2, true
+	}
+	seen.muted, seen.deafened = state.Muted, state.Deafened
+	seen.presenceRevision = state.Revision
+	r.participants[principalID] = seen
+	if changed {
+		p.notifyPresenceStateLocked(r.channelID)
+	}
+	return state.Revision, nil
+}
+
 // notify wakes the subscribers of channelID. It never blocks.
 //
 // Every change to what a channel's presence shows comes through here or
@@ -2338,6 +2414,10 @@ func (p *voicePoller) isClosed() bool {
 func (p *voicePoller) notify(channelID int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.notifyLocked(channelID)
+}
+
+func (p *voicePoller) notifyLocked(channelID int64) {
 	for sub := range p.subs {
 		if sub.channelID == channelID {
 			wake(sub)

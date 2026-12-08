@@ -41,6 +41,7 @@ import {
   reauth,
   redeemInvite,
   reportVoiceTransmit,
+  reportVoicePresenceState,
   restore,
   searchMessages,
   signIn,
@@ -1040,6 +1041,31 @@ describe('answers that are a status alone', () => {
     serve(() => answer.res);
     expect(await reportVoiceTransmit('red', 'started', new AbortController().signal)).toBe('ok');
     expect(answer.reads()).toBe(1);
+  });
+
+  it('sends presence controls through their dedicated route and tolerates a legacy refusal', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const calls = serve(() => json({ code: 'not_found', message: 'not found' }, 404));
+    const state = { participant_sid: 'PA_mic', revision: 1, muted: true };
+    expect(await reportVoicePresenceState('red team', state)).toBe('done');
+    expect(calls).toEqual([
+      { path: '/v1/channels/red%20team/voice/presence-state', method: 'PUT', auth: `Bearer ${memberToken}` },
+    ]);
+  });
+
+  it.each([
+    ['voice_no_session', 'retry'],
+    ['voice_presence_state_stale', 'done'],
+  ] as const)('handles a presence state conflict with code %s', async (code, expected) => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => json({ code, message: 'conflict' }, 409));
+    expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toBe(expected);
+  });
+
+  it('reads the current revision from a stale presence state conflict', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => json({ code: 'voice_presence_state_stale', message: 'conflict', current_revision: 42 }, 409));
+    expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toEqual({ currentRevision: 42 });
   });
 
   it("reads a stopped share's 204 body to its end", async () => {

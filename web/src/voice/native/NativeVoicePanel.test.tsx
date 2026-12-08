@@ -93,6 +93,7 @@ beforeEach(() => {
     return Promise.resolve({ ok: true, value: { close: () => undefined } });
   });
   vi.spyOn(api, 'getVoicePresence').mockResolvedValue({ ok: false, failure: 'network' });
+  vi.spyOn(api, 'reportVoicePresenceState').mockResolvedValue('done');
 });
 afterEach(() => {
   cleanup();
@@ -526,6 +527,65 @@ describe('NativeVoicePanel', () => {
       expect(chip.querySelector('.state')).toBeNull();
       expect(chip.classList.contains('speaking')).toBe(false);
       expect(within(chip).queryByText(/^\((sending|speaking)\)$/)).toBeNull();
+    });
+
+    it.each([
+      ['Muted', { muted: true }],
+      ['Deafened', { deafened: true }],
+    ] as const)('shows the remote %s badge from presence', async (label, controls) => {
+      strip(new Fake(running()));
+      const joinedAt = '2026-01-01T00:00:01Z';
+      const participant = { principal_id: 2, can_publish: true, transmitting: true, joined_at: joinedAt };
+      await frame({ ...presence(), rooms: [{ participants: [{ ...participant, ...controls, transmitting: false }] }] });
+      const chip = screen.getByRole('listitem', { name: `Ada, ${label.toLowerCase()}` });
+      expect(within(chip).getByRole('img', { name: label })).toBeTruthy();
+      expect(chip.querySelector('.state')).toBeNull();
+      await frame({ ...presence(), rooms: [{ participants: [{ ...participant, ...controls }] }] });
+      expect(within(chip).getByRole('img', { name: label })).toBeTruthy();
+      expect(chip.querySelector('.state.sending')).not.toBeNull();
+      await frame({ ...presence(), rooms: [{ participants: [participant] }] });
+      expect(within(chip).queryByRole('img', { name: label })).toBeNull();
+      expect(chip.querySelector('.state.sending')).not.toBeNull();
+    });
+
+    it('reports controls only after the helper confirms them', async () => {
+      const fake = new Fake(running({ participantSid: 'PA_first' }));
+      const panel = strip(fake);
+      const joinedAt = '2026-01-01T00:00:00Z';
+      await frame(presence([1, joinedAt]));
+      const identity = { participant_sid: 'PA_first' };
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { ...identity, revision: 1 }); });
+      fake.set(running({ participantSid: 'PA_first', muted: true }));
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { ...identity, revision: 2, muted: true }); });
+      fake.set(running({ participantSid: 'PA_first', deafened: true }));
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { ...identity, revision: 3, deafened: true }); });
+      fake.set(running({ participantSid: 'PA_next', deafened: true }));
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { participant_sid: 'PA_next', revision: 1, deafened: true }); });
+      panel.unmount();
+      strip(fake);
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { participant_sid: 'PA_next', revision: 2, deafened: true }); });
+    });
+
+    it('recovers the revision once after a renderer restart with the same helper SID', async () => {
+      const fake = new Fake(running({ participantSid: 'PA_kept', deafened: true }));
+      const report = vi.mocked(api.reportVoicePresenceState);
+      const renderer = strip(fake);
+      const state = { participant_sid: 'PA_kept', deafened: true };
+      await waitFor(() => { expect(report).toHaveBeenLastCalledWith('general', { ...state, revision: 1 }); });
+      renderer.unmount();
+      window.sessionStorage.clear();
+      report.mockClear().mockResolvedValueOnce({ currentRevision: 42 });
+      strip(fake);
+      await waitFor(() => {
+        expect(report.mock.calls).toEqual([
+          ['general', { ...state, revision: 1 }],
+          ['general', { ...state, revision: 43 }],
+        ]);
+      });
+      fake.set(running({ participantSid: 'PA_kept', muted: true }));
+      await waitFor(() => {
+        expect(report).toHaveBeenLastCalledWith('general', { participant_sid: 'PA_kept', revision: 44, muted: true });
+      });
     });
 
     it('says the name is on another device while another client holds the place', async () => {

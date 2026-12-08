@@ -21,6 +21,7 @@ import { companionEnv } from './native/companionEnv';
 import { defaultTalkKey } from './keys';
 import { useTalkKeys } from './talkKeys';
 import { parsePresence } from './presence';
+import { usePresenceState } from './usePresenceState';
 import { canChooseOutput, newLiveKitRoom } from './sdk';
 import { browserFeatures, type ShareFeatures } from './share';
 
@@ -422,6 +423,8 @@ export function useVoice({
   const idOf = (name: string | null) => (name === null ? null : (channels.find((c) => c.name === name)?.id ?? null));
   const shownId = joined !== null ? joinedAt.current : idOf(shown);
   const shownKey = shownId === null ? shown : `#${String(shownId)}`;
+  const reporting = signedIn && voiceAllowed && state.phase === 'connected' && !state.viewer && !state.companion;
+  usePresenceState(reporting ? joined : null, state.participantSid, state.muted, state.deafened);
   // The shown channel's name as of this render, for the socket's next attempt.
   const shownName = useRef(shown);
   shownName.current = shown;

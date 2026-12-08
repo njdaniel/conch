@@ -215,6 +215,7 @@ function helperOf(h: HelperView): NativeVoiceHelper {
   return {
     version: h.version,
     phase: h.phase,
+    ...(h.participantSid === undefined ? {} : { participantSid: h.participantSid }),
     ...(h.reason === undefined ? {} : { reason: h.reason }),
     ...(h.retryInMs === undefined ? {} : { retryInMs: h.retryInMs }),
     capture: h.capture,

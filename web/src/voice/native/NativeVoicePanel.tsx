@@ -26,6 +26,7 @@ import { VoiceDiagnostics } from '../VoiceDiagnostics';
 import { voiceSilence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
 import { usePresence } from './usePresence';
+import { usePresenceState } from '../usePresenceState';
 import { useNativeVoice } from './useNativeVoice';
 import { lockMutedNote, updatePendingWords } from './words';
 import { VoiceOptions } from './VoiceOptions';
@@ -183,9 +184,8 @@ export function NativeVoicePanel({
   const last = useRef({ muted: false, deafened: false });
   if (helper !== undefined && helper.phase === 'connected') last.current = { muted: helper.muted, deafened: helper.deafened };
 
-  // This app's own session in the room: the joined_at presence gave while this
-  // app was in voice, so a just-left session (which presence lags) is not
-  // taken for another client's (#558).
+  // Remember the roster join time for the duplicate-device hint (#558).
+  // Presence can take a pass to drop this app's connection after a leave.
   const own = useRef<{ readonly channel: string; readonly joinedAt: string } | null>(null);
   const room = occupants(presence);
   const streams = sharers(presence);
@@ -278,8 +278,9 @@ export function NativeVoicePanel({
   const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
+  usePresenceState(signedIn && voiceAllowed && live ? joined : null, helper?.participantSid, muted, deafened, true);
   // The helper's mute or deafen takes precedence over sending in room presence.
-  const ownSilence = session ? voiceSilence({ muted, deafened }) : undefined;
+  const ownSilence = session ? voiceSilence({ muted, deafened }) ?? null : undefined;
   const needsTalkSetup = helper?.talkMode !== 'open' &&
     (helper?.ptt === 'not_configured' || helper?.ptt === 'unavailable' || helper?.ptt === 'lost');
   const dest = channel === null ? null : <span className="dest">in #{channel}</span>;
@@ -316,7 +317,7 @@ export function NativeVoicePanel({
   );
 
   return (
-    <section aria-label="Voice" className={`voice ${phaseClass(view)}${helper?.transmitting === true ? ' sending' : ''}`}>
+    <section aria-label="Voice" className={`voice ${phaseClass(view)}${helper?.transmitting === true && !muted && !deafened ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
         {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
         <div className="voice-row">

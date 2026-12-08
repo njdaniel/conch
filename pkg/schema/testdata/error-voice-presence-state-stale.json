@@ -1,0 +1,5 @@
+{
+  "code": "voice_presence_state_stale",
+  "message": "voice presence state revision already applied or superseded",
+  "current_revision": 42
+}
