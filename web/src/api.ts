@@ -188,9 +188,13 @@ import {
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1, DEFAULT_REACTOR_LIMIT, MAX_REACTION_BATCH_MESSAGES, type ReactionSummaryV1, type ReactionSummariesResponseV1, type ListReactorsResponseV1 } from './schema/reaction';
 import { listReadStateResponseV1, readStateV1, type MarkReadRequestV1, type ReadStateV1 } from './schema/readstate';
 import {
+  AVATAR_MEDIA_TYPE,
+  MAX_AVATAR_UPLOAD_BYTES,
+  principalAvatarV1,
   renamePrincipalResponseV1,
   serverMembersResponseV1,
   whoAmIResponseV1,
+  type PrincipalAvatarV1,
   type PrincipalV0,
   type ServerMemberV1,
   type ServerMembersResponseV1,
@@ -2602,6 +2606,68 @@ export async function fetchFileBytes(id: number): Promise<FileResult<Blob>> {
   } catch {
     return { ok: false, failure: 'network' };
   }
+}
+
+// Avatar bytes have a versioned, private HTTP cache. The server may return
+// a newer picture for an old ?v=, so only keep bytes under the matching ETag.
+export async function fetchAvatar(id: number, sha256: string, signal: AbortSignal): Promise<FileResult<Blob>> {
+  if (platform.name !== 'browser') return { ok: false, failure: 'unavailable' };
+  const request = call('avatarBytes', { id }, queryOf({ v: sha256 }));
+  const reply = await authedFile((token) => platform.http.download(request, token, signal), signal);
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  const { res } = reply;
+  if (!res.ok) {
+    await discard(res);
+    return { ok: false, failure: res.status === 404 ? 'unavailable' : 'network' };
+  }
+  // A weak ETag from a proxy does not identify the exact bytes for this hash.
+  if (res.headers.get('ETag') !== `"${sha256}"`) {
+    await discard(res);
+    return { ok: false, failure: 'invalid' };
+  }
+  try {
+    return { ok: true, value: await res.blob() };
+  } catch {
+    return { ok: false, failure: 'network' };
+  }
+}
+
+export type AvatarWriteResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | Extract<UploadResult, { readonly ok: false }>;
+
+async function avatarWrite<T>(reply: PostReply, signal: AbortSignal, read: (res: Response) => Promise<T>): Promise<AvatarWriteResult<T>> {
+  if (signal.aborted) return { ok: false, outcome: 'cancelled' };
+  if (reply.kind === 'unauthorized') return { ok: false, outcome: 'unauthorized' };
+  if (reply.kind === 'none') return { ok: false, outcome: 'network' };
+  if (!reply.res.ok) return { ok: false, outcome: 'refused', ...(await requestRefusal(reply.res, 'The server refused the picture change')) };
+  try {
+    return { ok: true, value: await read(reply.res) };
+  } catch {
+    return { ok: false, outcome: 'refused', reason: 'The server’s answer was not readable' };
+  }
+}
+
+export async function putAvatar(id: number, bytes: Blob, signal: AbortSignal): Promise<AvatarWriteResult<PrincipalAvatarV1>> {
+  if (platform.name !== 'browser') return { ok: false, outcome: 'refused', reason: 'Profile pictures are available in the browser' };
+  if (bytes.size > MAX_AVATAR_UPLOAD_BYTES) return { ok: false, outcome: 'refused', reason: 'The picture is too large', code: 'file_too_large' };
+  const request = call('putAvatar', { id });
+  const reply = await authedFile((token) => platform.http.upload(request, token, AVATAR_MEDIA_TYPE, bytes, signal), signal);
+  return avatarWrite(reply, signal, async (res) => {
+    const avatar = await readBody(res, principalAvatarV1);
+    if (!avatar.ok || avatar.value.principal_id !== id) throw new Error('Invalid avatar response');
+    return avatar.value;
+  });
+}
+
+export async function deleteAvatar(id: number, signal: AbortSignal): Promise<AvatarWriteResult<null>> {
+  if (platform.name !== 'browser') return { ok: false, outcome: 'refused', reason: 'Profile pictures are available in the browser' };
+  const reply = await authedSend(call('deleteAvatar', { id }), undefined, false, signal);
+  return avatarWrite(reply, signal, async (res) => {
+    await discard(res);
+    return null;
+  });
 }
 
 // Read state (UX-02). Both calls are for people: an agent credential, or

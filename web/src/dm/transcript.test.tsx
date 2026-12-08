@@ -38,7 +38,8 @@ describe('the transcript', () => {
     const f = fake();
     mount(f);
     await ready();
-    expect(screen.getByRole('heading', { name: 'Grace' })).toBeDefined();
+    const heading = screen.getByRole('heading', { name: 'Grace' });
+    expect(heading.parentElement?.querySelector('.avatar')?.getAttribute('data-initial')).toBe('G');
     expect(bodies()).toEqual(['Sure. Here is the draft.', 'Thanks, reading it now.']);
     const rows = screen.getAllByRole('listitem');
     expect(rows[0]?.textContent).toContain('You');
