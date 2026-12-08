@@ -81,8 +81,8 @@ export function microphoneCaptured(state: Pick<VoiceState, 'phase' | 'watchOnly'
 // track opens (at most a second), and the page says so rather than claim to
 // send. Muted is muted in either mode.
 export function transmitLabel(state: Pick<VoiceState, 'talking' | 'transmitting' | 'mode' | 'muted' | 'deafened'>): string {
-  if (state.transmitting) return state.mode === 'open' ? 'Open mic: sending' : 'Sending';
   if (state.muted || state.deafened) return 'Muted: not sending';
+  if (state.transmitting) return state.mode === 'open' ? 'Open mic: sending' : 'Sending';
   if (state.talking) return 'Waiting for the server';
   return state.mode === 'open' ? 'Open mic: not sending' : 'Push to talk: not sending';
 }

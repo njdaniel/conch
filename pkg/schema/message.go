@@ -53,4 +53,7 @@ type Error struct {
 	// docs/design/ai-administrators.md §3.6), since an AI administrator
 	// can hold one; an agent's own refusals never carry it.
 	Permission Permission `json:"permission,omitempty"`
+	// CurrentRevision is the last accepted revision of the caller's voice
+	// connection. It is set only on a voice_presence_state_stale error.
+	CurrentRevision int64 `json:"current_revision,omitempty"`
 }

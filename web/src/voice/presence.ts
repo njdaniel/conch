@@ -1,5 +1,5 @@
-// Voice presence: the roster, who is transmitting, who holds a camera claim and
-// every live screen share, from the v2 voice socket (voice-control-plane.md §6,
+// Voice presence: the roster, who is transmitting, who is muted or deafened,
+// who holds a camera claim and every live screen share (voice-control-plane.md §6,
 // voice-multi-share.md §2, issue #1509). The socket is open for the channel
 // shown whether or not the caller has joined; after the server closes it, one
 // snapshot read learns why.
@@ -24,6 +24,8 @@ export function parsePresence(data: unknown): VoicePresence | null {
 export interface Occupant {
   readonly principal: number;
   readonly transmitting: boolean;
+  readonly muted?: boolean;
+  readonly deafened?: boolean;
   // Holds a screen share of their own (issue #444, #1509), and whether it has sound.
   readonly sharing: boolean;
   readonly sharingAudio: boolean;
@@ -34,17 +36,27 @@ export interface Occupant {
   readonly joinedAt: string;
 }
 
-// occupants is who is in the channel-wide room (the one with no audience).
-export function occupants(p: Presence | null): Occupant[] {
-  const room = p?.rooms.find((r) => r.audience === undefined);
-  return (room?.participants ?? []).map((x) => ({
+type Participant = Presence['rooms'][number]['participants'][number];
+
+function occupant(x: Participant): Occupant {
+  const muted = 'muted' in x && x.muted === true;
+  const deafened = 'deafened' in x && x.deafened === true;
+  return {
     principal: x.principal_id,
     transmitting: x.transmitting,
+    ...(muted ? { muted } : {}),
+    ...(deafened ? { deafened } : {}),
     sharing: x.sharing === true,
     sharingAudio: x.sharing_audio === true,
     camera: x.camera === true,
     joinedAt: x.joined_at,
-  }));
+  };
+}
+
+// occupants is who is in the channel-wide room (the one with no audience).
+export function occupants(p: Presence | null): Occupant[] {
+  const room = p?.rooms.find((r) => r.audience === undefined);
+  return (room?.participants ?? []).map(occupant);
 }
 
 // Sharer is one participant's live stream: its claim start and the quality the
@@ -70,12 +82,7 @@ export function sharers(p: VoicePresence | null): Sharer[] {
   return (room?.participants ?? [])
     .filter((x) => x.sharing === true && x.share_started_at !== undefined)
     .map((x) => ({
-      principal: x.principal_id,
-      transmitting: x.transmitting,
-      sharing: true,
-      sharingAudio: x.sharing_audio === true,
-      camera: x.camera === true,
-      joinedAt: x.joined_at,
+      ...occupant(x),
       startedAt: x.share_started_at ?? '',
       quality: x.share_quality ?? null,
     }))

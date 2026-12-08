@@ -672,6 +672,11 @@ impl RoomHandle for LiveKitRoom {
         self.room.connection_state() == livekit::ConnectionState::Connected
     }
 
+    fn participant_sid(&self) -> Option<String> {
+        let sid = self.room.local_participant().sid().to_string();
+        (!sid.is_empty()).then_some(sid)
+    }
+
     async fn close(self) {
         // Closing a room that is already closed is an error the SDK reports and nobody
         // needs: either way the room is left.

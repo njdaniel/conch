@@ -119,12 +119,14 @@ function isShareSound(value: unknown): boolean {
 function isHelper(value: unknown): boolean {
   if (typeof value !== 'object' || value === null) return false;
   const h = value as Record<string, unknown>;
-  const keys = ['version', 'phase', 'reason', 'retryInMs', 'capture', 'playback', 'transmitting', 'muted', 'deafened', 'blocked', 'talkMode', 'ptt', 'pttProblem', 'shareAudio'];
+  const keys = ['version', 'phase', 'participantSid', 'reason', 'retryInMs', 'capture', 'playback', 'transmitting', 'muted', 'deafened', 'blocked', 'talkMode', 'ptt', 'pttProblem', 'shareAudio'];
+  const sid = h['participantSid'];
   return (
     only(h, keys) &&
     (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4 || h['version'] === 5) &&
     (h['version'] >= 3 ? isShareAudio(h['shareAudio'], h['version']) : absent(h['shareAudio'])) &&
     isVocab(voiceControlPhase, h['phase']) &&
+    (sid === undefined || (h['version'] === 5 && h['phase'] === 'connected' && typeof sid === 'string' && sid.length > 0)) &&
     (absent(h['reason']) || isVocab(voiceControlReason, h['reason'])) &&
     (absent(h['retryInMs']) || isCount(h['retryInMs'])) &&
     isVocab(voiceControlCapture, h['capture']) &&

@@ -59,14 +59,17 @@ type VoiceParticipantV3 struct {
 	ShareStartedAt *Timestamp           `json:"share_started_at,omitempty"`
 	ShareQuality   *VoiceShareQualityV3 `json:"share_quality,omitempty"`
 	Camera         bool                 `json:"camera,omitempty"`
+	Muted          bool                 `json:"muted,omitempty"`
+	Deafened       bool                 `json:"deafened,omitempty"`
 }
 
-// Legacy converts the participant's share quality for v2 presence.
+// Legacy converts the participant and their share quality for v2 presence.
 func (p VoiceParticipantV3) Legacy() VoiceParticipantV2 {
 	part := VoiceParticipantV2{
 		PrincipalID: p.PrincipalID, CanPublish: p.CanPublish, Transmitting: p.Transmitting,
 		JoinedAt: p.JoinedAt, Sharing: p.Sharing, SharingAudio: p.SharingAudio,
 		ShareStartedAt: p.ShareStartedAt, Camera: p.Camera,
+		Muted: p.Muted, Deafened: p.Deafened,
 	}
 	if p.ShareQuality != nil {
 		quality := p.ShareQuality.Legacy()

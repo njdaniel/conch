@@ -143,11 +143,14 @@ export const PIPE_SCHEMA_V1 = voiceControlPipeAttachedV1Schema;
 
 // The versions this owner implements, best first.
 export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5;
-// What the owner offers when share sound is off: outside Linux, and on Linux
-// with the opt-out CONCH_LINUX_SHARE_AUDIO=0 (issues #1854, #2554). v3 and v5
-// are not among them, so the app negotiates exactly what it did before the
-// route existed.
+// The fallback offer for owners that need neither share sound nor the native
+// microphone's participant SID.
 export const OWNER_VERSIONS: readonly Version[] = [SCHEMA_V2, SCHEMA_V1];
+// When share sound is off (issues #1854, #2554), Linux, Windows and macOS
+// still need v5 to relay mute and deafen to conchd. The native helper owns
+// the microphone's participant SID, which the renderer needs to report
+// either control (#2614). Main sends no share sound commands in this mode.
+export const OWNER_VERSIONS_PRESENCE: readonly Version[] = [SCHEMA_V5, ...OWNER_VERSIONS];
 // What it offers with the switch on (the Linux default, issue #2554): v5 first (one application's sound,
 // issue #2557), then v3, whose only route is everything but the call and which
 // share-audio.ts therefore never asks for sound (old-helper), then the
@@ -745,7 +748,7 @@ export type EventV2 =
 export type EventV3 =
   | { readonly kind: 'ack'; readonly seq: number; readonly ack: VoiceControlAckV3 }
   // selection: a v5 state's, present exactly while share_audio is on.
-  | { readonly kind: 'state'; readonly seq: number; readonly state: VoiceControlStateV3; readonly selection?: ShareAudioSelection }
+  | { readonly kind: 'state'; readonly seq: number; readonly state: VoiceControlStateV3; readonly selection?: ShareAudioSelection; readonly participantSid?: string }
   | { readonly kind: 'protocol_error'; readonly seq: number; readonly error: VoiceControlProtocolErrorV3 }
   | { readonly kind: 'unknown'; readonly seq: number };
 
@@ -947,13 +950,19 @@ export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeo
       const streams = version === SCHEMA_V3 && state.share_audio === 'on' ? shareAudioStreams(fields.get('share_audio_streams'), line) : undefined;
       if (streams !== undefined) state.share_audio_streams = streams;
       const selection = version === SCHEMA_V5 ? readSelection(r, fields) : undefined;
+      const participantSid = version === SCHEMA_V5 ? r.optWord('participant_sid') : undefined;
       const why = r.missing === '' ? (
         stateProblem(state, state) ?? shareAudioProblem(state) ?? checked(voiceControlStateV3, state) ??
         (version === SCHEMA_V3 ? null : processingProblem(fields.get('processing'), line)) ??
+        (participantSid !== undefined && state.phase !== 'connected' ? 'participant_sid comes only while connected' : null) ??
         (version === SCHEMA_V5 ? selectionPresence(state, selection) : null)
       ) : null;
       // A selection is kept only once selectionPresence found it whole and valid.
-      return done(r, why, { event: selection === undefined || selection === null ? { kind, seq, state } : { kind, seq, state, selection: selection as ShareAudioSelection } });
+      return done(r, why, { event: {
+        kind, seq, state,
+        ...(selection === undefined || selection === null ? {} : { selection: selection as ShareAudioSelection }),
+        ...(participantSid === undefined ? {} : { participantSid }),
+      } });
     }
     case 'protocol_error': {
       const error: VoiceControlProtocolErrorV3 = { schema: SCHEMA_V3, kind, seq, code: r.str('code') as VoiceControlErrorCode };
@@ -1333,9 +1342,9 @@ export function encodeCommand(c: Command): Buffer {
 
 // negotiate picks the highest version both sides implement, or null: then the
 // owner writes nothing at all and closes standard input. offered is what this
-// owner offers, best first: OWNER_VERSIONS unless the Linux share-sound switch
-// is on (OWNER_VERSIONS_SHARE_AUDIO), so a v3 helper is spoken to in v2 and
-// silent with the switch off.
+// owner offers, best first: OWNER_VERSIONS, OWNER_VERSIONS_PRESENCE for native
+// microphone state, or OWNER_VERSIONS_SHARE_AUDIO with the Linux share-sound
+// switch on. An older v3 helper is spoken to in v2 with the switch off.
 export function negotiate(hello: VoiceControlHelloV1, offered: readonly Version[] = OWNER_VERSIONS): Version | null {
   return offered.find((v) => hello.versions.includes(v)) ?? null;
 }

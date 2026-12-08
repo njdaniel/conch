@@ -412,6 +412,7 @@ func TestBannedResidualMembershipGrantsNothing(t *testing.T) {
 		{"voice presence", "GET", "/v1/channels/%s/voice", "", false},
 		{"voice session", "POST", "/v1/channels/%s/voice/session", "", false},
 		{"voice transmit", "POST", "/v1/channels/%s/voice/transmit", `{"state":"started"}`, false},
+		{"voice presence state", "PUT", "/v1/channels/%s/voice/presence-state", `{"participant_sid":"PA_mic","revision":1}`, false},
 		{"voice share", "POST", "/v1/channels/%s/voice/share", "", false},
 		{"voice camera", "POST", "/v1/channels/%s/voice/camera", "", false},
 		{"voice companion", "POST", "/v1/channels/%s/voice/companion", `{"publish":"screen","subscribe":true}`, false},

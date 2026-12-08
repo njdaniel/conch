@@ -439,6 +439,28 @@ describe('the preload’s voice family', () => {
     expect(b).toEqual([view, running]);
   });
 
+  it('delivers the v5 connected state with its LiveKit participant SID', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: NativeVoiceView[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const helper = {
+      ...running.helper,
+      version: 5,
+      shareAudio: { state: 'off', muted: false, sources: 0 },
+    };
+    const connecting = { ...running, helper: { ...helper, phase: 'connecting', capture: 'off', blocked: ['not_connected'] } };
+    const connected = { ...running, helper: { ...helper, participantSid: 'PA_mic' } };
+    sendVoice(connecting);
+    sendVoice(connected);
+    for (const invalid of [
+      { ...connected.helper, participantSid: '' },
+      { ...connected.helper, participantSid: 42 },
+      { ...connected.helper, phase: 'reconnecting' },
+      { ...connected.helper, version: 4 },
+    ]) sendVoice({ ...running, helper: invalid });
+    expect(seen).toEqual([connecting, connected]);
+  });
+
   it('delivers a v4 private-call view with a single valid destination', () => {
     const { bridge, sendVoice } = wired();
     const seen: NativeVoiceView[] = [];

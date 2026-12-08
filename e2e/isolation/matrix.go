@@ -248,6 +248,7 @@ func coreMatrixRows() []row {
 	}
 	bChannel := func(w *world) string { return w.b.main() }
 	transmit := schema.VoiceTransmitReportV1{State: schema.VoiceTransmitStateStarted}
+	presenceState := schema.VoicePresenceStateV1{ParticipantSID: "PA_mic", Revision: 1, Muted: true}
 	companion := schema.VoiceCompanionRequestV1{Publish: schema.VoiceCompanionPublishScreen, Subscribe: true}
 	companionAudio := schema.VoiceCompanionAudioRequestV1{Scope: schema.VoiceShareAudioScopeApplication}
 	companionAudioPerson := schema.VoiceCompanionAudioRequestV1{Scope: schema.VoiceShareAudioScopeApplication, Publisher: schema.VoiceShareAudioPublisherPerson}
@@ -569,6 +570,9 @@ func coreMatrixRows() []row {
 		// Voice and the share.
 		byChannel("POST /v1/channels/{channel}/voice/session", "asks for a voice session in A's channel", func(_ *world, s subject) probe { return post(ch(s)+"/voice/session", nil) }),
 		byChannel("POST /v1/channels/{channel}/voice/transmit", "reports transmitting in A's channel", func(_ *world, s subject) probe { return post(ch(s)+"/voice/transmit", transmit) }),
+		byChannel("PUT /v1/channels/{channel}/voice/presence-state", "reports mute state in A's channel", func(_ *world, s subject) probe {
+			return put(ch(s)+"/voice/presence-state", presenceState)
+		}),
 		byChannel("POST /v1/channels/{channel}/voice/share", "claims A's room's share", func(_ *world, s subject) probe { return post(ch(s)+"/voice/share", nil) }),
 		byChannel("DELETE /v1/channels/{channel}/voice/share", "stops A's room's share", func(_ *world, s subject) probe { return del(ch(s) + "/voice/share") }),
 		// Several shares at once (issue #1483, design §9.4): the claim's body

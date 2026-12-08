@@ -3260,6 +3260,11 @@ label {
   bottom: -0.2rem;
 }
 
+.voice-roster .face .state + .voice-silence {
+  top: -0.2rem;
+  bottom: auto;
+}
+
 .voice-controls {
   display: flex;
   flex: none;

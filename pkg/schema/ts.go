@@ -278,6 +278,7 @@ var TSTypes = []TSType{
 	{Value: VoicePresenceRoomV3{}},
 	{Value: VoicePresenceV3{}, Family: "voice-presence-v3", Schema: VoicePresenceSchemaV3},
 	{Value: VoiceTransmitReportV1{}, Family: "voice-transmit-report-v1"},
+	{Value: VoicePresenceStateV1{}, Family: "voice-presence-state-v1"},
 	// Companion and viewer participants (issue #933).
 	{Value: VoiceCompanionRequestV1{}, Family: "voice-companion-request-v1"},
 	{Value: VoiceCompanionResponseV1{}, Family: "voice-companion-response-v1"},

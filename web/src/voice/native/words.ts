@@ -233,7 +233,7 @@ function runningWords(view: NativeVoiceView, binding: string | undefined): Voice
     case 'connected':
       break;
   }
-  if (h.transmitting) return { text: 'TALKING', retry: false };
+  if (h.transmitting && !h.muted && !h.deafened) return { text: 'TALKING', retry: false };
   const blocked = new Set<VoiceControlBlock>(h.blocked);
   if (h.deafened) blocked.add('deafened');
   if (h.muted) blocked.add('muted');
