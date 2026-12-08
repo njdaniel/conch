@@ -17,7 +17,10 @@
 //! 2. its `pipewire.sec.pid` or its `application.process.id` is in the Conch process tree:
 //!    the helper, its parent (the desktop's main process) and every descendant of that
 //!    parent, read from `/proc` when the rule is evaluated (a `pipewire-pulse` client is the
-//!    proxy's pid, so a Chromium stream through it is caught by its application pid);
+//!    proxy's pid, so a Chromium stream through it is caught by its application pid), and
+//!    with them every process named as this helper is and its descendants (#1999). If a
+//!    matching helper's parent has the same name as this helper's parent, that parent and
+//!    its descendants are included too. A second Conch in the same call plays the call too;
 //! 3. its `application.name` is the one the owner's command named.
 //!
 //! And two kinds of stream are **deferred**, neither captured nor counted, until the next
@@ -30,7 +33,8 @@
 //! helper is not its parent's child gives [`NoTree`], and [`eligible`] then names no stream
 //! at all. It never answers "I could not tell what to leave out" by capturing everything.
 //!
-//! Nothing here logs, and [`StreamFacts`]'s `Debug` leaves out every display label.
+//! Nothing here logs. [`StreamFacts`]'s `Debug` leaves out every display label, and
+//! [`ProcessRow`]'s `Debug` omits the process name.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -132,12 +136,21 @@ fn stat_pid(line: &[u8]) -> Option<u32> {
     number(line.get(..space)?)
 }
 
+/// The name (`comm`) in a `/proc/<pid>/stat` line: what lies between the first `(` and the
+/// **last** `)`, so that a name holding parentheses is read whole.
+fn stat_name(line: &[u8]) -> Option<&[u8]> {
+    let open = line.iter().position(|byte| *byte == b'(')?;
+    let close = line.iter().rposition(|byte| *byte == b')')?;
+    line.get(open + 1..close)
+}
+
 /// A decimal number of ASCII digits, and nothing else.
 fn number(digits: &[u8]) -> Option<u32> {
     std::str::from_utf8(digits).ok()?.parse().ok()
 }
 
-/// The helper, its parent, and every descendant of that parent.
+/// The process IDs used to exclude Conch playback, including other helpers and desktop
+/// trees recognised by [`ProcessTree::of_rows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessTree {
     members: BTreeSet<u32>,
@@ -163,29 +176,65 @@ impl ProcessTree {
     }
 
     /// The tree of `own`'s parent `parent`, from every `(pid, parent pid)` of the process
-    /// table. Each process is visited once, so a table that loops cannot keep this going.
+    /// table, with no names: this helper's own tree and no other Conch client's.
+    ///
+    /// # Errors
+    ///
+    /// As [`ProcessTree::of_rows`].
+    pub fn build(own: Option<u32>, parent: u32, table: &[(u32, u32)]) -> Result<Self, NoTree> {
+        let rows: Vec<ProcessRow> = table
+            .iter()
+            .map(|&(pid, ppid)| ProcessRow {
+                pid,
+                ppid,
+                name: Vec::new(),
+            })
+            .collect();
+        Self::of_rows(own, parent, &rows)
+    }
+
+    /// The sharing helper and its parent's tree, plus the trees of other processes named as
+    /// this helper is. Where such a process has a parent above PID 1 named as this helper's
+    /// parent is, include that parent's tree too. Each name is `comm`, chosen by the process
+    /// and used only to exclude streams from the share.
+    /// Each process is visited once, so a table that loops cannot keep this going.
     ///
     /// # Errors
     ///
     /// [`NoTree`] for an own pid that is not known, a parent of 0 or 1, or a table that does
     /// not show `own` as `parent`'s child.
-    pub fn build(own: Option<u32>, parent: u32, table: &[(u32, u32)]) -> Result<Self, NoTree> {
+    pub fn of_rows(own: Option<u32>, parent: u32, table: &[ProcessRow]) -> Result<Self, NoTree> {
         let own = own.filter(|pid| *pid > 1).ok_or(NoTree::OwnPidUnknown)?;
         if parent <= 1 {
             return Err(NoTree::ParentGone);
         }
-        if !table
+        let Some(own_row) = table
             .iter()
-            .any(|&(pid, ppid)| pid == own && ppid == parent)
-        {
+            .find(|row| row.pid == own && row.ppid == parent)
+        else {
             return Err(NoTree::NotParentsChild);
-        }
+        };
         let mut children: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
-        for &(pid, ppid) in table {
-            children.entry(ppid).or_default().push(pid);
+        let mut names: BTreeMap<u32, &[u8]> = BTreeMap::new();
+        for row in table {
+            children.entry(row.ppid).or_default().push(row.pid);
+            names.insert(row.pid, &row.name);
         }
-        let mut members = BTreeSet::from([own, parent]);
-        let mut next = vec![parent];
+        let mut roots = vec![parent];
+        if !own_row.name.is_empty() {
+            let owner_name = names.get(&parent).copied().filter(|name| !name.is_empty());
+            for helper in table.iter().filter(|row| row.name == own_row.name) {
+                roots.push(helper.pid);
+                if helper.ppid > 1
+                    && owner_name.is_some_and(|owner| names.get(&helper.ppid) == Some(&owner))
+                {
+                    roots.push(helper.ppid);
+                }
+            }
+        }
+        let mut members = BTreeSet::from([own]);
+        members.extend(roots.iter().copied());
+        let mut next = roots;
         while let Some(pid) = next.pop() {
             for &child in children.get(&pid).into_iter().flatten() {
                 if members.insert(child) {
@@ -197,14 +246,37 @@ impl ProcessTree {
     }
 }
 
-/// The process table, as the tree is built from it: `(pid, parent pid)` of every process.
+/// One process of the table: its pid, its parent's, and its name (`comm`, as bytes, which
+/// need not be UTF-8; empty where it is not known).
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ProcessRow {
+    /// The process.
+    pub pid: u32,
+    /// Its parent.
+    pub ppid: u32,
+    /// Its name: advisory, used only to leave more out (`ProcessTree::of_rows`).
+    pub name: Vec<u8>,
+}
+
+impl fmt::Debug for ProcessRow {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProcessRow")
+            .field("pid", &self.pid)
+            .field("ppid", &self.ppid)
+            .finish_non_exhaustive()
+    }
+}
+
+const MAX_PROCESS_NAME_BYTES: usize = 64;
+
+/// The process table, as the tree is built from it: every process, its parent and its name.
 pub trait ProcessTable: Send {
     /// Every process that could be read.
     ///
     /// # Errors
     ///
     /// [`NoTree::Unreadable`] when the table cannot be listed at all.
-    fn read(&mut self) -> Result<Vec<(u32, u32)>, NoTree>;
+    fn read(&mut self) -> Result<Vec<ProcessRow>, NoTree>;
 }
 
 /// The real process table: `/proc`, read with the standard library and nothing else.
@@ -233,7 +305,7 @@ impl Proc {
 }
 
 impl ProcessTable for Proc {
-    fn read(&mut self) -> Result<Vec<(u32, u32)>, NoTree> {
+    fn read(&mut self) -> Result<Vec<ProcessRow>, NoTree> {
         let entries = std::fs::read_dir(&self.root).map_err(|_| NoTree::Unreadable)?;
         let mut table = Vec::new();
         for entry in entries {
@@ -256,7 +328,14 @@ impl ProcessTable for Proc {
                 Err(_) => return Err(NoTree::Unreadable),
             };
             match (stat_pid(&line), stat_parent_bytes(&line)) {
-                (Some(said), Some(ppid)) if said == pid => table.push((pid, ppid)),
+                (Some(said), Some(ppid)) if said == pid => {
+                    let name = stat_name(&line).unwrap_or_default();
+                    table.push(ProcessRow {
+                        pid,
+                        ppid,
+                        name: name[..name.len().min(MAX_PROCESS_NAME_BYTES)].to_vec(),
+                    });
+                }
                 _ => continue,
             }
         }
@@ -311,7 +390,7 @@ pub fn read_tree(
         return Err(NoTree::ParentGone);
     }
     let rows = table.read()?;
-    ProcessTree::build(Some(own_known), parent, &rows)
+    ProcessTree::of_rows(Some(own_known), parent, &rows)
 }
 
 /// Why a stream is left out.
@@ -319,9 +398,9 @@ pub fn read_tree(
 pub enum Exclusion {
     /// Its owning client is this helper: the call's own playback.
     OwnPlayback,
-    /// Its owning client is a process of the Conch tree.
+    /// Its owning client is a Conch process: of this helper's tree or another Conch client's.
     ClientInTree,
-    /// Its advisory application pid is a process of the Conch tree.
+    /// Its advisory application pid is a Conch process, as for [`Exclusion::ClientInTree`].
     ApplicationInTree,
     /// Its application name is the one the owner named.
     ApplicationName,
@@ -454,6 +533,55 @@ mod tests {
 
     fn tree() -> ProcessTree {
         ProcessTree::build(Some(OWN), PARENT, &table()).unwrap()
+    }
+
+    /// The rows as `(pid, parent pid)`, names dropped.
+    fn pids(rows: Vec<ProcessRow>) -> Vec<(u32, u32)> {
+        rows.into_iter().map(|row| (row.pid, row.ppid)).collect()
+    }
+
+    fn row(pid: u32, ppid: u32, name: &str) -> ProcessRow {
+        ProcessRow {
+            pid,
+            ppid,
+            name: name.as_bytes().to_vec(),
+        }
+    }
+
+    /// Two Conch desktops on one computer, each with its helper, a third helper run by hand
+    /// from a shell, a relay that re-plays a sink's monitor, a browser holding a Conch web
+    /// call, and a player (#1999).
+    const OTHER_DESKTOP: u32 = 5000;
+    const OTHER_RENDERER: u32 = 5001;
+    const OTHER_AUDIO_SERVICE: u32 = 5020;
+    const OTHER_HELPER: u32 = 5100;
+    const SHELL: u32 = 6000;
+    const SHELL_HELPER: u32 = 6100;
+    const SHELL_PLAYER: u32 = 6200;
+    const RELAY: u32 = 7200;
+
+    fn machine() -> Vec<ProcessRow> {
+        vec![
+            row(1, 0, "systemd"),
+            row(800, 1, "systemd"),
+            row(PULSE, 800, "pipewire-pulse"),
+            row(PARENT, 800, "conch-desktop"),
+            row(RENDERER, PARENT, "conch-desktop"),
+            row(4010, PARENT, "conch-desktop"),
+            row(AUDIO_SERVICE, 4010, "conch-desktop"),
+            row(OWN, PARENT, "conch-voice"),
+            row(OTHER_DESKTOP, 800, "conch-desktop"),
+            row(OTHER_RENDERER, OTHER_DESKTOP, "conch-desktop"),
+            row(5010, OTHER_DESKTOP, "conch-desktop"),
+            row(OTHER_AUDIO_SERVICE, 5010, "conch-desktop"),
+            row(OTHER_HELPER, OTHER_DESKTOP, "conch-voice"),
+            row(SHELL, 800, "bash"),
+            row(SHELL_HELPER, SHELL, "conch-voice"),
+            row(SHELL_PLAYER, SHELL, "mpv"),
+            row(RELAY, 800, "pw-loopback"),
+            row(BROWSER, 800, "firefox"),
+            row(PLAYER, 800, "mpv"),
+        ]
     }
 
     fn stream(serial: u64, sec_pid: u32) -> StreamFacts {
@@ -613,6 +741,166 @@ mod tests {
         }
     }
 
+    /// #1999: every Conch client on this computer is Conch's, not only this helper's tree.
+    #[test]
+    fn every_conch_client_on_this_computer_is_in_the_tree() {
+        let tree = ProcessTree::of_rows(Some(OWN), PARENT, &machine()).unwrap();
+        for pid in [
+            OWN,
+            PARENT,
+            RENDERER,
+            AUDIO_SERVICE,
+            OTHER_DESKTOP,
+            OTHER_RENDERER,
+            OTHER_AUDIO_SERVICE,
+            OTHER_HELPER,
+            SHELL_HELPER,
+        ] {
+            assert!(tree.contains(pid), "{pid}");
+        }
+        // A helper run from a shell brings its own subtree. The shell has a different
+        // name from the desktop, so the shell and its other children stay outside it.
+        for pid in [1, 800, PULSE, SHELL, SHELL_PLAYER, RELAY, BROWSER, PLAYER] {
+            assert!(!tree.contains(pid), "{pid}");
+        }
+        // With no names, only this helper's own tree: what the rule saw before #1999.
+        let unnamed: Vec<(u32, u32)> = pids(machine());
+        let own_only = ProcessTree::build(Some(OWN), PARENT, &unnamed).unwrap();
+        assert!(own_only.contains(AUDIO_SERVICE));
+        assert!(!own_only.contains(OTHER_HELPER) && !own_only.contains(OTHER_DESKTOP));
+        // A helper's parent named as this helper's parent is only when the names agree.
+        let mut odd = machine();
+        for row in &mut odd {
+            if row.pid == OTHER_DESKTOP {
+                row.name = b"electron".to_vec();
+            }
+        }
+        let tree = ProcessTree::of_rows(Some(OWN), PARENT, &odd).unwrap();
+        assert!(tree.contains(OTHER_HELPER));
+        assert!(!tree.contains(OTHER_DESKTOP) && !tree.contains(OTHER_RENDERER));
+    }
+
+    #[test]
+    fn a_matching_helper_does_not_add_pid_zero_or_one_as_a_parent() {
+        for parent in [0, 1] {
+            let rows = [
+                row(PARENT, 800, "conch-desktop"),
+                row(OWN, PARENT, "conch-voice"),
+                row(parent, 0, "conch-desktop"),
+                row(OTHER_HELPER, parent, "conch-voice"),
+                row(PLAYER, parent, "mpv"),
+            ];
+            let tree = ProcessTree::of_rows(Some(OWN), PARENT, &rows).unwrap();
+            assert!(tree.contains(OTHER_HELPER));
+            assert!(!tree.contains(parent));
+            assert!(!tree.contains(PLAYER));
+        }
+    }
+
+    #[test]
+    fn a_matching_helper_adds_its_own_descendants() {
+        let child = SHELL_HELPER + 1;
+        let grandchild = child + 1;
+        let mut rows = machine();
+        rows.extend([
+            row(child, SHELL_HELPER, "child"),
+            row(grandchild, child, "grandchild"),
+        ]);
+        let tree = ProcessTree::of_rows(Some(OWN), PARENT, &rows).unwrap();
+        assert!(tree.contains(child));
+        assert!(tree.contains(grandchild));
+        assert!(!tree.contains(SHELL));
+        assert!(!tree.contains(SHELL_PLAYER));
+    }
+
+    #[test]
+    fn process_row_debug_omits_the_name() {
+        let process = row(OWN, PARENT, "private process name");
+        assert_eq!(
+            format!("{process:?}"),
+            format!("ProcessRow {{ pid: {OWN}, ppid: {PARENT}, .. }}")
+        );
+        assert_eq!(
+            format!("{process:#?}"),
+            format!("{:#?}", row(OWN, PARENT, ""))
+        );
+    }
+
+    /// The streams of a computer with two Conch clients in the same call, a relay and a
+    /// browser: which the rule captures (#1999).
+    #[test]
+    fn another_conch_clients_streams_are_excluded_and_others_are_not() {
+        let tree = ProcessTree::of_rows(Some(OWN), PARENT, &machine()).unwrap();
+        let rule = Rule {
+            own_pid: OWN,
+            tree: &tree,
+            application_name: NAME,
+        };
+        let cases: Vec<(&str, StreamFacts, Verdict)> = vec![
+            (
+                "the other client's helper playing the call, by its client's pid",
+                StreamFacts {
+                    application_process_id: None,
+                    application_name: Some("conch-voice".into()),
+                    ..stream(50, OTHER_HELPER)
+                },
+                Verdict::Excluded(Exclusion::ClientInTree),
+            ),
+            (
+                "the other client's helper under another name",
+                StreamFacts {
+                    application_name: Some("Music".into()),
+                    ..stream(51, OTHER_HELPER)
+                },
+                Verdict::Excluded(Exclusion::ClientInTree),
+            ),
+            (
+                "the other desktop's watched share, through pipewire-pulse",
+                StreamFacts {
+                    application_process_id: Some(OTHER_AUDIO_SERVICE),
+                    application_name: Some("Chromium".into()),
+                    ..stream(52, PULSE)
+                },
+                Verdict::Excluded(Exclusion::ApplicationInTree),
+            ),
+            (
+                "a helper run by hand from a shell",
+                stream(53, SHELL_HELPER),
+                Verdict::Excluded(Exclusion::ClientInTree),
+            ),
+            (
+                "a player run from that shell",
+                stream(54, SHELL_PLAYER),
+                Verdict::Eligible(54),
+            ),
+            (
+                "a relay re-playing a sink's monitor: an ordinary application to the rule",
+                stream(55, RELAY),
+                Verdict::Eligible(55),
+            ),
+            (
+                "a browser, which may hold a Conch web call: an ordinary application too",
+                stream(56, BROWSER),
+                Verdict::Eligible(56),
+            ),
+        ];
+        for (what, facts, want) in cases {
+            assert_eq!(judge(&facts, rule), want, "{what}");
+        }
+    }
+
+    #[test]
+    fn the_name_is_read_whole_between_the_first_and_last_parenthesis() {
+        assert_eq!(
+            stat_name(b"4100 (conch-voice) S 4000"),
+            Some(&b"conch-voice"[..])
+        );
+        assert_eq!(stat_name(b"17 (a) (b) S 1"), Some(&b"a) (b"[..]));
+        assert_eq!(stat_name(b"17 () S 1"), Some(&b""[..]));
+        assert_eq!(stat_name(b"17 )x( S 1"), None);
+        assert_eq!(stat_name(b"17 x S 1"), None);
+    }
+
     #[test]
     fn eligible_names_each_capturable_serial_once_and_nothing_else() {
         let tree = tree();
@@ -736,13 +1024,15 @@ mod tests {
         write(OWN, "4100 (conch-voice) S 4000 4100 4000 0");
         write(RENDERER, "4001 (conch) (renderer) S 4000 4000 4000 0");
         write(BROWSER, "7000 (evil) S 4000 ) S 800 7000 7000 0");
+        let long_name_prefix = "a".repeat(64);
+        write(PLAYER, &format!("{PLAYER} ({long_name_prefix}x) S 800"));
         // Not a process: ignored.
         std::fs::create_dir(root.path().join("self")).unwrap();
         std::fs::write(root.path().join("uptime"), "1 1").unwrap();
         // A process whose stat says another pid: not trusted.
         write(7500, "7501 (x) S 4000 1 1 0");
         let mut proc = Proc::at(root.path().to_path_buf());
-        let mut rows = proc.read().unwrap();
+        let mut rows = pids(proc.read().unwrap());
         rows.sort_unstable();
         assert_eq!(
             rows,
@@ -750,9 +1040,14 @@ mod tests {
                 (PARENT, 800),
                 (RENDERER, PARENT),
                 (OWN, PARENT),
-                (BROWSER, 800)
+                (BROWSER, 800),
+                (PLAYER, 800),
             ]
         );
+        let named = proc.read().unwrap();
+        assert!(named.contains(&row(OWN, PARENT, "conch-voice")));
+        assert!(named.contains(&row(RENDERER, PARENT, "conch) (renderer")));
+        assert!(named.contains(&row(PLAYER, 800, &long_name_prefix)));
         let tree = read_tree(&mut proc, Some(OWN), PARENT).unwrap();
         assert!(tree.contains(RENDERER));
         assert!(
@@ -791,7 +1086,7 @@ mod tests {
         // Ended between the listing and the read: its stat is not there.
         std::fs::create_dir(root.path().join("4300")).unwrap();
         let mut proc = Proc::at(root.path().to_path_buf());
-        let mut rows = proc.read().unwrap();
+        let mut rows = pids(proc.read().unwrap());
         rows.sort_unstable();
         assert_eq!(rows, vec![(PARENT, 800), (OWN, PARENT)]);
 
@@ -820,7 +1115,7 @@ mod tests {
         write(OWN, b"4100 (conch-voice) S 4000 4100 4000 0");
         write(RENDERER, b"4001 (\xff\xfe) S) S 4000 4000 4000 0");
         let mut proc = Proc::at(root.path().to_path_buf());
-        let mut rows = proc.read().unwrap();
+        let mut rows = pids(proc.read().unwrap());
         rows.sort_unstable();
         assert_eq!(rows, vec![(PARENT, 800), (RENDERER, PARENT), (OWN, PARENT)]);
         assert!(

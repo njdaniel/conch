@@ -9,8 +9,8 @@
 //! own playback, a renderer of the Conch tree and the owner's own application name, which
 //! the rule must leave out. The process tree is a fake one.
 //!
-//! No test here needs a microphone, PipeWire, a keyboard or LiveKit, but the one marked
-//! `#[ignore]`, which says what it needs.
+//! These tests need no microphone, keyboard or LiveKit. Tests that need PipeWire are
+//! marked `#[ignore]` and say what they need.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -1910,6 +1910,20 @@ fn power(samples: &[f32], hz: f32) -> f32 {
     (s1 * s1 + s2 * s2 - k * s1 * s2) / samples.len().max(1) as f32
 }
 
+/// The shell exits after starting the player, so the player leaves the sharing helper's
+/// tree. Start the shell with `Reaped::spawn_in_group` to clean up its group on drop.
+#[cfg(target_os = "linux")]
+fn detached_audio_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::process::{Command, Stdio};
+
+    let mut shell = Command::new("sh");
+    shell
+        .args(["-c", "\"$@\" >/dev/null 2>&1 &", "sh"])
+        .arg(program)
+        .stdin(Stdio::null());
+    shell
+}
+
 /// The automated shadow of L-S6 (#922 LE8), not its replacement. Two other applications play
 /// tones (`pw-play`, detached so that they are not of this process's tree) and this process
 /// plays a third, as the helper plays the call, all into the null sink named by
@@ -1927,6 +1941,7 @@ async fn with_pipewire_the_mix_holds_the_other_applications_and_never_the_helper
     use conch_voice::audio::AudioSystem;
     use conch_voice::share_capture::{Engine, FRAME_QUEUE, Report, Reported, ShareCounters};
     use conch_voice_audio::{FRAME_LEN, SpeakerSink};
+    use support::reaped::Reaped;
 
     let sink = std::env::var("CONCH_TEST_NULL_SINK")
         .expect("CONCH_TEST_NULL_SINK names the null sink to play into");
@@ -1937,21 +1952,15 @@ async fn with_pipewire_the_mix_holds_the_other_applications_and_never_the_helper
     // Detached: `sh` exits, and `pw-play` is no descendant of this process's parent.
     let mut players = Vec::new();
     for file in [&a, &b] {
-        let out = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!(
-                "pw-play --target '{sink}' '{}' >/dev/null 2>&1 & echo $!",
-                file.display()
-            ))
-            .output()
-            .unwrap();
-        players.push(String::from_utf8(out.stdout).unwrap().trim().to_owned());
+        players.push(
+            Reaped::spawn_in_group(
+                detached_audio_command("pw-play")
+                    .args(["--target", &sink])
+                    .arg(file),
+            )
+            .unwrap(),
+        );
     }
-    let kill = |players: &[String]| {
-        for pid in players {
-            let _ = std::process::Command::new("kill").arg(pid).status();
-        }
-    };
 
     // The helper's own playback of the call: a tone of this process into the same sink.
     let audio = AudioSystem::connect().unwrap();
@@ -2016,7 +2025,7 @@ async fn with_pipewire_the_mix_holds_the_other_applications_and_never_the_helper
             _ => panic!("the engine did not close"),
         }
     }
-    kill(&players);
+    drop(players);
     let _ = own_tone.join();
     assert_eq!(counters.open.load(Ordering::SeqCst), 0);
     // The last three seconds, once every capture is up.
@@ -2031,6 +2040,260 @@ async fn with_pipewire_the_mix_holds_the_other_applications_and_never_the_helper
         p1250 * 1_000.0 < p440.min(p660),
         "the helper's own playback is in the mix"
     );
+}
+
+/// The tone a second Conch client plays in the two-clients test below: it is set only in
+/// the copy of this test binary that test starts, detached, to play as another Conch.
+#[cfg(target_os = "linux")]
+const SECOND_CLIENT_TONE: &str = "CONCH_TEST_SECOND_CLIENT_TONE";
+
+/// Not a test of its own: the second Conch client of the test below, a copy of this binary
+/// (so a process named as this helper is) that plays a tone into the null sink, as another
+/// Conch's helper plays the call. Without its variable it does nothing.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "run only by the two-clients PipeWire test below, which sets CONCH_TEST_SECOND_CLIENT_TONE"]
+fn second_conch_client_plays_a_tone() {
+    use conch_voice::audio::AudioSystem;
+    use conch_voice_audio::{FRAME_LEN, SpeakerSink};
+    let Ok(hz) = std::env::var(SECOND_CLIENT_TONE) else {
+        return;
+    };
+    let hz: f32 = hz.parse().unwrap();
+    let sink = std::env::var("CONCH_TEST_NULL_SINK").unwrap();
+    let audio = AudioSystem::connect().unwrap();
+    let mut speakers = audio.speakers(Some(sink.as_str())).unwrap();
+    let mut phase = 0.0_f32;
+    let until = Instant::now() + Duration::from_secs(25);
+    while Instant::now() < until {
+        for _ in 0..speakers.frames_wanted() {
+            let mut frame = [0.0; FRAME_LEN];
+            for sample in &mut frame {
+                *sample = 0.2 * phase.sin();
+                phase = (phase + std::f32::consts::TAU * hz / 48_000.0) % std::f32::consts::TAU;
+            }
+            speakers.play(&frame);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// The share's real engine on `captures` for `seconds`, aimed at `target`: the left channel
+/// of its mix, and the applications it last listed.
+#[cfg(target_os = "linux")]
+async fn share_for(
+    captures: &Captures,
+    target: conch_voice::share_capture::Target,
+    seconds: u64,
+) -> (Vec<f32>, Vec<String>) {
+    use conch_voice::share_capture::{Engine, FRAME_QUEUE, Report, Reported, ShareCounters};
+    let (frames_tx, mut frames) = tokio::sync::mpsc::channel(FRAME_QUEUE);
+    let (reports_tx, mut reports) = tokio::sync::mpsc::unbounded_channel::<Reported>();
+    let counters = Arc::new(ShareCounters::default());
+    let engine = Engine::spawn(
+        captures,
+        "conch-test-desktop".to_owned(),
+        conch_voice::share_capture::Selector::new(target, "conch-test-desktop"),
+        1,
+        frames_tx,
+        reports_tx,
+        Arc::clone(&counters),
+    )
+    .unwrap();
+    let mut left = Vec::new();
+    let mut apps = Vec::new();
+    let mut take = |reported: Reported| {
+        if let Some(selection) = reported.selection {
+            apps.clone_from(&selection.apps);
+        }
+    };
+    let until = Instant::now() + Duration::from_secs(seconds);
+    while Instant::now() < until {
+        while let Ok(reported) = reports.try_recv() {
+            eprintln!("share audio: {:?}", reported.report);
+            take(reported);
+        }
+        if let Ok(Some(frame)) =
+            tokio::time::timeout(Duration::from_millis(50), frames.recv()).await
+        {
+            left.extend(frame.chunks_exact(2).map(|pair| pair[0]));
+        }
+    }
+    engine.stop();
+    loop {
+        match tokio::time::timeout(Duration::from_secs(2), reports.recv()).await {
+            Ok(Some(Reported {
+                report: Report::Closed,
+                ..
+            })) => break,
+            Ok(Some(reported)) => take(reported),
+            _ => panic!("the engine did not close"),
+        }
+    }
+    assert_eq!(counters.open.load(Ordering::SeqCst), 0);
+    (left, apps)
+}
+
+/// #1999 on a real PipeWire graph: two Conch clients on one computer, in the same call, one
+/// sharing, and a relay that re-plays the sink (and so the call) through a process of its
+/// own. This process plays a 1,250 Hz tone as the sharing helper plays the call; a detached
+/// copy of this binary plays 1,750 Hz as the other client's helper plays it; two
+/// applications play 440 and 660 Hz; `pw-loopback` relays the sink's monitor to a second
+/// null sink.
+///
+/// - The share with no window to match (the lone-application rule) never takes the other
+///   client: with only the two Conch clients playing, it carries nothing.
+/// - The whole computer carries both applications and neither Conch client.
+/// - A window share of one application, with the relay playing, carries that application
+///   only: the relay is not the window's application.
+///
+/// Needs: a running PipeWire session with a session manager, `pw-play` and `pw-loopback` on
+/// the path, and two null sinks the tester made, named by `CONCH_TEST_NULL_SINK` and
+/// `CONCH_TEST_RELAY_SINK` (best in a PipeWire of its own, so that no device of the
+/// tester's is touched). It plays only into those sinks and captures application streams.
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs PipeWire, pw-play, pw-loopback and two null sinks named by CONCH_TEST_NULL_SINK and CONCH_TEST_RELAY_SINK"]
+async fn with_pipewire_another_conch_client_and_a_relay_never_reach_the_share() {
+    use conch_voice::audio::AudioSystem;
+    use conch_voice::share_capture::Target;
+    use conch_voice_audio::{FRAME_LEN, SpeakerSink};
+    use support::reaped::Reaped;
+
+    let sink = std::env::var("CONCH_TEST_NULL_SINK")
+        .expect("CONCH_TEST_NULL_SINK names the null sink to play into");
+    let relay_sink = std::env::var("CONCH_TEST_RELAY_SINK")
+        .expect("CONCH_TEST_RELAY_SINK names the null sink the relay plays into");
+    // Every process started here is detached (`sh` exits), so none is of this tree.
+    let mut started = Vec::new();
+
+    // The sharing helper's playback of the call.
+    let audio = AudioSystem::connect().unwrap();
+    let mut own = audio.speakers(Some(sink.as_str())).unwrap();
+    let own_tone = std::thread::spawn(move || {
+        let mut phase = 0.0_f32;
+        let until = Instant::now() + Duration::from_secs(22);
+        while Instant::now() < until {
+            for _ in 0..own.frames_wanted() {
+                let mut frame = [0.0; FRAME_LEN];
+                for sample in &mut frame {
+                    *sample = 0.2 * phase.sin();
+                    phase = (phase + std::f32::consts::TAU * 1_250.0 / 48_000.0)
+                        % std::f32::consts::TAU;
+                }
+                own.play(&frame);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    });
+    // The other Conch client's helper: this binary again, so named as this helper is.
+    let exe = std::env::current_exe().unwrap();
+    started.push(
+        Reaped::spawn_in_group(
+            detached_audio_command(exe)
+                .env(SECOND_CLIENT_TONE, "1750")
+                .env("CONCH_TEST_NULL_SINK", &sink)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "second_conch_client_plays_a_tone",
+                    "--test-threads=1",
+                ]),
+        )
+        .unwrap(),
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    let ShareSource::Captures(captures) = audio.share_source() else {
+        panic!("Linux captures");
+    };
+
+    // 1. Only the two Conch clients play: the lone-application rule takes neither.
+    let (lone, apps) = share_for(&captures, Target::Nothing, 3).await;
+    let tail = &lone[lone.len().saturating_sub(48_000)..];
+    let (p1250, p1750) = (power(tail, 1_250.0), power(tail, 1_750.0));
+    eprintln!(
+        "lone: 1250 Hz {p1250}, 1750 Hz {p1750}, apps {}",
+        apps.len()
+    );
+    assert!(
+        p1250 < 1e-7 && p1750 < 1e-7,
+        "a Conch client's call is in the share"
+    );
+    assert!(
+        apps.is_empty(),
+        "a Conch client is offered as an application"
+    );
+
+    // 2. Two applications start: the whole computer carries them and no Conch client.
+    let dir = tempfile::tempdir().unwrap();
+    for (name, hz) in [("conch-test-a", 440.0), ("conch-test-b", 660.0)] {
+        let file = dir.path().join(format!("{name}.wav"));
+        tone_wav(&file, hz, 20);
+        started.push(
+            Reaped::spawn_in_group(
+                detached_audio_command("pw-play")
+                    .args(["--target", &sink, "-P"])
+                    .arg(format!(r#"{{ application.name = "{name}" }}"#))
+                    .arg(&file),
+            )
+            .unwrap(),
+        );
+    }
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (system, _) = share_for(&captures, Target::System, 4).await;
+    let tail = &system[system.len().saturating_sub(2 * 48_000)..];
+    let (p440, p660) = (power(tail, 440.0), power(tail, 660.0));
+    let (p1250, p1750) = (power(tail, 1_250.0), power(tail, 1_750.0));
+    eprintln!("system: 440 Hz {p440}, 660 Hz {p660}, 1250 Hz {p1250}, 1750 Hz {p1750}");
+    assert!(
+        p440 > 1e-3 && p660 > 1e-3,
+        "the applications are in the mix"
+    );
+    assert!(
+        p1250 * 1_000.0 < p440.min(p660),
+        "the sharing helper's own playback is in the mix"
+    );
+    assert!(
+        p1750 * 1_000.0 < p440.min(p660),
+        "the other Conch client's playback is in the mix"
+    );
+
+    // 3. A relay re-plays the sink, call and all: a window share of one application leaves
+    //    it out.
+    started.push(
+        Reaped::spawn_in_group(detached_audio_command("pw-loopback").args([
+            "-C",
+            &sink,
+            "-i",
+            "{ stream.capture.sink = true }",
+            "-P",
+            &relay_sink,
+            "-o",
+            r#"{ application.name = "conch-test-relay" }"#,
+        ]))
+        .unwrap(),
+    );
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (window, apps) =
+        share_for(&captures, Target::Window("Tone — conch-test-a".into()), 4).await;
+    let tail = &window[window.len().saturating_sub(2 * 48_000)..];
+    let (p440, p660) = (power(tail, 440.0), power(tail, 660.0));
+    let (p1250, p1750) = (power(tail, 1_250.0), power(tail, 1_750.0));
+    eprintln!("window: 440 Hz {p440}, 660 Hz {p660}, 1250 Hz {p1250}, 1750 Hz {p1750}");
+    drop(started);
+    let _ = own_tone.join();
+    assert!(
+        apps.iter().any(|app| app == "conch-test-relay"),
+        "the relay was not playing, so the window share proved nothing: {apps:?}"
+    );
+    assert!(p440 > 1e-3, "the window's application is in the mix");
+    for (what, power) in [
+        ("the other application", p660),
+        ("the call, relayed or the helper's own", p1250),
+        ("the other Conch client, relayed", p1750),
+    ] {
+        assert!(power * 1_000.0 < p440, "{what} is in the window's mix");
+    }
 }
 
 // ------------------------------------------------------------------ v5: one application
