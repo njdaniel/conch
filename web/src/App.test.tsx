@@ -7,6 +7,10 @@ import { privateCallActionRequestV1, type PrivateCallResponseV1, type PrivateCal
 import { windowOf } from './fakewindow';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 import { attachmentNames, forgetFileNames, rememberFileName } from './spoilerFiles';
+import * as image from './image';
+import type { ChannelMemberV1 } from './schema/channel';
+import type { MessageV2 } from './schema/message';
+import type { PrincipalAvatarV1, ServerMemberV1 } from './schema/principal';
 
 const origin = 'http://127.0.0.1:8080';
 const secret = 'conch_secret_token_value';
@@ -112,6 +116,249 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe('profile pictures', () => {
+  const first = 'a'.repeat(64);
+  const second = 'b'.repeat(64);
+  const bytes = new Blob(['picture bytes'], { type: 'image/png' });
+  const route = (id: number) => `/v1/principals/${String(id)}/avatar`;
+  const version = (id: number, hash: string) => `${route(id)}?v=${hash}`;
+  const response = (hash: string) => new Response(bytes, { headers: { ETag: `"${hash}"` } });
+  const revoke = vi.fn();
+
+  beforeEach(() => {
+    let number = 0;
+    revoke.mockClear();
+    vi.stubGlobal('URL', class extends URL {
+      static override createObjectURL = () => `blob:avatar-${String(++number)}`;
+      static override revokeObjectURL = revoke;
+    });
+    vi.spyOn(image, 'validateImage').mockResolvedValue({ ok: true, value: { format: 'png', width: 256, height: 256 } });
+  });
+
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('saves, renders one bearer-authenticated read in the header and drawer, removes, and revokes on sign-out', async () => {
+    let hash: string | undefined;
+    const avatar = { principal_id: member.id, sha256: first, media_type: 'image/png', width: 256, height: 256, size: bytes.size, created_at } satisfies PrincipalAvatarV1;
+    const reads: Array<{ readonly auth: string | null; readonly cache: RequestCache | undefined }> = [];
+    const writes: Array<{ readonly method: string | undefined; readonly auth: string | null; readonly body: BodyInit | null | undefined }> = [];
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, avatar_sha256: hash }),
+      [route(member.id)]: (auth, init) => {
+        writes.push({ method: init?.method, auth, body: init?.body });
+        if (init?.method === 'PUT') {
+          hash = first;
+          return json(avatar);
+        }
+        hash = undefined;
+        return new Response(null, { status: 204 });
+      },
+      [version(member.id, first)]: (auth, init) => {
+        reads.push({ auth, cache: init?.cache });
+        return response(first);
+      },
+      '/v1/credentials/current': () => new Response(null, { status: 204 }),
+    });
+    vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ width: 256, height: 256, close: vi.fn() }));
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn(), clearRect: vi.fn() } as unknown as CanvasRenderingContext2D);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => { callback(bytes); });
+    const { container } = render(<App origin={origin} />);
+    signIn();
+    fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
+    fireEvent.change(screen.getByLabelText('Choose a PNG or JPEG'), { target: { files: [new File([bytes], 'picture.png')] } });
+    fireEvent.click(await screen.findByRole('button', { name: 'Save picture' }));
+    await screen.findByText('Profile picture saved.');
+    await waitFor(() => {
+      expect(container.querySelector('.status .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
+      expect(container.querySelector('.drawer .who .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
+    });
+    expect(reads).toEqual([{ auth: `Bearer ${secret}`, cache: 'default' }]);
+    expect(writes).toEqual([{ method: 'PUT', auth: `Bearer ${secret}`, body: bytes }]);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
+    expect(writes).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, remove picture' }));
+    await screen.findByText('Profile picture removed.');
+    expect(writes).toEqual([
+      { method: 'PUT', auth: `Bearer ${secret}`, body: bytes },
+      { method: 'DELETE', auth: `Bearer ${secret}`, body: undefined },
+    ]);
+    expect(container.querySelector('.status .avatar')?.getAttribute('data-initial')).toBe('A');
+    expect(container.querySelector('.drawer .who .avatar')?.getAttribute('data-initial')).toBe('A');
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Yes, sign out' }));
+    await screen.findByLabelText('Credential');
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:avatar-1');
+  });
+
+  it('updates a message from a members frame and a community row from a directory signal', async () => {
+    const sockets = socketsOf();
+    const channelMember: ChannelMemberV1 = { principal_id: 6, name: 'Bea', kind: 'human', created_at, avatar_sha256: first };
+    const agent: ChannelMemberV1 = { principal_id: 7, name: 'Builder', kind: 'agent', created_at, avatar_sha256: first };
+    const directoryMember: ServerMemberV1 = { id: 6, name: 'Bea', kind: 'human', created_at, avatar_sha256: first };
+    const message: MessageV2 = { schema: 'conch.message.v2', id: 10, channel_id: 1, author_id: 6, body: 'Hello from Bea', created_at };
+    let memberHash: string | undefined = first;
+    let hasChannel = true;
+    const requests = serve({
+      ...asMember,
+      '/v1/channels': () => json(hasChannel ? channels : { channels: [] }),
+      '/v1/ws-tickets': socketTicket,
+      '/v1/sessions': () => json({
+        schema: 'conch.session.v1', id: 14, principal_id: member.id, kind: member.kind, name: member.name,
+        client: 'browser', state: 'online', status: 'online', started_at: created_at, last_seen_at: created_at, interventions: [], outcome_unknown: false,
+      }, 201),
+      '/v1/channels/general/members': () => json({ members: [{ ...channelMember, avatar_sha256: memberHash }, agent] }),
+      '/v2/channels/general/messages?order=desc&limit=100': () => json({ messages: [message] }),
+      '/v1/directory/members?limit=100': () => json({ scope: 'everyone', members: [{ ...directoryMember, avatar_sha256: memberHash }] }),
+      [version(6, first)]: () => response(first),
+      [version(6, second)]: () => response(second),
+      [version(7, first)]: () => response(first),
+    });
+    const { container } = render(<App origin={origin} />);
+    signIn();
+    const membersButton = await screen.findByRole('button', { name: 'Members' });
+    if (membersButton.getAttribute('aria-expanded') === 'false') fireEvent.click(membersButton);
+    const messageRow = (await screen.findByText(message.body)).closest('li');
+    const messageAvatar = messageRow?.querySelector('.avatar');
+    const communityAvatar = () => container.querySelector('.community-member .avatar');
+    const picture = (node: Element | null | undefined) => node?.querySelector('img')?.getAttribute('src');
+    await waitFor(() => {
+      expect(picture(messageAvatar)).toBe('blob:avatar-1');
+      expect(picture(communityAvatar())).toBe('blob:avatar-1');
+    });
+    for (const row of [messageRow, communityAvatar()?.closest('li')]) {
+      expect(row).toBeDefined();
+      if (!row) throw new Error('No profile row');
+      fireEvent.click(within(row as HTMLElement).getByRole('button', { name: 'Bea' }));
+      const card = screen.getByRole('dialog', { name: 'Bea' });
+      expect(picture(card)).toBe('blob:avatar-1');
+      fireEvent.click(within(card).getByRole('button', { name: 'Close' }));
+    }
+    const socket = await waitFor(() => {
+      const event = sockets.find((s) => s.url.includes('/v1/events/ws'));
+      if (event === undefined) throw new Error('No events socket');
+      return event;
+    });
+    const update = (next: string | undefined) => {
+      memberHash = next;
+      act(() => {
+        socket.onmessage?.({ data: JSON.stringify({ schema: 'conch.channel_members.v1', channel_id: 1, members: [{ ...channelMember, avatar_sha256: next }, agent] }) });
+        socket.onmessage?.({ data: JSON.stringify({ schema: 'conch.directory_changed.v1' }) });
+      });
+    };
+    act(() => {
+      socket.onopen?.();
+      socket.onmessage?.({ data: JSON.stringify({ schema: 'conch.session_roster.v1', channel_id: 1, sessions: [] }) });
+    });
+    const peopleAvatar = () => container.querySelector('.ag-person .avatar');
+    await waitFor(() => { expect(picture(peopleAvatar())).toBe('blob:avatar-1'); });
+    const agentRow = () => container.querySelector('.ag-agent');
+    await waitFor(() => { expect(picture(agentRow())).toBe('blob:avatar-2'); });
+    fireEvent.click(screen.getByRole('button', { name: 'Builder' }));
+    const agentCard = screen.getByRole('dialog', { name: 'Builder' });
+    expect(picture(agentCard)).toBe('blob:avatar-2');
+    fireEvent.click(within(agentCard).getByRole('button', { name: 'Close' }));
+    update(second);
+    await waitFor(() => {
+      expect(picture(messageAvatar)).toBe('blob:avatar-3');
+      expect(picture(communityAvatar())).toBe('blob:avatar-3');
+      expect(picture(peopleAvatar())).toBe('blob:avatar-3');
+    });
+    update(undefined);
+    await waitFor(() => {
+      expect(messageAvatar?.getAttribute('data-initial')).toBe('B');
+      expect(communityAvatar()?.getAttribute('data-initial')).toBe('B');
+      expect(peopleAvatar()?.getAttribute('data-initial')).toBe('B');
+    });
+    expect(requests.mock.calls.filter(([path]) => path === version(6, first) || path === version(6, second))).toHaveLength(2);
+    hasChannel = false;
+    act(() => { socket.onmessage?.({ data: JSON.stringify({ schema: 'conch.channels_changed.v1' }) }); });
+    await waitFor(() => { expect(revoke.mock.calls).toEqual([['blob:avatar-1'], ['blob:avatar-2'], ['blob:avatar-3']]); });
+  });
+
+  it('reads whoami on a directory signal only when the own member row has a different avatar', async () => {
+    const sockets = socketsOf();
+    const own: ChannelMemberV1 = { principal_id: member.id, name: member.name, kind: 'human', created_at, avatar_sha256: first };
+    const other: ChannelMemberV1 = { principal_id: 6, name: 'Bea', kind: 'human', created_at, avatar_sha256: second };
+    let members = [own];
+    let hash: string | undefined = first;
+    const who = vi.fn(() => json({ ...member, avatar_sha256: hash }));
+    const readMembers = vi.fn(() => json({ members }));
+    serve({
+      ...asMember,
+      '/v1/whoami': who,
+      '/v1/ws-tickets': socketTicket,
+      '/v1/sessions': () => json({
+        schema: 'conch.session.v1', id: 14, principal_id: member.id, kind: member.kind, name: member.name,
+        client: 'browser', state: 'online', status: 'online', started_at: created_at, last_seen_at: created_at, interventions: [], outcome_unknown: false,
+      }, 201),
+      '/v1/channels/general/members': readMembers,
+      [version(member.id, first)]: () => response(first),
+      [version(member.id, second)]: () => response(second),
+    });
+    const { container } = render(<App origin={origin} />);
+    signIn();
+    const avatar = () => container.querySelector('.status .avatar');
+    await waitFor(() => { expect(avatar()?.querySelector('img')?.src).toBe('blob:avatar-1'); });
+    const socket = await waitFor(() => {
+      const event = sockets.find((s) => s.url.includes('/v1/events/ws'));
+      if (event === undefined) throw new Error('No events socket');
+      return event;
+    });
+    act(() => { socket.onopen?.(); });
+    await waitFor(() => { expect(readMembers).toHaveBeenCalled(); });
+    const signal = async (rows: ChannelMemberV1[]) => {
+      members = rows;
+      const reads = readMembers.mock.calls.length;
+      act(() => { socket.onmessage?.({ data: JSON.stringify({ schema: 'conch.directory_changed.v1' }) }); });
+      await waitFor(() => { expect(readMembers).toHaveBeenCalledTimes(reads + 1); });
+      await act(async () => {});
+    };
+    const whoReads = who.mock.calls.length;
+    await signal([own, other]);
+    await signal([other]);
+    expect(who).toHaveBeenCalledTimes(whoReads);
+    hash = second;
+    await signal([{ ...own, avatar_sha256: second }, other]);
+    await waitFor(() => { expect(avatar()?.querySelector('img')?.src).toBe('blob:avatar-2'); });
+    expect(who).toHaveBeenCalledTimes(whoReads + 1);
+    hash = undefined;
+    const removed = [{ ...own, avatar_sha256: undefined }, other];
+    act(() => {
+      socket.onmessage?.({ data: JSON.stringify({ schema: 'conch.channel_members.v1', channel_id: 1, members: removed }) });
+    });
+    readMembers.mockReturnValueOnce(json({}, 503));
+    await signal(removed);
+    await waitFor(() => { expect(avatar()?.getAttribute('data-initial')).toBe('A'); });
+    expect(who).toHaveBeenCalledTimes(whoReads + 2);
+  });
+
+  it('revokes pictures on a server change and ends the credential after a 401 on removal', async () => {
+    serve({
+      ...asMember,
+      '/v1/whoami': () => json({ ...member, avatar_sha256: first }),
+      [version(member.id, first)]: () => response(first),
+      [route(member.id)]: () => json({ code: 'unauthorized', message: 'Credential ended' }, 401),
+    });
+    const { container, rerender } = render(<App origin={origin} />);
+    signIn();
+    const src = () => container.querySelector('.status .avatar img')?.getAttribute('src');
+    await waitFor(() => { expect(src()).toBe('blob:avatar-1'); });
+    rerender(<App origin="https://other.example" />);
+    await waitFor(() => { expect(src()).toBe('blob:avatar-2'); });
+    expect(revoke).toHaveBeenCalledExactlyOnceWith('blob:avatar-1');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yes, remove picture' }));
+    await screen.findByLabelText('Credential');
+    expect(window.localStorage.getItem('conch.web.token')).toBeNull();
+    expect(window.sessionStorage.getItem('conch.web.token')).toBeNull();
+    expect(revoke.mock.calls).toEqual([['blob:avatar-1'], ['blob:avatar-2']]);
+  });
 });
 
 describe('DM credential capability', () => {

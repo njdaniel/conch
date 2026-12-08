@@ -1,0 +1,109 @@
+import type { Page } from '@playwright/test';
+import { createChannelResponseV1, type CreateChannelRequestV1 } from '../src/schema/channel';
+import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
+import { memberOf } from './api';
+import { expect, expectFits, messages, openChannel, phoneSizes, say, signIn, test } from './fixtures';
+import { ok, type World } from './world';
+
+const buffer = (globalThis as unknown as { Buffer: { from(bytes: readonly number[]): Uint8Array<ArrayBuffer> } }).Buffer;
+
+async function member(world: World, secrets: string[], name: string) {
+  const principal: CreatePrincipalRequest = { kind: 'human', name };
+  const { id } = (await ok(world, world.tokens.operator, 'POST', '/v0/principals', createPrincipalResponse, principal)).principal;
+  const credential: CreateCredentialRequestV1 = { label: name };
+  const { token } = await ok(world, world.tokens.operator, 'POST', `/v1/principals/${String(id)}/credentials`, createCredentialResponseV1, credential);
+  secrets.push(token);
+  return { id, name, token };
+}
+
+// Two blocks of colour make a quarter-turn easy to recognize in the preview.
+async function generatedPicture(page: Page, media: 'image/jpeg' | 'image/png'): Promise<number[]> {
+  return page.evaluate((type) => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 64;
+    const context = canvas.getContext('2d');
+    if (context === null) throw new Error('No canvas');
+    context.fillStyle = '#f00';
+    context.fillRect(0, 0, 64, 64);
+    context.fillStyle = '#00f';
+    context.fillRect(64, 0, 64, 64);
+    return Array.from(atob(canvas.toDataURL(type).split(',')[1] ?? ''), (character) => character.charCodeAt(0));
+  }, media);
+}
+
+test('a phone crop becomes a profile picture on a second browser and removal restores the initial', async ({ meet, world, secrets }) => {
+  const channel = `avatars-${Date.now().toString(36)}`;
+  const author = await member(world, secrets, `ada-${channel}`);
+  const reader = await member(world, secrets, `bea-${channel}`);
+  const room: CreateChannelRequestV1 = { name: channel, visibility: 'private' };
+  await ok(world, world.tokens.operator, 'POST', '/v1/channels', createChannelResponseV1, room);
+  await memberOf(world, channel, author.id, true);
+  await memberOf(world, channel, reader.id, true);
+
+  const { page: phone } = await meet(phoneSizes[0][1]);
+  const { page: other } = await meet();
+  await signIn(phone, world, author.token, author.name);
+  await signIn(other, world, reader.token, reader.name);
+  await openChannel(phone, channel);
+  await openChannel(other, channel);
+
+  await phone.getByRole('button', { name: /^Settings/ }).tap();
+  const drawer = phone.getByRole('dialog', { name: 'Settings' });
+  const picker = drawer.getByLabel('Choose a PNG or JPEG');
+  const preview = drawer.getByRole('img', { name: 'Picture crop preview' });
+  const jpeg = await generatedPicture(phone, 'image/jpeg');
+  // Insert an APP1 TIFF orientation 6 (quarter-turn clockwise) after SOI.
+  jpeg.splice(2, 0, 0xff, 0xe1, 0, 34,
+    69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8,
+    0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0);
+  await picker.setInputFiles({ name: 'portrait.jpg', mimeType: 'image/jpeg', buffer: buffer.from(jpeg) });
+  await expect(preview).toBeVisible();
+  const colours = await preview.evaluate((element) => {
+    if (!(element instanceof HTMLCanvasElement)) throw new Error('Expected a canvas');
+    const context = element.getContext('2d');
+    if (context === null) throw new Error('No canvas');
+    const [topRed = 0, , topBlue = 0] = context.getImageData(256, 64, 1, 1).data;
+    const [bottomRed = 0, , bottomBlue = 0] = context.getImageData(256, 448, 1, 1).data;
+    return [topRed > topBlue, bottomBlue > bottomRed];
+  });
+  expect(colours).toEqual([true, true]);
+
+  const png = buffer.from(await generatedPicture(phone, 'image/png'));
+  await picker.setInputFiles({ name: 'profile.png', mimeType: 'image/png', buffer: png });
+  await expect(preview).toBeVisible();
+  await drawer.getByRole('slider', { name: 'Zoom' }).press('ArrowRight');
+  await drawer.getByRole('slider', { name: 'Horizontal position' }).press('ArrowLeft');
+  await expectFits(phone, 'Settings picture crop at 320 px');
+  expect(await drawer.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+  const path = `/v1/principals/${String(author.id)}/avatar`;
+  const uploading = phone.waitForRequest((req) => req.url().endsWith(path) && req.method() === 'PUT');
+  await drawer.getByRole('button', { name: 'Save picture' }).tap();
+  const upload = await uploading;
+  expect(upload.headers()['content-type']).toBe('image/png');
+  const body: unknown = upload.postDataBuffer();
+  if (!(body instanceof Uint8Array)) throw new Error('No upload body');
+  const header = new DataView(Uint8Array.from(body).buffer);
+  expect([header.getUint32(16), header.getUint32(20)]).toEqual([512, 512]);
+  await expect(drawer.getByText('Profile picture saved.')).toBeVisible();
+  await expect(drawer.locator('.who .avatar img')).toHaveAttribute('src', /^blob:/);
+  await drawer.getByRole('button', { name: 'Close', exact: true }).tap();
+  await expect(phone.locator('.status .avatar img')).toHaveAttribute('src', /^blob:/);
+
+  const message = `A message with a picture in ${channel}`;
+  await say(phone, channel, message);
+  const row = messages(other).getByRole('listitem').filter({ hasText: message });
+  await expect(row.locator('.avatar img')).toHaveAttribute('src', /^blob:/);
+
+  await phone.getByRole('button', { name: /^Settings/ }).tap();
+  await drawer.getByRole('button', { name: 'Remove picture', exact: true }).tap();
+  await expect(drawer.getByText('Remove your profile picture?')).toBeVisible();
+  const removing = phone.waitForRequest((req) => req.url().endsWith(path) && req.method() === 'DELETE');
+  await drawer.getByRole('button', { name: 'Yes, remove picture' }).tap();
+  await removing;
+  await expect(drawer.getByText('Profile picture removed.')).toBeVisible();
+  await expect(drawer.locator('.who .avatar')).toHaveAttribute('data-initial', 'A');
+  await expect(row.locator('.avatar')).toHaveAttribute('data-initial', 'A');
+  await expect(row.locator('.avatar img')).toHaveCount(0);
+});
