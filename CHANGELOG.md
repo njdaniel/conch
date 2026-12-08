@@ -8,9 +8,11 @@ release that Nick publishes.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.28] - 2026-12-08
+## [0.1.0-alpha.29] - 2026-12-08
 
 This pre-release is about streaming and voice. Anyone who can see a channel's voice roster sees who is **LIVE**, and up to four eligible remote streams can show silent previews. Share sound is on by default again on Linux. The Wayland picker supplies no window title, so Conch can automatically share sound from a different app. Check the source in the share strip. A public **Get Conch** page lists the downloads. Reload open browser tabs after upgrading to get the new web client.
+
+Alpha.28 was tagged but never published after a flaky test failed its release build (#2652). Upgrade directly from alpha.27 to alpha.29.
 
 **Back up each server before upgrading from alpha.27.** Migration 68 applies automatically at startup: it adds the profile-picture table and an index on messages by author (#2596). An older binary refuses the migrated database, so rolling back to alpha.27 needs the pre-upgrade backup. **Production promotion still requires a passing migration rehearsal**, and restamping migrations 61–67 (#2505) changed the bytes of `migrations.lock`, which the evidence gate compares. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back) and [Promotion evidence](docs/deploy.md#promotion-evidence).
 
@@ -18,7 +20,7 @@ This pre-release is about streaming and voice. Anyone who can see a channel's vo
 
 Before the first upgrade, sync the new deployment scripts with `conch-server --env production sync --scripts-ref <reviewed-ref>` and convert the existing droplet to per-instance release pointers (#2514, #2515). For production, pass the approved digest from `evidence-check` as `--candidate-sha256` (#2517). If you use the nightly backup pull, migrate its destination and restart its timer after a successful production pull. See [Per-instance pointer migration](docs/deploy.md#convert-an-existing-droplet-to-per-instance-pointers) and [Backup-pull migration](docs/deploy.md#off-site-option-b-pull-to-a-workstation).
 
-**Upgrade the desktop app with the server.** The packaged alpha.27 and alpha.28 desktops each accept only their own server tag. Linux desktop share sound requires `conch.voice_control.v5` (#2557). An older helper can still negotiate voice, but shares are silent. The new helper also speaks v1–v4.
+**Upgrade the desktop app with the server.** The packaged alpha.27 and alpha.29 desktops each accept only their own server tag. Linux desktop share sound requires `conch.voice_control.v5` (#2557). An older helper can still negotiate voice, but shares are silent. The new helper also speaks v1–v4.
 
 **Desktop downgrade after choosing a sound source.** Manually choosing an app for Linux share sound saves `shareAudioApp` in `profiles.json` (#2557). Alpha.27 and older desktops treat profiles containing that field as unreadable. See [Downgrade recovery](docs/desktop/linux.md#downgrade).
 
@@ -27,7 +29,7 @@ Before the first upgrade, sync the new deployment scripts with `conch-server --e
 - **LIVE beside everyone sharing a screen** (#2555). A red LIVE pill appears beside each sharer under the voice channel in the channel list, visible to anyone who can see who is in the channel, and in the voice panel and on the sharer's tile. It comes and goes with the share, and its accessible name says the person is sharing their screen.
 - **Silent stream previews** (#2556). The browser and desktop voice panels preview up to four eligible remote streams. Phones show periodically refreshed stills, data saver disables previews, and streams without a low-resolution layer keep a static card. The desktop starts previews only when it already has an active screen-share connection from sharing or watching.
 - **Your own mute and deafen show on your browser call tile and on your roster chip in both clients** (#2607).
-- **Profile pictures on the server** (#2596). Members can set, replace and remove their own picture through the API (`PUT`, `GET` and `DELETE` on their avatar), and an operator with `manage_members` can remove another member's picture (only an owner can remove an owner's). The server accepts PNG or JPEG, decodes one upload at a time under an estimated 160 MiB per-decode limit, stores a freshly encoded PNG with none of the upload's metadata, and rate-limits uploads (30 attempts and 10 successful changes a day). Member rows include `avatar_sha256` when a picture is set. The browser and desktop screens and the CLI commands for pictures come in a later release.
+- **Profile pictures in the browser** (#2596, #2597). Members can set, replace or remove their picture under **Settings → Profile picture** and see pictures across the browser client. The API also exposes `PUT`, `GET` and `DELETE` for a member's own avatar, and an operator with `manage_members` can remove another member's picture (only an owner can remove an owner's). The server accepts PNG or JPEG, decodes one upload at a time under an estimated 160 MiB per-decode limit, stores a freshly encoded PNG with none of the upload's metadata, and rate-limits uploads (30 attempts and 10 successful changes a day). Member rows include `avatar_sha256` when a picture is set. Desktop screens and CLI commands for pictures come in a later release.
 - **A public Get Conch page** (#2594) links release downloads for Windows, Linux and Android, a CI preview guide for macOS, and browser access where served.
 - **On-demand staging runbook** (#2516). Operators can verify a tagged alpha with the packaged desktop on an isolated droplet and check that teardown leaves production resources intact.
 - **Linux CI image publication** (#2519). CI builds and attests the Ubuntu 24.04 image by digest and prints the package inventory for review.
@@ -67,7 +69,7 @@ Before the first upgrade, sync the new deployment scripts with `conch-server --e
 - **Not supported.** X11 screen sharing. ARM64 packages, AppImage, Flatpak and RPM are not offered.
 - **Not tried.** The packaged app's install and upgrade, keyboard and Mouse 4 push-to-talk, Wayland screen sharing and share sound, tray, notifications, lock and suspend, and saved sign-ins await recorded acceptance runs.
 - **Known issues.** Share sound can feed call audio back to listeners ([#1999](https://github.com/njdaniel/conch/issues/1999)). A Conch call in a browser tab can go out with that browser's sound or with whole-computer sound.
-- **Verify the download.** `checksums.txt` now uses the same `.deb` filename GitHub serves, `conch-desktop_0.1.0.alpha.28_amd64.deb` (#2506). Run `sha256sum -c --ignore-missing checksums.txt` and look for the downloaded `.deb`'s own `OK` line. Then verify the attestation for `v0.1.0-alpha.28` using the [Linux desktop tester guide](docs/desktop/linux.md#verify-the-download).
+- **Verify the download.** `checksums.txt` now uses the same `.deb` filename GitHub serves, `conch-desktop_0.1.0.alpha.29_amd64.deb` (#2506). Run `sha256sum -c --ignore-missing checksums.txt` and look for the downloaded `.deb`'s own `OK` line. Then verify the attestation for `v0.1.0-alpha.29` using the [Linux desktop tester guide](docs/desktop/linux.md#verify-the-download).
 
 ## [0.1.0-alpha.27] - 2026-12-04
 
