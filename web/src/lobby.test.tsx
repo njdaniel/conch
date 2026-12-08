@@ -10,7 +10,7 @@ import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
-import { VoiceSheet } from './phone';
+import { VoiceLive, VoiceSheet } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
 import { initialChannels } from './state/channels';
 
@@ -76,8 +76,7 @@ describe('the desktop app banner', () => {
     window.localStorage.clear();
   });
 
-  it('offers the download above the browser top bar', () => {
-    windowOf(true);
+  it('offers the download above the browser top bar at desktop width', () => {
     lobby();
     const banner = screen.getByRole('region', { name });
     expect(within(banner).getByText(copy)).toBeDefined();
@@ -91,10 +90,37 @@ describe('the desktop app banner', () => {
     expect(dismiss.tabIndex).toBe(0);
   });
 
+  it('omits the banner in the browser phone layout', () => {
+    windowOf(true);
+    const { container } = lobby();
+    expect(container.querySelector('.lobby.phone')).not.toBeNull();
+    expect(screen.queryByRole('region', { name })).toBeNull();
+    expect(screen.queryByText(copy)).toBeNull();
+  });
+
+  it('hides the banner while in voice and shows it again after leaving', () => {
+    function Voice({ live }: { readonly live: boolean }) {
+      const reportLive = useContext(VoiceLive);
+      useEffect(() => {
+        reportLive(live);
+      }, [live, reportLive]);
+      return null;
+    }
+
+    const { rerender } = lobby(<Voice live={false} />);
+    expect(screen.getByRole('region', { name })).toBeDefined();
+
+    rerender(lobbyTree(<Voice live />, null));
+    expect(screen.queryByRole('region', { name })).toBeNull();
+    expect(screen.queryByText(copy)).toBeNull();
+
+    rerender(lobbyTree(<Voice live={false} />, null));
+    expect(screen.getByRole('region', { name })).toBeDefined();
+  });
+
   it('omits the banner in the desktop app', () => {
     const desktop = vi.spyOn(platform, 'name', 'get').mockReturnValue('desktop');
     try {
-      windowOf(true);
       lobby(undefined, 'win32');
       expect(screen.queryByRole('region', { name })).toBeNull();
       expect(screen.queryByText(copy)).toBeNull();
@@ -104,7 +130,6 @@ describe('the desktop app banner', () => {
   });
 
   it('removes the banner and remembers dismissal across remounts', () => {
-    windowOf(true);
     const { unmount } = lobby();
     const banner = screen.getByRole('region', { name });
     const dismiss = within(banner).getByRole('button', { name: dismissName });
@@ -123,8 +148,8 @@ describe('the desktop app banner', () => {
 });
 
 describe('Settings', () => {
-  it('offers the desktop app download in browser Settings', () => {
-    windowOf(true);
+  it.each(['desktop', 'phone'] as const)('offers the desktop app download in browser Settings at %s width', (layout) => {
+    if (layout === 'phone') windowOf(true);
     lobby();
     fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
     const panel = screen.getByRole('dialog', { name: 'Settings' });

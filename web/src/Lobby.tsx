@@ -645,7 +645,7 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const showDesktopAppBanner = browser && !desktopAppDismissed;
+  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed;
   const hasBand = band !== undefined || showCalls || showDesktopAppBanner;
   const lobby = (
     <JoiningSettings.Provider value={joining}>

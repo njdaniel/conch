@@ -5134,17 +5134,6 @@ button.link {
     grid-template-rows: minmax(0, 1fr);
   }
 
-  .desktop-app-banner {
-    gap: var(--s2);
-    padding: 0 var(--s2);
-  }
-
-  .desktop-app-download,
-  .desktop-app-banner button {
-    min-width: 44px;
-    min-height: 44px;
-  }
-
   /* The connection state is the only sign of an outage on a phone, so it gets
      a row of its own under the brand and the buttons (issue #1030): at 320 px
      four buttons leave no room beside it. The word comes first and is never
@@ -6062,10 +6051,6 @@ button.link {
     flex-direction: column;
     height: 100vh;
     height: 100dvh;
-  }
-
-  #root:has(> .lobby.phone .desktop-app-banner) {
-    height: var(--app-height, 100dvh);
   }
 
   #root:has(> .lobby .desktop-app-banner) > :is(.desktop-bar, .update-notice) {
