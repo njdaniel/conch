@@ -415,11 +415,12 @@ declare global {
 // helper's own. No token, path, nonce, pid or stderr is in any type here.
 export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' | 'stopping' | 'ended' | 'failed' | 'lost';
 
-// The helper's confirmed state, from VoiceControlStateV1 or V2: never what
+// The helper's confirmed state, from its negotiated voice control version: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
   readonly version: 1 | 2 | 3 | 4 | 5;
   readonly phase: VoiceControlPhase;
+  readonly participantSid?: string;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
   readonly capture: VoiceControlCapture;

@@ -421,6 +421,7 @@ pub struct Snapshot {
     share_audio_streams: Option<Arc<[StreamDecision]>>,
     /// What the share's sound is and the applications playing: said in v5 only.
     share_audio_selection: Option<Arc<Selection>>,
+    participant_sid: Option<String>,
     echo_enabled: bool,
 }
 
@@ -468,6 +469,7 @@ impl Snapshot {
             share_audio_sources: 0,
             share_audio_streams: None,
             share_audio_selection: None,
+            participant_sid: None,
             echo_enabled: false,
         }
     }
@@ -493,6 +495,13 @@ impl Snapshot {
 
     pub(crate) fn with_processing(mut self, echo_enabled: bool) -> Self {
         self.echo_enabled = echo_enabled && !self.phase.is_final();
+        self
+    }
+
+    pub(crate) fn with_participant_sid(mut self, sid: Option<String>) -> Self {
+        if self.phase == VoiceControlPhase::Connected {
+            self.participant_sid = sid;
+        }
         self
     }
 
@@ -550,6 +559,7 @@ impl Snapshot {
         }
         if version != Version::V5 {
             seen.share_audio_selection = None;
+            seen.participant_sid = None;
         }
         if version == Version::V1 {
             seen.playback = VoiceControlPlayback::Off;
@@ -648,7 +658,12 @@ impl Snapshot {
     /// The v5 state: v4's, and what the share's sound is while it is on.
     fn line_v5(&self, seq: i64) -> Result<String, ApiError> {
         let selection = self.share_audio_selection.as_deref().map(selection_v5);
-        state_line_v5(self.event_v3(seq), self.echo_enabled, selection.as_ref())
+        state_line_v5(
+            self.event_v3(seq),
+            self.echo_enabled,
+            selection.as_ref(),
+            self.participant_sid.as_deref(),
+        )
     }
 
     fn line_v3(&self, seq: i64) -> Result<String, ApiError> {

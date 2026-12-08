@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -21,12 +22,15 @@ type JoinParams struct {
 	// channel voice and private calls. Without it the holder can only listen.
 	CanPublish bool
 	// Companion, when set, replaces the person's grant (a microphone, and
-	// receiving) with a companion's or a viewer's (issue #933). Nil is the
-	// person's own token, claim for claim as it was before companions existed.
+	// receiving) with a companion's or a viewer's (issue #933). Nil uses
+	// the person's standard join grant.
 	// CanPublish must be left false when Companion is set: the two are not
 	// combined, and a caller that sets both gets an error rather than a
 	// guess about which was meant.
 	Companion *CompanionJoin
+	// Metadata is set by conchd for channel voice connections. The join
+	// grant forbids the participant from changing it.
+	Metadata string
 	// Lifetime sets "exp". LiveKit checks a token only when a connection
 	// starts, and it allows 60 seconds of leeway (measured on 1.13.7: accepted
 	// 55 s past exp, refused at 65 s), so a token can start a connection for
@@ -56,12 +60,13 @@ type CompanionJoin struct {
 // absent canPublish/canSubscribe/canPublishData as true, so these are never
 // omitted: a false must be written out.
 type joinGrant struct {
-	RoomJoin          bool     `json:"roomJoin"`
-	Room              string   `json:"room"`
-	CanSubscribe      bool     `json:"canSubscribe"`
-	CanPublish        bool     `json:"canPublish"`
-	CanPublishData    bool     `json:"canPublishData"`
-	CanPublishSources []string `json:"canPublishSources"`
+	RoomJoin             bool     `json:"roomJoin"`
+	Room                 string   `json:"room"`
+	CanSubscribe         bool     `json:"canSubscribe"`
+	CanPublish           bool     `json:"canPublish"`
+	CanPublishData       bool     `json:"canPublishData"`
+	CanPublishSources    []string `json:"canPublishSources"`
+	CanUpdateOwnMetadata *bool    `json:"canUpdateOwnMetadata,omitempty"`
 }
 
 // adminGrant is the "video" grant for a room-API call. Each call sets only
@@ -90,6 +95,16 @@ type claims struct {
 	NotBefore int64  `json:"nbf"`
 	Expires   int64  `json:"exp"`
 	Video     any    `json:"video"`
+	Metadata  string `json:"metadata,omitempty"`
+}
+
+// PresenceOwner is a room-scoped marker for the credential that obtained a
+// channel voice grant. LiveKit exposes metadata to participants, so the
+// marker is opaque and does not disclose the database credential ID.
+func (c *Client) PresenceOwner(room, identity string, credentialID int64) string {
+	mac := hmac.New(sha256.New, []byte(c.cfg.APISecret.reveal()))
+	mac.Write([]byte("conch.voice.presence-owner\x00" + room + "\x00" + identity + "\x00" + strconv.FormatInt(credentialID, 10)))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // JoinToken signs a join token for p with the config's key pair. The token is
@@ -119,6 +134,10 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 		CanPublishData:    false,
 		CanPublishSources: []string{"microphone"},
 	}
+	if p.Metadata != "" {
+		canUpdate := false
+		grant.CanUpdateOwnMetadata = &canUpdate
+	}
 	if co := p.Companion; co != nil {
 		grant.CanSubscribe = co.CanSubscribe
 		grant.CanPublish = co.PublishScreen
@@ -137,6 +156,7 @@ func (c *Client) JoinToken(p JoinParams) (string, error) {
 		NotBefore: now.Add(-p.BackdateNotBefore).Unix(),
 		Expires:   now.Add(p.Lifetime).Unix(),
 		Video:     grant,
+		Metadata:  p.Metadata,
 	})
 }
 

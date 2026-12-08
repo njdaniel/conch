@@ -99,13 +99,21 @@ const (
 	// ErrorCodeVoiceNoSession: the caller holds no session for this channel's
 	// current room, so it has nothing to report a transmission in (HTTP 409).
 	// The room was rotated or the session is otherwise gone; the client goes
-	// back for a session, it does not retry the report.
+	// back for a session, and does not retry the transmit report. Presence
+	// state also uses this code when the credential and SID do not match
+	// the connection the poller has observed so far.
 	ErrorCodeVoiceNoSession = "voice_no_session"
 	// ErrorCodeVoiceReportRateLimited: the caller sent more transmit reports
 	// than the per-principal bound allows (HTTP 429). Neither the package nor
-	// the server had a rate-limit code before this one, so it is named for
-	// the one endpoint that has a bound rather than as a general code.
+	// the server had a rate-limit code before this one. It names the endpoint
+	// whose budget it reports.
 	ErrorCodeVoiceReportRateLimited = "voice_report_rate_limited"
+	// ErrorCodeVoicePresenceStateRateLimited: the presence-state budget was
+	// exhausted (HTTP 429).
+	ErrorCodeVoicePresenceStateRateLimited = "voice_presence_state_rate_limited"
+	// ErrorCodeVoicePresenceStateStale: an equal or newer revision was
+	// already applied to this connection (HTTP 409).
+	ErrorCodeVoicePresenceStateStale = "voice_presence_state_stale"
 	// ErrorCodeVoiceNotAllowed: the caller is a member of the channel but
 	// holds no voice, because the invite it joined through did not grant it
 	// (HTTP 403, issue #437). A non-member gets the unknown-channel 404
@@ -365,7 +373,7 @@ type VoiceParticipantV2 struct {
 	// CanPublish is whether the participant may transmit in this room.
 	CanPublish bool `json:"can_publish"`
 	// Transmitting is whether the participant's microphone track was
-	// published and unmuted on the last pass: whether they are talking.
+	// published and unmuted on the last pass, excluding explicit silence.
 	Transmitting bool `json:"transmitting"`
 	// JoinedAt is when the participant connected (UTC, ms precision).
 	JoinedAt Timestamp `json:"joined_at"`
@@ -393,6 +401,10 @@ type VoiceParticipantV2 struct {
 	// Camera is whether the participant holds a camera claim (ADR-015), as in
 	// v1. Omitted when false.
 	Camera bool `json:"camera,omitempty"`
+	// Muted and Deafened are the participant's reported controls. Either
+	// silences the microphone. Omitted when false or unreported.
+	Muted    bool `json:"muted,omitempty"`
+	Deafened bool `json:"deafened,omitempty"`
 }
 
 // Validate reports whether the participant is structurally well-formed, by

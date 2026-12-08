@@ -289,7 +289,8 @@ test.describe('with LiveKit', () => {
     try {
       const answers: number[] = [];
       p.page.on('response', (res) => {
-        if (new URL(res.url()).pathname.endsWith('/voice/transmit')) answers.push(res.status());
+        const url = new URL(res.url());
+        if (url.pathname.endsWith('/voice/transmit') && !url.searchParams.has('presence')) answers.push(res.status());
       });
       const voice = voiceRegion(p.page);
       const actor = `principal:${String(eli.id)}`;

@@ -259,6 +259,8 @@ export type ShareSurface = 'monitor' | 'window' | 'browser';
 
 // What the client needs of one LiveKit room connection.
 export interface Room extends ShareRoom, CameraRoom {
+  // The local participant's ID on this connection, assigned by LiveKit.
+  participantSid?: () => string | undefined;
   // The dock reads these track-scoped sources only while diagnostics is open.
   diagnosticsSources?: () => readonly DiagnosticsSource[];
   // Resolves once the room is joined and, when publish is set, the
@@ -368,6 +370,7 @@ export type Phase = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unav
 export interface VoiceState {
   readonly phase: Phase;
   readonly channel: string | null;
+  readonly participantSid: string | undefined;
   // Why the client stopped, or what is wrong while it retries.
   readonly why: string | null;
   readonly mode: GateMode;
@@ -713,6 +716,7 @@ function pageEndDetail(err: unknown): string | undefined {
 export const initialVoice: VoiceState = {
   phase: 'idle',
   channel: null,
+  participantSid: undefined,
   why: null,
   mode: 'open',
   muted: false,
@@ -809,6 +813,7 @@ export class VoiceClient {
   // counts while transmitting; it is remembered so that an update that comes
   // just before the unmute lands is not lost.
   private remoteSpeaking: ReadonlySet<number> = new Set();
+  private remoteSilenced: ReadonlySet<number> = new Set();
   private localSpeaking = false;
   private transmittingNow = false;
   // Watches and their players are keyed by publisher. awaiting holds one
@@ -1714,6 +1719,9 @@ export class VoiceClient {
   // The read uses v2 even on a v3 server. Pass the socket schema for a frame
   // or when replaying the last socket version, and null to reconcile only.
   presence(p: VoicePresence, socketSchema: VoicePresence['schema'] | null): void {
+    const roster = occupants(p);
+    this.remoteSilenced = new Set(roster.filter((person) => !person.transmitting && (person.muted || person.deafened)).map((person) => person.principal));
+    this.set({ speaking: this.speakingNow() });
     const streams = sharers(p);
     const mine = streams.some((s) => s.principal === this.me);
     this.share.presence(mine ? 'me' : streams.length === 0 ? 'none' : 'other', p.share_ended);
@@ -1736,7 +1744,7 @@ export class VoiceClient {
     if (this.me !== null) holders.delete(this.me);
     this.cameraClaims = holders;
     this.room?.setCameras(holders);
-    this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && occupants(p).some((o) => o.principal === this.me));
+    this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me));
   }
 
   // follow keeps each watch on its publisher's stream, as the old single
@@ -1827,6 +1835,8 @@ export class VoiceClient {
   // read. A person leaving voice clears it.
   private async leaveVoice(keepNote: boolean, why: CompanionPageEnd = { kind: 'left' }): Promise<void> {
     const mine = ++this.attempt;
+    // Stop reporting presence before the controls or the room are torn down.
+    if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     const companion = this.state.companion;
     if (companion) this.companionLeaving = mine;
     this.afterConnect = null;
@@ -1872,6 +1882,7 @@ export class VoiceClient {
     this.streamSinks.clear();
     // Nobody's camera is received out of voice; the next join reads presence.
     this.cameraClaims = new Set();
+    this.remoteSilenced = new Set();
     this.switching = false;
     this.forgetSpeakers();
     this.set({
@@ -1927,8 +1938,11 @@ export class VoiceClient {
   }
 
   setMuted(muted: boolean): void {
-    if (muted) this.localSpeaking = false;
-    this.set(muted ? { muted, speaking: this.speakingNow() } : { muted });
+    if (muted) {
+      this.localSpeaking = false;
+      this.transmittingNow = false;
+    }
+    this.set(muted ? { muted, transmitting: false, speaking: this.speakingNow() } : { muted });
     this.applyBlock();
   }
 
@@ -1948,8 +1962,11 @@ export class VoiceClient {
 
   setDeafened(deafened: boolean): void {
     this.room?.setDeafened(deafened);
-    if (deafened) this.localSpeaking = false;
-    this.set(deafened ? { deafened, speaking: this.speakingNow() } : { deafened });
+    if (deafened) {
+      this.localSpeaking = false;
+      this.transmittingNow = false;
+    }
+    this.set(deafened ? { deafened, transmitting: false, speaking: this.speakingNow() } : { deafened });
     this.applyBlock();
   }
 
@@ -2070,12 +2087,14 @@ export class VoiceClient {
     this.transmittingNow = false;
   }
 
-  // speakingNow is who is speaking: the remote speakers, and this person only
-  // while sending and the room reports their own local participant speaking.
+  // speakingNow uses the server's transmission decision to filter stale
+  // remote speaker hints during a mute or deafen. The local participant
+  // counts while sending and the room reports them speaking.
   // Not by principal: another client of the same person (a viewer, a
   // companion) is a remote participant and counts as speaking.
   private speakingNow(): ReadonlySet<number> {
     const speaking = new Set(this.remoteSpeaking);
+    for (const principal of this.remoteSilenced) speaking.delete(principal);
     if (this.me !== null && this.localSpeaking && this.transmittingNow) speaking.add(this.me);
     return speaking;
   }
@@ -2164,6 +2183,7 @@ export class VoiceClient {
     const companion = this.state.companion;
     const next: Next = companion && wanted.kind !== 'stop' ? { kind: 'stop', why: roomDeleted ? companionEnds.renewal : companionLost } : wanted;
     const mine = ++this.attempt;
+    if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     // The camera first, before anything else is done (S5): stopped and
     // released, or taken off this connection for the next.
     this.camera.lost(next.kind === 'stop' && camera !== 'displaced' ? 'stop' : camera);
@@ -2305,7 +2325,7 @@ export class VoiceClient {
         if (mine !== this.attempt) return;
         // Nobody is heard while reconnecting; the resumed room reports afresh.
         this.forgetSpeakers();
-        this.set({ phase: 'reconnecting', speaking: new Set() });
+        this.set({ phase: 'reconnecting', participantSid: undefined, speaking: new Set() });
         this.applyBlock();
         // A signal-only resume that escalates to a full restart reports
         // Reconnecting again: the limit runs from the first of them.
@@ -2321,7 +2341,7 @@ export class VoiceClient {
         if (mine !== this.attempt) return;
         if (this.reconnectTimer !== null) this.env.clock.clearTimeout(this.reconnectTimer);
         this.reconnectTimer = null;
-        this.set({ phase: 'connected' });
+        this.set({ phase: 'connected', participantSid: room.participantSid?.() });
         this.applyBlock();
         void this.share.reconnected();
         void this.camera.reconnected();
@@ -2518,7 +2538,7 @@ export class VoiceClient {
       return;
     }
     this.connectedAt = this.now();
-    this.set({ phase: 'connected', why: null, listenOnly: !grant.can_publish, ...inUseOn(room) });
+    this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: !grant.can_publish, ...inUseOn(room) });
     this.applyBlock();
     // The microphone chosen, or its voice processing, changed while
     // connecting: the capture may have been made as it was, so it is made

@@ -61,6 +61,8 @@ func (c *testClock) Advance(d time.Duration) {
 type fakeParticipant struct {
 	identity string
 	joinedMs int64
+	sid      string
+	metadata string
 	// published and muted describe the microphone track.
 	published bool
 	muted     bool
@@ -421,7 +423,14 @@ func (f *scriptedLiveKit) serve(w http.ResponseWriter, r *http.Request) {
 
 // fakeParticipantJSON is a participant as the room API lists it.
 func fakeParticipantJSON(p fakeParticipant) map[string]any {
-	part := map[string]any{"identity": p.identity, "joined_at_ms": strconv.FormatInt(p.joinedMs, 10)}
+	part := map[string]any{"identity": p.identity}
+	if p.joinedMs != 0 {
+		part["joined_at_ms"] = strconv.FormatInt(p.joinedMs, 10)
+	}
+	if p.sid != "" {
+		part["sid"] = p.sid
+		part["metadata"] = p.metadata
+	}
 	// As LiveKit 1.13.7 lists it: the permission spelled out.
 	sources := []string{"MICROPHONE"}
 	if p.shareGranted {

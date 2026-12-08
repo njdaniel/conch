@@ -26,6 +26,7 @@ import { VoiceDiagnostics } from '../VoiceDiagnostics';
 import { voiceSilence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
 import { usePresence } from './usePresence';
+import { usePresenceState } from '../usePresenceState';
 import { useNativeVoice } from './useNativeVoice';
 import { lockMutedNote, talkKeyProblem, updatePendingWords } from './words';
 import { VoiceOptions } from './VoiceOptions';
@@ -183,9 +184,8 @@ export function NativeVoicePanel({
   const last = useRef({ muted: false, deafened: false });
   if (helper !== undefined && helper.phase === 'connected') last.current = { muted: helper.muted, deafened: helper.deafened };
 
-  // This app's own session in the room: the joined_at presence gave while this
-  // app was in voice, so a just-left session (which presence lags) is not
-  // taken for another client's (#558).
+  // Remember the roster join time for the duplicate-device hint (#558).
+  // Presence can take a pass to drop this app's connection after a leave.
   const own = useRef<{ readonly channel: string; readonly joinedAt: string } | null>(null);
   const room = occupants(presence);
   const streams = sharers(presence);
@@ -278,8 +278,14 @@ export function NativeVoicePanel({
   const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
+  const canReportPresence = useCallback((channel: string, sid: string) => {
+    const current = source.snapshot();
+    return current.status === 'running' && current.channel === channel &&
+      current.helper?.phase === 'connected' && current.helper.participantSid === sid;
+  }, [source]);
+  usePresenceState(signedIn && voiceAllowed && live ? joined : null, helper?.participantSid, muted, deafened, canReportPresence, true);
   // The helper's mute or deafen takes precedence over sending in room presence.
-  const ownSilence = session ? voiceSilence({ muted, deafened }) : undefined;
+  const ownSilence = session ? voiceSilence({ muted, deafened }) ?? null : undefined;
   // Push-to-talk that cannot work is never silent (issue #2632): from the
   // helper's report, on join and whenever it changes, whatever else the
   // status line says (muted, connecting).
@@ -319,7 +325,7 @@ export function NativeVoicePanel({
   );
 
   return (
-    <section aria-label="Voice" className={`voice ${phaseClass(view)}${helper?.transmitting === true ? ' sending' : ''}`}>
+    <section aria-label="Voice" className={`voice ${phaseClass(view)}${helper?.transmitting === true && !muted && !deafened ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
         {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
         <div className="voice-row">

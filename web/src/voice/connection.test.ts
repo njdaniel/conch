@@ -863,6 +863,19 @@ describe('talking', () => {
     expect([...t.client.snapshot().speaking]).toEqual([3, 9]);
   });
 
+  it('restores the SDK speaker when presence confirms a live microphone beside a mute report', async () => {
+    const t = await joined();
+    const frame = (transmitting: boolean): VoicePresenceV2 => ({
+      ...presenceWith(null),
+      rooms: [{ participants: [{ principal_id: 3, can_publish: true, transmitting, muted: true, joined_at: '2026-10-18T00:00:00Z' }] }],
+    });
+    t.rooms[0]?.events?.onSpeakers([3, 9], false);
+    t.client.presence(frame(false), voicePresenceV2Schema);
+    expect([...t.client.snapshot().speaking]).toEqual([9]);
+    t.client.presence(frame(true), voicePresenceV2Schema);
+    expect([...t.client.snapshot().speaking]).toEqual([3, 9]);
+  });
+
   it('never lists you as speaking unless you are sending (UI-talk-1)', async () => {
     const t = await joined();
     // Not transmitting: LiveKit's local level says you speak; others stay.
