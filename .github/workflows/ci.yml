@@ -1786,6 +1786,192 @@ jobs:
       - name: release build with a stand-in helper
         run: ./scripts/desktop-release-build-test.sh
 
+  # Not yet in check's needs: the job reports on every pull request and push
+  # but does not gate merges until it has run green ten consecutive times on
+  # main (#2639's qualification). A follow-up PR adds it to check's needs and
+  # to scripts/ci-gate-verdict.sh as class a.
+  linux-voice-e2e:
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}
+    # Shared Linux desktop voice harness (#2639, #2638). Screen capture goes
+    # through the Sway ScreenCast portal and share sound through the packaged
+    # helper's PipeWire graph. A separate Chromium decodes LiveKit's tracks.
+    # Budget for a cold helper build and two three-minute capture runs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      LINUX_VOICE_E2E_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+      LINUX_VOICE_E2E_LIVEKIT: http://127.0.0.1:24090
+      LINUX_VOICE_E2E_LIVEKIT_KEY: linuxvoice
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: desktop/.nvmrc
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            desktop/package-lock.json
+
+      - name: electron cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/conch/electron
+          key: desktop-electron-${{ runner.os }}-${{ hashFiles('scripts/desktop-pins.sh') }}
+
+      # As in desktop-smoke, apt cache entries belong to the runner image
+      # and the Playwright version naming Chromium's system libraries.
+      - name: runner image
+        id: image
+        run: |
+          echo "os=$ImageOS" >> "$GITHUB_OUTPUT"
+          echo "version=$ImageVersion" >> "$GITHUB_OUTPUT"
+
+      - name: system packages cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ~/.cache/ci-apt/linux-voice-e2e
+          key: ci-apt-wayland-voice-v1-${{ runner.os }}-${{ steps.image.outputs.os }}-${{ steps.image.outputs.version }}-${{ hashFiles('desktop/package-lock.json', 'scripts/ci-voice-apt.sh') }}
+          restore-keys: |
+            ci-apt-wayland-voice-v1-${{ runner.os }}-${{ steps.image.outputs.os }}-
+
+      - name: Wayland and PipeWire
+        run: |
+          ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/linux-voice-e2e install --no-install-recommends \
+            sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire pipewire-pulse wireplumber \
+            dbus-user-session libpam-systemd libglib2.0-bin pulseaudio-utils libnss3-tools jq \
+            libglib2.0-dev libpipewire-0.3-dev libclang-dev pkg-config
+
+      - name: rust toolchain cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cache/conch/llvm-*
+            ~/.cache/conch/cargo-deny-*
+            ~/.cache/conch/webrtc-*
+          key: voice-toolchain-v2-${{ runner.os }}-${{ hashFiles('scripts/voice-pins.sh') }}
+
+      - name: rust build cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            voice/target
+          key: voice-build-lt-${{ runner.os }}-${{ hashFiles('voice/Cargo.lock', 'voice/rust-toolchain.toml', 'scripts/voice-pins.sh') }}
+          restore-keys: |
+            voice-build-lt-${{ runner.os }}-
+
+      - name: build the native voice helper
+        run: |
+          ./scripts/voice-toolchain.sh
+          . scripts/voice-env.sh
+          cd voice
+          cargo build --locked --bin conch-voice
+
+      - name: build the unpacked app and watcher client
+        run: |
+          CONCH_VOICE_BIN="$PWD/voice/target/debug/conch-voice" DESKTOP_REQUIRE_VOICE=1 make desktop-build
+          make web-build
+
+      - name: browser for the watcher
+        working-directory: desktop
+        run: |
+          ../scripts/ci-apt.sh --cache ~/.cache/ci-apt/linux-voice-e2e playwright-deps chromium
+          npx --no-install playwright install chromium
+
+      # As in desktop-smoke, use the packaged Chromium sandbox helper.
+      - name: sandbox helper
+        run: |
+          sudo chown root:root desktop/dist/linux-unpacked/chrome-sandbox
+          sudo chmod 4755 desktop/dist/linux-unpacked/chrome-sandbox
+
+      - name: start LiveKit
+        # Same image and host-network setup as web/e2e/voice-world.ts.
+        run: |
+          cat > "$RUNNER_TEMP/linux-voice-e2e-livekit.yaml" <<'YAML'
+          port: 24090
+          bind_addresses: ["127.0.0.1"]
+          rtc:
+            tcp_port: 28090
+            port_range_start: 49000
+            port_range_end: 49099
+            use_external_ip: false
+          room:
+            auto_create: false
+            empty_timeout: 5
+            departure_timeout: 5
+          YAML
+          secret=$(openssl rand -hex 32)
+          echo "::add-mask::$secret"
+          echo "LINUX_VOICE_E2E_LIVEKIT_SECRET=$secret" >> "$GITHUB_ENV"
+          export LIVEKIT_KEYS="$LINUX_VOICE_E2E_LIVEKIT_KEY: $secret"
+          docker run -d --label "conch-linux-voice-e2e=$LINUX_VOICE_E2E_RUN" --network host \
+            -e LIVEKIT_KEYS -v "$RUNNER_TEMP/linux-voice-e2e-livekit.yaml:/etc/livekit.yaml:ro" \
+            livekit/livekit-server:v1.13.7@sha256:6fd3b7088874c4d119160dd688798dfec852bc014786d392caad15f6f63912a3 \
+            --config /etc/livekit.yaml --node-ip 127.0.0.1
+
+      # The packaged renderer accepts LiveKit over WSS. Use a short-lived
+      # loopback certificate trusted by Rust's platform roots and Chromium's
+      # private NSS database (initialized by ci-wayland-session.sh).
+      - name: trust the harness LiveKit endpoint
+        run: |
+          tls="$RUNNER_TEMP/linux-voice-e2e-tls"
+          mkdir -m 700 "$tls"
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=Conch Linux voice CI' \
+            -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+            -addext 'keyUsage=critical,keyCertSign,cRLSign' -keyout "$tls/ca.key" -out "$tls/ca.crt"
+          openssl req -new -newkey rsa:2048 -nodes -subj '/CN=127.0.0.1' \
+            -keyout "$tls/server.key" -out "$tls/server.csr"
+          printf '%s\n' 'subjectAltName=IP:127.0.0.1' 'extendedKeyUsage=serverAuth' > "$tls/server.ext"
+          openssl x509 -req -days 1 -in "$tls/server.csr" -CA "$tls/ca.crt" -CAkey "$tls/ca.key" \
+            -CAcreateserial -extfile "$tls/server.ext" -out "$tls/server.crt"
+          sudo install -m 644 "$tls/ca.crt" /usr/local/share/ca-certificates/conch-linux-voice-e2e.crt
+          sudo update-ca-certificates
+          if [[ -f "$HOME/.pki/nssdb/cert9.db" ]]; then
+            certutil -A -d "sql:$HOME/.pki/nssdb" -n conch-linux-voice-e2e -t 'C,,' -i "$tls/ca.crt"
+          fi
+          {
+            echo "LINUX_VOICE_E2E_TLS_CERT=$tls/server.crt"
+            echo "LINUX_VOICE_E2E_TLS_KEY=$tls/server.key"
+            echo "LINUX_VOICE_E2E_TLS_CA=$tls/ca.crt"
+          } >> "$GITHUB_ENV"
+
+      - name: linux-voice-e2e
+        working-directory: desktop
+        env:
+          CI_WAYLAND_LOG_DIR: ${{ github.workspace }}/desktop/test-results/linux-voice-e2e-session
+        run: |
+          echo "Type-checking the Linux voice Playwright tests"
+          npx --no-install tsc --noEmit -p tests/voice-e2e
+          # The runner job has no login session for Electron's lock observer.
+          echo "Starting the Wayland logind session for Playwright"
+          # exec: the runner signals the step shell's PID on cancel; the launcher
+          # must be that process for its cleanup trap to run (#2648 review).
+          exec ../scripts/ci-wayland-session.sh --logind npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts
+
+      - name: remove the LiveKit container
+        if: always()
+        run: docker ps -aq --filter "label=conch-linux-voice-e2e=$LINUX_VOICE_E2E_RUN" | xargs -r docker rm -f
+
+      - name: failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: linux-voice-e2e-test-results
+          path: |
+            desktop/test-results/linux-voice-e2e
+            desktop/test-results/linux-voice-e2e-session
+          retention-days: 7
+          if-no-files-found: ignore
+
   web-embedded:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}

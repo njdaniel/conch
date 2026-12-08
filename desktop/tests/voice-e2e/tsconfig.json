@@ -1,0 +1,4 @@
+{
+  "extends": "../smoke/tsconfig.json",
+  "include": ["."]
+}
