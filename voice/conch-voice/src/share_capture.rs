@@ -1056,13 +1056,31 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::share_eligibility::{ProcessTree, eligible};
+    use crate::share_eligibility::{ProcessRow, ProcessTree, eligible};
 
     const OWN: u32 = 4100;
     const PARENT: u32 = 4000;
+    /// A second Conch desktop on this computer, in the same call, and its helper (#1999).
+    const OTHER_DESKTOP: u32 = 6000;
+    const OTHER_HELPER: u32 = 6100;
 
     fn tree() -> Result<ProcessTree, NoTree> {
-        ProcessTree::build(Some(OWN), PARENT, &[(OWN, PARENT), (4001, PARENT)])
+        let row = |pid, ppid, name: &str| ProcessRow {
+            pid,
+            ppid,
+            name: name.as_bytes().to_vec(),
+        };
+        ProcessTree::of_rows(
+            Some(OWN),
+            PARENT,
+            &[
+                row(PARENT, 800, "conch-desktop"),
+                row(OWN, PARENT, "conch-voice"),
+                row(4001, PARENT, "conch-desktop"),
+                row(OTHER_DESKTOP, 800, "conch-desktop"),
+                row(OTHER_HELPER, OTHER_DESKTOP, "conch-voice"),
+            ],
+        )
     }
 
     /// Every spec this module builds is one stream by its serial, in the share's format.
@@ -1485,6 +1503,63 @@ mod tests {
         ]);
         until_report(&mut run.reports, Report::Sources(2));
         assert_eq!(opened(&run), [2, 5], "the call, Conch and the others never");
+        run.engine.stop();
+        until_report(&mut run.reports, Report::Closed);
+    }
+
+    /// #1999: two Conch clients on one computer, in the same call, one sharing. The other
+    /// client's helper plays the call; it is never listed, never the lone application and
+    /// never captured, whatever it calls itself. A relay re-playing the sink (and so the
+    /// call) is an ordinary application to the rule: a window share leaves it out because it
+    /// is not the window's application.
+    #[test]
+    fn another_conch_clients_playback_is_never_listed_taken_or_captured() {
+        let other_call = StreamFacts {
+            application_process_id: None,
+            ..app(2, "conch-voice", OTHER_HELPER)
+        };
+        let graph = Scripted::default();
+        graph.set(vec![call_as_firefox(), other_call.clone()]);
+        let mut run = running_for(graph, Target::Nothing);
+        let reported = until_selection(&mut run.reports, SelectionKind::NoMatch);
+        assert_eq!(reported.report, Report::Sources(0));
+        assert!(reported.selection.unwrap().apps.is_empty());
+        std::thread::sleep(APP_PID_GRACE * 3);
+        assert!(opened(&run).is_empty(), "the other client's call was taken");
+        // Something else starts playing: it is the lone application, and only it is taken.
+        run.graph.set(vec![
+            call_as_firefox(),
+            other_call.clone(),
+            app(3, "mpv", 5300),
+        ]);
+        let reported = until_selection(&mut run.reports, SelectionKind::App);
+        assert_eq!(reported.selection.unwrap().app.as_deref(), Some("mpv"));
+        if reported.report != Report::Sources(1) {
+            until_report(&mut run.reports, Report::Sources(1));
+        }
+        assert_eq!(opened(&run), [3]);
+        run.engine.stop();
+        until_report(&mut run.reports, Report::Closed);
+
+        // A window share of Firefox, with the other client and a relay playing.
+        let graph = Scripted::default();
+        graph.set(vec![
+            call_as_firefox(),
+            other_call.clone(),
+            app(4, "pw-loopback", 7200),
+            app(5, "Firefox", 7000),
+        ]);
+        let mut run = running_for(graph, Target::Window("Video — Mozilla Firefox".into()));
+        let mut reported = until_selection(&mut run.reports, SelectionKind::App);
+        while reported.report != Report::Sources(1) {
+            reported = next_reported(&mut run.reports);
+        }
+        assert_eq!(reported.selection.unwrap().apps, ["Firefox", "pw-loopback"]);
+        assert_eq!(opened(&run), [5]);
+        // And the whole computer, chosen: every Conch client is still left out.
+        run.engine.retarget(Target::System, KeptDecision::default());
+        until_report(&mut run.reports, Report::Sources(2));
+        assert!(!was_opened(&run, 1) && !was_opened(&run, 2));
         run.engine.stop();
         until_report(&mut run.reports, Report::Closed);
     }

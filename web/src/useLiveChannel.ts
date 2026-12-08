@@ -19,6 +19,7 @@ export type LiveStatus = 'loading' | 'open' | 'reconnecting' | 'failed';
 export interface Person {
   readonly name: string;
   readonly kind: PrincipalKind | null;
+  readonly avatar?: string | null;
   readonly role?: ChannelMemberV1['role'];
   readonly manages?: boolean;
   readonly guest?: ChannelMemberV1['guest'];
@@ -68,8 +69,8 @@ export function useLiveChannel({
   readonly nameOf: (channelId: number) => string | null;
   readonly me: { readonly id: number; readonly name: string; readonly kind: PrincipalKind };
   // The channel's members, as the people panel holds them (useAgents): read
-  // when the channel opens and kept current by the events socket, so a name
-  // that changes or leaves (a hidden account, #515) changes here too.
+  // when the channel opens and kept current by the events socket. Names,
+  // pictures and people who leave (a hidden account, #515) change here too.
   readonly members: readonly ChannelMemberV1[];
   readonly getAfter: (channel: string) => number;
   // The id to read below, or null when no older page is to be asked for now.
@@ -265,9 +266,10 @@ export function useLiveChannel({
     const named = new Map<number, Person>();
     for (const m of members) {
       const name = memberName(m);
-      if (name !== undefined) named.set(m.principal_id, { name, kind: m.kind ?? null, role: m.role, manages: m.manages, guest: m.guest });
+      if (name !== undefined) named.set(m.principal_id, { name, kind: m.kind ?? null, avatar: m.avatar_sha256 ?? null, role: m.role, manages: m.manages, guest: m.guest });
     }
-    named.set(meId, { ...named.get(meId), name: meName, kind: meKind });
+    const own = named.get(meId);
+    named.set(meId, { ...own, name: meName, kind: meKind, avatar: own?.avatar ?? null });
     return named;
   }, [members, meId, meName, meKind]);
 
