@@ -10,56 +10,63 @@ release that Nick publishes.
 
 ## [0.1.0-alpha.28] - 2026-12-08
 
-This pre-release is about streaming and voice. Everyone sees a **LIVE** badge beside each person sharing a screen, in the channel list as well as in the call, and the desktop and browser voice panels show live previews of each stream before you watch it. Linux window shares send only the shared app's sound, and share sound is on by default again. Your own chip and tile now show when you are muted or deafened. A public **Get Conch** page lists the downloads. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server.** A packaged desktop accepts only the server release it was built for.
+This pre-release is about streaming and voice. Anyone who can see a channel's voice roster sees who is **LIVE**, and up to four eligible remote streams can show silent previews. Share sound is on by default again on Linux. The Wayland picker supplies no window title, so Conch can automatically share sound from a different app. Check the source in the share strip. A public **Get Conch** page lists the downloads. Reload open browser tabs after upgrading to get the new web client.
 
-**No database migrations since alpha.27.** Rolling back to alpha.27 needs no restore, but back up first as always. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back).
+**No database migrations since alpha.27.** Both releases end at migration 67. Back up before upgrading as usual. A server rollback to alpha.27 needs no database restore. **Production promotion from alpha.27 still requires a passing migration rehearsal.** Restamping migrations 61–67 (#2505) changed the bytes of `migrations.lock`, which the evidence gate compares. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back) and [Promotion evidence](docs/deploy.md#promotion-evidence).
 
-**Don't downgrade the desktop app below this release once it has run.** It keeps the app you last chose for a Linux share's sound in `profiles.json` (`shareAudioApp`, #2557), and an older desktop reads that file as corrupt.
+**Operator upgrade.** On the deployment workstation, rename `server.env` to `server-production.env` and set `CONCH_SERVER_ENV=production`. If you run staging, use a separate `server-staging.env` with `CONCH_SERVER_ENV=staging` and staging credentials (#2513). Pass `--env production` or `--env staging` on deploy commands, pin the verified SSH host keys in the matching `known_hosts` files, and initialize `/etc/conch/environment` on each existing droplet. See [Workstation migration](docs/deploy.md#workstation-settings-and-credential-custody) and [Identify the droplet](docs/deploy.md#identify-the-droplet).
+
+Before the first upgrade, sync the new deployment scripts with `conch-server --env production sync --scripts-ref <reviewed-ref>` and convert the existing droplet to per-instance release pointers (#2514, #2515). For production, pass the approved digest from `evidence-check` as `--candidate-sha256` (#2517). If you use the nightly backup pull, migrate its destination and restart its timer after a successful production pull. See [Per-instance pointer migration](docs/deploy.md#convert-an-existing-droplet-to-per-instance-pointers) and [Backup-pull migration](docs/deploy.md#off-site-option-b-pull-to-a-workstation).
+
+**Upgrade the desktop app with the server.** The packaged alpha.27 and alpha.28 desktops each accept only their own server tag. Linux desktop share sound requires `conch.voice_control.v5` (#2557). An older helper can still negotiate voice, but shares are silent. The new helper also speaks v1–v4.
+
+**Desktop downgrade after choosing a sound source.** Manually choosing an app for Linux share sound saves `shareAudioApp` in `profiles.json` (#2557). Alpha.27 and older desktops treat profiles containing that field as unreadable. See [Downgrade recovery](docs/desktop/linux.md#downgrade).
 
 ### Added
+
 - **LIVE beside everyone sharing a screen** (#2555). A red LIVE pill appears beside each sharer under the voice channel in the channel list, visible to anyone who can see who is in the channel, and in the voice panel and on the sharer's tile. It comes and goes with the share, and its accessible name says the person is sharing their screen.
-- **Live stream previews** (#2556). The browser and desktop voice panels show a small live preview of each stream, with LIVE and **Watch stream**, taken from a low-resolution layer so previews cost little bandwidth.
-- **Your own mute and deafen show on your chip and tile** (#2607).
-- **A public Get Conch page** (#2602) lists the downloads for each platform.
+- **Silent stream previews** (#2556). The browser and desktop voice panels preview up to four eligible remote streams. Phones show periodically refreshed stills, data saver disables previews, and streams without a low-resolution layer keep a static card. The desktop starts previews only when it already has an active screen-share connection from sharing or watching.
+- **Your own mute and deafen show on your browser call tile and on your roster chip in both clients** (#2607).
+- **A public Get Conch page** (#2594) links release downloads for Windows, Linux and Android, a CI preview guide for macOS, and browser access where served.
 - **On-demand staging runbook** (#2516). Operators can verify a tagged alpha with the packaged desktop on an isolated droplet and check that teardown leaves production resources intact.
 - **Linux CI image publication** (#2519). CI builds and attests the Ubuntu 24.04 image by digest and prints the package inventory for review.
+- **Attested Linux development binaries** (#2521). The **Dev artifacts** workflow publishes `dev-<sha>` artifacts with `conchd` and `conch` for amd64 and arm64 after green pushes to `main`. Artifacts are kept for 14 days.
 
 ### Changed
-- **Operators: environment-aware deploys** (#2513, #2514, #2515, #2517). Staging and production use separate credentials and every deploy names its environment; upgrades verify the release attestation on the workstation and record each attempt; each instance has its own release pointer, with a canary rollout; and each candidate carries attested promotion evidence. Same-host staging runs as a staging instance on the production droplet (#2553).
-- **The staging walkthrough now runs through `ops/conch-staging`** (#2545). The script records created resources, verifies published alpha releases, and resumes teardown using exact resource identities and saved production inventories.
-- **Linux screen shares offer sound by default again** (#2554). **Share with
-  sound** starts checked. By default, the share carries one selected app's
-  sound (#2557). Conch tries to match the window title to a playing app by
-  name and can fall back to the only eligible app playing sound. For an
-  untitled pick, it can also reuse the last app you chose if it appears in
-  the first nonempty app list while the source is undecided. The current
-  Linux portal gives no title, so either fallback can share a different app's
-  sound. If no app is picked, choose one under **Sound from**. Use **Change**
-  to switch sources during the share.
-  Sharing the whole computer's sound requires an explicit choice. Uncheck
-  **Share with sound** for a silent share, or start the desktop app with
-  `CONCH_LINUX_SHARE_AUDIO=0` to turn share sound off. Someone in the call
-  may still hear the call back through a share, for example when one person
-  has several Conch clients in the same room (#1999).
+
+- **Environment-aware deploys** (#2513, #2514, #2515, #2517). Staging and production use separate credentials, and every deploy names its environment. Upgrades verify the release attestation on the workstation and journal per-instance outcomes after verification. Each instance has its own release pointer for canary rollouts, and each candidate carries attested promotion evidence.
+- **The separate-droplet staging walkthrough now runs through `ops/conch-staging`** (#2545). The script records created resources, verifies published alpha releases, and resumes teardown using exact resource identities and saved production inventories.
+- **Same-host staging runs through `conch-server --env staging`** (#2553). Creating or removing the staging instance on the production droplet briefly interrupts production voice because both use the same LiveKit service.
+- **Linux screen shares offer one app's sound by default again** (#2554, #2557, #2561). **Share with sound** starts checked unless the profile saved sound off. Conch tries to match the window title to a playing app when a title is available. It can fall back to the only eligible app playing, or for an untitled pick reuse the last app you chose if it appears in the first nonempty app list while the source is undecided. **Sound from** opens when no source is selected, including when the title is ambiguous or no eligible apps are playing. If none are playing, an app that starts later may be picked automatically. Use **Change** to switch sources during the share. **Whole computer (except the call)** requires an explicit choice. Uncheck **Share with sound** for a silent share, or start the desktop app with `CONCH_LINUX_SHARE_AUDIO=0` to turn share sound off.
+- **Screen shares default to Source at 60 fps, up to 4K** (#2591). Desktop and browser shares keep any saved supported choice. The desktop picker also offers 60 fps at 720p.
 
 ### Fixed
-- **Voice on phones** (#2606, #2608, #2618). Escape closes the Voice options sheet, a watched stream's header keeps its quality readable, and narrow grid tiles fit their names and badges.
+
+- **Voice on phones** (#2608, #2618). A watched stream's header keeps its quality readable, and narrow grid tiles fit their names and badges.
 - **The Source 60 caution** shows only in the share quality menu and no longer adds a row to the desktop voice panel (#2604).
-- **Names under a voice channel line up on the left** (#2590).
+- **Names under a voice channel line up on the left** (#2587).
 - **A removed screen companion stays removed** when a presence poll was already running (#2481), and companion permission changes read the live subscribe permission (#2524).
-- **Reaction summaries** are stamped when their snapshot is pinned, not after it is read (#2562).
-- **Sharing a window on Linux sends only that app's sound** (#2557). Sharing Firefox or Jellyfin no longer sends everything your computer plays. Conch matches the shared window to the app playing its sound and says "Sound: <App>" in the share strip. When it can't tell (the Wayland picker often doesn't say), it shares the one app playing sound, or the app you chose last time if it is playing; only when several apps play does the strip ask you to choose one, or the whole computer except the call, which is never picked for you. With nothing playing yet the strip says "Sound: none yet", and the first app to play is shared. Change, beside the sound, lets you pick another app or the whole computer at any time. Conch's own sound, and the call as Conch's desktop app plays it, are never shared; a Conch call open in a browser tab is part of that browser's sound, so it goes out with a shared browser window, or with the whole computer, and is best closed while you share.
+- **A stale reaction summary can no longer overwrite a newer one** (#2562). The server timestamps the summary when it pins the database snapshot.
 - **Desktop: a paused server says why** (#2580). When the app pauses sign-in because a server's version was not tested with it, the server's row names both versions and says a saved sign-in is kept. A release build links to the releases page and suggests asking the server's operator which app release to use; a test build points at its compatibility list (desktop/build/compat.json): it says the list lacks the server's version, or, when the server names none, to check the server's version against it. The row no longer shows "not signed in yet".
-- **Screen sharing** (#2591). The desktop picker now offers 60 fps at 720p. Desktop and browser shares default to Source at 60 fps, up to 4K, and keep any saved supported choice.
 
 ### Security
+
 - **Voice helper: serde_json 1.0.157** for RUSTSEC-2026-0649 and RUSTSEC-2026-0650 (#2620).
-- **An admin-door `create_channel` no longer adds its agent to the new channel** (#2256).
+- **Channels created by agents through the admin door start empty** (#2256). Workflows that relied on implicit membership must arrange membership explicitly when the agent needs to join.
 - **Release evidence requires seed and rollback tags to point to commits on main's first-parent history** (#2540).
   Seed tags and rollback targets without verified evidence directories must also point to a commit named by a verified checksum attestation's signing certificate.
 - **Release evidence checks now verify seed and prior deployment executable digests** (#2541).
   A baseline that conflicts with a confirmed tag leaves the instance unknown until it is confirmed again.
   Invalid instance names cannot add production targets.
+
+### Linux desktop app
+
+- **Experimental.** The x86_64 `.deb` is a technical preview pending real-device acceptance ([#1603](https://github.com/njdaniel/conch/issues/1603)). It targets Pop!_OS 24.04 with COSMIC on Wayland and Ubuntu 24.04 with GNOME.
+- **Verified on.** No packaged configuration has recorded real-device acceptance. The Pop!_OS 24.04 COSMIC Wayland record is a capability inventory. See the [Linux desktop capability report](docs/reviews/linux-desktop-capabilities.md).
+- **Not supported.** X11 screen sharing. ARM64 packages, AppImage, Flatpak and RPM are not offered.
+- **Not tried.** The packaged app's install and upgrade, keyboard and Mouse 4 push-to-talk, Wayland screen sharing and share sound, tray, notifications, lock and suspend, and saved sign-ins await recorded acceptance runs.
+- **Known issues.** Share sound can feed call audio back to listeners ([#1999](https://github.com/njdaniel/conch/issues/1999)). A Conch call in a browser tab can go out with that browser's sound or with whole-computer sound.
+- **Verify the download.** `checksums.txt` now uses the same `.deb` filename GitHub serves, `conch-desktop_0.1.0.alpha.28_amd64.deb` (#2506). Run `sha256sum -c --ignore-missing checksums.txt` and look for the downloaded `.deb`'s own `OK` line. Then verify the attestation for `v0.1.0-alpha.28` using the [Linux desktop tester guide](docs/desktop/linux.md#verify-the-download).
 
 ## [0.1.0-alpha.27] - 2026-12-04
 
