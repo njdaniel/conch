@@ -82,10 +82,14 @@ test('a phone crop becomes a profile picture on a second browser and removal res
   await drawer.getByRole('button', { name: 'Save picture' }).tap();
   const upload = await uploading;
   expect(upload.headers()['content-type']).toBe('image/png');
-  const body: unknown = upload.postDataBuffer();
-  if (!(body instanceof Uint8Array)) throw new Error('No upload body');
-  const header = new DataView(Uint8Array.from(body).buffer);
-  expect([header.getUint32(16), header.getUint32(20)]).toEqual([512, 512]);
+  // Playwright does not expose a Blob request body, so the crop's size is read
+  // from the server's answer: the PrincipalAvatarV1 it stored.
+  const answer = await upload.response();
+  if (answer === null) throw new Error('No upload answer');
+  expect(answer.status()).toBe(200);
+  const stored: unknown = await answer.json();
+  if (typeof stored !== 'object' || stored === null || !('width' in stored) || !('height' in stored)) throw new Error('Not an avatar answer');
+  expect([stored.width, stored.height]).toEqual([512, 512]);
   await expect(drawer.getByText('Profile picture saved.')).toBeVisible();
   await expect(drawer.locator('.who .avatar img')).toHaveAttribute('src', /^blob:/);
   await drawer.getByRole('button', { name: 'Close', exact: true }).tap();
