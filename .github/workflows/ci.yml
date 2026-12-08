@@ -1114,7 +1114,7 @@ jobs:
   # weeks to 2026-12-01 while this check stayed green.
   check:
     needs: [changes, ci-image-build, go, go-test-server, go-test, rust, voice-windows, web, desktop, desktop-windows,
-            web-e2e, desktop-smoke, linux-voice-e2e, desktop-voice-check, ios-spike, android-spike,
+            web-e2e, desktop-smoke, desktop-voice-check, ios-spike, android-spike,
             desktop-deb-touched, desktop-deb, web-embedded, rust-advisories, web-advisories,
             dogfood-check, nets-check, conch-bot-check, p2-hardening-check, p3-local-check,
             voice-check, isolation-check, community-check]
@@ -1786,6 +1786,10 @@ jobs:
       - name: release build with a stand-in helper
         run: ./scripts/desktop-release-build-test.sh
 
+  # Not yet in check's needs: the job reports on every pull request and push
+  # but does not gate merges until it has run green ten consecutive times on
+  # main (#2639's qualification). A follow-up PR adds it to check's needs and
+  # to scripts/ci-gate-verdict.sh as class a.
   linux-voice-e2e:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.code != 'false' }}

@@ -36,7 +36,7 @@
 #
 #   job                  class  reason
 #   go, go-test-server, go-test, rust, voice-windows, web, desktop,
-#   desktop-windows, desktop-smoke, web-e2e, linux-voice-e2e, desktop-voice-check,
+#   desktop-windows, desktop-smoke, web-e2e, desktop-voice-check,
 #   web-embedded, rust-advisories, web-advisories, nets-check,
 #   conch-bot-check, p2-hardening-check, p3-local-check, voice-check,
 #   isolation-check, community-check
@@ -60,7 +60,7 @@ bad=$("${JQ:-jq}" -r --arg event "$EVENT" --arg label "$APPROVAL_PATH" '
   def table: {
     "go":"a","go-test-server":"a","go-test":"a","rust":"a","voice-windows":"a",
     "web":"a","desktop":"a","desktop-windows":"a","desktop-smoke":"a",
-    "web-e2e":"a","linux-voice-e2e":"a","desktop-voice-check":"a","web-embedded":"a",
+    "web-e2e":"a","desktop-voice-check":"a","web-embedded":"a",
     "rust-advisories":"a","web-advisories":"a","nets-check":"a",
     "conch-bot-check":"a","p2-hardening-check":"a","p3-local-check":"a",
     "voice-check":"a","isolation-check":"a","community-check":"a",

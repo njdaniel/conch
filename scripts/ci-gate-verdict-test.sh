@@ -10,7 +10,7 @@ workflow=.github/workflows/ci.yml
 fails=0
 fail() { echo "ci-gate-verdict-test: FAIL: $*"; fails=1; }
 
-a_jobs="go go-test-server go-test rust voice-windows web desktop desktop-windows desktop-smoke web-e2e linux-voice-e2e desktop-voice-check web-embedded rust-advisories web-advisories nets-check conch-bot-check p2-hardening-check p3-local-check voice-check isolation-check community-check"
+a_jobs="go go-test-server go-test rust voice-windows web desktop desktop-windows desktop-smoke web-e2e desktop-voice-check web-embedded rust-advisories web-advisories nets-check conch-bot-check p2-hardening-check p3-local-check voice-check isolation-check community-check"
 # What a pull request without mobile changes, a label or a push looks like.
 pr_skips="ios-spike=skipped android-spike=skipped desktop-deb-touched=skipped desktop-deb=skipped dogfood-check=skipped"
 all_a_skipped=$(for j in $a_jobs; do printf '%s=skipped ' "$j"; done)
@@ -108,7 +108,9 @@ list_jobs() {
 # Every job of ci.yml is in check's needs, except check itself and the two
 # macOS jobs that report separately (docs/design/macos-desktop.md section 13).
 # Keep GATE_EXCLUDED in sync with the constant in ops/merge-queue.sh.
-GATE_EXCLUDED="voice-macos desktop-macos"
+# linux-voice-e2e reports without gating until it has run green ten
+# consecutive times on main (#2639); a follow-up PR moves it into the gate.
+GATE_EXCLUDED="voice-macos desktop-macos linux-voice-e2e"
 excluded="check $GATE_EXCLUDED"
 needs=$(sed -n '/^  check:$/,/^    if:/p' "$workflow" | sed '1d;$d' | sed 's/^ *needs: *//' | tr -d '[],' | tr -s ' \n' '\n')
 jobs=$(list_jobs "$workflow")

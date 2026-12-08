@@ -247,7 +247,7 @@ cd desktop
 ../scripts/ci-wayland-session.sh npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts
 ```
 
-Run the script as a regular user. It exports the Wayland and PipeWire environment to the command and shuts down the private session at exit. Failures include service logs in the job output and watcher stats and the latest three-second recording in `desktop/test-results/linux-voice-e2e/` when media was available. To qualify #2639, run the job green ten consecutive times on main and confirm that reverting the #1904 freeze fix on a throwaway branch makes the no-freeze test fail.
+Run the script as a regular user. It exports the Wayland and PipeWire environment to the command and shuts down the private session at exit. Failures include service logs in the job output and watcher stats and the latest three-second recording in `desktop/test-results/linux-voice-e2e/` when media was available. Until it qualifies, the job reports on every pull request and push but is not in the `check` job's needs or the merge queue's gate (`GATE_EXCLUDED`); a follow-up PR moves it in. To qualify #2639, run the job green ten consecutive times on main and confirm that reverting the #1904 freeze fix on a throwaway branch makes the no-freeze test fail.
 
 ## 9. Lifecycle, compatibility and distribution
 
