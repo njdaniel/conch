@@ -661,7 +661,7 @@ export function Lobby({
           <section aria-label="Get the desktop app" className="desktop-app-banner">
             <p>Get the Conch desktop app — push-to-talk that works in other apps.</p>
             <a className="desktop-app-download" href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Download</a>
-            <button type="button" className="quiet" aria-label="Dismiss" onClick={(event) => {
+            <button type="button" className="quiet" aria-label="Dismiss desktop app banner" onClick={(event) => {
               if (document.activeElement === event.currentTarget) settingsButton.current?.focus();
               setDesktopAppDismissed(true);
               platform.credentials.writePreference(desktopAppDismissalKey, 'dismissed');

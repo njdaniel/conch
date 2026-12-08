@@ -70,6 +70,7 @@ afterEach(() => {
 describe('the desktop app banner', () => {
   const name = 'Get the desktop app';
   const copy = 'Get the Conch desktop app — push-to-talk that works in other apps.';
+  const dismissName = 'Dismiss desktop app banner';
 
   afterEach(() => {
     window.localStorage.clear();
@@ -85,7 +86,7 @@ describe('the desktop app banner', () => {
     expect(download.getAttribute('href')).toBe('https://conchvoice.com');
     expect(download.getAttribute('target')).toBe('_blank');
     expect(download.getAttribute('rel')).toBe('noopener noreferrer');
-    const dismiss = within(banner).getByRole('button', { name: 'Dismiss' });
+    const dismiss = within(banner).getByRole('button', { name: dismissName });
     expect(dismiss.textContent).toBe('×');
     expect(dismiss.tabIndex).toBe(0);
   });
@@ -106,7 +107,7 @@ describe('the desktop app banner', () => {
     windowOf(true);
     const { unmount } = lobby();
     const banner = screen.getByRole('region', { name });
-    const dismiss = within(banner).getByRole('button', { name: 'Dismiss' });
+    const dismiss = within(banner).getByRole('button', { name: dismissName });
     dismiss.focus();
     fireEvent.click(dismiss);
     expect(banner.isConnected).toBe(false);
@@ -117,7 +118,7 @@ describe('the desktop app banner', () => {
     expect(screen.queryByRole('region', { name })).toBeNull();
     expect(screen.queryByText(copy)).toBeNull();
     expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'Dismiss' })).toBeNull();
+    expect(screen.queryByRole('button', { name: dismissName })).toBeNull();
   });
 });
 
