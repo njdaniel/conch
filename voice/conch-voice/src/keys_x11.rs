@@ -293,9 +293,11 @@ struct Hold {
 ///   whose release ends talk: that release is passed on and clears every hold, so a stale
 ///   hold elsewhere cannot keep talk open; a release from another source is not passed on.
 ///   With two keyboards both holding talk, releasing the one pressed last ends talk.
-/// - **Mute, deafen** (`toggle` true; each press toggles): only one hold is kept. A press is
-///   passed on when nothing holds the binding, or when the holding source presses again
-///   with no release seen. A second device pressing while another holds never toggles.
+/// - **Mute, deafen** (`toggle` true; each press toggles): every device holding the binding
+///   is recorded, but a press is passed on only when no device holds it, or when a device
+///   presses again with no release seen (a missed release). A second device pressing while
+///   another holds never toggles, nor does the first pressing again while the second still
+///   holds.
 #[derive(Default)]
 struct Binding {
     toggle: bool,
@@ -326,7 +328,15 @@ impl Binding {
                 self.holds[index].copies.push(device);
                 return false;
             }
-            None if self.toggle && !self.holds.is_empty() => return false,
+            // A toggle held elsewhere: recorded, so that it keeps the binding held, but not
+            // passed on.
+            None if self.toggle && !self.holds.is_empty() => {
+                self.holds.push(Hold {
+                    source,
+                    copies: vec![device],
+                });
+                return false;
+            }
             None => {
                 self.holds.push(Hold {
                     source,
@@ -339,9 +349,18 @@ impl Binding {
         fresh
     }
 
-    /// Whether a copy of a release on `source` is passed on: only the first, from the source
-    /// of the last press. It ends every hold.
+    /// Whether a copy of a release on `source` is passed on. Talk: only the first, from the
+    /// source of the last press, and it ends every hold. A toggle: its holds end one by one,
+    /// and the release that ends the last is passed on (the machine ignores it).
     fn release(&mut self, source: u16) -> bool {
+        if self.toggle {
+            let was_down = !self.holds.is_empty();
+            self.holds.retain(|hold| hold.source != source);
+            if self.holds.is_empty() {
+                self.last = None;
+            }
+            return was_down && self.holds.is_empty();
+        }
         if self.last == Some(source) {
             self.clear()
         } else {
@@ -1118,6 +1137,9 @@ mod tests {
         Gone(Vec<u16>),
         /// An event of nothing the source looks at.
         Other,
+        /// The connection stays open, with nothing more on it, until the test drops the
+        /// sender.
+        Hang(std::sync::mpsc::Receiver<()>),
     }
 
     /// A connection that gives these steps, then ends.
@@ -1143,6 +1165,10 @@ mod tests {
                 Some(Step::Copy(event, device, source)) => raw(event, device, source),
                 Some(Step::Gone(devices)) => Ok(Next::Gone(devices)),
                 Some(Step::Other) => Ok(Next::Other),
+                Some(Step::Hang(open)) => {
+                    let _ = open.recv();
+                    Err(Problem::Ended)
+                }
                 None => Err(Problem::Ended),
             }
         }
@@ -1431,30 +1457,59 @@ mod tests {
         ptt
     }
 
+    /// The key events a watcher passes on for `steps` while the connection is still open: the
+    /// fake stays connected after its steps until the inputs have been quiet for a while, so
+    /// that nothing the loss of the connection releases can be taken for one of them.
+    fn connected_keys(steps: impl IntoIterator<Item = Step>) -> Vec<KeyEvent> {
+        let (keep_open, open) = std::sync::mpsc::channel::<()>();
+        let first = Fake::new(steps.into_iter().chain([Step::Hang(open)]));
+        let (inputs, mut received) = mpsc::unbounded_channel();
+        let connector = Connections(VecDeque::new());
+        std::thread::spawn(move || run(connector, first, bindings(), quick(), inputs));
+        let mut keys = Vec::new();
+        let give_up = Instant::now() + Duration::from_secs(10);
+        let mut quiet_since = Instant::now();
+        while quiet_since.elapsed() < Duration::from_millis(300) {
+            assert!(Instant::now() < give_up, "the watcher never went quiet");
+            match received.try_recv() {
+                Ok(Input::Key(key)) => {
+                    keys.push(key);
+                    quiet_since = Instant::now();
+                }
+                Ok(Input::KeyDevice(DeviceState::Ready)) => quiet_since = Instant::now(),
+                Ok(_) => panic!("only keys and ready while connected"),
+                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+            }
+        }
+        drop(keep_open);
+        keys
+    }
+
+    fn actions(keys: &[KeyEvent]) -> Vec<KeyAction> {
+        keys.iter().map(|key| key.action).collect()
+    }
+
     /// #2657 review: a stale hold on device A (its release dropped) is ended by the transmit
-    /// ceiling; the next press, from A or from B, transmits again; and that press's release
-    /// stops transmitting, whatever is still recorded of A.
+    /// ceiling; the next press, from A or from B, transmits again; and that press's release,
+    /// passed on while the connection is still open, stops transmitting, whatever is still
+    /// recorded of A.
     #[test]
     fn after_the_ceiling_the_next_press_talks_and_its_release_stops() {
         use conch_voice_control::PttInput;
         for again in [3, 9] {
-            let keys = keys_of(
-                [
-                    Step::Raw(Raw::KeyPress(105), 3),
-                    Step::Copy(Raw::KeyPress(105), MASTER, 3),
-                    // A's release was dropped. Later, a press, and its release.
-                    Step::Raw(Raw::KeyPress(105), again),
-                    Step::Copy(Raw::KeyPress(105), MASTER, again),
-                    Step::Raw(Raw::KeyRelease(105), again),
-                    Step::Copy(Raw::KeyRelease(105), MASTER, again),
-                ],
-                3,
-            );
-            let actions: Vec<KeyAction> = keys.iter().map(|key| key.action).collect();
+            let keys = connected_keys([
+                Step::Raw(Raw::KeyPress(105), 3),
+                Step::Copy(Raw::KeyPress(105), MASTER, 3),
+                // A's release was dropped. Later, a press, and its release.
+                Step::Raw(Raw::KeyPress(105), again),
+                Step::Copy(Raw::KeyPress(105), MASTER, again),
+                Step::Raw(Raw::KeyRelease(105), again),
+                Step::Copy(Raw::KeyRelease(105), MASTER, again),
+            ]);
             assert_eq!(
-                actions,
+                actions(&keys),
                 [KeyAction::Press, KeyAction::Press, KeyAction::Release],
-                "from device {again}"
+                "from device {again}, while connected"
             );
             let mut ptt = ready_ptt();
             deliver(&mut ptt, Duration::ZERO, PttInput::Key(keys[0]));
@@ -1512,47 +1567,76 @@ mod tests {
         );
     }
 
-    /// #2657 review: mute held on device A, then pressed on B too: toggled once, not undone
-    /// by B. And A pressing again after its release was missed toggles again.
+    /// #2657 review: a toggle held on device A, then on B too, is toggled once: not by B's
+    /// press, nor by A's press again after A let go while B still holds. A device pressing
+    /// again after its own release was missed does toggle again. For mute (Mouse 4) and
+    /// deafen (F15), while the connection is open.
     #[test]
     fn a_toggle_held_elsewhere_is_not_toggled_back() {
         use conch_voice_control::ShutReason;
-        let press = |source| Step::Raw(Raw::ButtonPress(8), source);
-        let release = |source| Step::Raw(Raw::ButtonRelease(8), source);
-        let keys = keys_of(
-            [
-                press(7),
-                Step::Copy(Raw::ButtonPress(8), MASTER, 7),
-                press(8),
-                release(8),
-                release(7),
-                Step::Copy(Raw::ButtonRelease(8), MASTER, 7),
-            ],
-            2,
+        // Mute: X button 8 (275). Deafen: F15, evdev 185, X keycode 193.
+        let mute = (
+            Raw::ButtonPress(8),
+            Raw::ButtonRelease(8),
+            Key::Mute,
+            ShutReason::Muted,
         );
-        assert_eq!(keys.len(), 2, "one press and one release pass");
-        let ptt = ptt_after(&keys, |_| Duration::ZERO);
-        assert!(
-            ptt.status().blocked.contains(ShutReason::Muted),
-            "muted once"
+        let deafen = (
+            Raw::KeyPress(193),
+            Raw::KeyRelease(193),
+            Key::Deafen,
+            ShutReason::Deafened,
         );
+        for (press, release, key, reason) in [mute, deafen] {
+            let held = connected_keys([
+                Step::Raw(press, 7),
+                Step::Copy(press, MASTER, 7),
+                // B presses and holds.
+                Step::Raw(press, 8),
+                Step::Copy(press, MASTER, 8),
+                // A lets go, and presses again while B is still down.
+                Step::Raw(release, 7),
+                Step::Copy(release, MASTER, 7),
+                Step::Raw(press, 7),
+                Step::Copy(press, MASTER, 7),
+            ]);
+            assert_eq!(actions(&held), [KeyAction::Press], "{key}");
+            assert!(held.iter().all(|event| event.key == key));
+            let ptt = ptt_after(&held, |_| Duration::ZERO);
+            assert!(ptt.status().blocked.contains(reason), "{key}: toggled once");
 
-        // A's release missed; A presses again: a second toggle, unmuted.
-        let keys = keys_of(
-            [
-                press(7),
-                Step::Copy(Raw::ButtonPress(8), MASTER, 7),
-                press(7),
-                Step::Copy(Raw::ButtonPress(8), MASTER, 7),
-            ],
-            2,
-        );
-        assert_eq!(keys.len(), 2);
-        let ptt = ptt_after(&keys, |_| Duration::ZERO);
-        assert!(
-            !ptt.status().blocked.contains(ShutReason::Muted),
-            "toggled twice"
-        );
+            // A's release missed; A presses again: a second toggle.
+            let missed = connected_keys([
+                Step::Raw(press, 7),
+                Step::Copy(press, MASTER, 7),
+                Step::Raw(press, 7),
+                Step::Copy(press, MASTER, 7),
+            ]);
+            assert_eq!(
+                actions(&missed),
+                [KeyAction::Press, KeyAction::Press],
+                "{key}"
+            );
+            let ptt = ptt_after(&missed, |_| Duration::ZERO);
+            assert!(
+                !ptt.status().blocked.contains(reason),
+                "{key}: toggled twice"
+            );
+
+            // Both let go, in either order: the binding is free, and the next press toggles.
+            let freed = connected_keys([
+                Step::Raw(press, 7),
+                Step::Raw(press, 8),
+                Step::Raw(release, 7),
+                Step::Raw(release, 8),
+                Step::Raw(press, 8),
+            ]);
+            assert_eq!(
+                actions(&freed),
+                [KeyAction::Press, KeyAction::Release, KeyAction::Press],
+                "{key}"
+            );
+        }
     }
 
     /// #2657 review: talk pressed again by the same device after a missed release talks.

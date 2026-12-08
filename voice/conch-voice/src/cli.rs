@@ -968,11 +968,6 @@ pub const X11_DISPLAY_ENV: &str = "CONCH_VOICE_X11_DISPLAY";
 /// See [`X11_DISPLAY_ENV`].
 pub const X11_AUTHORITY_ENV: &str = "CONCH_VOICE_X11_AUTHORITY";
 
-/// The variable `private` if it is set (even empty), else `public`.
-fn x11_variable(private: &str, public: &str) -> Option<OsString> {
-    std::env::var_os(private).or_else(|| std::env::var_os(public))
-}
-
 /// The parts of the process's environment this program reads. Collected once, in `main`,
 /// so that nothing else reads the environment and a test can supply its own.
 #[derive(Debug, Clone, Default)]
@@ -1008,14 +1003,27 @@ impl Environment {
     /// Reads the process's environment.
     #[must_use]
     pub fn from_process() -> Self {
-        let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        Self::from_lookup(|name| std::env::var_os(name))
+    }
+
+    /// The same, with each variable's value from `lookup` (the process's in
+    /// [`Environment::from_process`], a test's own map in tests: the process's environment
+    /// cannot be changed safely from a test).
+    fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Self {
+        let text = |name: &str| {
+            lookup(name)
+                .and_then(|value| value.into_string().ok())
+                .filter(|value| !value.is_empty())
+        };
+        // The private name if it is set, even empty; else the usual one (a terminal run).
+        let x11 = |private: &str, public: &str| lookup(private).or_else(|| lookup(public));
         Self {
-            conch_config_dir: std::env::var_os(CONFIG_DIR_ENV),
-            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
-            home: std::env::var_os("HOME"),
-            appdata: std::env::var_os("APPDATA"),
-            display: x11_variable(X11_DISPLAY_ENV, "DISPLAY").filter(|value| !value.is_empty()),
-            xauthority: x11_variable(X11_AUTHORITY_ENV, "XAUTHORITY"),
+            conch_config_dir: lookup(CONFIG_DIR_ENV),
+            xdg_config_home: lookup("XDG_CONFIG_HOME"),
+            home: lookup("HOME"),
+            appdata: lookup("APPDATA"),
+            display: x11(X11_DISPLAY_ENV, "DISPLAY").filter(|value| !value.is_empty()),
+            xauthority: x11(X11_AUTHORITY_ENV, "XAUTHORITY"),
             server: text(SERVER_ENV),
             token: text(TOKEN_ENV).map(Secret::new),
             conch_voice_attach: None,
@@ -1488,6 +1496,66 @@ mod tests {
     use super::*;
 
     const FAKE_LOGIN: &str = "conch_FAKE_login_token_do_not_print";
+
+    /// #2657 review: the desktop's private names win over `DISPLAY` and `XAUTHORITY`, even an
+    /// empty private authority (no file, not the home directory's); without them, a terminal
+    /// run's `DISPLAY` and `XAUTHORITY` are read.
+    #[test]
+    fn the_x11_variables_are_read_by_their_private_names_first() {
+        let read = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, OsString)> = pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), OsString::from(value)))
+                .collect();
+            Environment::from_lookup(move |name| {
+                pairs
+                    .iter()
+                    .find(|(have, _)| have == name)
+                    .map(|(_, value)| value.clone())
+            })
+            .x11_target()
+            .map(|target| (target.display, target.authority))
+        };
+        let home = ("HOME", "/home/someone");
+        assert_eq!(
+            read(&[
+                home,
+                ("DISPLAY", ":9"),
+                ("XAUTHORITY", "/public"),
+                (X11_DISPLAY_ENV, ":1"),
+                (X11_AUTHORITY_ENV, "/private"),
+            ]),
+            Some((":1".into(), Some(PathBuf::from("/private"))))
+        );
+        // An empty private authority is no file, even with XAUTHORITY and a home.
+        assert_eq!(
+            read(&[
+                home,
+                (X11_DISPLAY_ENV, ":1"),
+                (X11_AUTHORITY_ENV, ""),
+                ("XAUTHORITY", "/public")
+            ]),
+            Some((":1".into(), None))
+        );
+        // A terminal run: DISPLAY and XAUTHORITY.
+        assert_eq!(
+            read(&[home, ("DISPLAY", ":2"), ("XAUTHORITY", "/public")]),
+            Some((":2".into(), Some(PathBuf::from("/public"))))
+        );
+        // Neither authority: the home directory's.
+        assert_eq!(
+            read(&[home, (X11_DISPLAY_ENV, ":1")]),
+            Some((
+                ":1".into(),
+                Some(PathBuf::from("/home/someone/.Xauthority"))
+            ))
+        );
+        // An empty display is no display.
+        assert_eq!(
+            read(&[home, (X11_DISPLAY_ENV, ""), ("DISPLAY", ":2")]),
+            None
+        );
+    }
 
     /// #2657 review: `XAUTHORITY` set and empty is no authority file, as x11rb and libXau
     /// read it; only an unset one falls back to the home directory's.
