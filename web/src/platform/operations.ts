@@ -496,8 +496,8 @@ export const operations = {
   uploadFile: op('POST', '/v2/channels/{channel}/files', 'bearer', { response: reply(fileV1) }),
   fileMeta: op('GET', '/v2/files/{id}/meta', 'bearer', { response: reply(fileV1) }),
   fileBytes: op('GET', '/v2/files/{id}', 'bearer'),
-  // All avatar operations stay in the browser until the desktop bridge
-  // supports avatar upload and download.
+  // Desktop avatars use dedicated bridge functions for bytes and writes.
+  // The generic renderer request refuses all three operations.
   avatarBytes: op('GET', '/v1/principals/{id}/avatar', 'bearer', { renderer: false }),
   putAvatar: op('PUT', '/v1/principals/{id}/avatar', 'bearer', { response: reply(principalAvatarV1), renderer: false }),
   deleteAvatar: op('DELETE', '/v1/principals/{id}/avatar', 'bearer', { renderer: false }),
