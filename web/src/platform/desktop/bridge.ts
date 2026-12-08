@@ -267,8 +267,15 @@ export type UploadRequest = UploadTarget & {
 // Channel files use a file ID; DM files also require their conversation ID.
 export type FileTarget = number | { readonly conversation: number; readonly file: number };
 
-// A file's bytes (base64) for a preview, or the server's refusal or no answer.
-export type DownloadReply = BridgeReply | { readonly kind: 'bytes'; readonly data: string };
+// Bytes (base64) for a preview, with the server's ETag for an avatar if valid,
+// or the server's refusal or no answer.
+export type DownloadReply = BridgeReply | { readonly kind: 'bytes'; readonly data: string; readonly etag?: string };
+
+export interface DesktopAvatarBridge {
+  avatarBytes(id: number, v: string): Promise<DownloadReply>;
+  putAvatar(id: number, data: string): Promise<BridgeReply>;
+  deleteAvatar(id: number): Promise<BridgeReply>;
+}
 
 // What saving a file came to. cancelled is the person closing the dialog;
 // forbidden is a DM credential refusal. failed covers other download or write errors.
@@ -290,7 +297,8 @@ export interface NotificationClick {
   readonly tag: string;
 }
 
-export interface ConchDesktopBridge {
+// Older preloads can lack the dedicated avatar operations (issue #2598).
+export interface ConchDesktopBridge extends Partial<DesktopAvatarBridge> {
   // The server address of the active profile (null: none is active).
   serverAddress(): Promise<ServerAddress>;
 
@@ -992,6 +1000,7 @@ export interface DesktopDiagnosticsBridge {
 // The object the preload exposes: the bridge, the voice family, the settings,
 // the companion, the invite family and the update family. Still no press, release, gate or transmit function in any.
 export type ExposedDesktopBridge = ConchDesktopBridge &
+  DesktopAvatarBridge &
   DesktopVoiceBridge &
   DesktopSettingsBridge &
   DesktopCompanionBridge &

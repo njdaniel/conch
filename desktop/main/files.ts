@@ -1,16 +1,18 @@
-// Attachments through main (linux-desktop.md §3: "Attachments are untrusted
+// Attachments and avatars through main (linux-desktop.md §3: "Attachments are untrusted
 // bytes, not app assets"; §4). Input: an upload (bytes, a name and a declared
 // type, all from the page), a download or a save (a file ID and, for a DM,
-// its conversation ID).
-// Output: the server's validated answer; a file's bytes for a blob preview;
+// its conversation ID), or an avatar operation (principal ID, plus a version
+// for a download or bytes for an upload).
+// Output: the server's validated answer; bytes for a blob preview;
 // or a file written to the one path the person chose in the native save
 // dialog.
 //
 // What it guarantees:
-//  - an upload is capped (MAX_UPLOAD_BYTES, the desktop limit; the
+//  - an attachment upload is capped (MAX_UPLOAD_BYTES, the desktop limit; the
 //    server enforces its own, which may be lower), its type is reshaped to
 //    type/subtype or application/octet-stream, its name is made plain text,
-//    and main alone builds the request;
+//    and main alone builds the request. An avatar upload uses the schema's
+//    byte cap and the avatar media type;
 //  - a download is capped and returned as data; it is never written, opened,
 //    run or handed to the OS;
 //  - a save names no path from the page: main reads the file's name from the
@@ -20,11 +22,12 @@
 import type { MainLog } from './diagnostics.ts';
 import { DESKTOP_UPLOAD_MAX_BYTES } from '../../web/src/appLimit.ts';
 import type { BridgeReply, DownloadReply, FileTarget, SaveOutcome, UploadTarget } from '../../web/src/platform/desktop/bridge.ts';
+import { queryOf } from '../../web/src/platform/operations.ts';
 import { fileV1 } from '../../web/src/schema/file.ts';
-import { dmFileV1 } from '../../web/src/schema/generated.ts';
+import { AVATAR_MEDIA_TYPE, MAX_AVATAR_UPLOAD_BYTES, dmFileV1 } from '../../web/src/schema/generated.ts';
 import { fromServer } from '../../web/src/schema/validate.ts';
 import { replyOf } from './api/service.ts';
-import type { Client } from './api/client.ts';
+import type { Client, Send } from './api/client.ts';
 import type { Session } from './api/session.ts';
 import { paramOk } from './api/target.ts';
 
@@ -119,7 +122,7 @@ export function parseUpload(value: unknown): ParsedUpload | null {
   return { ...target, filename: plainName(filename) || 'file', mediaType: mediaTypeOf(mediaType), bytes };
 }
 
-// isFileId is a file's number: a positive whole number.
+// File, conversation and principal IDs are positive safe integers.
 export function isFileId(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
@@ -176,14 +179,40 @@ export class Files {
     return replyOf(exchange);
   }
 
-  async download(file: FileTarget): Promise<DownloadReply> {
+  download(file: FileTarget): Promise<DownloadReply> {
+    return this.#download(bytesTarget(file), MAX_DOWNLOAD_BYTES);
+  }
+
+  avatarBytes(id: number, v: string): Promise<DownloadReply> {
+    return this.#download({ op: 'avatarBytes', params: { id }, query: queryOf({ v }) }, MAX_AVATAR_UPLOAD_BYTES);
+  }
+
+  async putAvatar(id: number, bytes: Uint8Array): Promise<BridgeReply> {
+    if (bytes.byteLength > MAX_AVATAR_UPLOAD_BYTES) return { kind: 'none', reason: 'oversize' };
+    return replyOf(await this.#deps.client.send({
+      op: 'putAvatar',
+      params: { id },
+      upload: { mediaType: AVATAR_MEDIA_TYPE, bytes },
+      timeoutMs: uploadTimeoutMs(bytes.length),
+    }));
+  }
+
+  async deleteAvatar(id: number): Promise<BridgeReply> {
+    return replyOf(await this.#deps.client.send({ op: 'deleteAvatar', params: { id } }));
+  }
+
+  async #download(target: Pick<Send, 'op' | 'params' | 'query'>, maxBytes: number): Promise<DownloadReply> {
     const exchange = await this.#deps.client.send({
-      ...bytesTarget(file),
-      download: { maxBytes: MAX_DOWNLOAD_BYTES },
+      ...target,
+      download: { maxBytes },
       timeoutMs: DOWNLOAD_TIMEOUT_MS,
     });
     if (exchange.kind === 'answer' && exchange.ok && exchange.bytes !== undefined) {
-      return { kind: 'bytes', data: Buffer.from(exchange.bytes).toString('base64') };
+      return {
+        kind: 'bytes',
+        data: Buffer.from(exchange.bytes).toString('base64'),
+        ...(exchange.etag === undefined ? {} : { etag: exchange.etag }),
+      };
     }
     return replyOf(exchange);
   }

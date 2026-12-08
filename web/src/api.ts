@@ -2606,7 +2606,6 @@ export async function fetchFileBytes(id: number): Promise<FileResult<Blob>> {
 // Avatar bytes have a versioned, private HTTP cache. The server may return
 // a newer picture for an old ?v=, so only keep bytes under the matching ETag.
 export async function fetchAvatar(id: number, sha256: string, signal: AbortSignal): Promise<FileResult<Blob>> {
-  if (platform.name !== 'browser') return { ok: false, failure: 'unavailable' };
   const request = call('avatarBytes', { id }, queryOf({ v: sha256 }));
   const reply = await authedFile((token) => platform.http.download(request, token, signal), signal);
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
@@ -2614,7 +2613,8 @@ export async function fetchAvatar(id: number, sha256: string, signal: AbortSigna
   const { res } = reply;
   if (!res.ok) {
     await discard(res);
-    return { ok: false, failure: res.status === 404 ? 'unavailable' : 'network' };
+    const unavailable = res.status === 404 || (platform.name === 'desktop' && res.status === 501);
+    return { ok: false, failure: unavailable ? 'unavailable' : 'network' };
   }
   // A weak ETag from a proxy does not identify the exact bytes for this hash.
   if (res.headers.get('ETag') !== `"${sha256}"`) {
@@ -2645,7 +2645,6 @@ async function avatarWrite<T>(reply: PostReply, signal: AbortSignal, read: (res:
 }
 
 export async function putAvatar(id: number, bytes: Blob, signal: AbortSignal): Promise<AvatarWriteResult<PrincipalAvatarV1>> {
-  if (platform.name !== 'browser') return { ok: false, outcome: 'refused', reason: 'Profile pictures are available in the browser' };
   if (bytes.size > MAX_AVATAR_UPLOAD_BYTES) return { ok: false, outcome: 'refused', reason: 'The picture is too large', code: 'file_too_large' };
   const request = call('putAvatar', { id });
   const reply = await authedFile((token) => platform.http.upload(request, token, AVATAR_MEDIA_TYPE, bytes, signal), signal);
@@ -2657,7 +2656,6 @@ export async function putAvatar(id: number, bytes: Blob, signal: AbortSignal): P
 }
 
 export async function deleteAvatar(id: number, signal: AbortSignal): Promise<AvatarWriteResult<null>> {
-  if (platform.name !== 'browser') return { ok: false, outcome: 'refused', reason: 'Profile pictures are available in the browser' };
   const reply = await authedSend(call('deleteAvatar', { id }), undefined, false, signal);
   return avatarWrite(reply, signal, async (res) => {
     await discard(res);

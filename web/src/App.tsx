@@ -1974,19 +1974,17 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                     }}
                     onUnauthorized={onUnauthorized}
                   />
-                  {platform.name === 'browser' ? (
-                    <AvatarSettings
-                      key={scopeKey(origin, auth.principal.id)}
-                      id={auth.principal.id}
-                      avatar={auth.principal.avatar_sha256}
-                      onChanged={(sha256) => {
-                        // A whoami already in flight predates this write.
-                        whoReads.current++;
-                        dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
-                      }}
-                      onUnauthorized={onUnauthorized}
-                    />
-                  ) : null}
+                  <AvatarSettings
+                    key={scopeKey(origin, auth.principal.id)}
+                    id={auth.principal.id}
+                    avatar={auth.principal.avatar_sha256}
+                    onChanged={(sha256) => {
+                      // A whoami already in flight predates this write.
+                      whoReads.current++;
+                      dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
+                    }}
+                    onUnauthorized={onUnauthorized}
+                  />
                   {auth.principal.role === 'operator' && !operatorSession(auth.principal) ? (
                     <p className="hint">
                       This browser uses a script’s credential, not your sign-in: no password or code was checked, and it does
