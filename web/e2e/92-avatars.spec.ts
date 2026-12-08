@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { createChannelResponseV1, type CreateChannelRequestV1 } from '../src/schema/channel';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
+import { AVATAR_SIZE } from '../src/schema/generated';
 import { memberOf } from './api';
 import { expect, expectFits, messages, openChannel, phoneSizes, say, signIn, test } from './fixtures';
 import { ok, type World } from './world';
@@ -82,14 +83,15 @@ test('a phone crop becomes a profile picture on a second browser and removal res
   await drawer.getByRole('button', { name: 'Save picture' }).tap();
   const upload = await uploading;
   expect(upload.headers()['content-type']).toBe('image/png');
-  // Playwright does not expose a Blob request body, so the crop's size is read
-  // from the server's answer: the PrincipalAvatarV1 it stored.
+  // Playwright does not expose a Blob request body, so the upload is checked
+  // through the server's answer: the PrincipalAvatarV1 it stored, which the
+  // server always re-renders at AVATAR_SIZE.
   const answer = await upload.response();
   if (answer === null) throw new Error('No upload answer');
   expect(answer.status()).toBe(200);
   const stored: unknown = await answer.json();
   if (typeof stored !== 'object' || stored === null || !('width' in stored) || !('height' in stored)) throw new Error('Not an avatar answer');
-  expect([stored.width, stored.height]).toEqual([512, 512]);
+  expect([stored.width, stored.height]).toEqual([AVATAR_SIZE, AVATAR_SIZE]);
   await expect(drawer.getByText('Profile picture saved.')).toBeVisible();
   await expect(drawer.locator('.who .avatar img')).toHaveAttribute('src', /^blob:/);
   await drawer.getByRole('button', { name: 'Close', exact: true }).tap();
