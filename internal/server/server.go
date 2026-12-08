@@ -333,6 +333,10 @@ type Server struct {
 	// (notification_limits.go), in memory only; its clock is now. Tests
 	// replace it with setNotificationLimits before serving.
 	notificationLimits *notificationLimiter
+	// voicePreferenceLimits bounds the voice preferences routes
+	// (voice_preference_limits.go), in memory only; its clock is now. Tests
+	// replace it with setVoicePreferenceLimits before serving.
+	voicePreferenceLimits *voicePreferenceLimiter
 	// agentUploadLimits is each agent's upload budget (agent_uploads.go), in
 	// memory only; its clock is now. Tests replace it with
 	// setAgentUploadsPerHour before serving.
@@ -420,7 +424,7 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
+	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), voicePreferenceLimits: newVoicePreferenceLimiter(defaultVoicePreferenceWriteLimit(), defaultVoicePreferenceReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
 		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),

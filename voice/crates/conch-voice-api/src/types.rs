@@ -1584,6 +1584,18 @@ mod tests {
             "voice-companion-audio-v1-person-channel-id.json",
             "the companion audio route is the desktop renderer's",
         ),
+        // Personal voice preferences (issue #2630): how loud each other participant
+        // plays for the person, zero being a mute. The document is read and written
+        // by whoever shows the Mute control (the browser, the desktop renderer, the
+        // CLI); the voice client reads no preference from conchd.
+        (
+            "voice-preferences-v1.json",
+            "voice preferences are read by the renderer and the CLI, never by the voice client",
+        ),
+        (
+            "voice-preferences-v1-default.json",
+            "voice preferences are read by the renderer and the CLI, never by the voice client",
+        ),
     ];
 
     #[test]

@@ -142,6 +142,46 @@ func notificationMatrixRows() []row {
 			probe: func(_ *world, s subject) probe { return put("/v1/blocks/"+id(s.id), nil) }},
 		own("DELETE /v1/blocks/{principal_id}", "unblocks A's member, whom she never blocked",
 			func(w *world, _ subject) probe { return del("/v1/blocks/" + id(aMember(w).id)) }),
+		// Personal voice preferences (issue #2630). The document is the
+		// caller's own, and the ids in it are stored as given and never
+		// looked up: muting A's hidden principal succeeds exactly as muting
+		// an id never issued does, byte for byte with the id set aside (the
+		// ghost comparison), so a PUT is no probe. The ghost's request
+		// replaces the document, so nothing of A's is left in it. Both
+		// routes refuse an operator-made sign-in.
+		{route: "GET /v1/voice/preferences", what: "reads her own voice preferences", own: true, inspect: checkOwnVoicePreferences(-1), withoutPassword: personNotOwn,
+			probe: func(*world, subject) probe { return get("/v1/voice/preferences") }},
+		{route: "PUT /v1/voice/preferences", what: "mutes A's hidden principal for herself", pick: aHidden, own: true, inspect: checkOwnVoicePreferences(1), withoutPassword: personNotOwn,
+			probe: func(_ *world, s subject) probe {
+				return put("/v1/voice/preferences", schema.VoicePreferencesV1{Volumes: []schema.VoiceVolumeV1{{PrincipalID: s.id, VolumePercent: 0}}})
+			}},
+	}
+}
+
+// checkOwnVoicePreferences returns the voice preferences rows' check: the
+// answer is exactly the schema's document and validates, and, when entries
+// is not negative, holds that many entries, each a mute.
+func checkOwnVoicePreferences(entries int) func(*world, api, []byte) error {
+	return func(_ *world, _ api, body []byte) error {
+		var prefs schema.VoicePreferencesV1
+		if err := decodeStrict(body, &prefs); err != nil {
+			return err
+		}
+		if err := prefs.Validate(); err != nil {
+			return err
+		}
+		if entries < 0 {
+			return nil
+		}
+		if len(prefs.Volumes) != entries {
+			return fmt.Errorf("the document holds %d entries, want %d: %s", len(prefs.Volumes), entries, body)
+		}
+		for _, v := range prefs.Volumes {
+			if !v.Muted() {
+				return fmt.Errorf("the entry sent as a mute was answered at %d percent", v.VolumePercent)
+			}
+		}
+		return nil
 	}
 }
 

@@ -145,6 +145,14 @@ func TestListReadsRefuseOversizedBody(t *testing.T) {
 			_, err := c.VoiceOccupancy(ctx)
 			return err
 		}, "invalid voice occupancy"},
+		{"voice preferences", "volumes", maxVoicePreferencesBody, func(c *Client) error {
+			_, err := c.VoicePreferences(ctx)
+			return err
+		}, ""},
+		{"voice preferences, the answer to a write", "volumes", maxVoicePreferencesBody, func(c *Client) error {
+			_, err := c.SetVoicePreferences(ctx, schema.DefaultVoicePreferences())
+			return err
+		}, ""},
 		{"hooks", "hooks", maxHooksBody, func(c *Client) error {
 			_, err := c.ListHooks(ctx)
 			return err

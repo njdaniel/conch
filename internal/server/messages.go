@@ -461,6 +461,10 @@ func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
 	}
 	var extra any
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			return err
+		}
 		return errors.New("server: request body must contain one JSON object")
 	}
 	return nil

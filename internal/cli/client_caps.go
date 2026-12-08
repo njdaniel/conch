@@ -107,6 +107,12 @@ const (
 	maxAccountNoticesBody = listRowCeiling*listRowBound + listSlack
 	maxVoiceOccupancyBody = listRowCeiling*listRowBound + listSlack
 	maxNetsBody           = netCeiling*netRowBound + listSlack
+
+	// voiceVolumeRowBound bounds one entry of the voice preferences: an id
+	// and two volumes, under 100 bytes. The document holds at most
+	// schema.MaxVoiceVolumes of them.
+	voiceVolumeRowBound     = 128
+	maxVoicePreferencesBody = schema.MaxVoiceVolumes*voiceVolumeRowBound + listSlack
 )
 
 // pageRows is how many rows a read that asked for limit may get back: limit,
@@ -160,6 +166,11 @@ type (
 		schema.ListAccountNoticesResponseV1
 	}
 	voiceOccupancyDoc struct{ schema.VoiceOccupancyV1 }
+	// The caller's voice preferences (issue #2630), read and answered by a
+	// write.
+	voicePreferencesDoc struct {
+		schema.VoicePreferencesV1
+	}
 
 	// What a principal issued to others, listed on a disable and a demotion
 	// (issue #1463): one row per live credential or hook, not paged.
@@ -220,6 +231,8 @@ func (deviceLinksDoc) maxBody() int64    { return maxDeviceLinksBody }
 func (accountNoticesDoc) maxBody() int64 { return maxAccountNoticesBody }
 func (voiceOccupancyDoc) maxBody() int64 { return maxVoiceOccupancyBody }
 func (netsDoc) maxBody() int64           { return maxNetsBody }
+
+func (voicePreferencesDoc) maxBody() int64 { return maxVoicePreferencesBody }
 
 func (disablePrincipalDoc) maxBody() int64 { return maxIssuedBody }
 

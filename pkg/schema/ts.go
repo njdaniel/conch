@@ -76,6 +76,11 @@ var TSConstants = []TSConstant{
 	// A spoiler attachment (issue #1500): presentation only, no shape change.
 	{Name: "SPOILER_FILE_PREFIX", Value: SpoilerFilePrefix},
 	{Name: "MAX_FILE_NAME_BYTES", Value: MaxFileNameBytes},
+	// Personal voice preferences (issue #2630): the page bounds its list and
+	// its volumes by the numbers the server refuses at, and turns a volume
+	// in percent into a gain by dividing by full volume.
+	{Name: "MAX_VOICE_VOLUMES", Value: MaxVoiceVolumes},
+	{Name: "MAX_VOICE_VOLUME_PERCENT", Value: MaxVoiceVolumePercent},
 
 	// The managed voice-helper control protocol, for the desktop owner's
 	// supervisor (issue #948, Q10 of #770): the helper's command line, the
@@ -301,6 +306,11 @@ var TSTypes = []TSType{
 	// streamed on a socket of its own so the channel list can show it.
 	{Value: VoiceChannelOccupancy{}},
 	{Value: VoiceOccupancyV1{}, Family: "voice-occupancy-v1", Schema: VoiceOccupancySchemaV1},
+	// Personal voice preferences (issue #2630): how loud each other
+	// participant plays for the caller, zero being a mute; the body of GET
+	// and PUT /v1/voice/preferences.
+	{Value: VoiceVolumeV1{}},
+	{Value: VoicePreferencesV1{}, Family: "voice-preferences-v1"},
 	// The managed voice-helper control protocol (issue #948, Q10 of #770):
 	// what the desktop owner writes to conch-voice and reads back, v1 to v3,
 	// and the attach line of its events endpoint. Their fixtures are in

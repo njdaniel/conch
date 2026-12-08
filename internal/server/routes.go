@@ -165,6 +165,12 @@ func (s *Server) routeTable() []route {
 		// presence socket does, for the browser.
 		rt("GET /v1/voice/occupancy", accessAuthenticated, hf(s.handleVoiceOccupancy)),
 		{pattern: "GET /v1/voice/occupancy/ws", access: accessAuthenticated, handler: hf(s.handleVoiceOccupancyWS), acceptsTicket: true},
+		// Personal voice preferences (issue #2630): how loud each other
+		// participant plays for the caller, zero being a mute. The caller's
+		// own document, for people with a full, self-made credential; see
+		// voice_preferences.go.
+		rt("GET /v1/voice/preferences", accessAuthenticated, s.membersOnly(hf(s.handleGetVoicePreferences))),
+		rt("PUT /v1/voice/preferences", accessAuthenticated, s.membersOnly(hf(s.handlePutVoicePreferences))),
 		// Sessions (issue #265). Any caller with a credential; the session
 		// routes act on the caller's own sessions (by credential) and the
 		// list is a membership-gated read. Checked in the handlers.

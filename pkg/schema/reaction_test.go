@@ -265,6 +265,9 @@ func TestReactionConstants(t *testing.T) {
 		// A spoiler attachment (issue #1500).
 		"SPOILER_FILE_PREFIX": SpoilerFilePrefix,
 		"MAX_FILE_NAME_BYTES": MaxFileNameBytes,
+		// Personal voice preferences (issue #2630).
+		"MAX_VOICE_VOLUMES":        MaxVoiceVolumes,
+		"MAX_VOICE_VOLUME_PERCENT": MaxVoiceVolumePercent,
 		// The community model (ADR-013, issue #978).
 		"MAX_CHANNEL_AUTHOR_IDS":             MaxChannelAuthorIDs,
 		"MAX_CHANNEL_TOPIC_LENGTH":           MaxChannelTopicLength,

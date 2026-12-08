@@ -152,6 +152,11 @@ func coreAgentRows() []row {
 		noVoice("GET /v1/voice/occupancy", "reads voice occupancy", get("/v1/voice/occupancy")),
 		noVoice("GET /v1/voice/occupancy/ws", "opens the voice occupancy socket", occupancySock(false)),
 		noVoice("GET /v1/voice/occupancy/ws", "opens the voice occupancy socket with a ticket", occupancySock(true)),
+		// Voice preferences (issue #2630) are a voice route like the rest:
+		// an agent hears nobody and has none, whatever the body names.
+		noVoice("GET /v1/voice/preferences", "reads voice preferences", get("/v1/voice/preferences")),
+		noVoice("PUT /v1/voice/preferences", "sets voice preferences",
+			put("/v1/voice/preferences", schema.VoicePreferencesV1{Volumes: []schema.VoiceVolumeV1{}})),
 		// Authentication validates the bearer or redeems the ticket. The
 		// provenance guard then refuses the agent with 403 forbidden before
 		// checking credential provenance or upgrading the socket (issue #2098).

@@ -1,0 +1,17 @@
+{
+  "volumes": [
+    {
+      "principal_id": 3,
+      "volume_percent": 0
+    },
+    {
+      "principal_id": 7,
+      "volume_percent": 0,
+      "unmute_percent": 60
+    },
+    {
+      "principal_id": 12,
+      "volume_percent": 35
+    }
+  ]
+}

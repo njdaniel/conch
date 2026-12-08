@@ -1454,6 +1454,34 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 )`,
 		`CREATE INDEX messages_by_author ON messages (author_id, channel_id)`,
 	}},
+	// 69: personal voice preferences (issue #2630,
+	// docs/design/voice-control-plane.md §14). One row per (owner,
+	// participant) pair the owner has turned down or muted: owner_id hears
+	// principal_id at volume_percent, 0 being a mute, and unmute_percent is
+	// what an Unmute returns to (0: full volume). A participant at full
+	// volume has no row. It is a preference of the owner's, read only for
+	// the owner and never for anyone else, so no audit row is written: the
+	// audit log is read by operators, and whom a person mutes is not theirs
+	// to see. principal_id has no foreign key on purpose: the server stores
+	// the id as given and never looks it up, so a write is no probe for who
+	// exists (voice_preferences.go). At most schema.MaxVoiceVolumes rows per
+	// owner and the upper bounds of the two volumes are enforced in
+	// SetVoicePreferences, by the schema's Validate. Nothing is backfilled.
+	{
+		name: "voice_volumes",
+		stmts: []string{
+			`CREATE TABLE voice_volumes (
+	owner_id       INTEGER NOT NULL REFERENCES principals (id),
+	principal_id   INTEGER NOT NULL CHECK (principal_id > 0),
+	volume_percent INTEGER NOT NULL CHECK (volume_percent >= 0),
+	unmute_percent INTEGER NOT NULL DEFAULT 0 CHECK (unmute_percent >= 0),
+	updated_at     INTEGER NOT NULL,
+	PRIMARY KEY (owner_id, principal_id),
+	CHECK (owner_id <> principal_id),
+	CHECK (unmute_percent = 0 OR volume_percent = 0)
+) WITHOUT ROWID`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

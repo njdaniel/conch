@@ -218,6 +218,7 @@ Canonical types live in `pkg/schema/voice.go` (#124; the transmit report was add
 | `VoiceCompanionRequestV1`, `VoiceCompanionResponseV1` | REST bodies, versioned by suffix | `POST /v1/channels/{channel}/voice/companion` (§13; #933): the request is `publish` (`VoiceCompanionPublish`: `screen`, `none`) and `subscribe`, decoded strictly; the answer names the channel it is for in an optional `channel_id` (#1883) |
 | `VoiceCompanionAudioRequestV1`, `VoiceCompanionAudioV1` | REST bodies, versioned by suffix | `PUT /v1/channels/{channel}/voice/companion/audio` (§13; #898): the request is `scope` (`VoiceShareAudioScope`: `application`, `system_excluding_call`), decoded strictly; the answer echoes the scope recorded and the share's `started_at`, and names the channel in an optional `channel_id` (#1883) |
 | `VoiceTransmitReportV1` | REST request body, versioned by suffix | `POST /v1/channels/{channel}/voice/transmit` (V4; [conch-voice.md](conch-voice.md) §6): a `state` of `started` or `stopped`, optional `audience` |
+| `VoicePreferencesV1`, `VoiceVolumeV1` | REST body, versioned by suffix (in `pkg/schema/voice_preferences.go`) | `GET` and `PUT /v1/voice/preferences` (§14; #2630): `volumes`, a list of `principal_id`, `volume_percent` and an optional `unmute_percent`; the same type is the request and both answers, decoded strictly on the way in |
 
 Every `audience` field reuses `Audience` from the V2 schema (#114); absent means the whole channel. The error codes `voice_not_configured`, `voice_unavailable` and `voice_requires_auth` are the constants `ErrorCodeVoiceNotConfigured`, `ErrorCodeVoiceUnavailable` and `ErrorCodeVoiceRequiresAuth`, carried in the existing `Error` body.
 
@@ -498,3 +499,126 @@ No response field but `token` and `room`, no log line, no audit row and no metri
 ### Verified against LiveKit
 
 `e2e/voice` scenario `companion` (live half, against the pinned LiveKit): the companion's token claims; both connections of a person stay listed; presence shows the person once; an unclaimed companion's screen is withdrawn and restored by the claim; the companion publishes a screen; a second companion is refused 409; a viewer publishes nothing and receives the share; a publish-only companion is delivered no track and its microphone is refused; share audio is refused; DELETE removes the companion and nothing else; the person leaving removes the companion within the grace and a pass. With the audio route (#898) the scenario also shows the companion's `screen_share_audio` refused before the PUT, accepted after it with exactly `[SCREEN_SHARE, SCREEN_SHARE_AUDIO]`, and refused again once the share stops.
+
+## 14. Personal voice preferences
+
+*Issue #2630, part 1: the wire shape, the table, the two routes and the CLI. The Mute control in the browser and the desktop is built on this by a later change and is not described here.*
+
+A person keeps, for themself alone, how loud each other participant plays in voice. A volume of zero is a mute. The setting is kept by `conchd` per account, so it holds across calls, reloads and devices.
+
+**It is a preference, not enforcement.** `conchd` routes no audio and issues no grant differently because of it. No session, token, presence document, occupancy count, audit row or frame changes when someone is muted, so the participant named cannot learn of it, and everyone else hears them as before. The only thing that reads the table is the owner's own document. Removing someone from a room is `DELETE /v1/channels/{channel}/voice/participants/{principal_id}` (§5); a moderator's mute of someone for the whole room is a separate issue and not this.
+
+### The routes
+
+| Route | Body | Answer |
+|---|---|---|
+| `GET /v1/voice/preferences` | none | `200` `VoicePreferencesV1`: the caller's own document. `{"volumes":[]}` for a caller who has set nothing |
+| `PUT /v1/voice/preferences` | `VoicePreferencesV1` | `200` `VoicePreferencesV1`: the document as stored. The body replaces the whole document |
+
+No route takes an owner. The caller can read and write their own document using a credential they made through sign-in. The routes refuse operator-made credentials, including act-as credentials.
+
+### The shape
+
+```json
+{"volumes":[
+  {"principal_id":3,"volume_percent":0},
+  {"principal_id":7,"volume_percent":0,"unmute_percent":60},
+  {"principal_id":12,"volume_percent":35}
+]}
+```
+
+| Field | Meaning |
+|---|---|
+| `volumes` | One entry per participant the owner has turned down or muted. Always a list, `[]` when empty, never `null`. Anyone with no entry plays at full volume |
+| `principal_id` | The participant, a person or an agent. A positive integer up to 2⁵³ − 1, listed at most once |
+| `volume_percent` | Required whole number from 0 to 100 (`schema.MaxVoiceVolumePercent`). 0 is muted |
+| `unmute_percent` | Optional whole number from 1 to 100, allowed only on a muted entry. An unmute returns to this volume or to full volume if omitted |
+
+Both types are in `pkg/schema/voice_preferences.go`, with `Validate` on each. They are new REST bodies versioned by their `V1` suffix; nothing published changed and no version was bumped. The fixtures are `pkg/schema/testdata/voice-preferences-v1.json` (the document above) and `voice-preferences-v1-default.json` (`{"volumes":[]}`). The TypeScript side is generated: `VoicePreferencesV1`, `VoiceVolumeV1`, their validators `voicePreferencesV1` and `voiceVolumeV1`, and the constants `MAX_VOICE_VOLUMES` and `MAX_VOICE_VOLUME_PERCENT`.
+
+**What the server stores and answers is normalised:**
+
+- an entry at `volume_percent` 100 is the default and is not kept, so sending one (or leaving the entry out) clears it;
+- an `unmute_percent` of 100 is the default and is omitted;
+- entries are in ascending `principal_id` order, whatever order they were sent in.
+
+So the answer to a PUT can differ from the request, and a client keeps the answer, not what it sent.
+
+**What a PUT refuses.** The server returns `400 invalid_request` and stores nothing in these cases.
+
+- The body fails to decode as a single JSON object, or contains an unknown or duplicate field at either level.
+- `volumes` is missing, is null, or holds more than 500 entries (`schema.MaxVoiceVolumes`). The last case names the limit in the response.
+- A principal id is outside the supported range, appears twice, or names the caller.
+- `volume_percent` is missing, is null, or is outside the range 0 to 100.
+- `unmute_percent` is present with a null value, a value outside 1 to 100, or a `volume_percent` above zero.
+
+A body that exceeds the 1 MiB request size limit returns `413 request_too_large`, including when trailing whitespace takes it over the limit.
+
+The limit of 500 counts the entries in the request, before entries at full volume are dropped, so a client knows whether its document fits before it sends it.
+
+### Decisions
+
+- **Whole numbers of percent, not a fraction from 0 to 1.** The issue's model is "principal id → volume, 0 meaning muted", and that is what this is. The unit is percent because every client and the table then hold and compare the same value exactly, and because the TypeScript generator (`cmd/schema-ts`) maps no floating-point type. A client that plays through a gain from 0 to 1 divides by `MAX_VOICE_VOLUME_PERCENT`.
+- **`unmute_percent`.** The issue asks that "Unmute restores the volume you had before", and that the mute holds across devices. With the volume alone, a mute overwrites the volume it replaces, and the earlier value survives only in the page that made the mute. Keeping it beside the mute lets a mute made in the browser be undone exactly on the desktop or by the CLI. It is in the first version because the document is replaced whole: a field added later would be dropped by every client that reads, changes one entry and writes back. What plays is `volume_percent` alone, so a client that ignores `unmute_percent` plays nothing wrongly and unmutes to full volume.
+- **One document, replaced whole.** As the DM and notification preferences are. Mute, Unmute and a volume change are each one PUT of the whole document. Two devices that write at the same moment do not merge: the later write is the document, and the earlier one's change is lost unless the later one carried it. A client keeps the answer to its last read or write and changes that, and a device that has been open a long time reads again before it writes.
+- **A participant's id is stored as given and never looked up**, on the rule of the notification preferences' muted list ([mobile-notifications.md](mobile-notifications.md) §5.5). An id that is nobody, a hidden account, a guest or someone the caller shares no channel with is kept and answered exactly like any other. A PUT that checked would be one more place where "not yours" and "nobody" must answer alike, for nothing: the entry does something only when a client plays that participant. So neither route is a probe for who exists, and a stale entry is harmless. There is no foreign key on the participant for the same reason.
+- **The caller's own id is refused.** Nobody hears themself, so there is nothing to set, and an entry for it would be a row that means nothing.
+- **Agents can be muted, and do not have preferences of their own.** `principal_id` may name an agent (the issue: "Agents can be muted the same way"). An agent calling either route is refused as on every voice route today (ADR-004). If agents join voice as participants later (the permissions work in #2265), this is the one line to revisit.
+- **Not gated on `use_voice`.** The document is the person's own data whether or not they may join a room today, and a client reads it once on sign-in without having to know.
+- **No audit row, no log line, no events-socket signal, no MCP tool.** Whom a person mutes is theirs alone; an audit row would be readable by operators. A device learns of a change made on another device at its next read (sign-in, reload, or a read before a write). A signal to the owner's other sockets, as `conch.blocks_changed.v1` is for blocks, is a possible follow-up and was left out of this part. There is no MCP tool because the routes refuse agents; nothing here is MCP-only or CLI-only (rule 4).
+
+### How a client uses it
+
+- **On sign-in** it reads the document once and keeps it. When a participant joins a room it plays them at `volume_percent / 100`, or at full volume when they have no entry.
+- **Mute:** set the entry to `volume_percent` 0. When the participant was turned down to a volume `v` below 100, send `unmute_percent: v`; otherwise leave it out.
+- **Unmute:** set `volume_percent` to the entry's `unmute_percent` and drop that field; when it has none, remove the entry.
+- **The slider:** set `volume_percent`; an entry that is no longer at 0 carries no `unmute_percent` (the schema refuses it). Send the PUT when the slider is let go, not on every step (see the limits below).
+- **A block still forces silence.** The block list ([blocks.md](blocks.md)) is a separate list on the server, and neither route here reads or writes it. A client plays a blocked participant at 0 whatever this document says, and does not write the block into this document, so that unblocking leaves the volume the person had chosen.
+
+### Who may call
+
+| Caller | Answer |
+|---|---|
+| Member, operator or owner with a full, self-made credential | `200` with their own document |
+| An operator-made credential, including act-as | `403 own_sign_in_required`, audited as `access_denied` |
+| An agent | `403 forbidden`, "agents do not use voice", audited as `access_denied` with `reason=agents_no_voice`, as on every voice route |
+| A guest | `403 guest_not_allowed` |
+| No credential, or one that is revoked, expired or unknown | `401` |
+| Authentication off | `400 voice_requires_auth`: there is no principal to hold a document |
+| A setup-scope credential | refused before the handler, as on every route that does not finish setup |
+
+The routes are not previewable, are not in the admin catalog, ask for no recent authentication, and do not need LiveKit: they answer the same whether voice is configured, unreachable or absent.
+
+### Limits
+
+Each route has a token bucket of its own, in memory, refused with `429 rate_limited` and `Retry-After` before the store is touched (`internal/server/voice_preference_limits.go`):
+
+- **PUT:** per principal, burst 60, refilling 60 per 10 minutes. A request that fails validation spends nothing.
+- **GET:** per credential, burst 30, refilling 30 per minute.
+
+The DM preferences route this was modelled on has no limit; these routes got one because a slider is an easy thing to wire to a write per step.
+
+### Storage
+
+Migration 69, `voice_volumes`: `(owner_id, principal_id)` is the key, with `volume_percent`, `unmute_percent` (0 for none) and `updated_at`. `owner_id` references `principals`; `principal_id` deliberately does not. The table refuses a row where the owner names themself and an `unmute_percent` on a row that is not muted. `store.SetVoicePreferences` validates, normalises and, in one immediate transaction, writes only the rows that changed and deletes the ones that are gone; `store.VoicePreferences` reads one owner's rows. Nothing else reads the table.
+
+### The CLI
+
+`conch voice mute <principal-id>`, `conch voice unmute <principal-id>` and `conch voice mutes`, each with `--server` and `--json` (`internal/cli/voice_preferences.go`). They are clients of the two routes and nothing more:
+
+- `mute` reads the document, sets that participant to 0 (keeping a turned-down volume as `unmute_percent`) and writes it back. Someone already muted is left as they are and nothing is written.
+- `unmute` reads it, returns a muted participant to `unmute_percent` or removes the entry, and writes it back. Someone who is not muted, a turned-down volume included, is left as they are, nothing is written, and the exit code is 0.
+- `mutes` prints one line per muted participant in id order, `<principal-id> muted unmute_percent=<n>`, or `you have not muted anyone in voice`. A participant who is only turned down is not listed.
+- `--json` prints the document as the server now holds it, turned-down entries included.
+
+A participant is named by principal id, as in `conch voice kick`; the CLI has no name lookup of its own. A document from the server that does not validate is neither printed nor written back. Refusals are one line in the client's own words.
+
+Part 1 saves the preference. Clients apply it during playback once they support voice preferences.
+
+### Tests
+
+- `pkg/schema/voice_preferences_test.go`: the two fixtures, `Validate` for an entry and for the document, and the wire form (`[]` not `null`, `unmute_percent` omitted when zero). `scripts/schema-compat.sh` and `scripts/schema-ts-check.sh` cover the fixtures and the generated TypeScript.
+- `internal/server/store/voice_preferences_test.go`: set and read, the owner's rows alone, the refusals, the limit, that only changed rows are written, concurrent replacement, and that nothing is audited.
+- `internal/server/voice_preferences_test.go`: the routes; that an id that is nobody is answered like any other; that no caller reads or changes another's document; every kind of caller; the validation table; the limit; the rate limits; and that the muted person's own reads (presence, occupancy, their own document) do not differ.
+- `e2e/isolation` covers both routes with a member's self-made sign-in, an operator-made credential, an agent and a guest. The ghost comparison shows that a PUT naming a hidden principal answers as one naming nobody.
+- `internal/cli/voice_preferences_test.go` and `voice_preferences_server_test.go`: table tests against an httptest fake of the two routes, and the same commands against `conchd`'s own handler.

@@ -197,6 +197,9 @@ Usage:
   conch voice camera stop [--server <url>] <channel> <person-id>
   conch voice share stop [--server <url>] <channel> <person-id>
   conch voice where [--server <url>] [--json]
+  conch voice mute [--server <url>] [--json] <principal-id>
+  conch voice unmute [--server <url>] [--json] <principal-id>
+  conch voice mutes [--server <url>] [--json]
   conch audit export [--server <url>] [--after <id>] [--limit <n>]
   conch approvals list [--server <url>]
   conch approve [flags] <id>
@@ -303,6 +306,17 @@ Scope:
   and exits nonzero. --json prints the server's document (conch.voice_occupancy.v1)
   as it is, channel ids and zero counts included, and exits 0 for any valid
   document.
+  voice mute saves your preference to silence one person or agent. Playback
+  changes once your client supports voice preferences. The person is never
+  told. For removal from a room, use 'voice kick'. voice unmute saves the
+  volume you had for them before the mute. voice mutes lists whom you have
+  muted, one line each in id order:
+    <principal-id> muted unmute_percent=<volume an unmute returns to>
+  and prints "you have not muted anyone in voice" when there is nobody.
+  Muting someone already muted, or unmuting someone who is not, changes
+  nothing and exits 0. --json prints your voice preferences as the server now
+  holds them, including turned-down volumes. You cannot mute yourself.
+  Voice preferences are available only through your own sign-in.
 
   admin is the operator's setup path: create channels and principals, issue
   and revoke credentials, set channel membership, store an agent's manifest.
@@ -1317,7 +1331,7 @@ var voiceNow = time.Now
 
 func runVoice(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("cli: voice requires a subcommand (status, kick, where, camera stop, share stop)")
+		return errors.New("cli: voice requires a subcommand (status, kick, where, mute, unmute, mutes, camera stop, share stop)")
 	}
 	switch args[0] {
 	case "status":
@@ -1326,6 +1340,12 @@ func runVoice(ctx context.Context, args []string, stdin io.Reader, stdout, stder
 		return runVoiceKick(ctx, args[1:], stdin, stdout, stderr)
 	case "where":
 		return runVoiceWhere(ctx, args[1:], stdout, stderr)
+	case "mute":
+		return runVoiceMute(ctx, args[1:], stdout, stderr)
+	case "unmute":
+		return runVoiceUnmute(ctx, args[1:], stdout, stderr)
+	case "mutes":
+		return runVoiceMutes(ctx, args[1:], stdout, stderr)
 	case "camera":
 		return runVoiceCamera(ctx, args[1:], stdout, stderr)
 	case "share":

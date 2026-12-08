@@ -324,6 +324,10 @@ var routeExpectations = map[string]routeExpectation{
 	// gets 400 and an agent 403 on both (special-cased below).
 	"GET /v1/voice/occupancy":    {classAuth, "/v1/voice/occupancy", "", 200},
 	"GET /v1/voice/occupancy/ws": {classAuth, "/v1/voice/occupancy/ws", "", 426},
+	// Personal voice preferences (issue #2630): the caller's own document.
+	// An empty one is the default, and a PUT of it answers it back.
+	"GET /v1/voice/preferences": {classAuth, "/v1/voice/preferences", "", 200},
+	"PUT /v1/voice/preferences": {classAuth, "/v1/voice/preferences", `{"volumes":[]}`, 200},
 	// The events socket (issue #269) needs a channel parameter too, so every
 	// caller who passes authentication gets 400 (AuthOff: sessions_require_auth).
 	"GET /v1/events/ws": {classAuth, "/v1/events/ws", "", 400},
@@ -804,7 +808,7 @@ func TestRoleMatrix(t *testing.T) {
 			if isAvatarRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
-			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || isFileRoute(rt.pattern) {
+			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || strings.Contains(rt.pattern, "/v1/voice/preferences") || isFileRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
 			// Runs are started by agents only (issue #266): the humans get the
@@ -879,6 +883,10 @@ func TestRoleMatrix(t *testing.T) {
 			if personStreamRefused || isPrivateCallRoute(rt.pattern) {
 				memberWant = http.StatusForbidden
 			}
+			// The voice preferences handler needs a self-made sign-in too.
+			if exp.path == voicePreferencesPath {
+				memberWant = http.StatusForbidden
+			}
 			cases := []struct {
 				who   string
 				token string
@@ -936,7 +944,7 @@ func TestAuthOffUnchanged(t *testing.T) {
 					rt.pattern == "GET /v1/credentials/mine" || rt.pattern == "DELETE /v1/credentials/mine/{id}" {
 					want = http.StatusUnauthorized // no caller to report, nor a credential of its own to list or revoke
 				}
-				if strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") {
+				if strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || strings.Contains(rt.pattern, "/v1/voice/preferences") {
 					want = http.StatusBadRequest // voice_requires_auth: voice is never anonymous
 				}
 				if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" {

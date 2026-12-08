@@ -215,6 +215,12 @@ func guestRows() []row {
 				Options:  []schema.Option{{ID: "yes", Label: "Yes", Kind: schema.OptionKindApprove}, {ID: "no", Label: "No", Kind: schema.OptionKindReject}},
 				Deadline: schema.NewTimestamp(time.Now().Add(time.Hour))})
 		}),
+		// Voice preferences (issue #2630) are for people with a full
+		// credential: a guest is short-lived and keeps none.
+		refused("GET /v1/voice/preferences", "reads voice preferences", notAllowed, func(*world) probe { return get("/v1/voice/preferences") }),
+		refused("PUT /v1/voice/preferences", "sets voice preferences", notAllowed, func(*world) probe {
+			return put("/v1/voice/preferences", schema.VoicePreferencesV1{Volumes: []schema.VoiceVolumeV1{}})
+		}),
 		refused("GET /v1/approvals", "lists the open approvals", notAllowed, func(*world) probe { return get("/v1/approvals") }),
 		{route: "GET /v1/approvals/{id}", what: "reads A's approval", pick: aApproval, want: notAllowed,
 			probe: func(_ *world, s subject) probe { return get("/v1/approvals/" + id(s.id)) }},

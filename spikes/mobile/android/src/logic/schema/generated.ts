@@ -20,6 +20,8 @@ export const MAX_MESSAGE_EDITS = 10;
 export const MAX_POST_REQUEST_BYTES = 1048576;
 export const SPOILER_FILE_PREFIX = 'SPOILER_';
 export const MAX_FILE_NAME_BYTES = 255;
+export const MAX_VOICE_VOLUMES = 500;
+export const MAX_VOICE_VOLUME_PERCENT = 100;
 export const VOICE_CONTROL_SUBCOMMAND = 'managed';
 export const VOICE_CONTROL_MAX_LINE_BYTES = 4096;
 export const VOICE_CONTROL_MAX_ID = 9007199254740991;
@@ -1774,6 +1776,28 @@ export const voiceOccupancyV1 = object<VoiceOccupancyV1>({
   configured: bool,
   available: bool,
   channels: array(voiceChannelOccupancy),
+});
+
+// schema.VoiceVolumeV1
+export interface VoiceVolumeV1 {
+  principal_id: number;
+  volume_percent: number;
+  unmute_percent?: number;
+}
+
+export const voiceVolumeV1 = object<VoiceVolumeV1>({
+  principal_id: int,
+  volume_percent: int,
+  unmute_percent: optional(int),
+});
+
+// schema.VoicePreferencesV1
+export interface VoicePreferencesV1 {
+  volumes: VoiceVolumeV1[];
+}
+
+export const voicePreferencesV1 = object<VoicePreferencesV1>({
+  volumes: array(voiceVolumeV1),
 });
 
 // schema.VoiceControlCommandKind
