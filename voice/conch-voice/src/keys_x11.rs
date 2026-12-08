@@ -318,9 +318,13 @@ impl Binding {
     fn press(&mut self, device: u16, source: u16) -> bool {
         let index = self.holds.iter().position(|hold| hold.source == source);
         let fresh = match index {
-            // The same device again, with no release between: the release was missed.
+            // The same device again, with no release between: the release was missed. A
+            // toggle another device still holds is not toggled by it.
             Some(index) if self.holds[index].copies.contains(&device) => {
                 self.holds[index].copies = vec![device];
+                if self.toggle && self.holds.len() > 1 {
+                    return false;
+                }
                 true
             }
             // Another copy of a press already passed on.
@@ -1635,6 +1639,23 @@ mod tests {
                 actions(&freed),
                 [KeyAction::Press, KeyAction::Release, KeyAction::Press],
                 "{key}"
+            );
+
+            // A holds; B's release is missed and B presses again while A still holds: no
+            // second toggle.
+            let both = connected_keys([
+                Step::Raw(press, 7),
+                Step::Copy(press, MASTER, 7),
+                Step::Raw(press, 8),
+                Step::Copy(press, MASTER, 8),
+                Step::Raw(press, 8),
+                Step::Copy(press, MASTER, 8),
+            ]);
+            assert_eq!(actions(&both), [KeyAction::Press], "{key}");
+            let ptt = ptt_after(&both, |_| Duration::ZERO);
+            assert!(
+                ptt.status().blocked.contains(reason),
+                "{key}: toggled once while A holds"
             );
         }
     }
