@@ -205,6 +205,7 @@ describe('publishing mute and deafen', () => {
     fake.reportPresence.mockResolvedValueOnce({ currentRevision: 12 }).mockResolvedValueOnce({ currentRevision: 13 });
     act(() => { view.result.current.client.setMuted(true); });
     await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
     conflict({ currentRevision: 20 });
     await flush();
     expect(fake.reportPresence.mock.calls).toEqual([
@@ -214,7 +215,7 @@ describe('publishing mute and deafen', () => {
     ]);
   });
 
-  it('publishes for the local connection even while a previous update is in flight', async () => {
+  it('waits for an in-flight update and then publishes only the latest controls', async () => {
     const sending: boolean[] = [];
     const view = await joinInVoice(sending);
     const client = view.result.current.client;
@@ -236,12 +237,12 @@ describe('publishing mute and deafen', () => {
 
     act(() => { client.setMuted(false); });
     await flush();
-    expect(fake.reportPresence).toHaveBeenCalledTimes(3);
-    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { ...joined, revision: 3 });
-    for (const reply of replies) reply('done');
-    await flush();
     act(() => { client.setDeafened(true); });
     await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(2);
+    for (const reply of replies) reply('done');
+    await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(3);
     expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { ...joined, revision: 4, deafened: true });
   });
 });

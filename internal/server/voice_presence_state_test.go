@@ -45,6 +45,29 @@ func setTestPresenceState(t *testing.T, f *presenceFixture, token, body string, 
 	return detail
 }
 
+func TestVoicePresenceStateWaitsForObservation(t *testing.T) {
+	f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
+	room := f.inUse(t, f.ops)
+	token := f.tokens["ann"]
+	owner := presenceGrantOwner(t, f, token)
+	mic := fakeParticipant{identity: f.identity("ann"), sid: "PA_first", metadata: owner, joinedMs: 1000}
+	f.lk.setRoom(room, mic)
+	const first = `{"participant_sid":"PA_first","revision":1,"muted":true}`
+	setTestPresenceState(t, f, token, first, http.StatusAccepted, "")
+	f.pass(t)
+	setTestPresenceState(t, f, token, first, http.StatusNoContent, "")
+	setTestPresenceState(t, f, token, first, http.StatusNoContent, "")
+
+	// The next join can report while the poller still has the first SID.
+	mic.sid = "PA_next"
+	f.lk.setRoom(room, mic)
+	const next = `{"participant_sid":"PA_next","revision":1,"deafened":true}`
+	setTestPresenceState(t, f, token, next, http.StatusAccepted, "")
+	setTestPresenceState(t, f, token, `{"participant_sid":"PA_unknown","revision":1}`, http.StatusConflict, schema.ErrorCodeVoiceNoSession)
+	f.pass(t)
+	setTestPresenceState(t, f, token, next, http.StatusNoContent, "")
+}
+
 func TestVoicePresenceStateRelay(t *testing.T) {
 	f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
 	room := f.inUse(t, f.ops)

@@ -2379,12 +2379,20 @@ func (p *voicePoller) setPresenceState(ctx context.Context, room store.VoiceRoom
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	r := p.rooms[room.RoomName]
-	if p.closed || r == nil || r.retired || r.stale || ctx.Err() != nil {
+	if p.closed || r == nil || r.retired || ctx.Err() != nil {
 		return 0, errVoicePresenceNoConnection
 	}
 	seen, ok := r.participants[principalID]
-	if !ok || seen.viaViewer || seen.presenceOwner != owner || seen.participantSID != state.ParticipantSID {
+	if r.stale || !ok || seen.viaViewer || seen.participantSID != state.ParticipantSID {
+		return 0, errVoicePresenceUnobserved
+	}
+	if seen.presenceOwner != owner {
 		return 0, errVoicePresenceNoConnection
+	}
+	// A retry of an applied PUT is a success and does not restart the grace
+	// period or wake subscribers. A conflicting payload still fails.
+	if state.Revision == seen.presenceRevision && seen.muted == state.Muted && seen.deafened == state.Deafened {
+		return seen.presenceRevision, nil
 	}
 	if state.Revision <= seen.presenceRevision {
 		return seen.presenceRevision, errVoicePresenceStateStale

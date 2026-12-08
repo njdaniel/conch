@@ -21,6 +21,7 @@ const (
 var (
 	errVoicePresenceStateStale   = errors.New("voice: presence state revision already applied or superseded")
 	errVoicePresenceNoConnection = errors.New("voice: presence update has no matching connection")
+	errVoicePresenceUnobserved   = errors.New("voice: presence update needs a fresh observation of the connection")
 )
 
 // handleVoicePresenceState replaces the caller's mute and deafen controls
@@ -67,7 +68,8 @@ func (s *Server) handleVoicePresenceState(w http.ResponseWriter, r *http.Request
 		writeVoiceNoSession(w)
 		return
 	}
-	owner := s.lk.PresenceOwner(room.RoomName, voiceIdentity(caller.ID), credID)
+	identity := voiceIdentity(caller.ID)
+	owner := s.lk.PresenceOwner(room.RoomName, identity, credID)
 	current, err := s.voice.setPresenceState(ctx, room, caller.ID, owner, state)
 	switch {
 	case errors.Is(err, errVoicePresenceStateStale):
@@ -75,6 +77,18 @@ func (s *Server) handleVoicePresenceState(w http.ResponseWriter, r *http.Request
 			Code: schema.ErrorCodeVoicePresenceStateStale, Message: "voice presence state revision already applied or superseded",
 			CurrentRevision: current,
 		})
+	case errors.Is(err, errVoicePresenceUnobserved):
+		// The SDK can be connected before the next presence pass, especially
+		// on a fast rejoin while the cached participant still has the old SID.
+		// Ask LiveKit whether this exact connection is up. Only the poller
+		// applies controls, so a confirmed connection can retry without a
+		// conflict while the roster catches up.
+		part, found, lookupErr := s.lk.GetParticipant(ctx, room.RoomName, identity)
+		if lookupErr == nil && found && part.SID == state.ParticipantSID && part.Metadata == owner {
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
+		writeVoiceNoSession(w)
 	case err != nil:
 		writeVoiceNoSession(w)
 	default:

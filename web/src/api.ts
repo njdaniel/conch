@@ -3405,9 +3405,12 @@ export async function reportVoicePresenceState(channel: string, state: VoicePres
   if (reply.kind === 'none') return 'retry';
   if (reply.kind !== 'reply') return 'done';
   const { status } = reply.res;
+  // LiveKit confirmed the connection and the presence poller still needs to see it.
+  if (status === 202) return 'retry';
   if (status === 409) {
     const error = await refusal(reply.res);
     // The SDK can finish joining before the poller has observed its local SID.
+    // Older presence-state servers use voice_no_session while waiting.
     if (error?.code === 'voice_no_session') return 'retry';
     const current = error?.current_revision;
     if (error?.code === 'voice_presence_state_stale' && current !== undefined &&

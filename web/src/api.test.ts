@@ -1062,6 +1062,12 @@ describe('answers that are a status alone', () => {
     expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toBe(expected);
   });
 
+  it('retries a presence update while the server waits to observe the connection', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => new Response(null, { status: 202 }));
+    expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toBe('retry');
+  });
+
   it('reads the current revision from a stale presence state conflict', async () => {
     await signedInFrom(window.localStorage, memberToken);
     serve(() => json({ code: 'voice_presence_state_stale', message: 'conflict', current_revision: 42 }, 409));

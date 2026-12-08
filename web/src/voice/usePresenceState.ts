@@ -1,13 +1,14 @@
 import { useEffect, useRef } from 'react';
-import { reportVoicePresenceState } from '../api';
+import { reportVoicePresenceState, type VoicePresenceStateAnswer } from '../api';
 
 const revisionKey = 'conch.voice.presence-revision';
 
 // Send a full replacement on each change, including clearing both controls.
-// Only the latest state is retried. The server orders requests by revision
-// even if an earlier request is still in flight after a timeout.
+// Send one request at a time and only retry the latest state. The server
+// orders requests by revision if an earlier request outlives a timeout.
 export function usePresenceState(channel: string | null, participantSid: string | undefined, muted: boolean, deafened: boolean, acrossReload = false): void {
   const last = useRef<{ sid: string; revision: number } | null>(null);
+  const pending = useRef<Promise<VoicePresenceStateAnswer> | null>(null);
   useEffect(() => {
     if (channel === null || participantSid === undefined) return;
     let prior = last.current?.sid === participantSid ? last.current.revision : 0;
@@ -43,7 +44,15 @@ export function usePresenceState(channel: string | null, participantSid: string 
     let delay = 150;
     const state = { participant_sid: participantSid, ...(muted ? { muted } : {}), ...(deafened ? { deafened } : {}) };
     const send = async () => {
-      const result = await reportVoicePresenceState(channel, { ...state, revision });
+      if (pending.current !== null) {
+        await pending.current;
+        if (!stopped) void send();
+        return;
+      }
+      const request = reportVoicePresenceState(channel, { ...state, revision });
+      pending.current = request;
+      const result = await request;
+      pending.current = null;
       if (stopped) return;
       if (typeof result === 'object' && !rebased) {
         // A restarted renderer can lose the counter while the helper keeps
