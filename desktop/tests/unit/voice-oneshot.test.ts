@@ -475,6 +475,55 @@ describe('save()', () => {
   });
 });
 
+// The computer's keys (issue #2632): the talk key and its device in one run,
+// the adoption of a profile's keys, and nothing the helper says of either in
+// the log.
+describe('the key commands', () => {
+  const DEVICE = '/dev/input/by-id/usb-Example_Keyboard-event-kbd';
+
+  it('saves the talk device and key in one `config set-talk-binding` run, in the directory given', async () => {
+    install({});
+    expect(await oneshot.saveTalkBinding(s.config, DEVICE, '97')).toEqual({ ok: true });
+    expect(seen().map((r) => r.argv)).toEqual([['config', 'set-talk-binding', '--', DEVICE, '97']]);
+    expect(seen()[0]?.env['CONCH_CONFIG_DIR']).toBe(s.config);
+    expect(seen()[0]?.env).not.toHaveProperty('CONCH_TOKEN');
+  });
+
+  it.each([
+    ['/dev/input/event3', '97'],
+    [DEVICE, 'KEY_F13'],
+    [DEVICE, '768'],
+    [DEVICE, '097'],
+  ])('refuses %s %s before anything runs', async (device, code) => {
+    install({});
+    expect(await oneshot.saveTalkBinding(s.config, device, code)).toEqual({ ok: false, error: 'invalid' });
+    expect(spawned).toEqual([]);
+  });
+
+  it('adopts with `config adopt-keys --from <dir>...`: directories only, the key directory as CONCH_CONFIG_DIR', async () => {
+    install({});
+    expect(await oneshot.adoptKeys(s.config, ['/nonexistent/profiles/a', '/nonexistent/profiles/b'])).toEqual({ ok: true });
+    expect(seen().map((r) => r.argv)).toEqual([['config', 'adopt-keys', '--from', '/nonexistent/profiles/a', '--from', '/nonexistent/profiles/b']]);
+    expect(seen()[0]?.env['CONCH_CONFIG_DIR']).toBe(s.config);
+    expect(seen()[0]?.env).not.toHaveProperty('CONCH_TOKEN');
+  });
+
+  it('logs that a key command failed and never what the helper said of it', async () => {
+    const said = `conch-voice: FAKE-KEY-WORDS ${DEVICE} 97\n`;
+    install({ exitCode: 1, stderr: said });
+    expect(await oneshot.saveTalkBinding(s.config, DEVICE, '97')).toEqual({ ok: false, error: 'failed' });
+    expect(await oneshot.adoptKeys(s.config, ['/nonexistent/profiles/a'])).toEqual({ ok: false, error: 'failed' });
+    expect(await oneshot.save(s.config, 'keys.talk', '97')).toEqual({ ok: false, error: 'failed' });
+    expect(await oneshot.save(s.config, 'keys.mute', 'mouse:5')).toEqual({ ok: false, error: 'failed' });
+    const log = logs.join('\n');
+    expect(log).toContain('voice: config set-talk-binding: failed (exit status 1)');
+    expect(log).toContain('voice: config adopt-keys: failed (exit status 1)');
+    expect(log).not.toContain('FAKE-KEY-WORDS');
+    expect(log).not.toContain(DEVICE);
+    expect(ring.lines().join('\n')).not.toContain('FAKE-KEY-WORDS');
+  });
+});
+
 describe('one at a time, and cancel', () => {
   it('refuses a second run while one is in progress, whichever kind, and runs it once the first has ended', async () => {
     install({ stdoutFile: GOOD, hang: true });

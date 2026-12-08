@@ -286,6 +286,8 @@ const fixedVocabulary = [
   'voice: helper 3 exited (code null)',
   'voice: helper 3 exited (SIGKILL)',
   'voice: config set-mute-binding: failed (exit status 101)',
+  'voice: config set-talk-binding: failed (exit status 1)',
+  'voice: config adopt-keys: failed (exit status 1)',
   'voice: config set: unsupported (exit status 2)',
   'voice: devices: not-installed',
   'voice: helper 3 reconnecting: server_unreachable: no detail from the helper',

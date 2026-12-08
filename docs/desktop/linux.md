@@ -111,7 +111,8 @@ conch-desktop
    keyring can keep the sign-in. See [Staying signed in](#staying-signed-in).
 4. To talk with a key, set the talk key in the app's voice settings. The app
    shows the permission it needs and asks first. The package never sets it up
-   for you.
+   for you. The talk key belongs to this computer: set it once and it works
+   on every server you add. See [Push-to-talk](#push-to-talk).
 
 If someone sent you an invite link that starts with `conch://`, click it. The
 app opens, shows the server the link names, and asks you before it does
@@ -296,6 +297,36 @@ fills in the rest.
 The app's own **What works on this desktop** list is the truth for your
 computer.
 
+## Push-to-talk
+
+The app reads your talk key straight from the keyboard or mouse, so it works
+while a game or another app is focused. That needs read access to that one
+input device, which a normal user does not have.
+
+- **One key for the computer.** The talk key, the mute key and the device they
+  are on are kept once for this computer, in
+  `~/.config/conch-desktop/voice.toml`, and used on every server you add. A
+  server's own microphone, speakers and talk mode stay per server. An app
+  upgraded from a release that kept the key per server keeps the first complete
+  Talk binding, starting with the server you are on.
+- **The permission.** In the setup, choose your key, then open **Device access
+  instructions**. It shows a udev rule that gives your user, and only your
+  user, read access to that one device, and the exact commands that add it to
+  `/etc/udev/rules.d/70-conch-voice.rules` and apply it now. You run them
+  yourself; the app runs nothing as root. Pasting them twice adds the rule
+  once, and nothing is reloaded if the rule could not be written. Then choose
+  **Check again** in the setup, and **Save**. If the current voice session
+  already uses that device, it can recover access within a few seconds.
+  Leave and rejoin to use a newly saved binding.
+- **It lasts.** A `setfacl` you run by hand on `/dev/input/event…` lasts only
+  until the device is unplugged or the computer restarts. The rule file is
+  applied by udev every time the device appears, so it survives a reboot.
+- **No in-window fallback.** Without the permission the key does nothing,
+  even while the Conch window is focused: key presses never travel from the
+  window to the voice helper (see
+  [linux-desktop.md §7](../design/linux-desktop.md#7-global-push-to-talk-input)).
+  Use open mic instead until the rule is in place.
+
 ## Troubleshooting
 
 **The app does not start.** On Ubuntu 24.04 the AppArmor profile must be
@@ -310,6 +341,12 @@ support your system.
 
 **No tray icon.** Your desktop may show no tray. Closing the window then quits
 the app. This is expected. Open the app from the menu again.
+
+**Push-to-talk does nothing.** While you are in voice with push-to-talk, the
+voice dock says so when the talk key cannot work: "Push-to-talk isn't set up"
+(with **Set talk key**) or "Push-to-talk can't read your keyboard or mouse"
+(with **Fix**). Either button opens the setup. See
+[Push-to-talk](#push-to-talk).
 
 **Muting does not follow the screen lock.** The app may not be able to tell
 when your screen locks on this desktop. The settings list says so. Mute by hand.

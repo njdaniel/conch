@@ -10,7 +10,8 @@
 //     (access R_OK), and that is all. There is no `open` in the file system
 //     seam below, so that nothing here can;
 //   - nothing is run: no sudo, pkexec, setfacl, usermod or udevadm, and no
-//     shell. The rule is text for the person to read and install;
+//     shell. The rule, and the exact commands that would install it
+//     (installCommands), are text for the person to read and run themselves;
 //   - a rule is made only for a name of the characters udev leaves, as the
 //     helper's own rule is (voice/conch-voice/src/devices.rs fit_for_a_rule,
 //     udev_rule), and is that rule, character for character; it names one
@@ -47,6 +48,26 @@ export const KEY_DEVICE_DISCLOSURE: readonly string[] = [
   'Conch does not install the rule, change any permission or run anything as root. You install it yourself, as root, if you accept that.',
   'Do not widen this to a group that covers every input device on the machine: that would give every program you run access to all of them.',
 ];
+
+// The same steps as exact commands for a terminal, for the person to copy and
+// run themselves (issue #2632): the rule appended to RULES_FILE unless that
+// exact line is already there, then, only if that worked, the rules reloaded
+// and the input devices told again so the rule applies now, with no replug.
+// The lines join into one command (`&& \`), so pasting the block twice adds
+// the rule once, and a failed write reloads nothing. The append starts with a
+// line break of its own: a file whose last line has no newline would
+// otherwise get the rule joined onto that line, and udev skips an empty line.
+// Main never runs them.
+// The rule line is put in single quotes; a line with a single quote in it
+// (none can be: fitForARule) gets no commands.
+export function installCommands(line: string): readonly string[] | null {
+  if (line.includes("'")) return null;
+  return [
+    `{ sudo grep -qsxF -- '${line}' ${RULES_FILE} || printf '\\n%s\\n' '${line}' | sudo tee -a ${RULES_FILE} >/dev/null; } && \\`,
+    'sudo udevadm control --reload && \\',
+    'sudo udevadm trigger --subsystem-match=input --action=change',
+  ];
+}
 
 // What follows installing the rule; the helper's own instructions.
 export const KEY_DEVICE_RELOAD: readonly string[] = [
@@ -102,7 +123,9 @@ function ruleFor(name: string, uid: number | undefined): VoiceKeyDeviceRule | un
   // Root needs none, and an unknown user cannot be named in one.
   if (uid === undefined || uid === 0) return undefined;
   const line = udevRule(name, uid);
-  return line === null ? undefined : { file: RULES_FILE, line, reload: KEY_DEVICE_RELOAD };
+  if (line === null) return undefined;
+  const commands = installCommands(line);
+  return { file: RULES_FILE, line, reload: KEY_DEVICE_RELOAD, ...(commands === null ? {} : { commands }) };
 }
 
 function kindOf(name: string): 'keyboard' | 'mouse' | null {

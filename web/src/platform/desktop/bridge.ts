@@ -576,6 +576,10 @@ export interface VoiceKeyDeviceRule {
   readonly line: string;
   // What to do after: reload, then unplug and replug the device.
   readonly reload: readonly string[];
+  // The same, as exact terminal commands for the person to copy and run
+  // (issue #2632): append the line, reload the rules, re-apply them to the
+  // input devices. Absent when the line cannot be quoted for a shell.
+  readonly commands?: readonly string[];
 }
 
 export interface VoiceKeyDevice {
@@ -603,8 +607,9 @@ export type VoiceTalkBindingRequest =
   | { readonly windowsCode: string; readonly generation: number; readonly binding?: 'mute' };
 
 // Linux mute setup saves the shared device and binding in one operation.
-// Linux talk setup saves the device first. Windows saves only the binding.
-// An omitted binding selects keys.talk. failed identifies a separate write.
+// Linux talk setup saves the device and the key in one operation too (issue
+// #2632). Windows saves only the binding. An omitted binding selects
+// keys.talk. failed names the binding that was not saved.
 export type VoiceTalkBindingResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly error: VoiceOneShotError; readonly failed?: 'device' | 'talk' | 'mute' };
