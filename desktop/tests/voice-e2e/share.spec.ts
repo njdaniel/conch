@@ -9,7 +9,7 @@ import { chromium, expect, test as base, type Browser, type Page } from '@playwr
 import type { Disposable } from '../smoke/conchd.ts';
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { keepConnections, patternPixels, recordScreen, saveMedia, screenStats, watchForProgress, type Samples } from './watcher.ts';
-import { monitorSpeakers, readShareTones, returnTheMicrophone, startMicrophoneTone, startPatternTone } from './echo.ts';
+import { monitorSpeakers, readShareTones, returnTheMicrophone, startMicrophoneInput, startPatternTone } from './echo.ts';
 
 interface Shared {
   readonly desktop: Page;
@@ -189,14 +189,16 @@ test('decoding survives two member joins and leaves and the sharer’s mute togg
       await signIn(third, member);
       await showVoice(third);
       const chip = watcher.locator('#voice-roster').getByText(member.name, { exact: true });
+      const mic = voice(desktop).getByRole('button', { name: /^(Mute|Unmute)$/ });
       for (let turn = 0; turn < 2; turn++) {
         await joinBrowserVoice(third, 'Join voice');
         await expect(chip).toBeVisible();
-        await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Mute', exact: true }));
-        const unmute = voice(desktop).getByRole('button', { name: 'Unmute', exact: true });
-        await expect(unmute).toHaveAttribute('aria-pressed', 'true');
-        await activateDesktopControl(unmute);
-        await expect(voice(desktop).getByRole('button', { name: 'Mute', exact: true })).toHaveAttribute('aria-pressed', 'false');
+        await expect(mic).toBeEnabled();
+        const initiallyMuted = await mic.getAttribute('aria-pressed') === 'true';
+        await activateDesktopControl(mic);
+        await expect(mic, 'the first microphone toggle takes effect').toHaveAttribute('aria-pressed', String(!initiallyMuted));
+        await activateDesktopControl(mic);
+        await expect(mic, 'the second microphone toggle restores the starting state').toHaveAttribute('aria-pressed', String(initiallyMuted));
         await voice(third).getByRole('button', { name: 'Leave voice' }).click();
         await expect(chip).toHaveCount(0);
       }
@@ -215,7 +217,7 @@ test.describe('share audio', () => {
   test('whole-computer share carries its tone and excludes the returned microphone tone', async ({ shared }, info) => {
     test.setTimeout(210_000);
     const { desktop, watcher } = shared;
-    const stopTone = startMicrophoneTone();
+    const microphone = startMicrophoneInput();
     const speakers = monitorSpeakers();
     const patternTone = startPatternTone();
     try {
@@ -233,8 +235,14 @@ test.describe('share audio', () => {
       // received mic track through its RTP sender instead of its local input.
       if (await mode.getAttribute('aria-pressed') !== 'false') await mode.click();
       const talk = voice(watcher).getByRole('button', { name: 'Hold to talk' });
+      await expect(talk).toBeEnabled();
       await talk.focus();
+      await expect(talk).toBeFocused();
       await watcher.keyboard.down('Space');
+      await expect(voice(watcher).getByText('Sending', { exact: true }), 'the browser watcher opens its microphone publication').toBeVisible({ timeout: 10_000 });
+      await expect(voice(desktop).getByText('mic on · open mic', { exact: true }), 'the packaged sharer has an open microphone ready for the tone').toBeVisible();
+      await microphone.playTone();
+      await expect(voice(desktop).getByText('TALKING', { exact: true }), 'the packaged sharer starts sending the microphone tone').toBeVisible({ timeout: 10_000 });
       await returnTheMicrophone(watcher);
       await expect.poll(speakers.amplitude, { timeout: 20_000, message: 'the returned microphone tone plays on the sharer’s PipeWire output' }).toBeGreaterThan(0.002);
       await expect(sharedScreen(watcher).locator('audio')).toHaveJSProperty('muted', false);
@@ -250,7 +258,7 @@ test.describe('share audio', () => {
       expect(tones.micCorrelation, 'peak phase-independent correlation with the microphone tone').toBeLessThan(0.05);
     } finally {
       speakers.stop();
-      stopTone();
+      microphone.stop();
       await patternTone.stop();
       await watcher.keyboard.up('Space');
     }

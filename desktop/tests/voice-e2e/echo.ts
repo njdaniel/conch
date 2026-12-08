@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { closeSync, constants, openSync, writeSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
 import { expect, type Page } from '@playwright/test';
 
 import { needed } from './harness.ts';
@@ -9,14 +10,17 @@ import { needed } from './harness.ts';
 export const microphoneHz = 440;
 export const patternHz = 997;
 
-export function startMicrophoneTone(): () => void {
+export function startMicrophoneInput(): { readonly playTone: () => Promise<void>; readonly stop: () => void } {
   const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
   // Write 10 ms at a time, preserving phase across writes.
   let sample = 0;
+  let playing = false;
   const pcm = Buffer.alloc(480 * 2);
   const timer = setInterval(() => {
-    for (let i = 0; i < 480; i++) {
-      pcm.writeInt16LE(Math.round(22_000 * Math.sin(2 * Math.PI * microphoneHz * (sample + i) / 48_000)), i * 2);
+    if (playing) {
+      for (let i = 0; i < 480; i++) {
+        pcm.writeInt16LE(Math.round(22_000 * Math.sin(2 * Math.PI * microphoneHz * (sample + i) / 48_000)), i * 2);
+      }
     }
     try {
       writeSync(fifo, pcm);
@@ -25,9 +29,17 @@ export function startMicrophoneTone(): () => void {
       if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
     }
   }, 10);
-  return () => {
-    clearInterval(timer);
-    closeSync(fifo);
+  return {
+    playTone: async () => {
+      // After entering open mic the native gate needs to hear quiet for its
+      // 800 ms hang before a fresh onset can open it. Keep feeding silent PCM.
+      await delay(1_200);
+      playing = true;
+    },
+    stop: () => {
+      clearInterval(timer);
+      closeSync(fifo);
+    },
   };
 }
 
@@ -66,17 +78,18 @@ export async function returnTheMicrophone(page: Page): Promise<void> {
     const pcs = (w.voiceTestConnections ?? []).filter((pc) => pc.connectionState === 'connected');
     const element = document.querySelector<HTMLAudioElement>('[aria-label="Shared screen"] audio');
     const share = element?.srcObject instanceof MediaStream ? element.srcObject.getAudioTracks()[0] : undefined;
-    if (share === undefined) return false;
+    if (share === undefined) return 'no share audio track attached to the watcher';
     const audio = pcs.flatMap((pc) => pc.getReceivers()).filter((r) =>
       r.track.kind === 'audio' && !r.track.muted && r.track.id !== share.id);
     const sending = pcs.flatMap((pc) => pc.getSenders()).filter((s) => s.track?.kind === 'audio');
-    if (audio.length !== 1 || sending.length !== 1) return false;
     const received = audio[0]?.track;
     const sender = sending[0];
-    if (received === undefined || sender === undefined) return false;
+    if (received === undefined || sender === undefined || audio.length !== 1 || sending.length !== 1) {
+      return `found ${String(audio.length)} unmuted inbound microphone candidates and ${String(sending.length)} outbound audio senders`;
+    }
     await sender.replaceTrack(received);
-    return true;
-  }), { timeout: 15_000, message: 'the second participant returns the sharer’s microphone track' }).toBe(true);
+    return 'returned';
+  }), { timeout: 15_000, message: 'the second participant returns the sharer’s microphone track' }).toBe('returned');
 }
 
 // Verify that the microphone tone really reached the sharer's playback sink.
