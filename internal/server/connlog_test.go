@@ -92,6 +92,15 @@ func TestSocketCloseReasons(t *testing.T) {
 			cause: func(t *testing.T, _ *setup, conn *websocket.Conn) { _ = conn.Close(websocket.StatusNormalClosure, "") },
 			want:  schema.SocketCloseClient},
 		{name: "client vanishes", path: "/v1/events/ws?channel=alpha",
+			open: func(t *testing.T, s *setup) *websocket.Conn {
+				// The open log precedes the initial roster write. Read the
+				// roster before dropping the idle socket to avoid racing that write.
+				c := dialEvents(t, s.base, "/v1/events/ws?channel=alpha", s.tok)
+				if fr := c.next(); fr.schema != schema.SessionRosterSchemaV1 {
+					t.Fatalf("initial events frame = %s, want roster", fr.schema)
+				}
+				return c.conn
+			},
 			cause: func(t *testing.T, _ *setup, conn *websocket.Conn) { _ = conn.CloseNow() },
 			want:  schema.SocketCloseClient},
 		{name: "server shutdown, messages", path: "/v0/ws?channel=alpha",
