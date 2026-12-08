@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
 import { closeSync, constants, openSync, writeSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { expect, type Page } from '@playwright/test';
 
 import { needed } from './harness.ts';
@@ -26,6 +28,32 @@ export function startMicrophoneTone(): () => void {
   return () => {
     clearInterval(timer);
     closeSync(fifo);
+  };
+}
+
+// Feed the real PipeWire sink independently of Chromium's Web Audio startup.
+export function startPatternTone(): { readonly check: () => void; readonly stop: () => Promise<void> } {
+  const player = spawn('pacat', ['--playback', '--raw', '--device=conch_output', '--format=s16le', '--rate=48000', '--channels=1'], { stdio: ['pipe', 'ignore', 'inherit'] });
+  const second = Buffer.alloc(48_000 * 2);
+  for (let i = 0; i < 48_000; i++) {
+    second.writeInt16LE(Math.round(13_000 * Math.sin(2 * Math.PI * patternHz * i / 48_000)), i * 2);
+  }
+  const pcm = new Readable({ read() { this.push(second); } });
+  let error: Error | undefined;
+  player.on('error', (cause) => { error = cause; });
+  const closed = new Promise<void>((resolve) => { player.once('close', () => { resolve(); }); });
+  const writing = pipeline(pcm, player.stdin).catch((cause: unknown) => {
+    error ??= new Error('Could not write PCM to pacat', { cause });
+  });
+  return {
+    check: () => {
+      if (error !== undefined) throw new Error('Could not play the test tone on conch_output', { cause: error });
+      if (player.exitCode !== null || player.signalCode !== null) throw new Error(`pacat stopped while playing the test tone (${String(player.exitCode ?? player.signalCode)})`);
+    },
+    stop: async () => {
+      player.kill('SIGTERM');
+      await Promise.all([closed, writing]);
+    },
   };
 }
 

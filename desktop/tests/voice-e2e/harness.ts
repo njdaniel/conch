@@ -1,7 +1,7 @@
 // Real packaged Electron, with the regular sign-in, permissions and helper.
 // Playwright's separate headless browser supplies independent watcher/churn
 // accounts, leaving only the sharer and moving pattern on the captured output.
-import { chromium, expect, type Browser, type Page } from '@playwright/test';
+import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
@@ -11,6 +11,15 @@ import { livekitTLS } from './livekit-tls.ts';
 
 export const voice = (page: Page) => page.getByRole('region', { name: 'Voice' });
 export const sharedScreen = (page: Page) => page.getByRole('region', { name: 'Shared screen' });
+
+export async function voiceStep<T>(title: string, run: () => Promise<T>, options?: { timeout: number }): Promise<T> {
+  try {
+    return await test.step(title, run, options);
+  } catch (cause) {
+    // Playwright's step timeout error gives the duration without the step title.
+    throw new Error(title, { cause });
+  }
+}
 
 export function needed(name: string): string {
   const value = process.env[name];
@@ -45,25 +54,18 @@ export async function startServer(): Promise<{ readonly server: Disposable; read
   }
 }
 
-export async function openPattern(frequency: number): Promise<Browser> {
-  const browser = await chromium.launch({
+export async function openPattern(): Promise<Browser> {
+  const browser = await voiceStep('Launch the Wayland pattern browser', () => chromium.launch({
     headless: false,
-    args: ['--ozone-platform=wayland', '--disable-backgrounding-occluded-windows', '--autoplay-policy=no-user-gesture-required'],
-  });
+    args: ['--ozone-platform=wayland', '--disable-backgrounding-occluded-windows'],
+    timeout: 15_000,
+  }));
   try {
-    const page = await browser.newPage({ viewport: null });
-    await page.goto(pathToFileURL(join(import.meta.dirname, 'pattern.html')).href);
-    await expect(page.locator('.pattern')).toBeVisible();
-    await page.evaluate(async (hz) => {
-      const context = new AudioContext();
-      const tone = context.createOscillator();
-      const gain = context.createGain();
-      tone.frequency.value = hz;
-      gain.gain.value = 0.4;
-      tone.connect(gain).connect(context.destination);
-      tone.start();
-      await context.resume();
-    }, frequency);
+    await voiceStep('Open the moving pattern on the Wayland output', async () => {
+      const page = await browser.newPage({ viewport: null });
+      await page.goto(pathToFileURL(join(import.meta.dirname, 'pattern.html')).href);
+      await expect(page.locator('.pattern')).toBeVisible();
+    }, { timeout: 10_000 });
     return browser;
   } catch (error) {
     await browser.close();

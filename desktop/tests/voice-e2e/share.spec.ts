@@ -7,9 +7,9 @@ import { join } from 'node:path';
 import { chromium, expect, test as base, type Browser, type Page } from '@playwright/test';
 
 import type { Disposable } from '../smoke/conchd.ts';
-import { desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, voice } from './harness.ts';
+import { desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, voice, voiceStep } from './harness.ts';
 import { keepConnections, patternPixels, recordScreen, saveMedia, screenStats, watchForProgress, type Samples } from './watcher.ts';
-import { monitorSpeakers, patternHz, readShareTones, returnTheMicrophone, startMicrophoneTone } from './echo.ts';
+import { monitorSpeakers, readShareTones, returnTheMicrophone, startMicrophoneTone, startPatternTone } from './echo.ts';
 
 interface Shared {
   readonly desktop: Page;
@@ -24,7 +24,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
     try { await use(world); } finally { await world.stop(); }
   }, { scope: 'worker', timeout: 180_000 }],
   injectedEcho: [false, { option: true }],
-  shared: async ({ page, world, injectedEcho }, use, info) => {
+  shared: [async ({ page, world, injectedEcho }, use, info) => {
     const samples: Samples = [];
     let pattern: Browser | undefined;
     let app: ReturnType<typeof launchSharer> | undefined;
@@ -32,11 +32,15 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
     let userData: string | undefined;
     let setupFailed = false;
     try {
-      pattern = await openPattern(patternHz);
+      pattern = await openPattern();
       if (injectedEcho) userData = mkdtempSync('/tmp/conch-voice-echo-');
       app = launchSharer(userData);
-      cdp = await chromium.connectOverCDP(await app.cdpUrl());
-      const desktop = await desktopSignIn(cdp, world.server);
+      const cdpUrl = await voiceStep('Wait for the packaged desktop to open DevTools', app.cdpUrl);
+      const desktopBrowser = await voiceStep('Connect to the packaged desktop over CDP', () =>
+        chromium.connectOverCDP(cdpUrl, { timeout: 10_000 }));
+      cdp = desktopBrowser;
+      const desktop = await voiceStep('Sign in to the packaged desktop', () =>
+        desktopSignIn(desktopBrowser, world.server), { timeout: 20_000 });
       if (userData !== undefined) {
         const profiles = join(userData, 'profiles');
         const [profile, ...others] = readdirSync(profiles, { withFileTypes: true }).filter((entry) => entry.isDirectory());
@@ -46,15 +50,19 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
         // share still uses the production PipeWire call-exclusion graph.
         writeFileSync(join(profiles, profile.name, 'voice.toml'), '[audio]\necho_cancellation = false\n', { mode: 0o600 });
       }
-      await page.addInitScript(keepConnections);
-      await page.goto(`${world.server.origin}/app/`);
-      await signIn(page, world.server.other);
-      await showVoice(page);
-      await showVoice(desktop);
-      const joinButton = voice(desktop).getByRole('button', { name: 'Join voice' });
-      await expect(joinButton).toBeEnabled({ timeout: 30_000 });
-      await joinButton.click();
-      await expect(voice(desktop).getByRole('button', { name: 'Share screen' }), 'the native helper connects and the portal can capture').toBeEnabled({ timeout: 30_000 });
+      await voiceStep('Sign in to the browser watcher and open Voice', async () => {
+        await page.addInitScript(keepConnections);
+        await page.goto(`${world.server.origin}/app/`);
+        await signIn(page, world.server.other);
+        await showVoice(page);
+      }, { timeout: 15_000 });
+      await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
+        await showVoice(desktop);
+        const joinButton = voice(desktop).getByRole('button', { name: 'Join voice' });
+        await expect(joinButton, 'the packaged desktop can join voice').toBeEnabled({ timeout: 10_000 });
+        await joinButton.click();
+        await expect(voice(desktop).getByRole('button', { name: 'Share screen' }), 'the native voice join enables the Share screen button').toBeEnabled({ timeout: 20_000 });
+      }, { timeout: 30_000 });
       await use({ desktop, watcher: page, samples, server: world.server });
       if (info.status === 'passed') {
         // Give conchd both leaves before the next test signs in the same
@@ -90,7 +98,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
         }
       }
     }
-  },
+  }, { timeout: 140_000 }],
 });
 
 async function selectWholeComputer(page: Page): Promise<void> {
@@ -108,8 +116,10 @@ async function startWatching({ desktop, watcher }: Shared, sound = false): Promi
   const withSound = share.getByRole('checkbox', { name: 'Share with sound' });
   if (await withSound.isChecked() !== sound) await withSound.click();
   await expect(withSound).toBeChecked({ checked: sound });
-  await share.getByRole('button', { name: 'Share screen' }).click();
-  await expect(share.locator('.sharing-note'), 'Electron completes the real portal capture and publishes the screen').toContainText('Sharing your screen', { timeout: 35_000 });
+  await voiceStep('Click Share screen and wait for the portal capture to publish', async () => {
+    await share.getByRole('button', { name: 'Share screen' }).click({ timeout: 5_000 });
+    await expect(share.locator('.sharing-note'), 'Electron completes the real portal capture and publishes the screen').toContainText('Sharing your screen', { timeout: 35_000 });
+  });
   if (sound) await selectWholeComputer(desktop);
   await watcher.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
   const view = sharedScreen(watcher);
@@ -208,6 +218,7 @@ test.describe('share audio', () => {
     const { desktop, watcher } = shared;
     const stopTone = startMicrophoneTone();
     const speakers = monitorSpeakers();
+    const patternTone = startPatternTone();
     try {
       const options = voice(desktop).getByRole('button', { name: 'Voice options' });
       await options.click();
@@ -228,7 +239,10 @@ test.describe('share audio', () => {
       await returnTheMicrophone(watcher);
       await expect.poll(speakers.amplitude, { timeout: 20_000, message: 'the returned microphone tone plays on the sharer’s PipeWire output' }).toBeGreaterThan(0.002);
       await expect(sharedScreen(watcher).locator('audio')).toHaveJSProperty('muted', false);
-      await expect.poll(async () => (await readShareTones(watcher, 600)).pattern, { timeout: 20_000, message: 'the share audio contains the test window’s tone' }).toBeGreaterThan(0.01);
+      await expect.poll(async () => {
+        patternTone.check();
+        return (await readShareTones(watcher, 600)).pattern;
+      }, { timeout: 20_000, message: 'the share audio contains the playback tone' }).toBeGreaterThan(0.01);
       const tones = await readShareTones(watcher, 6_000);
       const micOnSpeakers = speakers.amplitude();
       await writeFile(info.outputPath('tone-measurement.json'), JSON.stringify({ ...tones, micOnSpeakers }, null, 2));
@@ -238,6 +252,7 @@ test.describe('share audio', () => {
     } finally {
       speakers.stop();
       stopTone();
+      await patternTone.stop();
       await watcher.keyboard.up('Space');
     }
   });
