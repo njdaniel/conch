@@ -445,11 +445,37 @@ jobs:
           ls /usr/lib/llvm-*/lib/libclang.so >/dev/null 2>&1 || missing="$missing libclang"
           if [ -n "$missing" ]; then echo "the self-hosted runner lacks:$missing"; exit 1; fi
 
+      # A test X server for the XWayland key source's integration test
+      # (conch-voice/tests/x11_keys.rs, issue #2657): Xvfb has XInput 2 and
+      # XTEST, through which the test injects Right Ctrl and Mouse 4.
+      - name: test X server package
+        if: runner.environment == 'github-hosted'
+        run: ./scripts/ci-apt.sh install --no-install-recommends xvfb
+
       - name: rust toolchain
         run: ./scripts/voice-toolchain.sh
 
+      # The test reads CONCH_TEST_X11_DISPLAY; in CI (CI=true) a missing one
+      # fails it. This job's own Xvfb, on a display number it picks itself
+      # (-displayfd: free, and written once the server accepts connections),
+      # so a persistent runner's other servers are never used. No TCP.
       - name: rust check
-        run: make rust-check
+        run: |
+          command -v Xvfb >/dev/null || { echo "Xvfb is missing (the XWayland key source test needs it)"; exit 1; }
+          number_file=$(mktemp)
+          Xvfb -displayfd 3 -nolisten tcp 3>"$number_file" &
+          xvfb=$!
+          trap 'kill "$xvfb" 2>/dev/null; rm -f "$number_file"' EXIT
+          for _ in $(seq 100); do
+            [ -s "$number_file" ] && break
+            kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb exited before it was ready"; exit 1; }
+            sleep 0.1
+          done
+          number=$(tr -dc '0-9' < "$number_file")
+          [ -n "$number" ] || { echo "Xvfb did not say its display number"; exit 1; }
+          kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb is not running"; exit 1; }
+          [ -S "/tmp/.X11-unix/X$number" ] || { echo "Xvfb's socket /tmp/.X11-unix/X$number is missing"; exit 1; }
+          CONCH_TEST_X11_DISPLAY=":$number" make rust-check
 
       # release-prep.sh's own tests run on a copy of voice/, so they need the
       # cargo cache rust-check just filled (#2344).

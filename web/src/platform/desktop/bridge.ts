@@ -598,6 +598,10 @@ export type VoiceKeyDevicesResult =
       readonly platform?: 'win32';
       // What a read grant means, to be shown before the rule is.
       readonly disclosure: readonly string[];
+      // Linux: the helper can read the keys through XWayland when the saved
+      // device cannot be opened (issue #2657), so an unreadable device may be
+      // saved and needs no grant. Absent means no.
+      readonly xwayland?: boolean;
     }
   | { readonly ok: false; readonly error: VoiceOneShotError };
 

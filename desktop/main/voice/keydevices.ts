@@ -17,7 +17,11 @@
 //     udev_rule), and is that rule, character for character; it names one
 //     device and one user, reads only, and never sets a group, a mode or
 //     uaccess; the `input` group is never suggested;
-//   - a name that is not fit for a rule is not listed at all, nor saved.
+//   - a name that is not fit for a rule is not listed at all, nor saved;
+//   - whether XWayland can carry the keys (issue #2657) is told from DISPLAY
+//     and an lstat of its local socket: nothing connects to it here. The
+//     helper connects, at join, and only when the saved device cannot be
+//     opened (voice/conch-voice/src/keydev.rs choose).
 import { access, lstat, readdir, readlink } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
 
@@ -99,6 +103,10 @@ export const realKeyDeviceFs: KeyDeviceFs = {
 
 export interface KeyDeviceDeps {
   readonly fs?: KeyDeviceFs;
+  // DISPLAY as the helper will get it, on Linux; undefined when there is none.
+  readonly display?: string | undefined;
+  // Whether path is a Unix socket (an lstat; never connected).
+  readonly isSocket?: (path: string) => Promise<boolean>;
   // The user's id, for the rule; undefined when it is not known.
   readonly uid?: number | undefined;
   readonly byIdDir?: string;
@@ -143,6 +151,34 @@ export function devicePath(name: string, byIdDir: string = BY_ID_DIR): string {
 
 export interface KeyDeviceListing {
   readonly devices: readonly VoiceKeyDevice[];
+  // Whether the helper can read the keys through XWayland when a device
+  // cannot be opened (issue #2657).
+  readonly xwayland: boolean;
+}
+
+export const X11_SOCKET_DIR = '/tmp/.X11-unix';
+
+// A local display: `:N`, `:N.S` or `unix:N`. A remote one (`host:N`, a
+// forwarded ssh display) does not see this computer's keys, and a path form
+// is not XWayland's.
+// No leading zero (but 0 itself), in the number or the screen: X02 is not X2,
+// and the helper refuses the same forms (keys_x11.rs, local_display; #2657 review).
+const LOCAL_DISPLAY = /^(?:unix)?:(0|[1-9]\d{0,3})(?:\.(?:0|[1-9]\d{0,3}))?$/u;
+
+const realIsSocket = (path: string): Promise<boolean> =>
+  lstat(path).then(
+    (st) => st.isSocket(),
+    () => false,
+  );
+
+// xwaylandKeys tells whether display names a local X server whose socket is
+// there: the cheapest honest sign that the helper's XWayland key source will
+// connect. It cannot tell whether the compositor forwards keys while another
+// app is focused; the helper reports what it sees once joined.
+export async function xwaylandKeys(display: string | undefined, isSocket: (path: string) => Promise<boolean> = realIsSocket): Promise<boolean> {
+  const m = display === undefined ? null : display.match(LOCAL_DISPLAY);
+  if (m === null) return false;
+  return isSocket(`${X11_SOCKET_DIR}/X${m[1] ?? ''}`).catch(() => false);
 }
 
 // listKeyDevices lists the candidates. A directory that does not exist is an
@@ -152,11 +188,12 @@ export async function listKeyDevices(deps: KeyDeviceDeps = {}): Promise<KeyDevic
   const byId = deps.byIdDir ?? BY_ID_DIR;
   const inputDir = deps.inputDir ?? INPUT_DIR;
   const newId = deps.newId ?? (() => crypto.randomUUID());
+  const xwayland = await xwaylandKeys(deps.display, deps.isSocket);
   let entries: string[];
   try {
     entries = await fs.readdir(byId);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { devices: [] };
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { devices: [], xwayland };
     throw err;
   }
   const candidates = entries
@@ -173,7 +210,7 @@ export async function listKeyDevices(deps: KeyDeviceDeps = {}): Promise<KeyDevic
     const rule = readable ? undefined : ruleFor(name, deps.uid);
     devices.push({ id: newId(), name, kind, readable, ...(rule === undefined ? {} : { rule }) });
   }
-  return { devices };
+  return { devices, xwayland };
 }
 
 // nodeOf is the event node a by-id link names, or null when the link does not

@@ -7,7 +7,8 @@
 //! (voice sessions, the presence socket); the audio and events of the channel's LiveKit
 //! room; the microphone PipeWire has, or the one `audio.input` names, captured only while a
 //! session that may publish is joined ([`audio`]); the configured keyboard's event device, for the talk, mute and deafen keys and
-//! nothing else ([`keydev`]); and standard input, one command per line, `down`, `up`,
+//! nothing else ([`keydev`]), or on Linux, when that device cannot be opened, the same keys
+//! as XWayland's raw input events on `DISPLAY` (`keys_x11`); and standard input, one command per line, `down`, `up`,
 //! `mute`, `deafen`, `quit`, where the end of input counts as `up`, and then as `quit`
 //! unless a key device is watched. With `talk_mode = "open"` the microphone's own sound
 //! opens the transmit gate instead of the talk key, and `down`, `up` and the talk key do
@@ -100,6 +101,8 @@ pub mod keydev;
 pub mod keys;
 #[cfg(any(windows, test))]
 pub(crate) mod keys_windows;
+#[cfg(target_os = "linux")]
+pub mod keys_x11;
 pub mod lines;
 pub mod livekit;
 pub mod logger;
@@ -319,7 +322,7 @@ pub fn join(
             Some((device, bindings)) => {
                 // With a key device, a client started with no standard input runs on.
                 input::stdin_lines(inputs.clone(), AtEnd::Release);
-                watch_configured_keys(device, bindings, inputs)?;
+                watch_configured_keys(device, bindings, environment.x11_target(), inputs)?;
             }
             None => input::stdin_lines(inputs, AtEnd::Quit),
         }
@@ -601,6 +604,7 @@ pub fn config_adopt_keys(
 fn watch_configured_keys(
     device: std::path::PathBuf,
     bindings: conch_voice_control::KeyBindings,
+    x11: Option<keydev::X11Target>,
     inputs: mpsc::UnboundedSender<session::Input>,
 ) -> Result<(), Error> {
     keydev::spawn(
@@ -608,6 +612,7 @@ fn watch_configured_keys(
         bindings,
         DeviceRule::EventDevice,
         KeyTimings::default(),
+        x11,
         inputs,
     )
     .map_err(Error::Runtime)
@@ -656,7 +661,7 @@ pub fn watch_mute_key(environment: &Environment) -> Result<(), Error> {
         return Ok(());
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
-    watch_configured_keys(device, bindings, tx)?;
+    watch_configured_keys(device, bindings, environment.x11_target(), tx)?;
     let mut out = std::io::stdout().lock();
     while let Some(input) = rx.blocking_recv() {
         if let Input::Key(KeyEvent {
