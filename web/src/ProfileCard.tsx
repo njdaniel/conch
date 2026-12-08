@@ -20,9 +20,10 @@ function present(person: ProfilePerson): person is Entry & IdentityInput {
 // Every value comes from the opening surface; an Entry alone adds its
 // already-held presence. Controlled open state lets a member row move between
 // presence groups without closing the card.
-export function ProfileCard({ id, person, viewer, name: surfaceName, className = '', open, onOpenChange, onDisappear, describedBy }: {
+export function ProfileCard({ id, person, avatar, viewer, name: surfaceName, className = '', open, onOpenChange, onDisappear, describedBy }: {
   readonly id: number;
   readonly person: ProfilePerson | undefined;
+  readonly avatar?: string | null;
   readonly viewer?: number;
   readonly name?: string;
   readonly className?: string;
@@ -161,7 +162,7 @@ export function ProfileCard({ id, person, viewer, name: surfaceName, className =
       {shown ? (
         <div ref={card} id={cardId} role="dialog" aria-modal="false" aria-labelledby={titleId} aria-describedby={describedBy} className="profile-card" onKeyDown={keyDown}>
           <div className="profile-card-person">
-            <Avatar id={id} name={name} />
+            <Avatar id={id} name={name} avatar={avatar} />
             <div>
               <strong id={titleId}>{name}</strong>
               {shownPerson.kind === 'human' || shownPerson.kind === 'agent' ? (
