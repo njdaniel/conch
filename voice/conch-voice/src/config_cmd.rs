@@ -1,6 +1,10 @@
 //! `conch-voice config set` and `config unset`: save the microphone, the speakers, the talk
 //! mode, or the key device and bindings in `voice.toml`, keeping the rest of the file as it
-//! was written (`docs/design/conch-voice.md` §8).
+//! was written (`docs/design/conch-voice.md` §8). For the desktop app's one talk key per
+//! computer (issue #2632), `config set-talk-binding` saves the key device and the talk key in
+//! one replacement, as `config set-mute-binding` does the mute key, and `config adopt-keys`
+//! writes the `[keys]` an earlier release kept in a profile's own `voice.toml` into the
+//! computer's, once.
 //!
 //! Input: the key, `audio.input`, `audio.output`, `audio.talk_mode`, `keys.device`,
 //! `keys.talk`, `keys.mute` or `keys.deafen`; a device name, a talk mode, an event device
@@ -27,7 +31,7 @@
 //!   checks its own result: the same configuration but for the one field, and the same
 //!   bytes but for the one value.
 //! - The new text goes to a new file in the same directory, created exclusively, written
-//!   and synced, with the old file's mode (0600 for a new file) on Unix; a rename puts it in
+//!   and synced, with the old file's mode (0600 for a new file or a key save) on Unix; a rename puts it in
 //!   `voice.toml`'s place, and the directory is synced where it can be. A reader sees the
 //!   old file or the new one, never half of either. On Windows a rename that the system
 //!   refuses (the file is read-only, or another handle is open on it without share-delete)
@@ -50,7 +54,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use conch_voice_api::default_config_dir;
 use conch_voice_control::{
-    AudioKey, Config, KeysKey, set_audio_value, set_keys_value, unset_keys_value,
+    AudioKey, Config, KeyCode, KeysConfig, KeysKey, WindowsBinding, set_audio_value,
+    set_keys_value, unset_keys_value,
 };
 
 use crate::cli::Environment;
@@ -64,36 +69,8 @@ pub const FILE_NAME: &str = "voice.toml";
 #[cfg(unix)]
 pub const NEW_FILE_MODE: u32 = 0o600;
 
-/// `O_NONBLOCK` on Linux and Android. std has no name for it and `libc` is not a dependency
-/// here; on a regular file it changes nothing.
-#[cfg(any(target_os = "linux", target_os = "android"))]
-const O_NONBLOCK: i32 = 0o4000;
-
-/// `O_NONBLOCK` on the systems that share the BSD value.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-))]
-const O_NONBLOCK: i32 = 0x0004;
-
-// Any other Unix has a value this file does not know, and a wrong one would open a file
-// with the wrong flags: say so at build time.
-#[cfg(not(any(
-    not(unix),
-    target_os = "linux",
-    target_os = "android",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "netbsd",
-    target_os = "openbsd",
-    target_os = "dragonfly"
-)))]
-compile_error!("config_cmd.rs: O_NONBLOCK is not known for this Unix target");
+/// Bound config reads even if the file grows after opening.
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// `FILE_ATTRIBUTE_READONLY`: `winnt.h`, 0x1. Hand-defined, as in `conch-voice-api`.
 #[cfg(windows)]
@@ -150,6 +127,7 @@ pub(crate) fn set_mute_binding(
 ) -> Result<(), Error> {
     save_with(
         &config_dir(environment)?,
+        SaveMode::Private,
         &|old, name| {
             let keys = Config::parse(old, name)?.keys;
             // A mute save must not retarget an existing push-to-talk binding.
@@ -169,6 +147,114 @@ pub(crate) fn set_mute_binding(
     )
 }
 
+/// Saves the Linux talk binding and its device in one replacement of `voice.toml` (issue
+/// #2632), so that a helper starting meanwhile reads the binding from before the save or
+/// the one after it, and never the new device with the old key. The talk key decides the
+/// device: a mute or deafen key already bound stays as written and is read on the new one.
+pub(crate) fn set_talk_binding(
+    environment: &Environment,
+    device: &str,
+    value: &str,
+) -> Result<(), Error> {
+    let refused = |_| Error::TalkBindingNotSaved;
+    save_with(
+        &config_dir(environment).map_err(refused)?,
+        SaveMode::Private,
+        &|old, name| {
+            let with_device = set_keys_value(old, name, KeysKey::Device, device)?;
+            Ok(set_keys_value(&with_device, name, KeysKey::Talk, value)?)
+        },
+        &mut || {},
+    )
+    .map_err(refused)
+}
+
+/// `config adopt-keys`: the one-time move to one `[keys]` per computer (issue #2632). The
+/// configuration directory is the computer's; `from` are the directories an earlier release
+/// kept `[keys]` in, one for each profile, in the profiles' order.
+///
+/// A `voice.toml` already in the directory with anything in it keeps its contents, and nothing
+/// in `from` is read: the keys were adopted, or set, before. If group or others can read the
+/// file on Unix, adoption rewrites it with mode 0600. With no existing contents, the `[keys]`
+/// of the first of `from` with a complete Talk binding are written to a new, private `voice.toml`.
+/// Missing, incomplete and refused profile files are skipped. If no source qualifies,
+/// nothing is written.
+///
+/// # Errors
+///
+/// [`Error::KeysNotAdopted`], in fixed words: a refused file's error could repeat a key.
+pub(crate) fn adopt_keys(environment: &Environment, from: &[PathBuf]) -> Result<(), Error> {
+    let dir = config_dir(environment).map_err(|_| Error::KeysNotAdopted)?;
+    adopt_keys_in(&dir, from).map_err(|_| Error::KeysNotAdopted)
+}
+
+/// [`adopt_keys`] in `dir`, with the errors as they are.
+fn adopt_keys_in(dir: &Path, from: &[PathBuf]) -> Result<(), Error> {
+    save_with(
+        dir,
+        SaveMode::Adopt,
+        &|old, _| {
+            if !old.is_empty() {
+                return Ok(old.to_owned());
+            }
+            for source in from {
+                let Ok(Config { keys, .. }) = read_private_config(source) else {
+                    continue;
+                };
+                // As `config set` on Windows: a key in Linux's form is not written.
+                if keys.talk.is_none()
+                    || if cfg!(windows) {
+                        conch_voice_control::require_windows_keys(&keys, FILE_NAME).is_err()
+                    } else {
+                        keys.device.as_deref().is_none_or(str::is_empty)
+                    }
+                {
+                    continue;
+                }
+                return adopted_keys_text(keys);
+            }
+            Ok(String::new())
+        },
+        &mut || {},
+    )
+}
+
+fn adopted_keys_text(keys: KeysConfig) -> Result<String, Error> {
+    use std::fmt::Write as _;
+
+    let mut text = String::from("[keys]\n");
+    for (key, value) in [
+        ("device", keys.device),
+        ("talk", keys.talk.map(canonical)),
+        ("mute", keys.mute.map(canonical)),
+        ("deafen", keys.deafen.map(canonical)),
+    ] {
+        if let Some(value) = value {
+            // JSON strings use the TOML basic-string escapes. TOML also requires escaping DEL.
+            // This preserves paths that the reader accepts but the interactive setter refuses.
+            let quoted = serde_json::to_string(&value)
+                .map_err(|_| Error::KeysNotAdopted)?
+                .replace('\u{7f}', "\\u007F");
+            writeln!(text, "{key} = {quoted}").map_err(|_| Error::KeysNotAdopted)?;
+        }
+    }
+    Ok(text)
+}
+
+/// A binding as `config set` takes it, whatever spelling the file it was read from used:
+/// the decimal code of an evdev key (`KEY_RIGHTCTRL` is `97`), or a Windows binding in its
+/// grammar.
+fn canonical(code: KeyCode) -> String {
+    match code.windows_binding() {
+        Some(WindowsBinding::Scan(scan)) if scan & 0xFF00 == 0xE000 => {
+            format!("sc:0xE0,0x{:02X}", scan & 0x00FF)
+        }
+        Some(WindowsBinding::Scan(scan)) => format!("sc:0x{scan:02X}"),
+        Some(WindowsBinding::Mouse(button)) => format!("mouse:{button}"),
+        None => code.code().to_string(),
+    }
+}
+
 fn config_dir(environment: &Environment) -> Result<PathBuf, Error> {
     default_config_dir(
         environment.conch_config_dir.as_deref(),
@@ -177,6 +263,70 @@ fn config_dir(environment: &Environment) -> Result<PathBuf, Error> {
         environment.appdata.as_deref(),
     )?
     .ok_or(Error::NoConfigDir)
+}
+
+/// Read the desktop's bindings or a legacy profile from a checked file handle.
+/// A missing directory or file is equivalent to an empty configuration.
+pub(crate) fn read_private_config(dir: &Path) -> Result<Config, Error> {
+    // A trailing slash or `/.` must not make the OS follow a linked directory.
+    let dir: PathBuf = dir.components().collect();
+    let file = match open_private_config(&dir) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(_) => return Err(Error::PrivateConfig),
+    };
+    let text = read_bounded(file).map_err(|_| Error::PrivateConfig)?;
+    Config::parse(&text, FILE_NAME).map_err(|_| Error::PrivateConfig)
+}
+
+#[cfg(unix)]
+fn open_private_config(dir: &Path) -> io::Result<File> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+
+    let directory = File::from(open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let uid = rustix::process::geteuid().as_raw();
+    let meta = directory.metadata()?;
+    if meta.uid() != uid || meta.mode() & 0o022 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let file = File::from(openat(
+        &directory,
+        FILE_NAME,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_private_config(dir: &Path) -> io::Result<File> {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let meta = fs::symlink_metadata(dir)?;
+    if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    match conch_voice_api::open_unfollowed(&dir.join(FILE_NAME))? {
+        conch_voice_api::Unfollowed::File(file, _) => Ok(file),
+        _ => Err(io::ErrorKind::PermissionDenied.into()),
+    }
+}
+
+fn read_bounded(file: File) -> io::Result<String> {
+    let mut text = String::new();
+    let mut input = file.take(MAX_CONFIG_BYTES + 1);
+    input.read_to_string(&mut text)?;
+    if input.limit() == 0 {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(text)
 }
 
 /// Sets `key` to `value` in `voice.toml` in `dir`, as [`set`] does. `before_rename` is
@@ -202,6 +352,7 @@ pub(crate) fn save(
 ) -> Result<(), Error> {
     save_with(
         dir,
+        SaveMode::Preserve,
         &|old, name| set_audio_value(old, name, key, value).map_err(Error::from),
         before_rename,
     )
@@ -216,6 +367,7 @@ pub(crate) fn save_keys(
 ) -> Result<(), Error> {
     save_with(
         dir,
+        SaveMode::Preserve,
         &|old, name| set_keys_value(old, name, key, value).map_err(Error::from),
         before_rename,
     )
@@ -229,19 +381,34 @@ pub(crate) fn unset_keys_in(
 ) -> Result<(), Error> {
     save_with(
         dir,
+        SaveMode::Preserve,
         &|old, name| unset_keys_value(old, name, key).map_err(Error::from),
         before_rename,
     )
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SaveMode {
+    Preserve,
+    Private,
+    Adopt,
 }
 
 /// The save every command shares: `edit` turns the file's text (and the name to call it in
 /// errors) into the new text.
 fn save_with(
     dir: &Path,
+    save_mode: SaveMode,
     edit: &dyn Fn(&str, &str) -> Result<String, Error>,
     before_rename: &mut dyn FnMut(),
 ) -> Result<(), Error> {
-    match fs::metadata(dir) {
+    let private = save_mode != SaveMode::Preserve;
+    let meta = if private {
+        fs::symlink_metadata(dir)
+    } else {
+        fs::metadata(dir)
+    };
+    match meta {
         Ok(meta) if meta.is_dir() => {}
         Ok(_) => return Err(Error::NoConfigDir),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(Error::NoConfigDir),
@@ -253,14 +420,22 @@ fn save_with(
         }
     }
     let path = dir.join(FILE_NAME);
-    let before = Snapshot::take(&path)?;
+    let before = Snapshot::take(&path, private)?;
     let old = before.as_ref().map_or("", |before| before.text.as_str());
     // Named as `read_config` names it, so an error reads the same from either.
     let name = format!("{path:?}");
     Config::parse(old, &name).map_err(Error::ConfigToFix)?;
     let new = edit(old, &name)?;
+    let unchanged = new == old;
+    #[cfg(unix)]
+    let unchanged = unchanged
+        && !(save_mode == SaveMode::Adopt
+            && !old.is_empty()
+            && before
+                .as_ref()
+                .is_some_and(|before| before.mode & 0o044 != 0));
     // Nothing to change: the file is not touched, and a missing one is not created.
-    if new == old {
+    if unchanged {
         return Ok(());
     }
 
@@ -271,9 +446,13 @@ fn save_with(
     // Never more open than the file it replaces: its mode without group or other write,
     // which the snapshot has already refused, taken off again all the same.
     #[cfg(unix)]
-    let mode = before
-        .as_ref()
-        .map_or(NEW_FILE_MODE, |before| before.mode & !0o022);
+    let mode = if private {
+        NEW_FILE_MODE
+    } else {
+        before
+            .as_ref()
+            .map_or(NEW_FILE_MODE, |before| before.mode & !0o022)
+    };
     // A read-only file is refused here, before anything is written: whether a rename may
     // replace one is the system's rule, and the answer is the same everywhere.
     #[cfg(windows)]
@@ -296,7 +475,7 @@ fn save_with(
     temporary.file.sync_all().map_err(write)?;
 
     before_rename();
-    if Snapshot::take(&path)? != before {
+    if Snapshot::take(&path, private)? != before {
         return Err(Error::ConfigChanged { path });
     }
     fs::rename(&temporary.path, &path).map_err(write)?;
@@ -330,7 +509,7 @@ struct Snapshot {
 impl Snapshot {
     /// Reads the file at `path`, or `None` if there is none. Refuses what `save` documents,
     /// looking before it opens.
-    fn take(path: &Path) -> Result<Option<Self>, Error> {
+    fn take(path: &Path, _private: bool) -> Result<Option<Self>, Error> {
         let read = |source| Error::ConfigRead {
             path: path.to_owned(),
             source,
@@ -352,6 +531,8 @@ impl Snapshot {
         }
         #[cfg(unix)]
         {
+            use rustix::fs::{Mode, OFlags, open};
+
             let mode = meta.mode() & 0o777;
             if mode & 0o022 != 0 {
                 return Err(Error::ConfigWritable {
@@ -362,11 +543,14 @@ impl Snapshot {
             // Opened without waiting: a FIFO put in the file's place since it was looked at
             // would otherwise block the open until something writes to it. The check below
             // then refuses it as a change.
-            let mut file = OpenOptions::new()
-                .read(true)
-                .custom_flags(O_NONBLOCK)
-                .open(path)
-                .map_err(read)?;
+            let file = File::from(
+                open(
+                    path,
+                    OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .map_err(|error| read(error.into()))?,
+            );
             // What was opened must be what was looked at: a link or another file put in its
             // place between the two is a change.
             let opened = file.metadata().map_err(read)?;
@@ -375,8 +559,10 @@ impl Snapshot {
                     path: path.to_owned(),
                 });
             }
-            let mut text = String::new();
-            file.read_to_string(&mut text).map_err(read)?;
+            if _private && opened.uid() != rustix::process::geteuid().as_raw() {
+                return Err(Error::PrivateConfig);
+            }
+            let text = read_bounded(file).map_err(read)?;
             Ok(Some(Self {
                 text,
                 mode,
@@ -391,7 +577,7 @@ impl Snapshot {
             // looked at is a change. Named pipes cannot be planted in a user directory, so
             // there is no FIFO to wait on and no `O_NONBLOCK` to port.
             // The size and attributes are the opened handle's own, not the look's.
-            let (mut file, opened) = match conch_voice_api::open_unfollowed(path).map_err(read)? {
+            let (file, opened) = match conch_voice_api::open_unfollowed(path).map_err(read)? {
                 conch_voice_api::Unfollowed::File(file, opened) => (file, opened),
                 // A link put in the file's place since it was looked at: refused as the
                 // look refuses one.
@@ -406,8 +592,7 @@ impl Snapshot {
                     });
                 }
             };
-            let mut text = String::new();
-            file.read_to_string(&mut text).map_err(read)?;
+            let text = read_bounded(file).map_err(read)?;
             Ok(Some(Self {
                 text,
                 size: opened.file_size(),
@@ -480,6 +665,7 @@ mod tests {
     use conch_voice_control::TalkMode;
 
     use super::*;
+    use crate::cli::read_config;
 
     const FAKE_LOGIN: &str = "conch_FAKE_login_token_do_not_print";
     const CREDENTIALS: &str =
@@ -544,6 +730,280 @@ mod tests {
         write(&path, original, 0o600);
         assert!(set_mute_binding(&environment, "/dev/input/by-id/new-event-kbd", "30").is_err());
         assert_eq!(fs::read_to_string(path).unwrap(), original);
+    }
+
+    /// #2632: the talk key and its device are one replacement of the file, so nothing that
+    /// reads it meanwhile sees the new device with the old key, and a refused key leaves
+    /// the device as it was.
+    #[test]
+    fn talk_binding_save_writes_the_device_and_the_key_together_or_neither() {
+        const NEW: &str = "/dev/input/by-id/usb-FAKE_Keyboard-event-kbd";
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        let environment = Environment {
+            conch_config_dir: Some(dir.path().as_os_str().to_owned()),
+            ..Environment::default()
+        };
+        // No file: created private, with the table alone.
+        set_talk_binding(&environment, NEW, "97").unwrap();
+        assert_eq!(mode(&path), NEW_FILE_MODE);
+        assert_eq!(names(dir.path()), [FILE_NAME]);
+        let keys = read_config(&path).unwrap().keys;
+        assert_eq!(keys.device.as_deref(), Some(NEW));
+        assert_eq!(keys.talk.map(KeyCode::code), Some(97));
+        assert_eq!((keys.mute, keys.deafen), (None, None));
+
+        // A file with keys: the device and the talk key change, the rest stays as written.
+        let original = "[keys]\ndevice = \"/dev/input/by-id/old-event-kbd\" # keep\ntalk = \"KEY_F13\"\nmute = 30\n";
+        write(&path, original, 0o600);
+        // The mute key's own code, and a file in a form that is not edited: refused whole.
+        assert!(set_talk_binding(&environment, NEW, "30").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let inline = "keys = { device = \"/dev/input/by-id/old-event-kbd\", talk = \"KEY_F13\" }\n";
+        write(&path, inline, 0o600);
+        assert!(set_talk_binding(&environment, NEW, "97").is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), inline);
+
+        write(&path, original, 0o644);
+        set_talk_binding(&environment, NEW, "97").unwrap();
+        assert_eq!(mode(&path), NEW_FILE_MODE);
+        let keys = read_config(&path).unwrap().keys;
+        assert_eq!(keys.device.as_deref(), Some(NEW));
+        assert_eq!(keys.talk.map(KeyCode::code), Some(97));
+        assert_eq!(keys.mute.map(KeyCode::code), Some(30));
+        assert!(fs::read_to_string(&path).unwrap().contains(" # keep"));
+        assert_eq!(names(dir.path()), [FILE_NAME]);
+    }
+
+    /// The profiles of the adoption tests: directories `a`, `b`, ... under one root, each
+    /// with the `voice.toml` given (`None` for no file).
+    fn profiles(root: &Path, files: &[Option<&str>]) -> Vec<PathBuf> {
+        files
+            .iter()
+            .zip('a'..)
+            .map(|(text, name)| {
+                let dir = root.join(name.to_string());
+                fs::create_dir(&dir).unwrap();
+                fs::set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
+                if let Some(text) = text {
+                    write(&dir.join(FILE_NAME), text, 0o600);
+                }
+                dir
+            })
+            .collect()
+    }
+
+    fn computer(dir: &Path) -> Environment {
+        Environment {
+            conch_config_dir: Some(dir.as_os_str().to_owned()),
+            ..Environment::default()
+        }
+    }
+
+    /// #2632: the first profile with keys gives the computer its own, read as this program
+    /// reads them (a name, an inline table, a device path with a space in it) and written
+    /// as `config set` writes them; nothing else of that profile's file comes with them.
+    #[test]
+    fn adopt_keys_writes_the_first_profiles_keys_as_the_computers() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let from = profiles(
+            root.path(),
+            &[
+                None,
+                Some("server = \"http://127.0.0.1:9\"\n\n[audio]\ninput = \"x\"\n"),
+                Some(
+                    "server = \"http://127.0.0.1:9\"\nkeys = { device = \"/dev/input/by-id/FAKE Keyboard-event-kbd\", talk = \"KEY_RIGHTCTRL\", mute = 276 }\n\n[audio]\ninput = \"x\"\n",
+                ),
+                Some(KEYS_FILE),
+            ],
+        );
+        adopt_keys(&computer(dir.path()), &from).unwrap();
+        let path = dir.path().join(FILE_NAME);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[keys]\ndevice = \"/dev/input/by-id/FAKE Keyboard-event-kbd\"\ntalk = \"97\"\nmute = \"276\"\n"
+        );
+        assert_eq!(
+            read_config(&path).unwrap().keys,
+            read_config(&from[2].join(FILE_NAME)).unwrap().keys
+        );
+        assert_eq!(mode(&path), NEW_FILE_MODE);
+        assert_eq!(names(dir.path()), [FILE_NAME]);
+        // The profiles are as they were.
+        assert_eq!(names(&from[0]), [] as [&str; 0]);
+        assert_eq!(
+            fs::read_to_string(from[3].join(FILE_NAME)).unwrap(),
+            KEYS_FILE
+        );
+    }
+
+    /// Once the computer has a `voice.toml`, adopted or saved by the setup, nothing is
+    /// adopted again and no profile is read: not another profile's keys, and not an error
+    /// for a profile whose file is refused.
+    #[test]
+    fn adopt_keys_leaves_a_computer_that_has_a_voice_toml_as_it_is() {
+        let root = tempfile::tempdir().unwrap();
+        let from = profiles(root.path(), &[Some("this is [not toml"), Some(KEYS_FILE)]);
+        for existing in ["[keys]\ntalk = \"58\"\n", "[keys]\n", "# nothing yet\n"] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(FILE_NAME);
+            write(&path, existing, 0o600);
+            adopt_keys(&computer(dir.path()), &from).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), existing);
+            assert_eq!(names(dir.path()), [FILE_NAME]);
+        }
+    }
+
+    #[test]
+    fn adopt_keys_makes_existing_group_or_other_readable_keys_private() {
+        let root = tempfile::tempdir().unwrap();
+        let from = profiles(root.path(), &[Some(KEYS_FILE)]);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(FILE_NAME);
+        for readable in [0o640, 0o644] {
+            write(&path, KEPT, readable);
+            adopt_keys(&computer(dir.path()), &from).unwrap();
+            assert_eq!(fs::read_to_string(&path).unwrap(), KEPT);
+            assert_eq!(mode(&path), NEW_FILE_MODE);
+            assert_eq!(names(dir.path()), [FILE_NAME]);
+        }
+
+        write(&path, KEPT, 0o664);
+        assert!(matches!(
+            adopt_keys(&computer(dir.path()), &from),
+            Err(Error::KeysNotAdopted)
+        ));
+        assert_eq!(fs::read_to_string(&path).unwrap(), KEPT);
+        assert_eq!(mode(&path), 0o664);
+    }
+
+    /// With no keys in any profile, and with no profile at all, nothing is written: there
+    /// is no file to say "none", so a later run looks again.
+    #[test]
+    fn adopt_keys_writes_nothing_when_no_profile_has_keys() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let from = profiles(
+            root.path(),
+            &[None, Some(""), Some("[audio]\ninput = \"x\"\n")],
+        );
+        adopt_keys(&computer(dir.path()), &from).unwrap();
+        adopt_keys(&computer(dir.path()), &[]).unwrap();
+        // A directory that is not there has no `voice.toml` either.
+        adopt_keys(&computer(dir.path()), &[root.path().join("gone")]).unwrap();
+        assert_eq!(names(dir.path()), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn adopt_keys_skips_incomplete_and_refused_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let from = profiles(
+            root.path(),
+            &[
+                Some("[keys]\ndevice = \"/dev/input/event1\"\n"),
+                Some("[keys]\ndevice = \"/dev/input/event2\"\nmute = 30\n"),
+                Some("[keys]\ntalk = 97\n"),
+                Some("[keys]\ntalk = \"KEY_FAKE_SECRET\"\n"),
+                Some(KEYS_FILE),
+            ],
+        );
+        // Each candidate is checked independently against the later complete binding.
+        for candidate in &from[..4] {
+            let dir = tempfile::tempdir().unwrap();
+            adopt_keys(&computer(dir.path()), &[candidate.clone(), from[4].clone()]).unwrap();
+            assert_eq!(
+                read_config(&dir.path().join(FILE_NAME)).unwrap().keys,
+                read_config(&from[4].join(FILE_NAME)).unwrap().keys
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        adopt_keys(&computer(dir.path()), &from[..4]).unwrap();
+        assert!(!dir.path().join(FILE_NAME).exists());
+    }
+
+    #[test]
+    fn adoption_preserves_helper_readable_paths_and_replaces_an_empty_file_privately() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let legacy = r#"[keys]
+device = '/dev/input/by-id/FAKE\x" Keyboard'
+talk = 97
+"#;
+        let from = profiles(root.path(), &[Some(legacy), Some(KEYS_FILE)]);
+        let path = dir.path().join(FILE_NAME);
+        write(&path, "", 0o644);
+        adopt_keys(&computer(dir.path()), &from).unwrap();
+        assert_eq!(mode(&path), NEW_FILE_MODE);
+        assert_eq!(
+            read_config(&path).unwrap().keys,
+            Config::parse(legacy, FILE_NAME).unwrap().keys
+        );
+    }
+
+    #[test]
+    fn private_reads_refuse_public_files_links_and_oversized_files() {
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let from = profiles(
+            root.path(),
+            &[Some(KEYS_FILE), Some(KEYS_FILE), Some(KEYS_FILE)],
+        );
+        fs::set_permissions(from[0].join(FILE_NAME), Permissions::from_mode(0o644)).unwrap();
+        let linked = root.path().join("linked-profile");
+        symlink(&from[2], &linked).unwrap();
+        let file_link = root.path().join("linked-file");
+        fs::create_dir(&file_link).unwrap();
+        fs::set_permissions(&file_link, Permissions::from_mode(0o700)).unwrap();
+        symlink(from[2].join(FILE_NAME), file_link.join(FILE_NAME)).unwrap();
+        let large = from[1].join(FILE_NAME);
+        OpenOptions::new()
+            .write(true)
+            .open(large)
+            .unwrap()
+            .set_len(MAX_CONFIG_BYTES + 1)
+            .unwrap();
+
+        let computer_dir = tempfile::tempdir().unwrap();
+        let refused = [
+            from[0].clone(),
+            from[1].clone(),
+            linked.join("."),
+            linked,
+            file_link,
+        ];
+        for dir in &refused {
+            assert!(matches!(
+                read_private_config(dir),
+                Err(Error::PrivateConfig)
+            ));
+        }
+        adopt_keys(&computer(computer_dir.path()), &refused).unwrap();
+        assert!(!computer_dir.path().join(FILE_NAME).exists());
+
+        // The computer's own directory missing: nothing to write to.
+        assert!(matches!(
+            adopt_keys(&computer(&root.path().join("gone")), &from),
+            Err(Error::KeysNotAdopted)
+        ));
+    }
+
+    #[test]
+    fn canonical_gives_a_code_or_the_windows_grammar() {
+        let code = |s: &str| s.parse::<KeyCode>().unwrap();
+        assert_eq!(canonical(code("KEY_RIGHTCTRL")), "97");
+        assert_eq!(canonical(code("275")), "275");
+        for (written, canon) in [
+            ("sc:0x29", "sc:0x29"),
+            ("sc:0xe0,0x1d", "sc:0xE0,0x1D"),
+            ("mouse:4", "mouse:4"),
+        ] {
+            assert_eq!(
+                canonical(conch_voice_control::parse_windows_binding(written).unwrap()),
+                canon
+            );
+        }
     }
 
     #[test]
@@ -1180,6 +1640,7 @@ mod windows_tests {
     use std::panic::{AssertUnwindSafe, catch_unwind};
 
     use super::*;
+    use crate::cli::read_config;
 
     const KEPT: &str = "# mine\nserver = \"http://127.0.0.1:8080\" # here\n\n[audio]\n# the headset\ninput = \"old\" # by hand\nrelease_tail_ms = 150\n";
     /// `FILE_SHARE_READ`: another handle that allows others to read and nothing else, so the
@@ -1271,6 +1732,40 @@ mod windows_tests {
         let config = crate::cli::read_config(&path).unwrap();
         assert_eq!(config.audio.input.as_deref(), Some("new"));
         assert_eq!(config.server.as_deref(), Some("http://127.0.0.1:8080"));
+    }
+
+    #[test]
+    fn adopt_keys_writes_a_profiles_windows_bindings_as_the_computers() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let environment = Environment {
+            conch_config_dir: Some(dir.path().as_os_str().to_owned()),
+            ..Environment::default()
+        };
+        let none = root.path().join("a");
+        let profile = root.path().join("b");
+        fs::create_dir(&none).unwrap();
+        fs::create_dir(&profile).unwrap();
+        fs::write(
+            profile.join(FILE_NAME),
+            "[keys]\ntalk = \"mouse:4\" # talk\nmute = \"sc:0xe0,0x1d\"\n\n[audio]\ninput = \"x\"\n",
+        )
+        .unwrap();
+        adopt_keys(&environment, &[none, profile.clone()]).unwrap();
+        let path = dir.path().join(FILE_NAME);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "[keys]\ntalk = \"mouse:4\"\nmute = \"sc:0xE0,0x1D\"\n"
+        );
+        assert_eq!(
+            read_config(&path).unwrap().keys,
+            read_config(&profile.join(FILE_NAME)).unwrap().keys
+        );
+        assert_eq!(names(dir.path()), [FILE_NAME]);
+        // A second run changes nothing.
+        fs::write(profile.join(FILE_NAME), "[keys]\ntalk = \"mouse:5\"\n").unwrap();
+        adopt_keys(&environment, &[profile]).unwrap();
+        assert!(fs::read_to_string(&path).unwrap().contains("mouse:4"));
     }
 
     #[test]

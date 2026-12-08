@@ -99,6 +99,9 @@ pub struct ManagedSetup {
     pub start_timeout: Duration,
     /// Start the helper with `--no-mute-key` (#1631).
     pub no_mute_key: bool,
+    /// Start the helper with `--keys-dir` (#2632), as the desktop app does: a directory of
+    /// its own, with this text as its `voice.toml`, or with no `voice.toml` for `Some(None)`.
+    pub keys_dir: Option<Option<String>>,
     /// Start the helper with `--echo-cancellation-default` (#186), as the desktop app does.
     pub echo_cancellation_default: bool,
     /// Microphones and speakers opened by name, as the test arranges them; `None` for the
@@ -123,6 +126,7 @@ impl Default for ManagedSetup {
             keyboard_unplugged: false,
             start_timeout: Duration::from_secs(10),
             no_mute_key: false,
+            keys_dir: None,
             echo_cancellation_default: false,
             world: None,
             share: None,
@@ -374,6 +378,7 @@ pub struct ManagedRig {
     task: Option<JoinHandle<Result<(), Error>>>,
     /// Holds the configuration directory and the pipe for as long as the rig lives.
     _dir: tempfile::TempDir,
+    _keys_dir: Option<tempfile::TempDir>,
     #[cfg(unix)]
     pipe: Pipe,
     /// Windows: the name of the key device's pipe.
@@ -420,6 +425,19 @@ impl ManagedRig {
             #[cfg(unix)]
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+        let keys_dir = setup.keys_dir.as_ref().map(|text| {
+            let keys_dir = tempfile::tempdir().unwrap();
+            #[cfg(unix)]
+            std::fs::set_permissions(keys_dir.path(), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            if let Some(text) = text {
+                let path = keys_dir.path().join("voice.toml");
+                std::fs::write(&path, text).unwrap();
+                #[cfg(unix)]
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            keys_dir
+        });
         let token =
             matches!(setup.login, Login::Env | Login::Both).then(|| Secret::new(FAKE_LOGIN));
         let environment = Environment {
@@ -533,6 +551,7 @@ impl ManagedRig {
             share_audio_owner: ShareAudioOwner::Helper,
             transmit_ceiling_secs: None,
             no_mute_key: setup.no_mute_key,
+            keys_dir: keys_dir.as_ref().map(|dir| dir.path().to_owned()),
             echo_cancellation_default: setup.echo_cancellation_default,
             timings,
             key_timings: quick_keys(),
@@ -571,6 +590,7 @@ impl ManagedRig {
             sink_closed,
             task: Some(task),
             _dir: dir,
+            _keys_dir: keys_dir,
             #[cfg(unix)]
             pipe,
             #[cfg(windows)]
