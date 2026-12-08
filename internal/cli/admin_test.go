@@ -399,7 +399,7 @@ func TestAdminUsageErrors(t *testing.T) {
 		{"no subcommand", []string{"admin"}, "usage: conch admin <channel|principal|credential|member|ban|message|manifest|invite|join|guest|reports|sign-in-link|permissions|directory|ai-admin|reaction>"},
 		{"unknown group", []string{"admin", "frob"}, `unknown subcommand "frob"`},
 		{"group without verb", []string{"admin", "member"}, "usage: conch admin member <add|manage|decide|remove>"},
-		{"principal group lists role", []string{"admin", "principal"}, "create|disable|enable|rename|role|list|hide"},
+		{"principal group lists role", []string{"admin", "principal"}, "create|disable|enable|rename|avatar-remove|role|list|hide"},
 		{"unknown verb", []string{"admin", "member", "frob"}, `unknown subcommand "frob"`},
 		{"channel create without name", []string{"admin", "channel", "create"}, "usage: conch admin channel create [--server <url>] [--json] <name>"},
 		{"channel create extra", []string{"admin", "channel", "create", "a", "b"}, "expected <name>"},

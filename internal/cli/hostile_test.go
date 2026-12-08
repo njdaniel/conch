@@ -339,6 +339,16 @@ func walkCases(t *testing.T) []walkCase {
 			return []string{"admin", "permissions", "preset", "--server", u, "--yes", "personal"}
 		}},
 		{key: "whoami", args: func(u, _ string) []string { return []string{"whoami", "--server", u} }},
+		{key: "avatar set", quietWhenOK: true, whoamiOK: true, args: func(u, dir string) []string {
+			return []string{"avatar", "set", "--server", u, filepath.Join(dir, "note.txt")}
+		}},
+		{key: "avatar remove", quietWhenOK: true, whoamiOK: true, args: func(u, _ string) []string { return []string{"avatar", "remove", "--server", u} }},
+		{key: "avatar show", quietWhenOK: true, whoamiOK: true, args: func(u, dir string) []string {
+			return []string{"avatar", "show", "--server", u, "--out", filepath.Join(dir, "avatar.png")}
+		}},
+		{key: "admin principal avatar-remove", quietWhenOK: true, args: func(u, _ string) []string {
+			return []string{"admin", "principal", "avatar-remove", "--server", u, "9", "--yes"}
+		}},
 		{key: "rename", whoamiOK: true, args: func(u, _ string) []string { return []string{"rename", "--server", u, "bob"} }},
 		{key: "block", args: func(u, _ string) []string { return []string{"block", "list", "--server", u} }},
 		{key: "block", args: func(u, _ string) []string { return []string{"block", "add", "--server", u, "9"} }},
@@ -394,7 +404,7 @@ func usageCommands(t *testing.T) []string {
 		fields := strings.Fields(rest)
 		key := fields[0]
 		switch key {
-		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "dm":
+		case "nets", "voice", "audit", "approvals", "join", "account", "password", "device-link", "channels", "dm", "avatar":
 			key += " " + fields[1]
 		case "admin":
 			key += " " + fields[1]
@@ -507,6 +517,14 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			write(w, http.StatusOK, schema.BlockV1{PrincipalID: 9, Name: hostile, Kind: schema.PrincipalHuman, CreatedAt: ts})
 		case "PUT /v1/principals/9/name", "PUT /v1/principals/42/name":
 			write(w, http.StatusOK, schema.RenamePrincipalResponseV1{Principal: schema.PrincipalV0{ID: 9, Kind: schema.PrincipalKind(hostile), Name: hostile, CreatedAt: ts.Time()}})
+		case "PUT /v1/principals/42/avatar":
+			write(w, http.StatusOK, schema.PrincipalAvatarV1{PrincipalID: 42, SHA256: hex.EncodeToString(empty[:]), MediaType: schema.AvatarMediaType,
+				Width: 1, Height: 1, Size: 1, CreatedAt: ts})
+		case "DELETE /v1/principals/42/avatar", "DELETE /v1/principals/9/avatar":
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /v1/principals/42/avatar":
+			w.Header().Set("ETag", `"`+hex.EncodeToString(empty[:])+`"`)
+			_, _ = w.Write(nil)
 		case "GET /v1/principals":
 			invite := int64(3)
 			write(w, http.StatusOK, schema.ListPrincipalsResponseV1{Principals: []schema.PrincipalAdminV1{{
