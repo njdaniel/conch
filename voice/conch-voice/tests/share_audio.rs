@@ -2344,6 +2344,12 @@ fn ack_v5(rig: &ManagedRig, id: i64) -> Option<Value> {
         .find(|value| value["kind"] == "ack" && value["id"] == id)
 }
 
+async fn until_ack_v5(rig: &ManagedRig, id: i64) -> Value {
+    rig.until(&format!("the ack of {id}"), |rig| ack_v5(rig, id).is_some())
+        .await;
+    ack_v5(rig, id).unwrap()
+}
+
 /// The application scope with the picked window's title: only the matched application's
 /// streams are captured, the call's playback, the Conch tree and the owner's own name never
 /// (even when the title names one of them), and the state says which application it is.
@@ -2370,7 +2376,7 @@ async fn a_v5_window_share_captures_only_the_matched_application() {
     assert_eq!(state["share_audio_app"], "player-1");
     assert_eq!(state["share_audio_apps"], json!(["player-0", "player-1"]));
     assert_eq!(world.opened(), [101]);
-    assert!(ack_v5(&rig, 2).unwrap()["ok"].as_bool().unwrap());
+    assert!(until_ack_v5(&rig, 2).await["ok"].as_bool().unwrap());
 
     // A window that names only what is always left out matches nothing.
     rig.send(&v5(
@@ -2541,8 +2547,7 @@ async fn every_v5_state_is_written_while_the_captures_close() {
     rig.send(&v5("set_mute", 5, json!({"muted": true})));
     rig.send(&v5("get_state", 6, json!({})));
     until_v5(&rig, "off", |state| state["share_audio"] == "off").await;
-    rig.until("every command answered", |rig| ack_v5(rig, 6).is_some())
-        .await;
+    until_ack_v5(&rig, 6).await;
     let mut last_seq = 0;
     for value in values_v5(&rig) {
         let seq = value["seq"].as_i64().unwrap();
