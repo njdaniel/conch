@@ -660,7 +660,7 @@ func (g *generator) ref(t reflect.Type, where string) (expr, error) {
 			return expr{"number", "intBetween(0, VOICE_CONTROL_V4_MAX_LOSS_BASIS_POINTS)", []string{"intBetween"}}, nil
 		case "VoiceControlGateEventV4.AtMS", "VoiceControlCallQualityV4.JitterUS", "VoiceControlCallQualityV4.RTTUS":
 			return expr{"number", "intBetween(0, VOICE_CONTROL_MAX_ID)", []string{"intBetween"}}, nil
-		case "VoiceControlCallQualityV4.PrincipalID", "VoiceControlStartV4.PrincipalID":
+		case "VoiceControlCallQualityV4.PrincipalID", "VoiceControlStartV4.PrincipalID", "VoicePresenceStateV1.Revision":
 			return expr{"number", "intBetween(1)", []string{"intBetween"}}, nil
 		}
 		return expr{"number", "int", []string{"int"}}, nil

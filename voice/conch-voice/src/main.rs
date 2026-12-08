@@ -82,6 +82,12 @@ fn main() {
         Invocation::ConfigSetMuteBinding { device, value } => {
             conch_voice::config_set_mute_binding(&Environment::from_process(), device, value)
         }
+        Invocation::ConfigSetTalkBinding { device, value } => {
+            conch_voice::config_set_talk_binding(&Environment::from_process(), device, value)
+        }
+        Invocation::ConfigAdoptKeys { from } => {
+            conch_voice::config_adopt_keys(&Environment::from_process(), from)
+        }
         Invocation::ConfigUnset { key } => {
             conch_voice::config_unset(&Environment::from_process(), *key)
         }

@@ -10,8 +10,18 @@
 // During a save, Close and Escape wait for the result.
 // The event's code is turned at once into an evdev number and a name; the
 // event itself is not kept, logged or passed on. Only the number and the name
-// outlive the capture. Rule text is rendered as text and copied with
-// services.copyText; nothing here executes it.
+// outlive the capture. Rule text and its install commands are rendered as
+// text and copied with services.copyText; nothing here executes them.
+//
+// The key is the computer's, for every server (issue #2632; main saves it in
+// one place, desktop/main/voice/service.ts). There is no in-window fallback:
+// the helper reads the key from the device and no press crosses the control
+// channel (linux-desktop.md §7), so without the grant the key does nothing,
+// in the Conch window too, and the setup says so. After the person installs
+// the rule, Check again reads the list anew and keeps the key they pressed.
+// Where the listing says XWayland can carry the keys (issue #2657), an
+// unreadable device is saved as it is: the helper reads that key through
+// XWayland at join, so no grant is needed and none is offered.
 import { WindowsTalkKeySetup } from './WindowsTalkKeySetup';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { keyboardKeys, keyForCode, keyForMouseButton, mouseKeys, type EvdevKey } from '../../platform/desktop/evdev';
@@ -38,6 +48,12 @@ const oneShotWords: Readonly<Record<VoiceOneShotError, string>> = {
 };
 
 export const takeEffect = 'It takes effect when you next join.';
+
+export const perBootWarning = 'A setfacl command you run by hand lasts only until the device is unplugged or the computer restarts. The rule file makes it last: udev applies it every time the device appears.';
+
+export const noWindowFallback = 'Conch reads the key from the device itself, so it works while another app is focused. Without access to the device the key does nothing, even in the Conch window.';
+
+export const everyServer = 'The key is for this computer: it works on every server you add.';
 export const cantUse = "That key can't be used as a talk key.";
 
 export function savedBindingWords(binding: 'talk' | 'mute', label: string, nextJoin: boolean): string {
@@ -89,6 +105,14 @@ function Rule({ device }: { readonly device: VoiceKeyDevice }) {
           </li>
         ))}
       </ol>
+      {rule.commands === undefined ? null : (
+        <>
+          <p>Or, in a terminal, these commands add the rule and apply it now, with no replug:</p>
+          <pre className="talk-rule-commands" tabIndex={0}>{rule.commands.join('\n')}</pre>
+          <button type="button" onClick={() => { copy('the commands', `${rule.commands?.join('\n') ?? ''}\n`); }}>Copy commands</button>
+        </>
+      )}
+      <p className="hint">{perBootWarning}</p>
       <p>To take the grant back:</p>
       <ol>
         {revokeSteps.map((step) => (
@@ -100,15 +124,21 @@ function Rule({ device }: { readonly device: VoiceKeyDevice }) {
   );
 }
 
-function DeviceAccess({ devices, disclosure }: {
+/** The closed line over the device-access steps where XWayland carries the keys. */
+export const XWAYLAND_FALLBACK = "If the key doesn't work in other apps…";
+
+function DeviceAccess({ devices, disclosure, summary = 'Device access instructions' }: {
   readonly devices: readonly VoiceKeyDevice[];
   readonly disclosure: readonly string[];
+  /** The closed line. Where XWayland carries the keys these steps are a fallback, not the
+   *  fix, so the line says when they matter (issue #2657 review). */
+  readonly summary?: string;
 }) {
   const [first] = devices;
   if (first === undefined) return null;
   return (
     <details>
-      <summary>Device access instructions</summary>
+      <summary>{summary}</summary>
       <div className="talk-disclosure">
         {disclosure.map((line) => <p key={line}>{line}</p>)}
       </div>
@@ -282,7 +312,10 @@ export function TalkKeySetup({
   const matching = devices.filter((d) => d.kind === key?.kind);
   const readable = matching.filter((d) => d.readable);
   const unreadable = matching.filter((d) => !d.readable);
-  const device = (readable.length === 1 ? readable[0] : readable.find((d) => d.id === deviceId)) ?? null;
+  const xwayland = listing !== null && listing.ok && listing.xwayland === true;
+  // Through XWayland any matching device names the binding; a readable one is still preferred.
+  const viaXwayland = xwayland && readable.length === 0 ? matching[0] : undefined;
+  const device = (readable.length === 1 ? readable[0] : readable.find((d) => d.id === deviceId)) ?? viaXwayland ?? null;
   const ready = device !== null && key !== null && !capturing;
 
   const save = async () => {
@@ -299,7 +332,7 @@ export function TalkKeySetup({
     } catch {
       result = { ok: false, error: 'failed' };
     }
-    if (result.ok) onSaved(key.label);
+    if (result.ok) onSaved(key.label, true);
     const message = result.ok ? savedBindingWords(binding, key.label, joined) : failedWords(result);
     const root = setup.current;
     if (root === null) {
@@ -370,17 +403,21 @@ export function TalkKeySetup({
             {key === null || capturing ? null : (
               <>
                 {binding === 'mute' ? <p className="hint">The talk and mute keys use the same device.</p> : null}
+                <p className="hint">{everyServer}</p>
                 {matching.length === 0 ? (
                   <p role="status" className="hint">
                     No {key.kind} was found that Conch can use, so this {key.kind === 'mouse' ? 'button' : 'key'} can't be set
                     on this machine yet. There is no device to grant access to. Connect a {key.kind} and choose Check again.
                   </p>
                 ) : null}
-                {matching.length > 0 && readable.length === 0 ? (
-                  <p role="status" className="hint">
-                    Conch needs access to a {key.kind} to use this binding while another app is focused.
-                    A read grant lets other apps you run read that device too.
-                  </p>
+                {matching.length > 0 && readable.length === 0 && !xwayland ? (
+                  <>
+                    <p role="status" className="hint">
+                      Conch needs access to a {key.kind} to use this binding while another app is focused.
+                      A read grant lets other apps you run read that device too.
+                    </p>
+                    <p className="hint">{noWindowFallback} After you add the rule, choose Check again.</p>
+                  </>
                 ) : null}
                 {readable.length === 1 && device !== null ? <p className="hint">Using <bdi>{device.name}</bdi>.</p> : null}
                 {readable.length > 1 ? (
@@ -400,7 +437,14 @@ export function TalkKeySetup({
                     ))}
                   </fieldset>
                 ) : null}
-                <DeviceAccess devices={unreadable} disclosure={listing.disclosure} />
+                {/* Where XWayland carries the keys, Save works without device access; the
+                    steps stay one closed line, a fallback for a desktop that does not
+                    forward keys to X11 apps while another app has focus (#2657 review). */}
+                <DeviceAccess
+                  devices={unreadable}
+                  disclosure={listing.disclosure}
+                  {...(xwayland ? { summary: XWAYLAND_FALLBACK } : {})}
+                />
                 <button type="button" disabled={saving} onClick={load}>Check again</button>
               </>
             )}

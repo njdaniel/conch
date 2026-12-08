@@ -267,8 +267,15 @@ export type UploadRequest = UploadTarget & {
 // Channel files use a file ID; DM files also require their conversation ID.
 export type FileTarget = number | { readonly conversation: number; readonly file: number };
 
-// A file's bytes (base64) for a preview, or the server's refusal or no answer.
-export type DownloadReply = BridgeReply | { readonly kind: 'bytes'; readonly data: string };
+// Bytes (base64) for a preview, with the server's ETag for an avatar if valid,
+// or the server's refusal or no answer.
+export type DownloadReply = BridgeReply | { readonly kind: 'bytes'; readonly data: string; readonly etag?: string };
+
+export interface DesktopAvatarBridge {
+  avatarBytes(id: number, v: string): Promise<DownloadReply>;
+  putAvatar(id: number, data: string): Promise<BridgeReply>;
+  deleteAvatar(id: number): Promise<BridgeReply>;
+}
 
 // What saving a file came to. cancelled is the person closing the dialog;
 // forbidden is a DM credential refusal. failed covers other download or write errors.
@@ -290,7 +297,8 @@ export interface NotificationClick {
   readonly tag: string;
 }
 
-export interface ConchDesktopBridge {
+// Older preloads can lack the dedicated avatar operations (issue #2598).
+export interface ConchDesktopBridge extends Partial<DesktopAvatarBridge> {
   // The server address of the active profile (null: none is active).
   serverAddress(): Promise<ServerAddress>;
 
@@ -407,11 +415,12 @@ declare global {
 // helper's own. No token, path, nonce, pid or stderr is in any type here.
 export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' | 'stopping' | 'ended' | 'failed' | 'lost';
 
-// The helper's confirmed state, from VoiceControlStateV1 or V2: never what
+// The helper's confirmed state, from its negotiated voice control version: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
   readonly version: 1 | 2 | 3 | 4 | 5;
   readonly phase: VoiceControlPhase;
+  readonly participantSid?: string;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
   readonly capture: VoiceControlCapture;
@@ -568,6 +577,10 @@ export interface VoiceKeyDeviceRule {
   readonly line: string;
   // What to do after: reload, then unplug and replug the device.
   readonly reload: readonly string[];
+  // The same, as exact terminal commands for the person to copy and run
+  // (issue #2632): append the line, reload the rules, re-apply them to the
+  // input devices. Absent when the line cannot be quoted for a shell.
+  readonly commands?: readonly string[];
 }
 
 export interface VoiceKeyDevice {
@@ -585,6 +598,10 @@ export type VoiceKeyDevicesResult =
       readonly platform?: 'win32';
       // What a read grant means, to be shown before the rule is.
       readonly disclosure: readonly string[];
+      // Linux: the helper can read the keys through XWayland when the saved
+      // device cannot be opened (issue #2657), so an unreadable device may be
+      // saved and needs no grant. Absent means no.
+      readonly xwayland?: boolean;
     }
   | { readonly ok: false; readonly error: VoiceOneShotError };
 
@@ -595,8 +612,9 @@ export type VoiceTalkBindingRequest =
   | { readonly windowsCode: string; readonly generation: number; readonly binding?: 'mute' };
 
 // Linux mute setup saves the shared device and binding in one operation.
-// Linux talk setup saves the device first. Windows saves only the binding.
-// An omitted binding selects keys.talk. failed identifies a separate write.
+// Linux talk setup saves the device and the key in one operation too (issue
+// #2632). Windows saves only the binding. An omitted binding selects
+// keys.talk. failed names the binding that was not saved.
 export type VoiceTalkBindingResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly error: VoiceOneShotError; readonly failed?: 'device' | 'talk' | 'mute' };
@@ -987,6 +1005,7 @@ export interface DesktopDiagnosticsBridge {
 // The object the preload exposes: the bridge, the voice family, the settings,
 // the companion, the invite family and the update family. Still no press, release, gate or transmit function in any.
 export type ExposedDesktopBridge = ConchDesktopBridge &
+  DesktopAvatarBridge &
   DesktopVoiceBridge &
   DesktopSettingsBridge &
   DesktopCompanionBridge &

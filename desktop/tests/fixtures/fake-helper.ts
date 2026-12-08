@@ -76,6 +76,13 @@ if (args[0] === 'devices' && scenario.devices !== undefined) {
   process.stdout.write(readFileSync(scenario.devices, 'utf8'), () => process.exit(0));
 }
 
+// The adoption of the computer's keys (issue #2632), which the app runs
+// before a join: a one-shot with nothing to adopt, never a replay.
+if (args[0] === 'config' && args[1] === 'adopt-keys') {
+  report({ t: 'adopt-keys' });
+  process.exit(0);
+}
+
 const hang = scenario.then === 'hang';
 process.on('SIGTERM', () => {
   report({ t: 'sigterm' });

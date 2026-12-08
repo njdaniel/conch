@@ -170,7 +170,7 @@ func TestRoomCalls(t *testing.T) {
 			wantBody:  map[string]any{"room": "conch-a"},
 			wantGrant: map[string]any{"roomAdmin": true, "room": "conch-a"},
 			want: []Participant{{
-				Identity: "p1", JoinedAt: time.UnixMilli(1792188148934).UTC(),
+				Identity: "p1", SID: "PA_b9hhqMbkD4nb", JoinedAt: time.UnixMilli(1792188148934).UTC(),
 				MicrophonePublished: true, MicrophoneMuted: true,
 				ScreenSharePublished: true, ScreenShareAudioPublished: true, ShareSourcesGranted: true, CanPublish: true, CanSubscribe: true,
 			}},

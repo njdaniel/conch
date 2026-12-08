@@ -4,9 +4,9 @@
 // test drives, on a fake clock. No SDK, no network.
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ApiResult } from '../api';
+import type { ApiResult, VoicePresenceStateAnswer } from '../api';
 import type { ChannelV0 } from '../schema/channel';
-import { voicePresenceV3Schema, type VoicePresenceV2, type VoicePresenceV3 } from '../schema/voice';
+import { voicePresenceV3Schema, type VoicePresenceStateV1, type VoicePresenceV2, type VoicePresenceV3 } from '../schema/voice';
 import { firstDelay, type FeedSocket, type SocketEvents } from '../state/feed';
 
 // One presence socket the page asked for: its channel, the events it was
@@ -28,6 +28,7 @@ const fake = vi.hoisted(() => ({
   // transmit report answers; by default no session, and reports answered.
   session: (): Promise<unknown> => new Promise(() => undefined),
   report: (): Promise<string> => Promise.resolve('ok'),
+  reportPresence: vi.fn<(channel: string, state: VoicePresenceStateV1) => Promise<VoicePresenceStateAnswer>>(),
   room: (): unknown => ({}),
   // Issue #1244: the microphone mode kept in the browser, and what was kept.
   mode: null as 'ptt' | 'open' | null,
@@ -37,6 +38,7 @@ const fake = vi.hoisted(() => ({
 vi.mock('../api', () => ({
   createVoiceSession: () => fake.session(),
   reportVoiceTransmit: () => fake.report(),
+  reportVoicePresenceState: fake.reportPresence,
   getVoicePresence: (channel: string) => {
     fake.reads.push(channel);
     return fake.read();
@@ -146,6 +148,7 @@ beforeEach(() => {
   fake.read = () => new Promise(() => undefined);
   fake.mode = null;
   fake.kept = [];
+  fake.reportPresence.mockReset().mockResolvedValue('done');
 });
 afterEach(() => {
   cleanup();
@@ -154,8 +157,9 @@ afterEach(() => {
 
 // A room that records the track's mutes and answers everything else with
 // nothing.
-function talkingRoom(sending: boolean[]): unknown {
+function talkingRoom(sending: boolean[], sid = 'PA_first'): unknown {
   const methods: Record<string, unknown> = {
+    participantSid: () => sid,
     setSending: (on: boolean) => {
       sending.push(on);
       return Promise.resolve();
@@ -174,7 +178,7 @@ function talkingRoom(sending: boolean[]): unknown {
 async function joinInVoice(sending: boolean[]) {
   fake.session = () =>
     Promise.resolve({ ok: true, value: { livekit_url: 'wss://lk.example', identity: 'p7', rooms: [{ room: 'r', token: 't', can_publish: true, expires_at: '2026-10-16T00:00:15.000Z' }] } });
-  fake.room = () => talkingRoom(sending);
+  fake.room = () => talkingRoom(sending, 'PA_first');
   fake.mode = 'ptt';
   const view = hook({ channel: 'c' });
   act(() => {
@@ -187,6 +191,114 @@ async function joinInVoice(sending: boolean[]) {
   });
   return view;
 }
+
+describe('publishing mute and deafen', () => {
+  afterEach(() => {
+    fake.session = () => new Promise(() => undefined);
+    fake.room = () => ({});
+  });
+
+  it('rebases the latest presence update once and ignores a conflict on an obsolete update', async () => {
+    let conflict: (result: VoicePresenceStateAnswer) => void = () => { throw new Error('the initial request was never sent'); };
+    fake.reportPresence.mockImplementationOnce(() => new Promise((resolve) => { conflict = resolve; }));
+    const view = await joinInVoice([]);
+    fake.reportPresence.mockResolvedValueOnce({ currentRevision: 12 }).mockResolvedValueOnce({ currentRevision: 13 });
+    act(() => { view.result.current.client.setMuted(true); });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+    conflict({ currentRevision: 20 });
+    await flush();
+    expect(fake.reportPresence.mock.calls).toEqual([
+      ['c', { participant_sid: 'PA_first', revision: 1 }],
+      ['c', { participant_sid: 'PA_first', revision: 2, muted: true }],
+      ['c', { participant_sid: 'PA_first', revision: 13, muted: true }],
+    ]);
+  });
+
+  it('waits for an in-flight update and then publishes only the latest controls', async () => {
+    const sending: boolean[] = [];
+    const view = await joinInVoice(sending);
+    const client = view.result.current.client;
+    const joined = { participant_sid: 'PA_first' };
+    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { ...joined, revision: 1 });
+    open([7]);
+    await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+
+    act(() => { client.press(); });
+    await flush();
+    expect(view.result.current.state.transmitting).toBe(true);
+    const replies: ((outcome: 'done') => void)[] = [];
+    fake.reportPresence.mockImplementationOnce(() => new Promise((resolve) => { replies.push(resolve); }));
+    act(() => { client.setMuted(true); });
+    expect(view.result.current.state.transmitting).toBe(false);
+    await flush();
+    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { ...joined, revision: 2, muted: true });
+
+    act(() => { client.setMuted(false); });
+    await flush();
+    act(() => { client.setDeafened(true); });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(2);
+    for (const reply of replies) reply('done');
+    await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(3);
+    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { ...joined, revision: 4, deafened: true });
+  });
+
+  it('drops a queued presence PUT as soon as leave starts', async () => {
+    let finish: (result: VoicePresenceStateAnswer) => void = () => { throw new Error('the initial request was never sent'); };
+    fake.reportPresence.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const { result } = await joinInVoice([]);
+    act(() => { result.current.client.setMuted(true); });
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+
+    // Resolve the in-flight PUT during leave's drain, before React cleans up
+    // the effect that queued the mute update.
+    await act(async () => {
+      result.current.leave();
+      expect(result.current.client.snapshot().phase).toBe('connected');
+      finish('done');
+      await Promise.resolve();
+      expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+    });
+    expect(result.current.state.phase).toBe('idle');
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not publish a mute and deafen reset during leave', async () => {
+    const { result } = await joinInVoice([]);
+    const { client } = result.current;
+    act(() => {
+      client.setMuted(true);
+      client.setDeafened(true);
+    });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', {
+      participant_sid: 'PA_first', revision: 2, muted: true, deafened: true,
+    });
+
+    act(() => {
+      result.current.leave();
+      client.setMuted(false);
+      client.setDeafened(false);
+    });
+    expect(result.current.state).toMatchObject({ phase: 'connected', muted: false, deafened: false });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenCalledTimes(2);
+  });
+
+  it('pauses presence retries on pagehide and resumes if the page returns to a live room', async () => {
+    fake.reportPresence.mockResolvedValueOnce('retry');
+    await joinInVoice([]);
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    await pass(500);
+    expect(fake.reportPresence).toHaveBeenCalledTimes(1);
+    act(() => { window.dispatchEvent(new Event('pageshow')); });
+    await flush();
+    expect(fake.reportPresence).toHaveBeenLastCalledWith('c', { participant_sid: 'PA_first', revision: 2 });
+  });
+});
 
 describe('the talk key', () => {
   beforeEach(() => {

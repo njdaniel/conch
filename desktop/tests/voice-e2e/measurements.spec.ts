@@ -1,0 +1,58 @@
+import { expect, test } from '@playwright/test';
+
+import { maxReturnedToneFraction, microphoneHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
+import { screenProgress, type ScreenSample } from './watcher.ts';
+
+const stripeA = 'ccccmmmm....'.repeat(120);
+const stripeB = '....ccccmmmm'.repeat(120);
+
+function inbound(at: number, framesDecoded: number, trackId = 'original-screen'): ScreenSample {
+  return { at, inbound: {
+    id: 'inbound-rtp', trackId, framesDecoded, framesDropped: 0,
+    freezeCount: 0, totalFreezesDuration: 0, width: 1920, height: 1080,
+  } };
+}
+
+test('a frozen stripe image fails even when the RTP frame counter advances', () => {
+  const check = screenProgress(inbound(0, 30), stripeA);
+  check(inbound(500, 60), stripeB);
+  for (let at = 1_000; at <= 3_500; at += 500) {
+    // A few noisy pixels in an otherwise static image must not reset motion.
+    const noisyFrame = at % 1_000 === 0 ? `c${stripeB.slice(1)}` : stripeB;
+    check(inbound(at, 60 + at), noisyFrame);
+  }
+  expect(() => { check(inbound(4_000, 4_060), stripeB); }).toThrow(/last motion of the captured stripes/);
+
+  const moving = screenProgress(inbound(0, 30), stripeA);
+  for (let at = 500; at <= 5_000; at += 500) {
+    moving(inbound(at, 30 + at), at % 1_000 === 0 ? stripeA : stripeB);
+  }
+});
+
+test('continued decoding on a replacement track fails recovery', () => {
+  expect(() => screenProgress({ at: 0, inbound: null }, stripeA)).toThrow(/no live inbound screen baseline/);
+  const check = screenProgress(inbound(0, 30), stripeA);
+  check(inbound(500, 60), stripeB);
+  expect(() => { check({ at: 1_000, inbound: null }, ''); }).toThrow(/lost its inbound screen track/);
+  expect(() => { check(inbound(1_000, 90, 'replacement-screen'), stripeA); }).toThrow(/same inbound screen track/);
+});
+
+function mix(pattern: number, mic: number, phase: number): Float32Array {
+  return Float32Array.from({ length: 16_384 }, (_, i) => {
+    const t = 2 * Math.PI * i / 48_000;
+    return pattern * Math.sin(patternHz * t) + mic * Math.sin(microphoneHz * t + phase);
+  });
+}
+
+test('playback calibration detects a full leak of a weak returned tone', () => {
+  const speakers = toneAmplitudes(mix(0.20, 0.003, 0));
+  expect(speakers.mic).toBeGreaterThan(0.002);
+  // A 2x gain difference and a phase shift between the sink and share are
+  // expected to cancel out. Relative to the playback tone the leak is still full.
+  const fullLeak = toneAmplitudes(mix(0.10, 0.0015, 1.5));
+  expect(fullLeak.mic / fullLeak.pattern).toBeLessThan(0.05);
+  expect(returnedToneFraction({ speakers, share: fullLeak })).toBeCloseTo(1, 2);
+  expect(returnedToneFraction({ speakers, share: fullLeak })).toBeGreaterThan(maxReturnedToneFraction);
+  expect(returnedToneFraction({ speakers, share: toneAmplitudes(mix(0.10, 0, 1.5)) }))
+    .toBeLessThan(maxReturnedToneFraction);
+});

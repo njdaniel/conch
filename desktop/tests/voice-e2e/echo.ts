@@ -1,0 +1,199 @@
+import { spawn } from 'node:child_process';
+import { closeSync, constants, openSync, writeSync } from 'node:fs';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { expect, type Page } from '@playwright/test';
+
+import { needed } from './harness.ts';
+
+export const microphoneHz = 440;
+export const patternHz = 997;
+const sampleRate = 48_000;
+const windowSamples = 16_384;
+
+interface Tones {
+  readonly mic: number;
+  readonly pattern: number;
+}
+
+interface ToneWindow {
+  readonly speakers: Tones;
+  readonly share: Tones;
+}
+
+// Project the decoded audio on sine and cosine at each known frequency.
+// A Hann window suppresses energy from the much louder 997 Hz tone at 440 Hz.
+export function toneAmplitudes(pcm: Float32Array): Tones {
+  const amplitude = (hz: number) => {
+    let sin = 0;
+    let cos = 0;
+    let totalWeight = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / pcm.length);
+      const phase = 2 * Math.PI * i * hz / sampleRate;
+      const sample = (pcm[i] ?? 0) * weight;
+      sin += sample * Math.sin(phase);
+      cos += sample * Math.cos(phase);
+      totalWeight += weight;
+    }
+    return totalWeight === 0 ? 0 : 2 * Math.hypot(sin, cos) / totalWeight;
+  };
+  return { mic: amplitude(microphoneHz), pattern: amplitude(patternHz) };
+}
+
+// The 997 Hz tone is included in both signals. Use its gain through the
+// share path to estimate the fraction of the 440 Hz speaker tone that leaked.
+export function returnedToneFraction({ speakers, share }: ToneWindow): number {
+  return (share.mic / share.pattern) / (speakers.mic / speakers.pattern);
+}
+
+export const maxReturnedToneFraction = 0.25;
+
+export function startMicrophoneInput(): { readonly playTone: () => Promise<void>; readonly stop: () => void } {
+  const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
+  // Write 10 ms at a time, preserving phase across writes.
+  let sample = 0;
+  let playing = false;
+  const pcm = Buffer.alloc(480 * 2);
+  const timer = setInterval(() => {
+    if (playing) {
+      for (let i = 0; i < 480; i++) {
+        pcm.writeInt16LE(Math.round(22_000 * Math.sin(2 * Math.PI * microphoneHz * (sample + i) / 48_000)), i * 2);
+      }
+    }
+    try {
+      writeSync(fifo, pcm);
+      sample = (sample + 480) % 48_000;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EAGAIN') throw error;
+    }
+  }, 10);
+  return {
+    playTone: async () => {
+      // After entering open mic the native gate needs to hear quiet for its
+      // 800 ms hang before a fresh onset can open it. Keep feeding silent PCM.
+      await delay(1_200);
+      playing = true;
+    },
+    stop: () => {
+      clearInterval(timer);
+      closeSync(fifo);
+    },
+  };
+}
+
+// Feed the real PipeWire sink independently of Chromium's Web Audio startup.
+export function startPatternTone(): { readonly check: () => void; readonly stop: () => Promise<void> } {
+  const player = spawn('pacat', ['--playback', '--raw', '--device=conch_output', '--format=s16le', '--rate=48000', '--channels=1'], { stdio: ['pipe', 'ignore', 'inherit'] });
+  const second = Buffer.alloc(48_000 * 2);
+  for (let i = 0; i < 48_000; i++) {
+    second.writeInt16LE(Math.round(13_000 * Math.sin(2 * Math.PI * patternHz * i / 48_000)), i * 2);
+  }
+  const pcm = new Readable({ read() { this.push(second); } });
+  let error: Error | undefined;
+  player.on('error', (cause) => { error = cause; });
+  const closed = new Promise<void>((resolve) => { player.once('close', () => { resolve(); }); });
+  const writing = pipeline(pcm, player.stdin).catch((cause: unknown) => {
+    error ??= new Error('Could not write PCM to pacat', { cause });
+  });
+  return {
+    check: () => {
+      if (error !== undefined) throw new Error('Could not play the test tone on conch_output', { cause: error });
+      if (player.exitCode !== null || player.signalCode !== null) throw new Error(`pacat stopped while playing the test tone (${String(player.exitCode ?? player.signalCode)})`);
+    },
+    stop: async () => {
+      player.kill('SIGTERM');
+      await Promise.all([closed, writing]);
+    },
+  };
+}
+
+// The browser is both the sharer's listener and the remote participant that
+// sends the received mic track back into the call. This makes its tone
+// actually play on the sharer's PipeWire sink, where #1999 could leak it.
+export async function returnTheMicrophone(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(async () => {
+    const w = window as Window & { voiceTestConnections?: RTCPeerConnection[] };
+    const pcs = (w.voiceTestConnections ?? []).filter((pc) => pc.connectionState === 'connected');
+    const element = document.querySelector<HTMLAudioElement>('[aria-label="Shared screen"] audio');
+    const share = element?.srcObject instanceof MediaStream ? element.srcObject.getAudioTracks()[0] : undefined;
+    if (share === undefined) return 'no share audio track attached to the watcher';
+    const audio = pcs.flatMap((pc) => pc.getReceivers()).filter((r) =>
+      r.track.kind === 'audio' && !r.track.muted && r.track.id !== share.id);
+    const sending = pcs.flatMap((pc) => pc.getSenders()).filter((s) => s.track?.kind === 'audio');
+    const received = audio[0]?.track;
+    const sender = sending[0];
+    if (received === undefined || sender === undefined || audio.length !== 1 || sending.length !== 1) {
+      return `found ${String(audio.length)} unmuted inbound microphone candidates and ${String(sending.length)} outbound audio senders`;
+    }
+    await sender.replaceTrack(received);
+    return 'returned';
+  }), { timeout: 15_000, message: 'the second participant returns the sharer’s microphone track' }).toBe('returned');
+}
+
+// Verify that the microphone tone really reached the sharer's playback sink.
+// Keep only the latest window, aligned with the watcher samples below.
+export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop: () => void } {
+  const child = spawn('parec', ['--raw', '--device=conch_output.monitor', '--format=s16le', '--rate=48000', '--channels=1', '--latency-msec=50'], { stdio: ['ignore', 'pipe', 'inherit'] });
+  let recent = Buffer.alloc(0);
+  let error: Error | undefined;
+  child.on('error', (cause) => { error = cause; });
+  child.stdout.on('data', (chunk: Buffer) => {
+    recent = Buffer.concat([recent, chunk]).subarray(-windowSamples * 2);
+  });
+  return {
+    tones: () => {
+      if (error !== undefined) throw error;
+      if (child.exitCode !== null) throw new Error(`Speaker monitor exited with status ${String(child.exitCode)}`);
+      if (recent.length !== windowSamples * 2) return { mic: 0, pattern: 0 };
+      const pcm = new Float32Array(windowSamples);
+      for (let i = 0; i < pcm.length; i++) pcm[i] = recent.readInt16LE(i * 2) / 32768;
+      return toneAmplitudes(pcm);
+    },
+    stop: () => { child.kill('SIGTERM'); },
+  };
+}
+
+export async function pairSpeakerSamples(page: Page, speakerTones: () => Tones): Promise<void> {
+  await page.exposeFunction('voiceTestMeasureWindow', (encoded: string): ToneWindow => {
+    const speakers = speakerTones();
+    const bytes = Buffer.from(encoded, 'base64');
+    const pcm = new Float32Array(bytes.buffer, bytes.byteOffset, windowSamples);
+    return { speakers, share: toneAmplitudes(pcm) };
+  });
+}
+
+// Take overlapping windows so a brief leak cannot hide in a long average.
+// Pair each decoded share sample with the concurrent PipeWire sink sample;
+// both use the same duration and phase-independent amplitude measurement.
+export async function readShareTones(page: Page, duration: number): Promise<ToneWindow[]> {
+  return page.evaluate(async ({ duration, sampleRate, windowSamples }) => {
+    const { voiceTestMeasureWindow } = window as Window & { voiceTestMeasureWindow?: (encoded: string) => Promise<ToneWindow> };
+    if (voiceTestMeasureWindow === undefined) throw new Error('The PipeWire sink monitor is not attached');
+    const audio = document.querySelector<HTMLAudioElement>('[aria-label="Shared screen"] audio');
+    const track = audio?.srcObject instanceof MediaStream ? audio.srcObject.getAudioTracks()[0] : undefined;
+    if (track === undefined) throw new Error('The watcher has no decoded share audio track');
+    const context = new AudioContext({ sampleRate });
+    try {
+      await context.resume();
+      const analyser = context.createAnalyser();
+      analyser.fftSize = windowSamples;
+      context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
+      const pcm = new Float32Array(analyser.fftSize);
+      const bytes = new Uint8Array(pcm.buffer);
+      const windows: ToneWindow[] = [];
+      // Let the analyser fill one window before comparing it to the speakers.
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      const end = performance.now() + duration;
+      for (;;) {
+        analyser.getFloatTimeDomainData(pcm);
+        windows.push(await voiceTestMeasureWindow(btoa(String.fromCharCode(...bytes))));
+        if (performance.now() >= end) return windows;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
+    } finally {
+      await context.close();
+    }
+  }, { duration, sampleRate, windowSamples });
+}

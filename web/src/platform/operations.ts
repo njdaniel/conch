@@ -175,6 +175,7 @@ import {
   voiceCompanionRequestV1,
   voiceCompanionResponseV1,
   voiceOccupancyV1,
+  voicePresenceStateV1,
   voicePresenceV2,
   voicePresenceV3,
   voiceSessionResponseV1,
@@ -496,8 +497,8 @@ export const operations = {
   uploadFile: op('POST', '/v2/channels/{channel}/files', 'bearer', { response: reply(fileV1) }),
   fileMeta: op('GET', '/v2/files/{id}/meta', 'bearer', { response: reply(fileV1) }),
   fileBytes: op('GET', '/v2/files/{id}', 'bearer'),
-  // All avatar operations stay in the browser until the desktop bridge
-  // supports avatar upload and download.
+  // Desktop avatars use dedicated bridge functions for bytes and writes.
+  // The generic renderer request refuses all three operations.
   avatarBytes: op('GET', '/v1/principals/{id}/avatar', 'bearer', { renderer: false }),
   putAvatar: op('PUT', '/v1/principals/{id}/avatar', 'bearer', { response: reply(principalAvatarV1), renderer: false }),
   deleteAvatar: op('DELETE', '/v1/principals/{id}/avatar', 'bearer', { renderer: false }),
@@ -560,6 +561,8 @@ export const operations = {
   voiceSession: op('POST', '/v1/channels/{channel}/voice/session', 'bearer', { response: reply(voiceSessionResponseV1), renderer: false, credentials: ['rooms'] }),
   voicePresence: op('GET', '/v1/channels/{channel}/voice', 'bearer', { response: presenceReply }),
   voiceTransmit: op('POST', '/v1/channels/{channel}/voice/transmit', 'bearer', { request: check(voiceTransmitReportV1) }),
+  // A dedicated operation sends controls for one media connection.
+  voicePresenceState: op('PUT', '/v1/channels/{channel}/voice/presence-state', 'bearer', { request: check(voicePresenceStateV1) }),
   voiceOccupancy: op('GET', '/v1/voice/occupancy', 'bearer', { response: reply(voiceOccupancyV1) }),
   claimShare: op('POST', '/v1/channels/{channel}/voice/share', 'bearer', { request: check(voiceShareRequestV2), response: shareReply }),
   stopShare: op('DELETE', '/v1/channels/{channel}/voice/share', 'bearer'),

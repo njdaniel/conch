@@ -3,11 +3,11 @@
 // pkg/schema/testdata/voice-control-v3/ over the real endpoint, spawn and
 // protocol modules: v3 negotiated when the helper offers it, the commands of a
 // share's sound written exactly as the transcript's owner writes them, the
-// helper's confirmed state in the view, and v2 (silent) when the switch is off
-// or the helper has no v3. No network beyond a Unix socket, no real helper.
+// helper's confirmed state in the view, and v2 (silent) with older helpers
+// when the switch is off or the helper has no v3. No network beyond a Unix
+// socket, no real helper.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { OWNER_VERSIONS_SHARE_AUDIO } from '../../main/voice/protocol.ts';
 import { Supervisor, type StartRequest, type VoiceState } from '../../main/voice/supervisor.ts';
 import { FAKE_TOKEN, fixture, ownerLines, scratch, until, type Scratch } from './voice-support.ts';
 
@@ -31,7 +31,7 @@ function supervisor(switchOn: boolean): Supervisor {
     env: { HOME: s.root, XDG_RUNTIME_DIR: s.run, PATH: process.env['PATH'] ?? '' },
     log: () => undefined,
     timings: { helloTimeoutMs: 5000, ackTimeoutMs: 5000, termAfterMs: 300, killAfterMs: 700 },
-    ...(switchOn ? { versions: OWNER_VERSIONS_SHARE_AUDIO } : {}),
+    shareAudio: switchOn,
   });
   sup.subscribe((st) => states.push(st));
   return sup;
@@ -151,7 +151,7 @@ describe('with the switch on', () => {
 });
 
 describe('with the switch off (outside Linux, or CONCH_LINUX_SHARE_AUDIO=0)', () => {
-  it('offers the versions it always did: a helper that offers v3 is spoken to in v2, silent, and never sent a share-audio command', async () => {
+  it('falls back to v2 with an older v3 helper and writes no share-audio commands', async () => {
     const t = 'voice-control-v3/transcript-negotiation-v2-owner.json';
     s.helper({ transcript: fixture(t) });
     const v = supervisor(false);

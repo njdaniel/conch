@@ -29,7 +29,7 @@
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use clap::error::ContextValue;
@@ -171,6 +171,17 @@ fn transmit_ceiling_secs(text: &str) -> Result<u32, String> {
     }
 }
 
+/// A directory given on the command line (`--keys-dir`, `--from`): an absolute path, as
+/// `CONCH_CONFIG_DIR` must be, so that nothing is resolved against the working directory.
+fn absolute_dir(text: &str) -> Result<PathBuf, String> {
+    let path = PathBuf::from(text);
+    if path.is_absolute() {
+        Ok(path)
+    } else {
+        Err("expected an absolute path".to_owned())
+    }
+}
+
 fn log_level(text: &str) -> Result<LevelFilter, String> {
     text.parse()
         .map_err(|_| "expected off, error, warn, info, debug or trace".to_owned())
@@ -250,6 +261,11 @@ pub struct ManagedArgs {
     /// helper does not read `keys.mute`, so no key press can unmute a session the owner
     /// muted, a locked screen's included. `conch` passes nothing, and `keys.mute` works.
     pub no_mute_key: bool,
+    /// `--keys-dir`, passed by the desktop app (#2632): `[keys]` is read from `voice.toml`
+    /// in this directory, by the rules of the configuration directory's, and the
+    /// configuration directory's own `[keys]` is not read. The talk key is then the
+    /// computer's, whichever account's directory `CONCH_CONFIG_DIR` names. An absolute path.
+    pub keys_dir: Option<PathBuf>,
     /// `--echo-cancellation-default`, passed by the desktop app (#186): echo cancellation is
     /// on unless `audio.echo_cancellation` in `voice.toml` says otherwise. Without it, as for
     /// `join` and `conch`'s TUI, it is off unless the file turns it on.
@@ -295,6 +311,19 @@ pub enum Invocation {
         device: String,
         /// The already checked mute key.
         value: String,
+    },
+    /// Atomically save a Linux talk device and binding for desktop (#2632).
+    ConfigSetTalkBinding {
+        /// The already checked event device.
+        device: String,
+        /// The already checked talk key.
+        value: String,
+    },
+    /// `conch-voice config adopt-keys --from <DIR>...`, for desktop (#2632): the one-time
+    /// move of a profile's `[keys]` to the computer's `voice.toml`.
+    ConfigAdoptKeys {
+        /// The configuration directories to adopt from, the first with keys winning.
+        from: Vec<PathBuf>,
     },
     /// `conch-voice config unset keys.<key>`.
     ConfigUnset {
@@ -464,6 +493,13 @@ pub fn command() -> Command {
                 .help("Do not read keys.mute: the owner alone mutes (the desktop app passes this)"),
         )
         .arg(
+            Arg::new("keys-dir")
+                .long("keys-dir")
+                .value_name("DIR")
+                .value_parser(absolute_dir)
+                .help("Read [keys] from voice.toml in DIR (an absolute path) instead of the configuration directory's: one talk key for the computer (the desktop app passes this)"),
+        )
+        .arg(
             Arg::new("echo-cancellation-default")
                 .long("echo-cancellation-default")
                 .action(clap::ArgAction::SetTrue)
@@ -596,11 +632,28 @@ pub fn command() -> Command {
         .subcommand(set)
         .subcommand(unset);
     #[cfg(not(windows))]
+    let config = config
+        .subcommand(
+            Command::new("set-mute-binding")
+                .hide(true)
+                .arg(Arg::new("device").required(true))
+                .arg(Arg::new("value").required(true)),
+        )
+        .subcommand(
+            Command::new("set-talk-binding")
+                .hide(true)
+                .arg(Arg::new("device").required(true))
+                .arg(Arg::new("value").required(true)),
+        );
+    // For the desktop app's one talk key per computer (#2632): hidden, as they are.
     let config = config.subcommand(
-        Command::new("set-mute-binding")
-            .hide(true)
-            .arg(Arg::new("device").required(true))
-            .arg(Arg::new("value").required(true)),
+        Command::new("adopt-keys").hide(true).arg(
+            Arg::new("from")
+                .long("from")
+                .value_name("DIR")
+                .action(clap::ArgAction::Append)
+                .value_parser(absolute_dir),
+        ),
     );
     let command = Command::new("conch-voice")
         .about("The Conch voice client: push-to-talk voice for a channel")
@@ -643,23 +696,41 @@ fn keys_key(name: Option<&str>) -> Option<KeysKey> {
 /// written into the file as it is, or the talk mode is one there is. A value that cannot is
 /// refused without being shown, as `devices` does not show a name.
 fn config_set(matches: &clap::ArgMatches) -> Result<Invocation, clap::Error> {
-    if let Some(("set-mute-binding", binding)) = matches.subcommand() {
+    if let Some((name @ ("set-mute-binding" | "set-talk-binding"), binding)) = matches.subcommand()
+    {
+        let talk = name == "set-talk-binding";
+        let key = if talk { KeysKey::Talk } else { KeysKey::Mute };
         if let (Some(device), Some(value)) = (
             binding.get_one::<String>("device"),
             binding.get_one::<String>("value"),
         ) && KeysKey::Device.check(device).is_ok()
             && value.parse::<u16>().is_ok()
-            && KeysKey::Mute.check(value).is_ok()
+            && key.check(value).is_ok()
         {
-            return Ok(Invocation::ConfigSetMuteBinding {
-                device: device.clone(),
-                value: value.clone(),
+            let (device, value) = (device.clone(), value.clone());
+            return Ok(if talk {
+                Invocation::ConfigSetTalkBinding { device, value }
+            } else {
+                Invocation::ConfigSetMuteBinding { device, value }
             });
         }
+        // The values are not repeated.
         return Err(command().error(
             clap::error::ErrorKind::ValueValidation,
-            "a Linux mute binding needs an input device and a key code",
+            if talk {
+                "a Linux talk binding needs an input device and a key code"
+            } else {
+                "a Linux mute binding needs an input device and a key code"
+            },
         ));
+    }
+    if let Some(("adopt-keys", adopt)) = matches.subcommand() {
+        return Ok(Invocation::ConfigAdoptKeys {
+            from: adopt
+                .get_many::<PathBuf>("from")
+                .map(|from| from.cloned().collect())
+                .unwrap_or_default(),
+        });
     }
     if let Some(("unset", unset)) = matches.subcommand() {
         let key = keys_key(unset.get_one::<String>("key").map(String::as_str));
@@ -751,6 +822,7 @@ fn config_set(matches: &clap::ArgMatches) -> Result<Invocation, clap::Error> {
 /// reach the terminal. The pieces that hold such a character are found first and replaced
 /// whole, so a line break inside one cannot start a line of its own; the line breaks clap
 /// itself writes are kept, and everything else reads as clap wrote it.
+/// The desktop key commands and directory option instead use fixed text for usage errors.
 ///
 /// The pieces are the arguments and the strings in the error's context. Clap sometimes
 /// quotes only part of an argument (the value of `--mic=…`, or the `--key` of an unknown
@@ -759,6 +831,22 @@ fn config_set(matches: &clap::ArgMatches) -> Result<Invocation, clap::Error> {
 /// characters is left to the line-by-line pass, so it cannot replace clap's own line breaks.
 #[must_use]
 pub fn usage_error_text(error: &clap::Error, args: &[OsString]) -> String {
+    let is_arg = |index: usize, name: &str| args.get(index).is_some_and(|arg| arg == name);
+    if is_arg(1, "config") {
+        if is_arg(2, "set-talk-binding") {
+            return "error: a Linux talk binding needs an input device and a key code".to_owned();
+        }
+        if is_arg(2, "adopt-keys") {
+            return "error: config adopt-keys expects absolute paths for --from".to_owned();
+        }
+    }
+    if args
+        .iter()
+        .skip(1)
+        .any(|arg| arg == "--keys-dir" || arg.to_string_lossy().starts_with("--keys-dir="))
+    {
+        return "error: invalid arguments for --keys-dir; expected an absolute path for a managed helper".to_owned();
+    }
     let mut pieces: Vec<String> = args
         .iter()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -820,6 +908,7 @@ where
                 share_audio_owner: share_audio_owner(managed),
                 transmit_ceiling_secs: managed.get_one::<u32>("transmit-ceiling-secs").copied(),
                 no_mute_key: managed.get_flag("no-mute-key"),
+                keys_dir: managed.get_one::<PathBuf>("keys-dir").cloned(),
                 echo_cancellation_default: managed.get_flag("echo-cancellation-default"),
                 share: managed
                     .get_one::<SyntheticSpec>("test-share-source")
@@ -873,6 +962,12 @@ where
     }))
 }
 
+/// The private names the desktop passes the X display and authority file under (issue
+/// #2657): the helper's libraries never see `DISPLAY` or `XAUTHORITY`.
+pub const X11_DISPLAY_ENV: &str = "CONCH_VOICE_X11_DISPLAY";
+/// See [`X11_DISPLAY_ENV`].
+pub const X11_AUTHORITY_ENV: &str = "CONCH_VOICE_X11_AUTHORITY";
+
 /// The parts of the process's environment this program reads. Collected once, in `main`,
 /// so that nothing else reads the environment and a test can supply its own.
 #[derive(Debug, Clone, Default)]
@@ -885,6 +980,15 @@ pub struct Environment {
     pub home: Option<OsString>,
     /// `APPDATA`: where the configuration directory is on Windows, and read nowhere else.
     pub appdata: Option<OsString>,
+    /// `CONCH_VOICE_X11_DISPLAY`, else `DISPLAY`: the X server whose raw key events are read
+    /// when the key device cannot be opened (Linux, issue #2657; `keys_x11`). The desktop
+    /// passes the private name, so that no library the helper loads sees `DISPLAY`; a run
+    /// from a terminal has `DISPLAY`. An empty value is no value.
+    pub display: Option<OsString>,
+    /// `CONCH_VOICE_X11_AUTHORITY`, else `XAUTHORITY`: the X authority file, if not
+    /// `~/.Xauthority` (Linux's XWayland key source only). Set and empty means no authority
+    /// file, as x11rb and libXau read it; only unset falls back to `~/.Xauthority`.
+    pub xauthority: Option<OsString>,
     /// `CONCH_SERVER`.
     pub server: Option<String>,
     /// `CONCH_TOKEN`. Held as a secret: its `Debug` is a placeholder.
@@ -899,16 +1003,49 @@ impl Environment {
     /// Reads the process's environment.
     #[must_use]
     pub fn from_process() -> Self {
-        let text = |name: &str| std::env::var(name).ok().filter(|value| !value.is_empty());
+        Self::from_lookup(|name| std::env::var_os(name))
+    }
+
+    /// The same, with each variable's value from `lookup` (the process's in
+    /// [`Environment::from_process`], a test's own map in tests: the process's environment
+    /// cannot be changed safely from a test).
+    fn from_lookup(lookup: impl Fn(&str) -> Option<OsString>) -> Self {
+        let text = |name: &str| {
+            lookup(name)
+                .and_then(|value| value.into_string().ok())
+                .filter(|value| !value.is_empty())
+        };
+        // The private name if it is set, even empty; else the usual one (a terminal run).
+        let x11 = |private: &str, public: &str| lookup(private).or_else(|| lookup(public));
         Self {
-            conch_config_dir: std::env::var_os(CONFIG_DIR_ENV),
-            xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
-            home: std::env::var_os("HOME"),
-            appdata: std::env::var_os("APPDATA"),
+            conch_config_dir: lookup(CONFIG_DIR_ENV),
+            xdg_config_home: lookup("XDG_CONFIG_HOME"),
+            home: lookup("HOME"),
+            appdata: lookup("APPDATA"),
+            display: x11(X11_DISPLAY_ENV, "DISPLAY").filter(|value| !value.is_empty()),
+            xauthority: x11(X11_AUTHORITY_ENV, "XAUTHORITY"),
             server: text(SERVER_ENV),
             token: text(TOKEN_ENV).map(Secret::new),
             conch_voice_attach: None,
         }
+    }
+
+    /// Where Linux's XWayland key source connects, if `DISPLAY` is set: that display, and the
+    /// authority file x11rb and libXau would use (`XAUTHORITY`; none if it is set and empty;
+    /// `$HOME/.Xauthority` if it is unset).
+    #[must_use]
+    pub fn x11_target(&self) -> Option<crate::keydev::X11Target> {
+        Some(crate::keydev::X11Target {
+            display: self.display.clone()?,
+            authority: match &self.xauthority {
+                Some(path) if path.is_empty() => None,
+                Some(path) => Some(PathBuf::from(path)),
+                None => self
+                    .home
+                    .as_ref()
+                    .map(|home| Path::new(home).join(".Xauthority")),
+            },
+        })
     }
 
     /// This environment with `CONCH_VOICE_ATTACH` read from the process's: called by `main`
@@ -953,6 +1090,13 @@ pub struct Resolved {
 /// file is opened as itself and its attributes checked on the opened handle, so a link
 /// swapped in after the look cannot make this read another file.
 pub(crate) fn read_config(path: &std::path::Path) -> Result<Config, Error> {
+    read_config_with(path, Config::parse)
+}
+
+pub(crate) fn read_config_with(
+    path: &std::path::Path,
+    parse: fn(&str, &str) -> Result<Config, conch_voice_control::Error>,
+) -> Result<Config, Error> {
     #[cfg(unix)]
     let meta = std::fs::metadata(path);
     #[cfg(windows)]
@@ -1009,7 +1153,7 @@ pub(crate) fn read_config(path: &std::path::Path) -> Result<Config, Error> {
         }
     };
     match text {
-        Ok(text) => Ok(Config::parse(&text, &format!("{path:?}"))?),
+        Ok(text) => Ok(parse(&text, &format!("{path:?}"))?),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Config::default()),
         Err(source) => Err(unreadable(source)),
     }
@@ -1353,6 +1497,104 @@ mod tests {
 
     const FAKE_LOGIN: &str = "conch_FAKE_login_token_do_not_print";
 
+    /// #2657 review: the desktop's private names win over `DISPLAY` and `XAUTHORITY`, even an
+    /// empty private authority (no file, not the home directory's); without them, a terminal
+    /// run's `DISPLAY` and `XAUTHORITY` are read.
+    #[test]
+    fn the_x11_variables_are_read_by_their_private_names_first() {
+        let read = |pairs: &[(&str, &str)]| {
+            let pairs: Vec<(String, OsString)> = pairs
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), OsString::from(value)))
+                .collect();
+            Environment::from_lookup(move |name| {
+                pairs
+                    .iter()
+                    .find(|(have, _)| have == name)
+                    .map(|(_, value)| value.clone())
+            })
+            .x11_target()
+            .map(|target| (target.display, target.authority))
+        };
+        let home = ("HOME", "/home/someone");
+        assert_eq!(
+            read(&[
+                home,
+                ("DISPLAY", ":9"),
+                ("XAUTHORITY", "/public"),
+                (X11_DISPLAY_ENV, ":1"),
+                (X11_AUTHORITY_ENV, "/private"),
+            ]),
+            Some((":1".into(), Some(PathBuf::from("/private"))))
+        );
+        // An empty private authority is no file, even with XAUTHORITY and a home.
+        assert_eq!(
+            read(&[
+                home,
+                (X11_DISPLAY_ENV, ":1"),
+                (X11_AUTHORITY_ENV, ""),
+                ("XAUTHORITY", "/public")
+            ]),
+            Some((":1".into(), None))
+        );
+        // A terminal run: DISPLAY and XAUTHORITY.
+        assert_eq!(
+            read(&[home, ("DISPLAY", ":2"), ("XAUTHORITY", "/public")]),
+            Some((":2".into(), Some(PathBuf::from("/public"))))
+        );
+        // Neither authority: the home directory's.
+        assert_eq!(
+            read(&[home, (X11_DISPLAY_ENV, ":1")]),
+            Some((
+                ":1".into(),
+                Some(PathBuf::from("/home/someone/.Xauthority"))
+            ))
+        );
+        // An empty display is no display.
+        assert_eq!(
+            read(&[home, (X11_DISPLAY_ENV, ""), ("DISPLAY", ":2")]),
+            None
+        );
+    }
+
+    /// #2657 review: `XAUTHORITY` set and empty is no authority file, as x11rb and libXau
+    /// read it; only an unset one falls back to the home directory's.
+    #[test]
+    fn the_x11_authority_file_is_xauthority_none_if_empty_else_homes() {
+        let base = Environment {
+            display: Some(":1".into()),
+            home: Some("/home/someone".into()),
+            ..Environment::default()
+        };
+        let authority = |xauthority: Option<&str>| {
+            Environment {
+                xauthority: xauthority.map(Into::into),
+                ..base.clone()
+            }
+            .x11_target()
+            .unwrap()
+            .authority
+        };
+        assert_eq!(
+            authority(Some("/run/user/1000/xauth_abc")),
+            Some(PathBuf::from("/run/user/1000/xauth_abc"))
+        );
+        assert_eq!(authority(Some("")), None);
+        assert_eq!(
+            authority(None),
+            Some(PathBuf::from("/home/someone/.Xauthority"))
+        );
+        // No display, no target.
+        assert!(
+            Environment {
+                display: None,
+                ..base
+            }
+            .x11_target()
+            .is_none()
+        );
+    }
+
     fn join(args: &[&str]) -> JoinArgs {
         let mut line = vec!["conch-voice", "join"];
         line.extend(args);
@@ -1368,6 +1610,8 @@ mod tests {
             xdg_config_home: None,
             home: None,
             appdata: None,
+            display: None,
+            xauthority: None,
             server: None,
             token: Some(Secret::new(FAKE_LOGIN)),
             conch_voice_attach: None,
@@ -1694,6 +1938,117 @@ mod tests {
         assert!(parse(["conch-voice", "join", "--no-mute-key"]).is_err());
     }
 
+    /// #2632: the desktop app's one talk key per computer. The directory is absolute, as
+    /// `CONCH_CONFIG_DIR` must be; `join` keeps the configuration directory's own keys.
+    #[test]
+    fn managed_takes_an_absolute_keys_dir_and_join_does_not() {
+        let dir = if cfg!(windows) {
+            "C:\\FAKE\\keys"
+        } else {
+            "/FAKE/keys"
+        };
+        let keys_dir = |args: &[&str]| match parse(args.iter().copied()) {
+            Ok(Invocation::Managed(args)) => Some(args.keys_dir),
+            _ => None,
+        };
+        assert_eq!(keys_dir(&["conch-voice", "managed"]), Some(None));
+        assert_eq!(
+            keys_dir(&["conch-voice", "managed", "--keys-dir", dir]),
+            Some(Some(PathBuf::from(dir)))
+        );
+        assert!(parse(["conch-voice", "managed", "--keys-dir", "relative/FAKE"]).is_err());
+        assert!(parse(["conch-voice", "managed", "--keys-dir"]).is_err());
+        assert!(parse(["conch-voice", "join", "--keys-dir", dir]).is_err());
+    }
+
+    /// #2632: the two hidden commands the desktop app's shared keys need. A talk binding
+    /// is a device and a code, checked as the mute binding's are and never repeated;
+    /// `adopt-keys` takes absolute directories, in order, or none.
+    #[cfg(not(windows))]
+    #[test]
+    fn config_takes_a_talk_binding_and_the_directories_to_adopt_keys_from() {
+        const DEVICE: &str = "/dev/input/by-id/usb-FAKE_Keyboard-event-kbd";
+        assert_eq!(
+            parse([
+                "conch-voice",
+                "config",
+                "set-talk-binding",
+                "--",
+                DEVICE,
+                "97"
+            ])
+            .unwrap(),
+            Invocation::ConfigSetTalkBinding {
+                device: DEVICE.to_owned(),
+                value: "97".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse([
+                "conch-voice",
+                "config",
+                "set-mute-binding",
+                "--",
+                DEVICE,
+                "58"
+            ])
+            .unwrap(),
+            Invocation::ConfigSetMuteBinding {
+                device: DEVICE.to_owned(),
+                value: "58".to_owned(),
+            }
+        );
+        for (device, value) in [
+            ("/tmp/FAKE-event-kbd", "97"),
+            (DEVICE, "0"),
+            (DEVICE, "768"),
+            (DEVICE, "KEY_RIGHTCTRL"),
+            (DEVICE, "FAKE_NOT_A_KEY"),
+        ] {
+            let error = parse([
+                "conch-voice",
+                "config",
+                "set-talk-binding",
+                "--",
+                device,
+                value,
+            ])
+            .unwrap_err()
+            .to_string();
+            assert!(error.contains("talk binding"), "{error}");
+            assert!(
+                !error.contains(device) && !error.contains("FAKE"),
+                "{error}"
+            );
+        }
+        assert!(parse(["conch-voice", "config", "set-talk-binding", "--", DEVICE]).is_err());
+
+        assert_eq!(
+            parse(["conch-voice", "config", "adopt-keys"]).unwrap(),
+            Invocation::ConfigAdoptKeys { from: Vec::new() }
+        );
+        assert_eq!(
+            parse([
+                "conch-voice",
+                "config",
+                "adopt-keys",
+                "--from",
+                "/FAKE/profiles/b",
+                "--from",
+                "/FAKE/profiles/a",
+            ])
+            .unwrap(),
+            Invocation::ConfigAdoptKeys {
+                from: vec![
+                    PathBuf::from("/FAKE/profiles/b"),
+                    PathBuf::from("/FAKE/profiles/a")
+                ],
+            }
+        );
+        assert!(parse(["conch-voice", "config", "adopt-keys", "--from", "relative"]).is_err());
+        assert!(parse(["conch-voice", "config", "adopt-keys", "/FAKE/profiles/a"]).is_err());
+    }
+
     #[test]
     fn managed_takes_echo_cancellation_default_and_join_does_not() {
         let default = |args: &[&str]| match parse(args.iter().copied()) {
@@ -1721,6 +2076,7 @@ mod tests {
                 share_audio_owner: ShareAudioOwner::Helper,
                 transmit_ceiling_secs: None,
                 no_mute_key: false,
+                keys_dir: None,
                 echo_cancellation_default: false,
                 share: ShareChoice::AudioSystem,
             })
@@ -1748,6 +2104,7 @@ mod tests {
                 share_audio_owner: ShareAudioOwner::Helper,
                 transmit_ceiling_secs: None,
                 no_mute_key: false,
+                keys_dir: None,
                 echo_cancellation_default: false,
                 share: ShareChoice::AudioSystem,
             })

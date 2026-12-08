@@ -58,6 +58,10 @@ const (
 	AuditVoiceReportRateLimited = "voice_report_rate_limited"
 )
 
+// AuditVoicePresenceStateRateLimited is written once per refusal window when
+// a principal exceeds the separate limit for mute and deafen updates.
+const AuditVoicePresenceStateRateLimited = "voice_presence_state_rate_limited"
+
 // Audit actions of the screen share (issue #443,
 // docs/design/voice-control-plane.md §12). Their subject is "channel:<id>";
 // none carries a token or a room name.
