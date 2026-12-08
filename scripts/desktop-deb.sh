@@ -27,9 +27,15 @@
 #                                 a user namespace (a conffile): the sandbox
 #                                 stays on and no setuid chrome-sandbox ships,
 #                                 so chrome-sandbox is left out of the package
+#   /usr/lib/udev/rules.d/70-conch-push-to-talk.rules
+#                                 0644: tags keyboard and mouse event nodes
+#                                 uaccess, so the user at the seat can read
+#                                 them and the talk key works with no other
+#                                 step (issue #2656; Nick's decision on #2632
+#                                 reverses #1597's "no udev rule"). Not a
+#                                 conffile: it is policy the package owns
 #   DEBIAN/{control,conffiles,postinst,postrm}
-# and nothing else: no udev rule, no group, no setcap, no setuid. The
-# talk-key permission stays an explicit step the app shows.
+# and nothing else: no other udev rule, no group, no setcap, no setuid.
 #
 # Depends is computed by dpkg-shlibdeps from every ELF file in the tree, on the
 # machine that builds. So it names that machine's library packages (on Ubuntu
@@ -103,12 +109,14 @@ find "$app" -type d -exec chmod 00755 {} +
 find "$app" -type f -perm /111 -exec chmod 00755 {} +
 find "$app" -type f ! -perm /111 -exec chmod 00644 {} +
 
-# Launcher, desktop file, icons, AppArmor profile, copyright.
-mkdir -p "$stage/usr/bin" "$stage/usr/share/applications" "$stage/etc/apparmor.d" "$stage/usr/share/doc/conch-desktop"
+# Launcher, desktop file, icons, AppArmor profile, push-to-talk udev rule,
+# copyright.
+mkdir -p "$stage/usr/bin" "$stage/usr/share/applications" "$stage/etc/apparmor.d" "$stage/usr/share/doc/conch-desktop" "$stage/usr/lib/udev/rules.d"
 ln -s /opt/conch-desktop/conch-desktop "$stage/usr/bin/conch-desktop"
 install -m 00644 desktop/build/deb/chat.conch.desktop.desktop "$stage/usr/share/applications/chat.conch.desktop.desktop"
 install -m 00644 desktop/build/deb/conch-desktop.apparmor "$stage/etc/apparmor.d/conch-desktop"
 install -m 00644 desktop/build/deb/copyright "$stage/usr/share/doc/conch-desktop/copyright"
+install -m 00644 desktop/build/deb/70-conch-push-to-talk.rules "$stage/usr/lib/udev/rules.d/70-conch-push-to-talk.rules"
 for size in 48 128 256 512; do
     dir=$stage/usr/share/icons/hicolor/${size}x${size}/apps
     mkdir -p "$dir"

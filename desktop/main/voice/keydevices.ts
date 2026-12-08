@@ -1,8 +1,18 @@
 // Talk-key devices (issue #1381, D3-10 of #771; decision D-4; linux-desktop.md
-// §7, conch-voice.md §4). Input: the entries of /dev/input/by-id. Output: the
-// devices a person could bind a talk key on, by name, whether this user can
-// read each, and for one that is not readable the exact udev rule the person
-// would install themselves. Owns: nothing; it keeps no state.
+// §7, conch-voice.md §4). Input: the entries of /dev/input/by-id, and whether
+// the .deb's push-to-talk rule file is installed. Output: the devices a person
+// could bind a talk key on, by name, whether this user can read each, whether
+// that rule is installed, and, only where it is not, for a device that is not
+// readable the exact udev rule the person would install themselves. Owns:
+// nothing; it keeps no state.
+//
+// The .deb installs PACKAGED_RULES_FILE (issue #2656, Nick's decision on
+// #2632): it tags keyboard and mouse event nodes uaccess, so the user at the
+// seat can read them and picking a key is the only step. The per-device rule
+// below is the fallback for an install without it (a development build, a
+// tarball). Where the packaged rule is installed and a device is still not
+// readable, the cure is a new login or a replug, not a sudo command, so no
+// rule is given.
 //
 // What it keeps:
 //   - no device is opened or read: the directory is listed, each link is read
@@ -16,7 +26,8 @@
 //     helper's own rule is (voice/conch-voice/src/devices.rs fit_for_a_rule,
 //     udev_rule), and is that rule, character for character; it names one
 //     device and one user, reads only, and never sets a group, a mode or
-//     uaccess; the `input` group is never suggested;
+//     uaccess; the `input` group is never suggested. (The packaged rule is the
+//     package's, installed by dpkg, not text this file hands out.);
 //   - a name that is not fit for a rule is not listed at all, nor saved.
 import { access, lstat, readdir, readlink } from 'node:fs/promises';
 import { basename, dirname, resolve } from 'node:path';
@@ -29,6 +40,10 @@ export const BY_ID_DIR = '/dev/input/by-id';
 // The file the person puts the rule in; it must sort after the rules that make
 // the by-id links (60).
 export const RULES_FILE = '/etc/udev/rules.d/70-conch-voice.rules';
+
+// The rule file the conch-desktop .deb installs (desktop/build/deb/, issue
+// #2656). Only its presence is asked (access R_OK; it is 0644), never its text.
+export const PACKAGED_RULES_FILE = '/usr/lib/udev/rules.d/70-conch-push-to-talk.rules';
 
 // The most devices listed, and the longest name taken.
 export const MAX_KEY_DEVICES = 64;
@@ -103,6 +118,7 @@ export interface KeyDeviceDeps {
   readonly uid?: number | undefined;
   readonly byIdDir?: string;
   readonly inputDir?: string;
+  readonly packagedRulesFile?: string;
   readonly newId?: () => string;
 }
 
@@ -143,6 +159,8 @@ export function devicePath(name: string, byIdDir: string = BY_ID_DIR): string {
 
 export interface KeyDeviceListing {
   readonly devices: readonly VoiceKeyDevice[];
+  // Whether PACKAGED_RULES_FILE is installed. When it is, no device has a rule.
+  readonly packagedRule: boolean;
 }
 
 // listKeyDevices lists the candidates. A directory that does not exist is an
@@ -152,11 +170,12 @@ export async function listKeyDevices(deps: KeyDeviceDeps = {}): Promise<KeyDevic
   const byId = deps.byIdDir ?? BY_ID_DIR;
   const inputDir = deps.inputDir ?? INPUT_DIR;
   const newId = deps.newId ?? (() => crypto.randomUUID());
+  const packagedRule = await fs.canRead(deps.packagedRulesFile ?? PACKAGED_RULES_FILE).catch(() => false);
   let entries: string[];
   try {
     entries = await fs.readdir(byId);
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { devices: [] };
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { devices: [], packagedRule };
     throw err;
   }
   const candidates = entries
@@ -170,10 +189,10 @@ export async function listKeyDevices(deps: KeyDeviceDeps = {}): Promise<KeyDevic
     const node = await nodeOf(fs, byId, inputDir, name);
     if (node === null) continue;
     const readable = await fs.canRead(node).catch(() => false);
-    const rule = readable ? undefined : ruleFor(name, deps.uid);
+    const rule = readable || packagedRule ? undefined : ruleFor(name, deps.uid);
     devices.push({ id: newId(), name, kind, readable, ...(rule === undefined ? {} : { rule }) });
   }
-  return { devices };
+  return { devices, packagedRule };
 }
 
 // nodeOf is the event node a by-id link names, or null when the link does not

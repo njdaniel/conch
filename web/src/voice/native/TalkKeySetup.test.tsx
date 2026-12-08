@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { platform } from '../../platform';
 import type { NativeVoiceView, VoiceKeyDevice, VoiceKeyDevicesResult, VoiceTalkBindingResult } from '../../platform/desktop/bridge';
 import type { NativeVoice } from '../../platform/types';
-import { cantUse, everyServer, failedWords, noWindowFallback, perBootWarning, TalkKeySetup, takeEffect } from './TalkKeySetup';
+import { cantUse, everyServer, failedWords, noWindowFallback, perBootWarning, TalkKeySetup, takeEffect, unreadableWords } from './TalkKeySetup';
 
 const rlo = String.fromCharCode(0x202e);
 const kbd: VoiceKeyDevice = { id: 'k1', name: `Keyboard ${rlo}evil`, kind: 'keyboard', readable: true };
@@ -51,8 +51,7 @@ describe('TalkKeySetup', () => {
     expect(screen.queryByText(/Locked board/)).toBeNull();
     press('CapsLock');
     expect(screen.getByText('Caps Lock', { selector: 'bdi' })).toBeTruthy();
-    expect(screen.getByText(/Conch needs access to a keyboard/)).toBeTruthy();
-    expect(screen.getByText(/A read grant lets other apps/)).toBeTruthy();
+    expect(screen.getByText(unreadableWords(['keyboard'], false, true))).toBeTruthy();
     const instructions = screen.getByText('Device access instructions');
     expect(instructions.closest('details')).toHaveProperty('open', false);
     fireEvent.click(instructions);
@@ -69,13 +68,51 @@ describe('TalkKeySetup', () => {
     expect(bdi.tagName).toBe('BDI');
   });
 
-  it('keeps device access instructions available when there is one readable match', async () => {
+  // Issue #2656: with a readable device, picking a key is the only step. An
+  // unreadable one beside it (another interface of the same keyboard) asks
+  // for nothing.
+  it('asks nothing more when a readable device matches, before or after the key', async () => {
     await open();
+    expect(screen.queryByText(/Conch can't read/)).toBeNull();
     press('CapsLock');
     expect(screen.queryByRole('radio')).toBeNull();
     expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
-    fireEvent.click(screen.getByText('Device access instructions'));
-    expect(screen.getByRole('button', { name: 'Copy rule' })).toBeTruthy();
+    expect(screen.queryByText(/Conch can't read/)).toBeNull();
+    expect(screen.queryByText('Device access instructions')).toBeNull();
+    expect(screen.queryByText(/sudo/)).toBeNull();
+  });
+
+  // Issue #2656: an unreadable device is said at once, in one line, as soon
+  // as the list is read and before any key: never silence.
+  it('says at once, in one line, that no keyboard can be read', async () => {
+    await open(fake({ ok: true, devices: [locked, mouse], disclosure }));
+    const line = screen.getByText(unreadableWords(['keyboard'], false, false));
+    expect(line.getAttribute('role')).toBe('status');
+    expect(line.textContent).toContain('.deb');
+    expect(line.textContent).not.toContain('\n');
+    cleanup();
+    const lockedMouse: VoiceKeyDevice = { ...locked, id: 'm2', name: 'Locked mouse', kind: 'mouse' };
+    await open(fake({ ok: true, devices: [locked, lockedMouse], disclosure }));
+    expect(screen.getByText(unreadableWords(['keyboard', 'mouse'], false, false))).toBeTruthy();
+    // The key pressed then has the same line for its kind, beside a disabled
+    // Save: the reason is on screen.
+    press('CapsLock');
+    expect(screen.getByText(unreadableWords(['keyboard'], false, true))).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+  });
+
+  // Issue #2656: the .deb's rule is installed but the device is not readable
+  // yet (no new login since the install): a new login or a replug, and no
+  // rule, command or sudo.
+  it('with the packaged rule installed, says to sign out or replug and gives no commands', async () => {
+    const noRule: VoiceKeyDevice = { id: 'k3', name: 'Locked board', kind: 'keyboard', readable: false };
+    await open(fake({ ok: true, devices: [noRule], disclosure, packagedRule: true }));
+    expect(screen.getByText("Conch can't read your keyboard yet. Sign out and back in, or replug the keyboard.")).toBeTruthy();
+    press('CapsLock');
+    expect(screen.getByText("Conch can't read your keyboard yet. Sign out and back in, or replug the keyboard, then choose Check again.")).toBeTruthy();
+    expect(screen.queryByText('Device access instructions')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/sudo|udevadm|setfacl/u);
+    expect(screen.getByRole('button', { name: 'Check again' })).toBeTruthy();
   });
 
   it('shows the file, rule, reload and revocation steps and copies only on a click; runs nothing', async () => {
@@ -83,7 +120,7 @@ describe('TalkKeySetup', () => {
     await open(fake({ ok: true, devices: [locked], disclosure }));
     press('CapsLock');
     expect(copy).not.toHaveBeenCalled();
-    expect(screen.getByText(/Conch needs access to a keyboard/)).toBeTruthy();
+    expect(screen.getByText(unreadableWords(['keyboard'], false, true))).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
     fireEvent.click(screen.getByText('Device access instructions'));
     expect(screen.getByText('/etc/udev/rules.d/70-conch.rules')).toBeTruthy();
@@ -120,7 +157,7 @@ describe('TalkKeySetup', () => {
     f.keyDevices.mockResolvedValue({ ok: true, devices: [{ ...locked, id: 'k9', readable: true }], disclosure });
     fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
     await waitFor(() => { expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false); });
-    expect(screen.queryByText(/Conch needs access to a keyboard/)).toBeNull();
+    expect(screen.queryByText(/Conch can't read/)).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ deviceId: 'k9', code: 58 }); });
   });
@@ -290,7 +327,7 @@ describe('TalkKeySetup', () => {
     await open(fake({ ok: true, devices: [mouse], disclosure }));
     press('CapsLock');
     expect(screen.getByText(/No keyboard was found/)).toBeTruthy();
-    expect(screen.queryByText(/Conch needs access/)).toBeNull();
+    expect(screen.queryByText(/Conch can't read/)).toBeNull();
     expect(screen.queryByText('Device access instructions')).toBeNull();
     // With no device there is nothing to save the key against.
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
@@ -299,7 +336,7 @@ describe('TalkKeySetup', () => {
     fireEvent.mouseDown(window, { button: 4 });
     expect(screen.getByText('Mouse 5', { selector: 'bdi' })).toBeTruthy();
     expect(screen.getByText(/No mouse was found/)).toBeTruthy();
-    expect(screen.queryByText(/Conch needs access/)).toBeNull();
+    expect(screen.queryByText(/Conch can't read/)).toBeNull();
   });
 
   it('lists each unreadable device in its own details', async () => {

@@ -1,0 +1,19 @@
+# Conch push-to-talk (issue #2656): the user signed in at the local seat may
+# read keyboard and mouse event nodes, so the talk key works while another
+# app is focused, on desktops with no GlobalShortcuts portal (COSMIC).
+#
+# Installed by the conch-desktop package as
+# /usr/lib/udev/rules.d/70-conch-push-to-talk.rules and removed with it.
+#
+# The order matters. 60-input-id.rules sets ID_INPUT_KEYBOARD and
+# ID_INPUT_MOUSE, so this file must sort after it; systemd's
+# 73-seat-late.rules turns the uaccess tag into an ACL for the active seat
+# session, so this file must sort before it. 70 is the slot systemd's own
+# 70-uaccess.rules uses.
+#
+# What it grants: read and write on those nodes to the seat's active user,
+# through an ACL that logind moves on a session switch. Any program running as
+# that user can then read what is typed on them. It changes no mode, owner or
+# group, adds nobody to the input group, and covers no other device.
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"

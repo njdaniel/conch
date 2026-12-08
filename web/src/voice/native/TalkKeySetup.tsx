@@ -17,8 +17,18 @@
 // one place, desktop/main/voice/service.ts). There is no in-window fallback:
 // the helper reads the key from the device and no press crosses the control
 // channel (linux-desktop.md §7), so without the grant the key does nothing,
-// in the Conch window too, and the setup says so. After the person installs
-// the rule, Check again reads the list anew and keeps the key they pressed.
+// in the Conch window too, and the setup says so.
+//
+// The .deb installs a udev rule that lets the user at the seat read keyboards
+// and mice (issue #2656), so picking a key is the only step: with a readable
+// device nothing else is asked. When no device of the kind can be read, setup
+// says so at once, in one line, as soon as the list is read and again for the
+// key pressed: never silence, never a disabled Save with no reason. With the
+// packaged rule installed the line says to sign out and back in or replug;
+// without it (a development build, a tarball) it points to the .deb, and the
+// per-device rule and its commands stay behind Device access instructions as
+// the fallback. After the person acts, Check again reads the list anew and
+// keeps the key they pressed.
 import { WindowsTalkKeySetup } from './WindowsTalkKeySetup';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { keyboardKeys, keyForCode, keyForMouseButton, mouseKeys, type EvdevKey } from '../../platform/desktop/evdev';
@@ -51,6 +61,21 @@ export const perBootWarning = 'A setfacl command you run by hand lasts only unti
 export const noWindowFallback = 'Conch reads the key from the device itself, so it works while another app is focused. Without access to the device the key does nothing, even in the Conch window.';
 
 export const everyServer = 'The key is for this computer: it works on every server you add.';
+
+type DeviceKind = VoiceKeyDevice['kind'];
+
+// unreadableWords is the one line setup shows when Conch cannot read any
+// device of the kind(s) named (issue #2656). packagedRule: the .deb's rule is
+// installed, so a new login or a replug applies it; no command is given.
+// Without it the line points to the .deb, and to the by-hand instructions,
+// which are shown once a key is chosen (keyChosen).
+export function unreadableWords(kinds: readonly DeviceKind[], packagedRule: boolean, keyChosen: boolean): string {
+  const what = kinds.length > 1 ? 'keyboard or mouse' : kinds[0] === 'mouse' ? 'mouse' : 'keyboard';
+  // Check again is on screen only once a key is chosen.
+  if (packagedRule) return `Conch can't read your ${what} yet. Sign out and back in, or replug the ${what}${keyChosen ? ', then choose Check again' : ''}.`;
+  const byHand = keyChosen ? 'or follow Device access instructions below' : 'or choose a key to see how to grant access by hand';
+  return `Conch can't read your ${what}, so the key won't work yet. Install Conch from its .deb package, ${byHand}.`;
+}
 export const cantUse = "That key can't be used as a talk key.";
 
 export function savedBindingWords(binding: 'talk' | 'mute', label: string, nextJoin: boolean): string {
@@ -130,6 +155,7 @@ function DeviceAccess({ devices, disclosure }: {
   return (
     <details>
       <summary>Device access instructions</summary>
+      <p className="hint">{noWindowFallback}</p>
       <div className="talk-disclosure">
         {disclosure.map((line) => <p key={line}>{line}</p>)}
       </div>
@@ -305,6 +331,12 @@ export function TalkKeySetup({
   const unreadable = matching.filter((d) => !d.readable);
   const device = (readable.length === 1 ? readable[0] : readable.find((d) => d.id === deviceId)) ?? null;
   const ready = device !== null && key !== null && !capturing;
+  const packagedRule = listing !== null && listing.ok && listing.packagedRule === true;
+  // The kinds with at least one device and none of them readable.
+  const blocked = (['keyboard', 'mouse'] as const).filter((k) => {
+    const of = devices.filter((d) => d.kind === k);
+    return of.length > 0 && of.every((d) => !d.readable);
+  });
 
   const save = async () => {
     if (device === null || key === null || !ready || saving) return;
@@ -371,6 +403,7 @@ export function TalkKeySetup({
               {title}: <strong>{key === null ? 'none chosen' : <bdi>{key.label}</bdi>}</strong>
             </p>
             {capturing ? <p ref={capturePrompt} role="status" tabIndex={-1}>Press the key you want to bind, or press Mouse 4. Escape closes setup.</p> : null}
+            {(key === null || capturing) && blocked.length > 0 ? <p role="status" className="hint">{unreadableWords(blocked, packagedRule, false)}</p> : null}
             <button ref={captureButton} type="button" disabled={saving} onClick={() => {
               setRefused(false);
               setCapturing(!capturing);
@@ -399,13 +432,7 @@ export function TalkKeySetup({
                   </p>
                 ) : null}
                 {matching.length > 0 && readable.length === 0 ? (
-                  <>
-                    <p role="status" className="hint">
-                      Conch needs access to a {key.kind} to use this binding while another app is focused.
-                      A read grant lets other apps you run read that device too.
-                    </p>
-                    <p className="hint">{noWindowFallback} After you add the rule, choose Check again.</p>
-                  </>
+                  <p role="status" className="hint">{unreadableWords([key.kind], packagedRule, true)}</p>
                 ) : null}
                 {readable.length === 1 && device !== null ? <p className="hint">Using <bdi>{device.name}</bdi>.</p> : null}
                 {readable.length > 1 ? (
@@ -425,7 +452,7 @@ export function TalkKeySetup({
                     ))}
                   </fieldset>
                 ) : null}
-                <DeviceAccess devices={unreadable} disclosure={listing.disclosure} />
+                {readable.length === 0 && !packagedRule ? <DeviceAccess devices={unreadable} disclosure={listing.disclosure} /> : null}
                 <button type="button" disabled={saving} onClick={load}>Check again</button>
               </>
             )}

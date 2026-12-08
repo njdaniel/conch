@@ -182,9 +182,23 @@ Nick's, recorded on #1595:
   is `abi <abi/4.0>`; the control description says so). If `apparmor_parser` cannot
   load it, `postinst` says plainly that the profile cannot load on this host and that
   the app will not start where user namespaces are restricted, and the install goes on.
-- Nothing in the package is a udev rule, a group change, `setcap` or setuid, and
-  nothing is group- or other-writable. The talk-key permission stays an explicit step
-  the app shows (#1381).
+- **One udev rule, for push-to-talk** (#2656):
+  `/usr/lib/udev/rules.d/70-conch-push-to-talk.rules` (from
+  `build/deb/70-conch-push-to-talk.rules`, 0644, not a conffile) tags keyboard and
+  mouse event nodes `uaccess`, so the user signed in at the seat can read them and
+  picking a talk key is the only step. `postinst` reloads udev and re-applies the
+  rules to input devices; `postrm` does the same after the file is removed. Both are
+  best effort. This reverses #1597's "no udev rule in the package", by Nick's
+  decision of 2026-12-08 on #2632: COSMIC has no GlobalShortcuts portal, so reading
+  the device is the only way to see the key, and he rejected a by-hand sudo step.
+  The trade-off he accepted: any program running as the seat user can read every
+  keyboard and mouse. The rule sets no mode, group or owner and adds nobody to the
+  `input` group (`scripts/desktop-deb-test.sh` pins it line for line and refuses any
+  other rule). The app's per-device rule and its commands remain only as the
+  fallback for installs without the package; see `docs/design/linux-desktop.md`
+  section 7.3.
+- Nothing else in the package is a udev rule, and nothing is a group change, `setcap`
+  or setuid, or group- or other-writable.
 - `Depends` is computed by `dpkg-shlibdeps` from the ELF files in the tree, on the
   machine that builds, so it names that machine's library packages: build releases on the oldest
   system that should install them.

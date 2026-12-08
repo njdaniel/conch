@@ -568,7 +568,8 @@ export type VoiceBindingKey = 'keys.device' | 'keys.talk' | 'keys.mute';
 // A device the person could bind a talk key on, listed by name from
 // /dev/input/by-id without opening anything. id is opaque and valid only for
 // the listing it came in. rule is present only for a device this user cannot
-// read: the exact udev rule the person would install themselves.
+// read, and only where the .deb's push-to-talk rule is not installed (issue
+// #2656): the exact udev rule the person would install themselves.
 export interface VoiceKeyDeviceRule {
   // The file the line goes in, as root, by the person.
   readonly file: string;
@@ -597,6 +598,10 @@ export type VoiceKeyDevicesResult =
       readonly platform?: 'win32';
       // What a read grant means, to be shown before the rule is.
       readonly disclosure: readonly string[];
+      // Linux: the conch-desktop .deb's udev rule, which lets the user at the
+      // seat read keyboards and mice, is installed (issue #2656). A device
+      // still unreadable then needs a new login or a replug, not a rule.
+      readonly packagedRule?: boolean;
     }
   | { readonly ok: false; readonly error: VoiceOneShotError };
 

@@ -1,6 +1,12 @@
 #!/bin/sh
-# Unloads the AppArmor profile and refreshes the caches on remove and purge.
-# Best effort, like postinst. The user's data in their own home is not touched.
+# Unloads the AppArmor profile, refreshes the caches and drops the
+# push-to-talk udev rule's grant on remove and purge. dpkg has already deleted
+# the rule file (70-conch-push-to-talk.rules) when this runs, so a
+# reload and a change event take the uaccess tag off the input devices (issue
+# #2656). An ACL udev already put on a node can stay until the device is
+# replugged or the computer restarts; nothing new is granted after this.
+# Best effort, like postinst. The user's data in their own home is not
+# touched.
 set -e
 
 case "$1" in
@@ -14,6 +20,10 @@ remove | purge)
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload >/dev/null 2>&1 || true
+        udevadm trigger --action=change --subsystem-match=input >/dev/null 2>&1 || true
     fi
     ;;
 esac

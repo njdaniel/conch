@@ -82,12 +82,17 @@ There is no detached signature and no apt repository in the first release.
 - It adds an AppArmor profile, `/etc/apparmor.d/conch-desktop`, and loads it.
   The profile lets the installed app use the sandbox that Chromium needs on
   Ubuntu 24.04. The app's sandbox stays on.
+- It adds a udev rule, `/usr/lib/udev/rules.d/70-conch-push-to-talk.rules`,
+  that lets you, the person signed in at this computer, read your keyboards
+  and mice. That is what lets the talk key work while another app is focused.
+  It also means any program you run can read what you type, which a normal
+  desktop does not allow. See [Push-to-talk](#push-to-talk).
 
 What the package does not do:
 
 - It does not install a setuid `chrome-sandbox` program.
-- It does not add a udev rule, change a group, or set any setuid or
-  capability bit.
+- It does not add any other udev rule, change a group or a device's mode, or
+  set any setuid or capability bit.
 - The app does not run as root.
 
 If AppArmor cannot load the profile (an older system), the install says so and
@@ -109,10 +114,10 @@ conch-desktop
    by your desktop's password keyring. The sign-in form has **Keep me signed
    in on this computer**, on by default, and says beside it whether your
    keyring can keep the sign-in. See [Staying signed in](#staying-signed-in).
-4. To talk with a key, set the talk key in the app's voice settings. The app
-   shows the permission it needs and asks first. The package never sets it up
-   for you. The talk key belongs to this computer: set it once and it works
-   on every server you add. See [Push-to-talk](#push-to-talk).
+4. To talk with a key, choose **Set talk key** in the app's voice settings and
+   press the key. That is all: the package already gave you access to your
+   keyboard and mouse. The talk key belongs to this computer: set it once and
+   it works on every server you add. See [Push-to-talk](#push-to-talk).
 
 If someone sent you an invite link that starts with `conch://`, click it. The
 app opens, shows the server the link names, and asks you before it does
@@ -235,7 +240,7 @@ not remove them. Your data stays until you delete it:
 | --- | --- |
 | Saved servers and sign-ins | `~/.config/conch-desktop` |
 | Open-at-login entry, if you turned it on | `~/.config/autostart/chat.conch.desktop.desktop` |
-| Talk-key permission, if you installed the rule the app showed you | `/etc/udev/rules.d/70-conch-voice.rules` (a system file; purge doesn't remove it) |
+| Talk-key permission, only if you installed by hand the rule an older app or a non-package build showed you | `/etc/udev/rules.d/70-conch-voice.rules` (a system file; purge doesn't remove it) |
 
 If `$XDG_CONFIG_HOME` is set, your files are under it instead of `~/.config`.
 
@@ -254,7 +259,11 @@ out in the app first, so the server ends it. To forget one server only, remove
 it in the app. Turn off **Open Conch when I log in** in the app before you
 remove the package, or delete the file above afterwards.
 
-If you installed the talk-key rule, it is still in place after you remove the
+The package's own udev rule, `/usr/lib/udev/rules.d/70-conch-push-to-talk.rules`,
+goes with `apt remove`, and udev is reloaded. Access already given to a device
+can last until you unplug it or restart.
+
+If you installed a talk-key rule by hand, it is still in place after you remove the
 package, and it still lets your programs read that device. If that file holds
 only Conch's line, delete it:
 
@@ -300,8 +309,9 @@ computer.
 ## Push-to-talk
 
 The app reads your talk key straight from the keyboard or mouse, so it works
-while a game or another app is focused. That needs read access to that one
-input device, which a normal user does not have.
+while a game or another app is focused. That needs read access to the input
+device, which a normal user does not have. Some desktops (COSMIC among them)
+offer no other way for an app to see a key while it is not focused.
 
 - **One key for the computer.** The talk key, the mute key and the device they
   are on are kept once for this computer, in
@@ -309,23 +319,32 @@ input device, which a normal user does not have.
   server's own microphone, speakers and talk mode stay per server. An app
   upgraded from a release that kept the key per server keeps the first complete
   Talk binding, starting with the server you are on.
-- **The permission.** In the setup, choose your key, then open **Device access
-  instructions**. It shows a udev rule that gives your user, and only your
-  user, read access to that one device, and the exact commands that add it to
+- **The permission comes with the package.** The `.deb` installs a udev rule
+  that gives the person signed in at this computer access to keyboards and
+  mice (the `uaccess` tag; no group, no mode change). Choose **Set talk key**,
+  press the key, and **Save**; nothing else is asked. The catch: any program
+  you run can then read your keyboard and mouse, what you type included.
+  Removing the package removes the rule.
+- **If the setup says it can't read your keyboard.** It says so at once, in
+  one line. Right after installing, sign out and back in, or unplug and replug
+  the keyboard, then choose **Check again**.
+- **Without the package** (a development build, or files copied by hand), the
+  setup instead points to **Device access instructions**. It shows a udev rule
+  that gives your user, and only your user, read access to that one device,
+  and the exact commands that add it to
   `/etc/udev/rules.d/70-conch-voice.rules` and apply it now. You run them
   yourself; the app runs nothing as root. Pasting them twice adds the rule
   once, and nothing is reloaded if the rule could not be written. Then choose
-  **Check again** in the setup, and **Save**. If the current voice session
-  already uses that device, it can recover access within a few seconds.
-  Leave and rejoin to use a newly saved binding.
-- **It lasts.** A `setfacl` you run by hand on `/dev/input/event…` lasts only
-  until the device is unplugged or the computer restarts. The rule file is
-  applied by udev every time the device appears, so it survives a reboot.
+  **Check again** in the setup, and **Save**. A `setfacl` you run by hand on
+  `/dev/input/event…` lasts only until the device is unplugged or the computer
+  restarts; the rule file is applied by udev every time the device appears.
+- If the current voice session already uses that device, it can recover access
+  within a few seconds. Leave and rejoin to use a newly saved binding.
 - **No in-window fallback.** Without the permission the key does nothing,
   even while the Conch window is focused: key presses never travel from the
   window to the voice helper (see
   [linux-desktop.md §7](../design/linux-desktop.md#7-global-push-to-talk-input)).
-  Use open mic instead until the rule is in place.
+  Use open mic instead until the key can be read.
 
 ## Troubleshooting
 

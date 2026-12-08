@@ -1,8 +1,13 @@
 #!/bin/sh
-# Reloads the AppArmor profile and refreshes the desktop and icon caches. It
-# changes nothing else: no group, no udev rule, no capability (issue #1597).
-# Every step is best effort; a missing tool or an older AppArmor never fails
-# the install.
+# Reloads the AppArmor profile, refreshes the desktop and icon caches, and
+# applies the push-to-talk udev rule the package ships (issue #2656). That rule
+# tags keyboard and mouse event nodes uaccess, so the user at the seat can
+# read them: it reverses #1597's "no udev rule", by Nick's decision of
+# 2026-12-08 on #2632, because a desktop with no GlobalShortcuts portal
+# (COSMIC) has no other way to see the talk key. It changes nothing else: no
+# group, no mode, no capability. Every step is best effort; a missing tool (no
+# udev tools in a container), an older AppArmor or a udev that is not running
+# never fails the install.
 set -e
 
 case "$1" in
@@ -19,6 +24,12 @@ configure)
     fi
     if command -v gtk-update-icon-cache >/dev/null 2>&1; then
         gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor || true
+    fi
+    # Read the new rule and apply it to the input devices already present, so
+    # no replug or reboot is needed.
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload >/dev/null 2>&1 || true
+        udevadm trigger --action=change --subsystem-match=input >/dev/null 2>&1 || true
     fi
     ;;
 esac

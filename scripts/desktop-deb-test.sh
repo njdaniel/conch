@@ -21,8 +21,16 @@
 #     the tunables include if present, the one profile line attached to
 #     /opt/conch-desktop/conch-desktop with flags=(unconfined), userns, the
 #     local include): a wider attachment or any added rule changes host policy;
-#   - a udev rule, anything in /etc but the AppArmor profile, or a path outside
-#     the ones the package owns;
+#   - a udev rule other than /usr/lib/udev/rules.d/70-conch-push-to-talk.rules,
+#     anything in /etc but the AppArmor profile, or a path outside the ones the
+#     package owns;
+#   - that push-to-talk rule (issue #2656) missing, not 0644 root-owned, not
+#     byte-identical to desktop/build/deb/70-conch-push-to-talk.rules, or with
+#     a rule line that is not one of the two pinned ones (input event nodes,
+#     keyboards or mice, TAG+="uaccess" and nothing else: no MODE, GROUP,
+#     OWNER, RUN or wider match). It reverses #1597's "no udev rule", by
+#     Nick's decision on #2632: a desktop with no GlobalShortcuts portal
+#     (COSMIC) has no other way to see the talk key;
 #   - a missing, non-regular or not 0755 /opt/conch-desktop/resources/conch-voice,
 #     or a missing /opt/conch-desktop/conch-desktop or /usr/bin/conch-desktop link;
 #   - a desktop file that desktop-file-validate rejects (when the tool is
@@ -38,7 +46,9 @@
 #     run as root);
 #   - as a second net, a maintainer script that changes groups, capabilities,
 #     setuid bits or udev, sets a setuid or group- or other-writable mode,
-#     fetches from the network, sets a sysctl or runs install -m;
+#     fetches from the network, sets a sysctl or runs install -m. The only
+#     udev lines it may hold are the three of desktop/build/deb/ that reload
+#     the rules and re-apply them to input devices, exactly;
 #   - a missing /opt/conch-desktop/resources/version (the installed stamp the
 #     running app reads to notice an update, issue #1600), one not 0644
 #     root-owned, or one whose app version is not the package's (the deb
@@ -69,6 +79,26 @@ if [ "$have_validator" = 0 ]; then
     echo "desktop-deb-test: note: desktop-file-validate is not installed (apt install desktop-file-utils); the desktop file is checked by hand only"
 fi
 
+# check_ptt_rule <file>: prints one line per rule line of the push-to-talk
+# udev rule that is not one of the two pinned ones (issue #2656): input event
+# nodes only, keyboards or mice only, TAG+="uaccess" and nothing else. No MODE,
+# GROUP or OWNER, no RUN, no input group, no wider KERNEL or SUBSYSTEM. Every
+# rule line must be there, and a continuation line ('\') is refused.
+check_ptt_rule() {
+    awk '
+        BEGIN {
+            want["SUBSYSTEM==\"input\", KERNEL==\"event*\", ENV{ID_INPUT_KEYBOARD}==\"1\", TAG+=\"uaccess\""] = 1
+            want["SUBSYSTEM==\"input\", KERNEL==\"event*\", ENV{ID_INPUT_MOUSE}==\"1\", TAG+=\"uaccess\""] = 1
+        }
+        { sub(/^[ \t]+/, ""); sub(/[ \t]+$/, "") }
+        $0 == "" || /^#/ { next }
+        /\\$/           { print "push-to-talk udev rule: a continued line: " $0; next }
+        !($0 in want)   { print "push-to-talk udev rule: a line that is not one of the two pinned ones: " $0; next }
+        { seen[$0] = 1 }
+        END { for (w in want) if (!(w in seen)) print "push-to-talk udev rule: missing the line: " w }
+    ' "$1"
+}
+
 # check_deb <deb>: prints one line per problem; succeeds only if there are none.
 check_deb() {
     local deb=$1 problems=$tmp/problems listing=$tmp/listing x=$tmp/extract
@@ -88,14 +118,16 @@ check_deb() {
         mode !~ /^l/ && substr(mode, 9, 1) == "w"  { print "other-writable: " name }
         substr(mode, 4, 1) ~ /[sS]/                { print "setuid: " name }
         substr(mode, 7, 1) ~ /[sS]/                { print "setgid: " name }
-        name ~ /udev/ || name ~ /\.rules$/         { print "udev rule: " name }
+        (name ~ /udev/ || name ~ /\.rules$/) && name !~ /^\.\/usr\/lib\/udev\/(rules\.d\/(70-conch-push-to-talk\.rules)?)?$/ {
+            print "udev rule: " name
+        }
         name ~ /(^|\/)chrome-sandbox$/              { print "chrome-sandbox in the package (the AppArmor profile replaces it): " name }
         mode ~ /^l/ && name != "./usr/bin/conch-desktop" { print "symbolic link (only /usr/bin/conch-desktop is allowed): " name }
         name ~ /^\.\/etc\// && name != "./etc/" && name != "./etc/apparmor.d/" && name != "./etc/apparmor.d/conch-desktop" {
             print "in /etc beyond the AppArmor profile: " name
         }
-        name !~ /^\.\/(opt\/conch-desktop|usr\/bin\/conch-desktop|usr\/share\/applications\/chat\.conch\.desktop\.desktop|usr\/share\/icons\/hicolor|usr\/share\/doc\/conch-desktop|etc\/apparmor\.d\/conch-desktop)(\/|$)/ \
-            && name !~ /^\.\/(opt|usr|usr\/bin|usr\/share|usr\/share\/applications|usr\/share\/icons|usr\/share\/doc|etc|etc\/apparmor\.d)\/?$/ \
+        name !~ /^\.\/(opt\/conch-desktop|usr\/bin\/conch-desktop|usr\/share\/applications\/chat\.conch\.desktop\.desktop|usr\/share\/icons\/hicolor|usr\/share\/doc\/conch-desktop|etc\/apparmor\.d\/conch-desktop|usr\/lib\/udev\/rules\.d\/70-conch-push-to-talk\.rules)(\/|$)/ \
+            && name !~ /^\.\/(opt|usr|usr\/bin|usr\/share|usr\/share\/applications|usr\/share\/icons|usr\/share\/doc|usr\/lib|usr\/lib\/udev|usr\/lib\/udev\/rules\.d|etc|etc\/apparmor\.d)\/?$/ \
             && name != "./" {
             print "outside the package'"'"'s own paths: " name
         }
@@ -157,6 +189,22 @@ check_deb() {
         fi
     fi
 
+    # The push-to-talk udev rule (issue #2656). It decides who can read the
+    # host's keyboards, so it is pinned three ways: mode, bytes (the file in
+    # desktop/build/deb/) and, as a net that holds even if that file is edited,
+    # its rule lines, which must each be one of the two below. Comments and
+    # blank lines are free.
+    local rules_path=usr/lib/udev/rules.d/70-conch-push-to-talk.rules rules_line
+    rules_line=$(awk -v n="./$rules_path" '$6 == n {print $1 " " $2}' "$listing")
+    if [ -z "$rules_line" ]; then
+        echo "missing /$rules_path" >>"$problems"
+    else
+        [ "$rules_line" = "-rw-r--r-- root/root" ] || echo "/$rules_path is '$rules_line', not '-rw-r--r-- root/root'" >>"$problems"
+        cmp -s "$x/$rules_path" desktop/build/deb/70-conch-push-to-talk.rules ||
+            echo "/$rules_path differs from desktop/build/deb/70-conch-push-to-talk.rules" >>"$problems"
+        check_ptt_rule "$x/$rules_path" >>"$problems"
+    fi
+
     # The desktop file.
     local df=$x/usr/share/applications/chat.conch.desktop.desktop
     if [ ! -f "$df" ]; then
@@ -196,9 +244,12 @@ check_deb() {
     # chmod patterns take a leading 0 (04755) and any group- or other-writable
     # octal mode (777, 0775).
     local denied='setcap|usermod|adduser|addgroup|gpasswd|groupadd|udevadm|/udev|chmod[^#]*[ugoa]*[+=][rwx]*s|chmod[^#]* 0*[1-7][0-7]{3}( |$)|chmod[^#]* 0*[0-7]([2367][0-7]|[0-7][2367])( |$)|chown|dpkg-statoverride|curl|wget|sysctl|install .*-m'
+    # The three udev lines the scripts may hold are taken out first, matched
+    # whole (indentation aside): a line that differs in any way is caught.
+    local allowed_udev='^[[:space:]]*(if command -v udevadm >/dev/null 2>&1; then|udevadm control --reload >/dev/null 2>&1 \|\| true|udevadm trigger --action=change --subsystem-match=input >/dev/null 2>&1 \|\| true)$'
     for s in preinst postinst prerm postrm; do
         [ -f "$x/DEBIAN/$s" ] || continue
-        if grep -nE "$denied" "$x/DEBIAN/$s" >"$tmp/ms"; then
+        if grep -nE "$denied" "$x/DEBIAN/$s" | grep -vE "^[0-9]+:${allowed_udev#^}" >"$tmp/ms"; then
             sed "s|^|DEBIAN/$s: |" "$tmp/ms" >>"$problems"
         fi
     done
@@ -381,6 +432,19 @@ m_mimetype_second() { echo 'MimeType=x-scheme-handler/http;' >>"$1/usr/share/app
 m_sandbox_plain() { cp "$1/opt/conch-desktop/conch-desktop" "$1/opt/conch-desktop/chrome-sandbox"; chmod 755 "$1/opt/conch-desktop/chrome-sandbox"; }
 m_sandbox_suid() { cp "$1/opt/conch-desktop/conch-desktop" "$1/opt/conch-desktop/chrome-sandbox"; chmod 4755 "$1/opt/conch-desktop/chrome-sandbox"; }
 m_symlink() { ln -s /tmp/evil "$1/opt/conch-desktop/evil"; }
+ptt=usr/lib/udev/rules.d/70-conch-push-to-talk.rules
+m_ptt_gone() { rm "$1/$ptt"; }
+m_ptt_mode() { chmod 755 "$1/$ptt"; }
+m_ptt_comment() { echo '# harmless' >>"$1/$ptt"; }
+m_ptt_mode_rule() { sed -i 's|TAG+="uaccess"$|TAG+="uaccess", MODE="0666"|' "$1/$ptt"; }
+m_ptt_group() { sed -i 's|TAG+="uaccess"$|TAG+="uaccess", GROUP="input"|' "$1/$ptt"; }
+m_ptt_any_node() { sed -i 's|KERNEL=="event\*"|KERNEL=="*"|' "$1/$ptt"; }
+m_ptt_hidraw() { echo 'SUBSYSTEM=="hidraw", TAG+="uaccess"' >>"$1/$ptt"; }
+m_ptt_run() { echo 'SUBSYSTEM=="input", RUN+="/bin/sh -c id"' >>"$1/$ptt"; }
+m_ptt_no_mouse() { sed -i '/ID_INPUT_MOUSE/d' "$1/$ptt"; }
+m_ptt_second_rule() { cp "$1/$ptt" "$1/usr/lib/udev/rules.d/71-other.rules"; }
+m_post_udevadm_other() { echo 'udevadm trigger --action=add' >>"$1/DEBIAN/postinst"; }
+m_postrm_udevadm_other() { echo '        udevadm control --reload >/dev/null 2>&1 || chmod 666 /dev/input/event0' >>"$1/DEBIAN/postrm"; }
 m_symlink_bin() { ln -s /tmp/evil "$1/usr/bin/evil"; }
 
 break_it group-writable "group-writable" 1 m_gw
@@ -430,6 +494,18 @@ break_it desktop-mimetype-missing "MimeType is not exactly" 1 m_mimetype_gone
 break_it chrome-sandbox-plain "chrome-sandbox in the package" 1 m_sandbox_plain
 break_it chrome-sandbox-setuid "chrome-sandbox in the package" 1 m_sandbox_suid
 break_it symlink-in-opt "symbolic link (only" 1 m_symlink
+break_it ptt-rule-missing "missing /usr/lib/udev/rules.d/70-conch-push-to-talk.rules" 1 m_ptt_gone
+break_it ptt-rule-mode "70-conch-push-to-talk.rules is '-rwxr-xr-x" 1 m_ptt_mode
+break_it ptt-rule-edited "70-conch-push-to-talk.rules differs from" 1 m_ptt_comment
+break_it ptt-rule-mode-key "not one of the two pinned ones: .*MODE" 1 m_ptt_mode_rule
+break_it ptt-rule-group "not one of the two pinned ones: .*GROUP" 1 m_ptt_group
+break_it ptt-rule-any-node 'not one of the two pinned ones: .*KERNEL=="\*"' 1 m_ptt_any_node
+break_it ptt-rule-hidraw "not one of the two pinned ones: .*hidraw" 1 m_ptt_hidraw
+break_it ptt-rule-run "not one of the two pinned ones: .*RUN" 1 m_ptt_run
+break_it ptt-rule-line-gone "missing the line: .*ID_INPUT_MOUSE" 1 m_ptt_no_mouse
+break_it second-udev-rule "udev rule: ./usr/lib/udev/rules.d/71-other.rules" 1 m_ptt_second_rule
+break_it postinst-other-udevadm "DEBIAN/postinst: [0-9]*:udevadm trigger --action=add" 1 m_post_udevadm_other
+break_it postrm-udevadm-plus "DEBIAN/postrm: [0-9]*:.*chmod 666" 1 m_postrm_udevadm_other
 break_it symlink-in-bin "symbolic link (only" 1 m_symlink_bin
 break_it not-root-owned "not owned by root:root" 0 m_none
 

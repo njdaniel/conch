@@ -39,7 +39,8 @@
 #                     their owners and modes (root-owned, nothing group- or
 #                     other-writable, nothing setuid), the launcher link, the
 #                     desktop file with MimeType=x-scheme-handler/conch;, the
-#                     icons, `xdg-mime query default x-scheme-handler/conch`
+#                     icons, the push-to-talk udev rule (0644, root's; #2656),
+#                     `xdg-mime query default x-scheme-handler/conch`
 #                     once xdg-utils is there (xdg-mime missing then is a
 #                     failure, not a skip), postinst (it ran with no AppArmor in
 #                     the container and did not fail; run again, it still
@@ -71,7 +72,9 @@
 #                     not a link, executable, root-owned, not group- or
 #                     other-writable, inside resources/, and every directory
 #                     above it root-owned and closed to group and others
-#   6 remove, purge   remove: nothing of the package is left in /opt or /usr
+#   6 remove, purge   remove: nothing of the package is left in /opt or /usr,
+#                     the push-to-talk udev rule included (issue #2656), and
+#                     postrm runs with no udevadm in the container
 #                     (the AppArmor profile, a conffile, stays until purge, as
 #                     dpkg keeps conffiles); purge: nothing in /opt, /usr or
 #                     /etc, the package is gone from dpkg; after each, the
@@ -151,6 +154,10 @@ check_files() {
     [ -d "$app" ] || die "$app is missing"
     [ -L /usr/bin/conch-desktop ] || die "/usr/bin/conch-desktop is not a link"
     [ -f /etc/apparmor.d/conch-desktop ] || die "/etc/apparmor.d/conch-desktop is missing"
+    # The push-to-talk udev rule (issue #2656): root's, 0644.
+    f=/usr/lib/udev/rules.d/70-conch-push-to-talk.rules
+    [ -f "$f" ] && [ ! -L "$f" ] || die "$f is missing or not a regular file"
+    [ "$(stat -c '%a %U:%G' "$f")" = "644 root:root" ] || die "$f is $(stat -c '%a %U:%G' "$f"), not 644 root:root"
     f=/usr/share/applications/chat.conch.desktop.desktop
     [ -f "$f" ] || die "$f is missing"
     bad=$(find "$app" /usr/bin/conch-desktop /etc/apparmor.d/conch-desktop "$f" -not -type l \( ! -user root -o ! -group root \) -print -quit) || die "find over $app failed"
@@ -384,6 +391,7 @@ inside() {
     [ ! -L /usr/bin/conch-desktop ] || die "/usr/bin/conch-desktop is left after remove"
     [ -z "$(find /usr -name 'chat.conch.desktop*' -print -quit)" ] || die "$(find /usr -name 'chat.conch.desktop*' -print -quit) is left after remove"
     [ -f /etc/apparmor.d/conch-desktop ] || die "the conffile /etc/apparmor.d/conch-desktop is gone after remove (it stays until purge)"
+    [ ! -e /usr/lib/udev/rules.d/70-conch-push-to-talk.rules ] || die "the push-to-talk udev rule is left after remove (it is not a conffile)"
     ! grep -qs 'chat.conch.desktop' /usr/share/applications/mimeinfo.cache || die "mimeinfo.cache still lists chat.conch.desktop.desktop after remove"
     check_user_data "the remove"
 

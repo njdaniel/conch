@@ -16,6 +16,7 @@ import {
   BY_ID_DIR,
   KEY_DEVICE_DISCLOSURE,
   KEY_DEVICE_RELOAD,
+  PACKAGED_RULES_FILE,
   RULES_FILE,
   fitForARule,
   installCommands,
@@ -210,7 +211,7 @@ describe('the listing', () => {
   it('opens nothing: only readdir, readlink, lstat and access reach the file system', async () => {
     const fs = fakeFs({ 'usb-K-event-kbd': '../event3' }, { '/dev/input/event3': { char: true, readable: true } });
     await listKeyDevices({ fs });
-    expect(fs.calls).toEqual(['readdir /dev/input/by-id', 'readlink /dev/input/by-id/usb-K-event-kbd', 'lstat /dev/input/event3', 'access /dev/input/event3']);
+    expect(fs.calls).toEqual([`access ${PACKAGED_RULES_FILE}`, 'readdir /dev/input/by-id', 'readlink /dev/input/by-id/usb-K-event-kbd', 'lstat /dev/input/event3', 'access /dev/input/event3']);
     // The seam has no open, read or write to call.
     expect(Object.keys(realKeyDeviceFs).sort()).toEqual(['canRead', 'lstat', 'readdir', 'readlink']);
     for (const f of fs.calls) expect(f).toMatch(/^(readdir|readlink|lstat|access) /u);
@@ -262,10 +263,56 @@ describe('the listing', () => {
     });
 
     it('an absent by-id directory is an empty list; another failure is thrown', async () => {
-      expect(await listKeyDevices({ byIdDir: join(root, 'nope'), inputDir: root })).toEqual({ devices: [] });
+      expect(await listKeyDevices({ byIdDir: join(root, 'nope'), inputDir: root, packagedRulesFile: join(root, 'no-rule') })).toEqual({ devices: [], packagedRule: false });
+      writeFileSync(join(root, 'rule'), '# rule\n');
+      expect(await listKeyDevices({ byIdDir: join(root, 'nope'), inputDir: root, packagedRulesFile: join(root, 'rule') })).toEqual({ devices: [], packagedRule: true });
       writeFileSync(join(root, 'file'), 'x');
       await expect(listKeyDevices({ byIdDir: join(root, 'file'), inputDir: root })).rejects.toThrow();
     });
+  });
+
+  // Issue #2656: the .deb's rule tags keyboards and mice uaccess. Where it is
+  // installed, a device still unreadable needs a new login or a replug, so
+  // no rule, command or sudo is handed out; where it is not, the per-device
+  // rule stays as the fallback.
+  it('with the packaged rule installed, says so and gives no device a rule', async () => {
+    const links = { 'usb-Example_Keyboard-event-kbd': '../event3', 'usb-Example_Mouse-event-mouse': '../event5' };
+    const nodes = { '/dev/input/event3': { char: true, readable: false }, '/dev/input/event5': { char: true, readable: true } };
+    const installed = await listKeyDevices({ fs: fakeFs(links, { ...nodes, [PACKAGED_RULES_FILE]: { char: false, readable: true } }), uid: 1000 });
+    expect(installed.packagedRule).toBe(true);
+    expect(installed.devices.map((d) => [d.name, d.readable, d.rule])).toEqual([
+      ['usb-Example_Keyboard-event-kbd', false, undefined],
+      ['usb-Example_Mouse-event-mouse', true, undefined],
+    ]);
+    const absent = await listKeyDevices({ fs: fakeFs(links, nodes), uid: 1000 });
+    expect(absent.packagedRule).toBe(false);
+    expect(absent.devices[0]?.rule?.line).toBe(HELPER_RULE);
+    // A failing access is "not installed", never a throw.
+    const failing = { ...fakeFs(links, nodes), canRead: (path: string) => (path === PACKAGED_RULES_FILE ? Promise.reject(new Error('EIO')) : Promise.resolve(false)) };
+    expect((await listKeyDevices({ fs: failing, uid: 1000 })).packagedRule).toBe(false);
+  });
+
+  // The packaged path is the one scripts/desktop-deb.sh installs, and the file
+  // is the one in desktop/build/deb/: input event nodes only, keyboards and
+  // mice only, TAG+="uaccess" and nothing else (scripts/desktop-deb-test.sh
+  // pins the same in the built package).
+  it('the packaged rule file is the one the .deb installs, and grants only uaccess on keyboard and mouse event nodes', () => {
+    const repo = join(import.meta.dirname, '../../..');
+    expect(PACKAGED_RULES_FILE).toBe('/usr/lib/udev/rules.d/70-conch-push-to-talk.rules');
+    expect(readFileSync(join(repo, 'scripts/desktop-deb.sh'), 'utf8')).toContain(
+      'install -m 00644 desktop/build/deb/70-conch-push-to-talk.rules "$stage/usr/lib/udev/rules.d/70-conch-push-to-talk.rules"',
+    );
+    const text = readFileSync(join(repo, 'desktop/build/deb/70-conch-push-to-talk.rules'), 'utf8');
+    const rules = text.split('\n').map((l) => l.trim()).filter((l) => l !== '' && !l.startsWith('#'));
+    expect(rules).toEqual([
+      'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_KEYBOARD}=="1", TAG+="uaccess"',
+      'SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", TAG+="uaccess"',
+    ]);
+    for (const word of ['MODE', 'GROUP', 'OWNER', 'RUN', 'PROGRAM', 'IMPORT', 'input group']) expect(rules.join('\n'), word).not.toContain(word);
+    // It must sort after 60-input-id.rules (which sets ID_INPUT_KEYBOARD and
+    // ID_INPUT_MOUSE) and before 73-seat-late.rules (which applies uaccess).
+    const name = PACKAGED_RULES_FILE.slice(PACKAGED_RULES_FILE.lastIndexOf('/') + 1);
+    expect([name, '60-input-id.rules', '73-seat-late.rules'].sort()).toEqual(['60-input-id.rules', name, '73-seat-late.rules']);
   });
 
   it('lists at most 64 devices', async () => {
@@ -373,6 +420,7 @@ describe('saving the binding', () => {
   it('lists with the disclosure, and the ids belong to the current listing', async () => {
     const r = await svc.keyDevices();
     expect(r.ok && r.disclosure).toEqual(KEY_DEVICE_DISCLOSURE);
+    expect(r.ok && r.packagedRule).toBe(false);
     expect(r.ok && r.devices.map((d) => d.id)).toEqual(['id-1', 'id-2']);
   });
 

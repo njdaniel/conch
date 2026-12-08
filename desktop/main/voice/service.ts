@@ -725,10 +725,10 @@ export class VoiceService {
     }
     const begun = this.teardowns;
     try {
-      const { devices } = await listKeyDevices({ uid: process.getuid?.(), ...this.deps.keyDevices });
+      const { devices, packagedRule } = await listKeyDevices({ uid: process.getuid?.(), ...this.deps.keyDevices });
       if (begun !== this.teardowns) return { ok: false, error: 'cancelled' };
       this.listing = new Map(devices.map((d) => [d.id, d.name]));
-      return { ok: true, devices, disclosure: KEY_DEVICE_DISCLOSURE };
+      return { ok: true, devices, disclosure: KEY_DEVICE_DISCLOSURE, packagedRule };
     } catch {
       // No device name or path in the log.
       this.deps.log('voice: the key device list failed', { ring: true });
