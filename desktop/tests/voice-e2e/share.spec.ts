@@ -8,8 +8,8 @@ import { chromium, expect, test as base, type Browser, type Page } from '@playwr
 
 import type { Disposable } from '../smoke/conchd.ts';
 import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
-import { keepConnections, patternPixels, recordScreen, saveMedia, screenStats, watchForProgress, type Samples } from './watcher.ts';
-import { monitorSpeakers, readShareTones, returnTheMicrophone, startMicrophoneInput, startPatternTone } from './echo.ts';
+import { keepConnections, patternMoved, patternPixels, recordScreen, saveMedia, screenPublisher, screenStats, watchForProgress, type Samples } from './watcher.ts';
+import { maxReturnedToneFraction, monitorSpeakers, pairSpeakerSamples, readShareTones, returnTheMicrophone, returnedToneFraction, startMicrophoneInput, startPatternTone } from './echo.ts';
 
 interface Shared {
   readonly desktop: Page;
@@ -56,6 +56,7 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
         await showVoice(page);
       }, { timeout: 15_000 });
       await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
+        await desktop.evaluate(keepConnections, true);
         await showVoice(desktop, activateDesktopControl);
         const joinButton = voice(desktop).getByRole('button', { name: 'Join voice' });
         await expect(joinButton, 'the packaged desktop can join voice').toBeEnabled({ timeout: 10_000 });
@@ -125,44 +126,74 @@ async function startWatching({ desktop, watcher }: Shared, sound = false): Promi
   await expect(view.locator('video')).toBeVisible();
   await recordScreen(watcher);
   await expect.poll(async () => (await screenStats(watcher)).inbound?.framesDecoded ?? 0, { timeout: 30_000 }).toBeGreaterThan(10);
-  await expect.poll(() => patternPixels(watcher), { timeout: 10_000, message: 'the video contains the synthetic Wayland window' }).not.toBe('');
-  const first = await patternPixels(watcher);
+  let first = '';
   await expect.poll(async () => {
-    const next = await patternPixels(watcher);
-    return next !== '' && next !== first;
-  }, { timeout: 10_000, message: 'the captured pattern moves' }).toBe(true);
+    first = await patternPixels(watcher);
+    return first;
+  }, { timeout: 10_000, message: 'the video contains the synthetic Wayland window' }).not.toBe('');
+  await expect.poll(async () => patternMoved(first, await patternPixels(watcher)),
+    { timeout: 10_000, message: 'the captured pattern moves' }).toBe(true);
 }
 
-for (const preset of ['default', 'highest'] as const) {
-  test(`decodes the moving portal capture for three minutes at ${preset} quality`, async ({ shared }) => {
+async function expectPublisherQuality(desktop: Page, width: number, height: number, fps: number) {
+  const observed: { publisher: Awaited<ReturnType<typeof screenPublisher>> } = { publisher: null };
+  await expect.poll(async () => {
+    observed.publisher = await screenPublisher(desktop);
+    return observed.publisher;
+  }, { timeout: 10_000, message: `the screen capture and RTP sender apply ${String(width)}×${String(height)} at a ${String(fps)} fps cap` })
+    .toMatchObject({ width, height, captureCap: fps, senderCap: fps });
+  if (observed.publisher === null) throw new Error('the desktop has no screen sender');
+  await expect(voice(desktop).getByText('The share quality could not be changed on this capture.')).toHaveCount(0);
+  return observed.publisher;
+}
+
+for (const preset of [
+  { resolution: '720p', width: 1280, height: 720, fps: 30 },
+  { resolution: 'source', width: 1920, height: 1080, fps: 60 },
+] as const) {
+  test(`decodes the moving portal capture for three minutes at ${preset.resolution} and ${String(preset.fps)} fps`, async ({ shared }) => {
     test.setTimeout(330_000);
     const { desktop, watcher, samples } = shared;
     await joinBrowserVoice(watcher, 'Watch only');
     const resolution = voice(desktop).getByRole('combobox', { name: 'Resolution' });
     const rate = voice(desktop).getByRole('combobox', { name: 'Frame rate' });
-    // The shipped default is already Source at 60 fps. In the second run
-    // select it explicitly after another preset to exercise the choice.
-    if (preset === 'highest') {
-      await resolution.selectOption('720p');
-      await resolution.selectOption('source');
-      await rate.selectOption('30');
-      await rate.selectOption('60');
-      await expect(resolution).toHaveValue('source');
-      await expect(rate).toHaveValue('60');
+    // The shipped default is Source at 60 fps. Exercise the lower preset in
+    // the other timed run.
+    if (preset.resolution === '720p') {
+      await resolution.selectOption(preset.resolution);
+      await rate.selectOption(String(preset.fps));
     }
+    await expect(resolution).toHaveValue(preset.resolution);
+    await expect(rate).toHaveValue(String(preset.fps));
     await startWatching(shared);
+    const { width, height, fps } = preset;
+    const started = await expectPublisherQuality(desktop, width, height, fps);
     await watchForProgress(watcher, samples, (elapsed) => elapsed >= 180_000);
-    if (preset === 'highest') {
+    const before = await expectPublisherQuality(desktop, width, height, fps);
+    expect(before.trackId, 'the timed run kept the same screen capture').toBe(started.trackId);
+    if (preset.resolution === 'source') {
       // #1904 avoided unnecessary live constraints on the capture. Reapply
       // the top preset while the viewer is decoding and watch the transition.
       const controller = new AbortController();
       const decoding = watchForProgress(watcher, samples, () => false, controller.signal);
       try {
         await Promise.race([decoding, (async () => {
+          await rate.selectOption('60');
+          // The sender update shows that the repeated choice finished; the
+          // unchanged capture caps should have skipped applyConstraints.
+          let repeated = before;
+          await expect.poll(async () => {
+            repeated = await screenPublisher(desktop) ?? before;
+            return repeated.senderUpdates;
+          }, { timeout: 10_000, message: 'reselecting 60 fps reached the live sender' }).toBeGreaterThan(before.senderUpdates);
+          expect(repeated.trackId).toBe(before.trackId);
+          expect(repeated.constraintCalls, 'reselecting the same caps does not constrain the portal capture again').toBe(before.constraintCalls);
           await rate.selectOption('30');
           await expect(voice(desktop).getByText(/Asked source size · 30 fps/)).toBeVisible();
+          expect((await expectPublisherQuality(desktop, width, height, 30)).trackId).toBe(before.trackId);
           await rate.selectOption('60');
           await expect(voice(desktop).getByText(/Asked source size · 60 fps/)).toBeVisible();
+          expect((await expectPublisherQuality(desktop, width, height, 60)).trackId).toBe(before.trackId);
           await new Promise((resolve) => setTimeout(resolve, 5_000));
         })()]);
       } finally {
@@ -181,7 +212,13 @@ test('decoding survives two member joins and leaves and the sharer’s mute togg
   const member = await server.addMember('linus', 'smoke-password-canary-1382');
   const context = await browser.newContext();
   const controller = new AbortController();
-  const decoding = watchForProgress(watcher, samples, () => false, controller.signal);
+  let finalLeave = false;
+  let recovery: { readonly at: number; readonly framesDecoded: number } | undefined;
+  const decoding = watchForProgress(watcher, samples, (_, sample) => {
+    if (!finalLeave || sample.inbound === null) return false;
+    recovery ??= { at: sample.at, framesDecoded: sample.inbound.framesDecoded };
+    return sample.at - recovery.at >= 5_000 && sample.inbound.framesDecoded > recovery.framesDecoded;
+  }, controller.signal);
   try {
     await Promise.race([decoding, (async () => {
       const third = await context.newPage();
@@ -202,8 +239,10 @@ test('decoding survives two member joins and leaves and the sharer’s mute togg
         await voice(third).getByRole('button', { name: 'Leave voice' }).click();
         await expect(chip).toHaveCount(0);
       }
-      const before = (await screenStats(watcher)).inbound?.framesDecoded ?? 0;
-      await expect.poll(async () => (await screenStats(watcher)).inbound?.framesDecoded ?? 0).toBeGreaterThan(before);
+      // Keep the sampler that started before the churn. Its first post-leave
+      // sample must be live, and five more seconds must decode on that track.
+      finalLeave = true;
+      await decoding;
     })()]);
   } finally {
     controller.abort();
@@ -244,18 +283,21 @@ test.describe('share audio', () => {
       await microphone.playTone();
       await expect(voice(desktop).getByText('TALKING', { exact: true }), 'the packaged sharer starts sending the microphone tone').toBeVisible({ timeout: 10_000 });
       await returnTheMicrophone(watcher);
-      await expect.poll(speakers.amplitude, { timeout: 20_000, message: 'the returned microphone tone plays on the sharer’s PipeWire output' }).toBeGreaterThan(0.002);
+      await expect.poll(() => speakers.tones().mic, { timeout: 20_000, message: 'the returned microphone tone plays on the sharer’s PipeWire output' }).toBeGreaterThan(0.002);
       await expect(sharedScreen(watcher).locator('audio')).toHaveJSProperty('muted', false);
+      await pairSpeakerSamples(watcher, speakers.tones);
       await expect.poll(async () => {
         patternTone.check();
-        return (await readShareTones(watcher, 600)).pattern;
+        return Math.max(...(await readShareTones(watcher, 600)).map(({ share }) => share.pattern));
       }, { timeout: 20_000, message: 'the share audio contains the playback tone' }).toBeGreaterThan(0.01);
-      const tones = await readShareTones(watcher, 6_000);
-      const micOnSpeakers = speakers.amplitude();
-      await writeFile(info.outputPath('tone-measurement.json'), JSON.stringify({ ...tones, micOnSpeakers }, null, 2));
-      expect(micOnSpeakers, 'the microphone stimulus remained present').toBeGreaterThan(0.002);
-      expect(tones.pattern, 'the share remains audible during the measurement').toBeGreaterThan(0.01);
-      expect(tones.micCorrelation, 'peak phase-independent correlation with the microphone tone').toBeLessThan(0.05);
+      const windows = await readShareTones(watcher, 6_000);
+      const peakLeakage = Math.max(...windows.map(returnedToneFraction));
+      await writeFile(info.outputPath('tone-measurement.json'), JSON.stringify({ windows, peakLeakage }, null, 2));
+      patternTone.check();
+      expect(Math.min(...windows.map(({ speakers }) => speakers.mic)), 'the microphone stimulus remained present').toBeGreaterThan(0.002);
+      expect(Math.min(...windows.map(({ speakers }) => speakers.pattern)), 'the reference tone remained audible on the speakers').toBeGreaterThan(0.01);
+      expect(Math.min(...windows.map(({ share }) => share.pattern)), 'the share remains audible during the measurement').toBeGreaterThan(0.01);
+      expect(peakLeakage, 'peak returned microphone amplitude as a fraction of a calibrated full leak').toBeLessThan(maxReturnedToneFraction);
     } finally {
       speakers.stop();
       microphone.stop();

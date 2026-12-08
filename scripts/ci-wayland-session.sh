@@ -5,6 +5,35 @@
 # Set CI_WAYLAND_LOG_DIR to retain the service logs outside the session.
 set -Eeuo pipefail
 
+if [[ ${1:-} == --pam-session ]]; then
+    base=$2
+    shift 2
+    # Hand off the session ID before starting any children in its scope.
+    printf '%s\n' "${XDG_SESSION_ID:?PAM did not set XDG_SESSION_ID}" > "$base/logind-session"
+    [[ -f $base/start-session ]] || exit 143
+    exec /usr/bin/dbus-run-session -- "$0" --session "$base" --logind "$@"
+fi
+
+cleanup_outer() {
+    local status=$? session_id
+    trap - EXIT
+    trap '' INT TERM
+    if [[ -n $unit ]]; then
+        # Disarm startup in case cancellation arrives before systemd-run
+        # has submitted its job. Children can live in the PAM scope
+        # outside the service's cgroup, so tear down both by exact ID.
+        rm -f -- "$base/start-session"
+        timeout -k 1s 2s sudo -n systemctl --no-block stop "$unit" 2>/dev/null || true
+        if [[ -f $base/logind-session ]] && read -r session_id < "$base/logind-session" \
+            && [[ $session_id =~ ^[a-zA-Z0-9_]+$ ]]; then
+            timeout -k 1s 2s sudo -n loginctl terminate-session "$session_id" 2>/dev/null || true
+        fi
+        if [[ -n $runner_pid ]]; then kill -TERM "$runner_pid" 2>/dev/null || true; fi
+    fi
+    rm -rf -- "$base"
+    exit "$status"
+}
+
 if [[ ${1:-} == --session ]]; then
     shift
 else
@@ -22,7 +51,11 @@ else
         command -v "$tool" >/dev/null || { echo "ci-wayland-session: missing $tool" >&2; exit 1; }
     done
     base=$(mktemp -d "${TMPDIR:-/tmp}/conch-wayland.XXXXXXXX")
-    trap 'rm -rf -- "$base"' EXIT
+    unit=''
+    runner_pid=''
+    trap cleanup_outer EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     if ((logind)); then
         # The system manager does not inherit the Actions step's environment.
         # Keep the loopback LiveKit secret out of the unit's argv and Environment=.
@@ -39,11 +72,19 @@ else
         )
         # pam_systemd registers the session before launching the private bus.
         # Sway and Playwright then inherit the runner's logind session scope.
-        sudo -n systemd-run --wait --pipe --collect --service-type=exec --expand-environment=no \
-            --uid="$EUID" --working-directory="$PWD" --property=PAMName=login \
+        unit=${base##*/}.service
+        : > "$base/start-session"
+        sudo -n systemd-run --unit="$unit" --wait --pipe --collect --service-type=exec --expand-environment=no \
+            --uid="$EUID" --working-directory="$PWD" --property=PAMName=login --property=TimeoutStopSec=5s \
             --setenv=XDG_SESSION_TYPE=wayland --setenv=XDG_SESSION_CLASS=user \
             --property="EnvironmentFile=$base/runner.env" \
-            /usr/bin/dbus-run-session -- "$(realpath -- "$0")" --session "$base" --logind "$@"
+            "$(realpath -- "$0")" --pam-session "$base" "$@" <&0 &
+        runner_pid=$!
+        # Bash can run the signal trap while waiting on a background job.
+        status=0
+        wait "$runner_pid" || status=$?
+        runner_pid=''
+        exit "$status"
     else
         dbus-run-session -- "$0" --session "$base" "$@"
     fi
@@ -54,11 +95,12 @@ base=$1
 shift
 log_dir=${CI_WAYLAND_LOG_DIR:-$base}
 stage='initialize the private session'
-pids=()
 logs=()
 cleanup() {
-    local status=$?
+    local status=$? attempt
+    local -a active
     trap - EXIT
+    trap '' INT TERM
     if ((status != 0)); then
         printf 'ci-wayland-session: failed to %s (exit %d)\n' "$stage" "$status" >&2
         for log in "${logs[@]}"; do
@@ -66,9 +108,16 @@ cleanup() {
             tail -n 60 "$log" >&2 || true
         done
     fi
-    if ((${#pids[@]})); then
-        kill "${pids[@]}" 2>/dev/null || true
-        wait "${pids[@]}" 2>/dev/null || true
+    mapfile -t active < <(jobs -p)
+    if ((${#active[@]})); then
+        kill -TERM "${active[@]}" 2>/dev/null || true
+        for ((attempt = 0; attempt < 20; attempt++)); do
+            [[ -n $(jobs -p) ]] || break
+            sleep 0.1
+        done
+        mapfile -t active < <(jobs -p)
+        # Give up waiting after the grace period, even if a child is stuck.
+        if ((${#active[@]})); then kill -KILL "${active[@]}" 2>/dev/null || true; fi
     fi
     exit "$status"
 }
@@ -128,7 +177,6 @@ start() {
     local log=$log_dir/$1.log
     shift
     "$@" > "$log" 2>&1 &
-    pids+=("$!")
     logs+=("$log")
 }
 ready() {
@@ -160,7 +208,9 @@ ready 'pactl set-default-sink conch_output' pactl set-default-sink conch_output
 # never an ordinary playback stream eligible for the system-audio share.
 stage='create the virtual microphone'
 mkfifo -m 600 "$base/mic.pcm"
-pactl load-module module-pipe-source "file=$base/mic.pcm" source_name=conch_mic \
+# pactl joins the arguments before PipeWire parses them as key/value pairs.
+mic_path=${base//\\/\\\\}/mic.pcm
+pactl load-module module-pipe-source "file=\"${mic_path//\"/\\\"}\"" source_name=conch_mic \
     format=s16le rate=48000 channels=1 >/dev/null
 stage='set conch_mic as the default source'
 ready 'pactl set-default-source conch_mic' pactl set-default-source conch_mic
@@ -237,4 +287,5 @@ stage='check ScreenCast portal capabilities'
 ready ScreenCast-portal portal_ready
 stage='run the requested command'
 printf 'ci-wayland-session: session ready, running %s\n' "$1" >&2
-"$@"
+"$@" <&0 &
+wait "$!"

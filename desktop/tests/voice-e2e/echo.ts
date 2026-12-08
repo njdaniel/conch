@@ -9,6 +9,46 @@ import { needed } from './harness.ts';
 
 export const microphoneHz = 440;
 export const patternHz = 997;
+const sampleRate = 48_000;
+const windowSamples = 16_384;
+
+interface Tones {
+  readonly mic: number;
+  readonly pattern: number;
+}
+
+interface ToneWindow {
+  readonly speakers: Tones;
+  readonly share: Tones;
+}
+
+// Project the decoded audio on sine and cosine at each known frequency.
+// A Hann window suppresses energy from the much louder 997 Hz tone at 440 Hz.
+export function toneAmplitudes(pcm: Float32Array): Tones {
+  const amplitude = (hz: number) => {
+    let sin = 0;
+    let cos = 0;
+    let totalWeight = 0;
+    for (let i = 0; i < pcm.length; i++) {
+      const weight = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / pcm.length);
+      const phase = 2 * Math.PI * i * hz / sampleRate;
+      const sample = (pcm[i] ?? 0) * weight;
+      sin += sample * Math.sin(phase);
+      cos += sample * Math.cos(phase);
+      totalWeight += weight;
+    }
+    return totalWeight === 0 ? 0 : 2 * Math.hypot(sin, cos) / totalWeight;
+  };
+  return { mic: amplitude(microphoneHz), pattern: amplitude(patternHz) };
+}
+
+// The 997 Hz tone is included in both signals. Use its gain through the
+// share path to estimate the fraction of the 440 Hz speaker tone that leaked.
+export function returnedToneFraction({ speakers, share }: ToneWindow): number {
+  return (share.mic / share.pattern) / (speakers.mic / speakers.pattern);
+}
+
+export const maxReturnedToneFraction = 0.25;
 
 export function startMicrophoneInput(): { readonly playTone: () => Promise<void>; readonly stop: () => void } {
   const fifo = openSync(needed('CONCH_CI_MIC_FIFO'), constants.O_RDWR | constants.O_NONBLOCK);
@@ -93,75 +133,67 @@ export async function returnTheMicrophone(page: Page): Promise<void> {
 }
 
 // Verify that the microphone tone really reached the sharer's playback sink.
-// Read just the last second so the positive control can be polled during setup.
-export function monitorSpeakers(): { readonly amplitude: () => number; readonly stop: () => void } {
-  const child = spawn('parec', ['--raw', '--device=conch_output.monitor', '--format=s16le', '--rate=48000', '--channels=1'], { stdio: ['ignore', 'pipe', 'inherit'] });
+// Keep only the latest window, aligned with the watcher samples below.
+export function monitorSpeakers(): { readonly tones: () => Tones; readonly stop: () => void } {
+  const child = spawn('parec', ['--raw', '--device=conch_output.monitor', '--format=s16le', '--rate=48000', '--channels=1', '--latency-msec=50'], { stdio: ['ignore', 'pipe', 'inherit'] });
   let recent = Buffer.alloc(0);
   let error: Error | undefined;
   child.on('error', (cause) => { error = cause; });
   child.stdout.on('data', (chunk: Buffer) => {
-    recent = Buffer.concat([recent, chunk]).subarray(-96_000);
+    recent = Buffer.concat([recent, chunk]).subarray(-windowSamples * 2);
   });
   return {
-    amplitude: () => {
+    tones: () => {
       if (error !== undefined) throw error;
       if (child.exitCode !== null) throw new Error(`Speaker monitor exited with status ${String(child.exitCode)}`);
-      const count = Math.floor(recent.length / 2);
-      let sin = 0;
-      let cos = 0;
-      for (let i = 0; i < count; i++) {
-        const x = recent.readInt16LE(i * 2) / 32768;
-        const phase = 2 * Math.PI * i * microphoneHz / 48_000;
-        sin += x * Math.sin(phase);
-        cos += x * Math.cos(phase);
-      }
-      return count === 0 ? 0 : 2 * Math.hypot(sin, cos) / count;
+      if (recent.length !== windowSamples * 2) return { mic: 0, pattern: 0 };
+      const pcm = new Float32Array(windowSamples);
+      for (let i = 0; i < pcm.length; i++) pcm[i] = recent.readInt16LE(i * 2) / 32768;
+      return toneAmplitudes(pcm);
     },
     stop: () => { child.kill('SIGTERM'); },
   };
 }
 
-// Project the actual decoded share audio on sine and cosine at each known
-// frequency (independent of the codec's phase delay). Take the peak over the
-// window so a brief leak cannot hide in an average. Share-tone magnitude is
-// the positive control. The microphone projection is normalized by signal
-// power to bound its correlation independently of gain.
-export async function readShareTones(page: Page, duration: number): Promise<{ readonly pattern: number; readonly micCorrelation: number }> {
-  return page.evaluate(async ({ duration, mic, pattern }) => {
+export async function pairSpeakerSamples(page: Page, speakerTones: () => Tones): Promise<void> {
+  await page.exposeFunction('voiceTestMeasureWindow', (encoded: string): ToneWindow => {
+    const speakers = speakerTones();
+    const bytes = Buffer.from(encoded, 'base64');
+    const pcm = new Float32Array(bytes.buffer, bytes.byteOffset, windowSamples);
+    return { speakers, share: toneAmplitudes(pcm) };
+  });
+}
+
+// Take overlapping windows so a brief leak cannot hide in a long average.
+// Pair each decoded share sample with the concurrent PipeWire sink sample;
+// both use the same duration and phase-independent amplitude measurement.
+export async function readShareTones(page: Page, duration: number): Promise<ToneWindow[]> {
+  return page.evaluate(async ({ duration, sampleRate, windowSamples }) => {
+    const { voiceTestMeasureWindow } = window as Window & { voiceTestMeasureWindow?: (encoded: string) => Promise<ToneWindow> };
+    if (voiceTestMeasureWindow === undefined) throw new Error('The PipeWire sink monitor is not attached');
     const audio = document.querySelector<HTMLAudioElement>('[aria-label="Shared screen"] audio');
     const track = audio?.srcObject instanceof MediaStream ? audio.srcObject.getAudioTracks()[0] : undefined;
     if (track === undefined) throw new Error('The watcher has no decoded share audio track');
-    const context = new AudioContext();
+    const context = new AudioContext({ sampleRate });
     try {
       await context.resume();
       const analyser = context.createAnalyser();
-      analyser.fftSize = 8192;
+      analyser.fftSize = windowSamples;
       context.createMediaStreamSource(new MediaStream([track])).connect(analyser);
       const pcm = new Float32Array(analyser.fftSize);
-      const projection = (hz: number) => {
-        let sin = 0;
-        let cos = 0;
-        for (let i = 0; i < pcm.length; i++) {
-          const phase = 2 * Math.PI * i * hz / context.sampleRate;
-          const sample = pcm[i] ?? 0;
-          sin += sample * Math.sin(phase);
-          cos += sample * Math.cos(phase);
-        }
-        return 2 * Math.hypot(sin, cos) / pcm.length;
-      };
-      let peakPattern = 0;
-      let peakMic = 0;
+      const bytes = new Uint8Array(pcm.buffer);
+      const windows: ToneWindow[] = [];
+      // Let the analyser fill one window before comparing it to the speakers.
+      await new Promise((resolve) => setTimeout(resolve, 400));
       const end = performance.now() + duration;
-      do {
-        await new Promise((resolve) => setTimeout(resolve, 100));
+      for (;;) {
         analyser.getFloatTimeDomainData(pcm);
-        const rms = Math.sqrt(pcm.reduce((total, x) => total + x * x, 0) / pcm.length);
-        peakPattern = Math.max(peakPattern, projection(pattern));
-        if (rms > 0.001) peakMic = Math.max(peakMic, projection(mic) / (rms * Math.SQRT2));
-      } while (performance.now() < end);
-      return { pattern: peakPattern, micCorrelation: peakMic };
+        windows.push(await voiceTestMeasureWindow(btoa(String.fromCharCode(...bytes))));
+        if (performance.now() >= end) return windows;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      }
     } finally {
       await context.close();
     }
-  }, { duration, mic: microphoneHz, pattern: patternHz });
+  }, { duration, sampleRate, windowSamples });
 }
