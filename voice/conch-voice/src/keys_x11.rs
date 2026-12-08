@@ -18,9 +18,10 @@
 //! What it keeps:
 //!
 //! - **Only raw events are selected, on the root window, for every device**
-//!   (`XI_RawKeyPress`, `XI_RawKeyRelease`, `XI_RawButtonPress`, `XI_RawButtonRelease`).
-//!   The server may send each event twice, from the physical device and from its master;
-//!   a press of a key already down, and a release of one already up, are not passed on.
+//!   (`XI_RawKeyPress`, `XI_RawKeyRelease`, `XI_RawButtonPress`, `XI_RawButtonRelease`),
+//!   and the hierarchy (`XI_HierarchyChanged`). The server may send each event twice, from
+//!   the physical device and from its master; the two copies are one transition (see the
+//!   hold rules below).
 //!   Nothing is grabbed (`XGrabKey` would take the key from the application that has focus),
 //!   no window is made and nothing is sent to the server after the selection, so no reply
 //!   can hold up the watcher while a key is held.
@@ -31,8 +32,9 @@
 //!   and Mouse 4 (275) is X button 8 ([`evdev_of_keycode`], [`evdev_of_button`]).
 //! - **As little of what was read is kept as the evdev watcher keeps.** The server sends
 //!   every key, as an event device does; each is reduced here at once to a [`KeyEvent`] of a
-//!   configured key, or to nothing. Nothing here formats, logs or stores a key code, and the
-//!   events `x11rb` parses have no `Debug` (its `extra-traits` feature is off). `x11rb`'s own
+//!   configured key, or to nothing. Nothing here formats, logs or stores a key code or an
+//!   event (with `extra-traits` off, `x11rb`'s events have only a placeholder `Debug`, and
+//!   nothing here uses even that). `x11rb`'s own
 //!   read buffer holds the bytes of recent events until it is reused, as the kernel's does
 //!   for an event device; that is not this program's to wipe.
 //! - **An auto-repeat is not a press** (the `KeyRepeat` flag of a raw key press).
@@ -51,13 +53,16 @@
 //!   release, which the person can see, rather than a false one. The server must have
 //!   XInput 2.1 or later, from which raw events reach this client even while another client
 //!   holds a grab.
-//! - **One hold per physical device, and every press passed on.** A slave's copy of an event
-//!   and its master's name the same source device and fold into one; a hold on a second
-//!   keyboard is its own, and the key is released when the last hold ends. Every new press is
-//!   passed on, even while the key is held elsewhere, and so is a press a device sends again
-//!   with no release between (the release was missed): so after the ceiling ends a stale
-//!   hold, the next press of the key, from any device, talks again (the push-to-talk machine
-//!   ignores a press while it transmits).
+//! - **Holds, per binding** (#2657 review; `Binding`). A slave's copy and its master's fold
+//!   into one; a device that sends a press again with no release between missed its
+//!   release. Talk: every fresh press, from any device, is passed on (the push-to-talk
+//!   machine ignores a press while it transmits, and after the transmit ceiling ended a
+//!   stale hold the next press talks again); the release of the device pressed last ends
+//!   talk and clears every hold, and other devices' releases are not passed on. So with two
+//!   keyboards both holding talk, releasing the one pressed last ends talk. Mute and deafen
+//!   toggle on each press: a press is passed on only when nothing holds the binding, or
+//!   when the holding device presses again after a missed release; a second device
+//!   pressing while another holds never toggles.
 //! - **Only this computer's X server, this user's or root's, and not for long.** `DISPLAY`
 //!   must be `:N`, `:N.S`, `unix:N` or `unix:N.S` with no leading zero (the forms the
 //!   desktop's listing accepts), and only its socket in `/tmp/.X11-unix` is connected to: a
@@ -80,8 +85,8 @@
 use std::io;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use conch_voice_control::{Key, KeyAction, KeyBindings, KeyEvent};
@@ -275,26 +280,104 @@ struct Hold {
     copies: Vec<u16>,
 }
 
-/// Which physical devices hold each bound key down (#2657 review).
+/// What is held of one binding.
 ///
-/// - The copies of one press, a slave's and its master's, name the same source from different
-///   devices, and fold into one hold.
-/// - A press from a source that already holds the key, sent again by a device whose copy was
-///   already seen, is a new press: the release between was missed (XWayland drops one when
-///   focus moves from an X11 window to a Wayland one). It is passed on, so that a press
-///   after the desktop's transmit ceiling ended a stale hold starts talk again.
-/// - Every new hold is passed on as a press, even while another device holds the key: the
-///   push-to-talk machine ignores a press while transmitting, and a press after the ceiling
-///   starts talk again. A release is passed on only when the last hold ends.
+/// The copies of one transition, a slave's and its master's, name the same source from
+/// different devices and fold into one. A press that a device already sent, with no release
+/// between, is a fresh press whose release was missed (XWayland drops one when focus moves
+/// from an X11 window to a Wayland one).
+///
+/// - **Talk** (`toggle` false): every fresh press, from any source, is passed on (the
+///   push-to-talk machine ignores a press while it transmits; after the transmit ceiling
+///   ended a stale hold, it starts talk again). The source of the last press is the one
+///   whose release ends talk: that release is passed on and clears every hold, so a stale
+///   hold elsewhere cannot keep talk open; a release from another source is not passed on.
+///   With two keyboards both holding talk, releasing the one pressed last ends talk.
+/// - **Mute, deafen** (`toggle` true; each press toggles): only one hold is kept. A press is
+///   passed on when nothing holds the binding, or when the holding source presses again
+///   with no release seen. A second device pressing while another holds never toggles.
 #[derive(Default)]
+struct Binding {
+    toggle: bool,
+    holds: Vec<Hold>,
+    /// The source of the last press passed on.
+    last: Option<u16>,
+}
+
+impl Binding {
+    fn toggle() -> Self {
+        Self {
+            toggle: true,
+            ..Self::default()
+        }
+    }
+
+    /// Whether a copy from `device` of a press on `source` is passed on.
+    fn press(&mut self, device: u16, source: u16) -> bool {
+        let index = self.holds.iter().position(|hold| hold.source == source);
+        let fresh = match index {
+            // The same device again, with no release between: the release was missed.
+            Some(index) if self.holds[index].copies.contains(&device) => {
+                self.holds[index].copies = vec![device];
+                true
+            }
+            // Another copy of a press already passed on.
+            Some(index) => {
+                self.holds[index].copies.push(device);
+                return false;
+            }
+            None if self.toggle && !self.holds.is_empty() => return false,
+            None => {
+                self.holds.push(Hold {
+                    source,
+                    copies: vec![device],
+                });
+                true
+            }
+        };
+        self.last = Some(source);
+        fresh
+    }
+
+    /// Whether a copy of a release on `source` is passed on: only the first, from the source
+    /// of the last press. It ends every hold.
+    fn release(&mut self, source: u16) -> bool {
+        if self.last == Some(source) {
+            self.clear()
+        } else {
+            self.holds.retain(|hold| hold.source != source);
+            false
+        }
+    }
+
+    /// Ends every hold; whether anything was held.
+    fn clear(&mut self) -> bool {
+        let was_down = !self.holds.is_empty();
+        self.holds.clear();
+        self.last = None;
+        was_down
+    }
+}
+
+/// What is held of each binding (#2657 review); see [`Binding`] for the rules.
 struct Held {
-    talk: Vec<Hold>,
-    mute: Vec<Hold>,
-    deafen: Vec<Hold>,
+    talk: Binding,
+    mute: Binding,
+    deafen: Binding,
+}
+
+impl Default for Held {
+    fn default() -> Self {
+        Self {
+            talk: Binding::default(),
+            mute: Binding::toggle(),
+            deafen: Binding::toggle(),
+        }
+    }
 }
 
 impl Held {
-    fn of(&mut self, key: Key) -> &mut Vec<Hold> {
+    fn of(&mut self, key: Key) -> &mut Binding {
         match key {
             Key::Talk => &mut self.talk,
             Key::Mute => &mut self.mute,
@@ -302,48 +385,20 @@ impl Held {
         }
     }
 
-    /// Whether `event`, a copy from `device` of a transition on `source`, is one the session
-    /// must see: a new press, or the end of the last hold.
+    /// Whether `event`, a copy from `device` of a transition on `source`, is passed on.
     fn changes(&mut self, event: KeyEvent, device: u16, source: u16) -> bool {
-        let holds = self.of(event.key);
-        let index = holds.iter().position(|hold| hold.source == source);
-        match (event.action, index) {
-            (KeyAction::Press, None) => {
-                holds.push(Hold {
-                    source,
-                    copies: vec![device],
-                });
-                true
-            }
-            (KeyAction::Press, Some(index)) => {
-                let hold = &mut holds[index];
-                if hold.copies.contains(&device) {
-                    // This device sent this press before: the release was missed.
-                    hold.copies = vec![device];
-                    true
-                } else {
-                    hold.copies.push(device);
-                    false
-                }
-            }
-            (KeyAction::Release, Some(index)) => {
-                holds.remove(index);
-                holds.is_empty()
-            }
-            (KeyAction::Release, None) => false,
+        let binding = self.of(event.key);
+        match event.action {
+            KeyAction::Press => binding.press(device, source),
+            KeyAction::Release => binding.release(source),
         }
     }
 
-    /// Ends every hold by `source`, a device that is gone; the keys whose last hold that was.
+    /// `source` is gone: a release, as far as its holds go. The keys whose release that is.
     fn forget_source(&mut self, source: u16) -> Vec<Key> {
         [Key::Talk, Key::Mute, Key::Deafen]
             .into_iter()
-            .filter(|&key| {
-                let holds = self.of(key);
-                let was_down = !holds.is_empty();
-                holds.retain(|hold| hold.source != source);
-                was_down && holds.is_empty()
-            })
+            .filter(|&key| self.of(key).release(source))
             .collect()
     }
 
@@ -351,12 +406,7 @@ impl Held {
     fn forget_all(&mut self) -> Vec<Key> {
         [Key::Talk, Key::Mute, Key::Deafen]
             .into_iter()
-            .filter(|&key| {
-                let holds = self.of(key);
-                let was_down = !holds.is_empty();
-                holds.clear();
-                was_down
-            })
+            .filter(|&key| self.of(key).clear())
             .collect()
     }
 }
@@ -552,6 +602,8 @@ pub enum SetupError {
     ForeignPeer,
     /// A setup started earlier has not finished, so no other is started.
     Busy,
+    /// The server refused the connection's setup: no cookie, or the wrong one.
+    Rejected,
 }
 
 impl std::fmt::Display for SetupError {
@@ -562,6 +614,7 @@ impl std::fmt::Display for SetupError {
                 f.write_str("the X socket is not owned by this user or root")
             }
             SetupError::Busy => f.write_str("an earlier attempt to connect has not finished"),
+            SetupError::Rejected => f.write_str("the X server refused the connection"),
         }
     }
 }
@@ -573,6 +626,7 @@ impl SetupError {
             SetupError::Problem(problem) => problem,
             SetupError::ForeignPeer => problem_of(io::ErrorKind::PermissionDenied),
             SetupError::Busy => problem_of(io::ErrorKind::WouldBlock),
+            SetupError::Rejected => problem_of(io::ErrorKind::ConnectionRefused),
         }
     }
 }
@@ -633,21 +687,13 @@ impl XConnector {
         if self.busy.load(Ordering::SeqCst) {
             return Err(SetupError::Busy);
         }
-        let opened = |error: io::Error| Problem::CannotOpen(OsError::from(&error));
         let path = self.socket_dir.join(format!("X{}", self.display.number));
-        let stream = connect_socket(&path, until)?;
-        // Before a byte is sent (the cookie is in the first) or read: the server must be
-        // this user's or root's, not whoever else bound the socket's name first.
-        let peer = rustix::net::sockopt::socket_peercred(&stream)
-            .map_err(|error| Problem::CannotOpen(OsError::from(&io::Error::from(error))))?;
-        if !peer_allowed(peer.uid.as_raw(), rustix::process::getuid().as_raw()) {
-            return Err(SetupError::ForeignPeer);
-        }
-        // A second handle on the same socket: shutting it down ends a setup that waits on a
-        // server that never answers.
-        let cut = stream.try_clone().map_err(opened)?;
         let display = self.display;
         let authority_path = self.authority.clone();
+        // Where the setup's socket goes once connected, so that a caller that gave up can
+        // shut it; and whether it gave up, so that a socket connected later is shut at once.
+        let cut: Arc<Mutex<Cut>> = Arc::default();
+        let worker_cut = Arc::clone(&cut);
         let (done, outcome) = std::sync::mpsc::channel();
         self.busy.store(true, Ordering::SeqCst);
         let busy = Busy(Arc::clone(&self.busy));
@@ -661,30 +707,71 @@ impl XConnector {
                 if let Some(stall) = stall {
                     stall();
                 }
-                // The authority file is read here, under the deadline: a regular file on a
-                // stalled mount can block its read.
-                let auth = authority_path.as_deref().and_then(|path| {
-                    let host = rustix::system::uname().nodename().to_bytes().to_vec();
-                    authority(path, display, &host)
-                });
                 // Sent to nobody once the caller has given up: the result is dropped.
-                let _ = done.send(set_up(stream, display, auth));
+                let _ = done.send(attempt(&path, until, display, authority_path, &worker_cut));
             });
         if let Err(error) = spawned {
             self.busy.store(false, Ordering::SeqCst);
-            return Err(opened(error).into());
+            return Err(Problem::CannotOpen(OsError::from(&error)).into());
         }
         let left = until.saturating_duration_since(Instant::now());
         match outcome.recv_timeout(left) {
-            Ok(result) => result.map_err(SetupError::Problem),
-            Err(_) => {
-                // Ends a setup waiting on the server; one stuck reading the authority file
-                // ends when the read does, and until then no other starts.
-                let _ = cut.shutdown(std::net::Shutdown::Both);
+            // A result already queued can come back after the deadline: it is too late too.
+            Ok(result) if Instant::now() <= until => result,
+            _ => {
+                // Ends a setup waiting on the server; one stuck before it has a socket ends
+                // when that step does, and until then no other starts.
+                if let Ok(mut cut) = cut.lock() {
+                    cut.given_up = true;
+                    if let Some(stream) = cut.stream.take() {
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                    }
+                }
                 Err(problem_of(io::ErrorKind::TimedOut).into())
             }
         }
     }
+}
+
+/// The setup's socket, for the caller to shut if it gives up.
+#[derive(Default)]
+struct Cut {
+    stream: Option<UnixStream>,
+    given_up: bool,
+}
+
+/// One attempt, on the setup's thread, all of it under the caller's deadline: the socket's
+/// name looked up and connected, the peer checked, the authority file read, the X setup.
+fn attempt(
+    path: &Path,
+    until: Instant,
+    display: LocalDisplay,
+    authority_path: Option<PathBuf>,
+    cut: &Mutex<Cut>,
+) -> Result<XSource, SetupError> {
+    let opened = |error: io::Error| Problem::CannotOpen(OsError::from(&error));
+    let stream = connect_socket(path, until)?;
+    // Before a byte is sent (the cookie is in the first) or read: the server must be this
+    // user's or root's, not whoever else bound the socket's name first.
+    let peer = rustix::net::sockopt::socket_peercred(&stream)
+        .map_err(|error| Problem::CannotOpen(OsError::from(&io::Error::from(error))))?;
+    if !peer_allowed(peer.uid.as_raw(), rustix::process::getuid().as_raw()) {
+        return Err(SetupError::ForeignPeer);
+    }
+    {
+        let mut cut = cut.lock().map_err(|_| problem_of(io::ErrorKind::Other))?;
+        if cut.given_up {
+            return Err(problem_of(io::ErrorKind::TimedOut).into());
+        }
+        cut.stream = Some(stream.try_clone().map_err(opened)?);
+    }
+    // The authority file is read here, under the deadline: a regular file on a stalled
+    // mount can block its read.
+    let auth = authority_path.as_deref().and_then(|path| {
+        let host = rustix::system::uname().nodename().to_bytes().to_vec();
+        authority(path, display, &host)
+    });
+    set_up(stream, display, auth)
 }
 
 /// Clears the connector's `busy` flag when the setup thread ends, however it ends.
@@ -748,20 +835,25 @@ fn set_up(
     stream: UnixStream,
     display: LocalDisplay,
     auth: Option<(Vec<u8>, Vec<u8>)>,
-) -> Result<XSource, Problem> {
+) -> Result<XSource, SetupError> {
     let opened = |error: io::Error| Problem::CannotOpen(OsError::from(&error));
     let (stream, _) = DefaultStream::from_unix_stream(stream).map_err(opened)?;
     let (auth_name, auth_data) = auth.unwrap_or_default();
     let screen = usize::from(display.screen);
     let connection =
         RustConnection::connect_to_stream_with_auth_info(stream, screen, auth_name, auth_data)
-            .map_err(|error| connect_problem(&error))?;
+            .map_err(|error| match error {
+                ConnectError::SetupAuthenticate(_) | ConnectError::SetupFailed(_) => {
+                    SetupError::Rejected
+                }
+                other => connect_problem(&other).into(),
+            })?;
     if connection
         .extension_information(xinput::X11_EXTENSION_NAME)
         .map_err(|error| connection_problem(&error))?
         .is_none()
     {
-        return Err(problem_of(io::ErrorKind::Unsupported));
+        return Err(problem_of(io::ErrorKind::Unsupported).into());
     }
     let version = connection
         .xinput_xi_query_version(2, 2)
@@ -769,7 +861,7 @@ fn set_up(
         .reply()
         .map_err(|error| reply_problem(&error))?;
     if !xinput_ok(version.major_version, version.minor_version) {
-        return Err(problem_of(io::ErrorKind::Unsupported));
+        return Err(problem_of(io::ErrorKind::Unsupported).into());
     }
     let root = connection
         .setup()
@@ -1316,34 +1408,56 @@ mod tests {
         }
     }
 
-    /// #2657 review: after the transmit ceiling ends a hold whose release XWayland dropped,
-    /// the next press of the key, from the same device or another, transmits again.
+    /// The key events a watcher on `steps` passes on, up to its end (the connection's loss
+    /// releases whatever is still held, so those releases are cut off: `keep` events only).
+    fn keys_of(steps: impl IntoIterator<Item = Step>, keep: usize) -> Vec<KeyEvent> {
+        inputs(Fake::new(steps), None, keep + 1)
+            .into_iter()
+            .filter_map(|input| match input {
+                Input::Key(key) => Some(key),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The machine after `keys` in turn, at `at(i)` for the i-th, with a tick before each.
+    fn ptt_after(keys: &[KeyEvent], at: impl Fn(usize) -> Duration) -> conch_voice_control::Ptt {
+        use conch_voice_control::PttInput;
+        let mut ptt = ready_ptt();
+        for (i, key) in keys.iter().enumerate() {
+            deliver(&mut ptt, at(i), PttInput::Tick);
+            deliver(&mut ptt, at(i), PttInput::Key(*key));
+        }
+        ptt
+    }
+
+    /// #2657 review: a stale hold on device A (its release dropped) is ended by the transmit
+    /// ceiling; the next press, from A or from B, transmits again; and that press's release
+    /// stops transmitting, whatever is still recorded of A.
     #[test]
-    fn after_the_ceiling_ends_a_stale_hold_the_next_press_talks() {
+    fn after_the_ceiling_the_next_press_talks_and_its_release_stops() {
         use conch_voice_control::PttInput;
         for again in [3, 9] {
-            let first = Fake::new([
-                Step::Raw(Raw::KeyPress(105), 3),
-                Step::Copy(Raw::KeyPress(105), MASTER, 3),
-                // The release was dropped. Later, the key is pressed again.
-                Step::Raw(Raw::KeyPress(105), again),
-                Step::Copy(Raw::KeyPress(105), MASTER, again),
-            ]);
-            let keys: Vec<KeyEvent> = inputs(first, None, 3)
-                .into_iter()
-                .filter_map(|input| match input {
-                    Input::Key(key) => Some(key),
-                    _ => None,
-                })
-                .collect();
-            let mut ptt = ready_ptt();
-            let mut keys = keys.into_iter();
-            // The hold: transmitting, then cut at the ceiling.
-            deliver(
-                &mut ptt,
-                Duration::ZERO,
-                PttInput::Key(keys.next().unwrap()),
+            let keys = keys_of(
+                [
+                    Step::Raw(Raw::KeyPress(105), 3),
+                    Step::Copy(Raw::KeyPress(105), MASTER, 3),
+                    // A's release was dropped. Later, a press, and its release.
+                    Step::Raw(Raw::KeyPress(105), again),
+                    Step::Copy(Raw::KeyPress(105), MASTER, again),
+                    Step::Raw(Raw::KeyRelease(105), again),
+                    Step::Copy(Raw::KeyRelease(105), MASTER, again),
+                ],
+                3,
             );
+            let actions: Vec<KeyAction> = keys.iter().map(|key| key.action).collect();
+            assert_eq!(
+                actions,
+                [KeyAction::Press, KeyAction::Press, KeyAction::Release],
+                "from device {again}"
+            );
+            let mut ptt = ready_ptt();
+            deliver(&mut ptt, Duration::ZERO, PttInput::Key(keys[0]));
             assert!(ptt.status().transmitting);
             let later = Duration::from_secs(2);
             deliver(&mut ptt, later, PttInput::Tick);
@@ -1351,12 +1465,111 @@ mod tests {
                 !ptt.status().transmitting,
                 "the ceiling ends the stale hold"
             );
-            // The next press transmits again.
-            let press = keys.next().expect("the next press is passed on");
-            assert_eq!(press.action, KeyAction::Press);
-            deliver(&mut ptt, later, PttInput::Key(press));
-            assert!(ptt.status().transmitting, "from device {again}");
+            deliver(&mut ptt, later, PttInput::Key(keys[1]));
+            assert!(
+                ptt.status().transmitting,
+                "the next press talks, from device {again}"
+            );
+            deliver(&mut ptt, later, PttInput::Key(keys[2]));
+            assert!(
+                !ptt.status().transmitting,
+                "its release stops, from device {again}"
+            );
         }
+    }
+
+    /// #2657 review: two keyboards genuinely holding talk: releasing the one pressed first
+    /// keeps talking; releasing the one pressed last stops. The other order stops at the
+    /// first release (pressed last), the accepted cost of never being held open by a stale
+    /// hold.
+    #[test]
+    fn two_genuine_holders_talk_until_the_last_pressed_lets_go() {
+        let press = |source| Step::Raw(Raw::KeyPress(105), source);
+        let release = |source| Step::Raw(Raw::KeyRelease(105), source);
+        let first_released_first = keys_of([press(3), press(9), release(3), release(9)], 3);
+        let ptt = ptt_after(&first_released_first[..2], |_| Duration::ZERO);
+        assert!(ptt.status().transmitting);
+        assert_eq!(
+            first_released_first.len(),
+            3,
+            "A's release is not passed on"
+        );
+        let ptt = ptt_after(&first_released_first, |_| Duration::ZERO);
+        assert!(!ptt.status().transmitting, "B's release stops");
+
+        let last_released_first = keys_of([press(3), press(9), release(9), release(3)], 3);
+        assert_eq!(
+            last_released_first
+                .iter()
+                .map(|key| key.action)
+                .collect::<Vec<_>>(),
+            [KeyAction::Press, KeyAction::Press, KeyAction::Release]
+        );
+        let ptt = ptt_after(&last_released_first, |_| Duration::ZERO);
+        assert!(
+            !ptt.status().transmitting,
+            "the last pressed one's release stops"
+        );
+    }
+
+    /// #2657 review: mute held on device A, then pressed on B too: toggled once, not undone
+    /// by B. And A pressing again after its release was missed toggles again.
+    #[test]
+    fn a_toggle_held_elsewhere_is_not_toggled_back() {
+        use conch_voice_control::ShutReason;
+        let press = |source| Step::Raw(Raw::ButtonPress(8), source);
+        let release = |source| Step::Raw(Raw::ButtonRelease(8), source);
+        let keys = keys_of(
+            [
+                press(7),
+                Step::Copy(Raw::ButtonPress(8), MASTER, 7),
+                press(8),
+                release(8),
+                release(7),
+                Step::Copy(Raw::ButtonRelease(8), MASTER, 7),
+            ],
+            2,
+        );
+        assert_eq!(keys.len(), 2, "one press and one release pass");
+        let ptt = ptt_after(&keys, |_| Duration::ZERO);
+        assert!(
+            ptt.status().blocked.contains(ShutReason::Muted),
+            "muted once"
+        );
+
+        // A's release missed; A presses again: a second toggle, unmuted.
+        let keys = keys_of(
+            [
+                press(7),
+                Step::Copy(Raw::ButtonPress(8), MASTER, 7),
+                press(7),
+                Step::Copy(Raw::ButtonPress(8), MASTER, 7),
+            ],
+            2,
+        );
+        assert_eq!(keys.len(), 2);
+        let ptt = ptt_after(&keys, |_| Duration::ZERO);
+        assert!(
+            !ptt.status().blocked.contains(ShutReason::Muted),
+            "toggled twice"
+        );
+    }
+
+    /// #2657 review: talk pressed again by the same device after a missed release talks.
+    #[test]
+    fn a_same_device_re_press_after_the_ceiling_talks() {
+        let keys = keys_of(
+            [
+                Step::Raw(Raw::KeyPress(105), 3),
+                Step::Raw(Raw::KeyPress(105), 3),
+            ],
+            2,
+        );
+        assert_eq!(keys.len(), 2);
+        let ptt = ptt_after(&keys, |i| {
+            Duration::from_secs(2) * u32::try_from(i).unwrap()
+        });
+        assert!(ptt.status().transmitting);
     }
 
     /// An X event of a raw kind, from `device` on behalf of `source`.
@@ -1734,8 +1947,21 @@ mod tests {
         let mut connector = XConnector::new(&target)
             .unwrap()
             .with_socket_dir(dir.path().to_owned(), Duration::from_secs(5));
-        let server = std::thread::spawn(move || {
-            let (mut accepted, _) = listener.accept().unwrap();
+        let (said, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            // Bounded: a client that never comes fails the test, not hangs it.
+            listener.set_nonblocking(true).unwrap();
+            let until = Instant::now() + Duration::from_secs(5);
+            let mut accepted = loop {
+                match listener.accept() {
+                    Ok((accepted, _)) => break accepted,
+                    Err(_) if Instant::now() < until => {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(error) => panic!("no client came: {error}"),
+                }
+            };
+            accepted.set_nonblocking(false).unwrap();
             accepted
                 .set_read_timeout(Some(Duration::from_secs(5)))
                 .unwrap();
@@ -1756,11 +1982,13 @@ mod tests {
             io::Read::read_exact(&mut accepted, &mut rest).unwrap();
             let name = rest[..name_len].to_vec();
             let data = rest[padded(name_len)..padded(name_len) + data_len].to_vec();
-            (name, data)
+            let _ = said.send((name, data));
             // Dropping the connection ends the client's setup.
         });
         assert!(connector.open().is_err(), "the fake server answers nothing");
-        let (name, data) = server.join().unwrap();
+        let (name, data) = heard
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the server read a setup request");
         assert_eq!(name, b"MIT-MAGIC-COOKIE-1");
         assert_eq!(data, fake_cookie);
     }

@@ -962,6 +962,17 @@ where
     }))
 }
 
+/// The private names the desktop passes the X display and authority file under (issue
+/// #2657): the helper's libraries never see `DISPLAY` or `XAUTHORITY`.
+pub const X11_DISPLAY_ENV: &str = "CONCH_VOICE_X11_DISPLAY";
+/// See [`X11_DISPLAY_ENV`].
+pub const X11_AUTHORITY_ENV: &str = "CONCH_VOICE_X11_AUTHORITY";
+
+/// The variable `private` if it is set (even empty), else `public`.
+fn x11_variable(private: &str, public: &str) -> Option<OsString> {
+    std::env::var_os(private).or_else(|| std::env::var_os(public))
+}
+
 /// The parts of the process's environment this program reads. Collected once, in `main`,
 /// so that nothing else reads the environment and a test can supply its own.
 #[derive(Debug, Clone, Default)]
@@ -974,12 +985,14 @@ pub struct Environment {
     pub home: Option<OsString>,
     /// `APPDATA`: where the configuration directory is on Windows, and read nowhere else.
     pub appdata: Option<OsString>,
-    /// `DISPLAY`: the X server whose raw key events are read when the key device cannot be
-    /// opened (Linux, issue #2657; `keys_x11`). An empty value is no value.
+    /// `CONCH_VOICE_X11_DISPLAY`, else `DISPLAY`: the X server whose raw key events are read
+    /// when the key device cannot be opened (Linux, issue #2657; `keys_x11`). The desktop
+    /// passes the private name, so that no library the helper loads sees `DISPLAY`; a run
+    /// from a terminal has `DISPLAY`. An empty value is no value.
     pub display: Option<OsString>,
-    /// `XAUTHORITY`: the X authority file, if not `~/.Xauthority` (with `DISPLAY`, Linux's
-    /// XWayland key source only). Set and empty means no authority file, as x11rb and libXau
-    /// read it; only unset falls back to `~/.Xauthority`.
+    /// `CONCH_VOICE_X11_AUTHORITY`, else `XAUTHORITY`: the X authority file, if not
+    /// `~/.Xauthority` (Linux's XWayland key source only). Set and empty means no authority
+    /// file, as x11rb and libXau read it; only unset falls back to `~/.Xauthority`.
     pub xauthority: Option<OsString>,
     /// `CONCH_SERVER`.
     pub server: Option<String>,
@@ -1001,8 +1014,8 @@ impl Environment {
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
             home: std::env::var_os("HOME"),
             appdata: std::env::var_os("APPDATA"),
-            display: std::env::var_os("DISPLAY").filter(|value| !value.is_empty()),
-            xauthority: std::env::var_os("XAUTHORITY"),
+            display: x11_variable(X11_DISPLAY_ENV, "DISPLAY").filter(|value| !value.is_empty()),
+            xauthority: x11_variable(X11_AUTHORITY_ENV, "XAUTHORITY"),
             server: text(SERVER_ENV),
             token: text(TOKEN_ENV).map(Secret::new),
             conch_voice_attach: None,
@@ -1422,44 +1435,6 @@ mod windows_config_tests {
         assert_eq!(read_config(&path).unwrap(), want);
     }
 
-    /// #2657 review: `XAUTHORITY` set and empty is no authority file, as x11rb and libXau
-    /// read it; only an unset one falls back to the home directory's.
-    #[test]
-    fn the_x11_authority_file_is_xauthority_none_if_empty_else_homes() {
-        let base = Environment {
-            display: Some(":1".into()),
-            home: Some("/home/someone".into()),
-            ..Environment::default()
-        };
-        let authority = |xauthority: Option<&str>| {
-            Environment {
-                xauthority: xauthority.map(Into::into),
-                ..base.clone()
-            }
-            .x11_target()
-            .unwrap()
-            .authority
-        };
-        assert_eq!(
-            authority(Some("/run/user/1000/xauth_abc")),
-            Some(PathBuf::from("/run/user/1000/xauth_abc"))
-        );
-        assert_eq!(authority(Some("")), None);
-        assert_eq!(
-            authority(None),
-            Some(PathBuf::from("/home/someone/.Xauthority"))
-        );
-        // No display, no target.
-        assert!(
-            Environment {
-                display: None,
-                ..base
-            }
-            .x11_target()
-            .is_none()
-        );
-    }
-
     #[test]
     fn a_directory_or_a_link_at_the_path_is_refused_and_names_no_text() {
         // A directory.
@@ -1513,6 +1488,44 @@ mod tests {
     use super::*;
 
     const FAKE_LOGIN: &str = "conch_FAKE_login_token_do_not_print";
+
+    /// #2657 review: `XAUTHORITY` set and empty is no authority file, as x11rb and libXau
+    /// read it; only an unset one falls back to the home directory's.
+    #[test]
+    fn the_x11_authority_file_is_xauthority_none_if_empty_else_homes() {
+        let base = Environment {
+            display: Some(":1".into()),
+            home: Some("/home/someone".into()),
+            ..Environment::default()
+        };
+        let authority = |xauthority: Option<&str>| {
+            Environment {
+                xauthority: xauthority.map(Into::into),
+                ..base.clone()
+            }
+            .x11_target()
+            .unwrap()
+            .authority
+        };
+        assert_eq!(
+            authority(Some("/run/user/1000/xauth_abc")),
+            Some(PathBuf::from("/run/user/1000/xauth_abc"))
+        );
+        assert_eq!(authority(Some("")), None);
+        assert_eq!(
+            authority(None),
+            Some(PathBuf::from("/home/someone/.Xauthority"))
+        );
+        // No display, no target.
+        assert!(
+            Environment {
+                display: None,
+                ..base
+            }
+            .x11_target()
+            .is_none()
+        );
+    }
 
     fn join(args: &[&str]) -> JoinArgs {
         let mut line = vec!["conch-voice", "join"];

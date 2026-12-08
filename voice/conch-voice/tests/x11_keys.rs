@@ -363,7 +363,18 @@ impl CookieServer {
 }
 
 impl Drop for CookieServer {
+    /// Stops it with SIGTERM, so that it removes its socket, and waits; SIGKILL only if it
+    /// has not ended within five seconds.
     fn drop(&mut self) {
+        let pid = rustix::process::Pid::from_child(&self.child);
+        let _ = rustix::process::kill_process(pid, rustix::process::Signal::TERM);
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < until {
+            if let Ok(Some(_)) = self.child.try_wait() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
@@ -380,9 +391,12 @@ fn authority_file(path: &std::path::Path, cookie: &[u8]) {
 }
 
 /// #2657 review: against a server that requires a cookie, the helper connects with the one
-/// in its authority file, and is refused with none or the wrong one.
+/// in its authority file; with none, the wrong one or a missing file the server itself
+/// refuses the setup (not a timeout, not a server gone); and the right one still works
+/// after those refusals.
 #[tokio::test]
 async fn a_server_that_requires_a_cookie_is_reached_with_the_authority_files() {
+    use conch_voice::keys_x11::{SetupError, XConnector};
     if display().is_none() {
         return;
     }
@@ -397,16 +411,24 @@ async fn a_server_that_requires_a_cookie_is_reached_with_the_authority_files() {
             display: format!(":{}", server.number).into(),
             authority,
         };
-        conch_voice::keys_x11::XConnector::new(&target)
-            .unwrap()
-            .open()
-            .is_ok()
+        XConnector::new(&target).unwrap().open()
     };
-    assert!(open(Some(right.clone())), "the right cookie is let in");
-    assert!(!open(None), "no cookie is refused");
-    assert!(!open(Some(wrong)), "the wrong cookie is refused");
     assert!(
-        !open(Some(dir.path().join("missing"))),
-        "a missing file is no cookie"
+        open(Some(right.clone())).is_ok(),
+        "the right cookie is let in"
+    );
+    for (what, authority) in [
+        ("no cookie", None),
+        ("the wrong cookie", Some(wrong)),
+        ("a missing file", Some(dir.path().join("missing"))),
+    ] {
+        assert!(
+            matches!(open(authority), Err(SetupError::Rejected)),
+            "{what} is refused by the server"
+        );
+    }
+    assert!(
+        open(Some(right)).is_ok(),
+        "the right cookie is still let in"
     );
 }
