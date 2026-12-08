@@ -219,10 +219,12 @@ describe.runIf(have)('the supervisor with the real conch-voice', () => {
 
   const reconnecting = (): boolean => sup.state.status === 'running' && sup.state.helper.phase === 'reconnecting';
 
-  it('start, attach, hello, v2, state; then stop: leave, and the helper exits 0 in time', async () => {
+  it('start, attach, hello, v5, state; then stop: leave, and the helper exits 0 in time', async () => {
     const started = await start();
     expect(started.status, JSON.stringify({ started, logs, diag: sup.diagnostics() })).toBe('running');
-    if (started.status === 'running') expect(started.helper.version).toBe(2);
+    // Main offers v5 on every platform (#2614); share-sound commands stay
+    // behind the Linux switch.
+    if (started.status === 'running') expect(started.helper.version).toBe(5);
     await until(reconnecting, 15_000, 'reconnecting');
     // The helper's standard error is read apart from its events, so the
     // record may arrive a moment after the state does.
