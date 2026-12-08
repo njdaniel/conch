@@ -869,6 +869,13 @@ func (s *Server) membersOnly(next http.Handler) http.Handler {
 // network request carries the mark, and the mark admits only the route it
 // names.
 func (s *Server) humansOnlyBecause(reason, message string, next http.Handler) http.Handler {
+	return s.humansOnlyWithCode(errForbidden.Code, reason, message, next)
+}
+
+// humansOnlyWithCode is humansOnlyBecause answering the error code code
+// rather than forbidden, for a route whose refusal of an agent has a code of
+// its own in pkg/schema (the avatar routes' agents_no_avatar).
+func (s *Server) humansOnlyWithCode(code, reason, message string, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if _, dispatched := dispatchedHere(r); dispatched {
 			next.ServeHTTP(w, r)
@@ -880,7 +887,7 @@ func (s *Server) humansOnlyBecause(reason, message string, next http.Handler) ht
 				subject = "<unmatched>"
 			}
 			s.auditAgentDenial(r.Context(), caller.ID, subject, "", 0, reason)
-			writeError(w, http.StatusForbidden, errForbidden.Code, message)
+			writeError(w, http.StatusForbidden, code, message)
 			return
 		}
 		next.ServeHTTP(w, r)

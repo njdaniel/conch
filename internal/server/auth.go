@@ -716,6 +716,17 @@ func (s *Server) handleWhoAmI(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w)
 		return
 	}
+	// The caller's own picture (issue #2596): a person's, never a guest's
+	// or an agent's.
+	if caller.Kind == store.PrincipalHuman && !caller.IsGuest() {
+		sha, err := s.store.AvatarHash(r.Context(), caller.ID)
+		if err != nil {
+			slog.ErrorContext(r.Context(), "whoami: read avatar failed", "principal", caller.ID, "error", err)
+			writeInternalError(w)
+			return
+		}
+		resp.AvatarSHA256 = sha
+	}
 	// How the caller is authenticated, and whether setup is complete
 	// (issue #708).
 	if credID, ok := credentialIDFrom(r.Context()); ok {
