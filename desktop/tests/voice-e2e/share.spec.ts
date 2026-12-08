@@ -1,0 +1,244 @@
+// Regression tests for the packaged Linux share (#2639). The sharer uses the
+// real portal, native PipeWire helper and normal Conch UI. Browser watchers
+// decode the tracks LiveKit delivered to them.
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { chromium, expect, test as base, type Browser, type Page } from '@playwright/test';
+
+import type { Disposable } from '../smoke/conchd.ts';
+import { desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, voice } from './harness.ts';
+import { keepConnections, patternPixels, recordScreen, saveMedia, screenStats, watchForProgress, type Samples } from './watcher.ts';
+import { monitorSpeakers, patternHz, readShareTones, returnTheMicrophone, startMicrophoneTone } from './echo.ts';
+
+interface Shared {
+  readonly desktop: Page;
+  readonly watcher: Page;
+  readonly samples: Samples;
+  readonly server: Disposable;
+}
+
+const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awaited<ReturnType<typeof startServer>> }>({
+  world: [async ({}, use) => {
+    const world = await startServer();
+    try { await use(world); } finally { await world.stop(); }
+  }, { scope: 'worker', timeout: 180_000 }],
+  injectedEcho: [false, { option: true }],
+  shared: async ({ page, world, injectedEcho }, use, info) => {
+    const samples: Samples = [];
+    let pattern: Browser | undefined;
+    let app: ReturnType<typeof launchSharer> | undefined;
+    let cdp: Browser | undefined;
+    let userData: string | undefined;
+    let setupFailed = false;
+    try {
+      pattern = await openPattern(patternHz);
+      if (injectedEcho) userData = mkdtempSync('/tmp/conch-voice-echo-');
+      app = launchSharer(userData);
+      cdp = await chromium.connectOverCDP(await app.cdpUrl());
+      const desktop = await desktopSignIn(cdp, world.server);
+      if (userData !== undefined) {
+        const profiles = join(userData, 'profiles');
+        const [profile, ...others] = readdirSync(profiles, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+        if (profile === undefined || others.length > 0) throw new Error('Expected one disposable desktop voice profile');
+        // The browser deliberately returns the sharer's mic to its speakers.
+        // Keep acoustic processing from canceling this stimulus. The screen
+        // share still uses the production PipeWire call-exclusion graph.
+        writeFileSync(join(profiles, profile.name, 'voice.toml'), '[audio]\necho_cancellation = false\n', { mode: 0o600 });
+      }
+      await page.addInitScript(keepConnections);
+      await page.goto(`${world.server.origin}/app/`);
+      await signIn(page, world.server.other);
+      await showVoice(page);
+      await showVoice(desktop);
+      const joinButton = voice(desktop).getByRole('button', { name: 'Join voice' });
+      await expect(joinButton).toBeEnabled({ timeout: 30_000 });
+      await joinButton.click();
+      await expect(voice(desktop).getByRole('button', { name: 'Share screen' }), 'the native helper connects and the portal can capture').toBeEnabled({ timeout: 30_000 });
+      await use({ desktop, watcher: page, samples, server: world.server });
+      if (info.status === 'passed') {
+        // Give conchd both leaves before the next test signs in the same
+        // accounts. On failure Playwright starts a fresh worker and world.
+        const stop = voice(desktop).getByRole('button', { name: 'Stop sharing' });
+        if (await stop.isVisible()) {
+          await stop.click({ timeout: 10_000 });
+          await expect(voice(desktop).getByRole('button', { name: 'Share screen' })).toBeVisible({ timeout: 10_000 });
+        }
+        for (const client of [desktop, page]) {
+          await voice(client).getByRole('button', { name: 'Leave voice' }).click({ timeout: 10_000 });
+          await expect(voice(client).getByRole('button', { name: 'Join voice' })).toBeVisible({ timeout: 10_000 });
+        }
+      }
+    } catch (error) {
+      setupFailed = true;
+      throw error;
+    } finally {
+      try {
+        if (setupFailed || info.status !== info.expectedStatus) {
+          try {
+            if (app !== undefined) await writeFile(info.outputPath('desktop-output.log'), app.output());
+          } finally {
+            await saveMedia(info, page, samples);
+          }
+        }
+      } finally {
+        try {
+          await Promise.allSettled([cdp?.close(), pattern?.close()]);
+          await app?.stop();
+        } finally {
+          if (userData !== undefined) rmSync(userData, { recursive: true, force: true });
+        }
+      }
+    }
+  },
+});
+
+async function selectWholeComputer(page: Page): Promise<void> {
+  const controls = voice(page);
+  const whole = controls.getByRole('button', { name: 'Whole computer (except the call)', exact: true });
+  const change = controls.getByRole('button', { name: 'Change', exact: true });
+  await expect(whole.or(change)).toBeVisible({ timeout: 20_000 });
+  if (!(await whole.isVisible())) await change.click();
+  await whole.click();
+  await expect(controls.getByText('Sound: whole computer (except the call)', { exact: true })).toBeVisible();
+}
+
+async function startWatching({ desktop, watcher }: Shared, sound = false): Promise<void> {
+  const share = voice(desktop);
+  const withSound = share.getByRole('checkbox', { name: 'Share with sound' });
+  if (await withSound.isChecked() !== sound) await withSound.click();
+  await expect(withSound).toBeChecked({ checked: sound });
+  await share.getByRole('button', { name: 'Share screen' }).click();
+  await expect(share.locator('.sharing-note'), 'Electron completes the real portal capture and publishes the screen').toContainText('Sharing your screen', { timeout: 35_000 });
+  if (sound) await selectWholeComputer(desktop);
+  await watcher.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
+  const view = sharedScreen(watcher);
+  await expect(view.locator('video')).toBeVisible();
+  await recordScreen(watcher);
+  await expect.poll(async () => (await screenStats(watcher)).inbound?.framesDecoded ?? 0, { timeout: 30_000 }).toBeGreaterThan(10);
+  await expect.poll(() => patternPixels(watcher), { timeout: 10_000, message: 'the video contains the synthetic Wayland window' }).not.toBe('');
+  const first = await patternPixels(watcher);
+  await expect.poll(async () => {
+    const next = await patternPixels(watcher);
+    return next !== '' && next !== first;
+  }, { timeout: 10_000, message: 'the captured pattern moves' }).toBe(true);
+}
+
+for (const preset of ['default', 'highest'] as const) {
+  test(`decodes the moving portal capture for three minutes at ${preset} quality`, async ({ shared }) => {
+    test.setTimeout(330_000);
+    const { desktop, watcher, samples } = shared;
+    await joinBrowserVoice(watcher, 'Watch only');
+    const resolution = voice(desktop).getByRole('combobox', { name: 'Resolution' });
+    const rate = voice(desktop).getByRole('combobox', { name: 'Frame rate' });
+    // The shipped default is already Source at 60 fps. In the second run
+    // select it explicitly after another preset to exercise the choice.
+    if (preset === 'highest') {
+      await resolution.selectOption('720p');
+      await resolution.selectOption('source');
+      await rate.selectOption('30');
+      await rate.selectOption('60');
+      await expect(resolution).toHaveValue('source');
+      await expect(rate).toHaveValue('60');
+    }
+    await startWatching(shared);
+    await watchForProgress(watcher, samples, (elapsed) => elapsed >= 180_000);
+    if (preset === 'highest') {
+      // #1904 avoided unnecessary live constraints on the capture. Reapply
+      // the top preset while the viewer is decoding and watch the transition.
+      const controller = new AbortController();
+      const decoding = watchForProgress(watcher, samples, () => false, controller.signal);
+      try {
+        await Promise.race([decoding, (async () => {
+          await rate.selectOption('30');
+          await expect(voice(desktop).getByText(/Asked source size · 30 fps/)).toBeVisible();
+          await rate.selectOption('60');
+          await expect(voice(desktop).getByText(/Asked source size · 60 fps/)).toBeVisible();
+          await new Promise((resolve) => setTimeout(resolve, 5_000));
+        })()]);
+      } finally {
+        controller.abort();
+        await decoding;
+      }
+    }
+  });
+}
+
+test('decoding survives two member joins and leaves and the sharer’s mute toggles', async ({ browser, shared }) => {
+  test.setTimeout(200_000);
+  const { desktop, watcher, samples, server } = shared;
+  await joinBrowserVoice(watcher, 'Watch only');
+  await startWatching(shared);
+  const member = await server.addMember('linus', 'smoke-password-canary-1382');
+  const context = await browser.newContext();
+  const controller = new AbortController();
+  const decoding = watchForProgress(watcher, samples, () => false, controller.signal);
+  try {
+    await Promise.race([decoding, (async () => {
+      const third = await context.newPage();
+      await third.goto(`${server.origin}/app/`);
+      await signIn(third, member);
+      await showVoice(third);
+      const chip = watcher.locator('#voice-roster').getByText(member.name, { exact: true });
+      for (let turn = 0; turn < 2; turn++) {
+        await joinBrowserVoice(third, 'Join voice');
+        await expect(chip).toBeVisible();
+        await voice(desktop).getByRole('button', { name: 'Mute', exact: true }).click();
+        const unmute = voice(desktop).getByRole('button', { name: 'Unmute', exact: true });
+        await expect(unmute).toHaveAttribute('aria-pressed', 'true');
+        await unmute.click();
+        await expect(voice(desktop).getByRole('button', { name: 'Mute', exact: true })).toHaveAttribute('aria-pressed', 'false');
+        await voice(third).getByRole('button', { name: 'Leave voice' }).click();
+        await expect(chip).toHaveCount(0);
+      }
+      const before = (await screenStats(watcher)).inbound?.framesDecoded ?? 0;
+      await expect.poll(async () => (await screenStats(watcher)).inbound?.framesDecoded ?? 0).toBeGreaterThan(before);
+    })()]);
+  } finally {
+    controller.abort();
+    await context.close();
+    await decoding;
+  }
+});
+
+test.describe('share audio', () => {
+  test.use({ injectedEcho: true });
+  test('whole-computer share carries its tone and excludes the returned microphone tone', async ({ shared }, info) => {
+    test.setTimeout(210_000);
+    const { desktop, watcher } = shared;
+    const stopTone = startMicrophoneTone();
+    const speakers = monitorSpeakers();
+    try {
+      const options = voice(desktop).getByRole('button', { name: 'Voice options' });
+      await options.click();
+      await desktop.getByRole('radio', { name: 'Open microphone' }).click();
+      await desktop.getByRole('button', { name: 'Use open microphone', exact: true }).click();
+      await expect(desktop.getByRole('radio', { name: 'Open microphone' })).toBeChecked();
+      await desktop.keyboard.press('Escape');
+
+      await joinBrowserVoice(watcher, 'Join voice');
+      await startWatching(shared, true);
+      const mode = voice(watcher).getByRole('button', { name: 'Open mic', exact: true });
+      // Keep the browser mic publication active while we temporarily send the
+      // received mic track through its RTP sender instead of its local input.
+      if (await mode.getAttribute('aria-pressed') !== 'false') await mode.click();
+      const talk = voice(watcher).getByRole('button', { name: 'Hold to talk' });
+      await talk.focus();
+      await watcher.keyboard.down('Space');
+      await returnTheMicrophone(watcher);
+      await expect.poll(speakers.amplitude, { timeout: 20_000, message: 'the returned microphone tone plays on the sharer’s PipeWire output' }).toBeGreaterThan(0.002);
+      await expect(sharedScreen(watcher).locator('audio')).toHaveJSProperty('muted', false);
+      await expect.poll(async () => (await readShareTones(watcher, 600)).pattern, { timeout: 20_000, message: 'the share audio contains the test window’s tone' }).toBeGreaterThan(0.01);
+      const tones = await readShareTones(watcher, 6_000);
+      const micOnSpeakers = speakers.amplitude();
+      await writeFile(info.outputPath('tone-measurement.json'), JSON.stringify({ ...tones, micOnSpeakers }, null, 2));
+      expect(micOnSpeakers, 'the microphone stimulus remained present').toBeGreaterThan(0.002);
+      expect(tones.pattern, 'the share remains audible during the measurement').toBeGreaterThan(0.01);
+      expect(tones.micCorrelation, 'peak phase-independent correlation with the microphone tone').toBeLessThan(0.05);
+    } finally {
+      speakers.stop();
+      stopTone();
+      await watcher.keyboard.up('Space');
+    }
+  });
+});

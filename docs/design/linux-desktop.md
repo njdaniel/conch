@@ -234,6 +234,21 @@ Share audio uses the three scopes of the Windows §8, **on by default where a ro
 
 Share audio has its own consent and its own mute; microphone mute never enables a captured monitor; deafen stops local audible playback; lock, leave and quit stop both outgoing streams. Feedback is tested by playing remote speech alone against a measurement listener before any audio route is offered (L-S6). (Nick lifted "before any audio route is offered" for the Linux default on 2026-12-05, #2554; the test is still owed in #922.)
 
+### Running the Linux voice regression tests
+
+The [`linux-voice-e2e` job](../../.github/workflows/ci.yml) runs the packaged desktop and its native voice helper in a private Sway session. The ScreenCast portal picks `HEADLESS-1` (1920×1080), where a second Wayland window shows moving stripes and plays a tone through PipeWire. A separate Chromium joins as a watcher and reads the decoded screen track's `getStats()` counters. The shipped default and the highest preset both ask for Source at 60 fps. The suite tests a fresh default, an explicit selection with a live frame-rate change, two joins and leaves with mute toggles, and whole-computer share audio. The echo test returns the sharer's synthetic mic tone through the second participant and measures it at the sharer's PipeWire output before checking its correlation in the decoded share audio.
+
+On a Linux test machine, install the job's system packages and build the native helper, then run `DESKTOP_REQUIRE_VOICE=1 make desktop-build` and `make web-build`. Install Playwright's Chromium from `desktop/` with `npx --no-install playwright install chromium`. Start the pinned LiveKit container using the job's loopback configuration and export `LINUX_VOICE_E2E_LIVEKIT` (the HTTP origin), `LINUX_VOICE_E2E_LIVEKIT_KEY`, and `LINUX_VOICE_E2E_LIVEKIT_SECRET` with that container's credentials.
+
+For the companion's WSS connection, use a certificate with an IP SAN for `127.0.0.1` and export the absolute certificate, key and CA paths as `LINUX_VOICE_E2E_TLS_CERT`, `LINUX_VOICE_E2E_TLS_KEY` and `LINUX_VOICE_E2E_TLS_CA`. The CI job shows how to create a disposable CA in a test VM. Trust that CA in the VM's system store for the native helper. The script imports it into the session's Chromium NSS database. If Chromium uses an existing legacy `~/.pki/nssdb` database, import the test CA there too.
+
+```sh
+cd desktop
+../scripts/ci-wayland-session.sh npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts
+```
+
+Run the script as a regular user. It exports the Wayland and PipeWire environment to the command and shuts down the private session at exit. Failures include service logs in the job output and watcher stats and the latest three-second recording in `desktop/test-results/linux-voice-e2e/` when media was available. To qualify #2639, run the job green ten consecutive times on main and confirm that reverting the #1904 freeze fix on a throwaway branch makes the no-freeze test fail.
+
 ## 9. Lifecycle, compatibility and distribution
 
 | Event | Required behaviour proposed |
