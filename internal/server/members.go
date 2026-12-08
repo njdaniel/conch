@@ -166,7 +166,8 @@ func (s *Server) handleListChannelAuthors(w http.ResponseWriter, r *http.Request
 	}
 	out := schema.ChannelAuthorsResponseV1{Authors: make([]schema.ChannelAuthorV1, 0, len(authors))}
 	for _, a := range authors {
-		out.Authors = append(out.Authors, schema.ChannelAuthorV1{PrincipalID: a.PrincipalID, Name: a.Name, Kind: schema.PrincipalKind(a.Kind)})
+		out.Authors = append(out.Authors, schema.ChannelAuthorV1{PrincipalID: a.PrincipalID, Name: a.Name, Kind: schema.PrincipalKind(a.Kind),
+			AvatarSHA256: a.AvatarSHA256})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -275,6 +276,9 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 		Role:         role,
 		HistoryAfter: m.HistoryAfter,
 		Guest:        m.Guest,
+		// The store fills it for a human member in the avatar base set
+		// only: never an agent's or a guest's (avatars.md §3.4).
+		AvatarSHA256: m.AvatarSHA256,
 	}
 }
 

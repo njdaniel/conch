@@ -544,6 +544,8 @@ var reauthDecisions = map[string]reauthDecision{
 	"PUT /v1/principals/{id}/manifest":                                {reauthAlways, "grants an agent its rights (manifests)"},
 	"GET /v1/principals/{id}/manifest":                                {reauthNone, "a manifest read"},
 	"PUT /v1/principals/{id}/name":                                    {reauthNone, "a rename grants and ends nothing"},
+	"PUT /v1/principals/{id}/avatar":                                  {reauthNone, "a person's own picture grants and ends nothing"},
+	"DELETE /v1/principals/{id}/avatar":                               {reauthNone, "reduce-only: removing a picture ends nobody (moderation §3.1)"},
 	"PUT /v1/channels/{id}/name":                                      {reauthNone, "a rename grants and ends nothing"},
 	"PUT /v1/channels/{id}/topic":                                     {reauthNone, "a topic grants and ends nothing"},
 	"POST /v1/principals/{id}/credentials":                            {reauthAlways, "creates a credential"},

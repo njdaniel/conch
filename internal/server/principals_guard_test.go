@@ -137,6 +137,12 @@ var principalReads = []principalRead{
 	{"store/credentials.go", "Store.createCredential", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.revokeCredential", 1, readOwnOrInternal},
 	{"store/credentials.go", "insertCredentialTx", 1, readOwnOrInternal},
+	// #2596: whether a viewer may see a picture is the name's rule: the
+	// directory's predicate, or the authors route's clause (an author of a
+	// message the viewer may read, authoredReadableSQL in audience.go).
+	{"store/avatars.go", "avatarVisibleTx", 1, readPredicate},
+	// #2596: the caller's own hash, for whoami.
+	{"store/avatars.go", "Store.AvatarHash", 1, readOwnOrInternal},
 	{"store/directory.go", "directoryKnowersTx", 1, readPredicate},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", 2, readPredicate},
 	{"store/directory.go", "Store.ListDirectory", 1, readPredicate},
@@ -237,6 +243,7 @@ var principalReads = []principalRead{
 // predicateNames are the identifiers a readPredicate function must use.
 var predicateNames = map[string][]string{
 	"Store.ListDirectory":               {"knownPrincipalsSQL"},
+	"avatarVisibleTx":                   {"knownPrincipalsSQL", "authoredReadableSQL"},
 	"mayKnowTx":                         {"knownPrincipalsSQL"},
 	"directoryKnowersTx":                {"knowsCond"},
 	"Store.DirectoryMembershipAudience": {"knowsCondExcept"},

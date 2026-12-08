@@ -211,6 +211,9 @@ type ChannelAuthor struct {
 	PrincipalID int64
 	Name        string
 	Kind        PrincipalKind
+	// AvatarSHA256 is the author's avatar hash (avatarHashSQL): "" for none,
+	// and for an agent, a guest, a disabled or a hidden author.
+	AvatarSHA256 string
 }
 
 // ListChannelAuthors answers, for each of ids, whether that principal
@@ -246,7 +249,7 @@ func (s *Store) ListChannelAuthors(ctx context.Context, channelID int64, reader 
 	}
 	args = append(append(args, channelID), predArgs...)
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.name, p.kind FROM principals p
+		`SELECT p.id, p.name, p.kind, `+avatarHashSQL+` FROM principals p
 		 WHERE p.id IN (`+strings.Join(marks, ",")+`)
 		   AND EXISTS (SELECT 1 FROM messages m
 		               WHERE m.channel_id = ? AND m.author_id = p.id AND `+messageVisible(scoped)+`)
@@ -260,10 +263,12 @@ func (s *Store) ListChannelAuthors(ctx context.Context, channelID int64, reader 
 	for rows.Next() {
 		var a ChannelAuthor
 		var kind string
-		if err := rows.Scan(&a.PrincipalID, &a.Name, &kind); err != nil {
+		var avatar sql.NullString
+		if err := rows.Scan(&a.PrincipalID, &a.Name, &kind, &avatar); err != nil {
 			return nil, fmt.Errorf("store: list authors of channel %d: %w", channelID, err)
 		}
 		a.Kind = PrincipalKind(kind)
+		a.AvatarSHA256 = avatar.String
 		out = append(out, a)
 	}
 	if err := rows.Err(); err != nil {
@@ -315,6 +320,20 @@ func (s *Store) AuthorReaders(ctx context.Context, authorID int64) ([]int64, err
 		}
 	}
 	return out, nil
+}
+
+// authoredReadableSQL is the authored clause of the avatar read (issue
+// #2596, docs/design/avatars.md §3.6): a condition on a principals row
+// aliased p, true when p authored a message that viewerID may read, in a
+// channel viewerID is in now. "May read" is messageVisible for the scoped
+// reader, the rule of ListChannelAuthors and AuthorReaders, so a picture is
+// shown exactly where the authors route would name its owner. It returns the
+// fragment and its arguments, in order.
+func authoredReadableSQL(viewerID int64) (string, []any) {
+	scoped, predArgs := visibilityArgs(Reader{Scoped: true, PrincipalID: viewerID})
+	return `EXISTS (SELECT 1 FROM messages m
+		 JOIN ` + liveMembers + ` rc ON rc.channel_id = m.channel_id AND rc.principal_id = ?
+		 WHERE m.author_id = p.id AND ` + messageVisible(scoped) + `)`, append([]any{viewerID}, predArgs...)
 }
 
 // scanIDs reads a single integer column and closes rows.

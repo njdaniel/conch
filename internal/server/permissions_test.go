@@ -680,6 +680,7 @@ var permissionGates = map[schema.Permission][][2]string{
 		{"invites.go", "Server.handleListInvites"},
 		{"sessions.go", "Server.handleListSessions"},
 		{"principals.go", "Server.handleRenamePrincipal"},
+		{"avatars.go", "Server.handleDeleteAvatar"},
 		{"disable.go", "Server.handleRevokeAllCredentials"},
 		{"store/invites.go", "makerRightsTx"},
 		{"store/invites.go", "Store.CloseInvite"},

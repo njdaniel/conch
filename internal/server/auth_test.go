@@ -427,11 +427,17 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/principals/{id}/manifest":                                                     {classPerm, "/v1/principals/1/manifest", `{}`, 400},
 	"GET /v1/principals/{id}/manifest":                                                     {classSelf, "/v1/principals/1/manifest", "", 404},
 	"PUT /v1/principals/{id}/name":                                                         {classSelf, "/v1/principals/1/name", `{}`, 400},
-	"POST /v1/principals/{id}/credentials":                                                 {classPerm, "/v1/principals/1/credentials", `{}`, 400},
-	"GET /v1/principals/{id}/credentials":                                                  {classPerm, "/v1/principals/1/credentials", "", 200},
-	"POST /v1/credentials/{credential_id}/rotate":                                          {classPerm, "/v1/credentials/9999/rotate", "", 404},
-	"POST /v1/credentials/{credential_id}/renew":                                           {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
-	"DELETE /v1/credentials/{credential_id}":                                               {classPerm, "/v1/credentials/9999", "", 404},
+	// Avatars (issue #2596): the operator (principal 1) asks about its own,
+	// which it has none of: an empty body is not a picture, removing nothing
+	// is a 204, and reading nothing is the one 404.
+	"PUT /v1/principals/{id}/avatar":              {classSelf, "/v1/principals/1/avatar", "", 400},
+	"DELETE /v1/principals/{id}/avatar":           {classSelf, "/v1/principals/1/avatar", "", 204},
+	"GET /v1/principals/{id}/avatar":              {classAuth, "/v1/principals/1/avatar", "", 404},
+	"POST /v1/principals/{id}/credentials":        {classPerm, "/v1/principals/1/credentials", `{}`, 400},
+	"GET /v1/principals/{id}/credentials":         {classPerm, "/v1/principals/1/credentials", "", 200},
+	"POST /v1/credentials/{credential_id}/rotate": {classPerm, "/v1/credentials/9999/rotate", "", 404},
+	"POST /v1/credentials/{credential_id}/renew":  {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
+	"DELETE /v1/credentials/{credential_id}":      {classPerm, "/v1/credentials/9999", "", 404},
 	// Signing out (issue #439) revokes the caller's own credential, so the
 	// role matrix sends it from a fixture of its own (special-cased below).
 	// The fixture's operator holds the only operator credential: 409. AuthOff
@@ -794,6 +800,10 @@ func TestRoleMatrix(t *testing.T) {
 			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" {
 				agentWant = http.StatusForbidden // kind is refused before channel lookup
 			}
+			// Agents have no avatar (issue #2596): refused before anything.
+			if isAvatarRoute(rt.pattern) {
+				agentWant = http.StatusForbidden
+			}
 			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || isFileRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
@@ -889,6 +899,12 @@ func TestRoleMatrix(t *testing.T) {
 	}
 }
 
+// isAvatarRoute reports whether pattern is one of the three avatar routes
+// (issue #2596).
+func isAvatarRoute(pattern string) bool {
+	return strings.HasSuffix(pattern, " /v1/principals/{id}/avatar")
+}
+
 // isReactionRoute reports whether pattern is one of the seven reaction routes
 // (issue #765).
 func isReactionRoute(pattern string) bool {
@@ -955,6 +971,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				}
 				if rt.pattern == "POST /v1/reports" {
 					want = http.StatusUnauthorized // like whoami: no one to say who reported
+				}
+				if isAvatarRoute(rt.pattern) {
+					want = http.StatusUnauthorized // like whoami: no one whose picture it is
 				}
 				if rt.pattern == "POST /v1/principals/hide" {
 					want = http.StatusUnauthorized // like the bulk disables: no caller to leave out
