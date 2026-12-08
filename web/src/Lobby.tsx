@@ -73,6 +73,7 @@ export function Lobby({
   origin,
   name,
   me = 0,
+  avatar,
   temporary,
   channels,
   unread,
@@ -119,8 +120,9 @@ export function Lobby({
   readonly privateCalls?: PrivateCallOptions;
   readonly origin: string;
   readonly name: string;
-  // The signed-in principal's id, for the colour of their initial.
+  // The signed-in principal's id and picture, for the top bar and drawer.
   readonly me?: number;
+  readonly avatar?: string | null;
   // Whoami said this is a temporary server (ADR-011): the banner shows.
   readonly temporary?: boolean;
   readonly channels: ChannelsState;
@@ -650,7 +652,7 @@ export function Lobby({
         <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>
           <div role="status" aria-label="Status" className="status">
-            <Avatar id={me} name={name} />
+            <Avatar id={me} name={name} avatar={avatar} />
             <span className="status-who">{name}</span>
             {/* A phone has no room for it (issue #1030). */}
             {phone ? null : <span className="status-server">{origin}</span>}
@@ -891,7 +893,7 @@ export function Lobby({
           </div>
           <section aria-label="Account" className="drawer-section">
             <p className="who">
-              <Avatar id={me} name={name} />
+              <Avatar id={me} name={name} avatar={avatar} />
               <span>
                 Signed in as <strong>{name}</strong>
                 <br />
