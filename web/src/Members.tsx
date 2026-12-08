@@ -413,10 +413,11 @@ function PeopleGroup({ title, people, controls }: { readonly title: string; read
           const member = controls.members.find((m) => m.principal_id === person.id);
           return (
             <MemberRow key={`${String(controls.channel.id)}:${String(person.id)}`} {...controls} principalId={person.id} className={`ag-person state-${person.state}`} showIdentity={false}>
-              <Avatar id={person.id} name={person.name} />
+              <Avatar id={person.id} name={person.name} avatar={member?.avatar_sha256} />
               <ProfileCard
                 id={person.id}
                 person={{ ...person, role: member?.role, manages: member?.manages, can_decide: member?.can_decide, guest: member?.guest }}
+                avatar={member?.avatar_sha256}
                 viewer={controls.viewer.id}
                 className="ag-name"
                 open={controls.rowUi?.(person.id).profileOpen}
@@ -540,10 +541,10 @@ function CommunityRow({
   );
   return (
     <li className={`community-member${has ? ' member-row has-actions' : ''}`} {...openers}>
-      <Avatar id={person.id} name={person.name} />
+      <Avatar id={person.id} name={person.name} avatar={person.avatar_sha256} />
       {/* The row carries the You badge. The profile card is inside the row,
           so giving it the viewer ID would add a second You badge when open. */}
-      <ProfileCard id={person.id} person={person} className="community-name" onDisappear={onProfileDisappear} describedBy={person.id === viewer ? selfBadge : undefined} />
+      <ProfileCard id={person.id} person={person} avatar={person.avatar_sha256} className="community-name" onDisappear={onProfileDisappear} describedBy={person.id === viewer ? selfBadge : undefined} />
       <IdentityMarks {...person} id={person.id} viewer={viewer} markIds={{ you: selfBadge }} />
       <MessageAction id={person.id} name={person.name} person={person} viewer={viewer} />
       {person.voice_allowed === undefined ? null : <span className="hint">{person.voice_allowed ? ' · voice on' : ' · voice off'}</span>}

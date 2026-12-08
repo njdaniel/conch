@@ -27,7 +27,7 @@ import { voiceSilence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
 import { usePresence } from './usePresence';
 import { useNativeVoice } from './useNativeVoice';
-import { lockMutedNote, updatePendingWords } from './words';
+import { lockMutedNote, talkKeyProblem, updatePendingWords } from './words';
 import { VoiceOptions } from './VoiceOptions';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
 import type { Companion } from './useCompanion';
@@ -136,7 +136,7 @@ export function NativeVoicePanel({
   // Linux yet, so the silent-share notes are said.
   readonly soundRoute?: boolean;
 }) {
-  // A Windows config save is for the next helper. Persist its readable label
+  // A config save is for the next helper. Persist its readable label
   // through onBound, while this generation continues to show its old key.
   const [previousBinding, setPreviousBinding] = useState<{ readonly generation: number; readonly label: string | undefined } | null>(null);
   const { view, words, actions } = useNativeVoice(source, previousBinding === null ? binding : previousBinding.label);
@@ -280,8 +280,11 @@ export function NativeVoicePanel({
   const deafened = helper?.deafened === true;
   // The helper's mute or deafen takes precedence over sending in room presence.
   const ownSilence = session ? voiceSilence({ muted, deafened }) : undefined;
-  const needsTalkSetup = helper?.talkMode !== 'open' &&
-    (helper?.ptt === 'not_configured' || helper?.ptt === 'unavailable' || helper?.ptt === 'lost');
+  // Push-to-talk that cannot work is never silent (issue #2632): from the
+  // helper's report, on join and whenever it changes, whatever else the
+  // status line says (muted, connecting).
+  const talkProblem = session ? talkKeyProblem(helper) : null;
+  const offerTalkKey = view.status !== 'unavailable' && source.keyDevices !== undefined && setup === null;
   const dest = channel === null ? null : <span className="dest">in #{channel}</span>;
   const where =
     joined === null ? null : joined === channel ? (
@@ -417,12 +420,22 @@ export function NativeVoicePanel({
         {idle === null ? null : <p role="status" className="hint">{idle}</p>}
         {!session && warned !== null && warned === channel ? <p role="status" className="hint">{duplicateWarning}</p> : null}
         {!session && !unavailable && channel !== null && presence === null && idle === null ? <p className="hint">Checking whether voice is available.</p> : null}
-        {unavailable || source.keyDevices === undefined || setup ? null : (
+        {/* The line's live region stays mounted, empty while there is no
+            problem, so that the first warning is announced (issue #2632). */}
+        <p role="status" className="hint talk-key-status">{offerTalkKey && talkProblem !== null ? talkProblem.text : ''}</p>
+        {!offerTalkKey ? null : talkProblem === null ? (
           <button ref={talkSetupButton} type="button" className="more" onClick={() => {
             setupOpener.current = 'shortcut';
             openSetup('talk');
           }}>
-            {needsTalkSetup ? 'Set up the talk key' : 'Talk key'}
+            Talk key
+          </button>
+        ) : (
+          <button ref={talkSetupButton} type="button" className="primary talk-key-fix" aria-label={talkProblem.label} onClick={() => {
+            setupOpener.current = 'shortcut';
+            openSetup('talk');
+          }}>
+            {talkProblem.action}
           </button>
         )}
         {joined !== null && !unavailable ? (
@@ -449,8 +462,8 @@ export function NativeVoicePanel({
             onSaved={(label, nextJoinOnly) => {
               const currentView = source.snapshot();
               if (setup.binding === 'talk') {
-                if (nextJoinOnly === true && currentView.generation === view.generation && hasSession(currentView)) {
-                  setPreviousBinding((old) => old?.generation === view.generation ? old : { generation: view.generation, label: binding });
+                if (nextJoinOnly === true && hasSession(currentView)) {
+                  setPreviousBinding((old) => old?.generation === currentView.generation ? old : { generation: currentView.generation, label: binding });
                 }
                 onBound?.(label);
               }

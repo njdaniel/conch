@@ -123,6 +123,17 @@ type SetAvatarResult struct {
 // authors, whoami) selects it, so they cannot disagree.
 const avatarHashSQL = `(SELECT pa.sha256 FROM principal_avatars pa WHERE pa.principal_id = p.id AND ` + memberPredicateSQL + `)`
 
+func (s *Store) takeAvatarAttemptSlot(ctx context.Context) error {
+	// A burst of attempts can exhaust SQLite's busy timeout. Queue the
+	// limit checks and refusal audits before they acquire connections.
+	select {
+	case s.avatarAttemptSlot <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // BeginAvatarAttempt counts one upload of principalID's own picture
 // against lim, in one IMMEDIATE transaction: when the person's sets or
 // attempts in the window ending at now already reach lim it returns an
@@ -131,6 +142,10 @@ const avatarHashSQL = `(SELECT pa.sha256 FROM principal_avatars pa WHERE pa.prin
 // waits for a decode slot, so an upload past the limit costs no read and no
 // decode, and every one that costs either is counted.
 func (s *Store) BeginAvatarAttempt(ctx context.Context, principalID int64, lim AvatarLimits, now time.Time) error {
+	if err := s.takeAvatarAttemptSlot(ctx); err != nil {
+		return err
+	}
+	defer func() { <-s.avatarAttemptSlot }()
 	now = now.Truncate(time.Millisecond)
 	return s.withImmediateTx(ctx, func(tx execer) error {
 		if err := avatarLimitTx(ctx, tx, principalID, lim, now); err != nil {
@@ -174,6 +189,10 @@ func avatarLimitTx(ctx context.Context, tx execer, id int64, lim AvatarLimits, n
 // carries the reason only: no filename, bytes, declared type or address. The
 // attempt was counted when it began; this row says what became of it.
 func (s *Store) RecordAvatarRefused(ctx context.Context, principalID int64, reason string, now time.Time) error {
+	if err := s.takeAvatarAttemptSlot(ctx); err != nil {
+		return err
+	}
+	defer func() { <-s.avatarAttemptSlot }()
 	_, err := s.AppendAuditEventAt(ctx, principalActor(principalID), AuditAvatarSetRefused, principalActor(principalID),
 		"reason="+reason, now.Truncate(time.Millisecond))
 	return err

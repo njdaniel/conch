@@ -1,10 +1,12 @@
 // The profile store's disk: <root>/profiles.json (non-secret metadata only,
 // 0600, replaced atomically) and <root>/profiles/<id>/ (a profile's own
 // directory and cache, 0700). Input: the data root. Output: text in, text out.
+// Also pins the voice keys file for a session without reading its contents.
 // Together with vault/files.ts and instance.ts it is the only place under
 // desktop/main that writes to disk (a unit test greps for that). It never sees
 // a credential.
 import { randomBytes } from 'node:crypto';
+import { linkSync, lstatSync, mkdirSync, rmdirSync, unlinkSync } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -30,6 +32,46 @@ export interface ProfileFiles {
 
 function isCode(err: unknown, code: string): boolean {
   return typeof err === 'object' && err !== null && (err as { code?: unknown }).code === code;
+}
+
+// Both helpers open the same inode, even when a save atomically replaces the
+// computer's voice.toml between their reads. A missing file is pinned as absent.
+export function snapshotVoiceKeys(root: string): { readonly dir: string; readonly release: () => void } {
+  const dir = join(root, '.voice-session-keys');
+  const file = join(dir, 'voice.toml');
+  const release = () => {
+    try {
+      const st = lstatSync(dir);
+      if (!st.isDirectory() || st.isSymbolicLink()) throw new Error('invalid voice snapshot directory');
+      try {
+        unlinkSync(file);
+      } catch (err) {
+        if (!isCode(err, 'ENOENT')) throw err;
+      }
+      rmdirSync(dir);
+    } catch (err) {
+      if (!isCode(err, 'ENOENT')) throw err;
+    }
+  };
+  // The app's instance lock excludes other owners. Remove a snapshot left by
+  // an earlier crash before taking the next one.
+  release();
+  mkdirSync(dir, { mode: DIR_MODE });
+  try {
+    const shared = join(root, 'voice.toml');
+    // Windows may link a symbolic link's target. The helper checks the
+    // snapshot's file on open, but here we have to refuse that source itself.
+    if (process.platform === 'win32' && !lstatSync(shared).isFile()) {
+      throw new Error('invalid shared voice keys file');
+    }
+    linkSync(shared, file);
+  } catch (err) {
+    if (!isCode(err, 'ENOENT')) {
+      release();
+      throw err;
+    }
+  }
+  return { dir, release };
 }
 
 // privateDir makes dir (and its missing parents) and leaves it 0700, refusing a
