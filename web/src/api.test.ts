@@ -13,6 +13,7 @@ import {
   continueAsOperator,
   endSession,
   endSignIn,
+  fetchAvatar,
   fetchFileBytes,
   fileAttachmentPayload,
   forgetStored,
@@ -38,6 +39,7 @@ import {
   openVoiceSocket,
   postMessage,
   previewInvite,
+  putAvatar,
   reauth,
   redeemInvite,
   reportVoiceTransmit,
@@ -63,6 +65,7 @@ import { dmApi } from './dm/api';
 import { fixture } from './dm/testkit';
 import type { PrivateCallResponseV1, PrivateCallSnapshotV1 } from './schema/generated';
 import { dmSnapshotV1 } from './schema/generated';
+import { AVATAR_MEDIA_TYPE } from './schema/principal';
 import { firstDelay, silenceTimeout } from './state/feed';
 
 afterEach(async () => {
@@ -1188,6 +1191,65 @@ describe('signing in over a sign-in that could not be checked', () => {
     serve(whoami);
     expect(heldElsewhere()).toBe(false);
     expect((await signIn(memberToken)).ok).toBe(true);
+  });
+});
+
+describe('avatars', () => {
+  const version = 'a'.repeat(64);
+
+  it('returns the picture as a Blob when its ETag matches the requested version', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const calls = serve(() => new Response(bytes, {
+      headers: { 'Content-Type': AVATAR_MEDIA_TYPE, ETag: `"${version}"` },
+    }));
+
+    const result = await fetchAvatar(member.id, version, new AbortController().signal);
+
+    expect(calls).toEqual([{ path: `/v1/principals/2/avatar?v=${version}`, method: 'GET', auth: `Bearer ${memberToken}` }]);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.type).toBe(AVATAR_MEDIA_TYPE);
+      expect(new Uint8Array(await result.value.arrayBuffer())).toEqual(bytes);
+    }
+  });
+
+  it.each([
+    ['a different ETag', 200, '"different"', 'invalid'],
+    ['no ETag', 200, undefined, 'invalid'],
+    ['a matching weak ETag', 200, `W/"${version}"`, 'invalid'],
+    ['a missing avatar', 404, undefined, 'unavailable'],
+    ['a rate limit', 429, undefined, 'network'],
+    ['a server error', 503, undefined, 'network'],
+  ] as const)('rejects %s', async (_case, status, etag, failure) => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => new Response('picture', { status, headers: etag === undefined ? {} : { ETag: etag } }));
+
+    expect(await fetchAvatar(member.id, version, new AbortController().signal)).toEqual({ ok: false, failure });
+  });
+
+  it('reports a failed avatar request as a network failure', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    expect(await fetchAvatar(member.id, version, new AbortController().signal)).toEqual({ ok: false, failure: 'network' });
+  });
+
+  it('uploads with the pinned credential and reads the saved avatar metadata', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const avatar = {
+      principal_id: member.id,
+      sha256: version,
+      media_type: AVATAR_MEDIA_TYPE,
+      width: 256,
+      height: 256,
+      size: 20,
+      created_at: '2026-12-07T12:00:00Z',
+    };
+    const calls = serve(() => json(avatar));
+
+    expect(await putAvatar(member.id, new Blob(['picture']), new AbortController().signal)).toEqual({ ok: true, value: avatar });
+    expect(calls).toEqual([{ path: '/v1/principals/2/avatar', method: 'PUT', auth: `Bearer ${memberToken}` }]);
   });
 });
 

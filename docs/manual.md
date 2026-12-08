@@ -44,6 +44,7 @@ The complete operational guide: setup, the CLI and TUI, MCP and adapters, nets, 
   - [Camera](#camera)
   - [Verify voice](#verify-voice)
 - [The desktop app on Windows (unsigned preview)](#the-desktop-app-on-windows-unsigned-preview)
+- [Releases](#releases)
 - [Diagnostics](#diagnostics)
 
 ## Why Conch?
@@ -1605,6 +1606,20 @@ This proves both halves against real processes. The degraded half needs no LiveK
 - **Your data.** Saved servers and settings live in `%APPDATA%\conch-desktop`.
 - **Removing it.** Use *Apps* in Settings, or run `Uninstall Conch.exe` in the install folder. That removes the program, its shortcuts and the `conch://` handler. It keeps `%APPDATA%\conch-desktop`. Delete that folder yourself to forget your saved servers.
 - **What has been checked.** CI installs it silently, checks the files and the `conch://` key, uninstalls it and checks that a seeded profile is still there, all on a GitHub-hosted runner. It never starts the app there. Running the app on a real PC, with voice, is issue #903. Developers: [desktop/README.md](../desktop/README.md).
+
+## Releases
+
+Starting with `v0.1.0-alpha.29`, the release issue must record a fresh
+[real-device check](release/real-device-check.md) before the tag. Use the
+release candidate's packaged desktop `.deb`, built from the release PR's
+head with `make desktop-build`, on Nick's Pop!_OS COSMIC machine against staging. Nick runs the roughly
+10-minute check, or the principal runs it with Nick at the machine.
+
+Record a pass or fail and a note for every item on the release issue. The tag
+waits for the record and for every failed item to pass on a retest or receive
+a written waiver from Nick on the release issue. This is precondition 6 in the
+[release skill](../.claude/skills/release/SKILL.md#preconditions--all-six-verified-fresh-before-any-tag).
+Nick signed off `v0.1.0-alpha.28` before this requirement took effect.
 
 ## Diagnostics
 
