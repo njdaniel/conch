@@ -455,16 +455,27 @@ jobs:
       - name: rust toolchain
         run: ./scripts/voice-toolchain.sh
 
-      # The test reads CONCH_TEST_X11_DISPLAY and, without it, passes saying so;
-      # here it is set, so the test runs. A private display number, no TCP.
+      # The test reads CONCH_TEST_X11_DISPLAY; in CI (CI=true) a missing one
+      # fails it. This job's own Xvfb, on a display number it picks itself
+      # (-displayfd: free, and written once the server accepts connections),
+      # so a persistent runner's other servers are never used. No TCP.
       - name: rust check
         run: |
           command -v Xvfb >/dev/null || { echo "Xvfb is missing (the XWayland key source test needs it)"; exit 1; }
-          Xvfb :97 -nolisten tcp &
+          number_file=$(mktemp)
+          Xvfb -displayfd 3 -nolisten tcp 3>"$number_file" &
           xvfb=$!
-          trap 'kill "$xvfb"' EXIT
-          for _ in $(seq 50); do [ -S /tmp/.X11-unix/X97 ] && break; sleep 0.1; done
-          CONCH_TEST_X11_DISPLAY=:97 make rust-check
+          trap 'kill "$xvfb" 2>/dev/null; rm -f "$number_file"' EXIT
+          for _ in $(seq 100); do
+            [ -s "$number_file" ] && break
+            kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb exited before it was ready"; exit 1; }
+            sleep 0.1
+          done
+          number=$(tr -dc '0-9' < "$number_file")
+          [ -n "$number" ] || { echo "Xvfb did not say its display number"; exit 1; }
+          kill -0 "$xvfb" 2>/dev/null || { echo "Xvfb is not running"; exit 1; }
+          [ -S "/tmp/.X11-unix/X$number" ] || { echo "Xvfb's socket /tmp/.X11-unix/X$number is missing"; exit 1; }
+          CONCH_TEST_X11_DISPLAY=":$number" make rust-check
 
       # release-prep.sh's own tests run on a copy of voice/, so they need the
       # cargo cache rust-check just filled (#2344).

@@ -657,7 +657,7 @@ pub fn choose<X>(
 ///
 /// `rule` is [`DeviceRule::EventDevice`] everywhere but in tests. Under it, on Linux, with
 /// `display` (`DISPLAY`) given, the thread first chooses the source ([`choose`]): a device
-/// it cannot open is read through XWayland when that connects with XInput 2
+/// it cannot open is read through XWayland when its local display connects with XInput 2.1
 /// (`keys_x11`). The choice is made once, before the first state is said, so that no hold
 /// ever changes source.
 ///
@@ -700,10 +700,11 @@ pub fn spawn(
                 // The probe opens the device and closes it at once, reading nothing.
                 let probe = open(&device, rule).map(drop);
                 let (chosen, line) = choose(probe, || {
-                    let mut connector = display
-                        .as_deref()
-                        .and_then(XConnector::new)
-                        .ok_or_else(|| "DISPLAY is not set".to_owned())?;
+                    let display = display.as_deref().ok_or("DISPLAY is not set")?;
+                    // Only this computer's Unix socket: a remote or TCP display is refused
+                    // without a connection (#2657 review).
+                    let mut connector = XConnector::new(display)
+                        .ok_or("DISPLAY does not name a local display (:N or unix:N)")?;
                     let first = connector.connect().map_err(|problem| problem.to_string())?;
                     Ok((connector, first))
                 });

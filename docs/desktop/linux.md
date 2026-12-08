@@ -323,7 +323,8 @@ input device, which a normal user does not have.
   applied by udev every time the device appears, so it survives a reboot.
 - **Without the permission, through XWayland.** When the device can't be
   read, the voice helper reads the bound key from XWayland's raw input events
-  instead, if the session has XWayland (`DISPLAY` is set) with XInput 2. A
+  instead, if the session has a local XWayland (`DISPLAY` is `:N` or `unix:N`;
+  a remote display is never used) with XInput 2.1. A
   readable device is always used first. On COSMIC this works while another app
   is focused only with COSMIC's **Allow X11 apps to read keys** setting on
   (its default covers modifiers such as Right Ctrl; "All keys" covers every
@@ -331,7 +332,9 @@ input device, which a normal user does not have.
   and the helper cannot tell the difference. GNOME has no such setting: use the
   rule above there. Where XWayland is there (the app sees a local `DISPLAY`
   whose socket exists), **Set talk key** saves the key you press with no
-  permission step and shows no rule; a readable device is still preferred.
+  permission step; the rule above sits behind one closed line, "If the key
+  doesn't work in other apps…", for a desktop that does not forward keys. A
+  readable device is still preferred.
 - **No in-window fallback.** Without the permission or XWayland the key does nothing,
   even while the Conch window is focused: key presses never travel from the
   window to the voice helper (see

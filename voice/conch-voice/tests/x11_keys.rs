@@ -4,10 +4,16 @@
 //! own and nothing focused.
 //!
 //! **It needs an X server with XInput 2 and XTEST, named by `CONCH_TEST_X11_DISPLAY`**
-//! (`:99`, say, for `Xvfb :99`). CI's rust job starts Xvfb and sets it. Without the variable
-//! each test says so on standard error and passes, so that `cargo test` on a machine with
-//! no X server, or one whose real display should not be touched, still passes. Never point
-//! it at the display a person is using: the presses are injected there.
+//! (`:99`, say, for `Xvfb :99`). CI's rust job starts its own Xvfb and sets it. Without the
+//! variable each test says so on standard error and passes, so that `cargo test` on a
+//! machine with no X server, or one whose real display should not be touched, still passes;
+//! **in CI (`CI=true`) a missing or empty variable fails instead**, so that the coverage
+//! cannot vanish unseen. Never point it at the display a person is using: the presses are
+//! injected there.
+//!
+//! The tests that use the server take [`SERVER`] first, one at a time: every client of a
+//! display sees every raw event on it, so two tests injecting at once would hear each
+//! other's keys.
 //!
 //! No test here opens or lists anything under `/dev/input`: the configured device is a
 //! made-up name that is not there.
@@ -45,12 +51,25 @@ const LEFT_CTRL: u8 = 37;
 /// Mouse 4: X button 8, evdev `BTN_SIDE` (275).
 const MOUSE_4: u8 = 8;
 
+/// One test at a time on the test server.
+static SERVER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn display() -> Option<String> {
     let display = std::env::var(DISPLAY_ENV).ok().filter(|d| !d.is_empty());
     if display.is_none() {
+        assert!(
+            std::env::var("CI").as_deref() != Ok("true"),
+            "{DISPLAY_ENV} is not set in CI: the XWayland key source would go untested"
+        );
         eprintln!("{DISPLAY_ENV} is not set: no X server to test the XWayland key source on");
     }
     display
+}
+
+/// The same display in the `unix:N` form, which the desktop's listing also accepts: the
+/// helper must reach the same socket through it.
+fn unix_form(display: &str) -> String {
+    format!("unix{}", display.strip_prefix("unix").unwrap_or(display))
 }
 
 /// Talk on Right Ctrl, mute on Mouse 4, as the desktop saves them.
@@ -75,6 +94,12 @@ async fn next(received: &mut mpsc::UnboundedReceiver<Input>) -> Input {
         .await
         .expect("an input within 10 s")
         .expect("the watcher is running")
+}
+
+/// Waits through several of the source's checks of a held key and asserts nothing came.
+async fn held_quietly(received: &mut mpsc::UnboundedReceiver<Input>) {
+    let quiet = tokio::time::timeout(Duration::from_millis(500), received.recv()).await;
+    assert!(quiet.is_err(), "a held key was given up while still down");
 }
 
 async fn key(received: &mut mpsc::UnboundedReceiver<Input>) -> KeyEvent {
@@ -144,7 +169,9 @@ fn watch(display: &str) -> mpsc::UnboundedReceiver<Input> {
 #[tokio::test]
 async fn right_ctrl_and_mouse_4_held_elsewhere_reach_the_session_as_talk_and_mute() {
     let Some(display) = display() else { return };
-    let mut received = watch(&display);
+    let _server = SERVER.lock().await;
+    // The helper is given the `unix:N` form; the injector uses the variable as it is.
+    let mut received = watch(&unix_form(&display));
     // The source is ready only once the raw events are selected, so nothing injected after
     // this is missed.
     assert!(
@@ -165,6 +192,9 @@ async fn right_ctrl_and_mouse_4_held_elsewhere_reach_the_session_as_talk_and_mut
         action: KeyAction::Press,
     };
     assert_eq!(key(&mut received).await, press);
+    // Held past several checks of the server's own state: none of them may take the key
+    // for released while it is down.
+    held_quietly(&mut received).await;
     injector.key(RIGHT_CTRL, false);
     let release = KeyEvent {
         key: Key::Talk,
@@ -172,9 +202,8 @@ async fn right_ctrl_and_mouse_4_held_elsewhere_reach_the_session_as_talk_and_mut
     };
     assert_eq!(key(&mut received).await, release);
 
-    // Mouse 4 is the mute binding, `275` in the configuration.
+    // Mouse 4 is the mute binding, `275` in the configuration, held past the checks too.
     injector.button(MOUSE_4, true);
-    injector.button(MOUSE_4, false);
     assert_eq!(
         key(&mut received).await,
         KeyEvent {
@@ -182,6 +211,8 @@ async fn right_ctrl_and_mouse_4_held_elsewhere_reach_the_session_as_talk_and_mut
             action: KeyAction::Press
         }
     );
+    held_quietly(&mut received).await;
+    injector.button(MOUSE_4, false);
     assert_eq!(
         key(&mut received).await,
         KeyEvent {
@@ -196,26 +227,39 @@ async fn right_ctrl_and_mouse_4_held_elsewhere_reach_the_session_as_talk_and_mut
 
 #[tokio::test]
 async fn with_no_x_server_the_device_watcher_says_why_as_before() {
-    // A display nobody listens on: the source is not offered, and the device's watcher
-    // reports that it cannot open the device, as it does with no display at all. Needs no
-    // X server, so it always runs.
-    let (inputs, mut received) = mpsc::unbounded_channel();
-    keydev::spawn(
-        PathBuf::from(NO_SUCH_KEYBOARD),
-        bindings(),
-        DeviceRule::EventDevice,
-        quick(),
-        Some(OsString::from(":4093")),
-        inputs,
-    )
-    .unwrap();
-    match next(&mut received).await {
-        Input::KeyDevice(DeviceState::Missing(problem)) => {
-            assert_eq!(problem.code(), "cannot_open");
+    // A display nobody listens on, and remote displays: the source is not offered, and the
+    // device's watcher reports that it cannot open the device, as it does with no display at
+    // all. Needs no X server, so it always runs.
+    //
+    // #2657 review: a TCP display is refused without a connection. A listener stands where
+    // `localhost:N` would lead (port 6000 + N), and it must never be connected to.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let tcp_displays = match port.checked_sub(6000) {
+        Some(number) => vec![format!("localhost:{number}"), format!("127.0.0.1:{number}")],
+        None => Vec::new(),
+    };
+    for display in [":4093".to_owned()].into_iter().chain(tcp_displays) {
+        let (inputs, mut received) = mpsc::unbounded_channel();
+        keydev::spawn(
+            PathBuf::from(NO_SUCH_KEYBOARD),
+            bindings(),
+            DeviceRule::EventDevice,
+            quick(),
+            Some(OsString::from(&display)),
+            inputs,
+        )
+        .unwrap();
+        match next(&mut received).await {
+            Input::KeyDevice(DeviceState::Missing(problem)) => {
+                assert_eq!(problem.code(), "cannot_open", "{display}");
+            }
+            Input::KeyDevice(state) => panic!("{display}: the device is missing, not {state:?}"),
+            _ => panic!("{display}: a device state first"),
         }
-        Input::KeyDevice(state) => panic!("the device is missing, not {state:?}"),
-        _ => panic!("a device state first"),
     }
+    assert!(listener.accept().is_err(), "a TCP display was connected to");
 }
 
 /// The path the desktop app takes (#2657's failed real-machine run): `managed`, started as
@@ -225,6 +269,7 @@ async fn with_no_x_server_the_device_watcher_says_why_as_before() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn managed_with_an_unopenable_device_and_a_display_talks_through_xwayland() {
     let Some(display) = display() else { return };
+    let _server = SERVER.lock().await;
     let setup = ManagedSetup {
         voice_toml: None,
         keyboard: false,
@@ -254,6 +299,12 @@ async fn managed_with_an_unopenable_device_and_a_display_talks_through_xwayland(
     let injector = Injector::connect(&display);
     injector.key(RIGHT_CTRL, true);
     rig.transmitting().await;
+    // Still transmitting after several checks of the server's state.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        rig.state().unwrap().transmitting,
+        "the hold was given up while held"
+    );
     injector.key(RIGHT_CTRL, false);
     rig.until("not transmitting after the release", |rig| {
         rig.state().is_some_and(|state| !state.transmitting)

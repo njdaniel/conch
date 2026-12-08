@@ -124,15 +124,21 @@ function Rule({ device }: { readonly device: VoiceKeyDevice }) {
   );
 }
 
-function DeviceAccess({ devices, disclosure }: {
+/** The closed line over the device-access steps where XWayland carries the keys. */
+export const XWAYLAND_FALLBACK = "If the key doesn't work in other apps…";
+
+function DeviceAccess({ devices, disclosure, summary = 'Device access instructions' }: {
   readonly devices: readonly VoiceKeyDevice[];
   readonly disclosure: readonly string[];
+  /** The closed line. Where XWayland carries the keys these steps are a fallback, not the
+   *  fix, so the line says when they matter (issue #2657 review). */
+  readonly summary?: string;
 }) {
   const [first] = devices;
   if (first === undefined) return null;
   return (
     <details>
-      <summary>Device access instructions</summary>
+      <summary>{summary}</summary>
       <div className="talk-disclosure">
         {disclosure.map((line) => <p key={line}>{line}</p>)}
       </div>
@@ -431,7 +437,14 @@ export function TalkKeySetup({
                     ))}
                   </fieldset>
                 ) : null}
-                {xwayland ? null : <DeviceAccess devices={unreadable} disclosure={listing.disclosure} />}
+                {/* Where XWayland carries the keys, Save works without device access; the
+                    steps stay one closed line, a fallback for a desktop that does not
+                    forward keys to X11 apps while another app has focus (#2657 review). */}
+                <DeviceAccess
+                  devices={unreadable}
+                  disclosure={listing.disclosure}
+                  {...(xwayland ? { summary: XWAYLAND_FALLBACK } : {})}
+                />
                 <button type="button" disabled={saving} onClick={load}>Check again</button>
               </>
             )}
