@@ -6,7 +6,7 @@ import * as api from './api';
 import { setPageModal } from './pageModal';
 import { UpdateNotice, updateCheckInterval, updateText } from './UpdateNotice';
 
-const health = (version: string) => ({ version, temporary: false });
+const health = (version: string) => ({ version, temporary: false, downloadPage: false });
 
 describe('UpdateNotice', () => {
   let answers: (string | null)[];

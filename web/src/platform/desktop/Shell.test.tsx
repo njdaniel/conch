@@ -617,14 +617,19 @@ describe('server compatibility (issue #946)', () => {
     expect(screen.queryByText(/has not been tested/)).toBeNull();
   });
 
-  it('puts both versions and the release update link on the paused server row and never tries to restore', async () => {
+  it.each([
+    // The paused row always links to GitHub (#2594 security review).
+    ['v9.9.9', 'https://github.com/njdaniel/conch/releases/tag/v9.9.9'],
+    ['v0.0.0-dev', 'https://github.com/njdaniel/conch/releases'],
+    ['v1.2.3-dirty', 'https://github.com/njdaniel/conch/releases'],
+  ])('puts both versions and the update link on the paused server row (%s)', async (server, href) => {
     const restore = vi.fn(() => Promise.resolve({ ok: false as const, kind: 'unauthorized' as const, status: 401 }));
-    install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server: 'v9.9.9', desktop: '1.2.3' })), restore });
+    install({ profiles: () => Promise.resolve(on({ state: 'unsupported', server, desktop: '1.2.3' })), restore });
     render(<DesktopShell>{child}</DesktopShell>);
     const row = within(await screen.findByRole('listitem'));
-    expect(row.getByRole('alert').textContent).toBe('This app (1.2.3) hasn’t been tested with this server version (v9.9.9).');
+    expect(row.getByRole('alert').textContent).toBe(`This app (1.2.3) hasn’t been tested with this server version (${server}).`);
     const update = row.getByRole('link', { name: 'Get the app release that matches this server' });
-    expect(update.getAttribute('href')).toBe('https://github.com/njdaniel/conch/releases');
+    expect(update.getAttribute('href')).toBe(href);
     expect(update.getAttribute('target')).toBe('_blank');
     expect(row.getByText('If you have a saved sign-in, you’re still signed in, waiting for a compatible version.')).toBeTruthy();
     expect(row.queryByText('not signed in yet')).toBeNull();

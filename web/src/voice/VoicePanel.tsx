@@ -48,7 +48,7 @@ import { ModerationConfirm, useMayModerate, useMayModerateIn } from '../Moderati
 // view, and a focused stream is the main picture with every other tile in the
 // strip (design §7.4). Room presence marks live sharers in the roster and on
 // both kinds of tiles (#2555).
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type MouseEvent as PressEvent, type ReactNode, type RefObject } from 'react';
+import { useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as KeyEvent, type MouseEvent as PressEvent, type ReactNode, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { readHideNonVideo, writeHideNonVideo } from '../api';
 import { archivedLine } from '../archived';
@@ -75,6 +75,7 @@ import { StreamPreview } from './StreamPreview';
 import { nobody, type InVoice } from './useOccupancy';
 import { VoiceDiagnostics } from './VoiceDiagnostics';
 import type { VoiceControl } from './useVoice';
+import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import { microphoneCaptured, VoiceStatus } from './VoiceStatus';
 
 // The keys that hold Hold to talk down while it has focus.
@@ -470,6 +471,7 @@ export function VoicePanel({
   const viewedChannel = channels.find((channel) => channel.name === viewed);
   const canJoin = voice.secure && presence !== null && presence.available && (viewedChannel === undefined || presence.channel_id === viewedChannel.id);
   const silenced = state.muted || state.deafened;
+  const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) : undefined;
   // One tile per live stream, beside the camera tiles. An unwatched tile shows
   // a live preview where the plan gives it one, and offers Watch stream, which
   // watches the stream and puts it on the stage (issue #2556); a watched one
@@ -567,6 +569,7 @@ export function VoicePanel({
     <CallView
       client={client}
       state={state}
+      viewer={viewer}
       tiles={[...(call?.tiles ?? []), ...streamTiles]}
       liveStreams={liveStreams}
       hidden={call?.hidden ?? 0}
@@ -619,8 +622,8 @@ export function VoicePanel({
   // on screen there is nowhere to name.
   const dest = viewed === null ? null : <span className="dest">in #{viewed}</span>;
   // Share screen stays available while other people share; only the six-stream
-  // cap can refuse a new claim now (voice-multi-share.md §5.1, #1509). Before a
-  // share the strip keeps one line, with full notes in Voice options (#600).
+  // cap can refuse a new claim now (voice-multi-share.md §5.1, #1509).
+  // The full sharing notes are in Voice options (#600).
   const { features } = voice;
   // A viewer is listen only from the first frame. Use the join's viewer flag
   // for the row's status and help before the grant confirms it (#2210).
@@ -652,7 +655,7 @@ export function VoicePanel({
       <div className="voice-bar" inert={covered}>
         {inVoice ? <BlockedVoiceMute voice={voice} others={others} /> : null}
         {strip ? null : (
-          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
+          <Roster channel={rosterChannel ?? undefined} mayModerate={mayModerateRoster} reserve={inVoice} roster={roster} people={people} viewer={viewer} viewerName={viewerName} elsewhere={elsewhere} ownSilence={ownSilence} speaking={speaking} liveStreams={liveStreams} volumes={inVoice ? state.volumes : noVolumes} />
         )}
         {awayLine}
         <div className="voice-row">
@@ -1050,7 +1053,7 @@ function shownOnPhone(roster: readonly Occupant[], viewer: number): ReadonlySet<
 // real one takes (the roster is in principal order): the real chip arrives with
 // the next presence snapshot a moment after the join, and where the roster is
 // above the controls a row that wrapped differently would push them (issue #2202).
-export function Roster({ channel, mayModerate: standing, reserve = false, roster, people, viewer, viewerName = '', elsewhere, speaking, liveStreams, volumes }: {
+export function Roster({ channel, mayModerate: standing, reserve = false, roster, people, viewer, viewerName = '', elsewhere, ownSilence, speaking, liveStreams, volumes }: {
   // The channel the roster belongs to, and whether the viewer may moderate it
   // (when not said, the standing in the channel on screen).
   readonly channel?: string;
@@ -1063,6 +1066,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   readonly viewerName?: string;
   // The viewer listed is in voice on another page, not on this one.
   readonly elsewhere: boolean;
+  // The local connection's explicit mute or deafen. Room presence only
+  // reports transmission, which also stops whenever push-to-talk is idle.
+  readonly ownSilence?: Silence;
   readonly speaking: ReadonlySet<number>;
   readonly liveStreams?: ReadonlySet<number>;
   // How loud this page plays each person not at full volume.
@@ -1108,23 +1114,29 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
       </h2>
       <ul id="voice-roster" aria-labelledby="voice-count" className={capped ? 'voice-roster capped' : 'voice-roster'}>
         {roster.flatMap((o, i) => {
-          const mark = speaking.has(o.principal) ? 'speaking' : o.transmitting ? 'sending' : undefined;
+          const silence = o.principal === viewer && !elsewhere ? ownSilence : undefined;
+          let mark: 'speaking' | 'sending' | undefined;
+          if (silence === undefined) {
+            if (speaking.has(o.principal)) mark = 'speaking';
+            else if (o.transmitting) mark = 'sending';
+          }
           const name = nameOf(people, o.principal, viewer, elsewhere, viewerName);
           const sharing = liveStreams?.has(o.principal) === true;
+          const labels = [silence, sharing ? sharingLabel : undefined].filter(Boolean);
           const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
-              {/* One badge for sending audio (issue #2198, UI-talk-4): "speaking"
-                  when the level says so, else "sending"; the level is the
-                  avatar's ring. */}
+              {/* One badge per chip (#2198, UI-talk-4). Mute or deafen wins
+                  over speaking and sending while the room catches up. */}
               {mark === undefined ? null : <Dot text={mark} />}
+              {silence === undefined ? null : <VoiceSilence silence={silence} />}
             </span>
           );
           const who = <span className="who">{name}</span>;
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
-          <li key={o.principal} aria-label={sharing ? `${name}, ${sharingLabel}` : undefined} className={[speaking.has(o.principal) ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark === 'speaking' ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
             {sharing ? (
               <span className="live-occupant">
                 {face}
@@ -2061,7 +2073,6 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }:
           <p id="voice-share-estimate" className="hint">
             {resolutionWords[state.shareQuality.resolution]}: {estimateWords(state.shareQuality)}.
             {state.shareQuality.resolution === 'auto' ? ` ${autoNote}` : null}
-            {` ${cautionFor(state.shareQuality) ?? ''}`}
           </p>
           <p className="hint">{soundNote(features)}</p>
           <p className="hint">{ownPageNote}</p>
@@ -2077,14 +2088,19 @@ function BrowserOptions({ voice, open, sharable, about, others, cameraAllowed }:
 // §5.1, §7.1, issue #1509; the old one-sharer refusal was issue #591, F14).
 function ShareButton({ voice }: { readonly voice: VoiceControl }) {
   const { state, client, features } = voice;
+  const cautionId = useId();
+  const caution = cautionFor(state.shareQuality);
   const share = state.share;
   if (state.listenOnly || !features.canShare || share.kind === 'stopping') return null;
   if (share.kind === 'idle') return (
     <span className="share-split">
-      <button type="button" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'}>
+      <button type="button" onClick={() => { client.startShare(); }} disabled={state.phase !== 'connected'} aria-describedby={caution === null ? undefined : cautionId}>
         <Glyph name="screen" />
         <span className="label">Share screen</span>
       </button>
+      {/* Share screen reads the Source 60 caution through its description.
+          The menu alone displays it, keeping the strip and menu anchor fixed (#2604). */}
+      <span id={cautionId} hidden>{caution}</span>
       <ShareQualityMenu quality={state.shareQuality} v3={state.shareQualityV3} onChoose={(next) => { void client.setShareQuality(next); }} />
     </span>
   );

@@ -43,6 +43,7 @@ const paths = {
     </>
   ),
   headphones:<path d="M4 17v-4a8 8 0 0 1 16 0v4M4 15h3v6H5a1 1 0 0 1-1-1zM20 15h-3v6h2a1 1 0 0 0 1-1z" />,
+  headphonesOff: <path d="M4 17v-4c0-1.4.4-2.7 1-3.8M8.1 6a8 8 0 0 1 11.9 7v4m0-2h-3M4 15h3v6H5a1 1 0 0 1-1-1zm13 5v1h1M3 3l18 18" />,
   screen: (
     <>
       <rect x="3" y="4" width="18" height="12" rx="2" />

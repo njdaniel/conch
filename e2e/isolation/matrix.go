@@ -995,6 +995,8 @@ func coreMatrixRows() []row {
 // address and shared one redemption allowance; they are the newcomers' rows
 // now, each from an address of its own: entryRows, guestrows.go.)
 var exempt = map[string]string{
+	"GET /get-conch":           "takes no credential and answers the same to everyone: the public download page, built from the server's own release tag and naming no member, channel or server data",
+	"GET /get-conch/style.css": "takes no credential and answers the same to everyone: the download page's fixed stylesheet",
 	"GET /healthz": "takes no credential and answers the same to everyone: the server's health and version " +
 		"(internal/server/server_test.go TestHealthzOK; auth_test.go TestRouteTable holds it exempt)",
 	"/mcp": "the agents' surface, with its own bearer authentication and the manifest and membership gates; no B member is an agent, " +

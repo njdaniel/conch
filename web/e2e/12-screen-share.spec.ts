@@ -2,8 +2,8 @@
 // contexts against the conchd and pinned LiveKit of voice-world.ts, each on
 // Chromium's fake devices: the screen picker is answered with a fake screen
 // with a sound track (playwright.config.ts). The fake screen captures at the
-// size and rate it is asked for, by default 1920x1080 at 30 fps, with a 720p
-// layer below it. Without Docker the tests fail
+// size and rate it is asked for, by default up to 3840x2160 at 60 fps, with
+// preview and 720p layers below it. Without Docker the tests fail
 // when CI is set and are skipped otherwise, as in 10-voice.
 //
 // A share carries on when the room is renewed under it (issue #516): another
@@ -19,6 +19,7 @@
 // person with the devices (#474).
 import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
 import type { VoicePresenceV2 } from '../src/schema/voice';
+import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { resumeLimit } from '../src/voice/share';
 import { drawDesktopStrip, expect, expectFits, openChannel, phones, showView, test } from './fixtures';
 import { enter, expectClean as expectCleanPage, inbound, joinVoice, type Someone } from './people';
@@ -409,7 +410,7 @@ test.describe('screen share with LiveKit', () => {
       await share(a);
       await watching(b);
       const line = voiceRegion(a.page).getByRole('status', { name: 'Share quality' });
-      await expect(line).toContainText('Asked 1080p · 30 fps', { timeout: 30_000 });
+      await expect(line).toContainText('Asked source size · 60 fps', { timeout: 30_000 });
       await expect(line).toContainText(/Sending: \d+×\d+ · \d+ fps/, { timeout: 30_000 });
       // Past the 5 s hold and well beyond.
       for (let i = 0; i < 12; i++) {
@@ -502,10 +503,11 @@ test.describe('screen share with LiveKit', () => {
       await expect(listedLive(b.page).getByText('LIVE', { exact: true })).toBeVisible({ timeout: 15_000 });
       await expect(listed(b.page).locator('.live-badge')).toHaveCount(1);
 
-      // C may share beside A; nobody's stream locks the button.
+      // C may share beside A; the button is enabled and its description
+      // contains only the default quality caution.
       const cShare = voiceRegion(c.page).getByRole('button', { name: 'Share screen' });
       await expect(cShare).toBeEnabled();
-      await expect(cShare).toHaveAccessibleDescription('');
+      await expect(cShare).toHaveAccessibleDescription(sourceSixtyNote);
 
       // A stops; B's view closes, and B is told. A's own note is gone within
       // a few seconds (issue #642, N03).
@@ -617,7 +619,8 @@ test.describe('screen share with LiveKit', () => {
   });
 
   // Stop watching says nothing; bob stopping a share alice watches is said
-  // for a few seconds. Sharing stays available beside bob's stream.
+  // for a few seconds. Sharing stays available beside bob's stream, with
+  // only the default quality caution in the button's description.
   test('a watched share that ends is said to have stopped, and Share screen stays available throughout', async ({ browser }) => {
     const a = await person(browser, 'alice');
     const b = await person(browser, 'bob');
@@ -628,7 +631,7 @@ test.describe('screen share with LiveKit', () => {
       const alice = voiceRegion(a.page);
       const button = alice.getByRole('button', { name: 'Share screen' });
       await expect(button).toBeEnabled();
-      await expect(button).toHaveAccessibleDescription('');
+      await expect(button).toHaveAccessibleDescription(sourceSixtyNote);
       await expect(a.page.locator('.call-share').filter({ hasText: 'bob · LIVE' })).toBeVisible();
 
       // Alice stops watching herself: nothing is said of bob's share.
@@ -646,7 +649,7 @@ test.describe('screen share with LiveKit', () => {
       await expect(note).toBeVisible({ timeout: 3000 });
       await expect(shareView(a.page)).toHaveCount(0);
       await expect(button).toBeEnabled({ timeout: Math.max(1, stoppedAt + 3000 - Date.now()) });
-      await expect(button).toHaveAccessibleDescription('');
+      await expect(button).toHaveAccessibleDescription(sourceSixtyNote);
       await expect(alice).not.toContainText('One person shares at a time.');
       await expect(note).toHaveCount(0, { timeout: Math.max(1, stoppedAt + 8000 - Date.now()) });
       // Said for a while, not a flash: it went no sooner than it should.
@@ -1049,6 +1052,9 @@ test.describe('screen share with LiveKit', () => {
       await joinVoice(b, 'Join voice');
       const composer = b.page.locator('.composer');
       const dock = b.page.locator('.dock');
+      const bob = voiceRegion(b.page);
+      const shareButton = bob.getByRole('button', { name: 'Share screen' });
+      const visibleCaution = bob.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true });
       // How much of the picture is drawn: the video's box, cut by its frame
       // and by the stage, which both clip it. A picture squeezed to nothing
       // inside a tall stage, or scrolled out of it, is near zero.
@@ -1071,6 +1077,10 @@ test.describe('screen share with LiveKit', () => {
         const size = b.page.viewportSize();
         if (size === null) throw new Error('no window size');
         const where = `${String(size.width)}×${String(size.height)}, ${what}`;
+        // The default caution describes Share screen without taking space
+        // from the picture or the conversation.
+        await expect(shareButton, where).toHaveAccessibleDescription(sourceSixtyNote);
+        await expect(visibleCaution, where).toHaveCount(0);
         await expect(async () => {
           const c = await composer.boundingBox();
           const d = await dock.boundingBox();
@@ -1107,6 +1117,8 @@ test.describe('screen share with LiveKit', () => {
       const short: readonly (readonly [number, number])[] = [[1215, 560], [1215, 470], [1215, 400], [720, 450]];
       const taller: readonly (readonly [number, number])[] = [[1215, 561], [1215, 600], [1215, 640]];
       const heights = [...short, ...taller];
+      await b.page.setViewportSize({ width: 1440, height: 900 });
+      await expect(visibleCaution).toHaveCount(0);
       for (const [width, height] of heights) {
         await b.page.setViewportSize({ width, height });
         await check('joined', false);

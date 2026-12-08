@@ -208,6 +208,10 @@ var routePreviewable = map[string]bool{
 // routeExpectations must name every pattern in the route table. {id} is the
 // operator's principal id (1) so operator-or-self is exercised from a member.
 var routeExpectations = map[string]routeExpectation{
+	// The download page is available before sign-in and on headless servers.
+	"GET /get-conch":           {classExempt, "/get-conch", "", 200},
+	"GET /get-conch/style.css": {classExempt, "/get-conch/style.css", "", 200},
+
 	"GET /healthz":   {classExempt, "/healthz", "", 200},
 	"GET /v0/ws":     {classAuth, "/v0/ws", "", 400},
 	"GET /v1/ws":     {classAuth, "/v1/ws", "", 400},
@@ -723,6 +727,7 @@ func TestRouteTable(t *testing.T) {
 func TestRoutesRequireAuth(t *testing.T) {
 	f := newAuthFixture(t, AuthRequired)
 	exemptList := map[string]bool{"GET /healthz": true, "POST /v1/hooks/{token}": true, "/mcp": true,
+		"GET /get-conch": true, "GET /get-conch/style.css": true,
 		"POST /v1/invites/preview": true, "POST /v1/invites/redeem": true, "POST /v2/invites/redeem": true,
 		"POST /v2/invites/preview": true,
 		"GET /v1/join":             true, "POST /v1/join/guest": true, "POST /v1/invites/redeem-guest": true, "POST /v1/join/account": true,

@@ -41,20 +41,23 @@ function useStillBurst(on: boolean): boolean {
   return on && burst;
 }
 
-export function StreamPreview({ client, principal, name, quality, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
+export function StreamPreview({ client, principal, name, quality, audio = false, preview, still = false, picture = false, disabled = false, compact = false, onWatch }: {
   readonly client: PreviewClient;
   // Whose stream it is, as the panel names them.
   readonly principal: number;
   readonly name: string;
   // The declared quality ("1080p · 30 fps"), or null.
   readonly quality: string | null;
+  // Whether the tile advertises sound available after Watch stream.
+  readonly audio?: boolean;
   // Whether this tile may preview now (the panel's plan), and whether as a
   // still refreshed slowly (a phone) rather than moving.
   readonly preview: boolean;
   readonly still?: boolean;
   // Whether the preview's picture has arrived (VoiceState.previewPictures).
   readonly picture?: boolean;
-  // Watch stream is offered only on a connected room.
+  // Whether the panel can open the stream (on desktop the click can connect
+  // the screen companion).
   readonly disabled?: boolean;
   readonly compact?: boolean;
   readonly onWatch: () => void;
@@ -93,7 +96,7 @@ export function StreamPreview({ client, principal, name, quality, preview, still
       {compact ? <LiveBadge /> : (
         <p className="share-title">
           <Glyph name="screen" />
-          <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}</span>
+          <span className="share-words"><LivePublisher name={name} />{quality === null ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
         </p>
       )}
       {frame}

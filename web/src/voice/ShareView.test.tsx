@@ -450,6 +450,28 @@ describe('watching', () => {
     return t;
   }
 
+  it('separates the phone identity and details without leading or trailing separators', () => {
+    windowOf(true);
+    const t = setup();
+    const draw = (reconnecting: boolean) => <ShareView client={t.client} state={t.client.snapshot()} principal={8} name="Christopher Walker" audio quality="Source · 60 fps" reconnecting={reconnecting} watching />;
+    const view = render(draw(false));
+    const player = screen.getByRole('region', { name: 'Shared screen' });
+    expect(player.classList.contains('watched-share')).toBe(true);
+    expect(player.querySelector('.share-identity .live-name')?.textContent).toBe('Christopher Walker · LIVE');
+    expect(player.querySelector('.watching-badge')?.textContent).toBe('Watching');
+    expect(player.querySelector('.share-declared-quality')?.textContent).toBe('Source · 60 fps');
+    expect(player.querySelector('.share-detail-separator')?.textContent).toBe(' · ');
+    expect(player.querySelector('.share-detail-separator')?.getAttribute('aria-hidden')).toBe('true');
+    expect(player.querySelector('.share-sound')?.textContent).toBe('with sound');
+    expect(player.querySelector('.share-readout')).toBeNull();
+
+    view.rerender(draw(true));
+    expect(player.querySelector('.share-publisher')?.textContent).toBe('Christopher Walker');
+    expect(player.querySelector('.share-reconnecting')?.textContent).toBe(' · Reconnecting');
+    expect(player.querySelector('.live-name')).toBeNull();
+    expect(player.querySelector('.watching-badge')).toBeNull();
+  });
+
   describe('picture-in-picture', () => {
     let current: Element | null = null;
     let exit: ReturnType<typeof vi.fn>;
@@ -1012,15 +1034,15 @@ describe('sharing', () => {
     }
   });
 
-  it('offers resolution and frame rate before and during a share, defaulting to 1080p30', async () => {
+  it('offers resolution and frame rate before and during a share, defaulting to Source at 60 fps', async () => {
     const t = setup();
     t.client.join('general');
     await act(settle);
     fireEvent.click(await within(voice()).findByRole('button', { name: 'Voice options' }));
     const resolution = within(voice()).getByLabelText<HTMLSelectElement>('Share resolution');
     const frameRate = within(voice()).getByLabelText<HTMLSelectElement>('Share frame rate');
-    expect(resolution.value).toBe('1080p');
-    expect(frameRate.value).toBe('30');
+    expect(resolution.value).toBe('source');
+    expect(frameRate.value).toBe('60');
     fireEvent.change(resolution, { target: { value: '720p' } });
     fireEvent.change(frameRate, { target: { value: '15' } });
     expect(t.client.snapshot().shareQuality).toEqual({ resolution: '720p', frameRate: 15 });
@@ -1032,8 +1054,8 @@ describe('sharing', () => {
     fireEvent.change(frameRate, { target: { value: '60' } });
     await act(settle);
     expect(t.rooms[0]?.qualities).toEqual([
-      { resolution: '1080p', frameRate: 30 },
-      { resolution: '720p', frameRate: 30 },
+      { resolution: 'source', frameRate: 60 },
+      { resolution: '720p', frameRate: 60 },
       { resolution: '720p', frameRate: 15 },
       { resolution: 'source', frameRate: 15 },
       { resolution: 'source', frameRate: 60 },
@@ -1062,7 +1084,7 @@ describe('sharing', () => {
     fireEvent.click(within(voice()).getByRole('button', { name: 'Share screen' }));
     await act(settle);
     const line = await within(voice()).findByRole('status', { name: 'Share quality' });
-    expect(line.textContent).toBe('Asked 1080p · 30 fps. Sending: 1920×1080 · 30 fps · 0.4% lost');
+    expect(line.textContent).toBe('Asked source size · 60 fps. Sending: 1920×1080 · 30 fps · 0.4% lost');
   });
 
   it('a second person trying to share is told who is sharing', async () => {
