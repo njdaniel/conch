@@ -19,6 +19,9 @@
 // channel (linux-desktop.md §7), so without the grant the key does nothing,
 // in the Conch window too, and the setup says so. After the person installs
 // the rule, Check again reads the list anew and keeps the key they pressed.
+// Where the listing says XWayland can carry the keys (issue #2657), an
+// unreadable device is saved as it is: the helper reads that key through
+// XWayland at join, so no grant is needed and none is offered.
 import { WindowsTalkKeySetup } from './WindowsTalkKeySetup';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { keyboardKeys, keyForCode, keyForMouseButton, mouseKeys, type EvdevKey } from '../../platform/desktop/evdev';
@@ -303,7 +306,10 @@ export function TalkKeySetup({
   const matching = devices.filter((d) => d.kind === key?.kind);
   const readable = matching.filter((d) => d.readable);
   const unreadable = matching.filter((d) => !d.readable);
-  const device = (readable.length === 1 ? readable[0] : readable.find((d) => d.id === deviceId)) ?? null;
+  const xwayland = listing !== null && listing.ok && listing.xwayland === true;
+  // Through XWayland any matching device names the binding; a readable one is still preferred.
+  const viaXwayland = xwayland && readable.length === 0 ? matching[0] : undefined;
+  const device = (readable.length === 1 ? readable[0] : readable.find((d) => d.id === deviceId)) ?? viaXwayland ?? null;
   const ready = device !== null && key !== null && !capturing;
 
   const save = async () => {
@@ -398,7 +404,7 @@ export function TalkKeySetup({
                     on this machine yet. There is no device to grant access to. Connect a {key.kind} and choose Check again.
                   </p>
                 ) : null}
-                {matching.length > 0 && readable.length === 0 ? (
+                {matching.length > 0 && readable.length === 0 && !xwayland ? (
                   <>
                     <p role="status" className="hint">
                       Conch needs access to a {key.kind} to use this binding while another app is focused.
@@ -425,7 +431,7 @@ export function TalkKeySetup({
                     ))}
                   </fieldset>
                 ) : null}
-                <DeviceAccess devices={unreadable} disclosure={listing.disclosure} />
+                {xwayland ? null : <DeviceAccess devices={unreadable} disclosure={listing.disclosure} />}
                 <button type="button" disabled={saving} onClick={load}>Check again</button>
               </>
             )}

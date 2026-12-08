@@ -329,8 +329,9 @@ input device, which a normal user does not have.
   (its default covers modifiers such as Right Ctrl; "All keys" covers every
   key); with it off, XWayland sees keys only while an X11 window is focused,
   and the helper cannot tell the difference. GNOME has no such setting: use the
-  rule above there. The setup still asks for a readable device before **Save**
-  (issue #2657 follow-up).
+  rule above there. Where XWayland is there (the app sees a local `DISPLAY`
+  whose socket exists), **Set talk key** saves the key you press with no
+  permission step and shows no rule; a readable device is still preferred.
 - **No in-window fallback.** Without the permission or XWayland the key does nothing,
   even while the Conch window is focused: key presses never travel from the
   window to the voice helper (see

@@ -22,6 +22,7 @@ import {
   listKeyDevices,
   realKeyDeviceFs,
   udevRule,
+  xwaylandKeys,
   type KeyDeviceFs,
 } from '../../main/voice/keydevices.ts';
 import { PAGE_SAVE_KEYS, SAVE_KEYS, isPageSaveKey, saveValueFits } from '../../main/voice/oneshot.ts';
@@ -262,7 +263,7 @@ describe('the listing', () => {
     });
 
     it('an absent by-id directory is an empty list; another failure is thrown', async () => {
-      expect(await listKeyDevices({ byIdDir: join(root, 'nope'), inputDir: root })).toEqual({ devices: [] });
+      expect(await listKeyDevices({ byIdDir: join(root, 'nope'), inputDir: root })).toEqual({ devices: [], xwayland: false });
       writeFileSync(join(root, 'file'), 'x');
       await expect(listKeyDevices({ byIdDir: join(root, 'file'), inputDir: root })).rejects.toThrow();
     });
@@ -276,6 +277,40 @@ describe('the listing', () => {
       nodes[`/dev/input/event${String(i)}`] = { char: true, readable: true };
     }
     expect((await listKeyDevices({ fs: fakeFs(links, nodes) })).devices).toHaveLength(64);
+  });
+});
+
+describe('XWayland key reading (issue #2657)', () => {
+  const sockets = (...present: string[]) => {
+    const asked: string[] = [];
+    return { asked, isSocket: (path: string) => { asked.push(path); return Promise.resolve(present.includes(path)); } };
+  };
+
+  it.each([
+    [':1', '/tmp/.X11-unix/X1', true],
+    [':1.0', '/tmp/.X11-unix/X1', true],
+    ['unix:2', '/tmp/.X11-unix/X2', true],
+    [':3', '/tmp/.X11-unix/X1', false],
+  ])('a local display %s with socket %s present is %s', async (display, present, want) => {
+    expect(await xwaylandKeys(display, sockets(present).isSocket)).toBe(want);
+  });
+
+  it.each([undefined, '', 'host:1', 'localhost:10.0', '/private/tmp/org.xquartz:0', ':1; rm', ':x'])('%s is not one, and no socket is looked at', async (display) => {
+    const s = sockets('/tmp/.X11-unix/X1', '/tmp/.X11-unix/X10');
+    expect(await xwaylandKeys(display, s.isSocket)).toBe(false);
+    expect(s.asked).toEqual([]);
+  });
+
+  it('a failing lstat is no', async () => {
+    expect(await xwaylandKeys(':1', () => Promise.reject(new Error('EACCES')))).toBe(false);
+  });
+
+  it('the listing carries it beside the devices, readable or not', async () => {
+    const fs = fakeFs({ 'usb-K-event-kbd': '../event3' }, { '/dev/input/event3': { char: true, readable: false } });
+    const on = await listKeyDevices({ fs, display: ':1', isSocket: sockets('/tmp/.X11-unix/X1').isSocket, newId: counter() });
+    expect(on.xwayland).toBe(true);
+    expect(on.devices.map((d) => [d.name, d.readable])).toEqual([['usb-K-event-kbd', false]]);
+    expect((await listKeyDevices({ fs, isSocket: sockets('/tmp/.X11-unix/X1').isSocket })).xwayland).toBe(false);
   });
 });
 
@@ -369,6 +404,19 @@ describe('saving the binding', () => {
     if (!r.ok) throw new Error('no list');
     return r.devices[0]?.id ?? '';
   };
+
+  it('says whether XWayland carries the keys, and an unreadable device of the listing still saves (issue #2657)', async () => {
+    const x = new VoiceService({ locked: () => false, supervisor: noSupervisor, oneShot: one, identity: () => Promise.resolve(id), log: () => undefined, platform: 'linux', keyDevices: { fs: fs(), uid: 1000, newId: counter(), display: ':1', isSocket: (p) => Promise.resolve(p === '/tmp/.X11-unix/X1') } });
+    const r = await x.keyDevices();
+    expect(r.ok && r.xwayland).toBe(true);
+    const unreadable = r.ok ? r.devices.find((d) => !d.readable) : undefined;
+    expect(unreadable?.name).toBe('usb-Example_Keyboard-event-kbd');
+    expect(await x.saveTalkBinding({ deviceId: unreadable?.id ?? '', code: 97 })).toEqual({ ok: true });
+    expect(one.calls).toEqual([[id.keysDir, '/dev/input/by-id/usb-Example_Keyboard-event-kbd', '97']]);
+    const none = new VoiceService({ locked: () => false, supervisor: noSupervisor, oneShot: one, identity: () => Promise.resolve(id), log: () => undefined, platform: 'linux', keyDevices: { fs: fs(), uid: 1000, newId: counter(), display: undefined } });
+    const n = await none.keyDevices();
+    expect(n.ok && n.xwayland).toBe(false);
+  });
 
   it('lists with the disclosure, and the ids belong to the current listing', async () => {
     const r = await svc.keyDevices();

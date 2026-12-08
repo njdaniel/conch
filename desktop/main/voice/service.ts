@@ -717,6 +717,8 @@ export class VoiceService {
   // keyDevices lists the devices a talk key could be bound on, by name from
   // /dev/input/by-id, opening none (issue #1381). It needs no login and
   // starts no helper. On Windows it selects the device-free configuration UI.
+  // xwayland says whether the helper can read the keys through XWayland, so a
+  // device this user cannot read may still be saved (issue #2657).
   // The ids it gives on Linux are good for the next saveTalkBinding
   // until the next listing.
   async keyDevices(): Promise<VoiceKeyDevicesResult> {
@@ -725,10 +727,12 @@ export class VoiceService {
     }
     const begun = this.teardowns;
     try {
-      const { devices } = await listKeyDevices({ uid: process.getuid?.(), ...this.deps.keyDevices });
+      // DISPLAY reaches the helper (spawn.ts PASSED_THROUGH); only Linux reads keys through XWayland.
+      const display = (this.deps.platform ?? process.platform) === 'linux' ? process.env['DISPLAY'] : undefined;
+      const { devices, xwayland } = await listKeyDevices({ uid: process.getuid?.(), display, ...this.deps.keyDevices });
       if (begun !== this.teardowns) return { ok: false, error: 'cancelled' };
       this.listing = new Map(devices.map((d) => [d.id, d.name]));
-      return { ok: true, devices, disclosure: KEY_DEVICE_DISCLOSURE };
+      return { ok: true, devices, disclosure: KEY_DEVICE_DISCLOSURE, xwayland };
     } catch {
       // No device name or path in the log.
       this.deps.log('voice: the key device list failed', { ring: true });

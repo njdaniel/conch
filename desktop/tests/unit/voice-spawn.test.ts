@@ -167,6 +167,13 @@ describe('the environment', () => {
     for (const name of Object.keys(env)) expect([...PASSED_THROUGH, 'CONCH_CONFIG_DIR', 'CONCH_TOKEN', 'CONCH_VOICE_ATTACH']).toContain(name);
   });
 
+  it('passes DISPLAY and XAUTHORITY on Linux, for the XWayland key source (issue #2657)', () => {
+    const env = helperEnv({ parent: { ...parent, DISPLAY: ':1', XAUTHORITY: '/run/user/1000/xauth', WAYLAND_DISPLAY: 'wayland-1' }, configDir: '/c', token: FAKE_TOKEN, nonce, platform: 'linux' });
+    expect(env['DISPLAY']).toBe(':1');
+    expect(env['XAUTHORITY']).toBe('/run/user/1000/xauth');
+    expect(env['WAYLAND_DISPLAY']).toBeUndefined();
+  });
+
   it('refuses a relative configuration directory and an empty token', () => {
     expect(() => helperEnv({ parent, configDir: 'conf', token: FAKE_TOKEN, nonce })).toThrow(/absolute/);
     expect(() => helperEnv({ parent, configDir: '/c', token: ' ', nonce })).toThrow(/credential/);

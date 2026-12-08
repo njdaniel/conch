@@ -216,6 +216,57 @@ describe('TalkKeySetup', () => {
     expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
   });
 
+  describe('where XWayland carries the keys (issue #2657)', () => {
+    const lockedMouse: VoiceKeyDevice = { id: 'm2', name: 'Locked mouse', kind: 'mouse', readable: false };
+    const second: VoiceKeyDevice = { ...locked, id: 'k4', name: 'Locked board if01' };
+
+    it('saves an unreadable keyboard for the pressed key, with no access words or instructions', async () => {
+      const f = await open(fake({ ok: true, devices: [locked, second, lockedMouse], disclosure, xwayland: true }));
+      press('ControlRight');
+      expect(screen.getByText('Right Ctrl', { selector: 'bdi' })).toBeTruthy();
+      expect(screen.queryByText(/Conch needs access/)).toBeNull();
+      expect(screen.queryByText(/read grant/)).toBeNull();
+      expect(screen.queryByText(noWindowFallback, { exact: false })).toBeNull();
+      expect(screen.queryByText('Device access instructions')).toBeNull();
+      expect(screen.queryByText(/sudo|udev/)).toBeNull();
+      expect(screen.queryByRole('radio')).toBeNull();
+      expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false);
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ deviceId: 'k2', code: 97 }); });
+      expect(await screen.findByText(/Saved: hold Right Ctrl to talk\./)).toBeTruthy();
+    });
+
+    it('saves Mouse 4 on an unreadable mouse the same way', async () => {
+      const f = await open(fake({ ok: true, devices: [lockedMouse], disclosure, xwayland: true }));
+      fireEvent.mouseDown(window, { button: 3 });
+      expect(screen.queryByText('Device access instructions')).toBeNull();
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ deviceId: 'm2', code: 275 }); });
+    });
+
+    it('still prefers a readable device', async () => {
+      const f = await open(fake({ ok: true, devices: [locked, kbd], disclosure, xwayland: true }));
+      press('ControlRight');
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ deviceId: 'k1', code: 97 }); });
+    });
+
+    it('without XWayland an unreadable device keeps Save off and shows the access words', async () => {
+      await open(fake({ ok: true, devices: [locked], disclosure, xwayland: false }));
+      press('ControlRight');
+      expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+      expect(screen.getByText(/Conch needs access to a keyboard/)).toBeTruthy();
+      expect(screen.getByText('Device access instructions')).toBeTruthy();
+    });
+
+    it('with no matching device there is still nothing to save', async () => {
+      await open(fake({ ok: true, devices: [lockedMouse], disclosure, xwayland: true }));
+      press('ControlRight');
+      expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+      expect(screen.getByText(/No keyboard was found/)).toBeTruthy();
+    });
+  });
+
   it('saves through voiceSaveTalkBinding and says when it takes effect', async () => {
     const f = await open(fake(undefined, { ok: true }), true);
     press('CapsLock');

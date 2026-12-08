@@ -59,8 +59,11 @@ const TOKEN_ENV = 'CONCH_TOKEN';
 const CONFIG_DIR_ENV = 'CONCH_CONFIG_DIR';
 
 // PASSED_THROUGH names the Linux variables the helper may inherit: what it
-// and its libraries need to find the user's home, PipeWire and the locale.
-// None carries authority. All other parent variables, including CONCH_*,
+// and its libraries need to find the user's home, PipeWire, the locale and
+// the X server whose raw key events it reads when the key device cannot be
+// opened (issue #2657: DISPLAY, and XAUTHORITY, the path of the user's own
+// X cookie file, which the helper, running as the same user, could open
+// anyway). No token or secret is in any. All other parent variables, including CONCH_*,
 // RUST_LOG, LD_PRELOAD and NODE_OPTIONS, are absent by construction. The
 // list is confirmed against a real session in #922 LE1.
 export const PASSED_THROUGH: readonly string[] = [
@@ -72,6 +75,8 @@ export const PASSED_THROUGH: readonly string[] = [
   'LC_ALL',
   'LC_CTYPE',
   'LC_MESSAGES',
+  'DISPLAY',
+  'XAUTHORITY',
 ];
 
 // macOS passes the user's home, temporary directory and locale by exact
