@@ -605,11 +605,38 @@ impl Watcher {
     }
 }
 
+/// Which source the keys are read from (issue #2657).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice<X> {
+    /// The key device itself: the one `voice.toml` names, through this module's watcher.
+    Evdev,
+    /// XWayland's raw input events, through the connection made (`keys_x11`).
+    X11(X),
+}
+
+/// The source to read keys from: the key device whenever it opens, and for any problem
+/// that is not about opening it (a refusal is about the configuration, which XWayland does
+/// not change); XWayland only when the device cannot be opened and `x11` connects. With
+/// neither, the key device, whose watcher then says what is wrong and goes on trying.
+///
+/// `x11` is called only when it is needed, so that nothing connects to the X server on a
+/// machine whose key device can be read.
+pub fn choose<X>(evdev: Result<(), Problem>, x11: impl FnOnce() -> Option<X>) -> Choice<X> {
+    match evdev {
+        Err(Problem::CannotOpen(_)) => x11().map_or(Choice::Evdev, Choice::X11),
+        _ => Choice::Evdev,
+    }
+}
+
 /// Starts watching `device` for the keys in `bindings`, on a thread of its own, for as long
 /// as the session loop takes its inputs. The reads block, so the thread is not the
 /// runtime's.
 ///
-/// `rule` is [`DeviceRule::EventDevice`] everywhere but in tests.
+/// `rule` is [`DeviceRule::EventDevice`] everywhere but in tests. Under it, on Linux, with
+/// `display` (`DISPLAY`) given, the thread first chooses the source ([`choose`]): a device
+/// it cannot open is read through XWayland when that connects with XInput 2
+/// (`keys_x11`). The choice is made once, before the first state is said, so that no hold
+/// ever changes source.
 ///
 /// # Errors
 ///
@@ -619,6 +646,7 @@ pub fn spawn(
     bindings: KeyBindings,
     rule: DeviceRule,
     timings: KeyTimings,
+    display: Option<std::ffi::OsString>,
     inputs: mpsc::UnboundedSender<Input>,
 ) -> io::Result<()> {
     // On Windows the keys come from Raw Input, not from a device that is opened
@@ -628,6 +656,7 @@ pub fn spawn(
     // watcher, which answers `Unsupported` there.
     #[cfg(windows)]
     {
+        let _ = &display;
         if rule == DeviceRule::EventDevice {
             let _ = (&device, timings);
             return crate::keys_windows::spawn(&bindings, inputs);
@@ -637,18 +666,35 @@ pub fn spawn(
             return crate::keys_windows::spawn_pipe(&device, &bindings, inputs);
         }
     }
-    let watcher = Watcher {
-        device,
-        rule,
-        timings,
-        inputs,
-        reader: Reader::new(bindings),
-        told: None,
-        was_ready: false,
-    };
+    #[cfg(not(target_os = "linux"))]
+    let _ = display;
     std::thread::Builder::new()
         .name("conch-voice-keys".to_owned())
         .spawn(move || {
+            #[cfg(target_os = "linux")]
+            if let (DeviceRule::EventDevice, Some(display)) = (rule, display) {
+                use crate::keys_x11::{self, Connector as _, XConnector};
+                // The probe opens the device and closes it at once, reading nothing.
+                let probe = open(&device, rule).map(drop);
+                let chosen = choose(probe, || {
+                    let mut connector = XConnector::new(&display)?;
+                    let first = connector.connect().ok()?;
+                    Some((connector, first))
+                });
+                if let Choice::X11((connector, first)) = chosen {
+                    keys_x11::run(connector, first, bindings, timings, inputs);
+                    return;
+                }
+            }
+            let watcher = Watcher {
+                device,
+                rule,
+                timings,
+                inputs,
+                reader: Reader::new(bindings),
+                told: None,
+                was_ready: false,
+            };
             // It ends when the session loop does, or on a refusal that is final; either way
             // silently.
             let _ = watcher.run();
@@ -684,6 +730,40 @@ mod tests {
 
     const TALK: u16 = 183;
     const EV_KEY: u16 = 1;
+
+    /// #2657: the key device is preferred whenever it opens; XWayland is tried only for a
+    /// device that cannot be opened, and only then is the X server asked anything.
+    #[test]
+    fn the_source_is_the_device_when_it_opens_and_xwayland_only_when_it_cannot() {
+        let denied = Problem::CannotOpen(OsError::from(&io::Error::from_raw_os_error(13)));
+        let absent = Problem::CannotOpen(OsError::from(&io::Error::from_raw_os_error(2)));
+        let asked = std::cell::Cell::new(0);
+        let x11 = |connects: bool| {
+            let asked = &asked;
+            move || {
+                asked.set(asked.get() + 1);
+                connects.then_some("x")
+            }
+        };
+        // Readable: the device, and no connection is tried.
+        assert_eq!(choose(Ok(()), x11(true)), Choice::Evdev);
+        assert_eq!(asked.get(), 0);
+        // Refused for what the path is, or changed while opening: the device's watcher,
+        // which says so; XWayland would hide a configuration that is wrong.
+        for problem in [
+            Problem::Refused(Refusal::NotAnEventDevice),
+            Problem::Refused(Refusal::Changed),
+        ] {
+            assert_eq!(choose(Err(problem), x11(true)), Choice::Evdev);
+        }
+        assert_eq!(asked.get(), 0);
+        // Not readable, or not there: XWayland if it connects with XInput 2.
+        assert_eq!(choose(Err(denied), x11(true)), Choice::X11("x"));
+        assert_eq!(choose(Err(absent), x11(true)), Choice::X11("x"));
+        // No display, or no XInput 2: the device's watcher, as before.
+        assert_eq!(choose(Err(denied), x11(false)), Choice::Evdev);
+        assert_eq!(asked.get(), 3);
+    }
 
     /// A source whose reads fail.
     struct Broken;

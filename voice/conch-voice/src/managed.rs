@@ -2500,6 +2500,7 @@ impl Boot {
                     bindings,
                     rule,
                     setup.key_timings,
+                    setup.environment.display.clone(),
                     setup.inputs.clone(),
                 )
                 .map_err(|error| Halt::Fail(Reason::InternalError, Error::Runtime(error)))?;

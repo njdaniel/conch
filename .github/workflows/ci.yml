@@ -445,11 +445,26 @@ jobs:
           ls /usr/lib/llvm-*/lib/libclang.so >/dev/null 2>&1 || missing="$missing libclang"
           if [ -n "$missing" ]; then echo "the self-hosted runner lacks:$missing"; exit 1; fi
 
+      # A test X server for the XWayland key source's integration test
+      # (conch-voice/tests/x11_keys.rs, issue #2657): Xvfb has XInput 2 and
+      # XTEST, through which the test injects Right Ctrl and Mouse 4.
+      - name: test X server package
+        if: runner.environment == 'github-hosted'
+        run: ./scripts/ci-apt.sh install --no-install-recommends xvfb
+
       - name: rust toolchain
         run: ./scripts/voice-toolchain.sh
 
+      # The test reads CONCH_TEST_X11_DISPLAY and, without it, passes saying so;
+      # here it is set, so the test runs. A private display number, no TCP.
       - name: rust check
-        run: make rust-check
+        run: |
+          command -v Xvfb >/dev/null || { echo "Xvfb is missing (the XWayland key source test needs it)"; exit 1; }
+          Xvfb :97 -nolisten tcp &
+          xvfb=$!
+          trap 'kill "$xvfb"' EXIT
+          for _ in $(seq 50); do [ -S /tmp/.X11-unix/X97 ] && break; sleep 0.1; done
+          CONCH_TEST_X11_DISPLAY=:97 make rust-check
 
       # release-prep.sh's own tests run on a copy of voice/, so they need the
       # cargo cache rust-check just filled (#2344).

@@ -974,6 +974,9 @@ pub struct Environment {
     pub home: Option<OsString>,
     /// `APPDATA`: where the configuration directory is on Windows, and read nowhere else.
     pub appdata: Option<OsString>,
+    /// `DISPLAY`: the X server whose raw key events are read when the key device cannot be
+    /// opened (Linux, issue #2657; `keys_x11`). An empty value is no value.
+    pub display: Option<OsString>,
     /// `CONCH_SERVER`.
     pub server: Option<String>,
     /// `CONCH_TOKEN`. Held as a secret: its `Debug` is a placeholder.
@@ -994,6 +997,7 @@ impl Environment {
             xdg_config_home: std::env::var_os("XDG_CONFIG_HOME"),
             home: std::env::var_os("HOME"),
             appdata: std::env::var_os("APPDATA"),
+            display: std::env::var_os("DISPLAY").filter(|value| !value.is_empty()),
             server: text(SERVER_ENV),
             token: text(TOKEN_ENV).map(Secret::new),
             conch_voice_attach: None,
@@ -1464,6 +1468,7 @@ mod tests {
             xdg_config_home: None,
             home: None,
             appdata: None,
+            display: None,
             server: None,
             token: Some(Secret::new(FAKE_LOGIN)),
             conch_voice_attach: None,

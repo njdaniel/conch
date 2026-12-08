@@ -321,7 +321,17 @@ input device, which a normal user does not have.
 - **It lasts.** A `setfacl` you run by hand on `/dev/input/event…` lasts only
   until the device is unplugged or the computer restarts. The rule file is
   applied by udev every time the device appears, so it survives a reboot.
-- **No in-window fallback.** Without the permission the key does nothing,
+- **Without the permission, through XWayland.** When the device can't be
+  read, the voice helper reads the bound key from XWayland's raw input events
+  instead, if the session has XWayland (`DISPLAY` is set) with XInput 2. A
+  readable device is always used first. On COSMIC this works while another app
+  is focused only with COSMIC's **Allow X11 apps to read keys** setting on
+  (its default covers modifiers such as Right Ctrl; "All keys" covers every
+  key); with it off, XWayland sees keys only while an X11 window is focused,
+  and the helper cannot tell the difference. GNOME has no such setting: use the
+  rule above there. The setup still asks for a readable device before **Save**
+  (issue #2657 follow-up).
+- **No in-window fallback.** Without the permission or XWayland the key does nothing,
   even while the Conch window is focused: key presses never travel from the
   window to the voice helper (see
   [linux-desktop.md §7](../design/linux-desktop.md#7-global-push-to-talk-input)).
