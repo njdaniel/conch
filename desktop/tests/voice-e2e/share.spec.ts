@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { chromium, expect, test as base, type Browser, type Page } from '@playwright/test';
 
 import type { Disposable } from '../smoke/conchd.ts';
-import { desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, voice, voiceStep } from './harness.ts';
+import { activateDesktopControl, desktopSignIn, joinBrowserVoice, launchSharer, openPattern, sharedScreen, showVoice, signIn, startServer, stopSharer, voice, voiceStep } from './harness.ts';
 import { keepConnections, patternPixels, recordScreen, saveMedia, screenStats, watchForProgress, type Samples } from './watcher.ts';
 import { monitorSpeakers, readShareTones, returnTheMicrophone, startMicrophoneTone, startPatternTone } from './echo.ts';
 
@@ -32,7 +32,6 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
     let userData: string | undefined;
     let setupFailed = false;
     try {
-      pattern = await openPattern();
       if (injectedEcho) userData = mkdtempSync('/tmp/conch-voice-echo-');
       app = launchSharer(userData);
       const cdpUrl = await voiceStep('Wait for the packaged desktop to open DevTools', app.cdpUrl);
@@ -57,44 +56,44 @@ const test = base.extend<{ shared: Shared; injectedEcho: boolean }, { world: Awa
         await showVoice(page);
       }, { timeout: 15_000 });
       await voiceStep('Join voice in the packaged desktop and wait for Share screen', async () => {
-        await showVoice(desktop);
+        await showVoice(desktop, activateDesktopControl);
         const joinButton = voice(desktop).getByRole('button', { name: 'Join voice' });
         await expect(joinButton, 'the packaged desktop can join voice').toBeEnabled({ timeout: 10_000 });
-        await joinButton.click();
+        await activateDesktopControl(joinButton);
         await expect(voice(desktop).getByRole('button', { name: 'Share screen' }), 'the native voice join enables the Share screen button').toBeEnabled({ timeout: 20_000 });
       }, { timeout: 30_000 });
+      // Give the packaged desktop the output during sign-in and voice join.
+      // The moving pattern only needs to be present once capture begins.
+      pattern = await openPattern();
       await use({ desktop, watcher: page, samples, server: world.server });
       if (info.status === 'passed') {
         // Give conchd both leaves before the next test signs in the same
         // accounts. On failure Playwright starts a fresh worker and world.
         const stop = voice(desktop).getByRole('button', { name: 'Stop sharing' });
         if (await stop.isVisible()) {
-          await stop.click({ timeout: 10_000 });
+          await activateDesktopControl(stop);
           await expect(voice(desktop).getByRole('button', { name: 'Share screen' })).toBeVisible({ timeout: 10_000 });
         }
-        for (const client of [desktop, page]) {
-          await voice(client).getByRole('button', { name: 'Leave voice' }).click({ timeout: 10_000 });
-          await expect(voice(client).getByRole('button', { name: 'Join voice' })).toBeVisible({ timeout: 10_000 });
-        }
+        await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Leave voice' }));
+        await expect(voice(desktop).getByRole('button', { name: 'Join voice' })).toBeVisible({ timeout: 10_000 });
+        await voice(page).getByRole('button', { name: 'Leave voice' }).click({ timeout: 10_000 });
+        await expect(voice(page).getByRole('button', { name: 'Join voice' })).toBeVisible({ timeout: 10_000 });
       }
     } catch (error) {
       setupFailed = true;
       throw error;
     } finally {
       try {
-        if (setupFailed || info.status !== info.expectedStatus) {
-          try {
-            if (app !== undefined) await writeFile(info.outputPath('desktop-output.log'), app.output());
-          } finally {
-            await saveMedia(info, page, samples);
-          }
-        }
+        if (setupFailed || info.status !== info.expectedStatus) await saveMedia(info, page, samples);
       } finally {
         try {
-          await Promise.allSettled([cdp?.close(), pattern?.close()]);
-          await app?.stop();
+          if (app !== undefined) await stopSharer(app, info, cdp);
         } finally {
-          if (userData !== undefined) rmSync(userData, { recursive: true, force: true });
+          try {
+            await pattern?.close();
+          } finally {
+            if (userData !== undefined) rmSync(userData, { recursive: true, force: true });
+          }
         }
       }
     }
@@ -106,18 +105,18 @@ async function selectWholeComputer(page: Page): Promise<void> {
   const whole = controls.getByRole('button', { name: 'Whole computer (except the call)', exact: true });
   const change = controls.getByRole('button', { name: 'Change', exact: true });
   await expect(whole.or(change)).toBeVisible({ timeout: 20_000 });
-  if (!(await whole.isVisible())) await change.click();
-  await whole.click();
+  if (!(await whole.isVisible())) await activateDesktopControl(change);
+  await activateDesktopControl(whole);
   await expect(controls.getByText('Sound: whole computer (except the call)', { exact: true })).toBeVisible();
 }
 
 async function startWatching({ desktop, watcher }: Shared, sound = false): Promise<void> {
   const share = voice(desktop);
   const withSound = share.getByRole('checkbox', { name: 'Share with sound' });
-  if (await withSound.isChecked() !== sound) await withSound.click();
+  if (await withSound.isChecked() !== sound) await activateDesktopControl(withSound, 'Space');
   await expect(withSound).toBeChecked({ checked: sound });
-  await voiceStep('Click Share screen and wait for the portal capture to publish', async () => {
-    await share.getByRole('button', { name: 'Share screen' }).click({ timeout: 5_000 });
+  await voiceStep('Activate Share screen and wait for the portal capture to publish', async () => {
+    await activateDesktopControl(share.getByRole('button', { name: 'Share screen' }));
     await expect(share.locator('.sharing-note'), 'Electron completes the real portal capture and publishes the screen').toContainText('Sharing your screen', { timeout: 35_000 });
   });
   if (sound) await selectWholeComputer(desktop);
@@ -193,10 +192,10 @@ test('decoding survives two member joins and leaves and the sharer’s mute togg
       for (let turn = 0; turn < 2; turn++) {
         await joinBrowserVoice(third, 'Join voice');
         await expect(chip).toBeVisible();
-        await voice(desktop).getByRole('button', { name: 'Mute', exact: true }).click();
+        await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Mute', exact: true }));
         const unmute = voice(desktop).getByRole('button', { name: 'Unmute', exact: true });
         await expect(unmute).toHaveAttribute('aria-pressed', 'true');
-        await unmute.click();
+        await activateDesktopControl(unmute);
         await expect(voice(desktop).getByRole('button', { name: 'Mute', exact: true })).toHaveAttribute('aria-pressed', 'false');
         await voice(third).getByRole('button', { name: 'Leave voice' }).click();
         await expect(chip).toHaveCount(0);
@@ -221,9 +220,9 @@ test.describe('share audio', () => {
     const patternTone = startPatternTone();
     try {
       const options = voice(desktop).getByRole('button', { name: 'Voice options' });
-      await options.click();
-      await desktop.getByRole('radio', { name: 'Open microphone' }).click();
-      await desktop.getByRole('button', { name: 'Use open microphone', exact: true }).click();
+      await activateDesktopControl(options);
+      await activateDesktopControl(desktop.getByRole('radio', { name: 'Open microphone' }), 'Space');
+      await activateDesktopControl(desktop.getByRole('button', { name: 'Use open microphone', exact: true }));
       await expect(desktop.getByRole('radio', { name: 'Open microphone' })).toBeChecked();
       await desktop.keyboard.press('Escape');
 

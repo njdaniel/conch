@@ -1,7 +1,8 @@
 // Real packaged Electron, with the regular sign-in, permissions and helper.
 // Playwright's separate headless browser supplies independent watcher/churn
 // accounts, leaving only the sharer and moving pattern on the captured output.
-import { chromium, expect, test, type Browser, type Page } from '@playwright/test';
+import { chromium, expect, test, type Browser, type Locator, type Page, type TestInfo } from '@playwright/test';
+import { writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 
@@ -82,25 +83,56 @@ export function launchSharer(userData?: string): ReturnType<typeof launch> {
   });
 }
 
+export async function stopSharer(app: ReturnType<typeof launch>, info: TestInfo, cdp?: Browser): Promise<void> {
+  const { pid, exitCode, signalCode } = app.child;
+  const pages = cdp?.contexts().flatMap((context) => context.pages()).filter((page) => !page.isClosed());
+  const before = { pid, exitCode, signalCode, cdpConnected: cdp?.isConnected(), openPages: pages?.length };
+  try {
+    await cdp?.close();
+  } finally {
+    await app.stop();
+    const after = await app.exited;
+    // stop drains both streams before the log is written to the artifact directory.
+    await writeFile(info.outputPath('desktop-output.log'),
+      `Before teardown: ${JSON.stringify(before)}\nAfter teardown: ${JSON.stringify(after)}\n\n${app.output()}`);
+  }
+}
+
+const clickControl = (control: Locator): Promise<void> => control.click();
+
+// Playwright pointer clicks wait for animation frames to prove stability.
+// Headless Wayland can stall that check even when the control is ready. A
+// keyboard press still gives the app real user activation for screen capture.
+export async function activateDesktopControl(control: Locator, key: 'Enter' | 'Space' = 'Enter'): Promise<void> {
+  await expect(control).toBeVisible();
+  await expect(control).toBeEnabled();
+  await control.press(key, { timeout: 5_000 });
+}
+
 export async function desktopSignIn(cdp: Browser, server: Disposable): Promise<Page> {
   const picker = await livePage(cdp);
-  await picker.getByLabel('Server address').fill(server.origin);
-  await picker.getByRole('button', { name: 'Continue' }).click();
+  await picker.getByLabel('Server address').fill(server.origin, { timeout: 5_000 });
+  try {
+    await activateDesktopControl(picker.getByRole('button', { name: 'Continue' }));
+  } catch (error) {
+    // Continue switches profiles and can destroy the picker during the press.
+    if (!picker.isClosed() || !cdp.isConnected()) throw error;
+  }
   const page = await livePage(cdp, picker);
-  await signIn(page, server.member);
+  await signIn(page, server.member, activateDesktopControl);
   return page;
 }
 
-export async function signIn(page: Page, member: Pick<Disposable['member'], 'name' | 'password'>): Promise<void> {
+export async function signIn(page: Page, member: Pick<Disposable['member'], 'name' | 'password'>, submit = clickControl): Promise<void> {
   await page.getByLabel('Name', { exact: true }).fill(member.name);
   await fillSecret(page.getByLabel('Password', { exact: true }), member.password, 'the voice test password');
-  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await submit(page.getByRole('button', { name: 'Sign in', exact: true }));
   await expect(page.getByRole('heading', { name: 'general', exact: true })).toBeVisible();
 }
 
-export async function showVoice(page: Page): Promise<void> {
+export async function showVoice(page: Page, activate = clickControl): Promise<void> {
   if (await voice(page).isVisible()) return;
-  await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Voice', exact: true }).click();
+  await activate(page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Voice', exact: true }));
 }
 
 export async function joinBrowserVoice(page: Page, mode: 'Watch only' | 'Join voice'): Promise<void> {
