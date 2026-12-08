@@ -100,7 +100,8 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
 
         // The keys are the computer's: the adoption ran first, with the key
         // directory as its configuration directory, and the session's helper
-        // was told the same directory.
+        // was told that directory's per-session snapshot, which the mute
+        // watcher reads too (one set of keys for the whole session).
         const runs = files.reported();
         const argvs = runs.filter((r) => r['t'] === 'argv').map((r) => r['argv'] as string[]);
         const adoption = argvs.findIndex((a) => a[0] === 'config' && a[1] === 'adopt-keys');
@@ -111,7 +112,7 @@ test('a join with no talk key says so, and Set talk key opens the setup (#2632)'
         expect(argvs[adoption]?.[3]?.startsWith(`${userData}/`)).toBe(true);
         const at = argvs[managed]?.indexOf('--keys-dir') ?? -1;
         expect(at).toBeGreaterThan(0);
-        expect(argvs[managed]?.[at + 1]).toBe(userData);
+        expect(argvs[managed]?.[at + 1]).toBe(join(userData, '.voice-session-keys'));
       } finally {
         await browser.close();
       }
