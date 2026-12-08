@@ -328,6 +328,183 @@ fn config_sets_and_unsets_the_key_device_and_bindings_quietly() {
     assert!(!stderr.contains("275"), "{stderr}");
 }
 
+/// #2632, at the process: the desktop app's two hidden commands print nothing when they
+/// work, and when they refuse, one line that holds no key, no device and no value: what
+/// `adopt-keys` reads may hold a person's keys, so its refusal is fixed words.
+#[test]
+fn the_desktops_key_commands_are_quiet_and_their_refusals_repeat_no_key_or_device() {
+    use std::os::unix::fs::PermissionsExt;
+
+    const DEVICE: &str = "/dev/input/by-id/usb-FAKE_Keyboard-event-kbd";
+    let private = tempfile::tempdir().unwrap();
+    let computer = private.path().join("computer");
+    let (first, second) = (private.path().join("a"), private.path().join("b"));
+    for dir in [&computer, &first, &second] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let config = |args: &[&str]| {
+        run(conch_voice(private.path())
+            .env("CONCH_CONFIG_DIR", &computer)
+            .arg("config")
+            .args(args))
+    };
+    let from = |dirs: &[&Path]| {
+        let mut args = vec!["adopt-keys".to_owned()];
+        for dir in dirs {
+            args.extend(["--from".to_owned(), dir.to_str().unwrap().to_owned()]);
+        }
+        args
+    };
+    let adopt = |dirs: &[&Path]| {
+        let args = from(dirs);
+        config(&args.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+
+    // A refused source is quiet, and a later complete profile can still be adopted.
+    write_voice_toml(
+        &first.join("voice.toml"),
+        &format!("[keys]\ndevice = \"{DEVICE}\"\ntalk = \"KEY_FAKE_SECRET\"\n"),
+    );
+    write_voice_toml(
+        &second.join("voice.toml"),
+        &format!("[keys]\ndevice = \"{DEVICE}\"\ntalk = \"KEY_RIGHTCTRL\"\n"),
+    );
+    let (code, stdout, stderr) = adopt(&[&first]);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "", ""));
+    assert!(!computer.join("voice.toml").exists());
+
+    // The first profile with keys is adopted, quietly; and only once.
+    let (code, stdout, stderr) = adopt(&[&first, &second]);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "", ""));
+    let adopted = format!("[keys]\ndevice = \"{DEVICE}\"\ntalk = \"97\"\n");
+    assert_eq!(
+        std::fs::read_to_string(computer.join("voice.toml")).unwrap(),
+        adopted
+    );
+    let (code, stdout, stderr) = adopt(&[&first]);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "", ""));
+    assert_eq!(
+        std::fs::read_to_string(computer.join("voice.toml")).unwrap(),
+        adopted
+    );
+
+    // The talk key and its device, saved together and quietly.
+    let (code, stdout, stderr) = config(&["set-talk-binding", "--", DEVICE, "58"]);
+    assert_eq!((code, stdout.as_str(), stderr.as_str()), (Some(0), "", ""));
+    assert_eq!(
+        std::fs::read_to_string(computer.join("voice.toml")).unwrap(),
+        adopted.replace("97", "58")
+    );
+    // A value that does not fit: a mistake on the command line, and not repeated.
+    for (device, value) in [(DEVICE, "FAKE_NOT_A_KEY"), ("/tmp/FAKE-event-kbd", "58")] {
+        let (code, stdout, stderr) = config(&["set-talk-binding", "--", device, value]);
+        assert_eq!((code, stdout.as_str()), (Some(2), ""));
+        assert!(stderr.contains("a Linux talk binding needs"), "{stderr}");
+        assert!(!stderr.contains("FAKE"), "{stderr}");
+    }
+    // A file it does not edit: one line, with neither the device nor the key in it.
+    write_voice_toml(
+        &computer.join("voice.toml"),
+        &format!("[keys]\ndevice = \"{DEVICE}\"\ntalk = \"KEY_FAKE_SECRET\"\n"),
+    );
+    let (code, stdout, stderr) = config(&["set-talk-binding", "--", DEVICE, "58"]);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""));
+    assert_eq!(
+        stderr,
+        "conch-voice: config set-talk-binding: could not save the talk binding\n"
+    );
+}
+
+#[test]
+fn rejected_key_directory_arguments_are_printed_in_fixed_words() {
+    let private = tempfile::tempdir().unwrap();
+    for args in [
+        &["managed", "--keys-dir", "relative/PRIVATE_KEYS_DIR"][..],
+        &["managed", "--keys-dir=relative/PRIVATE_KEYS_DIR"],
+        &[
+            "config",
+            "adopt-keys",
+            "--from",
+            "relative/PRIVATE_KEYS_DIR",
+        ],
+        &["config", "adopt-keys", "--from=relative/PRIVATE_KEYS_DIR"],
+    ] {
+        let (code, stdout, stderr) = run(conch_voice(private.path()).args(args));
+        let expected = if args[0] == "managed" {
+            "error: invalid arguments for --keys-dir; expected an absolute path for a managed helper\n"
+        } else {
+            "error: config adopt-keys expects absolute paths for --from\n"
+        };
+        assert_eq!(
+            (code, stdout.as_str(), stderr.as_str()),
+            (Some(2), "", expected)
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_managed_start_prints_no_key_values_or_paths() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let private = tempfile::tempdir().unwrap();
+    let shared = private.path().join("private-keys-dir");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o700)).unwrap();
+    write_voice_toml(
+        &shared.join("voice.toml"),
+        "[keys]\ndevice = \"/dev/input/private-keyboard\"\ntalk = \"KEY_FAKE_SECRET\"\n",
+    );
+    let mut child = Reaped::spawn(
+        Command::new("sh")
+            .args([
+                "-c",
+                "exec 3>&1; exec \"$@\"",
+                "conch-voice-test",
+                BIN,
+                "managed",
+                "--keys-dir",
+            ])
+            .arg(&shared)
+            .args(NO_DEVICES)
+            .env_clear()
+            .env("CONCH_CONFIG_DIR", private.path())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    )
+    .unwrap();
+    let stdin = child.stdin.as_mut().unwrap();
+    writeln!(
+        stdin,
+        "{}",
+        serde_json::json!({
+            "schema": "conch.voice_control.v1", "kind": "start", "id": 1,
+            "server": "http://127.0.0.1:9", "channel": "ops", "principal_id": 7,
+            "credential": "stored", "muted": false, "deafened": false,
+        })
+    )
+    .unwrap();
+    let mut events = String::new();
+    child
+        .stdout
+        .take()
+        .unwrap()
+        .read_to_string(&mut events)
+        .unwrap();
+    assert!(events.contains("\"reason\":\"bad_config\""), "{events}");
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+    assert_eq!(stderr, "conch-voice: voice configuration was refused\n");
+}
+
 #[test]
 fn conch_config_dir_moves_voice_toml_and_a_relative_one_is_refused_by_name() {
     let private = tempfile::tempdir().unwrap();

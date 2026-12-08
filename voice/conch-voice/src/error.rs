@@ -92,6 +92,20 @@ pub enum Error {
         path: PathBuf,
     },
 
+    /// The computer's `voice.toml` could not be read or written during adoption.
+    #[error(
+        "config adopt-keys: no keys were adopted: a voice.toml was refused or could not be written"
+    )]
+    KeysNotAdopted,
+
+    /// A Talk binding save failed. Its underlying error may contain paths or key values.
+    #[error("config set-talk-binding: could not save the talk binding")]
+    TalkBindingNotSaved,
+
+    /// Desktop voice configuration was refused. The underlying error stays private.
+    #[error("voice configuration was refused")]
+    PrivateConfig,
+
     /// The login, the server address, or an answer of `conchd` that no retry can change.
     #[error(transparent)]
     Api(#[from] conch_voice_api::Error),

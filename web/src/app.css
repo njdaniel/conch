@@ -3476,6 +3476,25 @@ label {
   text-decoration-thickness: 2px;
 }
 
+/* Push-to-talk that cannot work (issue #2632): its own full-width line in the
+   notes, in the warning colour, followed by the button that opens the key
+   setup. The line is a live region that stays in the page; empty, it takes
+   no room. */
+.voice-notes > .talk-key-status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text);
+}
+
+.voice-notes > .talk-key-status:not(:empty) {
+  padding: var(--s1) var(--s2);
+  border-left: 3px solid var(--warn);
+}
+
+.voice-notes > .talk-key-status:empty {
+  padding: 0;
+}
+
 /* The full share notes, under Voice options. */
 .voice-about {
   flex-basis: 100%;
@@ -7078,6 +7097,15 @@ button.link {
 .admin-approvals {
   display: grid;
   gap: var(--s2);
+}
+
+/* The commands that install a talk-key rule (issue #2632): one per line,
+   wrapping rather than scrolling off a narrow window. */
+.talk-rule-commands {
+  margin: 0;
+  padding: var(--s1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* The talk-key setup (issue #1382). */

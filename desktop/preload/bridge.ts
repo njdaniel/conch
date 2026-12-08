@@ -438,6 +438,9 @@ export function createBridge(
     uploadFile: call('uploadFile'),
     downloadFile: call('downloadFile'),
     saveFile: call('saveFile'),
+    avatarBytes: call('avatarBytes'),
+    putAvatar: call('putAvatar'),
+    deleteAvatar: call('deleteAvatar'),
     // Desktop notifications (issue #1590): no native event object crosses.
     notify: call('notify'),
     notifyClose: call('notifyClose'),

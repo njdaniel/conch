@@ -14,6 +14,7 @@ import type { CreateInviteRequestV2, RedeemInviteGuestRequestV1, RedeemInviteReq
 import type { CreateCredentialRequestV1 } from '../../schema/credential';
 import type { CreateDeviceLinkRequestV1, CreateSignInLinkRequestV1, RedeemSignInLinkRequestV1 } from '../../schema/signin';
 import type { RedeemRecoveryCodeRequestV1 } from '../../schema/generated';
+import { AVATAR_MEDIA_TYPE, MAX_AVATAR_UPLOAD_BYTES } from '../../schema/principal';
 import { DESKTOP_UNAVAILABLE, DESKTOP_UPLOAD_MAX_BYTES } from '../../appLimit';
 import { operations, type Call, type OperationId } from '../operations';
 import type { HttpTransport } from '../types';
@@ -238,6 +239,11 @@ export const http: HttpTransport = {
       if (ended === 'unsent') return noAnswer();
       return ended === 'ended' ? jsonResponse(204, undefined) : jsonResponse(502, { code: 'unconfirmed', message: 'The server did not confirm.' });
     }
+    if (call.op === 'deleteAvatar') {
+      const id = call.params?.['id'];
+      if (typeof id !== 'number' || b.deleteAvatar === undefined) return unavailable();
+      return fromReply(await withSignal(b.deleteAvatar(id), signal));
+    }
     // The writes that replace the credential they are sent with go to main's
     // one function for them: it sends the write, keeps the new bearer and
     // answers the account, so the answer's token is the stand-in again.
@@ -278,6 +284,16 @@ export const http: HttpTransport = {
   async upload(call, _token, mediaType, bytes, signal) {
     refusePreview(call);
     const b = await need();
+    if (call.op === 'putAvatar') {
+      const id = call.params?.['id'];
+      if (typeof id !== 'number' || b.putAvatar === undefined) return unavailable();
+      signal.throwIfAborted();
+      if (bytes.size > MAX_AVATAR_UPLOAD_BYTES) {
+        return jsonResponse(413, { code: 'file_too_large', message: 'The picture is too large' });
+      }
+      const data = await withSignal(toBase64(bytes), signal);
+      return fromReply(await withSignal(b.putAvatar(id, data), signal));
+    }
     const channel = call.params?.['channel'];
     const conversation = call.params?.['conversation'];
     const filename = filenameOf(call);
@@ -301,6 +317,15 @@ export const http: HttpTransport = {
     const b = await need();
     signal?.throwIfAborted();
     const id = call.params?.['id'];
+    if (call.op === 'avatarBytes') {
+      const v = new URLSearchParams(call.query).get('v');
+      if (typeof id !== 'number' || v === null || b.avatarBytes === undefined) return unavailable();
+      const reply = await withSignal(b.avatarBytes(id, v), signal);
+      if (reply.kind !== 'bytes') return fromReply(reply);
+      const headers = new Headers({ 'Content-Type': AVATAR_MEDIA_TYPE });
+      if (reply.etag !== undefined) headers.set('ETag', reply.etag);
+      return new Response(fromBase64(reply.data), { headers });
+    }
     const conversation = call.params?.['conversation'];
     const file = call.params?.['file'];
     const target = call.op === 'fileBytes' && typeof id === 'number' ? id

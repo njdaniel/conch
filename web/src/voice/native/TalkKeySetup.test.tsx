@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { platform } from '../../platform';
 import type { NativeVoiceView, VoiceKeyDevice, VoiceKeyDevicesResult, VoiceTalkBindingResult } from '../../platform/desktop/bridge';
 import type { NativeVoice } from '../../platform/types';
-import { cantUse, failedWords, TalkKeySetup, takeEffect } from './TalkKeySetup';
+import { cantUse, everyServer, failedWords, noWindowFallback, perBootWarning, TalkKeySetup, takeEffect } from './TalkKeySetup';
 
 const rlo = String.fromCharCode(0x202e);
 const kbd: VoiceKeyDevice = { id: 'k1', name: `Keyboard ${rlo}evil`, kind: 'keyboard', readable: true };
@@ -94,6 +94,35 @@ describe('TalkKeySetup', () => {
     await screen.findByText('Copied the rule.');
     // An unreadable device cannot be chosen.
     expect(screen.queryByRole('radio', { name: /Locked board/ })).toBeNull();
+  });
+
+  it('shows the exact install commands and the per-boot setfacl warning, and says there is no in-window fallback (issue #2632)', async () => {
+    const commands = ["printf '\\n%s\\n' 'RULE' | sudo tee -a /etc/udev/rules.d/70-conch.rules", 'sudo udevadm control --reload', 'sudo udevadm trigger --subsystem-match=input --action=change'];
+    const withCommands: VoiceKeyDevice = { ...locked, rule: { file: '/etc/udev/rules.d/70-conch.rules', line: 'RULE', reload: ['sudo udevadm control --reload'], commands } };
+    const copyText = vi.spyOn(platform.services, 'copyText').mockResolvedValue(undefined);
+    await open(fake({ ok: true, devices: [withCommands], disclosure }));
+    press('CapsLock');
+    fireEvent.click(screen.getByText('Device access instructions'));
+    expect(screen.getByText(perBootWarning)).toBeTruthy();
+    expect(screen.getByText(noWindowFallback, { exact: false })).toBeTruthy();
+    expect(screen.getByText(everyServer)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy commands' }));
+    expect(copyText).toHaveBeenCalledWith(`${commands.join('\n')}\n`);
+  });
+
+  // The rule installed while the setup is open (issue #2632): Check again
+  // reads the list anew, the key pressed before is kept, and Save opens.
+  it('after the grant, Check again keeps the key and lets it be saved', async () => {
+    const f = fake({ ok: true, devices: [locked], disclosure });
+    await open(f);
+    press('CapsLock');
+    expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true);
+    f.keyDevices.mockResolvedValue({ ok: true, devices: [{ ...locked, id: 'k9', readable: true }], disclosure });
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false); });
+    expect(screen.queryByText(/Conch needs access to a keyboard/)).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ deviceId: 'k9', code: 58 }); });
   });
 
   it('Check again lists afresh', async () => {
@@ -194,7 +223,7 @@ describe('TalkKeySetup', () => {
     await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'Save' })); await Promise.resolve(); });
     await waitFor(() => { expect(f.saveTalkBinding).toHaveBeenCalledWith({ deviceId: 'k1', code: 58 }); });
     expect(await screen.findByText(new RegExp(`hold Caps Lock to talk. ${takeEffect}`))).toBeTruthy();
-    expect(f.onSaved).toHaveBeenCalledWith('Caps Lock');
+    expect(f.onSaved).toHaveBeenCalledWith('Caps Lock', true);
   });
 
   it('does not mention joining when not joined', async () => {

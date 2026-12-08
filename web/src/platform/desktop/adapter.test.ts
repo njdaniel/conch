@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DESKTOP_UNAVAILABLE, DESKTOP_UPLOAD_MAX_BYTES } from '../../appLimit';
-import { errorV0, loginResponseV1, passwordUpdatedResponseV1, whoAmIResponseV1 } from '../../schema/generated';
-import { call, previewCall } from '../operations';
+import { AVATAR_MEDIA_TYPE, errorV0, loginResponseV1, MAX_AVATAR_UPLOAD_BYTES, passwordUpdatedResponseV1, whoAmIResponseV1 } from '../../schema/generated';
+import { call, previewCall, queryOf } from '../operations';
 import type { BridgeReply, BridgeRequest, ConchDesktopBridge, ReplaceCredentialRequest, SignInOutcome } from './bridge';
 import { credentials, isSessionToken, STAND_IN } from './credentials';
 import { http } from './http';
@@ -189,6 +189,52 @@ describe('the desktop transport: a call of the table is a call of the bridge', (
     install(fakeBridge({ downloadFile: () => Promise.resolve({ kind: 'reply', status: 404, body: { code: 'file_not_found', message: 'no' } }) }));
     expect((await http.download(call('fileBytes', { id: 1 }), STAND_IN)).status).toBe(404);
     await expect(http.download(call('whoami'), STAND_IN)).rejects.toBeInstanceOf(TypeError);
+  });
+
+  it('routes avatar bytes and writes through dedicated bridge calls without a token', async () => {
+    const v = 'a'.repeat(64);
+    const etag = `"${'b'.repeat(64)}"`;
+    const avatarBytes = vi.fn(() => Promise.resolve({ kind: 'bytes' as const, data: 'AQID', etag }));
+    const putAvatar = vi.fn((): Promise<BridgeReply> => Promise.resolve({ kind: 'reply', status: 200, body: { sha256: v } }));
+    const deleteAvatar = vi.fn((): Promise<BridgeReply> => Promise.resolve({ kind: 'reply', status: 204 }));
+    install(fakeBridge({ avatarBytes, putAvatar, deleteAvatar }));
+    const token = 'canary-token-123';
+    const signal = new AbortController().signal;
+    const bytes = new Uint8Array([1, 2, 3]);
+
+    const got = await http.download(call('avatarBytes', { id: 7 }, queryOf({ v })), token, signal);
+    expect(got.headers.get('Content-Type')).toBe(AVATAR_MEDIA_TYPE);
+    expect(got.headers.get('ETag')).toBe(etag);
+    expect(new Uint8Array(await got.arrayBuffer())).toEqual(bytes);
+    expect(avatarBytes).toHaveBeenCalledExactlyOnceWith(7, v);
+    const saved = await http.upload(call('putAvatar', { id: 7 }), token, AVATAR_MEDIA_TYPE, new Blob([bytes]), signal);
+    expect(await saved.json()).toEqual({ sha256: v });
+    expect(putAvatar).toHaveBeenCalledExactlyOnceWith(7, 'AQID');
+    expect((await http.send(call('deleteAvatar', { id: 7 }), token, { keepalive: false, signal })).status).toBe(204);
+    expect(deleteAvatar).toHaveBeenCalledExactlyOnceWith(7);
+  });
+
+  it('reports absent avatar methods as unavailable on an older bridge', async () => {
+    install(fakeBridge({}));
+    const signal = new AbortController().signal;
+    const id = 7;
+    const v = 'a'.repeat(64);
+    expect((await http.download(call('avatarBytes', { id }, queryOf({ v })), STAND_IN, signal)).status).toBe(501);
+    expect((await http.upload(call('putAvatar', { id }), STAND_IN, AVATAR_MEDIA_TYPE, new Blob(), signal)).status).toBe(501);
+    expect((await http.send(call('deleteAvatar', { id }), STAND_IN, { keepalive: false, signal })).status).toBe(501);
+  });
+
+  it('rejects an oversized avatar before reading the Blob or calling main', async () => {
+    const putAvatar = vi.fn((): Promise<BridgeReply> => Promise.resolve({ kind: 'none' }));
+    install(fakeBridge({ putAvatar }));
+    const bytes = new Blob();
+    Object.defineProperty(bytes, 'size', { value: MAX_AVATAR_UPLOAD_BYTES + 1 });
+    const read = vi.spyOn(bytes, 'arrayBuffer');
+    const response = await http.upload(call('putAvatar', { id: 7 }), STAND_IN, AVATAR_MEDIA_TYPE, bytes, new AbortController().signal);
+    expect(response.status).toBe(413);
+    expect(await response.json()).toMatchObject({ code: 'file_too_large' });
+    expect(read).not.toHaveBeenCalled();
+    expect(putAvatar).not.toHaveBeenCalled();
   });
 
   it('uploads and downloads DM attachments through the bridge with their conversation IDs', async () => {
