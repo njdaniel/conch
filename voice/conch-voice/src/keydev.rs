@@ -707,7 +707,7 @@ pub fn spawn(
         .spawn(move || {
             #[cfg(target_os = "linux")]
             if rule == DeviceRule::EventDevice {
-                use crate::keys_x11::{self, Connector as _, XConnector};
+                use crate::keys_x11::{self, XConnector};
                 // The probe opens the device and closes it at once, reading nothing.
                 let probe = open(&device, rule).map(drop);
                 let (chosen, line) = choose(probe, || {
@@ -716,7 +716,7 @@ pub fn spawn(
                     // without a connection (#2657 review).
                     let mut connector = XConnector::new(target)
                         .ok_or("DISPLAY does not name a local display (:N or unix:N)")?;
-                    let first = connector.connect().map_err(|problem| problem.to_string())?;
+                    let first = connector.open().map_err(|error| error.to_string())?;
                     Ok((connector, first))
                 });
                 // The one line about the source, at the level the helper writes by default,

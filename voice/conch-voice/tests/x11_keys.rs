@@ -321,3 +321,92 @@ async fn managed_with_an_unopenable_device_and_a_display_talks_through_xwayland(
     rig.close();
     assert_eq!(rig.exit_code().await, 0);
 }
+
+/// An X server of the test's own, started with `-auth`, so that it refuses a client without
+/// the cookie; killed when dropped.
+struct CookieServer {
+    child: std::process::Child,
+    number: String,
+}
+
+impl CookieServer {
+    /// Starts `Xvfb` on a display it picks (`-displayfd 1`: it writes the number to its
+    /// standard output once it accepts connections), with `authority` as its cookies.
+    fn start(authority: &std::path::Path) -> Self {
+        let mut child = std::process::Command::new("Xvfb")
+            .args(["-displayfd", "1", "-nolisten", "tcp", "-auth"])
+            .arg(authority)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("Xvfb runs where CONCH_TEST_X11_DISPLAY is set");
+        let stdout = child.stdout.take().unwrap();
+        let (said, number) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut line = String::new();
+            let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut line);
+            let _ = said.send(line.trim().to_owned());
+        });
+        let number = number.recv_timeout(Duration::from_secs(20));
+        let mut server = Self {
+            child,
+            number: String::new(),
+        };
+        server.number = number.expect("Xvfb said its display number");
+        assert!(
+            !server.number.is_empty() && server.number.bytes().all(|b| b.is_ascii_digit()),
+            "Xvfb's display number"
+        );
+        server
+    }
+}
+
+impl Drop for CookieServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// An authority file of one wildcard `MIT-MAGIC-COOKIE-1` entry (any host, any display).
+fn authority_file(path: &std::path::Path, cookie: &[u8]) {
+    let mut bytes = 65535u16.to_be_bytes().to_vec();
+    for field in [&b""[..], b"", b"MIT-MAGIC-COOKIE-1", cookie] {
+        bytes.extend(u16::try_from(field.len()).unwrap().to_be_bytes());
+        bytes.extend(field);
+    }
+    std::fs::write(path, bytes).unwrap();
+}
+
+/// #2657 review: against a server that requires a cookie, the helper connects with the one
+/// in its authority file, and is refused with none or the wrong one.
+#[tokio::test]
+async fn a_server_that_requires_a_cookie_is_reached_with_the_authority_files() {
+    if display().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let right = dir.path().join("right");
+    let wrong = dir.path().join("wrong");
+    authority_file(&right, b"fake-cookie-0123");
+    authority_file(&wrong, b"fake-cookie-9999");
+    let server = CookieServer::start(&right);
+    let open = |authority: Option<PathBuf>| {
+        let target = X11Target {
+            display: format!(":{}", server.number).into(),
+            authority,
+        };
+        conch_voice::keys_x11::XConnector::new(&target)
+            .unwrap()
+            .open()
+            .is_ok()
+    };
+    assert!(open(Some(right.clone())), "the right cookie is let in");
+    assert!(!open(None), "no cookie is refused");
+    assert!(!open(Some(wrong)), "the wrong cookie is refused");
+    assert!(
+        !open(Some(dir.path().join("missing"))),
+        "a missing file is no cookie"
+    );
+}

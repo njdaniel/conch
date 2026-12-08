@@ -978,7 +978,8 @@ pub struct Environment {
     /// opened (Linux, issue #2657; `keys_x11`). An empty value is no value.
     pub display: Option<OsString>,
     /// `XAUTHORITY`: the X authority file, if not `~/.Xauthority` (with `DISPLAY`, Linux's
-    /// XWayland key source only). An empty value is no value.
+    /// XWayland key source only). Set and empty means no authority file, as x11rb and libXau
+    /// read it; only unset falls back to `~/.Xauthority`.
     pub xauthority: Option<OsString>,
     /// `CONCH_SERVER`.
     pub server: Option<String>,
@@ -1001,7 +1002,7 @@ impl Environment {
             home: std::env::var_os("HOME"),
             appdata: std::env::var_os("APPDATA"),
             display: std::env::var_os("DISPLAY").filter(|value| !value.is_empty()),
-            xauthority: std::env::var_os("XAUTHORITY").filter(|value| !value.is_empty()),
+            xauthority: std::env::var_os("XAUTHORITY"),
             server: text(SERVER_ENV),
             token: text(TOKEN_ENV).map(Secret::new),
             conch_voice_attach: None,
@@ -1009,16 +1010,20 @@ impl Environment {
     }
 
     /// Where Linux's XWayland key source connects, if `DISPLAY` is set: that display, and the
-    /// authority file x11rb and Xlib would use (`XAUTHORITY`, else `$HOME/.Xauthority`).
+    /// authority file x11rb and libXau would use (`XAUTHORITY`; none if it is set and empty;
+    /// `$HOME/.Xauthority` if it is unset).
     #[must_use]
     pub fn x11_target(&self) -> Option<crate::keydev::X11Target> {
         Some(crate::keydev::X11Target {
             display: self.display.clone()?,
-            authority: self.xauthority.clone().map(PathBuf::from).or_else(|| {
-                self.home
+            authority: match &self.xauthority {
+                Some(path) if path.is_empty() => None,
+                Some(path) => Some(PathBuf::from(path)),
+                None => self
+                    .home
                     .as_ref()
-                    .map(|home| Path::new(home).join(".Xauthority"))
-            }),
+                    .map(|home| Path::new(home).join(".Xauthority")),
+            },
         })
     }
 
@@ -1415,6 +1420,44 @@ mod windows_config_tests {
         permissions.set_readonly(true);
         std::fs::set_permissions(&path, permissions).unwrap();
         assert_eq!(read_config(&path).unwrap(), want);
+    }
+
+    /// #2657 review: `XAUTHORITY` set and empty is no authority file, as x11rb and libXau
+    /// read it; only an unset one falls back to the home directory's.
+    #[test]
+    fn the_x11_authority_file_is_xauthority_none_if_empty_else_homes() {
+        let base = Environment {
+            display: Some(":1".into()),
+            home: Some("/home/someone".into()),
+            ..Environment::default()
+        };
+        let authority = |xauthority: Option<&str>| {
+            Environment {
+                xauthority: xauthority.map(Into::into),
+                ..base.clone()
+            }
+            .x11_target()
+            .unwrap()
+            .authority
+        };
+        assert_eq!(
+            authority(Some("/run/user/1000/xauth_abc")),
+            Some(PathBuf::from("/run/user/1000/xauth_abc"))
+        );
+        assert_eq!(authority(Some("")), None);
+        assert_eq!(
+            authority(None),
+            Some(PathBuf::from("/home/someone/.Xauthority"))
+        );
+        // No display, no target.
+        assert!(
+            Environment {
+                display: None,
+                ..base
+            }
+            .x11_target()
+            .is_none()
+        );
     }
 
     #[test]
