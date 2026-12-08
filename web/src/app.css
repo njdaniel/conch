@@ -5136,7 +5136,7 @@ button.link {
 
   .desktop-app-banner {
     gap: var(--s2);
-    padding-inline: var(--s2);
+    padding: 0 var(--s2);
   }
 
   .desktop-app-download,
@@ -6051,6 +6051,43 @@ button.link {
 #root:has(> .desktop-bar) > .lobby:not(.phone) {
   flex: 1 0 auto;
   min-height: 0;
+}
+
+@media (min-height: 561px) {
+  /* Give the lobby the space left by any notice or shell strip. Its first
+     grid row shares that space with the conversation and voice dock, so the
+     desktop app banner takes room within the viewport as it wraps. */
+  #root:has(> .lobby .desktop-app-banner) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  #root:has(> .lobby.phone .desktop-app-banner) {
+    height: var(--app-height, 100dvh);
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > :is(.desktop-bar, .update-notice) {
+    flex: none;
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > .lobby {
+    flex: 1 0 0;
+    height: auto;
+    min-height: 0;
+  }
+
+  /* Keep the conversation and stage's content minimum. The dock scrolls
+     inside its own row when room runs short. If even its minimum cannot fit,
+     the grid can extend down the document, with the composer above the dock. */
+  #root > .lobby:not(.phone):has(.desktop-app-banner) {
+    grid-template-rows: max-content minmax(min-content, 1fr) auto;
+  }
+
+  #root > .lobby:not(.phone):has(.desktop-app-banner) > .dock:has(.voice-controls) {
+    min-height: 2.75rem;
+  }
 }
 
 /* While watching (not compact), the centre column is a flexed column in place
