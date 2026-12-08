@@ -1497,6 +1497,9 @@ func MigrationNames() []string {
 // Store is the embedded SQLite database. It is safe for concurrent use.
 type Store struct {
 	db *sql.DB
+	// avatarAttemptSlot serializes avatar attempt counts and refusal audits
+	// before they acquire a database connection.
+	avatarAttemptSlot chan struct{}
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1580,7 +1583,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
 
-	s := &Store{db: db}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err

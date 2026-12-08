@@ -93,11 +93,13 @@ describe('the operation table', () => {
 
   // The desktop renderer may not invoke these (an answer that holds a
   // credential, a socket ticket, or the person's own voice grant). The browser
-  // holds them itself and is unaffected. A change to this list is a decision.
+  // holds them itself and is unaffected. Avatar operations wait for desktop
+  // support for avatar upload and download. A change to this list is a decision.
   it('pins what the desktop renderer cannot invoke', () => {
     const blocked = entries.filter(([, entry]) => !entry.renderer).map(([id]) => id).sort();
     expect(blocked).toEqual(
       [
+        'avatarBytes',
         'changePassword',
         'convertGuest',
         'createHook',
@@ -105,12 +107,14 @@ describe('the operation table', () => {
         'createPrincipalCredential',
         'createPrincipalSignInLink',
         'createSignInLink',
+        'deleteAvatar',
         'issueRecoveryResetLink',
         'joinAccount',
         'joinGuest',
         'login',
         'loginTotp',
         'privateCallSession',
+        'putAvatar',
         'reauth',
         'redeemInvite',
         'redeemInviteGuest',

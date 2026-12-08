@@ -76,6 +76,13 @@ export const ECHO_ARGS: readonly string[] = ['--echo-cancellation-default'];
 // Every option a start carries, the ceiling last.
 export const HELPER_ARGS: readonly string[] = [...SHARE_AUDIO_ARGS, ...MUTE_OWNER_ARGS, ...ECHO_ARGS, ...CEILING_ARGS];
 
+// The keys are the computer's (issue #2632): each start names the directory
+// whose voice.toml holds the session's snapshot of `[keys]`.
+// The helper reads the snapshot in place of the profile's own bindings. A
+// profile with no voice.toml of its own, a server just added, has the talk
+// key all the same. The TUI and `join` pass nothing and read their own.
+export const KEYS_DIR_ARGS: readonly string[] = ['--keys-dir'];
+
 // The part of the Supervisor this service uses; a test stands in for it.
 export interface VoiceSupervisor {
   readonly state: VoiceState;
@@ -107,9 +114,14 @@ export interface ShareSoundSource {
 export interface VoiceIdentity {
   // Names conch/<profile-id> in the runtime directory.
   readonly profileId: string;
-  // The profile's own directory (CONCH_CONFIG_DIR): voice.toml and key
-  // bindings never cross accounts.
+  // The profile's own directory (CONCH_CONFIG_DIR): its voice.toml (the
+  // devices and the talk mode) never crosses accounts.
   readonly configDir: string;
+  // The computer's key directory (issue #2632): the one voice.toml whose
+  // [keys] every voice session snapshots and every key save writes.
+  // The keys belong to the keyboard, not to a server, so a
+  // profile added later has them from its first join.
+  readonly keysDir: string;
   // The verified principal the profile is bound to.
   readonly principalId: number;
   // The credential and the canonical origin, read at join time only.
@@ -121,10 +133,10 @@ export interface VoiceIdentity {
 export interface VoiceServiceDeps {
   readonly supervisor: VoiceSupervisor;
   // The helper's one-shot runs: the device list and a save (issue #1378).
-  readonly oneShot: Pick<OneShot, 'devices' | 'save' | 'saveMuteBinding' | 'cancel'>;
+  readonly oneShot: Pick<OneShot, 'devices' | 'save' | 'saveMuteBinding' | 'saveTalkBinding' | 'cancel'>;
   // The identity in force, or null (no profile, signed out, no private data
   // directory).
-  readonly identity: () => Promise<VoiceIdentity | null>;
+  readonly identity: (current: () => boolean) => Promise<VoiceIdentity | null>;
   readonly log: MainLog;
   // Test seams for the key-device listing (issue #1381).
   readonly keyDevices?: KeyDeviceDeps;
@@ -144,6 +156,7 @@ export interface VoiceServiceDeps {
   readonly muteKey?: {
     // Suspend or unavailable lock observation permits only muting by key.
     readonly blocked: () => boolean;
+    readonly snapshot: (keysDir: string) => { readonly dir: string; readonly release: () => void };
     readonly watch: (configDir: string, onPress: () => void) => () => void;
   };
 }
@@ -377,17 +390,24 @@ export class VoiceService {
     this.stopMuteKey = undefined;
   }
 
-  private startMuteKeyWatch(configDir: string, epoch: number, generation: number): void {
+  private startMuteKeyWatch(configDir: string, epoch: number, generation: number, release?: () => void): void {
     const muteKey = this.deps.muteKey;
     if (muteKey === undefined) return;
     this.endMuteKeyWatch();
-    this.stopMuteKey = muteKey.watch(configDir, () => {
+    const stop = muteKey.watch(configDir, () => {
       if (epoch !== this.epoch || this.stopMuteKey === undefined) return;
       const view = this.plain();
       if (view.status !== 'running' || view.helper === undefined || view.generation !== generation) return;
       const muted = this.pendingMute?.muted ?? view.helper.muted;
       void this.applyMute(!muted, true).catch(() => { this.deps.log('voice: the mute key command failed', { ring: true }); });
     });
+    this.stopMuteKey = () => {
+      try {
+        stop();
+      } finally {
+        release?.();
+      }
+    };
   }
 
   private onSupervisor(s: VoiceState): void {
@@ -511,7 +531,9 @@ export class VoiceService {
   private async begin(req: Destination, allowed?: () => boolean): Promise<NativeVoiceView> {
     // The read is first, so the busy check and the start below stay together
     // with no wait between them.
+    const epoch = this.epoch;
     const replaced = await this.replaced();
+    if (epoch !== this.epoch) return this.state();
     if (this.running() || (allowed === undefined ? this.switchingCall !== null : !allowed())) {
       this.deps.log('voice: join refused: busy');
       return { ...this.state(), problem: 'busy' };
@@ -529,10 +551,13 @@ export class VoiceService {
   private async run(req: Destination, allowed?: () => boolean): Promise<NativeVoiceView> {
     this.joining = true;
     const epoch = this.epoch;
+    const current = () => epoch === this.epoch && allowed?.() !== false;
+    let releaseSnapshot: (() => void) | undefined;
     try {
-      const identity = await this.deps.identity();
+      const identity = await this.deps.identity(current);
       const credential = identity?.credential() ?? null;
       if (allowed?.() === false) return this.state();
+      if (this.deps.updated?.()) return this.updatePending();
       if (identity === null || credential === null || epoch !== this.epoch) return this.noIdentity();
       this.active = identity;
       this.override = null;
@@ -544,6 +569,22 @@ export class VoiceService {
       // A join or retry begun, or still waiting for its identity, when the
       // screen locks starts muted; read now, after the awaits.
       const muted = req.muted || this.deps.locked();
+      let keysDir = identity.keysDir;
+      try {
+        const snapshot = this.deps.muteKey?.snapshot(keysDir);
+        if (snapshot !== undefined) {
+          keysDir = snapshot.dir;
+          releaseSnapshot = () => {
+            try {
+              snapshot.release();
+            } catch {
+              this.deps.log('voice: the session keys snapshot could not be removed', { ring: true });
+            }
+          };
+        }
+      } catch {
+        this.deps.log('voice: the session keys snapshot could not be created, using shared keys directly', { ring: true });
+      }
       try {
         // The token is read here, handed on, and not kept.
         result = await this.deps.supervisor.start({
@@ -555,7 +596,7 @@ export class VoiceService {
           principalId: identity.principalId,
           muted,
           deafened: req.deafened,
-          extraArgs: HELPER_ARGS,
+          extraArgs: [...KEYS_DIR_ARGS, keysDir, ...HELPER_ARGS],
         });
       } catch {
         this.deps.log('voice: the start failed unexpectedly', { ring: true });
@@ -571,7 +612,8 @@ export class VoiceService {
       }
       this.active = null;
       if (result.status === 'running' && this.deps.supervisor.state.status === 'running' && !this.deps.updated?.()) {
-        this.startMuteKeyWatch(identity.configDir, epoch, result.generation);
+        this.startMuteKeyWatch(keysDir, epoch, result.generation, releaseSnapshot);
+        releaseSnapshot = undefined;
       }
       if (result.status === 'unavailable' || result.status === 'idle') {
         this.channel = null;
@@ -579,6 +621,7 @@ export class VoiceService {
       }
       return this.view(result);
     } finally {
+      releaseSnapshot?.();
       this.joining = false;
     }
   }
@@ -643,7 +686,7 @@ export class VoiceService {
     // overtakes this run as it would one waiting for its identity.
     const begun = this.teardowns;
     if (await this.oneShotRefused()) return { ok: false, error: UPDATE_PENDING };
-    const identity = await this.deps.identity();
+    const identity = await this.deps.identity(() => begun === this.teardowns);
     if (identity === null || begun !== this.teardowns) return { ok: false, error: NOT_SIGNED_IN };
     return this.deps.oneShot.devices(identity.configDir);
   }
@@ -667,7 +710,7 @@ export class VoiceService {
     if (!isPageSaveKey(request.key) || !saveValueFits(request.key, request.value)) return { ok: false, error: 'invalid' };
     const begun = this.teardowns;
     if (await this.oneShotRefused()) return { ok: false, error: UPDATE_PENDING };
-    const identity = await this.deps.identity();
+    const identity = await this.deps.identity(() => begun === this.teardowns);
     if (identity === null || begun !== this.teardowns) return { ok: false, error: NOT_SIGNED_IN };
     return this.deps.oneShot.save(identity.configDir, request.key, request.value);
   }
@@ -695,8 +738,10 @@ export class VoiceService {
   }
 
   // saveTalkBinding saves keys.device (the by-id path of a device of the
-  // current listing) and the binding (a key code 1..767) for the profile in
-  // force. Linux mute setup saves both in a single replacement. The id and the code are
+  // current listing) and the binding (a key code 1..767) in the computer's
+  // key directory (issue #2632), both in a single replacement of its
+  // voice.toml. A mute save that would move the talk key's device, or take
+  // the talk key's own code, is refused by the helper. The id and the code are
   // checked again here. Windows saves only the binding, translated from an
   // allowlisted physical code and fenced to the session.
   async saveTalkBinding(request: VoiceTalkBindingRequest): Promise<VoiceTalkBindingResult> {
@@ -713,17 +758,17 @@ export class VoiceService {
     try {
       const begun = this.teardowns;
       if (await this.oneShotRefused()) return { ok: false, error: UPDATE_PENDING };
-      const identity = await this.deps.identity();
-      if (identity === null || begun !== this.teardowns) return { ok: false, error: NOT_SIGNED_IN };
+      const identity = await this.deps.identity(() => begun === this.teardowns);
+      if (begun !== this.teardowns) return { ok: false, error: 'cancelled' };
+      if (this.deps.updated?.()) return { ok: false, error: UPDATE_PENDING };
+      if (identity === null) return { ok: false, error: NOT_SIGNED_IN };
       if (!identity.current()) return { ok: false, error: 'cancelled' };
       if (binding === 'mute') {
-        const saved = await this.deps.oneShot.saveMuteBinding(identity.configDir, path, code);
+        const saved = await this.deps.oneShot.saveMuteBinding(identity.keysDir, path, code);
         return begun === this.teardowns && identity.current() ? saved : { ok: false, error: 'cancelled' };
       }
-      const device = await this.deps.oneShot.save(identity.configDir, 'keys.device', path);
-      if (!device.ok) return { ok: false, error: device.error, failed: 'device' };
+      const saved = await this.deps.oneShot.saveTalkBinding(identity.keysDir, path, code);
       if (begun !== this.teardowns || !identity.current()) return { ok: false, error: 'cancelled' };
-      const saved = await this.deps.oneShot.save(identity.configDir, 'keys.talk', code);
       return saved.ok ? { ok: true } : { ok: false, error: saved.error, failed: 'talk' };
     } finally {
       this.bindingSave = false;
@@ -742,9 +787,10 @@ export class VoiceService {
     const current = () => epoch === this.epoch && request.generation === this.state().generation;
     try {
       if (await this.oneShotRefused()) return { ok: false, error: UPDATE_PENDING };
-      const identity = await this.deps.identity();
+      const identity = await this.deps.identity(current);
+      if (this.deps.updated?.()) return { ok: false, error: UPDATE_PENDING };
       if (identity === null || !identity.current() || !current()) return { ok: false, error: 'cancelled' };
-      const saved = await this.deps.oneShot.save(identity.configDir, `keys.${action}`, binding.value);
+      const saved = await this.deps.oneShot.save(identity.keysDir, `keys.${action}`, binding.value);
       if (!identity.current() || !current()) return { ok: false, error: 'cancelled' };
       return saved.ok ? { ok: true } : { ok: false, error: saved.error, failed: action };
     } finally {

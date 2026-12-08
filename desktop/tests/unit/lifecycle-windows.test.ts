@@ -271,8 +271,8 @@ describe('Windows close and tray reuse the shared policy', () => {
     });
     const voice = new VoiceService({
       supervisor, locked: () => false, log: () => undefined,
-      identity: () => Promise.resolve({ profileId: 'p1', configDir: 'C:\\Conch\\profiles\\p1', principalId: 7, credential: () => ({ origin: 'https://example.org', token: 'test' }), current: () => true }),
-      oneShot: { cancel: () => Promise.resolve(), devices: () => Promise.resolve({ ok: false, error: 'not-installed' }), save: () => Promise.resolve({ ok: false, error: 'not-installed' }), saveMuteBinding: () => Promise.resolve({ ok: false, error: 'not-installed' }) },
+      identity: () => Promise.resolve({ profileId: 'p1', configDir: 'C:\\Conch\\profiles\\p1', keysDir: 'C:\\Conch', principalId: 7, credential: () => ({ origin: 'https://example.org', token: 'test' }), current: () => true }),
+      oneShot: { cancel: () => Promise.resolve(), devices: () => Promise.resolve({ ok: false, error: 'not-installed' }), save: () => Promise.resolve({ ok: false, error: 'not-installed' }), saveMuteBinding: () => Promise.resolve({ ok: false, error: 'not-installed' }), saveTalkBinding: () => Promise.resolve({ ok: false, error: 'not-installed' }) },
     });
     try {
       const joining = voice.join({ channel: 'general', muted: false, deafened: false });

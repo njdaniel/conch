@@ -90,6 +90,9 @@ const named: Record<
   uploadFile: true,
   downloadFile: true,
   saveFile: true,
+  avatarBytes: true,
+  putAvatar: true,
+  deleteAvatar: true,
   notify: true,
   notifyClose: true,
   notificationSupported: true,
@@ -192,7 +195,14 @@ describe('the preload', () => {
     const recovery = { name: 'ada', code: 'recovery-code', password: 'new-password', totp: '123456' };
     await bridge.redeemRecoveryCode(recovery);
     expect(invoke).toHaveBeenLastCalledWith('conch:redeemRecoveryCode', recovery);
-    expect(INVOKED_FUNCTIONS).toHaveLength(77);
+    const v = 'a'.repeat(64);
+    await bridge.avatarBytes(7, v);
+    expect(invoke).toHaveBeenLastCalledWith('conch:avatarBytes', 7, v);
+    await bridge.putAvatar(7, 'AQI=');
+    expect(invoke).toHaveBeenLastCalledWith('conch:putAvatar', 7, 'AQI=');
+    await bridge.deleteAvatar(7);
+    expect(invoke).toHaveBeenLastCalledWith('conch:deleteAvatar', 7);
+    expect(INVOKED_FUNCTIONS).toHaveLength(80);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {

@@ -94,6 +94,45 @@ export const pttProblemWords: Readonly<Record<VoiceControlPTTProblem, string>> =
   partial_record: 'the talk key device sent unreadable data',
 };
 
+// The line the panel and the dock show while push-to-talk is the mode and the
+// talk key cannot work (issue #2632): so that a press that sends nothing is
+// never a silent one. The action opens the key setup; label is the button's
+// name for a screen reader, which hears it apart from the line. Null while
+// the key is ready, still being checked, or not needed (open mic, no helper
+// running).
+export interface TalkKeyProblem {
+  readonly text: string;
+  readonly action: string;
+  readonly label: string;
+}
+
+export const talkKeyNotSetUp: TalkKeyProblem = {
+  text: "Push-to-talk isn't set up: pressing a key won't send your voice.",
+  action: 'Set talk key',
+  label: 'Set a push-to-talk key',
+};
+
+export const talkKeyUnreadable: TalkKeyProblem = {
+  text: "Push-to-talk can't read your keyboard or mouse: pressing the talk key won't send your voice.",
+  action: 'Fix',
+  label: 'Fix push-to-talk key access',
+};
+
+export function talkKeyProblem(helper: { readonly talkMode?: string; readonly ptt?: VoiceControlPTT } | undefined): TalkKeyProblem | null {
+  if (helper === undefined || helper.talkMode === 'open') return null;
+  switch (helper.ptt) {
+    case 'not_configured':
+      return talkKeyNotSetUp;
+    case 'unavailable':
+    case 'lost':
+      return talkKeyUnreadable;
+    case 'ready':
+    case 'unknown':
+    case undefined:
+      return null;
+  }
+}
+
 // The note the strip shows after main muted the person at a screen lock
 // (issue #1588), until they unmute or leave. Said as a plain fact.
 export const lockMutedNote = 'You were muted when your screen locked';

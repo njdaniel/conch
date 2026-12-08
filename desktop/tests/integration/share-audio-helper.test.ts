@@ -333,6 +333,7 @@ async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string, tones = 
   const identity: VoiceIdentity = {
     profileId: 'it1',
     configDir: s.config,
+    keysDir: s.config,
     principalId: whoami.id,
     credential: () => ({ origin: conchd.origin, token: FAKE_TOKEN }),
     current: () => true,

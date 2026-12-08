@@ -85,7 +85,7 @@ describe.runIf(have)('the one-shot runs with the real conch-voice', () => {
     const voice = new VoiceService({
       supervisor, oneShot: oneshot, locked: () => false, log,
       identity: () => Promise.resolve({
-        profileId: 'p1', principalId: 7, configDir: s.config,
+        profileId: 'p1', principalId: 7, configDir: s.config, keysDir: s.config,
         credential: () => null, current: () => true,
       }),
     });

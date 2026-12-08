@@ -266,6 +266,7 @@ describe.runIf(have)('the supervisor with the real conch-voice', () => {
         Promise.resolve({
           profileId: 'it1',
           configDir: s.config,
+          keysDir: s.config,
           principalId: whoami.id,
           credential: () => ({ origin, token: FAKE_TOKEN }),
           current: () => true,

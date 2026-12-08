@@ -101,7 +101,7 @@ use std::future::Future;
 use std::io::{Read, Write};
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::FileTypeExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -1813,6 +1813,9 @@ pub struct Host<T: Transport> {
     pub transmit_ceiling_secs: Option<u32>,
     /// `--no-mute-key`: `keys.mute` is not read (#1631).
     pub no_mute_key: bool,
+    /// `--keys-dir`: where `[keys]` is read from in place of the configuration directory's
+    /// own (#2632).
+    pub keys_dir: Option<PathBuf>,
     /// `--echo-cancellation-default`: echo cancellation is on where `voice.toml` does not
     /// say (#186).
     pub echo_cancellation_default: bool,
@@ -1846,6 +1849,7 @@ impl<T: Transport> Host<T> {
             share_audio_owner,
             transmit_ceiling_secs: None,
             no_mute_key: false,
+            keys_dir: None,
             echo_cancellation_default: false,
             timings: Timings::default(),
             key_timings: KeyTimings::default(),
@@ -1944,6 +1948,7 @@ pub async fn run<T: Transport>(
         share_audio_owner,
         transmit_ceiling_secs,
         no_mute_key,
+        keys_dir,
         echo_cancellation_default,
         timings,
         key_timings,
@@ -1953,6 +1958,7 @@ pub async fn run<T: Transport>(
         share_audio_owner,
         transmit_ceiling_secs,
         no_mute_key,
+        keys_dir: keys_dir.as_deref(),
         echo_cancellation_default,
         environment: &environment,
         scrubber: &scrubber,
@@ -2066,6 +2072,7 @@ struct Setup<'a> {
     share_audio_owner: ShareAudioOwner,
     transmit_ceiling_secs: Option<u32>,
     no_mute_key: bool,
+    keys_dir: Option<&'a Path>,
     echo_cancellation_default: bool,
     inputs: &'a mpsc::UnboundedSender<Input>,
 }
@@ -2336,20 +2343,43 @@ impl Boot {
         let environment = setup.environment;
         // The configuration: [keys] and [audio] of voice.toml. Its `server` and `channel`
         // are for `join`, and are not consulted.
+        let bad_config = |error| {
+            Halt::Fail(
+                Reason::BadConfig,
+                if setup.keys_dir.is_some() {
+                    Error::PrivateConfig
+                } else {
+                    error
+                },
+            )
+        };
         let config_dir = default_config_dir(
             environment.conch_config_dir.as_deref(),
             environment.xdg_config_home.as_deref(),
             environment.home.as_deref(),
             environment.appdata.as_deref(),
         )
-        .map_err(|error| Halt::Fail(Reason::BadConfig, Error::Api(error)))?;
-        let config = match &config_dir {
-            Some(dir) => cli::read_config(&dir.join("voice.toml"))
-                .map_err(|error| Halt::Fail(Reason::BadConfig, error))?,
+        .map_err(|error| bad_config(Error::Api(error)))?;
+        let parse = if setup.keys_dir.is_some() {
+            Config::parse_without_keys
+        } else {
+            Config::parse
+        };
+        let mut config = match &config_dir {
+            Some(dir) => {
+                cli::read_config_with(&dir.join("voice.toml"), parse).map_err(bad_config)?
+            }
             None => Config::default(),
         };
-        let keys = key_source(&config, setup.keys, setup.no_mute_key)
-            .map_err(|error| Halt::Fail(Reason::BadConfig, error))?;
+        // `--keys-dir` (#2632): the keys are the computer's, read from the private
+        // `voice.toml` there; a missing file binds none. The profile's `[keys]` is
+        // ignored, and only `[keys]` is taken from the computer's file.
+        if let Some(dir) = setup.keys_dir {
+            config.keys = crate::config_cmd::read_private_config(dir)
+                .map_err(bad_config)?
+                .keys;
+        }
+        let keys = key_source(&config, setup.keys, setup.no_mute_key).map_err(bad_config)?;
         self.key = match &keys {
             Some(_) => KeyView::Unknown,
             None => KeyView::NotConfigured,

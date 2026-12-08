@@ -10,8 +10,15 @@
 // During a save, Close and Escape wait for the result.
 // The event's code is turned at once into an evdev number and a name; the
 // event itself is not kept, logged or passed on. Only the number and the name
-// outlive the capture. Rule text is rendered as text and copied with
-// services.copyText; nothing here executes it.
+// outlive the capture. Rule text and its install commands are rendered as
+// text and copied with services.copyText; nothing here executes them.
+//
+// The key is the computer's, for every server (issue #2632; main saves it in
+// one place, desktop/main/voice/service.ts). There is no in-window fallback:
+// the helper reads the key from the device and no press crosses the control
+// channel (linux-desktop.md §7), so without the grant the key does nothing,
+// in the Conch window too, and the setup says so. After the person installs
+// the rule, Check again reads the list anew and keeps the key they pressed.
 import { WindowsTalkKeySetup } from './WindowsTalkKeySetup';
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { keyboardKeys, keyForCode, keyForMouseButton, mouseKeys, type EvdevKey } from '../../platform/desktop/evdev';
@@ -38,6 +45,12 @@ const oneShotWords: Readonly<Record<VoiceOneShotError, string>> = {
 };
 
 export const takeEffect = 'It takes effect when you next join.';
+
+export const perBootWarning = 'A setfacl command you run by hand lasts only until the device is unplugged or the computer restarts. The rule file makes it last: udev applies it every time the device appears.';
+
+export const noWindowFallback = 'Conch reads the key from the device itself, so it works while another app is focused. Without access to the device the key does nothing, even in the Conch window.';
+
+export const everyServer = 'The key is for this computer: it works on every server you add.';
 export const cantUse = "That key can't be used as a talk key.";
 
 export function savedBindingWords(binding: 'talk' | 'mute', label: string, nextJoin: boolean): string {
@@ -89,6 +102,14 @@ function Rule({ device }: { readonly device: VoiceKeyDevice }) {
           </li>
         ))}
       </ol>
+      {rule.commands === undefined ? null : (
+        <>
+          <p>Or, in a terminal, these commands add the rule and apply it now, with no replug:</p>
+          <pre className="talk-rule-commands" tabIndex={0}>{rule.commands.join('\n')}</pre>
+          <button type="button" onClick={() => { copy('the commands', `${rule.commands?.join('\n') ?? ''}\n`); }}>Copy commands</button>
+        </>
+      )}
+      <p className="hint">{perBootWarning}</p>
       <p>To take the grant back:</p>
       <ol>
         {revokeSteps.map((step) => (
@@ -299,7 +320,7 @@ export function TalkKeySetup({
     } catch {
       result = { ok: false, error: 'failed' };
     }
-    if (result.ok) onSaved(key.label);
+    if (result.ok) onSaved(key.label, true);
     const message = result.ok ? savedBindingWords(binding, key.label, joined) : failedWords(result);
     const root = setup.current;
     if (root === null) {
@@ -370,6 +391,7 @@ export function TalkKeySetup({
             {key === null || capturing ? null : (
               <>
                 {binding === 'mute' ? <p className="hint">The talk and mute keys use the same device.</p> : null}
+                <p className="hint">{everyServer}</p>
                 {matching.length === 0 ? (
                   <p role="status" className="hint">
                     No {key.kind} was found that Conch can use, so this {key.kind === 'mouse' ? 'button' : 'key'} can't be set
@@ -377,10 +399,13 @@ export function TalkKeySetup({
                   </p>
                 ) : null}
                 {matching.length > 0 && readable.length === 0 ? (
-                  <p role="status" className="hint">
-                    Conch needs access to a {key.kind} to use this binding while another app is focused.
-                    A read grant lets other apps you run read that device too.
-                  </p>
+                  <>
+                    <p role="status" className="hint">
+                      Conch needs access to a {key.kind} to use this binding while another app is focused.
+                      A read grant lets other apps you run read that device too.
+                    </p>
+                    <p className="hint">{noWindowFallback} After you add the rule, choose Check again.</p>
+                  </>
                 ) : null}
                 {readable.length === 1 && device !== null ? <p className="hint">Using <bdi>{device.name}</bdi>.</p> : null}
                 {readable.length > 1 ? (

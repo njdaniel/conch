@@ -252,6 +252,7 @@ export function rig(opts: RigOptions = {}): Rig {
   const identity: VoiceIdentity = {
     profileId: 'p1',
     configDir: '/nonexistent/p1',
+    keysDir: '/nonexistent',
     principalId: 7,
     credential: () => ({ origin: 'https://conch.example.org', token: 'TOKEN-SECRET' }),
     current: () => true,

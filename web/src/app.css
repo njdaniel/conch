@@ -508,7 +508,7 @@ label {
   overflow-wrap: anywhere;
 }
 
-/* A person's initial in a circle; the letter is CSS, read from the element. */
+/* A person's picture or initial in a circle; CSS reads the letter. */
 .avatar {
   display: inline-grid;
   place-items: center;
@@ -522,8 +522,61 @@ label {
   line-height: 1;
 }
 
-.avatar::before {
+.avatar[data-initial]::before {
   content: attr(data-initial);
+}
+
+.avatar > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.avatar-settings,
+.avatar-crop {
+  display: grid;
+  min-width: 0;
+  gap: var(--s2);
+}
+
+.avatar-settings h3,
+.avatar-settings p {
+  margin: 0;
+}
+
+.avatar-settings input,
+.avatar-crop canvas {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.avatar-crop canvas {
+  width: min(100%, 14rem);
+  height: auto;
+}
+
+.avatar-crop input[type="range"] {
+  min-height: 44px;
+  margin: 0;
+}
+
+.avatar-settings button {
+  justify-self: start;
+}
+
+.avatar-remove {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.avatar-remove p {
+  flex-basis: 100%;
 }
 
 .hue-0 {
@@ -3426,6 +3479,25 @@ label {
 .voice-notes .more:hover:not(:disabled) {
   background: none;
   text-decoration-thickness: 2px;
+}
+
+/* Push-to-talk that cannot work (issue #2632): its own full-width line in the
+   notes, in the warning colour, followed by the button that opens the key
+   setup. The line is a live region that stays in the page; empty, it takes
+   no room. */
+.voice-notes > .talk-key-status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text);
+}
+
+.voice-notes > .talk-key-status:not(:empty) {
+  padding: var(--s1) var(--s2);
+  border-left: 3px solid var(--warn);
+}
+
+.voice-notes > .talk-key-status:empty {
+  padding: 0;
 }
 
 /* The full share notes, under Voice options. */
@@ -7030,6 +7102,15 @@ button.link {
 .admin-approvals {
   display: grid;
   gap: var(--s2);
+}
+
+/* The commands that install a talk-key rule (issue #2632): one per line,
+   wrapping rather than scrolling off a narrow window. */
+.talk-rule-commands {
+  margin: 0;
+  padding: var(--s1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* The talk-key setup (issue #1382). */

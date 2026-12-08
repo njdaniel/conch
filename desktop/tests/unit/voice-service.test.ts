@@ -1,6 +1,9 @@
 // The native voice service (issue #1373) over a fake supervisor, and over the
 // real supervisor with the fake helper (tests/fixtures/fake-helper.ts) for what
 // reaches a process: argv, environment, teardown, two instances.
+import { existsSync, linkSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join as pathJoin } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { VOICE_CONTROL_STOP_KILL_AFTER_MS, type PrivateCallActionRequestV1, type PrivateCallConflictV1, type PrivateCallV1, type VoiceControlTalkMode } from '../../../web/src/schema/generated.ts';
@@ -9,6 +12,7 @@ import { Session } from '../../main/api/session.ts';
 import { diagnosticsLogger, LogRing } from '../../main/diagnostics.ts';
 import { DocumentGate } from '../../main/document.ts';
 import { Lifecycle } from '../../main/lifecycle.ts';
+import { snapshotVoiceKeys } from '../../main/profiles/files.ts';
 import { trayModel } from '../../main/tray.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
 import { PrivateCalls } from '../../main/voice/private-calls.ts';
@@ -17,6 +21,11 @@ import { CEILING_ARGS, DESKTOP_MISSED_RELEASE_SECS, ECHO_ARGS, HELPER_ARGS, MUTE
 import type { BridgeReply, NativeVoiceDevicesResult, NativeVoiceView, VoiceBindingKey, VoiceDeviceKey, VoiceSaveResult } from '../../../web/src/platform/desktop/bridge.ts';
 import { VOICE_EVENTS } from '../../shared/bridge-names.ts';
 import { FAKE_TOKEN, fixture, scratch, until, type Scratch } from './voice-support.ts';
+
+vi.mock(import('node:fs'), async (importOriginal) => {
+  const fs = await importOriginal();
+  return { ...fs, linkSync: vi.fn(fs.linkSync) };
+});
 
 const V2 = 'voice-control-v2/transcript-negotiation-v2-owner.json';
 
@@ -81,6 +90,7 @@ function helper(over: Partial<Extract<VoiceState, { status: 'running' }>['helper
 class Identity implements VoiceIdentity {
   readonly profileId = 'p1';
   readonly configDir = '/nonexistent/config/p1';
+  readonly keysDir = '/nonexistent/config';
   readonly principalId = 7;
   live = true;
   signedIn = true;
@@ -110,6 +120,10 @@ class FakeOneShot {
   }
   saveMuteBinding(configDir: string, device: string, code: string): Promise<VoiceSaveResult> {
     this.calls.push(['saveMuteBinding', configDir, device, code]);
+    return Promise.resolve(this.saveAnswer);
+  }
+  saveTalkBinding(configDir: string, device: string, code: string): Promise<VoiceSaveResult> {
+    this.calls.push(['saveTalkBinding', configDir, device, code]);
     return Promise.resolve(this.saveAnswer);
   }
   cancel(): Promise<void> {
@@ -154,8 +168,10 @@ describe('global mute key', () => {
       stopBoundMs: 15,
       muteKey: {
         blocked: () => state.blocked,
+        snapshot: (dir) => ({ dir, release: () => undefined }),
         watch: (configDir, onPress) => {
-          expect(configDir).toBe(id.configDir);
+          // The computer's keys, not the profile's (issue #2632).
+          expect(configDir).toBe(id.keysDir);
           press = onPress;
           return stop;
         },
@@ -164,6 +180,96 @@ describe('global mute key', () => {
     svc.subscribe((view) => { views.push(view); });
     return { state, stop, press: () => { press(); } };
   }
+
+  it.each([true, false])('reads the same keys when a save lands between helper starts (existing file: %s)', async (existing) => {
+    const root = mkdtempSync(pathJoin(tmpdir(), 'conch-session-keys-'));
+    const file = pathJoin(root, 'voice.toml');
+    const initial = '[keys]\ndevice = "/dev/input/event1"\ntalk = 97\nmute = 30\n';
+    const saved = '[keys]\ndevice = "/dev/input/event2"\ntalk = 58\nmute = 31\n';
+    if (existing) writeFileSync(file, initial, { mode: 0o600 });
+    const readKeys = (dir: string) => {
+      const path = pathJoin(dir, 'voice.toml');
+      return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
+    };
+    const readByManaged: (string | undefined)[] = [];
+    const readByWatcher: (string | undefined)[] = [];
+    const sessionDirs: string[] = [];
+    const start = fake.start.bind(fake);
+    vi.spyOn(fake, 'start').mockImplementation(async (request) => {
+      const args = request.extraArgs ?? [];
+      const dir = args[args.indexOf('--keys-dir') + 1];
+      if (dir === undefined) throw new Error('managed started without a keys directory');
+      sessionDirs.push(dir);
+      readByManaged.push(readKeys(dir));
+      if (readByManaged.length === 1) {
+        // A helper save replaces the shared file after managed has read it.
+        const next = pathJoin(root, 'voice.toml.tmp');
+        writeFileSync(next, saved, { mode: 0o600 });
+        renameSync(next, file);
+      }
+      return start(request);
+    });
+    svc.close();
+    svc = new VoiceService({
+      locked: () => false,
+      supervisor: fake,
+      oneShot,
+      identity: () => Promise.resolve(Object.assign(id, { keysDir: root })),
+      log: (line) => { logs.push(line); },
+      muteKey: {
+        blocked: () => false,
+        snapshot: snapshotVoiceKeys,
+        watch: (dir) => {
+          readByWatcher.push(readKeys(dir));
+          return () => undefined;
+        },
+      },
+    });
+    try {
+      await join();
+      expect(readByManaged).toEqual([existing ? initial : undefined]);
+      expect(readByWatcher).toEqual(readByManaged);
+      await svc.leave();
+      expect(sessionDirs.every((dir) => !existsSync(dir))).toBe(true);
+      await join();
+      expect(readByManaged[1]).toBe(saved);
+      expect(readByWatcher).toEqual(readByManaged);
+    } finally {
+      await svc.leave();
+      svc.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('starts voice with shared keys when creating the hard link fails', async () => {
+    const root = mkdtempSync(pathJoin(tmpdir(), 'conch-session-keys-'));
+    const watch = vi.fn(() => () => undefined);
+    svc.close();
+    svc = new VoiceService({
+      locked: () => false,
+      supervisor: fake,
+      oneShot,
+      identity: () => Promise.resolve(Object.assign(id, { keysDir: root })),
+      log: (line) => { logs.push(line); },
+      muteKey: { blocked: () => false, snapshot: snapshotVoiceKeys, watch },
+    });
+    try {
+      writeFileSync(pathJoin(root, 'voice.toml'), '[keys]\ntalk = 97\n', { mode: 0o600 });
+      vi.mocked(linkSync).mockImplementationOnce((source) => {
+        throw Object.assign(new Error(`Cannot link ${String(source)}`), { code: 'EPERM' });
+      });
+
+      expect((await join()).status).toBe('running');
+      expect(fake.starts[0]?.extraArgs).toEqual(['--keys-dir', root, ...HELPER_ARGS]);
+      expect(watch).toHaveBeenCalledExactlyOnceWith(root, expect.any(Function));
+      expect(logs).toEqual(['voice: the session keys snapshot could not be created, using shared keys directly']);
+      expect(existsSync(pathJoin(root, '.voice-session-keys'))).toBe(false);
+    } finally {
+      await svc.leave();
+      svc.close();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 
   function showMute(muted: boolean): void {
     fake.set({ status: 'running', generation: 1, helper: helper({ muted }) });
@@ -282,7 +388,7 @@ describe('join', () => {
         principalId: 7,
         muted: true,
         deafened: false,
-        extraArgs: ['--share-audio-owner', 'companion', '--no-mute-key', '--echo-cancellation-default', '--transmit-ceiling-secs', '30'],
+        extraArgs: ['--keys-dir', '/nonexistent/config', '--share-audio-owner', 'companion', '--no-mute-key', '--echo-cancellation-default', '--transmit-ceiling-secs', '30'],
       },
     ]);
     expect(DESKTOP_MISSED_RELEASE_SECS).toBe(30);
@@ -296,7 +402,9 @@ describe('join', () => {
     await join('general');
     await svc.leave();
     await join('ops');
-    expect(fake.starts.map((s) => s.extraArgs)).toEqual([HELPER_ARGS, HELPER_ARGS]);
+    // The computer's key directory first (issue #2632), then the options.
+    const args = ['--keys-dir', id.keysDir, ...HELPER_ARGS];
+    expect(fake.starts.map((s) => s.extraArgs)).toEqual([args, args]);
     expect(fake.starts.every((s) => s.extraArgs?.includes('companion') === true)).toBe(true);
   });
 
@@ -555,7 +663,7 @@ describe('retry', () => {
     const v = await svc.retry();
     expect(v.status).toBe('running');
     expect(fake.starts.length).toBe(2);
-    expect(fake.starts[1]).toMatchObject({ channel: 'ops', muted: true, deafened: true, extraArgs: ['--share-audio-owner', 'companion', '--no-mute-key', '--echo-cancellation-default', '--transmit-ceiling-secs', '30'] });
+    expect(fake.starts[1]).toMatchObject({ channel: 'ops', muted: true, deafened: true, extraArgs: ['--keys-dir', '/nonexistent/config', '--share-audio-owner', 'companion', '--no-mute-key', '--echo-cancellation-default', '--transmit-ceiling-secs', '30'] });
   });
 
   it('is refused for a failure a retry cannot fix', async () => {
@@ -712,7 +820,7 @@ describe('with the real supervisor', () => {
       timings: { helloTimeoutMs: 5000, ackTimeoutMs: 5000, termAfterMs: 300, killAfterMs: 700, ...timings },
     });
     sups.push(sup);
-    const identity: VoiceIdentity = { profileId: profile, configDir: s.config, principalId: 7, credential: () => ({ origin: 'https://conch.example.org', token: FAKE_TOKEN }), current: () => true };
+    const identity: VoiceIdentity = { profileId: profile, configDir: s.config, keysDir: s.config, principalId: 7, credential: () => ({ origin: 'https://conch.example.org', token: FAKE_TOKEN }), current: () => true };
     const service = new VoiceService({ locked: () => false, supervisor: sup, oneShot, identity: () => Promise.resolve(identity), log: (l) => logs2.push(l) });
     const seen: NativeVoiceView[] = [];
     service.subscribe((v) => seen.push(v));
