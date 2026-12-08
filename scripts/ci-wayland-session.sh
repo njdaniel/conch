@@ -1,14 +1,20 @@
 #!/usr/bin/env bash
 # Run a command inside a disposable Sway, PipeWire and ScreenCast session.
 # See docs/design/linux-desktop.md for the Linux voice E2E invocation.
+# Pass --logind on the CI runner to open a Wayland login session first.
 # Set CI_WAYLAND_LOG_DIR to retain the service logs outside the session.
 set -Eeuo pipefail
 
 if [[ ${1:-} == --session ]]; then
     shift
 else
+    logind=0
+    if [[ ${1:-} == --logind ]]; then
+        logind=1
+        shift
+    fi
     if [[ $# == 0 || $EUID == 0 ]]; then
-        echo "usage (as a non-root user): $0 command [args...]" >&2
+        echo "usage (as a non-root user): $0 [--logind] command [args...]" >&2
         exit 2
     fi
     for tool in dbus-run-session dbus-update-activation-environment gdbus \
@@ -17,7 +23,30 @@ else
     done
     base=$(mktemp -d "${TMPDIR:-/tmp}/conch-wayland.XXXXXXXX")
     trap 'rm -rf -- "$base"' EXIT
-    dbus-run-session -- "$0" --session "$base" "$@"
+    if ((logind)); then
+        # The system manager does not inherit the Actions step's environment.
+        # Keep the loopback LiveKit secret out of the unit's argv and Environment=.
+        (
+            umask 077
+            for name in PATH TMPDIR CI RUNNER_TRACKING_ID PLAYWRIGHT_BROWSERS_PATH CI_WAYLAND_LOG_DIR \
+                LINUX_VOICE_E2E_LIVEKIT LINUX_VOICE_E2E_LIVEKIT_KEY LINUX_VOICE_E2E_LIVEKIT_SECRET \
+                LINUX_VOICE_E2E_TLS_CERT LINUX_VOICE_E2E_TLS_KEY LINUX_VOICE_E2E_TLS_CA; do
+                [[ -v $name ]] || continue
+                value=${!name}
+                value=${value//\\/\\\\}
+                printf '%s="%s"\n' "$name" "${value//\"/\\\"}"
+            done > "$base/runner.env"
+        )
+        # pam_systemd registers the session before launching the private bus.
+        # Sway and Playwright then inherit the runner's logind session scope.
+        sudo -n systemd-run --wait --pipe --collect --service-type=exec --expand-environment=no \
+            --uid="$EUID" --working-directory="$PWD" --property=PAMName=login \
+            --setenv=XDG_SESSION_TYPE=wayland --setenv=XDG_SESSION_CLASS=user \
+            --property="EnvironmentFile=$base/runner.env" \
+            /usr/bin/dbus-run-session -- "$(realpath -- "$0")" --session "$base" --logind "$@"
+    else
+        dbus-run-session -- "$0" --session "$base" "$@"
+    fi
     exit
 fi
 
@@ -48,6 +77,36 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 mkdir -p -- "$log_dir"
+if [[ ${1:-} == --logind ]]; then
+    shift
+    stage='verify the Wayland logind session'
+    : "${XDG_SESSION_ID:?PAM did not set XDG_SESSION_ID}"
+    loginctl --no-pager show-session "$XDG_SESSION_ID" \
+        --property=Id --property=User --property=Type --property=Class --property=Scope --property=LockedHint \
+        | tee "$log_dir/logind.log"
+    grep -Fxq "User=$EUID" "$log_dir/logind.log"
+    grep -Fxq 'Type=wayland' "$log_dir/logind.log"
+    grep -Fxq 'Class=user' "$log_dir/logind.log"
+
+    # Resolve this PID and read its hint on the system bus as Electron does.
+    stage='resolve the CI process session on the logind system bus'
+    session=$(LC_ALL=C gdbus call --system --timeout 5 --dest org.freedesktop.login1 \
+        --object-path /org/freedesktop/login1 --method org.freedesktop.login1.Manager.GetSessionByPID "$$")
+    session_reply="^\\(objectpath '(/org/freedesktop/login1/session/[A-Za-z0-9_]+)',\\)$"
+    if [[ ! $session =~ $session_reply ]]; then
+        printf 'ci-wayland-session: unexpected GetSessionByPID reply %s\n' "$session" >&2
+        exit 1
+    fi
+    stage='read an unlocked LockedHint from logind'
+    locked_hint=$(LC_ALL=C gdbus call --system --timeout 5 --dest org.freedesktop.login1 \
+        --object-path "${BASH_REMATCH[1]}" --method org.freedesktop.DBus.Properties.Get \
+        org.freedesktop.login1.Session LockedHint)
+    if [[ $locked_hint != '(<false>,)' ]]; then
+        printf 'ci-wayland-session: expected LockedHint=false, got %s\n' "$locked_hint" >&2
+        exit 1
+    fi
+fi
+
 export XDG_RUNTIME_DIR=$base/run XDG_CONFIG_HOME=$base/config
 export XDG_STATE_HOME=$base/state XDG_DATA_HOME=$base/data
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=sway

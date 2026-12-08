@@ -1842,7 +1842,7 @@ jobs:
         run: |
           ./scripts/ci-apt.sh --cache ~/.cache/ci-apt/linux-voice-e2e install --no-install-recommends \
             sway xdg-desktop-portal xdg-desktop-portal-wlr pipewire pipewire-pulse wireplumber \
-            dbus-user-session libglib2.0-bin pulseaudio-utils libnss3-tools jq \
+            dbus-user-session libpam-systemd libglib2.0-bin pulseaudio-utils libnss3-tools jq \
             libglib2.0-dev libpipewire-0.3-dev libclang-dev pkg-config
 
       - name: rust toolchain cache
@@ -1947,8 +1947,9 @@ jobs:
         run: |
           echo "Type-checking the Linux voice Playwright tests"
           npx --no-install tsc --noEmit -p tests/voice-e2e
-          echo "Starting the Wayland session for Playwright"
-          ../scripts/ci-wayland-session.sh npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts
+          # The runner job has no login session for Electron's lock observer.
+          echo "Starting the Wayland logind session for Playwright"
+          ../scripts/ci-wayland-session.sh --logind npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts
 
       - name: remove the LiveKit container
         if: always()
