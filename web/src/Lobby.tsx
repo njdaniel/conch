@@ -11,6 +11,7 @@ import type { InVoice } from './voice/useOccupancy';
 import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
 import { Avatar, Glyph } from './Icons';
+import { desktopAppUrl } from './desktopApp';
 import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
@@ -18,6 +19,7 @@ import { ServerVersion, TemporaryBanner } from './ServerVersion';
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal } from './pageModal';
 import { MicTestShown, phoneViews, ShowChat, useAppHeight, usePhone, VoiceLive, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
+import { platform } from './platform';
 import { DesktopOS } from './platform/os';
 import type { ChannelV0 } from './schema/channel';
 import { StageHost } from './stage';
@@ -29,6 +31,7 @@ import { connectionLabel, type ConnectionState } from './state/connection';
 // width is in app.css.
 const wide = '(min-width: 1100px)';
 const channelVoice = { isBusy: () => channelVoiceBusy(), leave: leaveVoiceForCall };
+const desktopAppDismissalKey = 'conch.web.voice.desktop-app-hint.v1';
 
 function isWide(): boolean {
   return typeof window.matchMedia !== 'function' || window.matchMedia(wide).matches;
@@ -210,6 +213,10 @@ export function Lobby({
   readonly overlay?: ReactNode;
 }) {
   const desktop = useContext(DesktopOS) !== null;
+  const browser = platform.name === 'browser';
+  const [desktopAppDismissed, setDesktopAppDismissed] = useState(
+    () => browser && platform.credentials.readPreference(desktopAppDismissalKey) === 'dismissed',
+  );
   const joinVoice = useRef<ChannelJoinHandler | null>(null);
   const [panelOpen, setPanelOpen] = useState(isWide);
   const wideNow = useWide();
@@ -638,7 +645,8 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const hasBand = band !== undefined || showCalls;
+  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed;
+  const hasBand = band !== undefined || showCalls || showDesktopAppBanner;
   const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
@@ -649,6 +657,17 @@ export function Lobby({
         {/* While Settings is open the rest of the page is inert: the panel is
             modal, and focus cannot wander behind its backdrop. */}
         <div className="top-group" inert={hasBand && (settingsOpen || asking || voiceSheet || membersOver)}>
+        {showDesktopAppBanner ? (
+          <section aria-label="Get the desktop app" className="desktop-app-banner">
+            <p>Get the Conch desktop app — push-to-talk that works in other apps.</p>
+            <a className="desktop-app-download" href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Download</a>
+            <button type="button" className="quiet" aria-label="Dismiss desktop app banner" onClick={(event) => {
+              if (document.activeElement === event.currentTarget) settingsButton.current?.focus();
+              setDesktopAppDismissed(true);
+              platform.credentials.writePreference(desktopAppDismissalKey, 'dismissed');
+            }}>×</button>
+          </section>
+        ) : null}
         <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>
           <div role="status" aria-label="Status" className="status">
@@ -978,6 +997,9 @@ export function Lobby({
             )}
           </section>
           <section aria-label="Help" className="drawer-section">
+            {browser ? (
+              <a href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Get the desktop app</a>
+            ) : null}
             {report}
             <ServerVersion className="hint" quiet />
           </section>
