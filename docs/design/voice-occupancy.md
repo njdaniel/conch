@@ -1,6 +1,6 @@
 # Design: voice occupancy across the server
 
-- **Status:** Accepted, 2026-10-18, by the project owner (issue #596, child a), with the three answers recorded in §7. It reverses two decisions recorded in [browser-ui-polish.md](browser-ui-polish.md) (§2). Implemented: the server half (child b, PR #613) and the web client (child c, issue #596). **Amended 2026-11-03** (issue #1103, approved by the owner: "names in the sidebar"): point 1 of §1 is reversed, and §3.1 and §3.3 carry the change, recorded in §8. The document now also says *who* is in each channel's voice, by principal id, and the browser's list names them.
+- **Status:** Accepted, 2026-10-18, by the project owner (issue #596, child a), with the three answers recorded in §7. It reverses two decisions recorded in [browser-ui-polish.md](browser-ui-polish.md) (§2). Implemented: the server half (child b, PR #613) and the web client (child c, issue #596). **Amended 2026-11-03** (issue #1103, approved by the owner: "names in the sidebar"): point 1 of §1 is reversed, and §3.1 and §3.3 carry the change, recorded in §8. The document now also says *who* is in each channel's voice, by principal id, and the browser's list names them. **Amended 2026-12-06** (issue #2555, part 2): each row also says who of its people is sharing a screen, and the list carries a LIVE pill beside them, recorded in §9. Additive, no version bump; it awaits the owner's review with its PR.
 - **Touches:** [voice-control-plane.md](voice-control-plane.md) §6 (presence, its poller and its socket), [client-experience.md](client-experience.md) (UX-02, UX-04, UX-09, UX-23), [ADR-004](../adr/ADR-004-voice-via-livekit.md) (agents keep no voice), [ADR-005](../adr/ADR-005-nets-and-whispers.md) (voice belongs to a channel; nets are rooms of their own), the [browser UX audit](../reviews/browser-ux-audit.md) (F01, F02).
 - **Owner:** protocol-designer (this note, the one new wire shape); server-engineer (child b); web-engineer (child c).
 - **Issues:** #596 (this note and the split). Child c also builds on #584 (the strip names its destination) and #585 (a live roster when not joined).
@@ -11,7 +11,7 @@ Voice presence is shown only for the channel on screen. A tester told "meet in v
 
 Adds: one document, `conch.voice_occupancy.v1`, that says for each channel the viewer may see voice in how many people are in its channel-wide room and, since #1103, who they are (`principal_ids`, §3.3); one read route and one socket that serve it; a count beside each channel's name in the browser's list, and under the name the people in its voice, by name, up to five and then "+M more" (§6); and, while not in voice, one line in the strip, "3 in voice in #game-night", with a button that opens that channel.
 
-Does not add: names *on the wire* (the document carries principal ids, as presence does; the browser names them from the channel's members, §6); a join control anywhere but the strip (a name in the list opens the channel, as its button does, and never joins); a speaking, muted or deafened state in the list (speaking stays in the voice bar of the room the viewer joined; muted and deafened wait for #598); any new call to LiveKit; a change to any published type; an MCP tool; a dependency; a TUI view (a follow-up, §3.5).
+Does not add: names *on the wire* (the document carries principal ids, as presence does; the browser names them from the channel's members, §6); a join control anywhere but the strip (a name in the list opens the channel, as its button does, and never joins); a speaking, muted or deafened state in the list (a sharing state was added by #2555, §9) (speaking stays in the voice bar of the room the viewer joined; muted and deafened wait for #598); any new call to LiveKit; a change to any published type; an MCP tool; a dependency; a TUI view (a follow-up, §3.5).
 
 *As first accepted (2026-10-18) this point read "Does not add: names anywhere but the channel's own presence". The owner reversed that on 2026-11-03 (#1103, §8): a tester told "meet in voice" wants to see who is where, not only how many.*
 
@@ -33,7 +33,9 @@ Both were drawn to stop the browser from looking like a room list where browsing
 
 **Amended (2026-11-03, #1103): the count and the principals behind it.** Each row also carries `principal_ids`, the distinct principals the count counts, ascending: exactly the people that channel's presence lists in its channel-wide room, so a row reveals to its reader nothing presence does not already. Ids, not names, as `VoicePresenceV1` carries them: the wire gains no text, and a name is the browser's to resolve (§6). The poller wakes the occupancy sockets when a room's *people* change, not only its count: one person swapped for another in a single pass is a frame.
 
-Alternatives, as weighed in 2026-10 and again in #1103: *names per channel on the wire* would be a second place names are written and kept current, and text in a broadcast document; ids keep the document to what presence already says. *Transmitting or sharing flags* answer no finding, and a transmit flag changes on every key press, multiplying frames (§4); both can be added later as optional fields. *Counting net rooms* makes one channel's number differ by viewer, since a net is visible to its members and monitors only (`GET /v1/channels/{channel}/nets` is filtered to the caller's nets); a number must mean the same to everyone who sees it. Net rooms are not counted, and their people never named, for anyone; if wanted later they fit as a separate optional list (§3.3), which is how ADR-005's nets are kept in mind.
+**Amended (2026-12-06, #2555): who of them is sharing a screen.** A row also carries `sharing_principal_ids`, the people of `principal_ids` whom that channel's presence marks `sharing`, ascending; left out when nobody is (§9).
+
+Alternatives, as weighed in 2026-10 and again in #1103: *names per channel on the wire* would be a second place names are written and kept current, and text in a broadcast document; ids keep the document to what presence already says. *Transmitting or sharing flags* answer no finding, and a transmit flag changes on every key press, multiplying frames (§4); both can be added later as optional fields. (#2555 later found the finding for sharing, and added it, §9; transmitting stays out.) *Counting net rooms* makes one channel's number differ by viewer, since a net is visible to its members and monitors only (`GET /v1/channels/{channel}/nets` is filtered to the caller's nets); a number must mean the same to everyone who sees it. Net rooms are not counted, and their people never named, for anyone; if wanted later they fit as a separate optional list (§3.3), which is how ADR-005's nets are kept in mind.
 
 Cost: nothing in storage; a count and a set the poller already holds. A row grows by about eight bytes a person.
 
@@ -60,6 +62,9 @@ type VoiceChannelOccupancy struct {
     // Since #1103 (additive): who InVoice counts, ascending; always written
     // by conchd, [] for nobody; absent only in a document from before it.
     PrincipalIDs []int64 `json:"principal_ids,omitzero"`
+    // Since #2555 (additive): who of PrincipalIDs is sharing a screen,
+    // ascending; left out when nobody is (§9).
+    SharingPrincipalIDs []int64 `json:"sharing_principal_ids,omitempty"`
 }
 
 // VoiceOccupancyV1 is the whole state, never a delta: the body of
@@ -82,7 +87,7 @@ type VoiceOccupancyV1 struct {
 
 **`principal_ids` and the published fixture (#1103).** The field is additive under the `schema-change` skill: `voice-occupancy-v1.json`, published without it, stays byte-identical, and it is that fixture, with `in_voice: 3` and no ids, that fixes the rule "a row without `principal_ids` is a row from a writer before the field; the count stands alone". conchd never writes such a row: it states the ids on every row, `[]` for nobody, and the server tests and the isolation suite assert that. A reader that ignores the field sees the document as it was; the browser shows the count alone for a row without it.
 
-Fixtures: `voice-occupancy-v1.json`, `-people.json` (#1103), `-unavailable.json`, `-not-configured.json`. `ts.go` gains two rows (`VoiceChannelOccupancy`; `VoiceOccupancyV1`, family `voice-occupancy-v1`, with its schema), so `web/src/schema/` is generated. No new error code; refusals use `voice_requires_auth`, `forbidden`, `voice_not_allowed` and `too_many_sockets` in the existing `Error` body.
+Fixtures: `voice-occupancy-v1.json`, `-people.json` (#1103), `-sharing.json` (#2555), `-unavailable.json`, `-not-configured.json`. `ts.go` gains two rows (`VoiceChannelOccupancy`; `VoiceOccupancyV1`, family `voice-occupancy-v1`, with its schema), so `web/src/schema/` is generated. No new error code; refusals use `voice_requires_auth`, `forbidden`, `voice_not_allowed` and `too_many_sockets` in the existing `Error` body.
 
 Alternatives: *channel names in rows* (the reader holds the id-to-name map; presence carries `channel_id` alone); *non-zero rows only* (smaller, but absence becomes ambiguous); *a field on `ChannelV0`* (couples a listing read once to a count that must stay live). Forward compatibility: a later `transmitting` or `sharing` count, or `nets: [{net_id, in_voice}]` for net members, is an optional field without a version.
 
@@ -142,7 +147,7 @@ Handler and socket tests in `internal/server`, table-driven on the pattern of `v
 
 **The marks.** In `ChannelList.tsx`, after the name and beside the unread pill: a `role="img"` span with a speaker glyph (inline SVG, `aria-hidden`) and the number, named "3 in voice", with an id the channel's button adds to its `aria-describedby`, exactly as `UnreadBadge` does. Zero shows nothing. The mark appears whether or not the viewer is in voice; the button's name stays the channel's.
 
-**The names (#1103).** Under a channel's row, when its row states people: a list named "In voice in #game-night", one row a person, in the server's order (ascending id), up to five and then "+M more". The viewer is "You"; anyone else is named as the voice bar's roster names them, or "Member N" until the channel's members have been read. Each row is a button that calls `onOpen` for the channel and nothing else, outside the tab order (the channel's button, which is in it, does the same), so the list stays one tab stop a channel. No speaking indicator, and no muted or deafened state until #598. On a phone each row keeps a 44 px target. A row without `principal_ids` (an older conchd) shows the count alone.
+**The names (#1103).** Under a channel's row, when its row states people: a list named "In voice in #game-night", one row a person, in the server's order (ascending id), up to five and then "+M more". Since #2555 the people sharing a screen come first, each group still ascending, and carry the LIVE pill (§9). The viewer is "You"; anyone else is named as the voice bar's roster names them, or "Member N" until the channel's members have been read. Each row is a button that calls `onOpen` for the channel and nothing else, outside the tab order (the channel's button, which is in it, does the same), so the list stays one tab stop a channel. No speaking indicator, and no muted or deafened state until #598. On a phone each row keeps a 44 px target. A row without `principal_ids` (an older conchd) shows the count alone.
 
 Names come from the client, not the wire: `useOccupantNames.ts` reads `GET /v1/channels/{channel}/members` for a channel with someone in voice the page cannot name, once per channel and again only for someone new there, never while a read for that channel is in flight, and never for the viewer; the people of the channel on screen name whom they can first. It is `useVoiceNames.ts`'s rule, over every channel in the document instead of the one joined. Every channel in the document is one the viewer is a member of, so its members are readable, hide-members included (§5).
 
@@ -168,3 +173,39 @@ The owner's sign-off: "approve 1103, names in the sidebar". The principal's deci
 4. **No speaking indicator in the list**; speaking stays in the voice bar of the room the viewer joined. **Muted or deafened** wait for #598.
 5. **Fold:** up to five names under a channel, then "+M more". Clicking a name, the "+M more" or the channel opens the channel. Nothing in the list joins voice.
 6. **Net rooms stay out, for everyone**, people and count alike, as decision 3 of §7 says.
+
+## 9. Amendment: who is sharing a screen (2026-12-06, issue #2555)
+
+Issue #2555 asks for a LIVE pill beside everyone sharing a screen, in the channel list too, visible to anyone who can see the occupants, including people not in the call. Part 1 (#2567) badged sharers in the voice panel from presence. The channel list has only this document, and a presence socket per channel is the alternative §3.4 already refused (the 32-socket budget). So the document says who is sharing.
+
+**What it may reveal, and to whom.** Exactly what the same reader's presence of the channel shows, so the same audience. §3.1 (as amended for #1103) makes a row "exactly the people that channel's presence lists in its channel-wide room, so a row reveals to its reader nothing presence does not already"; §3.2 admits exactly the callers `voicePresenceChannel` admits, channel by channel. Presence marks each participant `sharing` (`pkg/schema/voice.go`, `VoiceParticipant.Sharing` and `VoiceParticipantV3.Sharing`) for every one of those readers, joined or not (#585), and the share refusals already defer to it ("who is sharing is in presence, for those who may read it", `ErrorCodeVoiceShareBusy`). A list of the sharers among `principal_ids` is therefore presence reduced again, to the same people, and needs no new audience rule. A count or a boolean would reveal less, but the row already names everyone, and the issue wants the pill beside the person, so the ids are the smallest shape that does it. §3.1 and §3.3 anticipated this as an optional field without a version.
+
+**The decisions.**
+
+1. **The wire change is additive, no version bump.** `VoiceChannelOccupancy` gains `sharing_principal_ids`: the participants of the channel-wide room whose share presence shows (claimed and answered, not pending, until it ends), ascending, each once, every one in `principal_ids`. `Validate` checks those rules, and that the field is stated only beside `principal_ids`. It is left out when nobody is sharing, as presence leaves out its `sharing` flag, so a row with nobody sharing is byte-identical to before; every published fixture is unchanged, and `voice-occupancy-v1-sharing.json` is new.
+2. **Net rooms stay out**, as §7 decision 3 says: only the channel-wide room's shares are listed.
+3. **A share starting or ending wakes the occupancy sockets; a transmit flip still does not.** Every change to what a channel's presence shows goes through the poller's `notify` (or `notifyAll`); `notify` now compares who the channel's row shows sharing with what the occupancy subscribers were last woken with, and wakes them only when it differs. The cost in §4 is unchanged in kind: a share is claimed or ended a few times an hour.
+4. **The list.** A sharer's row carries the voice panel's LIVE pill (`LiveBadge`, the same words and style) after the name, and its accessible name is "alice, sharing their screen", so the pill's colour is never the only sign. Sharers are listed first so that a share is never folded into "+M more" (a room holds at most six shares and the list shows five names; the sixth sharer would be folded). Nothing in the list joins voice, as before.
+5. **No MCP change and no CLI change.** Agents are refused occupancy (§3.5); `conch voice where` has not been built.
+6. **A long name stays inside the row.** The list under a channel had no minimum width of zero, so a name that could not wrap (a sharer's, kept on one line beside the pill, or any name with no spaces) widened the list and scrolled the whole channel column sideways. The list and its rows now shrink to the column: a sharer's name elides before the pill, and any other long name wraps. `P2555 … the channel list shows LIVE beside a long sharer's name` in `web/e2e/16-layout.spec.ts` pins it at 320, 390 and 1440 px: the name on one line and elided, the pill after it on its line, inside the row and the list, the row not overflowing, and the page no wider than the window.
+
+**Before and after** (the `ui-pass` capture, `web/e2e/ui-pass/capture.ui.ts`, stream flow, step `channel-list-sharing`: alice shares her screen in #voice-room; real LiveKit). The phone is bob at 390×844 on the Channels view. The desktop is carol at 1215×900 with the desktop app's strip drawn: the desktop app's layout in a browser, not the packaged app. Before is the base of this change (`e41d7412`), after is this branch.
+
+| | Phone (390×844) | Desktop layout (1215×900) |
+|---|---|---|
+| Before | [before](voice-occupancy/before-channel-list-live-phone.png) | [before](voice-occupancy/before-channel-list-live-desktop.png) |
+| After | [after](voice-occupancy/after-channel-list-live-phone.png) | [after](voice-occupancy/after-channel-list-live-desktop.png) |
+
+
+### Names under a voice channel line up on the left (#2587)
+
+The people in a channel's voice were centred under the channel; they now
+start at one indent under the channel's name, at every width, with the LIVE
+pill still beside a sharer. Captured from the `P2587` layout test (a served
+occupancy document, no LiveKit), before on the base commit's CSS:
+
+| Width | Before | After |
+|---|---|---|
+| 320 px | ![before](voice-occupancy/before-2587-names-320-640.png) | ![after](voice-occupancy/after-2587-names-320-640.png) |
+| 390 px | ![before](voice-occupancy/before-2587-names-390-844.png) | ![after](voice-occupancy/after-2587-names-390-844.png) |
+| 1440 px | ![before](voice-occupancy/before-2587-names-1440-900.png) | ![after](voice-occupancy/after-2587-names-1440-900.png) |

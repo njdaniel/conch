@@ -5,10 +5,13 @@
 // the browser build in web/dist at /app/, for a browser user beside the app
 // (issue #943); make web-build makes it.
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { whoAmIResponseV1, type WhoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
+import { fromServer } from '../../../web/src/schema/validate.ts';
 
 const repo = resolve(import.meta.dirname, '../../..');
 
@@ -24,6 +27,7 @@ export interface Disposable {
   readonly member: Member;
   // A second member, another principal, for the browser beside the app.
   readonly other: Member;
+  operatorSetupToken(): Promise<string>;
   api(token: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }>;
   stop(): Promise<void>;
 }
@@ -60,6 +64,7 @@ export async function startConchd(options: {
   readonly web?: boolean;
   readonly version?: string;
   readonly maxUploadBytes?: number;
+  readonly totp?: boolean;
 } = {}): Promise<Disposable> {
   if (options.web === true && !existsSync(join(WEB_DIST, 'index.html'))) {
     throw new Error(`${WEB_DIST} has no browser build; run make web-build first`);
@@ -68,16 +73,20 @@ export async function startConchd(options: {
   const binary = join(dir, 'conchd');
   execFileSync('go', ['build', '-ldflags', `-X main.version=${options.version ?? listedVersion()}`, '-o', binary, './cmd/conchd'], { cwd: repo, stdio: 'inherit' });
   const data = join(dir, 'data');
-  const boot = execFileSync(binary, ['bootstrap-operator', '--data', data, '--name', 'smoke-operator', '--server-name', 'smokehost'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  // As in web/e2e/23-operator-auth.spec.ts, only the disposable server gets
+  // a fresh base64-encoded 32-byte TOTP key.
+  const env = {
+    PATH: process.env['PATH'] ?? '',
+    ...(options.totp === true ? { CONCHD_TOTP_KEY: randomBytes(32).toString('base64') } : {}),
+    ...(options.maxUploadBytes === undefined ? {} : { CONCHD_MAX_UPLOAD_BYTES: String(options.maxUploadBytes) }),
+  };
+  const boot = execFileSync(binary, ['bootstrap-operator', '--data', data, '--name', 'smoke-operator', '--server-name', 'smokehost'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env });
   const operatorToken = boot.split('\n')[0]?.trim() ?? '';
   const port = await freePort();
   const origin = `http://127.0.0.1:${String(port)}`;
   const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits'], {
     stdio: 'ignore',
-    env: {
-      PATH: process.env['PATH'] ?? '',
-      ...(options.maxUploadBytes === undefined ? {} : { CONCHD_MAX_UPLOAD_BYTES: String(options.maxUploadBytes) }),
-    },
+    env,
   });
 
   const api: Disposable['api'] = async (token, method, path, body) => {
@@ -124,6 +133,14 @@ export async function startConchd(options: {
     operatorToken,
     member,
     other,
+    operatorSetupToken: async () => {
+      const who = await api(operatorToken, 'GET', '/v1/whoami');
+      if (who.status !== 200 || fromServer(whoAmIResponseV1)(who.body).length > 0) throw new Error('could not identify the smoke operator');
+      const { id } = who.body as WhoAmIResponseV1;
+      const setupToken = execFileSync(binary, ['operator', 'setup', '--data', data, String(id)], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], env }).trim();
+      if (!setupToken.startsWith('conch_setup_')) throw new Error('conchd operator setup printed no setup token');
+      return setupToken;
+    },
     api,
     stop: async () => {
       child.kill('SIGTERM');

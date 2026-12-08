@@ -41,7 +41,6 @@ import (
 	"flag"
 	"fmt"
 	"io/fs"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -489,7 +488,7 @@ func (r *runner) teardown() {
 }
 
 // leftovers reports anything a finished run should have removed and did not:
-// its root, a process, or something still listening on its port.
+// its root, a child (which owns its listener), or a process from its bin dir.
 func (r *runner) leftovers() error {
 	if _, err := os.Lstat(r.root); err == nil {
 		return fmt.Errorf("the run's root %s is still there", r.root)
@@ -497,17 +496,16 @@ func (r *runner) leftovers() error {
 		return fmt.Errorf("cannot tell whether the run's root is gone: %w", err)
 	}
 	for _, c := range r.snapshot() {
-		if processRunning(c.pid()) {
+		if c.running() {
 			return fmt.Errorf("%s (pid %d) is still running after teardown", c.name, c.pid())
 		}
 	}
-	if r.addr != "" {
-		if conn, err := net.DialTimeout("tcp", r.addr, time.Second); err == nil {
-			_ = conn.Close()
-			return fmt.Errorf("something still listens on %s after teardown", r.addr)
-		}
+	// Once conchd exits, the kernel releases its listener. Another process
+	// can bind the same address before this check runs.
+	if pids := rootProcesses(r.root); len(pids) > 0 {
+		return fmt.Errorf("processes from %s are still running after teardown: %v", r.root, pids)
 	}
-	step("P3-12 nothing left behind: the root is gone, every process has exited and the port is closed")
+	step("P3-12 nothing left behind: the root is gone and every process of the run has exited")
 	return nil
 }
 
@@ -750,6 +748,17 @@ func webStale(dist, src string) (bool, error) {
 // one it chose, or the address --advertise asked for.
 var listeningOn = regexp.MustCompile(`(?m)^conchd \S+ listening on (\S+:\d+) `)
 
+// listenAddr returns the address announced by this child after it binds.
+func (c *child) listenAddr() string {
+	log, err := os.ReadFile(c.log) // #nosec G304 -- this child's log in the run's root
+	if err == nil {
+		if m := listeningOn.FindSubmatch(log); m != nil {
+			return string(m[1])
+		}
+	}
+	return ""
+}
+
 // startServer bootstraps the operator into a fresh data directory and starts
 // conchd on a loopback port it chooses itself, or, with --advertise, on the
 // address given. On loopback conchd is asked for port 0 and says which port it
@@ -786,13 +795,9 @@ func (r *runner) startServer() error {
 			return errors.New("conchd exited before it was ready")
 		}
 		if r.addr == "" {
-			if log, err := os.ReadFile(c.log); err == nil {
-				if m := listeningOn.FindSubmatch(log); m != nil {
-					r.addr = string(m[1])
-					if r.advertise != nil && r.addr != r.advertise.bind {
-						return fmt.Errorf("conchd listens on %s, not on the advertised %s", r.addr, r.advertise.bind)
-					}
-				}
+			r.addr = c.listenAddr()
+			if r.addr != "" && r.advertise != nil && r.addr != r.advertise.bind {
+				return fmt.Errorf("conchd listens on %s, not on the advertised %s", r.addr, r.advertise.bind)
 			}
 		}
 		if r.addr != "" {

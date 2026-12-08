@@ -32,13 +32,19 @@ func (s *Server) handleCreateChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The creator of a channel is its only member; with no caller (AuthOff)
-	// the channel starts with no members.
+	// The creator is the channel's first member. With auth off, or when the
+	// admin door dispatches the action for an agent, the channel starts with
+	// no members: the door's action never makes its agent a member. A human
+	// at the door acts for themself and is a member, as on the route.
+	caller, authed := callerFrom(ctx)
 	var creatorID int64
-	if caller, ok := callerFrom(ctx); ok {
+	if _, dispatched := dispatchedHere(r); authed && (!dispatched || caller.Kind != store.PrincipalAgent) {
 		creatorID = caller.ID
 	}
 	channel, err := s.store.CreateChannelAs(ctx, auditActor(ctx), req.Name, creatorID)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	if errors.Is(err, store.ErrDuplicate) {
 		writeError(w, http.StatusConflict, "channel_exists", channelExistsMessage)
 		return
@@ -176,7 +182,8 @@ func (s *Server) writeChannelCreateLimitError(w http.ResponseWriter, limited *st
 // with one 403 before anything is looked up, and a restricted operator is
 // refused here before the id is read, so no answer to either says whether
 // a channel exists. Turning private keeps every member; unmarking the last
-// default channel while open sign-up is on turns sign-up off.
+// default channel while open sign-up is on turns sign-up off. The optional
+// posting mode is audited and published with the other channel settings.
 func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	caller, authed := callerFrom(ctx)
@@ -210,7 +217,15 @@ func (s *Server) handleChannelSettings(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	res, err := s.store.ChannelSettings(ctx, auditActor(ctx), actorID, id, store.ChannelSettingsChange{Visibility: req.Visibility, Default: req.Default, Archived: req.Archived}, s.now())
+	if req.Posting != nil && caller.Kind == store.PrincipalAgent {
+		dispatch, ok := dispatchedHere(r)
+		if !ok || dispatch.action != schema.AdminActionSetChannelPosting || dispatch.approvalID == 0 {
+			writeError(w, http.StatusForbidden, errForbidden.Code, "An approved set_channel_posting action is required.")
+			return
+		}
+	}
+
+	res, err := s.store.ChannelSettings(ctx, auditActor(ctx), actorID, id, store.ChannelSettingsChange{Visibility: req.Visibility, Default: req.Default, Archived: req.Archived, Posting: req.Posting}, s.now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeChannelNotFound(w)
@@ -496,5 +511,6 @@ func channelFromStore(channel store.Channel) schema.ChannelV0 {
 		Visibility: channel.Visibility,
 		Default:    channel.IsDefault,
 		Topic:      channel.Topic,
+		Posting:    channel.Posting,
 	}
 }

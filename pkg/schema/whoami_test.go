@@ -27,6 +27,8 @@ func TestWhoAmIGoldenFixtures(t *testing.T) {
 		// fixture above is a normal-mode answer and omits the field.
 		{"whoami-response-v1-temporary.json", func() any { return new(WhoAmIResponseV1) }},
 		{"whoami-response-v1-dm-capability.json", func() any { return new(WhoAmIResponseV1) }},
+		// The caller's own avatar (issue #974).
+		{"whoami-response-v1-avatar.json", func() any { return new(WhoAmIResponseV1) }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {

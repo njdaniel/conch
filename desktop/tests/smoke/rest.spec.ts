@@ -10,7 +10,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { makePki, sendJson, startHttps, type Fake, type Pki } from '../unit/support.ts';
 import { listedVersion, startConchd, type Disposable } from './conchd.ts';
-import { APP, credentialField, launch, livePage, type Launched } from './launch.ts';
+import { APP, credentialField, fillSecret, launch, livePage, type Launched } from './launch.ts';
 
 // The helper electron-builder's step in scripts/desktop-voice-helper.sh puts
 // beside the app (issue #1377).
@@ -150,7 +150,7 @@ test.describe('the packaged app against a real conchd', () => {
     // Adding the server makes it the active profile: a new window.
     page = await livePage(browser, page);
     await page.getByLabel('Name', { exact: true }).fill(server.member.name);
-    await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+    await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible();
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
@@ -206,12 +206,13 @@ test.describe('the packaged app against a real conchd', () => {
 
   test('keeps no secret in the renderer, its storage, or main’s log', async () => {
     const seen = await renderer(page);
-    expect(seen).not.toMatch(TOKEN_SHAPE);
-    expect(seen).not.toContain(server.member.password);
-    expect(app.output()).not.toMatch(TOKEN_SHAPE);
-    expect(app.output()).not.toContain(server.member.password);
+    const output = app.output();
+    expect(TOKEN_SHAPE.test(seen), 'token-shaped value in the renderer').toBe(false);
+    expect(seen.includes(server.member.password), 'password in the renderer').toBe(false);
+    expect(TOKEN_SHAPE.test(output), 'token-shaped value in app output').toBe(false);
+    expect(output.includes(server.member.password), 'password in app output').toBe(false);
     const answers = JSON.stringify([await invoke(page, 'restore'), await invoke(page, 'serverAddress'), await invoke(page, 'request', { operation: 'whoami' })]);
-    expect(answers).not.toMatch(TOKEN_SHAPE);
+    expect(TOKEN_SHAPE.test(answers), 'token-shaped value in IPC replies').toBe(false);
   });
 
   test('survives a reload of the page: main still holds the sign-in', async () => {
@@ -238,12 +239,12 @@ test.describe('the packaged app against a real conchd', () => {
     // the scan does not race the handoff itself.
     await expect.poll(async () => ((await invoke(page, 'restore')) as { ok?: boolean }).ok).toBe(true);
     const seen = await renderer(page);
-    expect(seen).not.toContain(server.member.token);
-    expect(app.output()).not.toContain(server.member.token);
+    expect(seen.includes(server.member.token), 'member token in the renderer').toBe(false);
+    expect(app.output().includes(server.member.token), 'member token in app output').toBe(false);
     // Nor in the page's memory: the client pinned the stand-in, and the
     // hand-off named the credential by main's one-time handle. Scanned more
     // than once, so a copy only a later collection frees is not missed.
-    for (let scan = 0; scan < 3; scan++) expect(await heap(page)).not.toContain(server.member.token);
+    for (let scan = 0; scan < 3; scan++) expect((await heap(page)).includes(server.member.token), 'member token in the heap').toBe(false);
     page = await signOutThroughSettings(browser, page);
   });
 
@@ -293,8 +294,8 @@ test.describe('the packaged app against a real conchd', () => {
     await page.getByRole('button', { name: 'Continue anyway' }).click();
     await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible();
     await expect.poll(async () => ((await invoke(page, 'restore')) as { ok?: boolean }).ok).toBe(true);
-    expect(await renderer(page)).not.toContain(server.operatorToken);
-    expect(await heap(page)).not.toContain(server.operatorToken);
+    expect((await renderer(page)).includes(server.operatorToken), 'operator token in the renderer').toBe(false);
+    expect((await heap(page)).includes(server.operatorToken), 'operator token in the heap').toBe(false);
   });
 
   // Issue #1768: the link of a new invite is a secret made for someone else.
@@ -313,9 +314,9 @@ test.describe('the packaged app against a real conchd', () => {
     const code = decodeURIComponent(link.slice(link.indexOf('/invite/') + '/invite/'.length));
     expect(code.length).toBeGreaterThan(8);
     // The page showed it and put it in no address or title; main did not log it.
-    expect(page.url()).not.toContain(code);
-    expect(await page.title()).not.toContain(code);
-    expect(app.output()).not.toContain(code);
+    expect(page.url().includes(code), 'invite code in the page URL').toBe(false);
+    expect((await page.title()).includes(code), 'invite code in the page title').toBe(false);
+    expect(app.output().includes(code), 'invite code in app output').toBe(false);
     // And the server made it: it is listed among the operator's links.
     const listed = (await server.api(server.operatorToken, 'GET', '/v2/invites')).body as { invites?: unknown[] };
     expect(listed.invites?.length ?? 0).toBeGreaterThan(0);
@@ -332,15 +333,15 @@ test.describe('the packaged app against a real conchd', () => {
     await page.getByRole('button', { name: 'Continue' }).click();
     page = await livePage(browser, page);
     await page.getByLabel('Name', { exact: true }).fill(server.other.name);
-    await page.getByLabel('Password', { exact: true }).fill(server.other.password);
+    await fillSecret(page.getByLabel('Password', { exact: true }), server.other.password, 'the password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Settings' })).toBeVisible();
     await page.getByRole('button', { name: 'Settings' }).click();
     await page.getByRole('button', { name: 'Password', exact: true }).click();
     const form = page.getByRole('form', { name: 'Change your password' });
-    await form.getByLabel('Current password').fill(server.other.password);
-    await form.getByLabel('New password').fill(changed);
-    await form.getByLabel('Type it again').fill(changed);
+    await fillSecret(form.getByLabel('Current password'), server.other.password, 'the current password');
+    await fillSecret(form.getByLabel('New password'), changed, 'the new password');
+    await fillSecret(form.getByLabel('Type it again'), changed, 'the confirmation password');
     await form.getByRole('button', { name: 'Change password' }).click();
     await expect(page.getByText('Your password is changed.')).toBeVisible();
     // Still signed in, as main's rotated bearer.
@@ -355,13 +356,14 @@ test.describe('the packaged app against a real conchd', () => {
     expect((await server.api(server.other.token, 'GET', '/v1/whoami')).status).toBe(401);
     // The renderer, its heap and main's log hold neither password nor a token.
     const seen = await renderer(page);
+    const output = app.output();
     for (const secret of [changed, server.other.password]) {
-      expect(seen).not.toContain(secret);
-      expect(app.output()).not.toContain(secret);
+      expect(seen.includes(secret), 'password in the renderer').toBe(false);
+      expect(output.includes(secret), 'password in app output').toBe(false);
     }
-    expect(seen).not.toMatch(TOKEN_SHAPE);
-    expect(app.output()).not.toMatch(TOKEN_SHAPE);
-    for (let scan = 0; scan < 2; scan++) expect(await heap(page)).not.toMatch(TOKEN_SHAPE);
+    expect(TOKEN_SHAPE.test(seen), 'token-shaped value in the renderer').toBe(false);
+    expect(TOKEN_SHAPE.test(output), 'token-shaped value in app output').toBe(false);
+    for (let scan = 0; scan < 2; scan++) expect(TOKEN_SHAPE.test(await heap(page)), 'token-shaped value in the heap').toBe(false);
     // The bridge answers an extra key or a wrong type with a refusal.
     expect(await invoke(page, 'replaceCredential', { operation: 'changePassword', body: { current: 'x', password: 'y' }, token: 'conch_x' })).toBe('rejected: refused');
     expect(await invoke(page, 'replaceCredential', { operation: 'changePassword', body: { current: 1, password: 'y' } })).toBe('rejected: refused');

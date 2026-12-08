@@ -5,7 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { chromium, expect, test, type Locator } from '@playwright/test';
 import { fixture, scratch } from '../unit/voice-support.ts';
 import { startConchd } from './conchd.ts';
-import { APP, launch, livePage } from './launch.ts';
+import { APP, fillSecret, launch, livePage } from './launch.ts';
 
 // WAYLAND_DISPLAY is resolved against XDG_RUNTIME_DIR unless it is absolute.
 const waylandAt = (env: NodeJS.ProcessEnv): NodeJS.ProcessEnv => {
@@ -55,7 +55,7 @@ async function expectInReach(panel: Locator, controls: readonly Locator[]): Prom
   for (const control of controls) expect(await reachable(control)).toBe(true);
 }
 
-test('Voice options keeps the dock in reach in the packaged desktop strip (#2195)', async () => {
+test('voice overlays keep the dock in reach in the packaged desktop strip (#2195, #2604)', async () => {
   test.setTimeout(240_000);
   const files = scratch('/tmp');
   try {
@@ -89,7 +89,7 @@ test('Voice options keeps the dock in reach in the packaged desktop strip (#2195
         page = await livePage(browser, page);
         await page.setViewportSize({ width: 1215, height: 900 });
         await page.getByLabel('Name', { exact: true }).fill(server.member.name);
-        await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+        await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
         await page.getByRole('button', { name: 'Sign in', exact: true }).click();
 
         // Give the bridge a real click to start the fake session. The
@@ -108,6 +108,49 @@ test('Voice options keeps the dock in reach in the packaged desktop strip (#2195
         const mute = page.getByRole('button', { name: 'Mute', exact: true });
         const panel = page.locator('#voice-options');
         await expect(mute).toBeVisible();
+
+        // The Source 60 caution appears at either quality control without
+        // taking room in the dock or covering Share screen (#2604).
+        const voice = page.getByRole('region', { name: 'Voice' });
+        const share = voice.getByRole('button', { name: 'Share screen' });
+        const resolution = voice.getByRole('combobox', { name: 'Resolution' });
+        const rate = voice.getByRole('combobox', { name: 'Frame rate' });
+        const caution = voice.getByRole('tooltip', { includeHidden: true });
+        const cautionText = /Source at 60 fps is 4K/;
+        await expect(share).toBeEnabled();
+        await expect(resolution).toHaveValue('source');
+        await expect(rate).toHaveValue('60');
+        await expect(share).toHaveAccessibleDescription(cautionText);
+        await expect(caution).toBeHidden();
+        const height = await voice.evaluate((el) => el.getBoundingClientRect().height);
+        await rate.press('Shift+Tab');
+        await expect(resolution).toBeFocused();
+        await expect(caution).toBeVisible();
+        await expect(caution).toBeInViewport({ ratio: 1 });
+        await expect(caution).toHaveCSS('position', 'fixed');
+        const tipBox = await caution.boundingBox();
+        const shareBox = await share.boundingBox();
+        if (tipBox === null || shareBox === null) throw new Error('The caution or Share screen has no box.');
+        expect(tipBox.y + tipBox.height).toBeLessThanOrEqual(shareBox.y);
+        expect(await voice.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
+        await page.keyboard.press('Tab');
+        await expect(rate).toBeFocused();
+        await expect(caution).toBeVisible();
+        await rate.selectOption('30');
+        await expect(caution).toHaveCount(0);
+        await expect(share).toHaveAccessibleDescription('');
+        expect(await voice.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
+        await rate.selectOption('60');
+        await expect(caution).toBeVisible();
+        await leave.focus();
+        await expect(caution).toBeHidden();
+        await resolution.hover();
+        await expect(caution).toBeVisible();
+        await resolution.selectOption('720p');
+        await expect(caution).toHaveCount(0);
+        await expect(share).toHaveAccessibleDescription('');
+        expect(await voice.evaluate((el) => el.getBoundingClientRect().height)).toBe(height);
+        await resolution.selectOption('source');
 
         await toggle.click();
         await expect(panel).toBeVisible();
@@ -147,8 +190,11 @@ test('Voice options keeps the dock in reach in the packaged desktop strip (#2195
         await expect(panel).toBeHidden();
         await expect(toggle).toBeFocused();
 
+        // Keep the caution available while exercising the short, narrow dock.
         await page.setViewportSize({ width: 360, height: 480 });
         await page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Voice', exact: true }).click();
+        await expect(resolution).toHaveValue('source');
+        await expect(rate).toHaveValue('60');
         await toggle.click();
         await expect(panel.getByLabel('Microphone')).toBeVisible();
         const box = await panel.boundingBox();
@@ -160,6 +206,11 @@ test('Voice options keeps the dock in reach in the packaged desktop strip (#2195
         await page.keyboard.press('Escape');
         await expect(panel).toBeHidden();
         await expect(toggle).toBeFocused();
+
+        await voice.getByRole('button', { name: 'Voice diagnostics' }).click();
+        await expect(voice.getByRole('region', { name: 'Voice diagnostics' })).toBeVisible();
+        await resolution.hover();
+        await expect(caution).toBeInViewport({ ratio: 1 });
       } finally {
         await browser.close();
       }

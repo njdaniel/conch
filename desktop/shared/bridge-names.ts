@@ -31,6 +31,8 @@ export const BRIDGE_FUNCTIONS = [
   'redeemSignInLink',
   'redeemSetupToken',
   'resetPassword',
+  'redeemRecoveryCode',
+  'generateRecoveryCodes',
   'joinAsGuest',
   'createAccount',
   'signOut',
@@ -39,6 +41,7 @@ export const BRIDGE_FUNCTIONS = [
   'createSignInLink',
   'totpEnroll',
   'createPrincipalSignInLink',
+  'issueRecoveryResetLink',
   'createPrincipalCredential',
   'createHook',
   'uploadFile',
@@ -68,6 +71,7 @@ export const PROFILE_FUNCTIONS = [
   'profileRemove',
   'profileSwitch',
   'storageRetry',
+  'keyringQuit',
   'profileKeep',
   'profilesRecover',
 ] as const satisfies readonly (keyof ConchDesktopBridge)[];
@@ -81,6 +85,7 @@ export type ProfileFunction = (typeof PROFILE_FUNCTIONS)[number];
 export const VOICE_FUNCTIONS = [
   'voiceState',
   'voiceJoin',
+  'privateCall',
   'voiceLeave',
   'voiceRetry',
   'voiceSetMute',
@@ -115,7 +120,7 @@ export type CompanionFunction = (typeof COMPANION_FUNCTIONS)[number];
 // The Linux screen share's sound (issue #1854): DesktopShareSoundBridge. Main
 // answers them only with its own switch on; none names a scope, an
 // application, a process or a device.
-export const SHARE_SOUND_FUNCTIONS = ['shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundEnd', 'shareSoundShareEnded'] as const satisfies readonly (keyof DesktopShareSoundBridge)[];
+export const SHARE_SOUND_FUNCTIONS = ['shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundSource', 'shareSoundEnd', 'shareSoundShareEnded'] as const satisfies readonly (keyof DesktopShareSoundBridge)[];
 
 export type ShareSoundFunction = (typeof SHARE_SOUND_FUNCTIONS)[number];
 
@@ -200,6 +205,10 @@ export const VOICE_EVENTS = 'conch:voice';
 // contents only, and only to the document that was given the grant, before
 // main asks conchd to remove the companion.
 export const COMPANION_EVENTS = 'conch:companion';
+
+// Main's fixed, argument-free command to stop the held display capture. The
+// preload alone receives it; no page callback or script is named by main.
+export const COMPANION_STOP_CAPTURE = 'conch:companion-stop-capture';
 
 // Another channel main sends on: the installed state, an InstalledView as
 // the message, when it changes. Same targets and gate as VOICE_EVENTS.

@@ -17,6 +17,7 @@ import { createBridge, type Invoke } from '../../preload/bridge.ts';
 import {
   BRIDGE_FUNCTIONS,
   COMPANION_EVENTS,
+  COMPANION_STOP_CAPTURE,
   COMPANION_FUNCTIONS,
   INVITE_FUNCTIONS,
   NOTIFY_FUNCTIONS,
@@ -47,6 +48,7 @@ const named: Record<
 > = {
   shareSoundStart: true,
   shareSoundChoose: true,
+  shareSoundSource: true,
   shareSoundMute: true,
   shareSoundEnd: true,
   shareSoundShareEnded: true,
@@ -63,6 +65,8 @@ const named: Record<
   redeemSignInLink: true,
   redeemSetupToken: true,
   resetPassword: true,
+  redeemRecoveryCode: true,
+  generateRecoveryCodes: true,
   joinAsGuest: true,
   createAccount: true,
   signOut: true,
@@ -71,6 +75,7 @@ const named: Record<
   createSignInLink: true,
   totpEnroll: true,
   createPrincipalSignInLink: true,
+  issueRecoveryResetLink: true,
   createPrincipalCredential: true,
   createHook: true,
   profiles: true,
@@ -79,6 +84,7 @@ const named: Record<
   profileRemove: true,
   profileSwitch: true,
   storageRetry: true,
+  keyringQuit: true,
   profileKeep: true,
   profilesRecover: true,
   uploadFile: true,
@@ -90,6 +96,7 @@ const named: Record<
   onNotification: true,
   voiceState: true,
   voiceJoin: true,
+  privateCall: true,
   voiceLeave: true,
   voiceRetry: true,
   voiceSetMute: true,
@@ -115,6 +122,7 @@ const named: Record<
   companionEnd: true,
   shareArm: true,
   onCompanion: true,
+  onCompanionStopCapture: true,
   updateState: true,
   updateRestart: true,
   onUpdateState: true,
@@ -130,14 +138,30 @@ describe('the preload', () => {
     expect(name).toBe('conchDesktop');
     expect(Object.isFrozen(api)).toBe(true);
     expect(Reflect.ownKeys(api).sort()).toEqual(Object.keys(named).sort());
-    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', ...COMPANION_FUNCTIONS, 'onCompanion', ...UPDATE_FUNCTIONS, 'onUpdateState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
+    expect([...BRIDGE_FUNCTIONS, ...PROFILE_FUNCTIONS, ...VOICE_FUNCTIONS, ...INVITE_FUNCTIONS, ...NOTIFY_FUNCTIONS, ...SETTINGS_FUNCTIONS, 'notificationSupported', 'onNotification', 'onVoiceState', 'onInviteArrived', ...COMPANION_FUNCTIONS, 'onCompanion', 'onCompanionStopCapture', ...UPDATE_FUNCTIONS, 'onUpdateState', ...SHARE_SOUND_FUNCTIONS, ...DIAGNOSTICS_FUNCTIONS].sort()).toEqual(Object.keys(named).sort());
     for (const key of Reflect.ownKeys(api)) expect(typeof api[key as string], String(key)).toBe('function');
     for (const forbidden of ['ipcRenderer', 'invoke', 'send', 'on', 'sendSync', 'electron', 'require', 'process']) expect(forbidden in api).toBe(false);
     // It listens on the feed, voice, companion, notification, update and
     // invite channels, and passes on the message, not the event.
-    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, UPDATE_EVENTS, INVITE_EVENTS]);
+    expect((on.mock.calls as unknown[][]).map((call) => call[0])).toEqual([FEED_EVENTS, VOICE_EVENTS, COMPANION_EVENTS, NOTIFICATION_EVENTS, COMPANION_STOP_CAPTURE, UPDATE_EVENTS, INVITE_EVENTS]);
     // No exposed or invoked name says press, release, transmit, gate or ptt.
     for (const name of [...Reflect.ownKeys(api).map(String), ...INVOKED_FUNCTIONS]) expect(name).not.toMatch(/press|release|transmit|gate|ptt/i);
+  });
+
+  it('exposes exactly one fixed argument-free capture-stop command, and no new page-invoked command', () => {
+    let deliver: (message: unknown) => void = () => undefined;
+    const bridge = createBridge(() => Promise.resolve({ ok: true, value: true }), noListen, noListen, noListen, noListen, undefined, noListen, noListen, (callback) => {
+      deliver = callback;
+    });
+    const stop = vi.fn();
+    const off = bridge.onCompanionStopCapture(stop);
+    deliver(undefined);
+    expect(stop.mock.calls).toEqual([[]]);
+    expect(COMPANION_STOP_CAPTURE).toBe('conch:companion-stop-capture');
+    expect(COMPANION_FUNCTIONS).toEqual(['companionGrant', 'companionEnd', 'shareArm']);
+    off();
+    deliver(undefined);
+    expect(stop).toHaveBeenCalledOnce();
   });
 
   it('sends each function on its own channel with its arguments and unwraps the answer', async () => {
@@ -161,7 +185,14 @@ describe('the preload', () => {
     expect(invoke).toHaveBeenLastCalledWith('conch:settingsSet', { launchAtLogin: true });
     await bridge.profileKeep(false);
     expect(invoke).toHaveBeenLastCalledWith('conch:profileKeep', false);
-    expect(INVOKED_FUNCTIONS).toHaveLength(71);
+    await bridge.keyringQuit();
+    expect(invoke).toHaveBeenLastCalledWith('conch:keyringQuit');
+    await bridge.generateRecoveryCodes();
+    expect(invoke).toHaveBeenLastCalledWith('conch:generateRecoveryCodes');
+    const recovery = { name: 'ada', code: 'recovery-code', password: 'new-password', totp: '123456' };
+    await bridge.redeemRecoveryCode(recovery);
+    expect(invoke).toHaveBeenLastCalledWith('conch:redeemRecoveryCode', recovery);
+    expect(INVOKED_FUNCTIONS).toHaveLength(77);
   });
 
   it('rejects with a bare "refused" when main refuses, or answers anything but an envelope', async () => {
@@ -398,6 +429,20 @@ describe('the preload’s voice family', () => {
     expect(b).toEqual([view, running]);
   });
 
+  it('delivers a v4 private-call view with a single valid destination', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: NativeVoiceView[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const call = {
+      ...running, channel: null, call: 'k3Jx9dQ0mT7vB2nYw5LcRg',
+      helper: { ...running.helper, version: 4, shareAudio: { state: 'off', muted: false, sources: 0 } },
+    };
+    sendVoice({ ...call, channel: 'general' });
+    sendVoice({ ...call, call: 'general' });
+    sendVoice(call);
+    expect(seen).toEqual([call]);
+  });
+
   it('passes the lock-mute marker only as true', () => {
     const { bridge, sendVoice } = wired();
     const seen: NativeVoiceView[] = [];
@@ -627,5 +672,34 @@ describe('the preload’s share sound (issue #1854)', () => {
       { ...good, shareSound: 'on' },
     ]) sendVoice(odd);
     expect(seen).toEqual([]);
+  });
+
+  it('hands the page a v5 helper’s word on what the sound is, and drops one that breaks v5’s rule (issue #2557)', () => {
+    const { bridge, sendVoice } = wired();
+    const seen: unknown[] = [];
+    bridge.onVoiceState((v) => seen.push(v));
+    const on = { state: 'on', muted: false, sources: 1 };
+    const v5 = (shareAudio: Record<string, unknown>, version = 5) => ({ ...running, helper: { ...helper, version, shareAudio } });
+    const matched = v5({ ...on, selection: 'app', app: 'Firefox', apps: ['Firefox', 'Jellyfin Media Player'] });
+    const noMatch = v5({ ...on, sources: 0, selection: 'no_match', apps: ['Firefox'] });
+    sendVoice(matched);
+    sendVoice(noMatch);
+    for (const odd of [
+      // A selection from an older helper, with the sound off, or breaking the rule.
+      v5({ ...on, selection: 'system', apps: [] }, 3),
+      v5({ state: 'off', muted: false, sources: 0, selection: 'system', apps: [] }),
+      v5({ ...on, selection: 'app', apps: ['Firefox'] }),
+      v5({ ...on, selection: 'system', app: 'Firefox', apps: ['Firefox'] }),
+      v5({ ...on, selection: 'no_match', apps: ['Firefox'] }),
+      v5({ ...on, selection: 'everything', apps: [] }),
+      v5({ ...on, selection: 'system' }),
+      v5({ ...on, selection: 'system', apps: ['Firefox', 'Firefox'] }),
+      v5({ ...on, selection: 'system', apps: Array.from({ length: 17 }, (_, i) => `app ${String(i)}`) }),
+      v5({ ...on, selection: 'system', apps: ['Fire\u202efox'] }),
+      v5({ ...on, selection: 'system', apps: [' Firefox'] }),
+      v5({ ...on, selection: 'system', apps: [42] }),
+      v5({ ...on, selection: 'system', apps: [], pid: 4 }),
+    ]) sendVoice(odd);
+    expect(seen).toEqual([matched, noMatch]);
   });
 });

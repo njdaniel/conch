@@ -77,6 +77,7 @@ import {
   SCHEMA_V1,
   SCHEMA_V2,
   SCHEMA_V3,
+  SCHEMA_V4,
   Tracker,
   command,
   encodeCommand,
@@ -86,6 +87,7 @@ import {
   parseEventV2,
   parseEventV3,
   startCommand,
+  startCallCommand,
   validApplicationName,
   validChannel,
   validNonce,
@@ -665,7 +667,7 @@ describe('v3 commands', () => {
         return { kind: 'set_talk_mode', talkMode: g['talk_mode'] as 'open' };
       case 'set_share_audio':
         return g['capturing'] === true
-          ? { kind: 'set_share_audio', capturing: true, scope: 'system_excluding_call', applicationName: g['application_name'] as string }
+          ? { kind: 'set_share_audio', capturing: true, target: { kind: 'system' }, applicationName: g['application_name'] as string }
           : { kind: 'set_share_audio', capturing: false };
       case 'set_share_audio_mute':
         return { kind: 'set_share_audio_mute', muted: g['muted'] as boolean };
@@ -702,19 +704,19 @@ describe('v3 commands', () => {
   it('a stop carries no scope and no name, and a start of the sound carries both', () => {
     const stop = JSON.parse(encodeCommand(command(SCHEMA_V3, 3, { kind: 'set_share_audio', capturing: false }) as Command).toString()) as Record<string, unknown>;
     expect(Object.keys(stop).sort()).toEqual(['capturing', 'id', 'kind', 'schema']);
-    const on = JSON.parse(encodeCommand(command(SCHEMA_V3, 3, { kind: 'set_share_audio', capturing: true, scope: 'system_excluding_call', applicationName: 'Conch' }) as Command).toString()) as Record<string, unknown>;
+    const on = JSON.parse(encodeCommand(command(SCHEMA_V3, 3, { kind: 'set_share_audio', capturing: true, target: { kind: 'system' }, applicationName: 'Conch' }) as Command).toString()) as Record<string, unknown>;
     expect(on).toMatchObject({ capturing: true, scope: 'system_excluding_call', application_name: 'Conch' });
   });
 
   it('never writes the application scope: the golden that has it is refused, whoever built it', () => {
     const application = readFixture<Command>(`${dir}/command-set-share-audio-application.json`);
     expect(() => encodeCommand(application)).toThrow(/system_excluding_call/);
-    const built = command(SCHEMA_V3, 4, { kind: 'set_share_audio', capturing: true, scope: 'system_excluding_call', applicationName: 'Conch' }) as Command;
+    const built = command(SCHEMA_V3, 4, { kind: 'set_share_audio', capturing: true, target: { kind: 'system' }, applicationName: 'Conch' }) as Command;
     expect(() => encodeCommand({ ...built, scope: 'application' } as Command)).toThrow(/system_excluding_call/);
   });
 
   it('refuses to write a share-audio command the helper must refuse', () => {
-    const on = command(SCHEMA_V3, 4, { kind: 'set_share_audio', capturing: true, scope: 'system_excluding_call', applicationName: 'Conch' }) as unknown as Record<string, unknown>;
+    const on = command(SCHEMA_V3, 4, { kind: 'set_share_audio', capturing: true, target: { kind: 'system' }, applicationName: 'Conch' }) as unknown as Record<string, unknown>;
     const stop = command(SCHEMA_V3, 5, { kind: 'set_share_audio', capturing: false }) as unknown as Record<string, unknown>;
     const mute = command(SCHEMA_V3, 6, { kind: 'set_share_audio_mute', muted: true }) as unknown as Record<string, unknown>;
     const refused = [
@@ -745,7 +747,7 @@ describe('v3 commands', () => {
   it('only a v3 session has the share-audio commands', () => {
     for (const version of [SCHEMA_V1, SCHEMA_V2] as const) {
       expect(command(version, 2, { kind: 'set_share_audio', capturing: false })).toBeNull();
-      expect(command(version, 2, { kind: 'set_share_audio', capturing: true, scope: 'system_excluding_call', applicationName: 'Conch' })).toBeNull();
+      expect(command(version, 2, { kind: 'set_share_audio', capturing: true, target: { kind: 'system' }, applicationName: 'Conch' })).toBeNull();
       expect(command(version, 2, { kind: 'set_share_audio_mute', muted: true })).toBeNull();
     }
   });
@@ -767,9 +769,9 @@ describe('v3 commands', () => {
 describe('v3 negotiation', () => {
   const hello = readFixture<VoiceControlHelloV1>('voice-control-v3/event-hello-v1-v2-and-v3.json');
 
-  it('offers v3 first only with the switch on, and never otherwise', () => {
+  it('offers v5 and v3 first only with the switch on, and never otherwise', () => {
     expect(OWNER_VERSIONS).toEqual([SCHEMA_V2, SCHEMA_V1]);
-    expect(OWNER_VERSIONS_SHARE_AUDIO).toEqual([SCHEMA_V3, SCHEMA_V2, SCHEMA_V1]);
+    expect(OWNER_VERSIONS_SHARE_AUDIO).toEqual(['conch.voice_control.v5', SCHEMA_V3, SCHEMA_V2, SCHEMA_V1]);
   });
 
   it('a v3 helper is spoken to in v3 with the switch on, and in v2 (silent) with it off', () => {
@@ -832,4 +834,30 @@ describe('the Tracker in v3', () => {
     const acked = t.read(Buffer.from(JSON.stringify({ ...readFixture<object>('voice-control-v3/event-ack.json'), seq: 3, id: 2 })));
     expect(acked).toMatchObject({ ok: true, acked: 'set_share_audio' });
   });
+});
+
+it('uses the v4 call destination and the same ordered control exchange', () => {
+  const v4 = 'voice-control-v4/';
+  const tracker = new Tracker();
+  const hello = readFixture(`${v4}event-hello-v1-v2-v3-and-v4.json`);
+  expect(tracker.read(Buffer.from(JSON.stringify(hello))).ok).toBe(true);
+  tracker.version = SCHEMA_V4;
+  const start = startCallCommand(1, {
+    server: 'https://conch.example.org', call: 'k3Jx9dQ0mT7vB2nYw5LcRg',
+    principalId: 7, muted: false, deafened: false,
+  });
+  expect(voiceControlStartV4(start)).toEqual([]);
+  expect(start).not.toHaveProperty('channel');
+  tracker.written(start);
+  expect(tracker.read(Buffer.from(JSON.stringify({ schema: SCHEMA_V4, kind: 'ack', seq: 2, id: 1, ok: true }))))
+    .toMatchObject({ ok: true, acked: 'start' });
+  const connected = readFixture(`${v4}event-state-connected.json`);
+  expect(tracker.read(Buffer.from(JSON.stringify(connected)))).toMatchObject({ ok: true, event: { kind: 'state' } });
+  const leave = command(SCHEMA_V4, 2, { kind: 'leave' });
+  expect(leave).not.toBeNull();
+  if (leave === null) throw new Error('v4 leave unavailable');
+  expect(voiceControlLeaveV4(leave)).toEqual([]);
+  tracker.written(leave);
+  expect(tracker.read(Buffer.from(JSON.stringify({ schema: SCHEMA_V4, kind: 'ack', seq: 99, id: 2, ok: true }))))
+    .toMatchObject({ ok: true, acked: 'leave' });
 });

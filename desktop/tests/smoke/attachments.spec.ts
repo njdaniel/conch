@@ -12,7 +12,7 @@ import { chromium, expect, test, type Browser, type Page } from '@playwright/tes
 
 import { DESKTOP_UPLOAD_MAX_BYTES } from '../../../web/src/appLimit.ts';
 import { startConchd, type Disposable } from './conchd.ts';
-import { launch, livePage, type Launched } from './launch.ts';
+import { fillSecret, launch, livePage, type Launched } from './launch.ts';
 
 // A 1x1 PNG.
 const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -56,7 +56,7 @@ test.describe('attachments, links and the clipboard in the packaged app', () => 
     // Adding the server makes it the active profile: a new window.
     page = await livePage(browser, page);
     await page.getByLabel('Name', { exact: true }).fill(server.member.name);
-    await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+    await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
     await page.getByRole('button', { name: 'Sign in', exact: true }).click();
     await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
   });
@@ -230,7 +230,7 @@ test.describe('an attachment past a default-limit server', () => {
       await first.getByRole('button', { name: 'Continue' }).click();
       const page = await livePage(browser, first);
       await page.getByLabel('Name', { exact: true }).fill(server.member.name);
-      await page.getByLabel('Password', { exact: true }).fill(server.member.password);
+      await fillSecret(page.getByLabel('Password', { exact: true }), server.member.password, 'the password');
       await page.getByRole('button', { name: 'Sign in', exact: true }).click();
       await expect(page.getByRole('heading', { name: 'general' })).toBeVisible();
       const filename = 'too-large-for-default.bin';

@@ -857,8 +857,8 @@ func (f *presenceFixture) retryThenConfirm(t *testing.T, room string, at int) {
 
 // TestVoiceCompanionAudioDeletePersonConsentKeepsOwed (issue #1859): a
 // DELETE of a person consent writes nothing, and leaves a withdrawal that an
-// earlier change still owes to the passes, which retry it once each and stop
-// at LiveKit's confirmation.
+// earlier change still owes to the passes. They retry it once per pass, write
+// only after reading the companion's grant, and stop at LiveKit's confirmation.
 func TestVoiceCompanionAudioDeletePersonConsentKeepsOwed(t *testing.T) {
 	t.Run("replaced a companion consent still owed", func(t *testing.T) {
 		for _, lookupFails := range []bool{false, true} {
@@ -891,7 +891,22 @@ func TestVoiceCompanionAudioDeletePersonConsentKeepsOwed(t *testing.T) {
 					t.Fatal("the companion was removed")
 				}
 				f.requireOwed(t, room, "after the DELETE")
-				f.retryThenConfirm(t, room, 2_000)
+				nextPass := 2_000
+				if lookupFails {
+					lookups := f.lk.count("GetParticipant")
+					f.at(nextPass)
+					f.pass(t)
+					if got := f.lk.count("GetParticipant") - lookups; got != 1 {
+						t.Errorf("the pass made %d companion lookups, want 1", got)
+					}
+					if got := f.companionUpdates() - before; got != 0 {
+						t.Errorf("the pass made %d companion writes after the failed lookup, want none", got)
+					}
+					f.requireOwed(t, room, "after the failed lookup")
+					f.lk.setGetStatus(0)
+					nextPass += 500
+				}
+				f.retryThenConfirm(t, room, nextPass)
 			})
 		}
 	})

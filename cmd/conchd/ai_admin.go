@@ -295,8 +295,11 @@ func runAIAdminCreate(args []string, stdout, stderr io.Writer) error {
 	case err != nil && !errors.Is(err, store.ErrNotFound):
 		return fmt.Errorf("%s: %w", cmd, err)
 	}
-	// An existing channel keeps the deciders it has: say who they are, so
-	// nobody decides the agent's approvals unnamed (security review of #1341).
+	// An existing channel keeps the deciders it has. Each of them decides the
+	// agent's approvals, so each must hold manage_members (issue #2307, G06):
+	// that is checked here, in the read-only phase, and not by the manifest
+	// write after the agent exists. The others are named, so nobody decides
+	// the agent's approvals unnamed (security review of #1341).
 	if err == nil {
 		members, err := st.ListChannelMembers(ctx, ch.ID)
 		if err != nil {
@@ -306,10 +309,33 @@ func runAIAdminCreate(args []string, stdout, stderr io.Writer) error {
 		for _, id := range seats {
 			seated[id] = true
 		}
+		var lacking []string
 		for _, m := range members {
-			if m.CanDecide && !seated[m.PrincipalID] && m.Kind == store.PrincipalHuman {
+			if !m.CanDecide || m.Kind != store.PrincipalHuman {
+				continue
+			}
+			p, perr := st.PrincipalByID(ctx, m.PrincipalID)
+			if perr != nil {
+				return fmt.Errorf("%s: %w", cmd, perr)
+			}
+			if p.DisabledAt != nil || p.IsGuest() {
+				continue // the store does not count them as deciders
+			}
+			held, perr := st.Permitted(ctx, m.PrincipalID, schema.PermManageMembers)
+			if perr != nil {
+				return fmt.Errorf("%s: %w", cmd, perr)
+			}
+			if !held {
+				lacking = append(lacking, fmt.Sprintf("%q (principal %d)", m.Name, m.PrincipalID))
+				continue
+			}
+			if !seated[m.PrincipalID] {
 				_, _ = fmt.Fprintf(stderr, "note: %q (principal %d) already decides in channel %q and will decide the agent's approvals too\n", m.Name, m.PrincipalID, *channelName)
 			}
+		}
+		if len(lacking) > 0 {
+			return fmt.Errorf("%s: channel %q has deciders who do not hold manage_members: %s; take their right away with conch admin member decide --off %s <principal-id>, make them operators, or choose another --channel; nothing changed",
+				cmd, *channelName, strings.Join(lacking, ", "), *channelName)
 		}
 	}
 	snippet, agentID, err := aiAdminCreate(ctx, st, aiAdminPlan{
@@ -432,6 +458,13 @@ func aiAdminDeciders(ctx context.Context, st *store.Store, named []int64) ([]int
 	for _, id := range named {
 		if !people[id] {
 			return nil, fmt.Errorf("--decider %d is not an enabled person (conch admin principal list shows ids)", id)
+		}
+		// Whoever decides the agent's approvals decides what it may do, so
+		// each must hold manage_members (issue #2307, G06).
+		if held, err := st.Permitted(ctx, id, schema.PermManageMembers); err != nil {
+			return nil, err
+		} else if !held {
+			return nil, fmt.Errorf("--decider %d does not hold manage_members, which every decider of an AI administrator's approvals must (conch admin principal role %d operator grants it)", id, id)
 		}
 		if !seen[id] {
 			seen[id] = true

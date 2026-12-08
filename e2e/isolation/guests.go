@@ -122,8 +122,8 @@ func errorCode(body []byte) string {
 // together, and the run makes more than twenty of them in a few minutes, so
 // a 429 rate_limited is waited out, by its Retry-After, rather than taken
 // for the answer; every other answer, guests_full included, is the answer.
-func (w *world) entry(a api, method, path string, body any) (int, []byte, error) {
-	status, data, _, _, err := w.entryAt(a, method, path, body)
+func (w *world) entry(a api, path string, body any) (int, []byte, error) {
+	status, data, _, _, err := w.entryAt(a, path, body)
 	return status, data, err
 }
 
@@ -131,34 +131,42 @@ func (w *world) entry(a api, method, path string, body any) (int, []byte, error)
 // (what a revocation it makes is timed from) and how long it waited for the
 // server-wide limit first. Every wait is said in the run's output, so a run
 // never claims something happened at a moment it did not.
-func (w *world) entryAt(a api, method, path string, body any) (int, []byte, time.Time, time.Duration, error) {
+func (w *world) entryAt(a api, path string, body any) (int, []byte, time.Time, time.Duration, error) {
+	out, sent, waited, err := w.retryEntry(a, http.MethodPost, path, func() (result, error) {
+		status, data, header, err := a.request(http.MethodPost, path, "application/json", mustJSON(body))
+		return result{status: status, body: data, header: header}, err
+	})
+	return out.status, out.body, sent, waited, err
+}
+
+func (w *world) retryEntry(a api, method, path string, request func() (result, error)) (result, time.Time, time.Duration, error) {
 	var waited time.Duration
 	for tries := 0; ; tries++ {
 		sent := time.Now()
-		status, data, hdr, err := a.request(method, path, "application/json", mustJSON(body))
-		if err != nil || status != http.StatusTooManyRequests || errorCode(data) != schema.ErrorCodeRateLimited || tries == 5 {
-			return status, data, sent, waited, err
+		out, err := request()
+		if err != nil || out.status != http.StatusTooManyRequests || errorCode(out.body) != schema.ErrorCodeRateLimited || tries == 5 {
+			return out, sent, waited, err
 		}
-		retry, _ := strconv.Atoi(hdr.Get("Retry-After"))
+		retry, _ := strconv.Atoi(out.header.Get("Retry-After"))
 		wait := time.Duration(max(retry, 1)) * time.Second
 		w.h.say("     %s %s, as %s: the server-wide redemption limit says wait %s; waiting", method, path, a.who, wait)
 		select {
 		case <-time.After(wait):
 			waited += wait
 		case <-stopCtx.Done():
-			return 0, nil, sent, waited, errInterrupted
+			return result{}, sent, waited, errInterrupted
 		}
 	}
 }
 
 // entryCall is entry for a request that must succeed, decoding the answer.
-func (w *world) entryCall(a api, method, path string, body, out any) error {
-	status, data, err := w.entry(a, method, path, body)
+func (w *world) entryCall(a api, path string, body, out any) error {
+	status, data, err := w.entry(a, path, body)
 	if err != nil {
-		return fmt.Errorf("%s %s as %s: %w", method, path, a.who, err)
+		return fmt.Errorf("POST %s as %s: %w", path, a.who, err)
 	}
 	if status < 200 || status > 299 {
-		return fmt.Errorf("%s %s as %s: status %d: %s", method, path, a.who, status, w.h.redact(string(data)))
+		return fmt.Errorf("POST %s as %s: status %d: %s", path, a.who, status, w.h.redact(string(data)))
 	}
 	return json.Unmarshal(data, out)
 }
@@ -168,7 +176,7 @@ func (w *world) entryCall(a api, method, path string, body, out any) error {
 func (w *world) joinAccount(name string) (*member, error) {
 	from := w.newcomer(name + " (joining)")
 	var resp schema.JoinAccountResponseV1
-	if err := w.entryCall(from, http.MethodPost, "/v1/join/account", schema.JoinAccountRequestV1{Name: name, Password: joinPassword}, &resp); err != nil {
+	if err := w.entryCall(from, "/v1/join/account", schema.JoinAccountRequestV1{Name: name, Password: joinPassword}, &resp); err != nil {
 		return nil, err
 	}
 	m := &member{name: name, id: resp.Principal.ID, token: resp.Token, credID: resp.Credential.ID, password: true, addr: from.addr}

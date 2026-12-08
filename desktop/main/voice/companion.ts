@@ -121,6 +121,9 @@ export interface CompanionDeps {
   // The owned window's web contents now, or null. Taken with the grant, so a
   // reload can be bound to the window that held it. Absent: null.
   readonly contents?: () => object | null;
+  // Stops the held display-capture tracks directly in the owned document. Called
+  // synchronously at the start of an end, before the page's companion-end event.
+  readonly stopCapture?: (contents: object | null, document: number) => void;
   // Reloads the owned window's document: the end of anything the page still
   // holds when the companion's removal at conchd was not confirmed. Given the
   // contents and the document generation that held the grant, as tell is
@@ -348,6 +351,14 @@ export class Companion {
     }
   }
 
+  #stopCapture(held: Held): void {
+    try {
+      this.#deps.stopCapture?.(held.contents, held.document);
+    } catch {
+      this.#deps.log('companion: the display capture could not be stopped directly');
+    }
+  }
+
   // #endSound tells the share's sound that this share ended, and never throws.
   #endSound(held: Held, reason: RemoveReason): Promise<void> {
     const sound = this.#deps.soundEnded;
@@ -453,6 +464,7 @@ export class Companion {
     const held = this.#held;
     if (held === null) return false;
     this.#held = null;
+    this.#stopCapture(held);
     // Ended is called above, before the record goes: no listener sees a held
     // grant after it.
     this.#announce();
@@ -481,6 +493,7 @@ export class Companion {
     const held = this.#held;
     if (held === null) return false;
     this.#held = null;
+    this.#stopCapture(held);
     this.#announce();
     try {
       this.#deps.tell(held.document, { type: 'end', reason });

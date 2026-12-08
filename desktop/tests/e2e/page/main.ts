@@ -17,7 +17,7 @@
 //  - the screen itself: Chromium's fake screen, from the launch flags the test
 //    gives the Chromium it starts. There is no portal in CI.
 // This file only wires those together and reports what the room holds.
-import { Room as LiveKitRoom } from 'livekit-client';
+import { Room as LiveKitRoom, Track } from 'livekit-client';
 import { claimVoiceShare, restore, stopVoiceShare } from '../../../../web/src/api';
 import type { CompanionEndReason, CompanionGrantResult } from '../../../../web/src/platform/desktop/bridge';
 import type { BridgeReply, BridgeRequest } from '../../../../web/src/platform/desktop/bridge';
@@ -45,6 +45,19 @@ export interface PublicationFact {
   readonly subscribed: boolean;
 }
 
+export interface PageFacts {
+  readonly phase: string;
+  readonly companion: boolean;
+  readonly share: string;
+  readonly watched: number[];
+  readonly why: string | null;
+  readonly captures: number;
+  readonly rooms: number;
+  readonly roomState: string | null;
+  readonly publications: PublicationFact[];
+  readonly publishedScreen: { readonly constraints: MediaTrackConstraints; readonly topFrameRate: number | null } | null;
+}
+
 declare global {
   interface Window {
     __bridge: Bridge;
@@ -63,6 +76,17 @@ signedIn(true);
 const restored = restore();
 
 const rooms: LiveKitRoom[] = [];
+const peerConnections: RTCPeerConnection[] = [];
+const sentHighWater = new WeakMap<RTCPeerConnection, { video: number; audio: number }>();
+const PeerConnection = window.RTCPeerConnection;
+const countedPeerConnection = function (this: unknown, ...args: ConstructorParameters<typeof RTCPeerConnection>) {
+  const pc = new PeerConnection(...args);
+  peerConnections.push(pc);
+  return pc;
+} as unknown as typeof RTCPeerConnection;
+countedPeerConnection.prototype = PeerConnection.prototype;
+Object.setPrototypeOf(countedPeerConnection, PeerConnection);
+window.RTCPeerConnection = countedPeerConnection;
 
 // Every room the SDK makes is kept, so the test can read its publications.
 // The adapter (web/src/voice/sdk.ts) holds its room privately, and the SDK's
@@ -81,14 +105,18 @@ Object.defineProperty(LiveKitRoom.prototype, 'on', {
 });
 
 const displayMedia = navigator.mediaDevices.getDisplayMedia.bind(navigator.mediaDevices);
+const captureTracks: MediaStreamTrack[] = [];
 let captures = 0;
 navigator.mediaDevices.getDisplayMedia = async (options?: DisplayMediaStreamOptions) => {
   if (!(await window.__bridge.capture())) throw new DOMException('the share allowance gives no capture', 'NotAllowedError');
   captures++;
-  return displayMedia(options);
+  const stream = await displayMedia(options);
+  captureTracks.push(...stream.getTracks());
+  return stream;
 };
 
 const endListeners = new Set<(reason: CompanionEndReason) => void>();
+const captureStopListeners = new Set<() => void>();
 
 const companion: CompanionEnv = {
   grant: (channel) => window.__bridge.grant(channel),
@@ -98,6 +126,12 @@ const companion: CompanionEnv = {
     endListeners.add(listener);
     return () => {
       endListeners.delete(listener);
+    };
+  },
+  onStopCapture: (listener) => {
+    captureStopListeners.add(listener);
+    return () => {
+      captureStopListeners.delete(listener);
     };
   },
   deafened: () => false,
@@ -128,7 +162,7 @@ const client = new VoiceClient({
 let last = '';
 client.subscribe(() => {
   const s = client.snapshot();
-  const line = `${s.phase} companion=${String(s.companion)} share=${s.share.kind} why=${s.why ?? ''} refusal=${s.companionRefusal ?? ''}`;
+  const line = `${s.phase} companion=${String(s.companion)} share=${s.share.kind}`;
   if (line !== last) console.log(line);
   last = line;
 });
@@ -188,18 +222,43 @@ class CompanionPage {
     for (const listener of [...endListeners]) listener(reason);
   }
 
-  facts(): {
-    readonly phase: string;
-    readonly companion: boolean;
-    readonly share: string;
-    readonly watched: number[];
-    readonly why: string | null;
-    readonly captures: number;
-    readonly rooms: number;
-    readonly roomState: string | null;
-    readonly publications: PublicationFact[];
-  } {
+  mainStopCapture(): void {
+    for (const listener of [...captureStopListeners]) listener();
+  }
+
+  captureStates(): string[] {
+    return captureTracks.map((track) => track.readyState);
+  }
+
+  async sentFrames(): Promise<{ readonly video: number; readonly audio: number }> {
+    let video = 0;
+    let audio = 0;
+    for (const pc of peerConnections) {
+      const previous = sentHighWater.get(pc) ?? { video: 0, audio: 0 };
+      let reportedVideo = 0;
+      let reportedAudio = 0;
+      if (pc.signalingState !== 'closed') {
+        (await pc.getStats()).forEach((report: { type: string; kind?: string; mediaType?: string; framesSent?: number; packetsSent?: number }) => {
+          if (report.type !== 'outbound-rtp') return;
+          const kind = report.kind ?? report.mediaType;
+          if (kind === 'video') reportedVideo += report.framesSent ?? 0;
+          if (kind === 'audio') reportedAudio += report.packetsSent ?? 0;
+        });
+      }
+      // Unpublish can remove the live stats: the high-water mark proves that
+      // nothing more was sent, rather than making the counter look reset.
+      const current = { video: Math.max(previous.video, reportedVideo), audio: Math.max(previous.audio, reportedAudio) };
+      sentHighWater.set(pc, current);
+      video += current.video;
+      audio += current.audio;
+    }
+    return { video, audio };
+  }
+
+  facts(): PageFacts {
     const s = client.snapshot();
+    const room = rooms.at(-1);
+    const screen = room?.localParticipant.getTrackPublication(Track.Source.ScreenShare)?.videoTrack;
     return {
       phase: s.phase,
       companion: s.companion,
@@ -208,8 +267,13 @@ class CompanionPage {
       why: s.why,
       captures,
       rooms: rooms.length,
-      roomState: rooms.at(-1)?.state ?? null,
+      roomState: room?.state ?? null,
       publications: publications(),
+      publishedScreen: screen === undefined ? null : {
+        constraints: screen.mediaStreamTrack.getConstraints(),
+        // LiveKit orders simulcast encodings from smallest to largest.
+        topFrameRate: screen.sender?.getParameters().encodings.at(-1)?.maxFramerate ?? null,
+      },
     };
   }
 }

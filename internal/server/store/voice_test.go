@@ -716,6 +716,115 @@ func TestRotateVoiceRoom(t *testing.T) {
 	}
 }
 
+func TestRotateExpiredVoiceRoom(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name          string
+		prepare       func(*testing.T, holderFixture)
+		atNewDeadline bool
+		wantRotated   bool
+		wantReason    string
+	}{
+		{name: "renewal before the checked rotation keeps the room"},
+		{name: "the renewed deadline rotates once", atNewDeadline: true, wantRotated: true, wantReason: VoiceRotateExpired},
+		{name: "another invalid holder rotates with the current reason", prepare: func(t *testing.T, f holderFixture) {
+			q, err := f.s.CreatePrincipal(ctx, PrincipalHuman, "quinn")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.AddChannelMember(ctx, "system", f.ch.ID, q.ID, 0); err != nil {
+				t.Fatal(err)
+			}
+			qc, _, err := f.s.CreateCredential(ctx, "system", q.ID, "x", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.s.RecordVoiceHolder(ctx, f.room.ID, q.ID, qc.ID); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.s.RemoveChannelMember(ctx, "system", f.ch.ID, q.ID); err != nil {
+				t.Fatal(err)
+			}
+		}, wantRotated: true, wantReason: VoiceRotateMemberRemoved},
+		{name: "revocation after renewal still rotates", prepare: func(t *testing.T, f holderFixture) {
+			if err := f.s.RevokeCredential(ctx, "system", f.cred); err != nil {
+				t.Fatal(err)
+			}
+		}, wantRotated: true, wantReason: VoiceRotateRevoked},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newHolderFixture(t)
+			sampledAt := f.exp
+			violations, err := f.s.InvalidVoiceRooms(ctx, sampledAt)
+			if err != nil || len(violations) != 1 || violations[0].Reason != VoiceRotateExpired {
+				t.Fatalf("expiry candidate = %+v, %v", violations, err)
+			}
+			newExpiry := f.exp.Add(time.Hour)
+			if _, err := f.s.RenewCredential(ctx, "system", f.cred, newExpiry); err != nil {
+				t.Fatal(err)
+			}
+			if tt.prepare != nil {
+				tt.prepare(t, f)
+			}
+			at := sampledAt
+			if tt.atNewDeadline {
+				at = newExpiry
+			}
+			next, reason, rotated, err := f.s.RotateExpiredVoiceRoom(ctx, f.room.ID, at)
+			if err != nil || rotated != tt.wantRotated || reason != tt.wantReason {
+				t.Fatalf("checked rotation = %+v, %q, %v, %v; want rotated %v and reason %q", next, reason, rotated, err, tt.wantRotated, tt.wantReason)
+			}
+			current, err := f.s.ChannelVoiceRoom(ctx, f.ch.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !tt.wantRotated {
+				if current.ID != f.room.ID || next.ID != 0 {
+					t.Errorf("room changed after renewal: current %+v next %+v", current, next)
+				}
+				holders, err := f.s.VoiceRoomHolders(ctx, f.room.ID)
+				if err != nil || len(holders) != 1 || holders[0].CredentialID != f.cred {
+					t.Errorf("holders after skipped rotation = %+v, %v", holders, err)
+				}
+			} else {
+				if current.ID != next.ID || current.ID == f.room.ID {
+					t.Errorf("room after checked rotation = %+v, next %+v", current, next)
+				}
+				if holders, _ := f.s.VoiceRoomHolders(ctx, f.room.ID); len(holders) != 0 {
+					t.Errorf("retired room kept holders: %+v", holders)
+				}
+				again, againReason, againRotated, err := f.s.RotateExpiredVoiceRoom(ctx, f.room.ID, at)
+				if err != nil || againRotated || again.ID != 0 || againReason != "" {
+					t.Errorf("second checked rotation = %+v, %q, %v, %v; want a no-op", again, againReason, againRotated, err)
+				}
+			}
+			var rotations int
+			for _, event := range allAuditEvents(t, f.s) {
+				if event.Action != AuditVoiceRoomRotated {
+					continue
+				}
+				rotations++
+				if event.Detail != "reason="+tt.wantReason || strings.Contains(event.Detail, f.room.RoomName) {
+					t.Errorf("rotation audit = %+v", event)
+				}
+			}
+			want := 0
+			if tt.wantRotated {
+				want = 1
+			}
+			if rotations != want {
+				t.Errorf("rotation audits = %d, want %d", rotations, want)
+			}
+		})
+	}
+	t.Run("unknown room", func(t *testing.T) {
+		f := newHolderFixture(t)
+		if _, _, _, err := f.s.RotateExpiredVoiceRoom(ctx, 9999, time.Now()); !errors.Is(err, ErrNotFound) {
+			t.Errorf("unknown room = %v, want ErrNotFound", err)
+		}
+	})
+}
+
 // A name is never handed out twice: rotate many times and every name, live or
 // retired, is different, and the retired names cannot be written back.
 func TestRotatedNamesAreNeverReused(t *testing.T) {

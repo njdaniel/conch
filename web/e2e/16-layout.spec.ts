@@ -6,7 +6,11 @@
 // give it back on Escape. Media continuity through these panels is in
 // 12-screen-share, which has LiveKit.
 import type { BrowserContextOptions, Locator, Page, WebSocketRoute } from '@playwright/test';
-import { voicePresenceV2, type VoicePresenceV2 } from '../src/schema/voice';
+import { resolve } from 'node:path';
+import { build } from 'vite';
+import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
+import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
+import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
 import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
 import { runV1 } from '../src/schema/run';
 import { attach, openSession, post } from './api';
@@ -64,6 +68,304 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
   }
 });
 
+// Issue #2608: the real call and player, with fixed incoming stats and track
+// state, use the shipped stylesheet without LiveKit or a system PiP window.
+// Linux resolves system-ui differently across hosts, so exercise both the
+// narrower Noto Sans and the wider DejaVu Sans explicitly.
+for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 the watching header (${font})`, () => {
+  let playerScript: string;
+  const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
+
+  test.beforeAll(async () => {
+    const web = resolve(import.meta.dirname, '..');
+    const bundle = await build({
+      root: web,
+      logLevel: 'silent',
+      build: { write: false, rolldownOptions: { input: resolve(web, 'e2e/watching-layout.tsx') } },
+    });
+    if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one layout fixture bundle');
+    if (bundle.output.length !== 1) throw new Error('Expected one layout fixture script');
+    playerScript = bundle.output[0].code;
+  });
+
+  const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false, people = 0) => {
+    await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
+    // The app's style-src 'self' forbids addStyleTag. A same-origin response
+    // override keeps CSP intact and chooses the font before the first render.
+    await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
+      const response = await route.fetch();
+      const css = await response.text();
+      await route.fulfill({ response, body: `${css}\n:root { --font: '${font}', sans-serif; }` });
+    });
+    const url = new URL(world.appUrl);
+    url.search = new URLSearchParams({ layout, publisher, ...(company ? { company: '1' } : {}), ...(people > 0 ? { people: String(people) } : {}) }).toString();
+    await page.goto(url.toString());
+    expect(await page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font').trim())).toBe(`'${font}', sans-serif`);
+  };
+
+  const expectWhole = async (part: Locator, what: string) => {
+    await expect(part).toBeVisible();
+    const width = await part.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    expect(width.scroll, `${what}: ${JSON.stringify(width)}`).toBeLessThanOrEqual(width.client);
+  };
+
+  const expectPhoneHeader = async (view: Locator, nameFit: 'truncated' | 'whole' | 'either' = 'truncated') => {
+    const title = view.locator('.share-title');
+    const words = title.locator('.share-words');
+    const details = title.locator('.share-details');
+    const quality = title.locator('.share-declared-quality');
+    const sound = title.locator('.share-sound');
+    const publisher = title.locator('.live-name > :first-child');
+    await expect(details).toHaveText('Source · 60 fps · with sound');
+    await expect(view.locator('.share-readout')).toHaveCount(0);
+
+    for (const [part, what] of [
+      [title, 'title'], [words, 'words'], [details, 'quality and sound'], [quality, 'quality'], [sound, 'sound'],
+      [title.getByText('LIVE', { exact: true }), 'LIVE'], [title.getByText('Watching', { exact: true }), 'Watching'],
+    ] as const) {
+      await expectWhole(part, what);
+      await expectInsideTile(part);
+    }
+
+    const detailLines = await details.evaluate((el) => {
+      const lines = new Map<number, string[]>();
+      for (const part of el.children) {
+        if (getComputedStyle(part).display === 'none') continue;
+        const top = Math.round(part.getBoundingClientRect().top);
+        lines.set(top, [...(lines.get(top) ?? []), part.textContent.trim()]);
+      }
+      return [...lines.values()].map((parts) => parts.join(' '));
+    });
+    // At 193-212 px, "with sound" can wrap to the next line and leave a trailing separator.
+    for (const line of detailLines) expect(line, 'a detail line has no leading separator').not.toMatch(/^·/);
+
+    const pills = await title.evaluate((el) => {
+      const live = el.querySelector('.live-badge');
+      const watching = el.querySelector('.watching-badge');
+      if (live === null || watching === null) throw new Error('Missing LIVE or Watching pill');
+      const a = live.getBoundingClientRect();
+      const b = watching.getBoundingClientRect();
+      const sameLine = a.top < b.bottom && a.bottom > b.top;
+      return {
+        overlap: sameLine && a.left < b.right && a.right > b.left,
+        sameLine,
+        gap: b.left - a.right,
+      };
+    });
+    expect(pills.overlap, 'LIVE and Watching do not overlap').toBe(false);
+    if (pills.sameLine) expect(pills.gap, 'LIVE and Watching stay separated on one line').toBeGreaterThanOrEqual(3);
+
+    const name = await publisher.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth, overflow: getComputedStyle(el).textOverflow }));
+    expect(name.client, 'the publisher retains visible room').toBeGreaterThan(0);
+    if (nameFit === 'truncated') expect(name.scroll, 'the long publisher name truncates first').toBeGreaterThan(name.client);
+    if (nameFit === 'whole') expect(name.scroll, 'the normal publisher name is not truncated').toBeLessThanOrEqual(name.client);
+    expect(name.overflow).toBe('ellipsis');
+  };
+
+  const expectInsideTile = async (part: Locator) => {
+    const fit = await part.evaluate((el) => {
+      const tile = el.closest('.call-share');
+      if (tile === null) throw new Error('Missing watched tile');
+      const container = getComputedStyle(tile).display === 'contents' ? el.closest('.share-view') : tile;
+      if (container === null) throw new Error('Missing watched player');
+      const outer = container.getBoundingClientRect();
+      const inner = el.getBoundingClientRect();
+      const fit = Math.min(inner.left - outer.left, outer.right - inner.right, inner.top - outer.top, outer.bottom - inner.bottom);
+      const box = (rect: DOMRect) => ({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height });
+      return { fit, outer: box(outer), inner: box(inner) };
+    });
+    expect(fit.fit, `the header is inside its tile: ${JSON.stringify(fit)}`).toBeGreaterThanOrEqual(0);
+  };
+
+  const tapPopOut = async (view: Locator) => {
+    await view.getByRole('button', { name: 'Pop out' }).tap();
+    await view.getByRole('button', { name: 'Return to stage', pressed: true }).tap();
+    await expect(view.getByRole('button', { name: 'Pop out', pressed: false })).toBeVisible();
+  };
+
+  for (const [width, height] of [[390, 844], [430, 932], [360, 640], [320, 640]] as const) {
+    test(`fits and leaves controls tappable at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      await page.addInitScript(() => {
+        const pip: { current: HTMLVideoElement | null } = { current: null };
+        Object.defineProperty(document, 'pictureInPictureEnabled', { value: true });
+        Object.defineProperty(document, 'pictureInPictureElement', { get: () => pip.current });
+        Object.defineProperty(document, 'exitPictureInPicture', {
+          value() {
+            pip.current?.dispatchEvent(new Event('leavepictureinpicture'));
+            pip.current = null;
+            return Promise.resolve();
+          },
+        });
+        Object.defineProperty(HTMLVideoElement.prototype, 'requestPictureInPicture', {
+          value(this: HTMLVideoElement) {
+            pip.current = this;
+            this.dispatchEvent(new Event('enterpictureinpicture'));
+            return Promise.resolve();
+          },
+        });
+      });
+      await load(page, world, 'voice', longName);
+      await page.getByRole('region', { name: `${longName}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      await expectPhoneHeader(view);
+      await tapPopOut(view);
+
+      const focus = view.getByRole('button', { name: `Focus ${longName}'s screen` });
+      await focus.evaluate((el) => {
+        el.addEventListener('click', () => { el.setAttribute('data-tapped', 'true'); }, { once: true });
+      });
+      await focus.tap({ position: { x: 8, y: 8 } });
+      await expect(focus).toHaveAttribute('data-tapped', 'true');
+      await expectFits(page, `${String(width)}×${String(height)} expanded`);
+
+      await page.getByRole('button', { name: 'Compact', exact: true }).tap();
+      await expect(view.locator('.share-title')).toHaveCount(0);
+      await expectWhole(view.getByText('LIVE', { exact: true }), 'Compact LIVE');
+      await expect(view.locator('.share-frame')).toHaveCSS('width', '96px');
+      await tapPopOut(view);
+      await expectFits(page, `${String(width)}×${String(height)} Compact`);
+
+      await load(page, world, 'chat', longName);
+      await expectPhoneHeader(view);
+      await tapPopOut(view);
+      await expectFits(page, `${String(width)}×${String(height)} Chat stage`);
+    });
+
+    test(`keeps watched headers inside two- and three-column phone grids at ${String(width)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      const publisher = width === 360 ? 'Nick Daniel' : 'Christopher Walker';
+      await load(page, world, 'voice', publisher, true);
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      const clearance = await view.evaluate((el) => {
+        const head = el.closest('.call-view')?.querySelector('.call-head');
+        if (head === null || head === undefined) throw new Error('Missing sticky call head');
+        return el.getBoundingClientRect().top - head.getBoundingClientRect().bottom;
+      });
+      expect(clearance, 'focus leaves the watched title below the sticky call head').toBeGreaterThanOrEqual(-1);
+      await expectPhoneHeader(view, 'either');
+      await expect(view.locator('..')).toHaveClass(/main/);
+      await expect(page.getByRole('region', { name: "Bea's stream" })).toBeVisible();
+      await expectFits(page, `${String(width)} focused with company`);
+
+      await page.getByRole('button', { name: 'Back to grid' }).tap();
+      await expectPhoneHeader(view, width === 360 ? 'whole' : 'either');
+      await expect(view.locator('..')).not.toHaveClass(/main/);
+      await expect(page.locator('.call-grid')).toHaveClass(/cols-2/);
+      await expect(page.locator('.call-grid > li')).toHaveCount(3);
+      await expectFits(page, `${String(width)} three-tile grid`);
+
+      await load(page, world, 'voice', publisher, true, 4);
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      await page.getByRole('button', { name: 'Back to grid' }).tap();
+      await expectPhoneHeader(view, 'either');
+      await expect(page.locator('.call-grid')).toHaveClass(/cols-3/);
+      await expect(page.locator('.call-grid > li')).toHaveCount(7);
+      await expectFits(page, `${String(width)} seven-tile grid`);
+
+      await load(page, world, 'voice', 'alice', true);
+      await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+      await page.getByRole('button', { name: 'Back to grid' }).tap();
+      await expectPhoneHeader(view, 'whole');
+      await expect(view.locator('..')).not.toHaveClass(/main/);
+      await expectFits(page, `${String(width)} normal publisher name in the grid`);
+
+      await load(page, world, 'voice', 'alice');
+      await page.getByRole('region', { name: "alice's stream" }).getByRole('button', { name: 'Watch stream' }).tap();
+      await expectPhoneHeader(view, 'whole');
+      await expect(view.locator('..')).toHaveClass(/main/);
+      await expectFits(page, `${String(width)} normal publisher name in the lone player`);
+    });
+  }
+
+  test('keeps an expanded landscape player to one header row at 667×375', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 667, height: 375 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await page.addInitScript(() => {
+      Object.defineProperty(document, 'pictureInPictureEnabled', { value: true });
+      Object.defineProperty(HTMLVideoElement.prototype, 'requestPictureInPicture', { value: () => Promise.resolve() });
+    });
+    const publisher = 'Nick Daniel';
+    await load(page, world, 'voice', publisher);
+    await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    await expectPhoneHeader(view, 'whole');
+    const titleHeight = await view.locator('.share-title').evaluate((el) => el.getBoundingClientRect().height);
+    expect(titleHeight, 'the expanded landscape header stays on one row').toBeLessThanOrEqual(30);
+    await expect(view.getByRole('button', { name: 'Pop out' })).toBeVisible();
+    await expectFits(page, '667×375 expanded landscape player');
+  });
+
+  for (const [width, height] of [[640, 360], [667, 375]] as const) {
+    test(`P2618 keeps landscape controls in the visible stage with company at ${String(width)}×${String(height)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+      const publisher = 'Nick Daniel';
+      const size = `${String(width)}×${String(height)}`;
+      await load(page, world, 'voice', publisher, true);
+      await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      await expect(view.locator('..')).toHaveClass(/main/);
+      await expect(page.locator('.call-grid > li')).toHaveCount(3);
+      await expect(view.getByRole('button', { name: 'Stop watching' })).toBeVisible();
+
+      const controls = await boxOf(view.locator('.share-controls'), `${size}: share controls`);
+      const stage = await boxOf(page.locator('.stage'), `${size}: stage`);
+      expect(controls.y, `${size}: controls start below the stage's top edge`).toBeGreaterThanOrEqual(Math.max(stage.y, 0) - 0.5);
+      expect(controls.y, `${size}: controls start above the stage's bottom edge`).toBeLessThan(Math.min(stage.y + stage.height, height));
+
+      const title = await boxOf(view.locator('.share-title'), `${size}: watched title`);
+      const head = await boxOf(page.locator('.call-head'), `${size}: call head`);
+      expect(title.y, `${size}: the watched title is below the call head`).toBeGreaterThanOrEqual(head.y + head.height - 1);
+      await expectFits(page, `${size} landscape with company`);
+    });
+  }
+
+  test('keeps the name visible and pills separate in a 360×520 three-column grid', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 360, height: 520 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    await load(page, world, 'voice', longName, true, 4);
+    await page.getByRole('region', { name: `${longName}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+    await page.getByRole('button', { name: 'Back to grid' }).tap();
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    await expectPhoneHeader(view, 'truncated');
+    await expect(view.locator('.live-name > :first-child')).toBeVisible();
+    await expect(page.locator('.call-grid')).toHaveClass(/cols-3/);
+    await expect(page.locator('.call-grid > li')).toHaveCount(7);
+    await expectFits(page, '360×520 seven-tile grid');
+  });
+
+  test('keeps a lone landscape player to two header rows after Back to grid', async ({ meet, world }) => {
+    const { page } = await meet({ viewport: { width: 568, height: 320 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+    const publisher = 'Alexandria Montgomery';
+    await load(page, world, 'voice', publisher);
+    await page.getByRole('region', { name: `${publisher}'s stream` }).getByRole('button', { name: 'Watch stream' }).tap();
+    const view = page.getByRole('region', { name: 'Shared screen' });
+    await page.getByRole('button', { name: 'Back to grid' }).tap();
+    await expectPhoneHeader(view, 'either');
+    await expect(page.locator('.call-grid')).toHaveClass(/cols-1 rows-1/);
+    await expect(page.locator('.call-grid > li')).toHaveCount(1);
+    const title = await view.locator('.share-title').evaluate((el) => {
+      const style = getComputedStyle(el);
+      const contentHeight = el.getBoundingClientRect().height - Number.parseFloat(style.paddingTop) - Number.parseFloat(style.paddingBottom);
+      return { contentHeight, lineHeight: Number.parseFloat(style.lineHeight) };
+    });
+    expect(title.contentHeight, `the landscape header uses at most two line boxes: ${JSON.stringify(title)}`).toBeLessThanOrEqual(title.lineHeight * 2 + 0.5);
+    const scroll = await page.locator('.call-view').evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(scroll, 'the landscape player does not add the old four-row scroll').toBeLessThanOrEqual(170);
+    await expectFits(page, '568×320 lone landscape grid');
+  });
+
+  for (const width of [1215, 1440] as const) {
+    test(`keeps all four measured stats in the desktop header at ${String(width)}`, async ({ meet, world }) => {
+      const { page } = await meet({ viewport: { width, height: 900 } });
+      await load(page, world, 'chat', 'alice');
+      const view = page.getByRole('region', { name: 'Shared screen' });
+      const readout = view.getByRole('status', { name: 'Share quality' });
+      await expect(readout).toBeVisible();
+      await expect(readout).toHaveText('3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost');
+    });
+  }
+});
+
 async function must(world: World, token: string, method: 'POST' | 'PUT', path: string, body?: unknown): Promise<unknown> {
   const reply = await call(world, token, method, path, body);
   if (reply.status < 200 || reply.status > 299) throw new Error(`${method} ${path}: status ${String(reply.status)}`);
@@ -76,11 +378,11 @@ interface Member {
   readonly token: string;
 }
 
-async function member(world: World, channel: string, name: string): Promise<Member> {
+async function member(world: World, channel: string, name: string, membership?: PutChannelMemberRequestV1): Promise<Member> {
   const op = world.tokens.operator;
   const made = (await must(world, op, 'POST', '/v0/principals', { kind: 'human', name })) as { principal: { id: number } };
   const cred = (await must(world, op, 'POST', `/v1/principals/${String(made.principal.id)}/credentials`, { label: name })) as { token: string };
-  await must(world, op, 'PUT', `/v1/channels/${encodeURIComponent(channel)}/members/${String(made.principal.id)}`);
+  await must(world, op, 'PUT', `/v1/channels/${encodeURIComponent(channel)}/members/${String(made.principal.id)}`, membership);
   return { id: made.principal.id, name, token: cred.token };
 }
 
@@ -174,20 +476,21 @@ test('P536 at every size the lobby fits, its composer and voice strip are uncove
 // in this test; the product shows only who the server reports. It is v2
 // presence, which the page asks for and reads (voice-multi-share.md §7.1).
 interface Presence {
-  // show sends a new document on every socket the page has open.
-  show: (who: readonly number[], sharing?: number) => void;
+  // show sends a new document on every socket the page has open, optionally
+  // with a screen publisher whose camera is also on.
+  show: (who: readonly number[], sharing?: { id: number; camera?: boolean }) => void;
 }
 
 async function servePresence(page: Page, world: World, token: string, channel: string, who: readonly number[]): Promise<Presence> {
   const real = await ok(world, token, 'GET', `/v1/channels/${encodeURIComponent(channel)}/voice?schema=conch.voice_presence.v2`, voicePresenceV2);
-  const doc = (people: readonly number[], sharing?: number): string => {
+  const doc = (people: readonly number[], sharing?: { id: number; camera?: boolean }): string => {
     const presence: VoicePresenceV2 = {
       ...real,
       configured: true,
       available: true,
       rooms: [
         {
-          participants: people.map((id) => ({ principal_id: id, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', ...(id === sharing ? { sharing: true, share_started_at: '2026-10-18T00:00:00Z' } : {}) })),
+          participants: people.map((id) => ({ principal_id: id, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', ...(id === sharing?.id ? { camera: sharing.camera ?? false, sharing: true, share_started_at: '2026-10-18T00:00:00Z' } : {}) })),
         },
       ],
     };
@@ -218,6 +521,100 @@ async function boxOf(element: Locator, what: string): Promise<Box> {
   const box = await element.boundingBox();
   if (box === null) throw new Error(`${what} has no box on the screen`);
   return box;
+}
+
+// The share controls render while the voice session is pending, so the strip's
+// layout can be checked without a LiveKit connection (#2604).
+for (const [size, options] of [phoneSizes[2], ['1440×900', { viewport: { width: 1440, height: 900 } }]] as const) {
+  test(`P2604 Source 60 adds no row or height to the voice strip at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p2604-${String(Date.now())}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const me = await member(world, channel, `${channel}-me`);
+    secrets.push(me.token);
+    const { page } = await meet(options);
+    await servePresence(page, world, me.token, channel, []);
+    let release = () => {};
+    const grant = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/voice/session', async (route) => {
+      await grant;
+      await route.abort().catch(() => undefined);
+    });
+    try {
+      await signIn(page, world, me.token, me.name);
+      await openChannel(page, channel);
+      await showView(page, 'Voice');
+      const voice = page.getByRole('region', { name: 'Voice' });
+      await voice.getByRole('button', { name: 'Join voice' }).click();
+      const share = voice.getByRole('button', { name: 'Share screen' });
+      await expect(share).toBeVisible();
+      await expect(share).toHaveAccessibleDescription(sourceSixtyNote);
+      await expect(voice.getByText(sourceSixtyNote, { exact: true }).filter({ visible: true })).toHaveCount(0);
+      const strip = voice.locator('.voice-bar');
+      const before = await boxOf(strip, 'the strip at Source 60');
+
+      await voice.getByRole('button', { name: 'Share quality' }).click();
+      const menu = voice.getByRole('menu', { name: 'Share quality' });
+      await menu.getByRole('menuitemradio', { name: '30 fps' }).click();
+      await page.keyboard.press('Escape');
+      await expect(menu).toBeHidden();
+      await expect(share).toHaveAccessibleDescription('');
+      const after = await boxOf(strip, 'the strip at Source 30');
+      expect(Math.abs(after.height - before.height)).toBeLessThanOrEqual(0.5);
+    } finally {
+      release();
+    }
+  });
+}
+
+test('P2606 at 390×844 Escape closes Voice options and restores its button', async ({ meet, secrets, world }) => {
+  const channel = `p2606-${String(Date.now())}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const me = await member(world, channel, `${channel}-me`);
+  secrets.push(me.token);
+  const { page } = await meet(phoneSizes[2][1]);
+  await servePresence(page, world, me.token, channel, []);
+  let release = () => {};
+  const grant = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/voice/session', async (route) => {
+    await grant;
+    await route.abort().catch(() => undefined);
+  });
+  try {
+    await signIn(page, world, me.token, me.name);
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    const voice = page.getByRole('region', { name: 'Voice' });
+    await voice.getByRole('button', { name: 'Join voice' }).click();
+    const toggle = voice.getByRole('button', { name: 'Voice options' });
+    await toggle.click();
+    const options = page.getByRole('dialog', { name: 'Voice options' });
+    await expect(options).toBeVisible();
+    await expect(options.getByRole('button', { name: 'Close' })).toBeFocused();
+    const toggleReached = await toggle.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const at = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return at !== null && (at === el || el.contains(at));
+    });
+    expect(toggleReached, 'the sheet covers its toggle; Close and Escape are the ways out').toBe(false);
+    await page.keyboard.press('Escape');
+    await expect(options).toBeHidden();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    await expect(toggle).toBeFocused();
+  } finally {
+    release();
+  }
+});
+
+// Measure the text's own lines: a badge can be centred on a wrapped name.
+function publisherNameLayout(name: Locator) {
+  return name.evaluate((el) => {
+    const text = document.createRange();
+    text.selectNodeContents(el);
+    const lines = new Set(Array.from(text.getClientRects(), (rect) => rect.top)).size;
+    const style = getComputedStyle(el);
+    const elided = style.overflowX === 'hidden' && style.textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth;
+    return { lines, elided };
+  });
 }
 
 // expectInside checks that a chip is drawn whole: inside the strip and inside
@@ -305,11 +702,178 @@ test("P587 the voice roster shows everyone and how many, and the strip's control
       await chip.scrollIntoViewIfNeeded();
       await expectInside(page, chip, await boxOf(strip, `${size}: the voice strip`), `${size}: ${names[i] ?? ''}'s chip`);
     }
+
+    // With the roster growth measured, start a share beyond the compact
+    // roster's first three chips. The phone Voice view shows that publisher
+    // with the LIVE pill (#2555).
+    const publisher = others[3];
+    if (publisher === undefined) throw new Error('missing publisher');
+    presence.show(everyone, { id: publisher.id });
+    const live = roster.getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+    const badge = live.getByText('LIVE', { exact: true });
+    await expectUncovered(page, badge, `${size}: the LIVE pill`);
+    const pill = await boxOf(badge, `${size}: the LIVE pill`);
+    const publisherName = live.locator('.who');
+    const name = await boxOf(publisherName, `${size}: the publisher name`);
+    const chip = await boxOf(live, `${size}: the publisher chip`);
+    const nameLayout = await publisherNameLayout(publisherName);
+    expect(nameLayout.lines, `${size}: the publisher name stays on one line`).toBe(1);
+    if (options.viewport?.width === 320 || options.viewport?.width === 360) {
+      expect(nameLayout.elided, `${size}: the long publisher name is elided`).toBe(true);
+    }
+    expect(pill.x, `${size}: the pill follows the name`).toBeGreaterThanOrEqual(name.x + name.width);
+    expect(pill.x + pill.width, `${size}: the pill fits inside the chip`).toBeLessThanOrEqual(chip.x + chip.width);
+    expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: the pill is on the name's line`).toBeLessThanOrEqual(1);
     await expectFits(page, `${size}: the lobby with eight in voice`);
     if (phone) await showView(page, 'Chat');
     await expectUncovered(page, page.getByLabel(`Message #${channel}`), `${size}: the composer`);
   }
 });
+
+// A long publisher name and LIVE stay together while the moderation button
+// and camera tag can wrap within the chip (#2555).
+for (const [size, options] of phoneSizes.filter(([, { viewport }]) => viewport.width === 320 || viewport.width === 360)) {
+  test(`P2555 at ${size} the moderator can see the publisher name beside LIVE`, async ({ meet, secrets, world }) => {
+    const tag = `p2555-${String(Date.now())}`;
+    const channel = `${tag}-voice`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const moderator = await member(world, channel, `${tag}-moderator`, { manages: true, can_decide: false });
+    const first = await member(world, channel, `${tag}-first`);
+    const second = await member(world, channel, `${tag}-second`);
+    const publisher = await member(world, channel, `A publisher with a long display name ${tag}`);
+    secrets.push(moderator.token, first.token, second.token, publisher.token);
+    // Four participants exercise the capped roster that the Voice view expands.
+    const everyone = [moderator.id, first.id, second.id, publisher.id];
+    const { page } = await meet(options);
+    const presence = await servePresence(page, world, moderator.token, channel, everyone);
+    await signIn(page, world, moderator.token, moderator.name);
+    await openChannel(page, channel);
+    await showView(page, 'Voice');
+    presence.show(everyone, { id: publisher.id, camera: true });
+
+    const live = page.getByRole('region', { name: 'Voice' }).getByRole('listitem', { name: `${publisher.name}, sharing their screen` });
+    await live.scrollIntoViewIfNeeded();
+    const remove = live.getByRole('button', { name: `Remove ${publisher.name} from voice` });
+    const camera = live.locator('.tag').filter({ hasText: 'camera' });
+    await expect(remove).toBeVisible();
+    await expect(camera).toBeVisible();
+
+    const publisherName = live.locator('.who');
+    const name = await boxOf(publisherName, `${size}: the publisher name`);
+    expect(name.width, `${size}: the publisher name has visible width`).toBeGreaterThan(0);
+    const layout = await publisherNameLayout(publisherName);
+    expect(layout.lines, `${size}: the publisher name stays on one line`).toBe(1);
+    expect(layout.elided, `${size}: the long publisher name is elided`).toBe(true);
+
+    const badge = live.getByText('LIVE', { exact: true });
+    const pill = await boxOf(badge, `${size}: the LIVE pill`);
+    expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: LIVE is on the name's line`).toBeLessThanOrEqual(1);
+    const nameRowBottom = Math.max(name.y + name.height, pill.y + pill.height);
+    const button = await boxOf(remove, `${size}: Remove from voice`);
+    const tagBox = await boxOf(camera, `${size}: the camera tag`);
+    expect(button.y, `${size}: Remove from voice wraps below the name and LIVE`).toBeGreaterThanOrEqual(nameRowBottom);
+    expect(tagBox.y, `${size}: the camera tag wraps below the name and LIVE`).toBeGreaterThanOrEqual(nameRowBottom);
+    await expectUncovered(page, badge, `${size}: the LIVE pill`);
+  });
+}
+
+
+// Serve the channel list an occupancy document, as for presence in #587, so
+// we can check its layout from outside the call without LiveKit.
+async function showChannelListShare(page: Page, world: World, channel: string, viewer: Member, other: Member, publisher: Member): Promise<Locator> {
+  const people = [other.id, publisher.id].sort((a, b) => a - b);
+  const channelId = (await ok(world, viewer.token, 'GET', '/v1/channels', listChannelsResponse)).channels.find((c) => c.name === channel)?.id;
+  if (channelId === undefined) throw new Error(`${channel} is not among the viewer's channels`);
+  const occupancy: VoiceOccupancyV1 = {
+    schema: 'conch.voice_occupancy.v1',
+    configured: true,
+    available: true,
+    channels: [{ channel_id: channelId, in_voice: people.length, principal_ids: people, sharing_principal_ids: [publisher.id] }],
+  };
+  expect(voiceOccupancyV1(occupancy), 'the faked occupancy document').toEqual([]);
+  const body = JSON.stringify(occupancy);
+  await page.routeWebSocket(/\/v1\/voice\/occupancy\/ws/, (ws) => {
+    ws.send(body);
+  });
+  await page.route(/\/v1\/voice\/occupancy$/, (route) => route.fulfill({ status: 200, contentType: 'application/json', body }));
+  await signIn(page, world, viewer.token, viewer.name);
+  await showView(page, 'Channels');
+  return page.getByRole('navigation', { name: 'Channels' }).getByRole('list', { name: `In voice in #${channel}` });
+}
+
+const channelListSizes = [phoneSizes[0], phoneSizes[2], ['1440×900', { viewport: { width: 1440, height: 900 } }]] as const;
+
+// The channel list's LIVE pill (#2555, part 2): someone with a long name
+// shares a screen in a channel's voice, and the person looking at the list is
+// not in the call. The pill sits after the name on the name's line, inside the
+// row and the list; the name elides before the pill is pushed out; nothing
+// widens the page.
+for (const [size, options] of channelListSizes) {
+  test(`P2555 at ${size} the channel list shows LIVE beside a long sharer's name`, async ({ meet, secrets, world }) => {
+    const tag = `p2555b-${String(Date.now())}`;
+    const channel = `${tag}-voice`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const viewer = await member(world, channel, `${tag}-viewer`);
+    const other = await member(world, channel, `${tag}-other`);
+    const publisher = await member(world, channel, `A publisher with a really very long display name ${tag}`);
+    secrets.push(viewer.token, other.token, publisher.token);
+    const { page } = await meet(options);
+    const list = await showChannelListShare(page, world, channel, viewer, other, publisher);
+    const row = list.getByRole('button', { name: `${publisher.name}, sharing their screen` });
+    await expect(row).toBeVisible();
+    const badge = row.getByText('LIVE', { exact: true });
+    await expectUncovered(page, badge, `${size}: the LIVE pill`);
+    const pill = await boxOf(badge, `${size}: the LIVE pill`);
+    const nameText = row.locator('.live-name > :first-child');
+    const name = await boxOf(nameText, `${size}: the sharer's name`);
+    const button = await boxOf(row, `${size}: the sharer's row`);
+    const listBox = await boxOf(list, `${size}: the in-voice list`);
+
+    expect(name.width, `${size}: the name has visible width`).toBeGreaterThan(0);
+    const layout = await publisherNameLayout(nameText);
+    expect(layout.lines, `${size}: the name stays on one line`).toBe(1);
+    expect(layout.elided, `${size}: the long name elides rather than pushing LIVE out`).toBe(true);
+    expect(pill.x, `${size}: LIVE follows the name`).toBeGreaterThanOrEqual(name.x + name.width - 0.5);
+    expect(Math.abs(pill.y + pill.height / 2 - name.y - name.height / 2), `${size}: LIVE is on the name's line`).toBeLessThanOrEqual(1);
+    expect(pill.x + pill.width, `${size}: LIVE is inside the row`).toBeLessThanOrEqual(button.x + button.width + 0.5);
+    expect(button.x + button.width, `${size}: the row is inside the list`).toBeLessThanOrEqual(listBox.x + listBox.width + 0.5);
+    const overflow = await row.evaluate((el) => el.scrollWidth - el.clientWidth);
+    expect(overflow, `${size}: the row's content does not overflow it`).toBeLessThanOrEqual(0);
+    // The sharer is listed first, and theirs is the only pill.
+    await expect(list.getByRole('button').first()).toHaveAccessibleName(`${publisher.name}, sharing their screen`);
+    await expect(list.locator('.live-badge')).toHaveCount(1);
+    await expectFits(page, `${size}: the channel list with a sharer`);
+  });
+}
+
+// A short sharer's name leaves room for centring to show up (#2587). Compare
+// the text edges, since both buttons already fill the width of the list.
+for (const [size, options] of channelListSizes) {
+  test(`P2587 at ${size} voice names line up under their channel`, async ({ meet, secrets, world }) => {
+    const tag = Date.now().toString(36);
+    const channel = `p2587-${tag}-voice`;
+    await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: channel, visibility: 'private' });
+    const viewer = await member(world, channel, `${channel}-viewer`);
+    const other = await member(world, channel, `Robin ${tag}`);
+    const publisher = await member(world, channel, `Lee ${tag}`);
+    secrets.push(viewer.token, other.token, publisher.token);
+    const { page } = await meet(options);
+    const list = await showChannelListShare(page, world, channel, viewer, other, publisher);
+
+    const first = list.getByRole('button').first();
+    await expect(first).toHaveAccessibleName(`${publisher.name}, sharing their screen`);
+    const channelName = await boxOf(channelButton(page, channel).locator('.channel-name'), `${size}: the channel name`);
+    const name = await boxOf(first.locator('.live-name > :first-child'), `${size}: the sharer's name`);
+    expect(Math.abs(name.x - channelName.x - 12), `${size}: the first name is indented by about 12 px`).toBeLessThanOrEqual(3);
+
+    const otherLeft = await list.getByRole('button', { name: other.name, exact: true }).evaluate((el) => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return text.getBoundingClientRect().left;
+    });
+    expect(Math.abs(otherLeft - name.x), `${size}: both names start at the same edge`).toBeLessThanOrEqual(1);
+  });
+}
 
 
 // ---------------------------------------------------------------- issue #929

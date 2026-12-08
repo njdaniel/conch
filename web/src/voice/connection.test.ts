@@ -1608,9 +1608,9 @@ it.each((['browser', 'desktop'] as const).flatMap((platform) => ([
   { platform, resolution: '1440p', fallback: '1080p' },
 ] as const)))('keeps a saved $resolution choice across v2 and v3 on $platform', async ({ platform, resolution, fallback }) => {
   const quality: ShareQuality = { resolution, frameRate: 60 };
-  // An older server's nearest at the same rate; the desktop then takes its
-  // own choices, which have no 720p60, so its 480p60 is the desktop default.
-  const legacyQuality: ShareQuality = platform === 'desktop' && fallback === '720p' ? companionDefaultQuality : { resolution: fallback, frameRate: 60 };
+  // An older server's nearest at the same rate. The desktop offers 720p60
+  // too (#2591), so both platforms keep the rate.
+  const legacyQuality: ShareQuality = { resolution: fallback, frameRate: 60 };
   const claimShare = vi.fn(() => Promise.resolve(claim));
   const keepShareQuality = vi.fn<(quality: ShareQuality) => void>();
   const client = new VoiceClient({
@@ -3706,6 +3706,7 @@ const grantOk: CompanionGrantResult = {
 // the room's and conchd's, main's end, and the helper's deafen.
 function nativeCompanion(order: string[], answers: CompanionGrantResult[] = []) {
   const ends = new Set<(reason: CompanionEndReason) => void>();
+  const captureStops = new Set<() => void>();
   const deafs = new Set<() => void>();
   // held is main's record of a grant: like the real main, it refuses another
   // grant (elsewhere) until end clears it.
@@ -3738,6 +3739,12 @@ function nativeCompanion(order: string[], answers: CompanionGrantResult[] = []) 
         ends.delete(listener);
       };
     },
+    onStopCapture: (listener) => {
+      captureStops.add(listener);
+      return () => {
+        captureStops.delete(listener);
+      };
+    },
     deafened: () => state.deaf,
     onDeafened: (listener) => {
       deafs.add(listener);
@@ -3752,11 +3759,14 @@ function nativeCompanion(order: string[], answers: CompanionGrantResult[] = []) 
     end: (reason: CompanionEndReason) => {
       for (const l of [...ends]) l(reason);
     },
+    stopCapture: () => {
+      for (const l of [...captureStops]) l();
+    },
     deafen: (on: boolean) => {
       state.deaf = on;
       for (const l of [...deafs]) l();
     },
-    listening: () => ends.size + deafs.size,
+    listening: () => ends.size + captureStops.size + deafs.size,
   };
 }
 
@@ -4430,10 +4440,11 @@ describe('the screen companion', () => {
   });
 
   it('offers 15 fps for each desktop resolution and keeps the existing choices', () => {
-    expect(companionDefaultQuality).toEqual({ resolution: '720p', frameRate: 30 });
+    expect(companionDefaultQuality).toEqual({ resolution: 'source', frameRate: 60 });
     expect(companionQualities).toEqual([
       { resolution: '720p', frameRate: 15 },
       { resolution: '720p', frameRate: 30 },
+      { resolution: '720p', frameRate: 60 },
       { resolution: '1080p', frameRate: 15 },
       { resolution: '1080p', frameRate: 30 },
       { resolution: '1080p', frameRate: 60 },
@@ -4443,18 +4454,19 @@ describe('the screen companion', () => {
     ]);
   });
 
-  it.each(companionQualities.map((q) => ({ q })))('the desktop starts at 720p30 and chooses $q.resolution at $q.frameRate fps', async ({ q }) => {
+  it.each(companionQualities.map((q) => ({ q })))('the desktop starts at Source 60 and chooses $q.resolution at $q.frameRate fps', async ({ q }) => {
     const t = companionSetup();
     expect(t.client.snapshot().shareQuality).toEqual(companionDefaultQuality);
     await t.client.setShareQuality(q);
     expect(t.client.snapshot().shareQuality).toEqual(q);
   });
 
-  it('the desktop takes 720p at 60 fps as the default', async () => {
+  // Issue #2591: switching to 720p from another resolution keeps 60 fps.
+  it('the desktop keeps 720p at 60 fps', async () => {
     const t = companionSetup();
     await t.client.setShareQuality({ resolution: '1080p', frameRate: 60 });
     await t.client.setShareQuality({ resolution: '720p', frameRate: 60 });
-    expect(t.client.snapshot().shareQuality).toEqual(companionDefaultQuality);
+    expect(t.client.snapshot().shareQuality).toEqual({ resolution: '720p', frameRate: 60 });
   });
 
   // Issue #1659: Auto is the browser's alone. The desktop never offers it, and
@@ -4462,7 +4474,7 @@ describe('the screen companion', () => {
   it.each([
     { what: 'auto at 30', quality: { resolution: 'auto', frameRate: 30 } },
     { what: 'auto at a stray 60', quality: { resolution: 'auto', frameRate: 60 } },
-  ] as const)('the desktop reads a stored $what as 720p30, and a chosen one the same', async ({ quality }) => {
+  ] as const)('the desktop reads a stored $what as Source 60, and a chosen one the same', async ({ quality }) => {
     const t = setup([], [], 0, false, undefined, undefined, undefined, undefined, undefined, [], (order) => ({ ...nativeCompanion(order, []).env, shareQuality: quality }));
     expect(t.client.snapshot().shareQuality).toEqual(companionDefaultQuality);
     await t.client.setShareQuality({ resolution: '1080p', frameRate: 30 });
@@ -4471,12 +4483,12 @@ describe('the screen companion', () => {
   });
 
   it.each([
-    { asked: { resolution: 'auto', frameRate: 30 }, want: { resolution: '720p', frameRate: 30 } },
+    { asked: { resolution: 'auto', frameRate: 30 }, want: { resolution: 'source', frameRate: 60 } },
     { asked: { resolution: '1080p', frameRate: 30 }, want: { resolution: '1080p', frameRate: 30 } },
     { asked: { resolution: '1080p', frameRate: 60 }, want: { resolution: '1080p', frameRate: 60 } },
     { asked: { resolution: 'source', frameRate: 60 }, want: { resolution: 'source', frameRate: 60 } },
     { asked: { resolution: 'source', frameRate: 15 }, want: { resolution: 'source', frameRate: 15 } },
-    { asked: { resolution: '720p', frameRate: 60 }, want: { resolution: '720p', frameRate: 30 } },
+    { asked: { resolution: '720p', frameRate: 60 }, want: { resolution: '720p', frameRate: 60 } },
   ] as const)('the companion takes $asked.resolution at $asked.frameRate fps as $want.resolution', ({ asked, want }) => {
     expect(companionQuality(asked)).toEqual(want);
   });
@@ -4487,11 +4499,11 @@ describe('the screen companion', () => {
     expect(t.client.snapshot().shareQuality).toEqual({ resolution: 'auto', frameRate: 30 });
   });
 
-  it('the browser keeps every quality and 1080p30 by default', async () => {
+  it('the browser starts at Source 60 and keeps a different choice', async () => {
     const t = setup();
-    expect(t.client.snapshot().shareQuality).toEqual({ resolution: '1080p', frameRate: 30 });
-    await t.client.setShareQuality({ resolution: 'source', frameRate: 60 });
     expect(t.client.snapshot().shareQuality).toEqual({ resolution: 'source', frameRate: 60 });
+    await t.client.setShareQuality({ resolution: '1080p', frameRate: 30 });
+    expect(t.client.snapshot().shareQuality).toEqual({ resolution: '1080p', frameRate: 30 });
   });
 
   it('leaving removes the companion after the room is closed', async () => {

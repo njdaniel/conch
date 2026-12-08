@@ -11,7 +11,7 @@
 // the bridge exposes, and main checks every call (desktop/main/ipc.ts).
 import { contextBridge, ipcRenderer } from 'electron';
 
-import { COMPANION_EVENTS, FEED_EVENTS, NOTIFICATION_EVENTS, NOTIFICATION_SUPPORT, INVITE_EVENTS, UPDATE_EVENTS, VOICE_EVENTS, channelOf } from '../shared/bridge-names.ts';
+import { COMPANION_EVENTS, COMPANION_STOP_CAPTURE, FEED_EVENTS, NOTIFICATION_EVENTS, NOTIFICATION_SUPPORT, INVITE_EVENTS, UPDATE_EVENTS, VOICE_EVENTS, channelOf } from '../shared/bridge-names.ts';
 import { createBridge } from './bridge.ts';
 
 contextBridge.exposeInMainWorld(
@@ -47,6 +47,11 @@ contextBridge.exposeInMainWorld(
     (callback) => {
       ipcRenderer.on(INVITE_EVENTS, (_event, message: unknown) => {
         callback(message);
+      });
+    },
+    (callback) => {
+      ipcRenderer.on(COMPANION_STOP_CAPTURE, () => {
+        callback(undefined);
       });
     },
   ),

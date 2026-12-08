@@ -153,8 +153,13 @@ var routePermissions = map[string]schema.Permission{
 	"DELETE /v1/sign-in-links/{id}":                                   schema.PermManageMembers,
 	"POST /v1/principals/{id}/credentials":                            schema.PermActAsMembers,
 	"POST /v1/credentials/{credential_id}/rotate":                     schema.PermActAsMembers,
+	"POST /v1/credentials/{credential_id}/renew":                      schema.PermActAsMembers,
 	"POST /v1/hooks":                                                  schema.PermActAsMembers,
 	"POST /v1/principals/{id}/sign-in-links":                          schema.PermActAsMembers,
+	"GET /v1/password/recovery/requests":                              schema.PermActAsMembers,
+	"POST /v1/password/recovery/requests/{id}/issue":                  schema.PermActAsMembers,
+	"DELETE /v1/password/recovery/requests/{id}":                      schema.PermActAsMembers,
+	"PUT /v1/password/recovery/instructions":                          schema.PermChangeServerSettings,
 	"POST /v0/channels":                                               schema.PermManageChannels,
 	"PUT /v1/channels/{id}/settings":                                  schema.PermManageChannels,
 	"POST /v1/channels/{channel}/nets":                                schema.PermManageChannels,
@@ -203,6 +208,10 @@ var routePreviewable = map[string]bool{
 // routeExpectations must name every pattern in the route table. {id} is the
 // operator's principal id (1) so operator-or-self is exercised from a member.
 var routeExpectations = map[string]routeExpectation{
+	// The download page is available before sign-in and on headless servers.
+	"GET /get-conch":           {classExempt, "/get-conch", "", 200},
+	"GET /get-conch/style.css": {classExempt, "/get-conch/style.css", "", 200},
+
 	"GET /healthz":   {classExempt, "/healthz", "", 200},
 	"GET /v0/ws":     {classAuth, "/v0/ws", "", 400},
 	"GET /v1/ws":     {classAuth, "/v1/ws", "", 400},
@@ -341,6 +350,9 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/dms/{conversation}/messages":             {classAuth, "/v1/dms/1/messages", `{"body":"hello","client_nonce":"test"}`, 404},
 	"PATCH /v1/dms/{conversation}/messages/{message}":  {classAuth, "/v1/dms/1/messages/1", `{"body":"changed"}`, 404},
 	"DELETE /v1/dms/{conversation}/messages/{message}": {classAuth, "/v1/dms/1/messages/1", "", 404},
+	"POST /v1/dms/{conversation}/files":                {classAuth, "/v1/dms/1/files?filename=a.png", "bytes", 404},
+	"GET /v1/dms/{conversation}/files/{file}":          {classAuth, "/v1/dms/1/files/1", "", 404},
+	"GET /v1/dms/{conversation}/files/{file}/content":  {classAuth, "/v1/dms/1/files/1/content", "", 404},
 	// Sessions (issue #265). Chosen to change and audit nothing: an empty
 	// create is a 400 (a client is required), the session routes use an id
 	// that does not exist, and the list reads a channel every fixture caller
@@ -415,10 +427,17 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/principals/{id}/manifest":                                                     {classPerm, "/v1/principals/1/manifest", `{}`, 400},
 	"GET /v1/principals/{id}/manifest":                                                     {classSelf, "/v1/principals/1/manifest", "", 404},
 	"PUT /v1/principals/{id}/name":                                                         {classSelf, "/v1/principals/1/name", `{}`, 400},
-	"POST /v1/principals/{id}/credentials":                                                 {classPerm, "/v1/principals/1/credentials", `{}`, 400},
-	"GET /v1/principals/{id}/credentials":                                                  {classPerm, "/v1/principals/1/credentials", "", 200},
-	"POST /v1/credentials/{credential_id}/rotate":                                          {classPerm, "/v1/credentials/9999/rotate", "", 404},
-	"DELETE /v1/credentials/{credential_id}":                                               {classPerm, "/v1/credentials/9999", "", 404},
+	// Avatars (issue #2596): the operator (principal 1) asks about its own,
+	// which it has none of: an empty body is not a picture, removing nothing
+	// is a 204, and reading nothing is the one 404.
+	"PUT /v1/principals/{id}/avatar":              {classSelf, "/v1/principals/1/avatar", "", 400},
+	"DELETE /v1/principals/{id}/avatar":           {classSelf, "/v1/principals/1/avatar", "", 204},
+	"GET /v1/principals/{id}/avatar":              {classAuth, "/v1/principals/1/avatar", "", 404},
+	"POST /v1/principals/{id}/credentials":        {classPerm, "/v1/principals/1/credentials", `{}`, 400},
+	"GET /v1/principals/{id}/credentials":         {classPerm, "/v1/principals/1/credentials", "", 200},
+	"POST /v1/credentials/{credential_id}/rotate": {classPerm, "/v1/credentials/9999/rotate", "", 404},
+	"POST /v1/credentials/{credential_id}/renew":  {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
+	"DELETE /v1/credentials/{credential_id}":      {classPerm, "/v1/credentials/9999", "", 404},
 	// Signing out (issue #439) revokes the caller's own credential, so the
 	// role matrix sends it from a fixture of its own (special-cased below).
 	// The fixture's operator holds the only operator credential: 409. AuthOff
@@ -510,10 +529,19 @@ var routeExpectations = map[string]routeExpectation{
 	"POST /v1/login":          {classExempt, "/v1/login", `{}`, 403},
 	// The password routes (issue #708) take a password too: the same 403
 	// for every caller, before anything is read.
-	"POST /v1/password/mine":  {classAuth, "/v1/password/mine", `{}`, 403},
-	"PUT /v1/password/mine":   {classAuth, "/v1/password/mine", `{}`, 403},
-	"POST /v1/password/reset": {classExempt, "/v1/password/reset", `{}`, 403},
-	"POST /v1/reauth":         {classAuth, "/v1/reauth", `{}`, 403},
+	"POST /v1/password/mine":                         {classAuth, "/v1/password/mine", `{}`, 403},
+	"PUT /v1/password/mine":                          {classAuth, "/v1/password/mine", `{}`, 403},
+	"POST /v1/password/reset":                        {classExempt, "/v1/password/reset", `{}`, 403},
+	"GET /v1/password/recovery/codes":                {classAuth, "/v1/password/recovery/codes", "", 403},
+	"POST /v1/password/recovery/codes":               {classAuth, "/v1/password/recovery/codes", "", 403},
+	"POST /v1/password/recovery/codes/redeem":        {classExempt, "/v1/password/recovery/codes/redeem", `{}`, 403},
+	"POST /v1/password/recovery/requests":            {classExempt, "/v1/password/recovery/requests", `{"name":"alice"}`, 403},
+	"GET /v1/password/recovery/instructions":         {classExempt, "/v1/password/recovery/instructions", "", 200},
+	"GET /v1/password/recovery/requests":             {classPerm, "/v1/password/recovery/requests", "", 200},
+	"POST /v1/password/recovery/requests/{id}/issue": {classPerm, "/v1/password/recovery/requests/9999/issue", "", 404},
+	"DELETE /v1/password/recovery/requests/{id}":     {classPerm, "/v1/password/recovery/requests/9999", "", 404},
+	"PUT /v1/password/recovery/instructions":         {classPerm, "/v1/password/recovery/instructions", `{"instructions":""}`, 204},
+	"POST /v1/reauth":                                {classAuth, "/v1/reauth", `{}`, 403},
 	// Operator administration of invites (issue #438). Each names an invite
 	// or a principal that does not exist, or sets the pause switch to the
 	// value it has, so it changes and audits nothing. Like the routes above,
@@ -699,10 +727,12 @@ func TestRouteTable(t *testing.T) {
 func TestRoutesRequireAuth(t *testing.T) {
 	f := newAuthFixture(t, AuthRequired)
 	exemptList := map[string]bool{"GET /healthz": true, "POST /v1/hooks/{token}": true, "/mcp": true,
+		"GET /get-conch": true, "GET /get-conch/style.css": true,
 		"POST /v1/invites/preview": true, "POST /v1/invites/redeem": true, "POST /v2/invites/redeem": true,
 		"POST /v2/invites/preview": true,
 		"GET /v1/join":             true, "POST /v1/join/guest": true, "POST /v1/invites/redeem-guest": true, "POST /v1/join/account": true,
-		"POST /v1/login": true, "POST /v1/password/reset": true,
+		"POST /v1/login": true, "POST /v1/password/reset": true, "POST /v1/password/recovery/codes/redeem": true,
+		"POST /v1/password/recovery/requests": true, "GET /v1/password/recovery/instructions": true,
 		"POST /v1/sign-in-links/preview": true, "POST /v1/sign-in-links/redeem": true,
 		"POST /v1/login/totp": true, "POST /v1/setup/redeem": true}
 
@@ -769,6 +799,10 @@ func TestRoleMatrix(t *testing.T) {
 			agentWant := memberWant
 			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" {
 				agentWant = http.StatusForbidden // kind is refused before channel lookup
+			}
+			// Agents have no avatar (issue #2596): refused before anything.
+			if isAvatarRoute(rt.pattern) {
+				agentWant = http.StatusForbidden
 			}
 			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || isFileRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
@@ -865,6 +899,12 @@ func TestRoleMatrix(t *testing.T) {
 	}
 }
 
+// isAvatarRoute reports whether pattern is one of the three avatar routes
+// (issue #2596).
+func isAvatarRoute(pattern string) bool {
+	return strings.HasSuffix(pattern, " /v1/principals/{id}/avatar")
+}
+
 // isReactionRoute reports whether pattern is one of the seven reaction routes
 // (issue #765).
 func isReactionRoute(pattern string) bool {
@@ -932,11 +972,17 @@ func TestAuthOffUnchanged(t *testing.T) {
 				if rt.pattern == "POST /v1/reports" {
 					want = http.StatusUnauthorized // like whoami: no one to say who reported
 				}
+				if isAvatarRoute(rt.pattern) {
+					want = http.StatusUnauthorized // like whoami: no one whose picture it is
+				}
 				if rt.pattern == "POST /v1/principals/hide" {
 					want = http.StatusUnauthorized // like the bulk disables: no caller to leave out
 				}
 				if strings.HasPrefix(rt.pattern, "GET /v1/admin/actions") || strings.HasPrefix(rt.pattern, "POST /v1/admin/actions") {
 					want = http.StatusUnauthorized // like whoami: no one to administer as
+				}
+				if exp.class == classPerm && strings.Contains(rt.pattern, " /v1/password/recovery/") {
+					want = http.StatusUnauthorized // recovery queue and settings require a caller
 				}
 				if isGuestPolicyRoute(rt.pattern) {
 					want = http.StatusForbidden // accounts_require_auth: no guest exists, nor anyone to admit one (design §7.4)

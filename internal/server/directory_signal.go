@@ -29,6 +29,13 @@ import (
 //     messages (hideWatch), so their page names the author again (issue
 //     #1282).
 //
+// Each of these also owes the same audience's person sockets a re-read of
+// their call view (publishCallResnapshot): a private call is visible only to
+// a participant who may still know the peer, so the same change can hide or
+// restore a call, and restoring publishes no call revision. The socket sends
+// a fresh PrivateCallSnapshotV1 only when its own read differs from what it
+// showed, and never carries call details in the signal itself.
+//
 // The audiences are computed by the store from its one may-know fragment, so
 // this file decides nothing about who may know whom. A failed read is logged
 // and sends nothing: the frame carries no content, so staying silent costs a
@@ -48,6 +55,7 @@ func (s *Server) directoryMembershipChanged(ctx context.Context, channelID, subj
 		return
 	}
 	s.events.notifyDirectoryChanged(false, ids...)
+	s.person.publishCallResnapshot(false, ids...)
 }
 
 // directoryWatch is who could know a principal before a change, read by the
@@ -69,12 +77,14 @@ func (s *Server) directoryPrincipalChanged(ctx context.Context, subject int64, b
 	}
 	if everyone || (before != nil && before.everyone) {
 		s.events.notifyDirectoryChanged(true)
+		s.person.publishCallResnapshot(true)
 		return
 	}
 	if before != nil {
 		ids = append(ids, before.ids...)
 	}
 	s.events.notifyDirectoryChanged(false, ids...)
+	s.person.publishCallResnapshot(false, ids...)
 }
 
 // directorySettingChanged tells every member and operator that the directory
@@ -83,6 +93,7 @@ func (s *Server) directoryPrincipalChanged(ctx context.Context, subject int64, b
 func (s *Server) directorySettingChanged(changes []store.PermissionCellChange) {
 	if slices.ContainsFunc(changes, func(c store.PermissionCellChange) bool { return c.Permission == schema.PermSeeMemberDirectory }) {
 		s.events.notifyDirectoryChanged(true)
+		s.person.publishCallResnapshot(true)
 	}
 }
 

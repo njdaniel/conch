@@ -109,7 +109,7 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Validate() != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "the challenge or code is malformed")
+		writeError(w, http.StatusBadRequest, "invalid_request", "the challenge, code or device name is malformed")
 		return
 	}
 	hash := store.HashChallenge(req.Challenge)
@@ -136,6 +136,8 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 	sameAddress := s.pendingAddressMatches(pending.AddressKey, addr)
 	issued, err := s.store.CompleteTOTPLogin(ctx, store.TOTPLogin{
 		ChallengeHash: hash, AddressMatches: sameAddress, Check: s.totpCheck(pending.PrincipalID, req.Code),
+		KeepDeviceName:    s.keepSignInDevice(req.Client, req.Keep, req.DeviceName),
+		DisableKeepSignIn: s.cfg.DisableOperatorKeepSignIn,
 	}, s.now())
 	switch {
 	case errors.Is(err, store.ErrSecondFactorWrong):
@@ -165,6 +167,10 @@ func (s *Server) handleLoginTOTP(w http.ResponseWriter, r *http.Request) {
 		s.logins.refundAddress(addr, s.now())
 		slog.InfoContext(ctx, "login: operator signed in", "principal", issued.Principal.ID, "credential", issued.Credential.ID)
 		principal := principalFromStore(issued.Principal)
+		if issued.Credential.Kept == nil {
+			kept := false
+			issued.Credential.Kept = &kept
+		}
 		writeSecretJSON(w, http.StatusOK, schema.LoginResponseV1{
 			Next: schema.LoginNextSignedIn, Principal: &principal, Credential: &issued.Credential, Token: issued.Token,
 		})
@@ -513,9 +519,13 @@ func (s *Server) recentAuthGate(rule reauthRule, next http.Handler) http.Handler
 			next.ServeHTTP(w, r)
 			return
 		}
-		s.denyForbidden(w, r, caller, schema.ErrorCodeReauthRequired,
-			"this action needs a recent proof of your password and code: re-authenticate with POST /v1/reauth and try again")
+		s.denyRecentAuth(w, r, caller)
 	})
+}
+
+func (s *Server) denyRecentAuth(w http.ResponseWriter, r *http.Request, caller store.Principal) {
+	s.denyForbidden(w, r, caller, schema.ErrorCodeReauthRequired,
+		"this action needs a recent proof of your password and code: re-authenticate with POST /v1/reauth and try again")
 }
 
 // pendingLoginSweepInterval is how often spent and expired challenges are

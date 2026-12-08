@@ -25,10 +25,16 @@ var (
 	ErrCredentialNotFound = errors.New("store: credential not found")
 	// ErrCredentialRevoked is returned when rotating a revoked credential.
 	ErrCredentialRevoked = errors.New("store: credential revoked")
+	// ErrKeptCredentialRotation is returned when trying to rotate a kept sign-in.
+	ErrKeptCredentialRotation = errors.New("store: kept operator sign-in cannot be rotated")
 	// ErrCredentialExpired is returned when rotating a credential whose expiry
 	// has passed: its expiry cannot be carried over and silently dropping it
 	// would turn a time-limited credential into a permanent one.
+	// Renewal refuses the same dead target rather than reviving it.
 	ErrCredentialExpired = errors.New("store: credential expired")
+	// ErrCredentialNotFixedExpiry is returned when renewal targets a credential
+	// with no expiry, an idle bound, or an expiry that moves on use.
+	ErrCredentialNotFixedExpiry = errors.New("store: credential does not have a fixed expiry")
 	// ErrCredentialExpiryPast is returned when a new credential's expiry is
 	// not in the future.
 	ErrCredentialExpiryPast = errors.New("store: credential expiry must be in the future")
@@ -186,6 +192,16 @@ func (s *Store) createCredential(ctx context.Context, actor string, principalID 
 
 	var out schema.CredentialV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked act_as_members before the write; ask again
+		// under the write lock, so a permission removed since is seen (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
+		// The actor's owner mark is read here too, not taken from the guard.
+		forbidOwner, err := forbidOwnerTx(ctx, tx, actor, forbidOwner)
+		if err != nil {
+			return err
+		}
 		// The principal checks and the insert share one IMMEDIATE transaction
 		// with disable and owner-promotion revocations, so a credential cannot
 		// be issued concurrently with either and survive it.
@@ -210,6 +226,11 @@ func (s *Store) createCredential(ctx context.Context, actor string, principalID 
 		// #705); an ended one never gets another.
 		if (Principal{GuestState: schema.GuestState(guest.String)}).guestTarget() {
 			return ErrGuestNotAllowed
+		}
+		// Never more authority than the issuer holds (issue #2286): checked
+		// here, inside the transaction that inserts the credential.
+		if err := issuerCoversTargetTx(ctx, tx, actor, principalID); err != nil {
+			return err
 		}
 		// An issued credential is an act-as token (act_as_members), made by
 		// another even when the operator issues it to themselves: the route
@@ -241,7 +262,7 @@ func (s *Store) ListCredentials(ctx context.Context, principalID int64) ([]schem
 		return nil, fmt.Errorf("store: list credentials: find principal: %w", err)
 	}
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`
+		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`, kept, device_name
 		 FROM credentials WHERE principal_id = ? ORDER BY created_at DESC, id DESC`, principalID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list credentials: %w", err)
@@ -259,7 +280,7 @@ func (s *Store) ListLiveCredentials(ctx context.Context, principalID int64) ([]s
 		// The generation and scope are checked through a subquery, not a
 		// join, so idleExpirySQL's bare column names stay unambiguous; the
 		// condition is currentAuthSQL's (issue #707).
-		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`
+		`SELECT id, principal_id, label, created_at, expires_at, revoked_at, renew_ms IS NOT NULL, `+idleExpirySQL+`, kept, device_name
 		 FROM credentials
 		 WHERE principal_id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)
 		   AND (idle_ms IS NULL OR COALESCE(last_used_at, created_at) + idle_ms > ?)
@@ -281,18 +302,134 @@ func scanCredentials(rows *sql.Rows) ([]schema.CredentialV1, error) {
 			c                          schema.CredentialV1
 			createdAt                  int64
 			expiresAt, revokedAt, idle sql.NullInt64
+			kept                       bool
 		)
-		if err := rows.Scan(&c.ID, &c.PrincipalID, &c.Label, &createdAt, &expiresAt, &revokedAt, &c.Renews, &idle); err != nil {
+		if err := rows.Scan(&c.ID, &c.PrincipalID, &c.Label, &createdAt, &expiresAt, &revokedAt, &c.Renews, &idle, &kept, &c.DeviceName); err != nil {
 			return nil, fmt.Errorf("store: list credentials: scan: %w", err)
 		}
 		c.CreatedAt = schema.NewTimestamp(time.UnixMilli(createdAt))
 		c.ExpiresAt = msToTimestampPtr(expiresAt)
 		c.RevokedAt = msToTimestampPtr(revokedAt)
 		c.IdleExpiresAt = msToTimestampPtr(idle)
+		if kept {
+			c.Kept = &kept
+		}
 		out = append(out, c)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("store: list credentials: %w", err)
+	}
+	return out, nil
+}
+
+// RenewCredential changes only the absolute deadline of a live fixed-expiry
+// credential. Its ID, bearer hash, provenance and every other field stay as
+// they were. A non-owner may renew only its own credential or a credential it
+// issued; an owner or the system may renew any eligible credential. A changed
+// deadline and its credential_extended audit row commit in one immediate
+// transaction; an identical deadline is a no-op with no audit.
+//
+// The actor's permission and owner standing are re-read under the write lock.
+// Owner targets are masked for a non-owner, and an agent target's current grant
+// must be covered before any lifecycle state is exposed. Kept sign-ins have an
+// idle bound and are not fixed-expiry credentials, so this path cannot move
+// their hard deadline. No non-kept credential gains kept or renewable state.
+func (s *Store) RenewCredential(ctx context.Context, actor string, credentialID int64, expiresAt time.Time, forbidOwner ...bool) (schema.CredentialV1, error) {
+	hideOwner := len(forbidOwner) > 0 && forbidOwner[0]
+	expiresAt = expiresAt.Truncate(time.Millisecond)
+	var out schema.CredentialV1
+	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
+		var err error
+		if hideOwner, err = forbidOwnerTx(ctx, tx, actor, hideOwner); err != nil {
+			return err
+		}
+		var (
+			principalID, createdAt                            int64
+			label, role                                       string
+			targetOwner, kept, current                        bool
+			expiresAtMs, issuedBy, revokedAt, renewMs, idleMs sql.NullInt64
+			disabledAt                                        sql.NullInt64
+		)
+		switch err := tx.QueryRowContext(ctx,
+			`SELECT c.principal_id, c.label, c.created_at, c.expires_at, c.issued_by, c.revoked_at, c.renew_ms, c.idle_ms, c.kept,
+			        p.role, p.owner, p.disabled_at, `+currentAuthSQL+`
+			 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`, credentialID,
+		).Scan(&principalID, &label, &createdAt, &expiresAtMs, &issuedBy, &revokedAt, &renewMs, &idleMs, &kept, &role, &targetOwner, &disabledAt, &current); {
+		case errors.Is(err, sql.ErrNoRows):
+			return ErrCredentialNotFound
+		case err != nil:
+			return fmt.Errorf("store: renew credential: read: %w", err)
+		}
+		if hideOwner && Role(role) == RoleOperator && targetOwner {
+			return ErrCredentialNotFound
+		}
+		actorID := issuerOf(actor)
+		if actorID != 0 {
+			owner, err := actorIsOwnerTx(ctx, tx, actor)
+			if err != nil {
+				return err
+			}
+			if !owner && principalID != actorID && (!issuedBy.Valid || issuedBy.Int64 != actorID) {
+				return &PermissionError{Err: ErrPermissionDenied, Permission: schema.PermActAsMembers,
+					Reason: "renewing another issuer's credential needs owner standing"}
+			}
+		}
+		if err := issuerCoversTargetTx(ctx, tx, actor, principalID); err != nil {
+			return err
+		}
+		if disabledAt.Valid {
+			return ErrPrincipalDisabled
+		}
+		if revokedAt.Valid || !current {
+			return ErrCredentialRevoked
+		}
+		if !expiresAtMs.Valid || renewMs.Valid || idleMs.Valid || kept {
+			return ErrCredentialNotFixedExpiry
+		}
+		now := credentialNow().Truncate(time.Millisecond)
+		if !expiresAt.After(now) {
+			return ErrCredentialExpiryPast
+		}
+		if expiresAtMs.Int64 <= now.UnixMilli() {
+			return ErrCredentialExpired
+		}
+		out = schema.CredentialV1{
+			ID:          credentialID,
+			PrincipalID: principalID,
+			Label:       label,
+			CreatedAt:   schema.NewTimestamp(time.UnixMilli(createdAt)),
+		}
+		expires := schema.NewTimestamp(expiresAt)
+		out.ExpiresAt = &expires
+		if expiresAtMs.Int64 == expiresAt.UnixMilli() {
+			return nil
+		}
+		res, err := tx.ExecContext(ctx,
+			`UPDATE credentials AS c SET expires_at = ?
+			 WHERE c.id = ? AND c.expires_at = ? AND c.expires_at > ?
+			   AND c.revoked_at IS NULL AND c.renew_ms IS NULL AND c.idle_ms IS NULL AND c.kept = 0
+			   AND EXISTS (SELECT 1 FROM principals AS p
+			               WHERE p.id = c.principal_id AND p.disabled_at IS NULL AND `+currentAuthSQL+`)`,
+			expiresAt.UnixMilli(), credentialID, expiresAtMs.Int64, now.UnixMilli())
+		if err != nil {
+			return fmt.Errorf("store: renew credential: update: %w", err)
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return fmt.Errorf("store: renew credential: update: %w", err)
+		} else if n != 1 {
+			return ErrCredentialRevoked
+		}
+		canonical := func(ms int64) string {
+			return schema.NewTimestamp(time.UnixMilli(ms)).Time().Format("2006-01-02T15:04:05.000Z")
+		}
+		detail := fmt.Sprintf("credential=%d from=%s to=%s", credentialID, canonical(expiresAtMs.Int64), canonical(expiresAt.UnixMilli()))
+		return appendAuditEventTx(ctx, tx, actor, schema.AuditActionCredentialExtended, principalActor(principalID), detail, now)
+	})
+	if err != nil {
+		return schema.CredentialV1{}, err
 	}
 	return out, nil
 }
@@ -318,10 +455,19 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 	var runs []EndedRun
 	err = s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs = nil
+		// The route guard asked act_as_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermActAsMembers); err != nil {
+			return err
+		}
+		hideOwner, err := forbidOwnerTx(ctx, tx, actor, hideOwner)
+		if err != nil {
+			return err
+		}
 		var (
 			principalID                   int64
 			label, role                   string
-			targetOwner                   bool
+			targetOwner, kept             bool
 			expiresAt, revokedAt, renewMs sql.NullInt64
 			idleMs                        sql.NullInt64
 			// current is currentAuthSQL (issue #707): a credential that
@@ -330,9 +476,9 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 			current bool
 		)
 		switch err := tx.QueryRowContext(ctx,
-			`SELECT c.principal_id, c.label, p.role, p.owner, c.expires_at, c.revoked_at, c.renew_ms, c.idle_ms, `+currentAuthSQL+`
+			`SELECT c.principal_id, c.label, p.role, p.owner, c.expires_at, c.revoked_at, c.renew_ms, c.idle_ms, c.kept, `+currentAuthSQL+`
 			 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`, credentialID,
-		).Scan(&principalID, &label, &role, &targetOwner, &expiresAt, &revokedAt, &renewMs, &idleMs, &current); {
+		).Scan(&principalID, &label, &role, &targetOwner, &expiresAt, &revokedAt, &renewMs, &idleMs, &kept, &current); {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrCredentialNotFound
 		case err != nil:
@@ -358,6 +504,15 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 		}
 		if revokedAt.Valid || !current {
 			return ErrCredentialRevoked
+		}
+		if kept {
+			return ErrKeptCredentialRotation
+		}
+		// Rotation hands the rotator a fresh token, so it needs the same
+		// standing as an issue (issue #2286): an operator cannot rotate an
+		// owner-issued agent credential into their own hands.
+		if err := issuerCoversTargetTx(ctx, tx, actor, principalID); err != nil {
+			return err
 		}
 		now := credentialNow().Truncate(time.Millisecond)
 		var exp *time.Time
@@ -430,7 +585,7 @@ func (s *Store) RotateCredential(ctx context.Context, actor string, credentialID
 // proof window may have made some, and revoking it must end them too.
 func (s *Store) RevokeCredential(ctx context.Context, actor string, credentialID int64, forbidOwner ...bool) error {
 	hideOwner := len(forbidOwner) > 0 && forbidOwner[0]
-	return s.revokeCredential(ctx, actor, credentialID, 0, "", SignInLinkCloseCredentialRevoked, hideOwner)
+	return s.revokeCredential(ctx, actor, credentialID, 0, "", SignInLinkCloseCredentialRevoked, hideOwner, schema.PermManageMembers)
 }
 
 // RevokeOwnCredential is RevokeCredential for a caller signing itself out
@@ -443,7 +598,7 @@ func (s *Store) RevokeCredential(ctx context.Context, actor string, credentialID
 // sign_in_link_closed with reason=signed_out; the recent-password proof
 // ends with the credential it is bound to.
 func (s *Store) RevokeOwnCredential(ctx context.Context, actor string, credentialID int64) error {
-	return s.revokeCredential(ctx, actor, credentialID, 0, "self", SignInLinkCloseSignedOut, false)
+	return s.revokeCredential(ctx, actor, credentialID, 0, "self", SignInLinkCloseSignedOut, false, "")
 }
 
 // RevokeCredentialOf is RevokeOwnCredential for a person ending one of their
@@ -459,7 +614,7 @@ func (s *Store) RevokeCredentialOf(ctx context.Context, actor string, principalI
 		// Fail closed: with no owner, revokeCredential would revoke anyone's.
 		return ErrCredentialNotFound
 	}
-	return s.revokeCredential(ctx, actor, credentialID, principalID, "self", SignInLinkCloseCredentialRevoked, false)
+	return s.revokeCredential(ctx, actor, credentialID, principalID, "self", SignInLinkCloseCredentialRevoked, false, "")
 }
 
 // revokeCredential is RevokeCredential with a reason for the audit detail,
@@ -468,12 +623,23 @@ func (s *Store) RevokeCredentialOf(ctx context.Context, actor string, principalI
 // credential belonging to an owner also returns ErrCredentialNotFound (issue
 // #790, ADR-010 §4.1). The principal's open device links close with it,
 // audited with linkReason. Only a member has any, so for anyone else this
-// closes nothing.
-func (s *Store) revokeCredential(ctx context.Context, actor string, credentialID, owner int64, reason, linkReason string, forbidOwner bool) error {
+// closes nothing. A non-empty needs is a permission the actor must hold in
+// this transaction (RevokeCredential's manage_members, G04); the self-service
+// revocations pass none, a person ending their own sign-in needs no permission.
+func (s *Store) revokeCredential(ctx context.Context, actor string, credentialID, owner int64, reason, linkReason string, forbidOwner bool, needs schema.Permission) error {
 	var runs []EndedRun
 	var guests []EndedGuest
 	err := s.withPrivateCallTx(ctx, func(tx execer) error {
 		runs, guests = nil, nil
+		if needs != "" {
+			if err := requireActorPermissionTx(ctx, tx, actor, needs); err != nil {
+				return err
+			}
+			var err error
+			if forbidOwner, err = forbidOwnerTx(ctx, tx, actor, forbidOwner); err != nil {
+				return err
+			}
+		}
 		var (
 			principalID        int64
 			label, role, scope string

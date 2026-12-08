@@ -14,10 +14,16 @@
 // Every switch is one at a time; a generation counts them, so that an async
 // completion of an older one can tell it has been superseded.
 import type { MainLog } from '../diagnostics.ts';
+import type { WhoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import type { TeardownHooks, TeardownReason } from './hooks.ts';
 import type { Profile } from './store.ts';
 
 export const STEP_BOUND_MS = 3_000;
+
+export interface RestoreTarget {
+  readonly stillSignedOut: () => boolean;
+  readonly apply: (token: string | null) => void;
+}
 
 // One activation: a profile (or none: the chooser), its identity in main and
 // its window. app.ts makes them; the unit tests make fakes.
@@ -26,6 +32,10 @@ export interface Activation {
   // The credential in force, held in main's memory; null when signed out. It
   // is for the vault and for nothing that leaves main.
   token(): string | null;
+  // A profile window can retry its saved sign-in in place. The fence expires
+  // when its signed-out identity changes; applying a verified credential (or
+  // showing an updated compatibility verdict with null) reloads its document.
+  beginRestore?(): RestoreTarget | null;
   // The credential and server for a voice start (Session.voiceCredential), at
   // Join time only; null when signed out. The caller keeps no copy.
   voiceCredential(): { readonly origin: string; readonly token: string; readonly generation: number } | null;
@@ -36,7 +46,7 @@ export interface Activation {
   // bumped (sign-out, a 401) or the activation is over.
   voiceCurrent(generation: number): boolean;
   // Asks the server who the credential in force is. lasting: a member's, which
-  // may be kept; an operator's or a guest's belongs to the one window.
+  // may be kept; an operator's or a guest's belongs to the one window by default.
   whoami(): Promise<Account | null>;
   // Forgets the credential at once, then tells the server (best effort).
   signOut(): Promise<'ended' | 'unconfirmed' | 'unsent'>;
@@ -54,6 +64,20 @@ export interface Account {
   readonly name: string;
   readonly lasting: boolean;
   readonly guest: boolean;
+  readonly operator?: 'kept' | 'totp' | 'password';
+}
+
+export function accountFromWhoami(who: WhoAmIResponseV1): Account {
+  const guest = who.guest !== undefined;
+  return {
+    id: who.id,
+    name: who.name,
+    lasting: who.role === 'member' && !guest,
+    guest,
+    ...(who.role === 'operator' && {
+      operator: who.auth?.kept === true ? 'kept' : who.auth?.totp_enrolled === true ? 'totp' : 'password',
+    }),
+  };
 }
 
 export interface OpenSpec {

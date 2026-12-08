@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"maps"
 	"net/http"
@@ -50,7 +51,7 @@ func testMain(m *testing.M) int {
 		}
 		runnerBin = filepath.Join(dir, "p3-local")
 		if out, err := exec.Command("go", "build", "-o", runnerBin, ".").CombinedOutput(); err != nil { // #nosec G204 -- the program this test built, or a command it printed
-			panic("build the runner: " + err.Error() + "\n" + string(out))
+			panic("build the runner: " + err.Error() + "\n" + runOutputTail(string(out)))
 		}
 		for _, v := range []struct {
 			name string
@@ -145,7 +146,7 @@ func (s *scratch) mustRun(args ...string) string {
 	s.t.Helper()
 	stdout, stderr, err := s.run(args...)
 	if err != nil {
-		s.t.Fatalf("p3-local %v: %v\nstdout:\n%s\nstderr:\n%s", args, err, stdout, stderr)
+		s.t.Fatalf("p3-local %v: %v\n%s", args, err, runOutput(stdout, stderr))
 	}
 	return stdout
 }
@@ -206,7 +207,7 @@ func assertGone(t *testing.T, root, runID string) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("processes of the run are still there: %v", left)
+			t.Fatalf("processes of the run are still there: %s", runOutputTail(fmt.Sprint(left)))
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
@@ -272,7 +273,7 @@ func TestKeepResetCycle(t *testing.T) {
 	out := s.mustRun("--keep")
 	runID := runIDOf(t, s.root)
 	if !strings.Contains(out, "ready.") {
-		t.Fatalf("the run did not end ready:\n%s", out)
+		t.Fatalf("the run did not end ready:\n%s", runOutputTail(out))
 	}
 	address := printedValue(t, out, "address", "")
 	if resp, err := http.Get("http://" + address + "/healthz"); err != nil || resp.StatusCode != http.StatusOK { // #nosec G107 -- this test's own server
@@ -326,25 +327,25 @@ func TestKeepResetCycle(t *testing.T) {
 	printed := printedLines(out)
 	tuiA := commandFor(t, printed, "tui-a.env", "/bin/conch")
 	if got, err := s.sh(ctx, tuiA+" send general 'sent by the test'"); err != nil {
-		t.Fatalf("conch send as tui-a: %v\n%s", err, got)
+		t.Fatalf("conch send as tui-a: %v\n%s", err, runOutputTail(got))
 	}
 	tailed, err := s.sh(ctx, tuiA+" search general test")
 	if err != nil || !strings.Contains(tailed, "sent by the test") {
-		t.Fatalf("the message tui-a sent is not found: %v\n%s", err, tailed)
+		t.Fatalf("the message tui-a sent is not found: %v\n%s", err, runOutputTail(tailed))
 	}
 	whoami, err := s.sh(ctx, commandFor(t, printed, "tui-b.env", "/bin/conch")+" whoami")
 	if err != nil || !strings.Contains(whoami, "name: jamie-test") {
-		t.Fatalf("tui-b is not jamie-test: %v\n%s", err, whoami)
+		t.Fatalf("tui-b is not jamie-test: %v\n%s", err, runOutputTail(whoami))
 	}
 	agent := commandFor(t, printed, "agent-a.env", "/bin/conch-adapter")
 	agentCtx, stopAgent := context.WithTimeout(ctx, 6*time.Second)
 	agentOut, agentErr := s.sh(agentCtx, agent)
 	stopAgent()
 	if agentCtx.Err() == nil {
-		t.Fatalf("agent-a exited by itself within 6s: %v\n%s", agentErr, agentOut)
+		t.Fatalf("agent-a exited by itself within 6s: %v\n%s", agentErr, runOutputTail(agentOut))
 	}
 	if strings.Contains(agentOut, "required") || strings.Contains(agentOut, "unauthorized") {
-		t.Fatalf("agent-a did not start:\n%s", agentOut)
+		t.Fatalf("agent-a did not start:\n%s", runOutputTail(agentOut))
 	}
 	// The adapter was stopped by the deadline, but its session reached the server.
 	waitFor(t, 10*time.Second, "the adapter's lock file to go", func() bool {
@@ -355,11 +356,11 @@ func TestKeepResetCycle(t *testing.T) {
 	// Reset: nothing is left. Twice in a row is harmless, and the next run
 	// starts clean (a new run id, a root without the old files).
 	if got := s.mustRun("--reset"); !strings.Contains(got, "reset:") {
-		t.Errorf("reset said: %s", got)
+		t.Errorf("reset said: %s", runOutputTail(got))
 	}
 	assertGone(t, s.root, runID)
 	if got := s.mustRun("--reset"); !strings.Contains(got, "nothing to reset") {
-		t.Errorf("a second reset said: %s", got)
+		t.Errorf("a second reset said: %s", runOutputTail(got))
 	}
 	second := s.mustRun("--keep")
 	secondID := runIDOf(t, s.root)
@@ -367,7 +368,7 @@ func TestKeepResetCycle(t *testing.T) {
 		t.Error("the second run reused the first run's id")
 	}
 	if strings.Contains(second, "already exists") {
-		t.Errorf("the second run did not start clean:\n%s", second)
+		t.Errorf("the second run did not start clean:\n%s", runOutputTail(second))
 	}
 	if printedValue(t, second, "address", "") == address {
 		// Possible by chance, but a new random port makes it unlikely enough to flag.
@@ -381,7 +382,7 @@ func TestKeepResetCycle(t *testing.T) {
 	}
 	data, err := os.ReadFile(filepath.Join(sentinel, "credentials.json")) // #nosec G304 -- a path in this test's scratch or the repository
 	if err != nil || string(data) != `{"sentinel":true}` {
-		t.Errorf("the sentinel credentials changed: %v %q", err, data)
+		t.Errorf("the sentinel credentials changed (read error: %v)", err)
 	}
 }
 
@@ -466,7 +467,15 @@ func TestRunWithoutKeep(t *testing.T) {
 			var out, errb bytes.Buffer
 			cmd.Stdout, cmd.Stderr = &out, &errb
 			if err := cmd.Run(); err != nil {
-				t.Fatalf("p3-local: %v\n%s\n%s", err, out.String(), errb.String())
+				stdout := strings.TrimRight(out.String(), "\n")
+				lastStage := "none reported"
+				for line := range strings.SplitSeq(stdout, "\n") {
+					if title, ok := strings.CutPrefix(line, "== "); ok {
+						lastStage = strings.TrimSuffix(title, " ==")
+					}
+				}
+				t.Fatalf("p3-local: %v (last stage: %s)\n%s",
+					err, runOutputTail(lastStage), runOutput(stdout, errb.String()))
 			}
 			wants := []string{
 				"read back through the API",
@@ -487,13 +496,33 @@ func TestRunWithoutKeep(t *testing.T) {
 			}
 			for _, want := range wants {
 				if !strings.Contains(out.String(), want) {
-					t.Errorf("the output lacks %q:\n%s", want, out.String())
+					t.Errorf("the output lacks %q", want)
 				}
 			}
 			if _, err := os.Lstat(s.root); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("the root is still there: %v", err)
 			}
+			if t.Failed() {
+				t.Log(runOutput(out.String(), errb.String()))
+			}
 		})
+	}
+}
+
+func TestP3Reactions(t *testing.T) {
+	s := newScratch(t)
+	cmd := s.command()
+	cmd.Env = append(cmd.Env, "CONCH_P3_ROWS=P3-02,P3-16")
+	out, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			t.Fatalf("p3-local: %v\n%s", err, runOutput(string(out), string(exit.Stderr)))
+		}
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(out), "ok  P3-16 ") {
+		t.Fatalf("P3-16 did not pass\n%s", runOutputTail(string(out)))
 	}
 }
 
@@ -530,10 +559,10 @@ func TestResetRefusesForeignDirectories(t *testing.T) {
 			stdout, stderr, err := s.run("--reset")
 			var exit *exec.ExitError
 			if !errors.As(err, &exit) || exit.ExitCode() == 0 {
-				t.Fatalf("reset did not fail: %v\n%s\n%s", err, stdout, stderr)
+				t.Fatalf("reset did not fail: %v\n%s", err, runOutput(stdout, stderr))
 			}
 			if !strings.Contains(stderr, "refusing to reset") {
-				t.Errorf("reset did not say why: %s", stderr)
+				t.Errorf("reset did not say why: %s", runOutputTail(stderr))
 			}
 			// Nothing was removed.
 			if _, err := os.Lstat(s.root); err != nil {
@@ -567,14 +596,14 @@ func TestResetThroughALinkedParent(t *testing.T) {
 	t.Cleanup(func() { _, _ = runWith("--reset") })
 
 	if out, err := runWith("--keep"); err != nil {
-		t.Fatalf("p3-local --keep: %v\n%s", err, out)
+		t.Fatalf("p3-local --keep: %v\n%s", err, runOutputTail(out))
 	}
 	runID := runIDOf(t, root)
 	if got := processesOf(t, runID); len(got) == 0 {
 		t.Fatal("no process of the run is left running after --keep, but the server should be")
 	}
 	if out, err := runWith("--reset"); err != nil {
-		t.Fatalf("p3-local --reset: %v\n%s", err, out)
+		t.Fatalf("p3-local --reset: %v\n%s", err, runOutputTail(out))
 	}
 	assertGone(t, root, runID)
 }
@@ -585,7 +614,7 @@ func TestRunRefusesAnExistingRoot(t *testing.T) {
 	must(t, os.WriteFile(filepath.Join(s.root, "precious"), []byte("mine"), 0o600))
 	_, stderr, err := s.run("--keep")
 	if err == nil || !strings.Contains(stderr, "already exists") {
-		t.Fatalf("a run on an existing root: %v\n%s", err, stderr)
+		t.Fatalf("a run on an existing root: %v\n%s", err, runOutputTail(stderr))
 	}
 	if _, err := os.Stat(filepath.Join(s.root, "precious")); err != nil {
 		t.Errorf("the existing root was touched: %v", err)
@@ -595,8 +624,8 @@ func TestRunRefusesAnExistingRoot(t *testing.T) {
 func TestFlagsAreChecked(t *testing.T) {
 	s := newScratch(t)
 	for _, args := range [][]string{{"--reset", "--keep"}, {"--reset", "--real-adapter"}, {"extra"}} {
-		if _, _, err := s.run(args...); err == nil {
-			t.Errorf("p3-local %v succeeded", args)
+		if stdout, stderr, err := s.run(args...); err == nil {
+			t.Errorf("p3-local %v succeeded\n%s", args, runOutput(stdout, stderr))
 		}
 	}
 }
@@ -667,7 +696,7 @@ func TestInterrupt(t *testing.T) {
 			case err := <-done:
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != 130 {
-					t.Errorf("exit: %v (want status 130)\n%s", err, errb.String())
+					t.Errorf("exit: %v (want status 130)\n%s", err, runOutputTail(errb.String()))
 				}
 			case <-time.After(30 * time.Second):
 				_ = cmd.Process.Kill()
@@ -716,14 +745,14 @@ func TestRealAdapter(t *testing.T) {
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		if err := cmd.Run(); err != nil {
-			t.Fatalf("p3-local %v: %v\n%s\n%s", args, err, out.String(), errb.String())
+			t.Fatalf("p3-local %v: %v\n%s", args, err, runOutput(out.String(), errb.String()))
 		}
 		return out.String(), errb.String()
 	}
 
 	out, errOut := run("--keep", "--real-adapter")
 	if !strings.Contains(errOut, "WARNING: --real-adapter") || !strings.Contains(errOut, "--dangerously-skip-permissions") {
-		t.Errorf("the warning is missing from standard error:\n%s", errOut)
+		t.Errorf("the warning is missing from standard error:\n%s", runOutputTail(errOut))
 	}
 	a, err := os.ReadFile(filepath.Join(s.root, "agent-a.env")) // #nosec G304 -- a path in this test's scratch or the repository
 	must(t, err)
@@ -753,7 +782,7 @@ func TestRealAdapter(t *testing.T) {
 		var out, errb bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &out, &errb
 		if err := cmd.Run(); err != nil {
-			t.Fatalf("p3-local %v: %v\n%s\n%s", args, err, out.String(), errb.String())
+			t.Fatalf("p3-local %v: %v\n%s", args, err, runOutput(out.String(), errb.String()))
 		}
 		return out.String(), errb.String()
 	}
@@ -761,7 +790,7 @@ func TestRealAdapter(t *testing.T) {
 	// Without the flag the row is not run, with the program on PATH.
 	out, errOut = rows("CONCH_P3_ROWS=P3-13")
 	if !strings.Contains(out, "NOT RUN  P3-13") || !strings.Contains(out, "--real-adapter") || !strings.Contains(out, "p3-local: PASS") {
-		t.Errorf("the suite without --real-adapter:\n%s\n%s", out, errOut)
+		t.Errorf("the suite without --real-adapter:\n%s", runOutput(out, errOut))
 	}
 	if _, err := os.Stat(used); err == nil {
 		t.Fatal("the real claude command was started without --real-adapter")
@@ -771,10 +800,10 @@ func TestRealAdapter(t *testing.T) {
 	// run's outcome, and nothing falls back to anything else.
 	out, errOut = rows("CONCH_P3_ROWS=P3-13", "--real-adapter")
 	if !strings.Contains(out, "NOT RUN  agent-a") || !strings.Contains(out, "p3-local: PASS") {
-		t.Errorf("the check with --real-adapter:\n%s\n%s", out, errOut)
+		t.Errorf("the check with --real-adapter:\n%s", runOutput(out, errOut))
 	}
 	if !strings.Contains(out, `P3-13 runtime=claude-code model=sonnet outcome="exit 1" state=failed`) {
-		t.Errorf("the row does not report what ran and how it ended:\n%s\n%s", out, errOut)
+		t.Errorf("the row does not report what ran and how it ended:\n%s", runOutput(out, errOut))
 	}
 	if _, err := os.Stat(used); err != nil {
 		t.Errorf("the real adapter's command was not started by P3-13: %v", err)
@@ -790,10 +819,10 @@ func TestRealAdapter(t *testing.T) {
 	var cout, cerr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &cout, &cerr
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("p3-local --real-adapter without claude: %v\n%s\n%s", err, cout.String(), cerr.String())
+		t.Fatalf("p3-local --real-adapter without claude: %v\n%s", err, runOutput(cout.String(), cerr.String()))
 	}
 	if !strings.Contains(cout.String(), "NOT RUN  P3-13: the claude program is not on PATH") || !strings.Contains(cout.String(), "p3-local: PASS") {
-		t.Errorf("without the program on PATH:\n%s\n%s", cout.String(), cerr.String())
+		t.Errorf("without the program on PATH:\n%s", runOutput(cout.String(), cerr.String()))
 	}
 	if _, err := os.Stat(used); err == nil {
 		t.Fatal("the stand-in ran although it was not on PATH")
@@ -862,7 +891,7 @@ func TestWalkthroughCommandsArePrinted(t *testing.T) {
 				continue
 			}
 			if got := fill(line); !printed[got] {
-				t.Errorf("the walkthrough has a command the runner does not print:\n  %s\n(after substitution)\n  %s", line, got)
+				t.Errorf("the walkthrough has a command the runner does not print:\n  %s\n(after substitution)\n  %s", line, runOutputTail(got))
 			}
 		}
 	}
@@ -1066,8 +1095,8 @@ func TestLogTail(t *testing.T) {
 func TestRealAdapterCodex(t *testing.T) {
 	s := newScratch(t)
 	for _, args := range [][]string{{"--runtime", "codex"}, {"--keep", "--real-adapter", "--runtime", "gemini"}} {
-		if _, _, err := s.run(args...); err == nil {
-			t.Errorf("p3-local %v succeeded", args)
+		if stdout, stderr, err := s.run(args...); err == nil {
+			t.Errorf("p3-local %v succeeded\n%s", args, runOutput(stdout, stderr))
 		}
 	}
 
@@ -1076,19 +1105,19 @@ func TestRealAdapterCodex(t *testing.T) {
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("p3-local --keep --real-adapter --runtime codex: %v\n%s\n%s", err, out.String(), errb.String())
+		t.Fatalf("p3-local --keep --real-adapter --runtime codex: %v\n%s", err, runOutput(out.String(), errb.String()))
 	}
 	if !strings.Contains(errb.String(), "WARNING: --real-adapter --runtime codex") || !strings.Contains(errb.String(), "read-only") {
-		t.Errorf("the Codex warning is missing from standard error:\n%s", errb.String())
+		t.Errorf("the Codex warning is missing from standard error:\n%s", runOutputTail(errb.String()))
 	}
 	if !strings.Contains(out.String(), "agent-a is the real Codex command") || strings.Contains(out.String(), "fixtures/approval.sh") {
-		t.Errorf("the printed commands:\n%s", out.String())
+		t.Errorf("the printed commands:\n%s", runOutputTail(out.String()))
 	}
 	a, err := os.ReadFile(filepath.Join(s.root, "agent-a.env")) // #nosec G304 -- a path in this test's scratch
 	must(t, err)
 	for _, present := range []string{"CONCH_ADAPTER_RUNTIME=codex", "CONCH_ADAPTER_MODEL=a-model"} {
 		if !strings.Contains(string(a), present) {
-			t.Errorf("agent-a.env lacks %s:\n%s", present, a)
+			t.Errorf("agent-a.env lacks %s", present)
 		}
 	}
 	for _, absent := range []string{"CONCH_ADAPTER_CMD", "CONCH_ADAPTER_FIXTURE"} {
@@ -1104,7 +1133,7 @@ func TestRealAdapterCodex(t *testing.T) {
 	a, err = os.ReadFile(filepath.Join(s.root, "agent-a.env")) // #nosec G304 -- a path in this test's scratch
 	must(t, err)
 	if strings.Contains(string(a), "CONCH_ADAPTER_MODEL") || !strings.Contains(string(a), "CONCH_ADAPTER_RUNTIME=codex") {
-		t.Errorf("agent-a.env:\n%s", a)
+		t.Error("agent-a.env should select Codex without setting a model")
 	}
 }
 
@@ -1166,8 +1195,8 @@ func TestParseRealAdapters(t *testing.T) {
 func TestRealAdapters(t *testing.T) {
 	s := newScratch(t)
 	for _, args := range [][]string{{"--real-adapters", "claude"}, {"--reset", "--real-adapters", "claude"}} {
-		if _, _, err := s.run(args...); err == nil {
-			t.Errorf("p3-local %v succeeded", args)
+		if stdout, stderr, err := s.run(args...); err == nil {
+			t.Errorf("p3-local %v succeeded\n%s", args, runOutput(stdout, stderr))
 		}
 	}
 
@@ -1181,20 +1210,20 @@ func TestRealAdapters(t *testing.T) {
 	var rout, rerr bytes.Buffer
 	refused.Stdout, refused.Stderr = &rout, &rerr
 	if err := refused.Run(); err == nil || !strings.Contains(rerr.String(), "CONCH_P3_MODEL_OLLAMA") {
-		t.Fatalf("p3-local with a model unset: %v\n%s\n%s", err, rout.String(), rerr.String())
+		t.Fatalf("p3-local with a model unset: %v\n%s", err, runOutput(rout.String(), rerr.String()))
 	}
 	if _, err := os.Lstat(s.root); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("a refused run left a root behind: %v", err)
 	}
 
 	if err := cmd.Run(); err != nil {
-		t.Fatalf("p3-local --keep --real-adapters claude,codex: %v\n%s\n%s", err, out.String(), errb.String())
+		t.Fatalf("p3-local --keep --real-adapters claude,codex: %v\n%s", err, runOutput(out.String(), errb.String()))
 	}
 	for _, want := range []string{"real-claude", "real-codex"} {
 		commandFor(t, printedLines(out.String()), want+".env", "conch-adapter")
 	}
 	if strings.Contains(out.String(), "real-ollama") {
-		t.Errorf("an agent for a runtime that was not asked for:\n%s", out.String())
+		t.Errorf("an agent for a runtime that was not asked for:\n%s", runOutputTail(out.String()))
 	}
 	for file, wants := range map[string][]string{
 		"real-claude.env": {"CONCH_ADAPTER_RUNTIME=claude-code", "CONCH_ADAPTER_MODEL=m-claude", "real-claude.lock"},
@@ -1204,7 +1233,7 @@ func TestRealAdapters(t *testing.T) {
 		must(t, err)
 		for _, want := range wants {
 			if !strings.Contains(string(data), want) {
-				t.Errorf("%s lacks %s:\n%s", file, want, data)
+				t.Errorf("%s lacks %s", file, want)
 			}
 		}
 		for _, absent := range []string{"CONCH_ADAPTER_CMD", "CONCH_ADAPTER_FIXTURE"} {
@@ -1217,13 +1246,13 @@ func TestRealAdapters(t *testing.T) {
 		}
 	}
 	if !strings.Contains(errb.String(), "WARNING: --real-adapters") {
-		t.Errorf("the warning is missing from standard error:\n%s", errb.String())
+		t.Errorf("the warning is missing from standard error:\n%s", runOutputTail(errb.String()))
 	}
 	// agent-a stays the fixture.
 	a, err := os.ReadFile(filepath.Join(s.root, "agent-a.env")) // #nosec G304 -- a path in this test's scratch
 	must(t, err)
 	if !strings.Contains(string(a), "CONCH_ADAPTER_FIXTURE=1") {
-		t.Errorf("agent-a.env is not a fixture:\n%s", a)
+		t.Error("agent-a.env is not a fixture")
 	}
 	s.mustRun("--reset")
 }

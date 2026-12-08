@@ -7,15 +7,17 @@
 //! republished track stays enabled until it is disabled.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use conch_voice::livekit::Subscription;
 use conch_voice::sdk::{
-    DisconnectReason, Joined, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent, ShareAudioFeed,
-    ShareAudioTrack, Transport,
+    DisconnectReason, Joined, LeaveFeed, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent,
+    ShareAudioFeed, ShareAudioTrack, Transport,
 };
 use conch_voice::secrets::Scrubber;
+use conch_voice::transmit::TrackLock;
 use conch_voice_api::Secret;
 use conch_voice_audio::{FRAME_LEN, Frame, GatedFrame, StereoFrame};
 use tokio::sync::{Notify, mpsc};
@@ -53,6 +55,8 @@ struct ShareSide {
     failures: VecDeque<String>,
     /// While set, the next publish waits here after it has published.
     hold: Option<Arc<Notify>>,
+    /// While set, the next frame blocks its thread before the SDK takes it.
+    send_hold: Option<Arc<SdkCallHold>>,
     /// Which track is published now, if one is: its number (see `ids`).
     live: Option<u64>,
     /// Each track's id now, by its number. A republish gives the same track a new id, as
@@ -77,6 +81,11 @@ struct ShareSide {
     frames: u64,
     loud_frames: u64,
     frames_while_muted: u64,
+    /// Frames the source still holds and the number of times Leave discarded them.
+    buffered: u64,
+    flushes: u64,
+    /// How long a share mute blocks its calling thread.
+    mute_takes: Duration,
     /// The newest left-channel samples handed over, oldest first.
     samples: VecDeque<f32>,
 }
@@ -111,6 +120,8 @@ struct Inner {
     subscriptions: Vec<Subscription>,
     /// The events of the room that is joined now.
     events: Option<mpsc::UnboundedSender<SdkEvent>>,
+    /// Whether the SDK's reconnect owns the engine, whether or not its event was read.
+    reconnecting: bool,
     /// What the next connection attempts fail with; when empty they succeed.
     connect_failures: VecDeque<String>,
     /// How many of the next connection attempts never answer.
@@ -126,7 +137,8 @@ struct Inner {
     /// While set, handing over a frame never returns.
     sends_hang: bool,
     /// While set, the next frame handed over waits here before the SDK takes it.
-    send_hold: Option<Arc<SendHold>>,
+    send_hold: Option<Arc<SdkCallHold>>,
+    admitted_send_hold: Option<Arc<SdkCallHold>>,
     close_takes: Duration,
     /// While set, `close` waits here, after it has begun, until the test lets it finish.
     close_hold: Option<Arc<Notify>>,
@@ -135,6 +147,10 @@ struct Inner {
     closed: usize,
     /// How long a mute holds the thread it is called on before it takes effect.
     mute_takes: Duration,
+    mute_hold: Option<Arc<SdkCallHold>>,
+    next_disable: Option<Arc<Notify>>,
+    /// Mutes entered, including one still waiting in `mute_takes`.
+    mutes_started: u64,
     records: Vec<Record>,
     muted: bool,
     enabled: bool,
@@ -143,6 +159,10 @@ struct Inner {
     loud_frames: u64,
     /// Frames handed over while the track was muted or disabled.
     frames_while_muted: u64,
+    /// Frames the microphone source still holds and the number of times Leave discarded them.
+    mic_buffered: u64,
+    mic_flushes: u64,
+    next_mic_flush: Option<Arc<Notify>>,
     /// The first sample of each frame handed over, in order: a scripted microphone
     /// can tell which microphone a frame came from.
     first_samples: Vec<f32>,
@@ -221,10 +241,33 @@ impl FakeSdk {
     /// thread the system has taken away under load would: whatever else that thread was to
     /// do waits, and what runs elsewhere does not. Dropping the hold releases it, so that a
     /// test that fails while a frame is held does not leave a thread of its runtime parked.
-    pub fn hold_next_send(&self) -> HeldSend {
-        let hold = Arc::new(SendHold::default());
+    pub fn hold_next_send(&self) -> HeldSdkCall {
+        let hold = Arc::new(SdkCallHold::default());
         self.lock().send_hold = Some(Arc::clone(&hold));
-        HeldSend(hold)
+        HeldSdkCall(hold)
+    }
+
+    /// Holds the next microphone frame inside the first SDK poll, after admission.
+    pub fn hold_next_admitted_send(&self) -> HeldSdkCall {
+        let hold = Arc::new(SdkCallHold::default());
+        self.lock().admitted_send_hold = Some(Arc::clone(&hold));
+        HeldSdkCall(hold)
+    }
+
+    /// Holds the next share-audio frame before the SDK takes it.
+    pub fn hold_next_share_send(&self) -> HeldSdkCall {
+        let hold = Arc::new(SdkCallHold::default());
+        self.lock().share.send_hold = Some(Arc::clone(&hold));
+        HeldSdkCall(hold)
+    }
+
+    /// Whether the held share-audio frame reached the SDK boundary.
+    pub fn share_send_waiting(&self) -> bool {
+        self.lock()
+            .share
+            .send_hold
+            .as_ref()
+            .is_some_and(|hold| hold.waiting())
     }
 
     /// Leaving a room takes this long.
@@ -252,6 +295,24 @@ impl FakeSdk {
         self.lock().mute_takes = time;
     }
 
+    /// Holds the next microphone mute until the test releases it.
+    pub fn hold_next_mute(&self) -> HeldSdkCall {
+        let hold = Arc::new(SdkCallHold::default());
+        self.lock().mute_hold = Some(Arc::clone(&hold));
+        HeldSdkCall(hold)
+    }
+
+    pub fn watch_next_disable(&self) -> Arc<Notify> {
+        let done = Arc::new(Notify::new());
+        self.lock().next_disable = Some(Arc::clone(&done));
+        done
+    }
+
+    /// From now on a share mute holds its calling thread for this long.
+    pub fn share_mute_takes(&self, time: Duration) {
+        self.lock().share.mute_takes = time;
+    }
+
     /// The fake writes these through the `log` facade at every connection attempt.
     pub fn log_on_connect(&self, records: Vec<Record>) {
         self.lock().records = records;
@@ -259,10 +320,22 @@ impl FakeSdk {
 
     /// Reports an event of the joined room. False if no room is joined.
     pub fn emit(&self, event: SdkEvent) -> bool {
-        match self.lock().events.as_ref() {
+        let mut inner = self.lock();
+        match &event {
+            SdkEvent::Reconnecting => inner.reconnecting = true,
+            SdkEvent::Reconnected | SdkEvent::Disconnected(_) => inner.reconnecting = false,
+            _ => {}
+        }
+        match inner.events.as_ref() {
             Some(events) => events.send(event).is_ok(),
             None => false,
         }
+    }
+
+    /// Starts an SDK restart whose event the session has not seen: the live room state already
+    /// says reconnecting, and a close now would return before its Leave was sent.
+    pub fn restart_without_event(&self) {
+        self.lock().reconnecting = true;
     }
 
     /// The SDK's own full reconnect: it publishes the track again, which enables it
@@ -322,6 +395,22 @@ impl FakeSdk {
         self.lock().frames
     }
 
+    /// Frames still buffered in the microphone source.
+    pub fn mic_buffered(&self) -> u64 {
+        self.lock().mic_buffered
+    }
+
+    /// Times Leave flushed the microphone source.
+    pub fn mic_flushes(&self) -> u64 {
+        self.lock().mic_flushes
+    }
+
+    pub fn watch_next_mic_flush(&self) -> Arc<Notify> {
+        let done = Arc::new(Notify::new());
+        self.lock().next_mic_flush = Some(Arc::clone(&done));
+        done
+    }
+
     /// Of those, the ones that were not silence.
     pub fn loud_frames(&self) -> u64 {
         self.lock().loud_frames
@@ -368,6 +457,11 @@ impl FakeSdk {
     /// When the track was last muted.
     pub fn last_mute_at(&self) -> Option<Instant> {
         self.lock().last_mute_at
+    }
+
+    /// Mutes entered, including one still holding its thread.
+    pub fn mutes_started(&self) -> u64 {
+        self.lock().mutes_started
     }
 
     /// Whether the track is muted, as LiveKit was told.
@@ -428,6 +522,16 @@ impl FakeSdk {
     /// Stereo frames handed to the share-audio track's source so far.
     pub fn share_frames(&self) -> u64 {
         self.lock().share.frames
+    }
+
+    /// Stereo frames still buffered in the share-audio source.
+    pub fn share_buffered(&self) -> u64 {
+        self.lock().share.buffered
+    }
+
+    /// Times Leave flushed the share-audio source.
+    pub fn share_flushes(&self) -> u64 {
+        self.lock().share.flushes
     }
 
     /// Of those, the ones that were not silence.
@@ -541,7 +645,10 @@ impl Transport for FakeSdk {
             return Err(SdkError::scrubbed(self.scrubber.scrub(&text).into_owned()));
         }
         let (events, received) = mpsc::unbounded_channel();
-        self.lock().events = Some(events);
+        let mut inner = self.lock();
+        inner.events = Some(events);
+        inner.reconnecting = false;
+        drop(inner);
         let room = FakeRoom {
             inner: Arc::clone(&self.inner),
         };
@@ -559,6 +666,10 @@ impl RoomHandle for FakeRoom {
     type Feed = FakeFeed;
     type ShareTrack = FakeShareTrack;
     type ShareFeed = FakeShareFeed;
+
+    fn is_connected(&self) -> bool {
+        !self.inner.lock().unwrap().reconnecting
+    }
 
     fn publish_share_audio(
         &self,
@@ -622,6 +733,11 @@ impl RoomHandle for FakeRoom {
         let (takes, hold) = {
             let mut inner = self.inner.lock().unwrap();
             inner.calls.push(Call::Close);
+            // livekit 0.9.4 returns here when its reconnect owns the engine: no Leave has
+            // been sent, and the SDK's own close is still the one that might send it.
+            if inner.reconnecting {
+                return;
+            }
             inner.events = None;
             (inner.close_takes, inner.close_hold.take())
         };
@@ -636,21 +752,40 @@ impl RoomHandle for FakeRoom {
 }
 
 /// A test's hold on the next frame handed to the track: see [`FakeSdk::hold_next_send`].
-pub struct HeldSend(Arc<SendHold>);
+pub struct HeldSdkCall(Arc<SdkCallHold>);
 
-impl HeldSend {
+impl HeldSdkCall {
     /// Whether a frame is held, or was.
     pub fn reached(&self) -> bool {
         self.0.state.lock().unwrap().0
+    }
+
+    /// Waits for the held SDK call to start.
+    pub async fn entered(&self) {
+        tokio::time::timeout(Duration::from_secs(2), self.0.entered.notified())
+            .await
+            .expect("the held SDK call did not start");
+    }
+
+    /// Waits until the held frame has finished its enqueue.
+    pub async fn completed(&self) {
+        tokio::time::timeout(Duration::from_secs(2), self.0.completed.notified())
+            .await
+            .expect("the held SDK enqueue did not finish");
     }
 
     /// Lets the frame go on into the track.
     pub fn release(&self) {
         self.0.release();
     }
+
+    /// Whether the held share frame finished its attempt to enqueue.
+    pub fn finished(&self) -> bool {
+        self.0.finished.load(Ordering::SeqCst)
+    }
 }
 
-impl Drop for HeldSend {
+impl Drop for HeldSdkCall {
     fn drop(&mut self) {
         self.0.release();
     }
@@ -658,13 +793,16 @@ impl Drop for HeldSend {
 
 /// A frame stopped on its way into the track.
 #[derive(Default)]
-struct SendHold {
+struct SdkCallHold {
     /// Whether the frame has reached the hold, and whether it has been released.
     state: Mutex<(bool, bool)>,
+    entered: Notify,
+    completed: Notify,
     changed: Condvar,
+    finished: AtomicBool,
 }
 
-impl SendHold {
+impl SdkCallHold {
     fn release(&self) {
         // Not `unwrap`: this runs from a drop, maybe while a failed test unwinds.
         if let Ok(mut state) = self.state.lock() {
@@ -676,20 +814,33 @@ impl SendHold {
     fn wait(&self) {
         let mut state = self.state.lock().unwrap();
         state.0 = true;
+        self.entered.notify_one();
         while !state.1 {
             state = self.changed.wait(state).unwrap();
         }
     }
+
+    fn waiting(&self) -> bool {
+        self.state.lock().unwrap().0
+    }
 }
 
 /// The fake's published track.
+#[derive(Clone)]
 pub struct FakeTrack {
     inner: Arc<Mutex<Inner>>,
 }
 
 impl MicTrack for FakeTrack {
     fn mute(&self) {
-        let takes = self.inner.lock().unwrap().mute_takes;
+        let (takes, hold) = {
+            let mut inner = self.inner.lock().unwrap();
+            inner.mutes_started += 1;
+            (inner.mute_takes, inner.mute_hold.take())
+        };
+        if let Some(hold) = hold {
+            hold.wait();
+        }
         if !takes.is_zero() {
             // On purpose not an await: the call holds its thread, as the SDK's would.
             std::thread::sleep(takes);
@@ -717,6 +868,9 @@ impl MicTrack for FakeTrack {
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(Call::Disable);
         inner.enabled = false;
+        if let Some(done) = inner.next_disable.take() {
+            done.notify_one();
+        }
     }
 }
 
@@ -742,6 +896,10 @@ impl ShareAudioTrack for FakeShareTrack {
     }
 
     fn mute(&self) {
+        let takes = self.inner.lock().unwrap().share.mute_takes;
+        if !takes.is_zero() {
+            std::thread::sleep(takes);
+        }
         let mut inner = self.inner.lock().unwrap();
         inner.calls.push(Call::ShareMute);
         // As the SDK: muting a muted track changes nothing, an enabled one included.
@@ -785,25 +943,50 @@ pub struct FakeShareFeed {
 }
 
 impl ShareAudioFeed for FakeShareFeed {
-    async fn send(&mut self, frame: &StereoFrame) {
-        let mut inner = self.inner.lock().unwrap();
-        let share = &mut inner.share;
-        share.frames += 1;
-        if frame.iter().any(|sample| *sample != 0.0) {
-            share.loud_frames += 1;
+    async fn send(&mut self, frame: &StereoFrame, leaving: &TrackLock) {
+        let hold = self.inner.lock().unwrap().share.send_hold.clone();
+        if leaving.is_closed() {
+            return;
         }
-        if share.muted {
-            share.frames_while_muted += 1;
-            if share.enabled {
-                share.leaked += 1;
-            }
+        if let Some(hold) = &hold {
+            // On purpose not an await: aborting the feeder cannot interrupt this call.
+            hold.wait();
         }
-        for pair in frame.chunks_exact(2) {
-            if share.samples.len() == SHARE_SAMPLES_KEPT {
-                share.samples.pop_front();
-            }
-            share.samples.push_back(pair[0]);
+        leaving
+            .hand_over(|| async {
+                let mut inner = self.inner.lock().unwrap();
+                let share = &mut inner.share;
+                share.frames += 1;
+                share.buffered += 1;
+                if frame.iter().any(|sample| *sample != 0.0) {
+                    share.loud_frames += 1;
+                }
+                if share.muted {
+                    share.frames_while_muted += 1;
+                    if share.enabled {
+                        share.leaked += 1;
+                    }
+                }
+                for pair in frame.chunks_exact(2) {
+                    if share.samples.len() == SHARE_SAMPLES_KEPT {
+                        share.samples.pop_front();
+                    }
+                    share.samples.push_back(pair[0]);
+                }
+            })
+            .await;
+        if let Some(hold) = hold {
+            hold.finished.store(true, Ordering::SeqCst);
         }
+    }
+
+    fn leave_handle(&self) -> LeaveFeed {
+        let inner = Arc::clone(&self.inner);
+        Arc::new(move || {
+            let mut inner = inner.lock().unwrap();
+            inner.share.buffered = 0;
+            inner.share.flushes += 1;
+        })
     }
 }
 
@@ -822,30 +1005,57 @@ impl Drop for FakeFeed {
 }
 
 impl MicFeed for FakeFeed {
-    async fn send(&mut self, frame: GatedFrame<'_>) {
+    async fn send(&mut self, frame: GatedFrame<'_>, leaving: &TrackLock) -> bool {
         let hold = self.inner.lock().unwrap().send_hold.take();
+        if leaving.is_closed() {
+            return false;
+        }
         if let Some(hold) = hold {
             // On purpose not an await: the thread itself is held.
             hold.wait();
         }
-        let hang = {
-            let mut inner = self.inner.lock().unwrap();
-            if !inner.sends_hang {
-                inner.calls.push(Call::Frame);
-                inner.frames += 1;
-                inner.first_samples.push(frame.samples()[0]);
-                inner.middle_samples.push(frame.samples()[FRAME_LEN / 2]);
-                if frame.samples().iter().any(|sample| *sample != 0.0) {
-                    inner.loud_frames += 1;
+        leaving
+            .hand_over(|| async {
+                let hold = self.inner.lock().unwrap().admitted_send_hold.take();
+                if let Some(hold) = &hold {
+                    hold.wait();
                 }
-                if inner.muted || !inner.enabled {
-                    inner.frames_while_muted += 1;
+                let hang = {
+                    let mut inner = self.inner.lock().unwrap();
+                    if !inner.sends_hang {
+                        inner.calls.push(Call::Frame);
+                        inner.frames += 1;
+                        inner.mic_buffered += 1;
+                        inner.first_samples.push(frame.samples()[0]);
+                        inner.middle_samples.push(frame.samples()[FRAME_LEN / 2]);
+                        if frame.samples().iter().any(|sample| *sample != 0.0) {
+                            inner.loud_frames += 1;
+                        }
+                        if inner.muted || !inner.enabled {
+                            inner.frames_while_muted += 1;
+                        }
+                    }
+                    inner.sends_hang
+                };
+                if let Some(hold) = hold {
+                    hold.completed.notify_one();
                 }
+                if hang {
+                    std::future::pending::<()>().await;
+                }
+            })
+            .await
+    }
+
+    fn leave_handle(&self) -> LeaveFeed {
+        let inner = Arc::clone(&self.inner);
+        Arc::new(move || {
+            let mut inner = inner.lock().unwrap();
+            inner.mic_buffered = 0;
+            inner.mic_flushes += 1;
+            if let Some(done) = inner.next_mic_flush.take() {
+                done.notify_one();
             }
-            inner.sends_hang
-        };
-        if hang {
-            std::future::pending::<()>().await;
-        }
+        })
     }
 }

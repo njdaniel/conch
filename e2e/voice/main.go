@@ -389,6 +389,7 @@ func (l *live) run(ctx context.Context) error {
 		{"other ways of losing the room", l.rotationScenario},
 		{"never issued", l.neverIssued},
 		{"credential expiring by itself", l.credentialExpires},
+		{"credential renewed without rotation", l.credentialRenewed},
 		{"conch-voice clients", l.voiceClients},
 		{"screen share", l.screenShare},
 		{"several shares at once", l.multiShare},

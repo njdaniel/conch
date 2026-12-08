@@ -111,8 +111,9 @@ var (
 	// not a member who may be given a link: an agent, an operator, a guest,
 	// a hidden or a disabled principal.
 	ErrDeviceLinkNotAllowed = errors.New("store: only a member makes a device link")
-	// ErrReauthRequired is a device link asked for on a credential that
-	// holds no recent-password proof, or one that is not the caller's.
+	// ErrReauthRequired means the caller's credential must hold a standing
+	// proof of recent authentication for this write. A device link asked for
+	// on a credential that is not the caller's also returns this error.
 	ErrReauthRequired = errors.New("store: a recent password proof is required")
 	// ErrTooManyDeviceLinks is a device link asked for by a member who
 	// already holds schema.MaxOpenDeviceLinks open ones.
@@ -201,49 +202,64 @@ func (s *Store) CreateSignInLink(ctx context.Context, actor string, creatorID, p
 	if err := req.Validate(now); err != nil {
 		return schema.CreateSignInLinkResponseV1{}, fmt.Errorf("%w: %w", ErrSignInLinkRequestInvalid, err)
 	}
-	expires := req.EffectiveExpiry(now).Truncate(time.Millisecond)
+	var out schema.CreateSignInLinkResponseV1
+	err := s.withImmediateTx(ctx, func(tx execer) error {
+		var err error
+		out, err = createSignInLinkTx(ctx, tx, actor, creatorID, principalID, req, now, len(forbidOwner) > 0 && forbidOwner[0])
+		return err
+	})
+	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
+	return out, nil
+}
+
+// createSignInLinkTx is shared by direct issuance and issuance from a queued
+// recovery request, which must close that request in the same transaction.
+func createSignInLinkTx(ctx context.Context, tx execer, actor string, creatorID, principalID int64, req schema.CreateSignInLinkRequestV1, now time.Time, protectOwner bool) (schema.CreateSignInLinkResponseV1, error) {
+	switch ok, err := makerMayActAsTx(ctx, tx, creatorID); {
+	case err != nil:
+		return schema.CreateSignInLinkResponseV1{}, err
+	case !ok:
+		return schema.CreateSignInLinkResponseV1{}, ErrSignInLinkNotAllowed
+	}
+	forbid, err := forbidOwnerTx(ctx, tx, actor, protectOwner)
+	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
+	if err := ownerProtectedTx(ctx, tx, principalID, forbid); err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
+	if _, err := signInLinkTargetTx(ctx, tx, principalID); err != nil {
+		return schema.CreateSignInLinkResponseV1{}, err
+	}
 	code, err := NewSignInLinkCode()
 	if err != nil {
 		return schema.CreateSignInLinkResponseV1{}, err
 	}
-	var out schema.SignInLinkV1
-	err = s.withImmediateTx(ctx, func(tx execer) error {
-		switch ok, err := makerMayActAsTx(ctx, tx, creatorID); {
-		case err != nil:
-			return err
-		case !ok:
-			return ErrSignInLinkNotAllowed
-		}
-		if err := ownerProtectedTx(ctx, tx, principalID, len(forbidOwner) > 0 && forbidOwner[0]); err != nil {
-			return err
-		}
-		if _, err := signInLinkTargetTx(ctx, tx, principalID); err != nil {
-			return err
-		}
-		purpose := req.EffectivePurpose()
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation)
-			 SELECT ?, ?, ?, ?, ?, ?, auth_generation FROM principals WHERE id = ?`,
-			HashSignInLinkCode(code), principalID, creatorID, now.UnixMilli(), expires.UnixMilli(), string(purpose), principalID)
-		if err != nil {
-			return fmt.Errorf("store: create sign-in link: insert: %w", err)
-		}
-		id, err := res.LastInsertId()
-		if err != nil {
-			return fmt.Errorf("store: create sign-in link: id: %w", err)
-		}
-		out = schema.SignInLinkV1{
-			ID:          id,
-			PrincipalID: principalID,
-			CreatedBy:   creatorID,
-			CreatedAt:   schema.NewTimestamp(now),
-			ExpiresAt:   schema.NewTimestamp(expires),
-			Purpose:     purpose,
-		}
-		return appendAuditEventTx(ctx, tx, actor, signInLinkCreatedAction(purpose), principalActor(principalID),
-			fmt.Sprintf("sign_in_link=%d expires=%s", id, out.ExpiresAt.Time().Format(time.RFC3339)), now)
-	})
+	expires := req.EffectiveExpiry(now).Truncate(time.Millisecond)
+	purpose := req.EffectivePurpose()
+	res, err := tx.ExecContext(ctx,
+		`INSERT INTO sign_in_links (code_hash, principal_id, created_by, created_at, expires_at, purpose, auth_generation)
+		 SELECT ?, ?, ?, ?, ?, ?, auth_generation FROM principals WHERE id = ?`,
+		HashSignInLinkCode(code), principalID, creatorID, now.UnixMilli(), expires.UnixMilli(), string(purpose), principalID)
 	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, fmt.Errorf("store: create sign-in link: insert: %w", err)
+	}
+	id, err := res.LastInsertId()
+	if err != nil {
+		return schema.CreateSignInLinkResponseV1{}, fmt.Errorf("store: create sign-in link: id: %w", err)
+	}
+	out := schema.SignInLinkV1{
+		ID:          id,
+		PrincipalID: principalID,
+		CreatedBy:   creatorID,
+		CreatedAt:   schema.NewTimestamp(now),
+		ExpiresAt:   schema.NewTimestamp(expires),
+		Purpose:     purpose,
+	}
+	if err := appendAuditEventTx(ctx, tx, actor, signInLinkCreatedAction(purpose), principalActor(principalID),
+		fmt.Sprintf("sign_in_link=%d expires=%s", id, out.ExpiresAt.Time().Format(time.RFC3339)), now); err != nil {
 		return schema.CreateSignInLinkResponseV1{}, err
 	}
 	return schema.CreateSignInLinkResponseV1{SignInLink: out, Code: code}, nil
@@ -521,6 +537,15 @@ func (s *Store) CloseSignInLink(ctx context.Context, actor string, id int64, now
 	now = now.Truncate(time.Millisecond)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
 		changed = false
+		// The route guard asked manage_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
+		hideOwner, err := forbidOwnerTx(ctx, tx, actor, hideOwner)
+		if err != nil {
+			return err
+		}
 		var principalID int64
 		var role string
 		var targetOwner bool
@@ -653,7 +678,7 @@ func (s *Store) CreateDeviceLink(ctx context.Context, actor string, principalID,
 		case err != nil:
 			return err
 		}
-		owner, stands, err := recentAuthTx(ctx, tx, credentialID, now)
+		owner, _, stands, err := recentAuthTx(ctx, tx, credentialID, now)
 		if err != nil {
 			return err
 		}
@@ -863,6 +888,11 @@ func (s *Store) CreateConversionPermit(ctx context.Context, actor string, creato
 	}
 	var out schema.SignInLinkV1
 	err = s.withImmediateTx(ctx, func(tx execer) error {
+		// The route guard asked manage_members; ask again under the write
+		// lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+			return err
+		}
 		switch ok, err := makerIsOperatorTx(ctx, tx, creatorID); {
 		case errors.Is(err, ErrPrincipalNotFound):
 			return ErrSignInLinkNotAllowed

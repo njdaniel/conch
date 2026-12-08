@@ -20,6 +20,15 @@
 import { defineConfig, devices, type Project } from '@playwright/test';
 import { toneFile } from './e2e/tone';
 
+// The flake quarantine (issue #2367): the web-e2e CI job sets
+// CONCH_QUARANTINE_PLAYWRIGHT to the pattern scripts/quarantine.sh builds from
+// ci/quarantine.yml, and the tests it matches are left out, beside the job's
+// own --grep-invert @heavy (the command line's and the config's filters both
+// apply). A project with a grepInvert of its own lists it too. Unset (locally,
+// and in the nightly quarantined run), nothing is left out.
+const quarantineEnv = process.env['CONCH_QUARANTINE_PLAYWRIGHT'] ?? '';
+const quarantined: RegExp[] = quarantineEnv === '' ? [] : [new RegExp(quarantineEnv)];
+
 // Other engines (issue #1658): Playwright's own Firefox and WebKit builds,
 // present only when CONCH_E2E_BROWSERS names them (a comma list: "firefox",
 // "firefox,webkit"). Unset, `make web-e2e` and the pull request lane are
@@ -62,7 +71,7 @@ if (named.has('webkit')) {
   crossProjects.push({
     name: 'webkit',
     grep: /@cross/,
-    grepInvert: /@voice/,
+    grepInvert: [/@voice/, ...quarantined],
     // No device preset on purpose: the engine's own defaults (1280x720, its own
     // user agent), so nothing here dresses WebKit up as Safari.
     use: { browserName: 'webkit' },
@@ -78,6 +87,7 @@ export default defineConfig({
   workers: 1,
   retries: 0,
   forbidOnly: process.env['CI'] !== undefined,
+  ...(quarantined.length > 0 ? { grepInvert: quarantined } : {}),
   timeout: 90_000,
   expect: { timeout: 15_000 },
   reporter: [['list']],
@@ -98,7 +108,7 @@ export default defineConfig({
   // Screen share (issue #444) runs on the same fake devices: the screen picker
   // is answered with a fake screen with a fake sound track, so no test needs a
   // real display. The fake screen captures at the size and rate it is asked
-  // for: 1920x1080 at 30 fps by default (checked on the pinned Chromium).
+  // for, up to 3840x2160 at 60 fps with the default share quality.
   // The auto-select flag answers the picker the same way should a run use
   // Chromium's real picker (a headed run).
   projects: [

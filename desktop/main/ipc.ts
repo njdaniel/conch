@@ -15,19 +15,26 @@
 // (registerNotificationSupport), which Electron's ipcMain.on answers through
 // event.returnValue. notificationSupported() runs the same caller, rate and
 // shape checks and returns an Envelope too.
+import { hostname } from 'node:os';
 import { GeometricSampler, type MainLog, type Refusal } from './diagnostics.ts';
 import { windowsKey } from '../../web/src/platform/desktop/windows-keys.ts';
 import type { IpcMain } from 'electron';
 
 import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
-import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
+import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type LoginRequestV1, type TOTPLoginRequestV1, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
+import type { PrivateCalls } from './voice/private-calls.ts';
+import type { PrivateCallIntent } from '../../web/src/platform/desktop/bridge.ts';
+import type { ShareSoundSource } from '../../web/src/platform/desktop/bridge.ts';
+import { validShareAudioApp } from '../shared/share-audio-selection.ts';
+import { validCallId } from '../shared/private-call.ts';
 import { validChannel, validDeviceName } from './voice/protocol.ts';
 import { operations } from '../../web/src/platform/operations.ts';
 import { channelOf, INVOKED_FUNCTIONS, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type InvokedFunction } from '../shared/bridge-names.ts';
 import { isProfileId } from './profiles/ids.ts';
 import type { Invites } from './invites.ts';
-import { MISMATCH, type ProfilesService } from './profiles/service.ts';
+import { MISMATCH, type OperatorKeep, type ProfilesService } from './profiles/service.ts';
+import { accountFromWhoami } from './profiles/switch.ts';
 import { parseFeedRequest, type Feeds } from './api/feeds.ts';
 import { targetOf, isOperationId, paramOk } from './api/target.ts';
 import { previewable } from './api/target.ts';
@@ -76,8 +83,11 @@ export interface IpcDeps {
   readonly gestures: Pick<Gestures, 'take'>;
   // The saved server profiles (issue #945).
   readonly profiles: ProfilesApi;
+  // A quit offered after rechecking a skipped saved sign-in (issue #2258).
+  readonly keyringQuit?: () => void;
   // Native voice (issue #1374): main's one owner of the helper.
   readonly voice: VoiceApi;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'> & Partial<Pick<PrivateCalls, 'trackInvite'>>;
   // The installed files replaced under the running app (issue #1600).
   readonly installed: InstalledApi;
   // Opening an invite link (issue #1591).
@@ -108,7 +118,7 @@ export interface IpcDeps {
 
 export type ProfilesApi = Pick<
   ProfilesService,
-  'view' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'active'
+  'view' | 'add' | 'rename' | 'remove' | 'switchTo' | 'retry' | 'setKeep' | 'recover' | 'signOut' | 'signedIn' | 'keptCredential' | 'signInPermitted' | 'operatorKeepAvailable' | 'active'
 >;
 
 export type InstalledApi = Pick<Installed, 'view' | 'restart'>;
@@ -122,7 +132,7 @@ export interface IntegrationsApi {
   view(): Promise<IntegrationsView>;
 }
 export type CompanionApi = Pick<Companion, 'grant' | 'stop' | 'end'>;
-export type ShareSoundApi = Pick<ShareSound, 'start' | 'choose' | 'mute' | 'end' | 'shareEnded'>;
+export type ShareSoundApi = Pick<ShareSound, 'start' | 'choose' | 'mute' | 'source' | 'end' | 'shareEnded'>;
 
 export type DiagnosticsApi = Pick<Diagnostics, 'save'> & { preview(...args: Parameters<Diagnostics['preview']>): ReturnType<Diagnostics['preview']> | null };
 const NO_DIAGNOSTICS: DiagnosticsApi = { preview: () => null, save: () => Promise.resolve('failed') };
@@ -230,7 +240,9 @@ interface Handlers {
   readonly feeds: IpcDeps['feeds'];
   readonly files: IpcDeps['files'];
   readonly profiles: ProfilesApi;
+  readonly keyringQuit: IpcDeps['keyringQuit'];
   readonly voice: VoiceApi;
+  readonly privateCalls?: Pick<PrivateCalls, 'act' | 'leaveVoice'> & Partial<Pick<PrivateCalls, 'trackInvite'>>;
   readonly installed: InstalledApi;
   readonly invites: InvitesApi;
   readonly notifications: NotificationsApi;
@@ -245,6 +257,7 @@ interface Handlers {
   // Absent (the switch off): a share-sound function never reaches its run.
   readonly shareSound: ShareSoundApi | null;
   readonly document: number;
+  readonly currentDocument: () => boolean;
   readonly arm: () => boolean;
 }
 
@@ -270,12 +283,29 @@ function signIn(step: SignInStep): Spec {
       const [body] = args;
       return args.length === 1 && isRecord(body) && operations[step].request?.(body).length === 0 ? [body] : null;
     },
-    run: async ({ service, profiles }, [body]) =>
-      profiles.signInPermitted() ? bound(profiles, await service.signIn(step, body as Record<string, unknown>)) : INCOMPATIBLE,
+    run: async ({ service, profiles, currentDocument }, [body]) => {
+      if (!profiles.signInPermitted()) return INCOMPATIBLE;
+      if (step === 'login') {
+        const { name, password } = body as LoginRequestV1;
+        return bound(profiles, await service.signIn(step, { name, password }), 'password');
+      }
+      if (step === 'loginTotp') {
+        const { challenge, code, keep } = body as TOTPLoginRequestV1;
+        const available = keep === true && await profiles.operatorKeepAvailable();
+        if (!currentDocument()) return INCOMPATIBLE;
+        // Main supplies the desktop declaration and device label only after
+        // checking protection. Use the host name with the server's label bound.
+        const request: TOTPLoginRequestV1 = available
+          ? { challenge, code, keep: true, client: 'desktop', device_name: hostname().replace(/[^a-zA-Z0-9.-]/g, '-').slice(0, 100) || 'Desktop' }
+          : { challenge, code };
+        return bound(profiles, await service.signIn(step, { ...request }), keep === true ? (available ? 'requested' : 'unavailable') : undefined);
+      }
+      return bound(profiles, await service.signIn(step, body as Record<string, unknown>));
+    },
   };
 }
 
-// display is the spec of a function that makes one of the six operations whose
+// display is the spec of a function that makes one of the operations whose
 // answer holds a secret for someone else (issue #1768) and hands the page the
 // server's reply once. The body is checked against the operation's own request
 // validator; the operation is fixed by the function, never named by the page.
@@ -322,11 +352,17 @@ function displayFor(step: DisplayStep): Spec {
 
 // The account a sign-in gave is bound to the active profile and its credential
 // kept (or held in memory only); one that belongs to another account is
-// refused, and its credential has been forgotten.
-async function bound(profiles: ProfilesApi, outcome: SignInOutcome): Promise<SignInOutcome> {
+// refused, and its credential has been forgotten. A failed operator seal
+// also ends the local sign-in and says whether revocation was confirmed.
+async function bound(profiles: ProfilesApi, outcome: SignInOutcome, operatorKeep?: OperatorKeep): Promise<SignInOutcome> {
   if (!outcome.ok || outcome.who === null) return outcome;
   const { who } = outcome;
-  const kept = await profiles.signedIn({ id: who.id, name: who.name, lasting: who.role === 'member' && who.guest === undefined, guest: who.guest !== undefined });
+  const kept = await profiles.signedIn(accountFromWhoami(who), undefined, operatorKeep);
+  if (typeof kept === 'object') {
+    return { ok: false, kind: 'invalid', status: 409,
+      code: kept.keepFailure === 'ended' ? 'operator_keep_save_failed' : 'operator_keep_save_unconfirmed',
+    };
+  }
   return kept
     ? outcome
     : {
@@ -406,6 +442,21 @@ function parseReplace(args: readonly unknown[]): readonly unknown[] | null {
 }
 
 const oneBoolean = (args: readonly unknown[]): readonly unknown[] | null => (args.length === 1 && typeof args[0] === 'boolean' ? args : null);
+
+function parsePrivateCall(args: readonly unknown[]): readonly unknown[] | null {
+  const [request] = args;
+  if (args.length !== 1 || !isRecord(request) || typeof request.permit !== 'string' || !/^[a-f0-9]{32}$/u.test(request.permit)) return null;
+  const { action, call, conversation, leaveChannel } = request;
+  if (action === 'arm-invite') {
+    return hasExactKeys(request, ['action', 'permit', 'conversation']) &&
+      typeof conversation === 'number' && Number.isSafeInteger(conversation) && conversation > 0 ? args : null;
+  }
+  if (action === 'stop') return hasExactKeys(request, ['action', 'permit']) ? args : null;
+  if (typeof call !== 'string' || !validCallId(call)) return null;
+  if (action === 'start') return hasExactKeys(request, ['action', 'permit', 'call']) ? args : null;
+  return (action === 'arm-answer' || action === 'arm-join') && typeof leaveChannel === 'boolean' &&
+    hasExactKeys(request, ['action', 'permit', 'call', 'leaveChannel']) ? args : null;
+}
 
 function parseJoin(args: readonly unknown[]): readonly unknown[] | null {
   const [request] = args;
@@ -513,6 +564,21 @@ function parseShareSoundChoose(args: readonly unknown[]): readonly unknown[] | n
   return choice === 'system_excluding_call' || choice === 'none' ? [{ choice }] : null;
 }
 
+// The share sound's source (issue #2557) is the whole computer but the call,
+// or an application by a name of the v5 rule; main checks the name against the
+// helper's own list. No scope, title, process or identifier rides with it.
+function parseShareSoundSource(args: readonly unknown[]): readonly unknown[] | null {
+  const [request] = args;
+  if (args.length !== 1 || !isRecord(request) || !hasExactKeys(request, ['source'])) return null;
+  const { source } = request;
+  if (!isRecord(source)) return null;
+  if (hasExactKeys(source, ['kind']) && source['kind'] === 'system') return [{ source: { kind: 'system' } satisfies ShareSoundSource }];
+  if (hasExactKeys(source, ['kind', 'name']) && source['kind'] === 'app' && validShareAudioApp(source['name'])) {
+    return [{ source: { kind: 'app', name: source['name'] } satisfies ShareSoundSource }];
+  }
+  return null;
+}
+
 // An end names a share by the number main gave the page for it.
 function parseShareSoundEnd(args: readonly unknown[]): readonly unknown[] | null {
   const [request] = args;
@@ -555,10 +621,14 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     // On a server the app may not sign in to (issue #946), nothing but the
     // health check goes out: a preview of an invite or a sign-in link carries
     // a secret code, and the page has no use for anything else there.
-    run: ({ service, profiles }, [request]) =>
-      profiles.signInPermitted() || (request as BridgeRequest).operation === 'health'
-        ? service.request(request as BridgeRequest)
-        : Promise.resolve(INCOMPATIBLE_REPLY),
+    // An invite's reply is also handed to the private-call coordinator, which
+    // keeps it for a reset that outruns the page (issue #2254).
+    run: ({ service, profiles, privateCalls }, [request]) => {
+      if (!profiles.signInPermitted() && (request as BridgeRequest).operation !== 'health') return Promise.resolve(INCOMPATIBLE_REPLY);
+      const reply = service.request(request as BridgeRequest);
+      return (request as BridgeRequest).operation === 'invitePrivateCall' && privateCalls?.trackInvite !== undefined
+        ? privateCalls.trackInvite(reply) : reply;
+    },
   },
   restore: { limit: 120, maxBytes: 0, parse: none, run: ({ service }) => service.restore() },
   signInWithCredential: {
@@ -585,6 +655,7 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   redeemSignInLink: signIn('redeemSignInLink'),
   redeemSetupToken: signIn('setupRedeem'),
   resetPassword: signIn('resetPassword'),
+  redeemRecoveryCode: signIn('redeemRecoveryCode'),
   joinAsGuest: signIn('joinGuest'),
   createAccount: signIn('joinAccount'),
   signOut: { limit: 120, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.signOut() },
@@ -608,6 +679,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   // server's reply back once for display and copy, nothing kept in main.
   createMemberLink: display('createMemberLink'),
   createSignInLink: display('createSignInLink'),
+  generateRecoveryCodes: {
+    limit: 30,
+    maxBytes: 0,
+    parse: none,
+    run: ({ service, profiles }) => profiles.signInPermitted()
+      ? service.display('generateRecoveryCodes', undefined, undefined)
+      : INCOMPATIBLE_REPLY,
+    gesture: true,
+  },
   totpEnroll: {
     limit: 30,
     maxBytes: 0,
@@ -616,6 +696,17 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     gesture: true,
   },
   createPrincipalSignInLink: displayFor('createPrincipalSignInLink'),
+  issueRecoveryResetLink: {
+    limit: 30,
+    maxBytes: 32,
+    parse: (args) => {
+      const [id] = args;
+      return args.length === 1 && typeof id === 'number' && id > 0 && paramOk(id) ? [id] : null;
+    },
+    run: ({ service, profiles }, [id]) =>
+      profiles.signInPermitted() ? service.display('issueRecoveryResetLink', { id: id as number }, undefined) : INCOMPATIBLE_REPLY,
+    gesture: true,
+  },
   createPrincipalCredential: displayFor('createPrincipalCredential'),
   createHook: display('createHook'),
   // The saved server profiles (issue #945). Ids are 32 hex characters; a
@@ -646,6 +737,13 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     run: ({ profiles }, [id]) => profiles.switchTo(id as string | null),
   },
   storageRetry: { limit: 30, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.retry() },
+  keyringQuit: {
+    limit: 6,
+    maxBytes: 0,
+    parse: none,
+    gesture: true,
+    run: ({ keyringQuit }) => keyringQuit?.(),
+  },
   // The "Keep me signed in on this computer" choice (issue #2077): one
   // boolean, for the window in force. Off keeps less, so it needs no act of
   // the person; on asks for one (the click on the box), so that a script in the
@@ -717,6 +815,17 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
   // token, a path or a press: the talk key is read by the helper itself, and
   // nothing here starts a transmission. Join, retry and open-mic mode (which
   // transmits without a press) are the person's act alone.
+  privateCall: {
+    limit: 30,
+    maxBytes: 256,
+    parse: parsePrivateCall,
+    run: ({ privateCalls, currentDocument }, [request]) =>
+      privateCalls?.act(request as PrivateCallIntent, currentDocument) ?? { ok: false },
+    // Only arming spends a fresh gesture. Start and stop must carry that
+    // document's permit and can run when the server state arrives later.
+    // The rate limit covers arm and start. Stop only takes away access.
+    gesture: ([request]) => (request as PrivateCallIntent).action.startsWith('arm-'),
+  },
   voiceState: { limit: 600, maxBytes: 0, parse: none, run: ({ voice }) => voice.state() },
   voiceJoin: {
     limit: 20,
@@ -726,14 +835,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     gesture: true,
   },
   // The person's Leave ends the screen companion too (issue #1579): the page
-  // is told and the DELETE sent before the helper is asked to leave.
+  // is told and the DELETE sent before the helper is asked to leave. A
+  // private call ends on the server as its helper leaves.
   voiceLeave: {
     limit: 60,
     maxBytes: 0,
     parse: none,
-    run: async ({ voice, companion }) => {
+    run: async ({ voice, companion, privateCalls }) => {
       const ended = companion.end('leave');
-      const view = await voice.leave();
+      const view = await (privateCalls?.leaveVoice() ?? voice.leave());
       await ended;
       return view;
     },
@@ -911,6 +1021,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     gesture: true,
     soundFamily: true,
   },
+  // The person's choice of what the share's sound is, from the strip.
+  shareSoundSource: {
+    limit: 30,
+    maxBytes: 256,
+    parse: parseShareSoundSource,
+    run: ({ shareSound, document }, [request]) => requireSound(shareSound).source((request as { source: ShareSoundSource }).source, document),
+    gesture: true,
+    soundFamily: true,
+  },
   shareSoundMute: {
     limit: 120,
     maxBytes: 16,
@@ -984,14 +1103,18 @@ export class Ipc {
     if (typeof name !== 'string' || !(INVOKED_FUNCTIONS as readonly string[]).includes(name)) return this.#refuse('name');
     const fn = name as InvokedFunction;
     const spec = SPECS[fn];
-    if (this.#limits.get(fn)?.allow(this.#deps.now()) !== true) {
+    // A valid stop must reach the permit check even when the bucket is full.
+    const [request] = args;
+    const unlimitedStop = fn === 'privateCall' && isRecord(request) && request.action === 'stop'
+      ? spec.parse(args) : null;
+    if (unlimitedStop === null && this.#limits.get(fn)?.allow(this.#deps.now()) !== true) {
       // A burst of diagnostics should not flood the log with rate refusals.
       return this.#refuse('rate', fn !== 'reportVoiceDiagnostic');
     }
     if (!plain(args)) return this.#refuse('shape');
     if (JSON.stringify(args).length > spec.maxBytes + 2) return this.#refuse('size');
     const owned = this.#deps.owned();
-    const parsed = spec.parse(args);
+    const parsed = unlimitedStop ?? spec.parse(args);
     if (parsed === null) return this.#refuse('shape');
     // The share sound's family answers only where main's switch gave it a
     // handler; nothing is taken, and nothing runs, otherwise.
@@ -1008,12 +1131,16 @@ export class Ipc {
       if (!(spec.shareGrant === true && this.#deps.share?.takeGrant(owned) === true)) return this.#refuse('gesture');
     }
     try {
+      const gate = this.#deps.gate;
+      const document = gate.generation;
       const to: Handlers = {
         service: this.#deps.service,
         feeds: this.#deps.feeds,
         files: this.#deps.files,
         profiles: this.#deps.profiles,
+        keyringQuit: this.#deps.keyringQuit,
         voice: this.#deps.voice,
+        ...(this.#deps.privateCalls === undefined ? {} : { privateCalls: this.#deps.privateCalls }),
         installed: this.#deps.installed,
         invites: this.#deps.invites,
         notifications: this.#deps.notifications,
@@ -1026,7 +1153,8 @@ export class Ipc {
         companion: this.#deps.companion ?? NO_COMPANION,
         reportVoiceDiagnostic: this.#reportVoiceDiagnostic,
         shareSound: this.#deps.shareSound ?? null,
-        document: this.#deps.gate.generation,
+        document,
+        currentDocument: () => gate === this.#deps.gate && gate.shows(document),
         arm: () => this.#deps.share?.arm(owned) ?? false,
       };
       return { ok: true, value: await spec.run(to, parsed) };

@@ -21,10 +21,11 @@ import (
 //
 // Each limit is a token bucket: Burst attempts at once, refilled evenly at
 // Burst per Window. Failed and successful attempts both spend a token, except
-// for the server-wide limit, which counts only redemptions that succeed. Like
-// ratelimit.go the buckets are in memory only: a restart refills them, so the
-// worst case is one extra burst per restart, a deliberate trade for the
-// single-binary deployment.
+// for the server-wide limit, which counts only redemptions that succeed.
+// Password resets share both redemption budgets and refund the server-wide
+// token on failure. Like ratelimit.go the buckets are in memory only: a
+// restart refills them, so the worst case is one extra burst per restart, a
+// deliberate trade for the single-binary deployment.
 //
 // Past a limit the answer is 429 with Retry-After and rate_limited. Refusals
 // are audited as invite_rate_limited, one row per limit and window thinned by
@@ -308,13 +309,17 @@ func (s *Server) auditRedeemRefused(r *http.Request, reason string) {
 // auditCodeRefused writes action, thinned, for a well-formed code an
 // anonymous route refused: an invite's, or a sign-in link's (issue #493).
 func (s *Server) auditCodeRefused(r *http.Request, action, reason string) {
-	write, count := s.inviteLimits.audits.admit(0, action+"|"+reason, s.now())
+	s.auditCodeRefusedDetail(r, &s.inviteLimits.audits, action, "reason="+reason)
+}
+
+func (s *Server) auditCodeRefusedDetail(r *http.Request, audits *denialCoalescer, action, detail string) {
+	write, count := audits.admit(0, action+"|"+detail, s.now())
 	if !write {
 		return
 	}
 	actx := context.WithoutCancel(r.Context())
 	if _, err := s.store.AppendAuditEvent(actx, inviteAnonymousAuditActor, action, inviteAuditSubject(r),
-		fmt.Sprintf("reason=%s count=%d", reason, count)); err != nil {
+		fmt.Sprintf("%s count=%d", detail, count)); err != nil {
 		slog.ErrorContext(actx, "invites: audit refused code failed", "action", action, "error", err)
 	}
 }

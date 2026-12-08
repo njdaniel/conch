@@ -538,7 +538,6 @@ async fn gate_shut_within_its_bound(rig: &ManagedRig, since: Instant) {
         "frames reached the track after the gate's bound"
     );
     assert_eq!(rig.sdk.frames_while_muted(), 0);
-    assert!(rig.sdk.is_muted());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -591,13 +590,19 @@ async fn the_owner_going_while_the_talk_key_is_held_stops_everything_within_the_
 async fn leave_while_the_talk_key_is_held_has_no_release_tail_and_ends_within_its_bound() {
     let mut rig = ManagedRig::start().await;
     talking(&mut rig).await;
+    rig.sdk.mute_takes(Duration::from_millis(25));
+    let room = rig.sdk.hold_close();
 
     let asked = Instant::now();
     rig.send(&ManagedRig::command("leave", 2, json!({})));
     let capture = Duration::from_millis(conch_voice_api::VOICE_CONTROL_CAPTURE_STOP_MS);
     within(capture, asked, || rig.mic_closed() >= 1).await;
     within(capture, asked, || rig.sink_closed() >= 1).await;
+    within(capture, asked, || rig.sdk.is_muted()).await;
+    assert!(rig.sdk.last_mute_at().unwrap() <= asked + capture);
     gate_shut_within_its_bound(&rig, asked).await;
+    assert_eq!(rig.sdk.closed(), 0);
+    room.notify_one();
     // Standard input stays open: the helper leaves by itself.
     assert!(rig.is_open());
     let code = rig.exit_code().await;
@@ -609,6 +614,72 @@ async fn leave_while_the_talk_key_is_held_has_no_release_tail_and_ends_within_it
     assert_eq!(last.phase, VoiceControlPhase::Stopped);
     assert_eq!(last.reason, Some(VoiceControlReason::Left));
     assert_eq!(rig.conchd.reported(), ["started", "stopped"]);
+}
+
+/// A held SDK frame can park the runtime's timer driver. Poll from the test thread
+/// until the condition holds, without depending on a Tokio timer to release the frame.
+fn wait_while_holding_frame(what: &str, met: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !met() {
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "waiting for {what}"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fatal_while_talking_drops_the_frame_already_at_the_sdk_boundary() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    let held = rig.sdk.hold_next_send();
+    wait_while_holding_frame("a frame at the SDK boundary", || held.reached());
+    let sent = rig.sdk.frames();
+
+    rig.line(b"down");
+    wait_while_holding_frame("the fatal protocol error", || {
+        rig.read().iter().any(|event| {
+            matches!(event, VoiceControlEvent::ProtocolError(error)
+                if error.code == VoiceControlErrorCode::Malformed)
+        })
+    });
+    held.release();
+
+    assert_eq!(rig.exit_code().await, 1);
+    assert_eq!(
+        rig.sdk.frames(),
+        sent,
+        "the held frame followed the fatal error"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_leave_close_gives_the_poller_no_unreported_transmission() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    assert!(!rig.sdk.is_muted());
+    let room = rig.sdk.hold_close();
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.until("the stop report and a room still closing", |rig| {
+        rig.conchd.reported() == ["started", "stopped"] && rig.sdk.count(Call::Close) == 1
+    })
+    .await;
+    // Two consecutive LiveKit looks at an unmuted mic after stopped would make
+    // conchd write voice_transmit_unreported while the participant is still present.
+    let mut unaccounted = 0;
+    for _ in 0..2 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(rig.sdk.closed(), 0);
+        assert!(!rig.has_ended());
+        unaccounted += usize::from(!rig.sdk.is_muted());
+    }
+    room.notify_one();
+
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.closed(), 1);
+    assert_eq!(unaccounted, 0, "the poller saw an unreported mic");
 }
 
 /// Issue #1685: the owner writes `leave` and closes standard input in the same tick (the
@@ -642,6 +713,183 @@ async fn leave_then_the_end_of_input_in_the_same_tick_lets_the_room_close_finish
     let last = rig.state().unwrap();
     assert_eq!(last.phase, VoiceControlPhase::Stopped);
     assert_eq!(last.reason, Some(VoiceControlReason::Left));
+}
+
+/// Issue #2449: a full reconnect may already be closing the old SDK session. Leave must not
+/// race that close and exit before either close has told LiveKit; it waits for the settled
+/// room, then for that room's close.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_during_sdk_reconnect_waits_for_the_settled_room_and_its_close() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !rig.has_ended(),
+        "Leave finished while the SDK was reconnecting"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 0, "the reconnect was raced");
+    assert_eq!(
+        rig.sdk.closed(),
+        0,
+        "Leave was sent before the reconnect settled"
+    );
+
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(
+        rig.sdk.closed(),
+        1,
+        "the settled room close was not awaited"
+    );
+    let last = rig.state().unwrap();
+    assert_eq!(last.phase, VoiceControlPhase::Stopped);
+    assert_eq!(last.reason, Some(VoiceControlReason::Left));
+}
+
+/// The SDK can already own the engine before the session reads `Reconnecting`: the live room
+/// state, not only the event history, must hold Leave until the reconnect has settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_checks_the_live_room_state_when_the_reconnect_event_was_not_seen() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    rig.sdk.restart_without_event();
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !rig.has_ended(),
+        "Leave raced a reconnect known only through the live room state"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 0);
+
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(rig.sdk.closed(), 1, "the settled close did not send Leave");
+}
+
+/// Leave closes capture and disables the microphone before the reconnect wait. The SDK's
+/// republish enables it again even though it is muted; the wait disables it again at once,
+/// and neither side of that republish hands another frame to the track.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_never_transmits_while_waiting_even_across_a_republish() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    rig.sdk.restart_without_event();
+
+    let disabled = rig.sdk.watch_next_disable();
+    let flushed = rig.sdk.watch_next_mic_flush();
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    assert!(rig.ack(2).await.ok);
+    tokio::time::timeout(Duration::from_secs(1), disabled.notified())
+        .await
+        .expect("Leave did not disable the microphone");
+    tokio::time::timeout(Duration::from_secs(1), flushed.notified())
+        .await
+        .expect("Leave did not flush the microphone");
+    assert!(rig.sdk.is_muted());
+    let sent = rig.sdk.frames();
+    let leaked = rig.sdk.frames_while_muted();
+
+    let mute = rig.sdk.hold_next_mute();
+    let disabled = rig.sdk.watch_next_disable();
+    rig.sdk.republish();
+    assert!(rig.sdk.is_enabled());
+    mute.entered().await;
+    assert!(
+        !rig.has_ended(),
+        "the reconnect wait ended at the republish"
+    );
+    assert_eq!(
+        rig.sdk.frames(),
+        sent,
+        "a frame reached the track after Leave"
+    );
+    assert_eq!(rig.sdk.frames_while_muted(), leaked);
+
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    assert!(rig.sdk.is_enabled());
+    mute.release();
+    tokio::time::timeout(Duration::from_secs(1), disabled.notified())
+        .await
+        .expect("the bounded task did not disable the republished microphone");
+    assert!(rig.sdk.is_muted());
+    assert!(!rig.sdk.is_enabled());
+    assert_eq!(rig.sdk.frames(), sent);
+    assert_eq!(rig.sdk.frames_while_muted(), leaked);
+}
+
+/// Settling at 1.2 s and a close that needs another 1.2 s must not get 2.4 s: the close is
+/// cut at their shared 2 s deadline, strictly before the 2.5 s stdin-EOF watchdog exit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_settle_and_close_share_one_deadline_inside_the_owner_loss_watchdog() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    rig.sdk.close_takes(Duration::from_millis(1200));
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    let asked = Instant::now();
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert!(rig.ack(2).await.ok);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnected));
+    assert_eq!(rig.exit_code().await, 0);
+    let exited = asked.elapsed();
+    assert!(
+        exited >= conch_voice::managed::ROOM_LIMIT,
+        "ended early: {exited:?}"
+    );
+    assert!(
+        exited < Duration::from_millis(VOICE_CONTROL_OWNER_LOSS_EXIT_MS),
+        "the owner-loss watchdog window was exceeded: {exited:?}"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(rig.sdk.closed(), 0, "close received a second full budget");
+}
+
+/// A reconnect that never settles does not hold Leave open: after the bounded settle wait,
+/// the room close still runs to its end before the helper reports stopped.
+/// At the shared deadline the fake still owns the engine, so its close returns before sending
+/// Leave; the bound and the attempted close are what this case checks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_during_a_reconnect_that_never_settles_is_bounded_and_closes() {
+    let mut rig = ManagedRig::start().await;
+    rig.send_start();
+    rig.ready().await;
+    assert!(rig.sdk.emit(conch_voice::sdk::SdkEvent::Reconnecting));
+
+    let asked = Instant::now();
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
+    let exited = asked.elapsed();
+    assert!(
+        exited >= conch_voice::managed::ROOM_LIMIT,
+        "ended early: {exited:?}"
+    );
+    assert!(
+        exited < Duration::from_millis(VOICE_CONTROL_LEAVE_EXIT_MS),
+        "ended late: {exited:?}"
+    );
+    assert_eq!(rig.sdk.count(Call::Close), 1);
+    assert_eq!(
+        rig.sdk.closed(),
+        0,
+        "a reconnecting SDK returned before sending Leave"
+    );
 }
 
 /// The end of input with no `leave` is owner loss: the room step is cut at 1 s, the
@@ -752,29 +1000,53 @@ async fn a_frame_on_its_way_into_the_track_at_leave_never_follows_the_mute() {
     // From here until the frame is let go the test waits on its own thread, and not on the
     // runtime: one of the runtime's two threads is held by the frame, and the other may be
     // held by the mute that waits for it.
-    let armed = Instant::now();
-    while !hold.reached() {
-        assert!(
-            armed.elapsed() < Duration::from_secs(10),
-            "no frame was held"
-        );
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    wait_while_holding_frame("a frame at the SDK boundary", || hold.reached());
+    let at_leave = rig.sdk.frames();
     rig.send(&ManagedRig::command("leave", 2, json!({})));
-    let asked = Instant::now();
-    while !rig.sdk.is_muted() && asked.elapsed() < Duration::from_millis(300) {
-        std::thread::sleep(Duration::from_millis(1));
-    }
+    std::thread::sleep(Duration::from_millis(50));
+    let exited = tokio::time::timeout(Duration::from_millis(1800), rig.exit_code()).await;
     hold.release();
 
-    assert_eq!(rig.exit_code().await, 0);
+    assert_eq!(
+        exited.expect("Leave waited for the SDK handoff it had already cut off"),
+        0
+    );
+    assert_eq!(rig.sdk.frames(), at_leave, "the held frame followed Leave");
     assert_eq!(rig.sdk.frames_while_muted(), 0);
     assert!(rig.sdk.is_muted());
+    rig.until("the final stopped state", |rig| {
+        rig.state()
+            .is_some_and(|last| last.phase == VoiceControlPhase::Stopped)
+    })
+    .await;
     let last = rig.state().unwrap();
     assert_eq!(
         (last.phase, last.reason),
         (VoiceControlPhase::Stopped, Some(VoiceControlReason::Left))
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_flushes_a_frame_admitted_before_the_cutoff() {
+    let mut rig = ManagedRig::start().await;
+    talking(&mut rig).await;
+    let frame = rig.sdk.hold_next_admitted_send();
+    frame.entered().await;
+    let sent = rig.sdk.frames();
+    let flushed = rig.sdk.watch_next_mic_flush();
+
+    rig.send(&ManagedRig::command("leave", 2, json!({})));
+    assert!(rig.ack(2).await.ok);
+    // Leave can finish while the SDK is still in its first poll. Let that poll enqueue
+    // only afterwards, so a flush that runs before it would leave a frame behind.
+    assert_eq!(rig.exit_code().await, 0);
+    frame.release();
+    frame.completed().await;
+    tokio::time::timeout(Duration::from_secs(1), flushed.notified())
+        .await
+        .expect("Leave did not flush the admitted frame");
+    assert_eq!(rig.sdk.frames(), sent + 1);
+    assert_eq!(rig.sdk.mic_buffered(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1619,10 +1891,10 @@ fn fixture_v2(name: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// A golden of `pkg/schema/testdata/voice-control-v3`, read in place.
-fn fixture_v3(name: &str) -> Value {
+/// A golden of `pkg/schema/testdata/voice-control-v5`, read in place.
+fn fixture_v5(name: &str) -> Value {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../pkg/schema/testdata/voice-control-v3")
+        .join("../../pkg/schema/testdata/voice-control-v5")
         .join(name);
     let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
     serde_json::from_str(&text).unwrap()
@@ -1661,6 +1933,7 @@ fn helper_values(rig: &ManagedRig, version: Option<Version>) -> Vec<Value> {
                 (0, _) | (_, None | Some(Version::V1)) => parse_event(line.as_bytes()).map(|_| ()),
                 (_, Some(Version::V2)) => parse_event_v2(line.as_bytes()).map(|_| ()),
                 (_, Some(Version::V3)) => parse_event_v3(line.as_bytes()).map(|_| ()),
+                (_, Some(Version::V4 | Version::V5)) => panic!("unexpected v4 or v5 transcript"),
             };
             read.unwrap_or_else(|refusal| panic!("the owner refuses {line}: {refusal}"));
             serde_json::from_str(line).unwrap()
@@ -1932,7 +2205,9 @@ fn read_owner_line(line: &str, version: Option<Version>) -> Read {
         Some(Version::V2) => v2(line),
         // The v3 transcripts have their own driver (`tests/share_audio.rs`): no v2
         // transcript starts a v3 session.
-        Some(Version::V3) => panic!("a v2 transcript started a v3 session: {line}"),
+        Some(Version::V3 | Version::V4 | Version::V5) => {
+            panic!("a v2 transcript started a newer session: {line}")
+        }
         None => match v2(line) {
             Read {
                 refusal: Some(VoiceControlErrorCode::UnknownSchema),
@@ -2045,15 +2320,16 @@ fn check_rules_v2(log: &[Step], exit: i32) {
                         .iter()
                         .map(|v| v.as_str().unwrap())
                         .collect();
-                    // The production hello offers v3 as well since #1586
-                    // (`event-hello-v1-v2-and-v3.json`); the v2 transcripts' own hello line
+                    // The production hello offers all five versions. The v2 transcripts' hello line
                     // is matched by kind alone, and a v2 owner picks v2 from it all the same.
                     assert_eq!(
                         offers,
                         [
                             "conch.voice_control.v1",
                             "conch.voice_control.v2",
-                            "conch.voice_control.v3"
+                            "conch.voice_control.v3",
+                            "conch.voice_control.v4",
+                            "conch.voice_control.v5"
                         ],
                         "step {i}: the hello offers every version"
                     );
@@ -2367,17 +2643,15 @@ async fn a_dropped_rig_leaves_no_thread_of_its_pipe_behind() {
     }
 }
 
-/// The hello is v1's frozen shape, offering exactly v1, v2 and v3 since #1586 (the signed v3
-/// golden, `event-hello-v1-v2-and-v3.json`; it offered v1 and v2 before), whichever the owner
-/// then chooses; the start fixes the version, and every event after it is in it. A v1 or v2
-/// owner's session never carries a share field.
+/// The v1 hello offers all supported versions. The start fixes the version
+/// of every following event, so v1 and v2 sessions have no share fields.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_hello_offers_both_and_the_start_chooses_the_version_of_every_event_after_it() {
+async fn the_start_chooses_the_version_of_every_event_after_the_hello() {
     for v2 in [false, true] {
         let mut rig = ManagedRig::start().await;
         rig.until("the hello", |rig| !rig.lines().is_empty()).await;
         let hello: Value = serde_json::from_str(&rig.lines()[0]).unwrap();
-        let mut golden = fixture_v3("event-hello-v1-v2-and-v3.json");
+        let mut golden = fixture_v5("event-hello-v1-to-v5.json");
         golden["helper_version"] = hello["helper_version"].clone();
         assert_eq!(hello, golden, "the frozen shape, offering every version");
         if v2 {
@@ -3135,4 +3409,89 @@ async fn the_mute_key_mutes_unless_the_owner_started_the_helper_with_no_mute_key
     );
     rig.close();
     assert_eq!(rig.exit_code().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_calls_use_the_call_route_and_close_on_leave_ending_or_revocation() {
+    for disconnect in [
+        None,
+        Some(DisconnectReason::RoomDeleted),
+        Some(DisconnectReason::ParticipantRemoved),
+    ] {
+        let mut rig = ManagedRig::start().await;
+        let schema = "conch.voice_control.v4";
+        let call = "k3Jx9dQ0mT7vB2nYw5LcRg";
+        let mut start = rig.start_command();
+        start.as_object_mut().unwrap().remove("channel");
+        start["schema"] = json!(schema);
+        start["call"] = json!(call);
+        rig.conchd.next_session(Reply::Json(200, json!({
+            "schema": "conch.private_call_session.v1", "call_id": call, "revision": 2,
+            "livekit_url": "ws://127.0.0.1:7880", "identity": "p7",
+            "room": "private-room", "token": "fake-private-grant", "expires_at": "2035-01-01T00:00:00Z"
+        }).to_string()));
+        rig.send(&start);
+        rig.until("connected in the private call", |rig| {
+            rig.lines().iter().any(|line| {
+                serde_json::from_str::<Value>(line)
+                    .is_ok_and(|event| event["schema"] == schema && event["phase"] == "connected")
+            })
+        })
+        .await;
+        assert_eq!(rig.sdk.tokens(), ["fake-private-grant"]);
+        assert!(
+            rig.lines().iter().any(
+                |line| serde_json::from_str::<Value>(line).is_ok_and(|event| {
+                    event["phase"] == "connected"
+                        && event["processing"]
+                            == json!({"echo_cancellation": false, "noise_suppression": false})
+                })
+            )
+        );
+        if let Some(reason) = disconnect {
+            rig.sdk.disconnect(reason);
+        } else {
+            rig.send(&json!({"schema": schema, "kind": "leave", "id": 2}));
+        }
+        assert_eq!(
+            rig.exit_code().await,
+            i32::from(disconnect == Some(DisconnectReason::ParticipantRemoved))
+        );
+        assert_eq!(rig.sdk.closed(), 1);
+        assert_eq!(
+            rig.conchd
+                .requests()
+                .iter()
+                .map(|request| request.target.as_str())
+                .collect::<Vec<_>>(),
+            ["/v1/whoami", "/v1/calls/k3Jx9dQ0mT7vB2nYw5LcRg/session"]
+        );
+        assert!(
+            !rig.lines()
+                .iter()
+                .any(|line| line.contains("fake-private-grant"))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_refused_private_call_opens_no_livekit_room() {
+    let mut rig = ManagedRig::start().await;
+    let mut start = rig.start_command();
+    start.as_object_mut().unwrap().remove("channel");
+    start["schema"] = json!("conch.voice_control.v4");
+    start["call"] = json!("k3Jx9dQ0mT7vB2nYw5LcRg");
+    rig.conchd
+        .next_session(Reply::error(409, "call_state_changed"));
+    rig.send(&start);
+    assert_eq!(rig.exit_code().await, 1);
+    assert!(rig.sdk.tokens().is_empty());
+    assert_eq!(rig.mic_opened(), 0);
+    assert_eq!(
+        rig.conchd
+            .requests()
+            .last()
+            .map(|request| request.target.as_str()),
+        Some("/v1/calls/k3Jx9dQ0mT7vB2nYw5LcRg/session")
+    );
 }

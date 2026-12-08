@@ -11,7 +11,7 @@ anything.
 Building the app yourself is a developer task. See
 [desktop/README.md](../../desktop/README.md).
 
-## Before you start
+## Install
 
 You need:
 
@@ -21,12 +21,27 @@ You need:
 - A Conch server that the app has been tested with (see
   [Troubleshooting](#troubleshooting)).
 
-## Download and verify
+1. Open **Get the app** on your server’s sign-in page and download the Linux
+   `.deb`. If the link is absent, find the server’s version on the
+   [releases page](https://github.com/njdaniel/conch/releases).
+2. [Verify the package](#verify-the-download), then open a terminal in the
+   download folder and run:
 
-Download these files from the Conch release page into one empty folder:
+   ```sh
+   sudo apt install ./conch-desktop_<version>_amd64.deb
+   ```
 
-- `conch-desktop_<version>_amd64.deb`
-- `checksums.txt`
+   Use the real file name. Keep the `./`, so that apt reads the local file.
+3. Open **Conch** from your app menu and enter your server’s address.
+
+## Verify the download
+
+Download `checksums.txt` from the same release into the folder holding
+`conch-desktop_<version>_amd64.deb`.
+
+For a tag such as `v0.1.0-alpha.28`, GitHub serves
+`conch-desktop_0.1.0.alpha.28_amd64.deb`. The Debian Version inside the
+package is `0.1.0~alpha.28`.
 
 The release page is <https://github.com/njdaniel/conch/releases>.
 
@@ -40,11 +55,13 @@ Check the file is the one that was published:
 sha256sum -c --ignore-missing checksums.txt
 ```
 
-You should see `conch-desktop_<version>_amd64.deb: OK`. If you see `FAILED`,
-stop. Do not install the file. Download it again.
+Proceed only if the command succeeds and prints an `OK` line for the `.deb`
+you downloaded, such as `conch-desktop_0.1.0.alpha.28_amd64.deb: OK`.
+`--ignore-missing` can skip files and still exit successfully. If the command
+fails or the `.deb`'s `OK` line is missing, stop and download the files again.
 
 Then check where it was built. This needs the GitHub CLI (`gh`), signed in (`gh auth login`). Replace `<tag>`
-with the release tag, for example `v0.1.0-alpha.19`:
+with the release tag, for example `v0.1.0-alpha.28`:
 
 ```sh
 gh attestation verify conch-desktop_*_amd64.deb --repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml --source-ref refs/tags/<tag>
@@ -55,15 +72,7 @@ the command fails, do not install the file.
 
 There is no detached signature and no apt repository in the first release.
 
-## Install
-
-```sh
-sudo apt install ./conch-desktop_<version>_amd64.deb
-```
-
-Use the real file name. Keep the `./`, so that apt reads the local file.
-
-What the package does:
+## What the package installs
 
 - It puts the app in `/opt/conch-desktop`, owned by root.
 - It adds the command `conch-desktop`, a link in `/usr/bin`. (`conch` is
@@ -309,10 +318,12 @@ when your screen locks on this desktop. The settings list says so. Mute by hand.
 has no screen-share service, or when you are on X11. Log in to a Wayland
 session. The settings list says which.
 
-**"This server's version (...) has not been tested with this app (...)."**
-The app signs in only to server versions it
-was tested with. Use the server release that matches the app. Ask the server's
-operator.
+**"This app (...) hasn't been tested with this server version (...)."**
+The app signs in only to server versions it was tested with. Get an app
+release that supports the server's version (the link on the server's row
+opens the releases page), or ask the server's operator which app release to
+use. A saved sign-in is kept, sealed, until the app and the server are a
+supported pair.
 
 **A private certificate authority.** If your server uses one, install it on this
 computer. See "Private CA" in [desktop/README.md](../../desktop/README.md).

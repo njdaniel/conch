@@ -8,6 +8,7 @@
 import { array, bool, int, intBetween, json, object, optional, str, tagged, timestamp, tolerant, vocab } from './validate';
 
 // Constants of pkg/schema the client must agree with the server on.
+export const MAX_RECOVERY_INSTRUCTIONS_BYTES = 2048;
 export const EMOJI_VERSION = '18.0';
 export const MAX_REACTION_KEY_BYTES = 64;
 export const MAX_REACTION_KEY_CODE_POINTS = 16;
@@ -28,6 +29,9 @@ export const VOICE_CONTROL_MAX_HELPER_VERSION_BYTES = 64;
 export const VOICE_CONTROL_MAX_SERVER_BYTES = 1024;
 export const VOICE_CONTROL_MAX_CHANNEL_BYTES = 400;
 export const VOICE_CONTROL_MAX_SHARE_AUDIO_STREAMS = 50;
+export const VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES = 512;
+export const VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES = 64;
+export const VOICE_CONTROL_MAX_SHARE_AUDIO_APPS = 16;
 export const VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES = 24;
 export const VOICE_CONTROL_MAX_RETRY_IN_MS = 600000;
 export const VOICE_CONTROL_V4_MIN_LEVEL_DB = -96;
@@ -75,6 +79,11 @@ export const MIN_PRIVATE_CALL_ID_BYTES = 16;
 export const MAX_PRIVATE_CALL_ID_BYTES = 64;
 export const MAX_PRIVATE_CALL_ACTION_ID_BYTES = 64;
 export const MAX_PRIVATE_CALL_HISTORY_PAGE = 50;
+export const MAX_AVATAR_UPLOAD_BYTES = 2097152;
+export const MAX_AVATAR_SOURCE_AXIS = 4096;
+export const MAX_AVATAR_SOURCE_PIXELS = 12000000;
+export const AVATAR_SIZE = 256;
+export const AVATAR_MEDIA_TYPE = 'image/png';
 
 // schema.PrincipalKind
 export type PrincipalKind = 'human' | 'agent';
@@ -156,6 +165,7 @@ export interface AuthStateV1 {
   scope: CredentialScope;
   password_set: boolean;
   totp_enrolled?: boolean;
+  kept?: boolean;
   setup_complete: boolean;
   expires_at?: string;
   idle_expires_at?: string;
@@ -166,6 +176,7 @@ export const authStateV1 = object<AuthStateV1>({
   scope: credentialScope,
   password_set: bool,
   totp_enrolled: optional(bool),
+  kept: optional(bool),
   setup_complete: bool,
   expires_at: optional(timestamp),
   idle_expires_at: optional(timestamp),
@@ -236,6 +247,7 @@ export interface WhoAmIResponseV1 {
   permissions?: Permission[];
   permissions_revision?: number;
   capabilities?: WhoAmICapabilitiesV1;
+  avatar_sha256?: string;
 }
 
 export const whoAmIResponseV1 = object<WhoAmIResponseV1>({
@@ -255,12 +267,18 @@ export const whoAmIResponseV1 = object<WhoAmIResponseV1>({
   permissions: optional(array(permission)),
   permissions_revision: optional(int),
   capabilities: optional(whoAmICapabilitiesV1),
+  avatar_sha256: optional(str),
 });
 
 // schema.ChannelVisibility
 export type ChannelVisibility = 'public' | 'private';
 
 export const channelVisibility = vocab<ChannelVisibility>({ public: true, private: true });
+
+// schema.ChannelPosting
+export type ChannelPosting = 'everyone' | 'managers';
+
+export const channelPosting = vocab<ChannelPosting>({ everyone: true, managers: true });
 
 // schema.ChannelV0
 export interface ChannelV0 {
@@ -272,6 +290,7 @@ export interface ChannelV0 {
   default?: boolean;
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelV0 = object<ChannelV0>({
@@ -283,6 +302,7 @@ export const channelV0 = object<ChannelV0>({
   default: optional(bool),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.ListChannelsResponse
@@ -344,6 +364,7 @@ export interface ChannelDocV1 {
   default?: boolean;
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelDocV1 = object<ChannelDocV1>({
@@ -355,6 +376,7 @@ export const channelDocV1 = object<ChannelDocV1>({
   default: optional(bool),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.SetChannelTopicRequestV1
@@ -400,6 +422,7 @@ export interface ChannelMemberV1 {
   role?: PrincipalRole;
   history_after?: number;
   guest?: GuestAttributionV1;
+  avatar_sha256?: string;
 }
 
 export const channelMemberV1 = object<ChannelMemberV1>({
@@ -413,6 +436,7 @@ export const channelMemberV1 = object<ChannelMemberV1>({
   role: optional(principalRole),
   history_after: optional(int),
   guest: optional(guestAttributionV1),
+  avatar_sha256: optional(str),
 });
 
 // schema.ListChannelMembersResponseV1
@@ -1725,12 +1749,14 @@ export interface VoiceChannelOccupancy {
   channel_id: number;
   in_voice: number;
   principal_ids?: number[];
+  sharing_principal_ids?: number[];
 }
 
 export const voiceChannelOccupancy = object<VoiceChannelOccupancy>({
   channel_id: int,
   in_voice: int,
   principal_ids: optional(array(int)),
+  sharing_principal_ids: optional(array(int)),
 });
 
 // schema.VoiceOccupancyV1
@@ -3145,6 +3171,96 @@ export const voiceControlCallQualityV4 = object<VoiceControlCallQualityV4>({
   rtt_us: optional(intBetween(0, VOICE_CONTROL_MAX_ID)),
 });
 
+// schema.VoiceControlSetShareAudioV5
+export const voiceControlSetShareAudioV5Schema = 'conch.voice_control.v5';
+
+export interface VoiceControlSetShareAudioV5 {
+  schema: typeof voiceControlSetShareAudioV5Schema;
+  kind: VoiceControlCommandKindV4;
+  id: number;
+  capturing: boolean;
+  scope?: VoiceShareAudioScope;
+  application_name?: string;
+  window?: string;
+  app?: string;
+}
+
+export const voiceControlSetShareAudioV5 = object<VoiceControlSetShareAudioV5>({
+  schema: vocab<typeof voiceControlSetShareAudioV5Schema>({ [voiceControlSetShareAudioV5Schema]: true }),
+  kind: voiceControlCommandKindV4,
+  id: int,
+  capturing: bool,
+  scope: optional(voiceShareAudioScope),
+  application_name: optional(str),
+  window: optional(str),
+  app: optional(str),
+});
+
+// schema.VoiceControlShareAudioSelectionV5
+export type VoiceControlShareAudioSelectionV5 = 'app' | 'system' | 'no_match' | 'ambiguous';
+
+export const voiceControlShareAudioSelectionV5 = vocab<VoiceControlShareAudioSelectionV5>({
+  app: true,
+  system: true,
+  no_match: true,
+  ambiguous: true,
+});
+
+// schema.VoiceControlStateV5
+export const voiceControlStateV5Schema = 'conch.voice_control.v5';
+
+export interface VoiceControlStateV5 {
+  schema: typeof voiceControlStateV5Schema;
+  kind: VoiceControlEventKindV4;
+  seq: number;
+  phase: VoiceControlPhase;
+  reason?: VoiceControlReason;
+  retry_in_ms?: number;
+  capture: VoiceControlCapture;
+  playback: VoiceControlPlayback;
+  transmitting: boolean;
+  muted: boolean;
+  deafened: boolean;
+  blocked: VoiceControlBlock[];
+  talk_mode: VoiceControlTalkMode;
+  ptt: VoiceControlPTT;
+  ptt_problem?: VoiceControlPTTProblem;
+  share_audio: VoiceControlShareAudio;
+  share_audio_muted: boolean;
+  share_audio_problem?: VoiceControlShareAudioProblem;
+  share_audio_sources: number;
+  processing: VoiceControlProcessingV4;
+  share_audio_selection?: VoiceControlShareAudioSelectionV5;
+  share_audio_app?: string;
+  share_audio_apps?: string[];
+}
+
+export const voiceControlStateV5 = object<VoiceControlStateV5>({
+  schema: vocab<typeof voiceControlStateV5Schema>({ [voiceControlStateV5Schema]: true }),
+  kind: voiceControlEventKindV4,
+  seq: int,
+  phase: voiceControlPhase,
+  reason: optional(voiceControlReason),
+  retry_in_ms: optional(int),
+  capture: voiceControlCapture,
+  playback: voiceControlPlayback,
+  transmitting: bool,
+  muted: bool,
+  deafened: bool,
+  blocked: array(voiceControlBlock),
+  talk_mode: voiceControlTalkMode,
+  ptt: voiceControlPTT,
+  ptt_problem: optional(voiceControlPTTProblem),
+  share_audio: voiceControlShareAudio,
+  share_audio_muted: bool,
+  share_audio_problem: optional(voiceControlShareAudioProblem),
+  share_audio_sources: int,
+  processing: voiceControlProcessingV4,
+  share_audio_selection: optional(voiceControlShareAudioSelectionV5),
+  share_audio_app: optional(str),
+  share_audio_apps: optional(array(str)),
+});
+
 // schema.VoiceControlPipeKind
 export type VoiceControlPipeKind = 'attached';
 
@@ -3261,6 +3377,8 @@ export interface CredentialV1 {
   renews?: boolean;
   idle_expires_at?: string;
   scope?: CredentialScope;
+  kept?: boolean;
+  device_name?: string;
 }
 
 export const credentialV1 = object<CredentialV1>({
@@ -3273,6 +3391,8 @@ export const credentialV1 = object<CredentialV1>({
   renews: optional(bool),
   idle_expires_at: optional(timestamp),
   scope: optional(credentialScope),
+  kept: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.InviteChannelV1
@@ -3638,6 +3758,8 @@ export interface OwnCredentialV1 {
   current?: boolean;
   idle_expires_at?: string;
   push?: boolean;
+  kept?: boolean;
+  device_name?: string;
 }
 
 export const ownCredentialV1 = object<OwnCredentialV1>({
@@ -3649,6 +3771,8 @@ export const ownCredentialV1 = object<OwnCredentialV1>({
   current: optional(bool),
   idle_expires_at: optional(timestamp),
   push: optional(bool),
+  kept: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.ListOwnCredentialsResponseV1
@@ -3664,11 +3788,13 @@ export const listOwnCredentialsResponseV1 = object<ListOwnCredentialsResponseV1>
 export interface CreatePrincipalRequest {
   kind: PrincipalKind;
   name: string;
+  external_ref?: string;
 }
 
 export const createPrincipalRequest = object<CreatePrincipalRequest>({
   kind: principalKind,
   name: str,
+  external_ref: optional(str),
 });
 
 // schema.CreatePrincipalResponse
@@ -3691,6 +3817,15 @@ export const createCredentialRequestV1 = object<CreateCredentialRequestV1>({
   label: str,
   expires_at: optional(timestamp),
   renew_lifetime_seconds: optional(int),
+});
+
+// schema.RenewCredentialRequestV1
+export interface RenewCredentialRequestV1 {
+  expires_at: string;
+}
+
+export const renewCredentialRequestV1 = object<RenewCredentialRequestV1>({
+  expires_at: timestamp,
 });
 
 // schema.CreateCredentialResponseV1
@@ -3746,12 +3881,24 @@ export const renamePrincipalResponseV1 = object<RenamePrincipalResponseV1>({
   principal: principalV0,
 });
 
+// schema.UploadStorageV1
+export interface UploadStorageV1 {
+  used_bytes: number;
+  cap_bytes: number;
+}
+
+export const uploadStorageV1 = object<UploadStorageV1>({
+  used_bytes: int,
+  cap_bytes: int,
+});
+
 // schema.PrincipalAdminV1
 export interface PrincipalAdminV1 {
   id: number;
   kind: PrincipalKind;
   name: string;
   role: PrincipalRole;
+  external_ref?: string;
   owner?: boolean;
   created_at: string;
   disabled_at?: string;
@@ -3763,6 +3910,7 @@ export interface PrincipalAdminV1 {
   voice_allowed?: boolean;
   may_invite?: boolean;
   dm_allowed?: boolean;
+  upload_storage?: UploadStorageV1;
 }
 
 export const principalAdminV1 = object<PrincipalAdminV1>({
@@ -3770,6 +3918,7 @@ export const principalAdminV1 = object<PrincipalAdminV1>({
   kind: principalKind,
   name: str,
   role: principalRole,
+  external_ref: optional(str),
   owner: optional(bool),
   created_at: timestamp,
   disabled_at: optional(timestamp),
@@ -3781,6 +3930,7 @@ export const principalAdminV1 = object<PrincipalAdminV1>({
   voice_allowed: optional(bool),
   may_invite: optional(bool),
   dm_allowed: optional(bool),
+  upload_storage: optional(uploadStorageV1),
 });
 
 // schema.ListPrincipalsResponseV1
@@ -4246,22 +4396,34 @@ export const redeemInviteGuestRequestV1 = object<RedeemInviteGuestRequestV1>({
 export interface LoginRequestV1 {
   name: string;
   password: string;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
 }
 
 export const loginRequestV1 = object<LoginRequestV1>({
   name: str,
   password: str,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.TOTPLoginRequestV1
 export interface TOTPLoginRequestV1 {
   challenge: string;
   code: string;
+  client?: string;
+  keep?: boolean;
+  device_name?: string;
 }
 
 export const totpLoginRequestV1 = object<TOTPLoginRequestV1>({
   challenge: str,
   code: str,
+  client: optional(str),
+  keep: optional(bool),
+  device_name: optional(str),
 });
 
 // schema.SetPasswordRequestV1
@@ -4408,10 +4570,19 @@ export const listOwnSignInLinksResponseV1 = object<ListOwnSignInLinksResponseV1>
 
 // schema.AccountNoticeKind: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownAccountNoticeKind is the known ones.
-export type KnownAccountNoticeKind = 'password_set_by_link';
+export type KnownAccountNoticeKind =
+  | 'password_set_by_link'
+  | 'operator_sign_in_kept'
+  | 'recovery_requested'
+  | 'password_reset_with_recovery_code';
 export type AccountNoticeKind = KnownAccountNoticeKind | (string & {});
 
-export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({ password_set_by_link: true });
+export const accountNoticeKind = tolerant<KnownAccountNoticeKind>({
+  password_set_by_link: true,
+  operator_sign_in_kept: true,
+  recovery_requested: true,
+  password_reset_with_recovery_code: true,
+});
 
 // schema.AccountNoticeV1
 export interface AccountNoticeV1 {
@@ -4419,6 +4590,7 @@ export interface AccountNoticeV1 {
   kind: AccountNoticeKind;
   by_name: string;
   at: string;
+  device_name?: string;
 }
 
 export const accountNoticeV1 = object<AccountNoticeV1>({
@@ -4426,6 +4598,7 @@ export const accountNoticeV1 = object<AccountNoticeV1>({
   kind: accountNoticeKind,
   by_name: str,
   at: timestamp,
+  device_name: optional(str),
 });
 
 // schema.ListAccountNoticesResponseV1
@@ -4435,6 +4608,112 @@ export interface ListAccountNoticesResponseV1 {
 
 export const listAccountNoticesResponseV1 = object<ListAccountNoticesResponseV1>({
   notices: array(accountNoticeV1),
+});
+
+// schema.RequestPasswordRecoveryV1
+export interface RequestPasswordRecoveryV1 {
+  name: string;
+}
+
+export const requestPasswordRecoveryV1 = object<RequestPasswordRecoveryV1>({
+  name: str,
+});
+
+// schema.RequestPasswordRecoveryResponseV1
+export interface RequestPasswordRecoveryResponseV1 {
+  message: string;
+}
+
+export const requestPasswordRecoveryResponseV1 = object<RequestPasswordRecoveryResponseV1>({
+  message: str,
+});
+
+// schema.RecoveryInstructionsV1
+export interface RecoveryInstructionsV1 {
+  instructions: string;
+  operator_help: string;
+}
+
+export const recoveryInstructionsV1 = object<RecoveryInstructionsV1>({
+  instructions: str,
+  operator_help: str,
+});
+
+// schema.PutRecoveryInstructionsRequestV1
+export interface PutRecoveryInstructionsRequestV1 {
+  instructions: string;
+}
+
+export const putRecoveryInstructionsRequestV1 = object<PutRecoveryInstructionsRequestV1>({
+  instructions: str,
+});
+
+// schema.RecoveryRequestV1
+export interface RecoveryRequestV1 {
+  id: number;
+  name: string;
+  at: string;
+  address: string;
+}
+
+export const recoveryRequestV1 = object<RecoveryRequestV1>({
+  id: int,
+  name: str,
+  at: timestamp,
+  address: str,
+});
+
+// schema.RecoveryResetHandoffV1
+export interface RecoveryResetHandoffV1 {
+  request_id: number;
+  approval_id: number;
+}
+
+export const recoveryResetHandoffV1 = object<RecoveryResetHandoffV1>({
+  request_id: int,
+  approval_id: int,
+});
+
+// schema.RecoveryCodeSetV1
+export interface RecoveryCodeSetV1 {
+  codes: string[];
+}
+
+export const recoveryCodeSetV1 = object<RecoveryCodeSetV1>({
+  codes: array(str),
+});
+
+// schema.RecoveryCodeStatusV1
+export interface RecoveryCodeStatusV1 {
+  remaining: number;
+}
+
+export const recoveryCodeStatusV1 = object<RecoveryCodeStatusV1>({
+  remaining: int,
+});
+
+// schema.RedeemRecoveryCodeRequestV1
+export interface RedeemRecoveryCodeRequestV1 {
+  name: string;
+  code: string;
+  password: string;
+  totp?: string;
+}
+
+export const redeemRecoveryCodeRequestV1 = object<RedeemRecoveryCodeRequestV1>({
+  name: str,
+  code: str,
+  password: str,
+  totp: optional(str),
+});
+
+// schema.ListRecoveryRequestsResponseV1
+export interface ListRecoveryRequestsResponseV1 {
+  requests: RecoveryRequestV1[];
+}
+
+export const listRecoveryRequestsResponseV1 = object<ListRecoveryRequestsResponseV1>({
+  requests: array(recoveryRequestV1),
 });
 
 // schema.HealthVoice
@@ -4453,6 +4732,7 @@ export interface Health {
   db: string;
   voice: HealthVoice;
   server_mode?: ServerMode;
+  download_page?: boolean;
 }
 
 export const health = object<Health>({
@@ -4461,6 +4741,7 @@ export const health = object<Health>({
   db: str,
   voice: healthVoice,
   server_mode: optional(serverMode),
+  download_page: optional(bool),
 });
 
 // schema.ProblemReportClientV1
@@ -5018,12 +5299,14 @@ export interface ChannelAuthorV1 {
   principal_id: number;
   name: string;
   kind: PrincipalKind;
+  avatar_sha256?: string;
 }
 
 export const channelAuthorV1 = object<ChannelAuthorV1>({
   principal_id: int,
   name: str,
   kind: principalKind,
+  avatar_sha256: optional(str),
 });
 
 // schema.ChannelListingV1
@@ -5039,6 +5322,7 @@ export interface ChannelListingV1 {
   managers?: ChannelAuthorV1[];
   archived_at?: string;
   topic?: string;
+  posting?: ChannelPosting;
 }
 
 export const channelListingV1 = object<ChannelListingV1>({
@@ -5053,6 +5337,7 @@ export const channelListingV1 = object<ChannelListingV1>({
   managers: optional(array(channelAuthorV1)),
   archived_at: optional(timestamp),
   topic: optional(str),
+  posting: optional(channelPosting),
 });
 
 // schema.ChannelDirectoryResponseV1
@@ -5080,12 +5365,14 @@ export interface ChannelSettingsRequestV1 {
   visibility?: ChannelVisibility;
   default?: boolean;
   archived?: boolean;
+  posting?: ChannelPosting;
 }
 
 export const channelSettingsRequestV1 = object<ChannelSettingsRequestV1>({
   visibility: optional(channelVisibility),
   default: optional(bool),
   archived: optional(bool),
+  posting: optional(channelPosting),
 });
 
 // schema.ChannelSettingsResponseV1
@@ -5214,6 +5501,7 @@ export interface ServerMemberV1 {
   voice_allowed?: boolean;
   may_invite?: boolean;
   invited_by?: number;
+  avatar_sha256?: string;
 }
 
 export const serverMemberV1 = object<ServerMemberV1>({
@@ -5226,6 +5514,7 @@ export const serverMemberV1 = object<ServerMemberV1>({
   voice_allowed: optional(bool),
   may_invite: optional(bool),
   invited_by: optional(int),
+  avatar_sha256: optional(str),
 });
 
 // schema.DirectoryScope: closed on the server and client-tolerant, so a value this
@@ -5269,6 +5558,27 @@ export interface ChannelAuthorsResponseV1 {
 
 export const channelAuthorsResponseV1 = object<ChannelAuthorsResponseV1>({
   authors: array(channelAuthorV1),
+});
+
+// schema.PrincipalAvatarV1
+export interface PrincipalAvatarV1 {
+  principal_id: number;
+  sha256: string;
+  media_type: string;
+  width: number;
+  height: number;
+  size: number;
+  created_at: string;
+}
+
+export const principalAvatarV1 = object<PrincipalAvatarV1>({
+  principal_id: int,
+  sha256: str,
+  media_type: str,
+  width: int,
+  height: int,
+  size: int,
+  created_at: timestamp,
 });
 
 // schema.VoicePermissionRequestV1
@@ -5340,7 +5650,10 @@ export type KnownAdminAction =
   | 'ban_channel_member'
   | 'unban_channel_member'
   | 'set_channel_topic'
-  | 'remove_message';
+  | 'remove_message'
+  | 'list_recovery_requests'
+  | 'issue_recovery_reset_link'
+  | 'set_channel_posting';
 export type AdminAction = KnownAdminAction | (string & {});
 
 export const adminAction = tolerant<KnownAdminAction>({
@@ -5389,6 +5702,9 @@ export const adminAction = tolerant<KnownAdminAction>({
   unban_channel_member: true,
   set_channel_topic: true,
   remove_message: true,
+  list_recovery_requests: true,
+  issue_recovery_reset_link: true,
+  set_channel_posting: true,
 });
 
 // schema.AgentAdminV1
@@ -5455,7 +5771,8 @@ export type KnownAdminTargetKind =
   | 'credential'
   | 'hook'
   | 'invite'
-  | 'report';
+  | 'report'
+  | 'recovery_request';
 export type AdminTargetKind = KnownAdminTargetKind | (string & {});
 
 export const adminTargetKind = tolerant<KnownAdminTargetKind>({
@@ -5465,6 +5782,7 @@ export const adminTargetKind = tolerant<KnownAdminTargetKind>({
   hook: true,
   invite: true,
   report: true,
+  recovery_request: true,
 });
 
 // schema.AdminTargetV1

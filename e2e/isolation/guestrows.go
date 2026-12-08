@@ -142,6 +142,10 @@ func guestRows() []row {
 	}
 	notAllowed := answer{http.StatusForbidden, schema.ErrorCodeGuestNotAllowed}
 	rows := []row{
+		recoveryCodeReadRefusal(notAllowed),
+		recoveryCodeWriteRefusal(notAllowed),
+		recoveryCodeRefusalRow(),
+		invalidResetLinkRow(),
 		{route: "GET /v1/whoami", what: "asks who she is", own: true, inspect: isTheVisit,
 			probe: func(*world, subject) probe { return get("/v1/whoami") }},
 		{route: "GET /v1/channels", what: "lists her channels", own: true, inspect: onlyThePlaza,
@@ -149,6 +153,10 @@ func guestRows() []row {
 		// The channel directory is a community member's (issue #982): a
 		// guest's channels are its link's.
 		refused("GET /v1/directory/channels", "lists the channel directory", notAllowed, func(*world) probe { return get("/v1/directory/channels") }),
+		{route: "GET /v1/principals", what: "reads A's upload storage", pick: aMemberName, want: operatorOnly,
+			probe: func(_ *world, s subject) probe { return get("/v1/principals?name_prefix=" + url.QueryEscape(s.name)) }},
+		{route: "POST /v1/admin/actions", what: "asks the admin door for A's upload storage", pick: aMemberName, want: notAllowed,
+			probe: func(_ *world, s subject) probe { return post("/v1/admin/actions", listUploadStorage(s.name)) }},
 		{route: "GET /v1/credentials/mine", what: "lists her sign-ins", own: true, inspect: oneSignIn,
 			probe: func(*world, subject) probe { return get("/v1/credentials/mine") }},
 		{route: "GET /v1/channels/{channel}/voice", what: "reads the plaza's voice presence (a guest holds no voice since A4, #1016)", want: answer{http.StatusForbidden, schema.ErrorCodeVoiceNotAllowed},
@@ -263,7 +271,8 @@ func guestRows() []row {
 			return post("/v0/channels", schema.CreateChannelRequest{Name: "a-channel-of-her-own"})
 		}),
 	}
-	return append(historyRows(), rows...)
+	return slices.Concat(historyRows(), rows,
+		recoveryPublicRows(aRecoveryCodeName), recoveryQueueRows(operatorOnly), credentialManagementRefusals(operatorOnly))
 }
 
 // entryRows are the entry routes as a newcomer tries them, each from an
@@ -294,6 +303,9 @@ func entryRows() []row {
 	unknownInvite := schema.InviteCodePrefix + strings.Repeat("Q", schema.InviteCodeLength-len(schema.InviteCodePrefix))
 	unknownLink := schema.SignInLinkCodePrefix + strings.Repeat("Q", schema.SignInLinkCodeLength-len(schema.SignInLinkCodePrefix))
 	return []row{
+		recoveryCodeReadRefusal(answer{http.StatusUnauthorized, "unauthenticated"}),
+		recoveryCodeWriteRefusal(answer{http.StatusUnauthorized, "unauthenticated"}),
+		recoveryCodeRefusalRow(),
 		{route: "GET /v1/join", what: "reads the front door", own: true, inspect: offersAccounts,
 			probe: func(*world, subject) probe { return get("/v1/join") }},
 		{route: "POST /v1/join/guest", what: "joins as a guest at the bare address", want: guestsDisabled,

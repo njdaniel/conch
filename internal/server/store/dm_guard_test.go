@@ -44,7 +44,7 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 	checked := 0
 	for _, name := range files {
 		if strings.HasSuffix(name, "_test.go") || name == "dm_visibility.go" ||
-			name == "dm_migration.go" || name == "dm_sequence_migration.go" || name == "private_call_migration.go" {
+			name == "dm_migration.go" || name == "dm_sequence_migration.go" || name == "dm_file_sequence_migration.go" || name == "private_call_migration.go" {
 			continue
 		}
 		data, err := os.ReadFile(name) // #nosec G304 -- a source file of this package, from the glob above

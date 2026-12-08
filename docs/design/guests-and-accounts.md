@@ -471,6 +471,8 @@ No self-service forgotten-password recovery ships in this slice. The UI states t
 Recovery codes and optional email are possible later; neither is inherently incompatible with
 the dependency-free core when no external service is mandatory.
 
+Restoring a backup invalidates every recovery-code set because the backup can contain codes since used or replaced. Members generate a new set after signing in (principal decision, 2026-12-02, for Nick's review).
+
 ### 6.2 Add a device
 
 Members only, not guests, operators or agents. Require current-password verification (or a
@@ -570,7 +572,28 @@ HTTPS beyond loopback (403 `https_required`) and is rate-limited like invite red
 | `POST /v1/invites/redeem-guest` | exempt | `RedeemInviteGuestRequestV1` → 201 `JoinGuestResponseV1` | `invite_invalid`, `invites_paused`, `guests_disabled`, `guests_full` |
 | `POST /v1/login` | exempt | `LoginRequestV1` → 200 `LoginResponseV1` | 401 `auth_failed`, also for an operator whose setup is incomplete (no password, or a password but no confirmed TOTP): never `signed_in` and never a challenge; 429 `rate_limited` with Retry-After from the per-name window, before any hashing (F4) |
 | `POST /v1/login/totp` | exempt | `TOTPLoginRequestV1` → 200 `LoginResponseV1` (`signed_in`) | 401 `auth_failed` (wrong code counts in the name's window, F2) |
+
+A desktop client with verified credential protection can send
+`client: "desktop"`, `keep: true` and an optional `device_name` in either
+login request above. A password and confirmed TOTP are required for a kept
+operator sign-in. The successful reply identifies it with `credential.kept`
+and `credential.device_name`. An ordinary operator sign-in returns
+`credential.kept: false`. A restored credential reports its kept class as
+`auth.kept` in whoami. The kept sign-in is listed in Your sign-ins and
+creates a notice of kind `operator_sign_in_kept` for the operator. It has a
+14-day idle deadline and a 30-day hard deadline. Sensitive actions require
+a separate password-and-TOTP proof through `POST /v1/reauth`. See the
+[ADR-012 amendment](../adr/ADR-012-optional-operator-totp.md#amendment-a-kept-operator-sign-in-on-a-trusted-desktop).
 | `POST /v1/password/reset` | exempt | `ResetPasswordRequestV1` → 200 `PasswordUpdatedResponseV1` (no credential) | 404 `sign_in_link_invalid`, `password_unacceptable` |
+| `GET /v1/password/recovery/codes` | account holder's own sign-in | `RecoveryCodeStatusV1` | `own_sign_in_required` |
+| `POST /v1/password/recovery/codes` | account holder's own session with recent auth | no request body → `RecoveryCodeSetV1` (shown once) | `own_sign_in_required`, `reauth_required` |
+| `POST /v1/password/recovery/codes/redeem` | exempt | `RedeemRecoveryCodeRequestV1` → 200 `PasswordUpdatedResponseV1` (no credential) | 404 `recovery_code_invalid`, `password_unacceptable`, `rate_limited` |
+| `POST /v1/password/recovery/requests` | exempt | `RequestPasswordRecoveryV1` → 202 `RequestPasswordRecoveryResponseV1` | `rate_limited` by client address, folded name and server |
+| `GET /v1/password/recovery/instructions` | exempt | → `RecoveryInstructionsV1` with public plain text and host recovery help | — |
+| `GET /v1/password/recovery/requests` | `act_as_members` | → `ListRecoveryRequestsResponseV1` | — |
+| `POST /v1/password/recovery/requests/{id}/issue` | `act_as_members`, recent auth for sessions | → 201 `CreateSignInLinkResponseV1` with a reset link, closes the request | `recovery_request_not_found` |
+| `DELETE /v1/password/recovery/requests/{id}` | `act_as_members` | → 204, closes the request | `recovery_request_not_found` |
+| `PUT /v1/password/recovery/instructions` | `change_server_settings`, recent auth for sessions | `PutRecoveryInstructionsRequestV1` → 204 | `invalid_request` |
 | `POST /v1/sign-in-links/preview` (existing) | exempt | → `SignInLinkPreviewV1` with `purpose` | `sign_in_link_invalid` for `enrollment` and `conversion` links, which have no landing page |
 | `POST /v1/sign-in-links/redeem` (existing) | exempt | purposes `sign_in` and `device` only | `sign_in_link_invalid` for any other purpose |
 | `POST /v1/setup/redeem` | exempt | `RedeemSetupTokenRequestV1` → 201 `RedeemSetupTokenResponseV1` | 404 `setup_token_invalid` |
@@ -601,6 +624,14 @@ HTTPS beyond loopback (403 `https_required`) and is rate-limited like invite red
 | Guest refusals on existing routes | authenticated | `POST /v1/invites`, `POST /v2/channels/{channel}/files`, `POST /v1/approvals`, `POST /v1/approvals/{id}/decisions` (G2, approval-path), `POST /v1/runs/{id}/interventions`, `POST /v1/sign-in-links/mine`: 403 `guest_not_allowed` | — |
 | Every read and replay route | authenticated | intersects `history_after` with the existing audience rules (§4.3) | — |
 | Host commands (not routes) | offline | `conchd operator bootstrap <name>` and `conchd operator recover <id>` print a setup token (10 min); recover first revokes the operator's credentials, links, pending logins and TOTP, bumps its auth generation and audits; the setup-scoped credential the token answers then **replaces** the password through `POST /v1/password/mine` and enrols TOTP afresh | names are #710's to settle |
+
+Recovery submissions use independent token buckets with bursts of ten per
+client network address per ten minutes, three per folded name per hour,
+and twenty per server per minute. Recovery notices are available on the
+operator's own sign-in. Optional ntfy alerts use the regular operator topic
+and carry a generic prompt to open the queue. An AI administrator's approved
+issuance handoff is completed by an operator on the issue route with
+`?approval_id={approval_id}`.
 
 Rate limits: §8. The approval routes' guest refusal and the `can_decide` rule are
 approval-path work (G2). Bearer token credentials (CLI and scripts, not browser
@@ -739,6 +770,9 @@ non-echoing stdin (`conch login < tokenfile` is the precedent), never in `argv`.
 | `POST /v1/guest/end` | `conch end-visit` | guest banner → **End visit** |
 | `POST /v1/password/mine`, `PUT /v1/password/mine` | `conch password set [--proof]`, `conch password change` | Settings → Password; setup page on a `setup` credential |
 | `POST /v1/password/reset` | `conch password reset <code via stdin>` | reset landing page from the link's fragment (`purpose: reset`) |
+| `GET /v1/password/recovery/codes` | `conch password recovery-codes status` | Settings → Password |
+| `POST /v1/password/recovery/codes` | `conch password recovery-codes generate` | Settings → Password |
+| `POST /v1/password/recovery/codes/redeem` | `conch password reset-code [--totp]` | Forgot password? → Use a recovery code |
 | `POST /v1/reauth` | prompted when a command answers `reauth_required`, then retried | a modal when a call answers `reauth_required`, then retried |
 | `POST /v1/totp/enroll`, `POST /v1/totp/confirm` | `conch totp enroll` (prints the manual setup; no QR dependency) | setup page: secret and manual parameters, hidden while the tab shares |
 | `POST /v1/setup/redeem` | `conch setup <token via stdin>` | setup landing page |

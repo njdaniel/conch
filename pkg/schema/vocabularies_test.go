@@ -168,6 +168,7 @@ var validators = map[string]func(string) bool{
 	"AudienceKind":             validOf[AudienceKind](),
 	"Capability":               validOf[Capability](),
 	"ChannelPermission":        validOf[ChannelPermission](),
+	"ChannelPosting":           validOf[ChannelPosting](),
 	"CredentialScope":          validOf[CredentialScope](),
 	"DiagnosticEventKind":      validOf[DiagnosticEventKind](),
 	"DiagnosticSocket":         validOf[DiagnosticSocket](),
@@ -228,6 +229,7 @@ var validators = map[string]func(string) bool{
 	"VoiceControlGateWhyV4":              validOf[VoiceControlGateWhyV4](),
 	"VoiceControlShareAudio":             validOf[VoiceControlShareAudio](),
 	"VoiceControlShareAudioProblem":      validOf[VoiceControlShareAudioProblem](),
+	"VoiceControlShareAudioSelectionV5":  validOf[VoiceControlShareAudioSelectionV5](),
 	"VoiceControlShareAudioStreamReason": validOf[VoiceControlShareAudioStreamReason](),
 
 	// Roles and permissions (ADR-014, issue #1012).

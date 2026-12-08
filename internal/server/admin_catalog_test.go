@@ -35,7 +35,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		}
 		switch rt.access {
 		case accessPermission:
-			if rt.perm != e.permission {
+			if rt.perm != e.operatorPermission() {
 				t.Errorf("%s: route %q needs %s, the catalog says %s", e.action, e.pattern, rt.perm, e.permission)
 			}
 		case accessChannelManager:
@@ -46,8 +46,13 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		default:
 			t.Errorf("%s: route %q has class %d, which the door never dispatches", e.action, e.pattern, rt.access)
 		}
-		if strings.HasPrefix(e.pattern, "GET ") != (e.gate == schema.AdminGateDirect && strings.HasPrefix(e.pattern, "GET ")) {
-			t.Errorf("%s: a read is never gated", e.action)
+		if strings.HasPrefix(e.pattern, "GET ") && e.gate != direct && e.action != schema.AdminActionListRecoveryRequests {
+			t.Errorf("%s: only a recovery queue read is approval-gated", e.action)
+		}
+		if e.decisionPermission != "" && (e.gate != approval || e.permission != schema.PermManageMembers ||
+			e.decisionPermission != schema.PermActAsMembers ||
+			(e.action != schema.AdminActionListRecoveryRequests && e.action != schema.AdminActionIssueRecoveryResetLink)) {
+			t.Errorf("%s: only the two approval-gated recovery actions have a separate decision permission", e.action)
 		}
 	}
 	for _, a := range schema.AdminActions {
@@ -62,6 +67,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		"GET /v1/principals/{id}/manifest",
 		"POST /v1/principals/{id}/credentials",
 		"POST /v1/credentials/{credential_id}/rotate",
+		"POST /v1/credentials/{credential_id}/renew",
 		"POST /v1/hooks",
 		"POST /v1/principals/{id}/sign-in-links",
 		"POST /v1/principals/hide",
@@ -89,7 +95,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		schema.AdminActionSetChannelMemberRights, schema.AdminActionDisableLinkJoiners, schema.AdminActionDisableInvitees,
 		schema.AdminActionResumeInvites, schema.AdminActionSetJoinSettings, schema.AdminActionSetPermissions,
 		schema.AdminActionBanChannelMember, schema.AdminActionUnbanChannelMember,
-		schema.AdminActionRemoveMessage,
+		schema.AdminActionRemoveMessage, schema.AdminActionListRecoveryRequests, schema.AdminActionIssueRecoveryResetLink,
 	} {
 		if adminCatalogByAction[a].gate != schema.AdminGateApproval {
 			t.Errorf("%s must be gated by approval", a)
@@ -269,6 +275,128 @@ func TestAdminParamsAreCanonical(t *testing.T) {
 		}
 		if string(b.params) != tc.want || string(b.req.body) != tc.want {
 			t.Errorf("%s: stored %s, dispatched %s; want both %s", tc.action, b.params, b.req.body, tc.want)
+		}
+	}
+}
+
+// TestDirectActionsThatWidenReadAreClassified pins G10 (issue #2307,
+// ai-administrators §3.3): the set of actions that run without a person's
+// decision and widen who can read is exactly add_channel_member and
+// export_audit, each accepted deliberately. Every other direct action must be
+// listed as not widening. A new direct action fails this test until it is
+// classified, and a new widening one needs approval or Nick's decision.
+func TestDirectActionsThatWidenReadAreClassified(t *testing.T) {
+	widening := map[schema.AdminAction]bool{
+		schema.AdminActionAddChannelMember: true,
+		schema.AdminActionExportAudit:      true,
+	}
+	// widening only when the request says so, and then gated by approval:
+	// a member link that names landing channels (security review of #2307).
+	widensPerRequest := map[schema.AdminAction]string{
+		schema.AdminActionCreateMemberLink: `{"kind":"member","landing_channels":["room"]}`,
+	}
+	notWidening := map[schema.AdminAction]bool{}
+	for _, a := range []schema.AdminAction{
+		schema.AdminActionListMembers, schema.AdminActionCreateMember, schema.AdminActionRenameMember,
+		schema.AdminActionSetVoicePermission, schema.AdminActionSetInvitePermission,
+		schema.AdminActionListCredentials, schema.AdminActionListHooks, schema.AdminActionListChannels,
+		schema.AdminActionCreateChannel, schema.AdminActionRenameChannel, schema.AdminActionSetChannelDefault,
+		schema.AdminActionRestoreChannel, schema.AdminActionListChannelMembers,
+		schema.AdminActionListMemberLinks, schema.AdminActionCloseMemberLink, schema.AdminActionListLinkJoiners,
+		schema.AdminActionPauseInvites, schema.AdminActionGetJoinSettings, schema.AdminActionGetPermissions,
+		schema.AdminActionListReports, schema.AdminActionGetReport, schema.AdminActionUpdateReport,
+		schema.AdminActionListChannelBans, schema.AdminActionSetChannelTopic,
+	} {
+		notWidening[a] = true
+	}
+	for _, e := range adminCatalog {
+		if e.gate != schema.AdminGateDirect {
+			if widening[e.action] || notWidening[e.action] {
+				t.Errorf("%s is classified as direct but the catalog gates it", e.action)
+			}
+			continue
+		}
+		if body, ok := widensPerRequest[e.action]; ok {
+			if e.gatedWhen == nil || e.gateFor(json.RawMessage(body)) != approval {
+				t.Errorf("%s widens read access when it names channels, so that request must need approval", e.action)
+			}
+			if widening[e.action] || notWidening[e.action] {
+				t.Errorf("%s is in two lists", e.action)
+			}
+			continue
+		}
+		switch {
+		case widening[e.action] && notWidening[e.action]:
+			t.Errorf("%s is in both lists", e.action)
+		case !widening[e.action] && !notWidening[e.action]:
+			t.Errorf("%s is a direct action nobody has classified. A direct action runs without a person's decision: if it widens who can read (adds a reader, exports data), it must be gated by approval, or its addition to the widening list here needs Nick's sign-off (G10, #2307); otherwise add it to the not-widening list", e.action)
+		}
+	}
+	got := map[schema.AdminAction]bool{}
+	for _, e := range adminCatalog {
+		if e.gate == schema.AdminGateDirect && widening[e.action] {
+			got[e.action] = true
+		}
+	}
+	if len(got) != len(widening) {
+		t.Errorf("the direct widening actions are %v, want exactly %v", got, widening)
+	}
+}
+
+// TestBrakeActionsAreGatedPerRequest (issue #2307): applying a brake runs
+// direct, lifting one needs approval, decided from the params; whatever does
+// not clearly apply one is treated as a lift, and the catalog lists the
+// stricter gate.
+func TestBrakeActionsAreGatedPerRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		action schema.AdminAction
+		params string
+		want   schema.AdminGate
+	}{
+		{"voice off", schema.AdminActionSetVoicePermission, `{"voice_allowed":false}`, direct},
+		{"voice on", schema.AdminActionSetVoicePermission, `{"voice_allowed":true}`, approval},
+		{"voice duplicate key lifts last", schema.AdminActionSetVoicePermission, `{"voice_allowed":false,"voice_allowed":true}`, approval},
+		{"voice missing", schema.AdminActionSetVoicePermission, `{}`, approval},
+		{"voice no params", schema.AdminActionSetVoicePermission, ``, approval},
+		{"voice null", schema.AdminActionSetVoicePermission, `{"voice_allowed":null}`, approval},
+		{"voice not an object", schema.AdminActionSetVoicePermission, `[false]`, approval},
+		{"invite off", schema.AdminActionSetInvitePermission, `{"may_invite":false}`, direct},
+		{"invite on", schema.AdminActionSetInvitePermission, `{"may_invite":true}`, approval},
+		{"invite wrong field", schema.AdminActionSetInvitePermission, `{"voice_allowed":false}`, approval},
+		{"voice later duplicate wins as in the route", schema.AdminActionSetVoicePermission, `{"Voice_Allowed":true,"voice_allowed":false}`, direct},
+		{"voice later case variant lifts", schema.AdminActionSetVoicePermission, `{"voice_allowed":false,"VOICE_ALLOWED":true}`, approval},
+		{"voice only a case variant is refused by the route, so gated", schema.AdminActionSetVoicePermission, `{"VOICE_ALLOWED":false}`, approval},
+		{"voice unknown field", schema.AdminActionSetVoicePermission, `{"voice_allowed":false,"x":1}`, approval},
+		{"invite later case variant lifts", schema.AdminActionSetInvitePermission, `{"may_invite":false,"May_Invite":true}`, approval},
+		{"invite case variant off", schema.AdminActionSetInvitePermission, `{"MAY_INVITE":false}`, direct},
+		{"invite trailing data", schema.AdminActionSetInvitePermission, `{"may_invite":false} {}`, approval},
+		{"plain member link", schema.AdminActionCreateMemberLink, `{"kind":"member"}`, direct},
+		{"member link no params", schema.AdminActionCreateMemberLink, ``, direct},
+		{"member link with a landing channel", schema.AdminActionCreateMemberLink, `{"kind":"member","landing_channels":["private-room"]}`, approval},
+		{"member link landing case variant", schema.AdminActionCreateMemberLink, `{"kind":"member","Landing_Channels":["x"]}`, approval},
+		{"member link empty landing list", schema.AdminActionCreateMemberLink, `{"kind":"member","landing_channels":[]}`, direct},
+		{"member link unreadable", schema.AdminActionCreateMemberLink, `[1]`, approval},
+		{"disable stays gated", schema.AdminActionDisableMember, ``, approval},
+		{"rename stays direct", schema.AdminActionRenameMember, `{"name":"x"}`, direct},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := adminCatalogByAction[tc.action]
+			if got := e.gateFor(json.RawMessage(tc.params)); got != tc.want {
+				t.Errorf("gateFor(%s) = %s, want %s", tc.params, got, tc.want)
+			}
+			agent := adminCaller{agent: true}
+			if got := agent.gated(e, json.RawMessage(tc.params)); got != (tc.want == approval) {
+				t.Errorf("agent gated = %v, want %v", got, tc.want == approval)
+			}
+			if human := (adminCaller{}); human.gated(e, json.RawMessage(tc.params)) {
+				t.Error("a human at the door is never gated")
+			}
+		})
+	}
+	for _, a := range []schema.AdminAction{schema.AdminActionSetVoicePermission, schema.AdminActionSetInvitePermission} {
+		if g := adminCatalogByAction[a].listedGate(); g != approval {
+			t.Errorf("%s is listed as %s; the catalog shows the stricter gate", a, g)
 		}
 	}
 }

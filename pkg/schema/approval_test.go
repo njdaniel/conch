@@ -18,6 +18,7 @@ func TestApprovalGoldenFixtures(t *testing.T) {
 		// §3.5.1): the server-rendered title and body, the two fixed options
 		// and the conch.admin_action.v1 payload.
 		{name: "approval of an admin action", file: "conch-approval-v1-admin-action.json", new: func() any { return &ApprovalV1{} }},
+		{name: "approval of channel posting", file: "conch-approval-v1-admin-action-set-channel-posting.json", new: func() any { return &ApprovalV1{} }},
 		{name: "resolution approved", file: "approval-resolution-v1.json", new: func() any { return &ApprovalResolutionV1{} }},
 		{name: "resolution expired", file: "approval-resolution-v1-expired.json", new: func() any { return &ApprovalResolutionV1{} }},
 	}

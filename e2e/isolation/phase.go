@@ -94,13 +94,21 @@ func (w *world) guestPhase(bounds voiceBounds) ([]timing, error) {
 		return nil, fmt.Errorf("a conversion racing End visit: %w", err)
 	}
 	h.say("ok   conversion: every refusal left Sam the guest he was; two at once made one member, the same principal, who signs in with the password, keeps the visit's bound (%d history rows, %d requests) and gains nothing; his post as a guest is still the guest's; a conversion racing End visit: %s", len(historyRows()), k, race)
+	if err := w.checkDisabledRecoveryCodes(); err != nil {
+		return nil, fmt.Errorf("recovery isolation for act-as and disabled accounts: %w", err)
+	}
+	h.say("ok   recovery: an act-as credential could neither read nor replace the member's codes; the disabled account had no access to recovery settings or the queue, its old code failed, and its request did not enter the queue")
+	if err := w.checkRecoveryCodesSurviveSignOut(); err != nil {
+		return nil, fmt.Errorf("recovery codes after Sign out everywhere: %w", err)
+	}
+	h.say("ok   recovery codes: after Sign out everywhere ended the member's session, a code from before sign-out reset the password and the new password signed in")
 	var out []timing
 	t, err := w.memberResetRace()
 	if err != nil {
 		return nil, fmt.Errorf("a member's reset: %w", err)
 	}
 	out = append(out, t)
-	h.say("ok   reset: %s; the session, the racing sign-in and device link, the link and the reset link are all dead after it; the old password is refused, the new one signs in; no link serves another purpose", t)
+	h.say("ok   recovery queue issued the member's reset link: %s; the session, the racing sign-in and device link, the link and the reset link are all dead after it; the old password is refused, the new one signs in; no link serves another purpose", t)
 	// The operator's half waits on the server's socket re-check and on the
 	// authenticator's time steps: it runs while the expiring visits' clocks
 	// do. It leaves the run a new script credential for the operator.
@@ -109,7 +117,7 @@ func (w *world) guestPhase(bounds voiceBounds) ([]timing, error) {
 		return nil, fmt.Errorf("the operator's sign-in: %w", err)
 	}
 	out = append(out, t)
-	h.say("ok   operator: set up through a host-made token; a password alone is a challenge, bound to its address; the session needs a proof for a sensitive route, and a code is good once; the script credential makes no proof and no link; %s; back in through the new setup token", t)
+	h.say("ok   operator: set up through a host-made token; a password alone is a challenge, bound to its address; the session needs a proof for a sensitive route, and a code is good once; the script credential makes no proof and no link; a kept sign-in could read the queue but could not issue a reset link without fresh proof, and could not be rotated or manually renewed; %s; back in through the new setup token", t)
 	ts, err := w.finishExpiry(exp, bounds)
 	if err != nil {
 		return nil, fmt.Errorf("expiry: %w", err)

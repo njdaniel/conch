@@ -160,10 +160,6 @@ type voiceSeen struct {
 // p<id>.screen with no p<id> in the room, since which pass.
 type voiceCompanion struct {
 	screen, view bool
-	// screenSubscribes is whether the listed p<id>.screen may receive: a
-	// grant or a withdrawal leaves it exactly that (a publish-only companion
-	// stays publish-only).
-	screenSubscribes bool
 	// orphanSince is the first pass in an unbroken run of passes that listed
 	// the companion with no p<id>; zero when the person is there.
 	orphanSince time.Time
@@ -233,11 +229,11 @@ type voiceRoomState struct {
 	// the withdrawal is made, whichever forget won the room's order. Separate from claimDone, which a claim on a retired room
 	// sets and clears for itself (issue #1087). Under voicePoller.mu.
 	withdrawDone chan struct{}
-	// seq counts evictions from this room and evicted records, per principal,
-	// the count at their last one. A pass notes seq before it asks LiveKit
-	// and does not put back anyone evicted after that: without it a pass in
-	// flight when a member is removed would show them again, and audit a
-	// join that never happened.
+	// seq orders evictions and permission withdrawals in this room. evicted
+	// records, per principal, the count at their last eviction. A pass notes
+	// seq before it asks LiveKit and does not put back anyone evicted after
+	// that: without it a pass in flight when a member is removed would show
+	// them again, and audit a join that never happened.
 	seq     uint64
 	evicted map[int64]uint64
 	// transmit is the transmit rule's memory of the room: what each
@@ -268,6 +264,13 @@ type voiceRoomState struct {
 	// counts as present, so two quick requests get one token. Guarded by
 	// voicePoller.mu.
 	screenIssued map[int64]time.Time
+	// screenRemoved records the seq of a confirmed screen companion removal
+	// by principal until a pass starts after it: a pass that began before it
+	// does not record that screen in companions or withdraw from it. A
+	// successful RemoveParticipant may still leave a closing connection
+	// visible to a later pass, so permission writes also look up the
+	// participant at write time. Guarded by voicePoller.mu.
+	screenRemoved map[int64]uint64
 	// cameras is the room's camera claims by principal (voice_camera.go,
 	// ADR-015). Like share it is changed only under order as well as
 	// voicePoller.mu, and a claim is made or ended only by someone who also
@@ -468,10 +471,15 @@ type voicePoller struct {
 	// read and its choice of close reason. Tests set it; nothing else may.
 	beforeCloseReason func()
 	// occSubs are the occupancy sockets' subscriptions (voice_occupancy.go):
-	// one per viewer, woken when a count may have changed, never by a
-	// transmit flip or a share.
+	// one per viewer, woken when a count, or who is sharing (issue #2555),
+	// may have changed, never by a transmit flip.
 	occSubs map[*voiceOccupancySub]struct{}
-	closed  bool
+	// occSharing is who each channel's occupancy row showed sharing when the
+	// occupancy subscribers were last woken or a presence notification last
+	// looked (notify, notifyOccupancy): channels with nobody sharing are
+	// absent. It decides whether a presence notification wakes them too.
+	occSharing map[int64][]int64
+	closed     bool
 }
 
 func newVoicePoller(s *Server) *voicePoller {
@@ -1241,8 +1249,10 @@ func sameOccupants(old, next map[int64]voiceSeen, wasStale bool) bool {
 // not added. The transmit rule is told nothing about them on this pass.
 // again keeps the room marked for the next pass. since is the room's eviction
 // count when the pass asked LiveKit: anyone evicted after that is left out,
-// because what the pass saw of them is older than their removal. lost names
-// those the pass found no longer entitled.
+// because what the pass saw of them is older than their removal. A screen
+// companion removed after that is left out of the companion memory only
+// (staleScreens below); its parent and the share rule are unaffected.
+// lost names those the pass found no longer entitled.
 //
 // The screen share is judged here too (judgeShareLocked), at the same instant
 // and under the same locks, and its rows are written with the pass's. What it
@@ -1282,6 +1292,29 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 			again = true
 		} else {
 			delete(r.evicted, pid)
+		}
+	}
+	// staleScreens are principals whose screen companion conchd removed after
+	// this pass asked LiveKit (issue #2481). What the pass saw of their
+	// .screen may be the removed connection, or may be a replacement: it
+	// cannot tell which, so it puts neither into r.companions and looks again
+	// at once. The share and camera withdrawal rules also defer this screen
+	// to the next pass (issue #2524). A token signed since the
+	// removal keeps counting as present until a pass that began after the
+	// removal has listed the room, so a second request is still refused.
+	var staleScreens map[int64]struct{}
+	for pid, at := range r.screenRemoved {
+		if at <= since {
+			delete(r.screenRemoved, pid)
+			continue
+		}
+		if staleScreens == nil {
+			staleScreens = make(map[int64]struct{})
+		}
+		staleScreens[pid] = struct{}{}
+		again = true
+		if _, issued := r.screenIssued[pid]; issued {
+			r.screenIssued[pid] = now
 		}
 	}
 	for pid, part := range seen {
@@ -1412,7 +1445,8 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	// while it was stale. Only a change to who is shown wakes the occupancy
 	// sockets: someone in or out, or one person swapped for another in a
 	// single pass, which keeps the count and changes the ids (issue #1103).
-	// A transmit flip, a share or a reconnection changes neither.
+	// A transmit flip, a share or a reconnection changes neither; a share
+	// starting or ending wakes them through notify (issue #2555).
 	counted := !sameOccupants(old, next, r.stale)
 	// A stale room shown again shows people it hid, even when they are the
 	// same as before the failure and none of the cases above saw a change
@@ -1420,7 +1454,7 @@ func (p *voicePoller) applyRoom(ctx context.Context, r *voiceRoomState, seen map
 	if r.stale && len(next) > 0 {
 		changed = true
 	}
-	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone)
+	orphans := p.foldCompanionsLocked(r, now, fold, keep, gone, staleScreens)
 	r.participants = next
 	r.stale = false
 	r.marked = again
@@ -1458,7 +1492,7 @@ type voiceOrphan struct {
 // voiceCompanionGrace. A person whose entitlement could not be read keeps what
 // was known of them; one evicted since the pass asked is not looked at. A
 // viewer is never an orphan: it needs no p<id>. The caller holds p.mu.
-func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fold voiceFold, keep map[int64]struct{}, gone map[int64]bool) []voiceOrphan {
+func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fold voiceFold, keep map[int64]struct{}, gone map[int64]bool, staleScreens map[int64]struct{}) []voiceOrphan {
 	old := r.companions
 	next := make(map[int64]voiceCompanion, len(fold.screens)+len(fold.views))
 	for pid := range keep {
@@ -1483,7 +1517,14 @@ func (p *voicePoller) foldCompanionsLocked(r *voiceRoomState, now time.Time, fol
 		}
 		screen, hasScreen := fold.screens[pid]
 		_, hasView := fold.views[pid]
-		c := voiceCompanion{screen: hasScreen, view: hasView, screenSubscribes: screen.CanSubscribe}
+		if _, stale := staleScreens[pid]; stale {
+			// Removed after this pass asked LiveKit: see applyRoom.
+			screen, hasScreen = livekit.Participant{}, false
+			if !hasView {
+				continue
+			}
+		}
+		c := voiceCompanion{screen: hasScreen, view: hasView}
 		if hasScreen && !fold.direct[pid] {
 			c.orphanSince = old[pid].orphanSince
 			if c.orphanSince.IsZero() {
@@ -2288,6 +2329,12 @@ func (p *voicePoller) isClosed() bool {
 }
 
 // notify wakes the subscribers of channelID. It never blocks.
+//
+// Every change to what a channel's presence shows comes through here or
+// notifyAll, a share starting or ending included, so this is where the
+// occupancy subscribers learn that who is sharing in the channel changed
+// (issue #2555): they are woken too when it did, and not otherwise, so a
+// transmit flip still wakes none of them.
 func (p *voicePoller) notify(channelID int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -2295,6 +2342,9 @@ func (p *voicePoller) notify(channelID int64) {
 		if sub.channelID == channelID {
 			wake(sub)
 		}
+	}
+	if p.occupancySharingChangedLocked(channelID) {
+		p.wakeOccupancyLocked()
 	}
 }
 
@@ -2306,9 +2356,7 @@ func (p *voicePoller) notifyAll() {
 	for sub := range p.subs {
 		wake(sub)
 	}
-	for sub := range p.occSubs {
-		wakeOccupancy(sub)
-	}
+	p.wakeOccupancyLocked()
 }
 
 func wake(sub *voiceSub) {
@@ -2339,7 +2387,8 @@ type voiceRotation struct {
 // the others: one bad row must not keep another channel's removed member in
 // a room.
 func (p *voicePoller) rotateInvalid(ctx context.Context) ([]voiceRotation, error) {
-	violations, err := p.invalid(ctx, p.now())
+	sampledAt := p.now()
+	violations, err := p.invalid(ctx, sampledAt)
 	if err != nil {
 		p.sweepSoon()
 		p.endCamerasAwaitingRotation(ctx)
@@ -2348,16 +2397,24 @@ func (p *voicePoller) rotateInvalid(ctx context.Context) ([]voiceRotation, error
 	var done []voiceRotation
 	var failure error
 	for _, v := range violations {
-		next, rotated, err := p.s.store.RotateVoiceRoom(ctx, v.Room.ID, v.Reason)
+		var next store.VoiceRoom
+		reason := v.Reason
+		var rotated bool
+		if v.Reason == store.VoiceRotateExpired {
+			next, reason, rotated, err = p.s.store.RotateExpiredVoiceRoom(ctx, v.Room.ID, sampledAt)
+		} else {
+			next, rotated, err = p.s.store.RotateVoiceRoom(ctx, v.Room.ID, v.Reason)
+		}
 		if err != nil {
-			slog.ErrorContext(ctx, "voice: rotating a room failed; the sweep retries", "channel", v.Room.ChannelID, "reason", v.Reason, "error", err)
+			slog.ErrorContext(ctx, "voice: rotating a room failed; the sweep retries", "channel", v.Room.ChannelID, "reason", reason, "error", err)
 			failure = errors.Join(failure, err)
 			continue
 		}
 		if !rotated {
+			// A renewal that made every holder valid also skips the rotation.
 			continue // someone else rotated it first
 		}
-		slog.InfoContext(ctx, "voice: room rotated", "channel", v.Room.ChannelID, "reason", v.Reason)
+		slog.InfoContext(ctx, "voice: room rotated", "channel", v.Room.ChannelID, "reason", reason)
 		p.retireRoom(ctx, v.Room)
 		done = append(done, voiceRotation{old: v.Room, next: next})
 	}

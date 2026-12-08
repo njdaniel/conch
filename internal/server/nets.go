@@ -36,7 +36,7 @@ func (s *Server) netChannel(w http.ResponseWriter, r *http.Request) (store.Chann
 		return store.Channel{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(r.Context(), "nets: find channel failed", "error", err)
+		logStoreErr(r.Context(), "nets: find channel failed", err)
 		writeInternalError(w)
 		return store.Channel{}, false
 	}
@@ -99,6 +99,10 @@ func (s *Server) handleCreateNet(w http.ResponseWriter, r *http.Request) {
 		createdBy = caller.ID
 	}
 	n, err := s.store.CreateNet(ctx, auditActor(ctx), channel.ID, req.Name, createdBy)
+	caller, _ := callerFrom(ctx)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrDuplicate):
 		writeError(w, http.StatusConflict, "net_exists", "a net with this name already exists in the channel")
@@ -194,6 +198,7 @@ func (s *Server) handleArchiveNet(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.authorityWriteGap()
 	_, err := s.store.ArchiveNet(ctx, auditActor(ctx), channel.ID, name)
 	if s.writeNetError(w, r, err) {
 		return
@@ -218,6 +223,7 @@ func (s *Server) handlePutNetMember(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.authorityWriteGap()
 	var req schema.PutNetMemberRequestV1
 	if err := decodeJSONBody(w, r, &req); err != nil {
 		var tooLarge *http.MaxBytesError
@@ -259,6 +265,7 @@ func (s *Server) handleDeleteNetMember(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	s.authorityWriteGap()
 	if _, err := s.store.NetByName(ctx, channel.ID, name); err != nil {
 		if s.writeNetError(w, r, err) {
 			return
@@ -267,8 +274,7 @@ func (s *Server) handleDeleteNetMember(w http.ResponseWriter, r *http.Request) {
 	if s.ownerProtected(w, r, principalID) {
 		return
 	}
-	caller, authed := callerFrom(ctx)
-	_, err := s.store.RemoveNetMember(ctx, auditActor(ctx), channel.ID, name, principalID, authed && !isOwner(caller))
+	_, err := s.store.RemoveNetMember(ctx, auditActor(ctx), channel.ID, name, principalID)
 	if s.writeNetError(w, r, err) {
 		return
 	}
@@ -279,13 +285,16 @@ func (s *Server) handleDeleteNetMember(w http.ResponseWriter, r *http.Request) {
 // whether it wrote one. A store.ErrNotFound here means the net is gone: the
 // handlers have already resolved the channel.
 func (s *Server) writeNetError(w http.ResponseWriter, r *http.Request, err error) bool {
+	caller, _ := callerFrom(r.Context())
+	if s.refuseLostPermission(w, r, caller, err) {
+		return true
+	}
 	switch {
 	case err == nil:
 		return false
 	case errors.Is(err, store.ErrNotFound):
 		writeNetNotFound(w)
 	case errors.Is(err, store.ErrOwnerProtected):
-		caller, _ := callerFrom(r.Context())
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
 	case errors.Is(err, store.ErrNotChannelMember):
 		writeError(w, http.StatusBadRequest, "not_a_channel_member", "the principal is not a member of the channel")

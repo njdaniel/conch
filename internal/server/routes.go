@@ -20,6 +20,8 @@ func (s *Server) routeTable() []route {
 		privateCallActionBurst * privateCallActionRefill})
 	return []route{
 		rt("GET /healthz", accessExempt, hf(s.handleHealth)),
+		rt("GET /get-conch", accessExempt, hf(s.handleDownloadPage)),
+		rt("GET /get-conch/style.css", accessExempt, hf(handleDownloadCSS)),
 		rt("GET /v0/ws", accessAuthenticated, hf(s.handleWS)),
 		rt("GET /v1/ws", accessAuthenticated, hf(s.handleWSV1)),
 		// Takes ?ticket= (issue #270); see tickets.go.
@@ -73,6 +75,13 @@ func (s *Server) routeTable() []route {
 		// Renaming (issue #441): operators rename anyone, a person themselves
 		// (checked in the handler).
 		rt("PUT /v1/principals/{id}/name", accessOperatorOrSelf, hf(s.handleRenamePrincipal)),
+		// Avatars (issue #2596, docs/design/avatars.md §3.5): a person sets
+		// their own; they, or a holder of manage_members (owner-protected),
+		// remove it (checked in the handlers); anyone who may learn the name
+		// fetches it. Agents are refused all three, guests the two writes.
+		rt("PUT /v1/principals/{id}/avatar", accessOperatorOrSelf, s.avatarRoute(s.membersOnly(hf(s.handlePutAvatar)))),
+		rt("DELETE /v1/principals/{id}/avatar", accessOperatorOrSelf, s.avatarRoute(s.membersOnly(hf(s.handleDeleteAvatar)))),
+		rt("GET /v1/principals/{id}/avatar", accessAuthenticated, s.avatarRoute(hf(s.handleGetAvatar))),
 		// Role and owner-mark administration (issue #790, ADR-010 §6).
 		rt("PUT /v1/principals/{id}/role", accessOwner, hf(s.handleSetRole)),
 		rt("POST /v0/channels/{channel}/messages", accessAuthenticated, hf(s.handlePostMessage)),
@@ -239,6 +248,9 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/dms/{conversation}/messages", accessAuthenticated, hf(s.handlePostDMMessage)),
 		rt("PATCH /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleEditDMMessage)),
 		rt("DELETE /v1/dms/{conversation}/messages/{message}", accessAuthenticated, hf(s.handleRemoveDMMessage)),
+		rt("POST /v1/dms/{conversation}/files", accessAuthenticated, hf(s.handleUploadDMFile)),
+		rt("GET /v1/dms/{conversation}/files/{file}", accessAuthenticated, hf(s.handleGetDMFileMeta)),
+		rt("GET /v1/dms/{conversation}/files/{file}/content", accessAuthenticated, hf(s.handleGetDMFile)),
 		// Personal blocks (issue #1832, docs/design/blocks.md): the caller's
 		// own list, for people with a full credential; see blocks.go.
 		rt("GET /v1/blocks", accessAuthenticated, s.membersOnly(hf(s.handleListBlocks))),
@@ -261,6 +273,7 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/principals/{id}/credentials", accessPermission, hf(s.handleCreateCredential)).needs(schema.PermActAsMembers),
 		rt("GET /v1/principals/{id}/credentials", accessPermission, hf(s.handleListCredentials)).needs(schema.PermManageMembers),
 		rt("POST /v1/credentials/{credential_id}/rotate", accessPermission, hf(s.handleRotateCredential)).needs(schema.PermActAsMembers),
+		rt("POST /v1/credentials/{credential_id}/renew", accessPermission, hf(s.handleRenewCredential)).needs(schema.PermActAsMembers),
 		rt("DELETE /v1/credentials/{credential_id}", accessPermission, hf(s.handleRevokeCredential)).needs(schema.PermManageMembers),
 		// Signing out (issue #439): the caller revokes the credential the
 		// request came with. More specific than the route above, so the mux
@@ -389,6 +402,15 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/password/mine", accessAuthenticated, hf(s.handleSetPassword)),
 		rt("PUT /v1/password/mine", accessAuthenticated, hf(s.handleChangePassword)),
 		rt("POST /v1/password/reset", accessExempt, hf(s.handleResetPassword)),
+		rt("GET /v1/password/recovery/codes", accessAuthenticated, hf(s.handleRecoveryCodeStatus)),
+		rt("POST /v1/password/recovery/codes", accessAuthenticated, hf(s.handleGenerateRecoveryCodes)),
+		rt("POST /v1/password/recovery/codes/redeem", accessExempt, hf(s.handleRedeemRecoveryCode)),
+		rt("POST /v1/password/recovery/requests", accessExempt, hf(s.handleRequestPasswordRecovery)),
+		rt("GET /v1/password/recovery/instructions", accessExempt, hf(s.handleGetRecoveryInstructions)),
+		rt("GET /v1/password/recovery/requests", accessPermission, hf(s.handleListRecoveryRequests)).needs(schema.PermActAsMembers),
+		rt("POST /v1/password/recovery/requests/{id}/issue", accessPermission, hf(s.handleIssueRecoveryResetLink)).needs(schema.PermActAsMembers),
+		rt("DELETE /v1/password/recovery/requests/{id}", accessPermission, hf(s.handleDismissRecoveryRequest)).needs(schema.PermActAsMembers),
+		rt("PUT /v1/password/recovery/instructions", accessPermission, hf(s.handlePutRecoveryInstructions)).needs(schema.PermChangeServerSettings),
 		rt("POST /v1/reauth", accessAuthenticated, hf(s.handleReauth)),
 		// Operator administration of invites (issue #438): who joined through
 		// an invite, disabling them or everyone a person invited, the right to
@@ -500,6 +522,7 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/principals/{id}/manifest":                             reauthAlways,
 	"POST /v1/principals/{id}/credentials":                         reauthAlways,
 	"POST /v1/credentials/{credential_id}/rotate":                  reauthAlways,
+	"POST /v1/credentials/{credential_id}/renew":                   reauthAlways,
 	"DELETE /v1/credentials/{credential_id}":                       reauthAlways,
 	"POST /v1/principals/{id}/disable":                             reauthAlways,
 	"POST /v1/principals/{id}/enable":                              reauthAlways,
@@ -514,6 +537,8 @@ var recentAuthRoutes = map[string]reauthRule{
 	"PUT /v1/invites/settings":                                     reauthAlways,
 	"PUT /v1/dms/settings":                                         reauthAlways,
 	"POST /v1/principals/{id}/sign-in-links":                       reauthAlways,
+	"POST /v1/password/recovery/requests/{id}/issue":               reauthAlways,
+	"PUT /v1/password/recovery/instructions":                       reauthAlways,
 	// Guest entry (issue #710): opening or closing joining to guests, and
 	// ending visits, one or in bulk.
 	"PUT /v1/join/settings":    reauthAlways,

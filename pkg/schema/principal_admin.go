@@ -78,6 +78,8 @@ type PrincipalAdminV1 struct {
 	Kind PrincipalKind `json:"kind"`
 	Name string        `json:"name"`
 	Role PrincipalRole `json:"role"`
+	// ExternalRef is populated only on direct REST principal lists.
+	ExternalRef string `json:"external_ref,omitempty"`
 	// Owner is true for a server owner (ADR-010, issue #697). Omitted
 	// when false.
 	Owner           bool       `json:"owner,omitempty"`
@@ -102,6 +104,17 @@ type PrincipalAdminV1 struct {
 	// nothing of any conversation, and the server-wide switch is not folded
 	// in. Additive.
 	DMAllowed *bool `json:"dm_allowed,omitempty"`
+	// UploadStorage is filled by the administrative principal list when
+	// upload usage is available.
+	UploadStorage *UploadStorageV1 `json:"upload_storage,omitempty"`
+}
+
+// UploadStorageV1 is one account's usage of the total upload allowance.
+type UploadStorageV1 struct {
+	// UsedBytes counts attached and pending uploads in channels and DMs.
+	UsedBytes int64 `json:"used_bytes"`
+	// CapBytes is the configured per-account limit. Zero means unlimited.
+	CapBytes int64 `json:"cap_bytes"`
 }
 
 // ListPrincipalsResponseV1 is one page of the principal list, newest first.

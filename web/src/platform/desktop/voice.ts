@@ -38,7 +38,7 @@ const unsupported = { ok: false, error: 'unsupported' } as const;
 const failed = { ok: false, error: 'failed' } as const;
 
 // The companion half of the bridge, when the preload offers all of it.
-const COMPANION_METHODS = ['companionGrant', 'shareArm', 'companionEnd', 'onCompanion'] as const;
+const COMPANION_METHODS = ['companionGrant', 'shareArm', 'companionEnd', 'onCompanion', 'onCompanionStopCapture'] as const;
 
 function companionBridge(whole: object | undefined): DesktopCompanionBridge | undefined {
   if (whole === undefined) return undefined;
@@ -102,6 +102,15 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
         return () => undefined;
       }
     },
+    onStopCapture(listener) {
+      const b = companionBridge(get());
+      if (b === undefined) return () => undefined;
+      try {
+        return b.onCompanionStopCapture(listener);
+      } catch {
+        return () => undefined;
+      }
+    },
   };
 
   // A refusal or a failure is the call's own "no": nothing was added, kept or
@@ -132,6 +141,17 @@ export function createNativeVoice(get: () => DesktopVoiceBridge | undefined = vo
         return await b.shareSoundMute(muted);
       } catch {
         return lost;
+      }
+    },
+    // The bridge's shareSoundSource is newer than the rest (issue #2557): a
+    // desktop without it never says what the sound is, so no chooser asks.
+    async source(source) {
+      const b = shareSoundBridge(get());
+      if (b?.shareSoundSource === undefined) return { ok: false, error: 'not-running' };
+      try {
+        return await b.shareSoundSource({ source });
+      } catch {
+        return { ok: false, error: 'failed' };
       }
     },
     async end(share) {

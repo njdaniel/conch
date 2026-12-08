@@ -17,8 +17,10 @@ func TestPrincipalAdminGoldenFixtures(t *testing.T) {
 		// The voice switch and the may_invite brake (ADR-013, issue #978).
 		{"principal-admin-v1-voice.json", func() any { return new(PrincipalAdminV1) }},
 		{"principal-admin-v1-dm.json", func() any { return new(PrincipalAdminV1) }},
+		{"principal-admin-v1-upload-storage.json", func() any { return new(PrincipalAdminV1) }},
 		{"list-principals-response-v1.json", func() any { return new(ListPrincipalsResponseV1) }},
 		{"list-principals-response-v1-empty.json", func() any { return new(ListPrincipalsResponseV1) }},
+		{"list-principals-response-v1-external-ref.json", func() any { return new(ListPrincipalsResponseV1) }},
 		{"hide-principal-response-v1.json", func() any { return new(HidePrincipalResponseV1) }},
 		{"hide-principals-request-v1.json", func() any { return new(HidePrincipalsRequestV1) }},
 		{"hide-principals-request-v1-invite.json", func() any { return new(HidePrincipalsRequestV1) }},

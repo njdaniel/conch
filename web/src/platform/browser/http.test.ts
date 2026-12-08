@@ -102,6 +102,20 @@ describe('the browser HTTP transport', () => {
     ]);
   });
 
+  it('refuses redirects on recovery code redemption', async () => {
+    const fetchMock = stubFetch();
+    const body = { name: 'ada', code: 'recovery-code', password: 'new-password', totp: '123456' };
+    await http.open(call('redeemRecoveryCode'), body);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/v1/password/recovery/codes/redeem', {
+      method: 'POST',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      cache: 'no-store',
+      credentials: 'omit',
+    });
+  });
+
   it('a file upload, and a file download', async () => {
     const fetchMock = stubFetch();
     const bytes = new Blob(['png']);
@@ -110,18 +124,43 @@ describe('the browser HTTP transport', () => {
     await http.upload(call('uploadFile', { channel: 'general' }, fileQuery('x')), 'tok', '', bytes, controller.signal);
     await http.download(call('fileBytes', { id: 9 }), 'tok');
     expect(fetchMock.mock.calls[0]).toEqual([
-      '/v2/channels/red%20team/files?filename=screen%20shot.png',
+      '/v2/channels/red%20team/files',
       {
         method: 'POST',
-        headers: { Authorization: 'Bearer tok', Accept: 'application/json', 'Content-Type': 'image/png' },
+        headers: { Authorization: 'Bearer tok', Accept: 'application/json', 'Content-Type': 'image/png', 'X-Conch-Filename': 'screen%20shot.png' },
         body: bytes,
         cache: 'no-store',
         credentials: 'omit',
         signal: controller.signal,
       },
     ]);
-    expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({ Authorization: 'Bearer tok', Accept: 'application/json' });
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/v2/channels/general/files');
+    expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({ Authorization: 'Bearer tok', Accept: 'application/json', 'X-Conch-Filename': 'x' });
     expect(fetchMock.mock.calls[2]).toEqual(['/v2/files/9', { headers: { Authorization: 'Bearer tok' }, cache: 'no-store', credentials: 'omit' }]);
+  });
+});
+
+describe('the file name of an upload', () => {
+  it.each([
+    ['a plain name', 'a.png', 'a.png'],
+    ['a space and a non-ASCII letter', 'caf\u00e9 menu.png', 'caf%C3%A9%20menu.png'],
+    ['characters of a query string', 'a&b=c?d#e.png', 'a%26b%3Dc%3Fd%23e.png'],
+    ['a plus sign', 'a+b.png', 'a%2Bb.png'],
+  ])('goes in a header, never in the address: %s', async (_name, name, header) => {
+    const fetchMock = stubFetch();
+    await http.upload(call('uploadDmFile', { conversation: 12 }, fileQuery(name)), 'tok', 'image/png', new Blob(['x']), new AbortController().signal);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/v1/dms/12/files');
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toMatchObject({ 'X-Conch-Filename': header });
+    expect(decodeURIComponent(header)).toBe(name);
+  });
+
+  it('keeps the rest of a query, and leaves a call with no name alone', async () => {
+    const fetchMock = stubFetch();
+    await http.upload(call('uploadFile', { channel: 'x' }, 'filename=a.png&v=2'), 'tok', '', new Blob(['x']), new AbortController().signal);
+    await http.upload(call('uploadFile', { channel: 'x' }), 'tok', '', new Blob(['x']), new AbortController().signal);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/v2/channels/x/files?v=2');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/v2/channels/x/files');
+    expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({ Authorization: 'Bearer tok', Accept: 'application/json' });
   });
 });
 

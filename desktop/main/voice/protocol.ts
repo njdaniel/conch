@@ -6,8 +6,8 @@
 // Input: the bytes of one line (no line feed) from the helper's events
 // connection, and the commands the supervisor wants written. Output: a typed
 // event or the refusal code the Go reader would give (ParseVoiceControlEvent,
-// ParseVoiceControlEventV2, ParseVoiceControlEventV3 (issue #1854; offered
-// only with the Linux share-sound switch on), ParseVoiceControlPipeAttached);
+// ParseVoiceControlEventV2, ParseVoiceControlEventV3, the v4 call session’s
+// ack, state and error, and ParseVoiceControlPipeAttached);
 // command lines.
 // Owns: the framing rules (4096 bytes, valid UTF-8, exactly one JSON object,
 // no key twice, no lone surrogate escape, exact field names, unknown fields
@@ -65,6 +65,17 @@ import {
   voiceControlStartV2Schema,
   voiceControlStartV3,
   voiceControlStartV3Schema,
+  voiceControlStartV4,
+  voiceControlStartV4Schema,
+  type VoiceControlGetStateV4,
+  type VoiceControlLeaveV4,
+  type VoiceControlSetMuteV4,
+  type VoiceControlSetDeafenV4,
+  type VoiceControlSetDevicesV4,
+  type VoiceControlSetTalkModeV4,
+  type VoiceControlSetShareAudioV4,
+  type VoiceControlSetShareAudioMuteV4,
+  type VoiceControlStartV4,
   voiceControlStateV1,
   voiceControlStateV2,
   voiceControlStateV3,
@@ -114,32 +125,62 @@ import {
   type VoiceControlStateV3,
   type VoiceControlTalkMode,
   type VoiceShareAudioScope,
+  voiceControlSetShareAudioV5,
+  voiceControlSetShareAudioV5Schema,
+  type VoiceControlSetShareAudioV5,
 } from '../../../web/src/schema/generated.ts';
 import type { Validator } from '../../../web/src/schema/validate.ts';
+import { validCallId } from '../../shared/private-call.ts';
 import { isShareAudioStreams } from '../../shared/share-audio-streams.ts';
+import { selectionProblem, validShareAudioApp, validShareAudioWindow, type ShareAudioSelection } from '../../shared/share-audio-selection.ts';
 
 export const SCHEMA_V1 = voiceControlAckV1Schema;
 export const SCHEMA_V2 = voiceControlStartV2Schema;
 export const SCHEMA_V3 = voiceControlStartV3Schema;
+export const SCHEMA_V4 = voiceControlStartV4Schema;
+export const SCHEMA_V5 = voiceControlSetShareAudioV5Schema;
 export const PIPE_SCHEMA_V1 = voiceControlPipeAttachedV1Schema;
 
 // The versions this owner implements, best first.
-export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3;
-// What the owner offers by default, and always when the Linux share-sound
-// switch is off (issue #1854): v3 is not among them, so the app negotiates
-// exactly what it did before the route existed.
+export type Version = typeof SCHEMA_V1 | typeof SCHEMA_V2 | typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5;
+// What the owner offers when share sound is off: outside Linux, and on Linux
+// with the opt-out CONCH_LINUX_SHARE_AUDIO=0 (issues #1854, #2554). v3 and v5
+// are not among them, so the app negotiates exactly what it did before the
+// route existed.
 export const OWNER_VERSIONS: readonly Version[] = [SCHEMA_V2, SCHEMA_V1];
-// What it offers with the switch on: v3 first, then the fallback (v2 silent).
-export const OWNER_VERSIONS_SHARE_AUDIO: readonly Version[] = [SCHEMA_V3, SCHEMA_V2, SCHEMA_V1];
+// What it offers with the switch on (the Linux default, issue #2554): v5 first (one application's sound,
+// issue #2557), then v3, whose only route is everything but the call and which
+// share-audio.ts therefore never asks for sound (old-helper), then the
+// fallback (v2 silent).
+export const OWNER_VERSIONS_SHARE_AUDIO: readonly Version[] = [SCHEMA_V5, SCHEMA_V3, SCHEMA_V2, SCHEMA_V1];
 
 // set_share_audio's application_name bound and the largest share_audio_sources
 // a state may count (linux-share-audio.md §7; pkg/schema/voice_control_v3.go).
 export const MAX_APPLICATION_NAME_BYTES = 128;
 const VOICE_CONTROL_MAX_SHARE_AUDIO_SOURCES = 1024;
 
-// The scope this owner asks for on Linux, and the only one it ever writes:
-// the application scope is a valid command which this owner never sends.
+// The scopes this owner writes on Linux (issue #2557, linux-share-audio.md
+// §19): one application's sound, matched by the helper to the picked window
+// or chosen by the person from the helper's list (v5 only), or everything but
+// the call, which only the person's explicit choice asks for.
 export const LINUX_SHARE_AUDIO_SCOPE = 'system_excluding_call' as const satisfies VoiceShareAudioScope;
+export const APPLICATION_SCOPE = 'application' as const satisfies VoiceShareAudioScope;
+
+// What the share's sound is to be: the picked window's application (the title
+// as the pick gave it, if it gave one: without one, or with no match, the
+// helper takes the one application playing, else captures nothing and lists
+// what plays), an application by its name from the helper's list, or
+// everything but the call. Main builds it; the page only ever names an app the
+// helper listed, or the whole computer.
+export type ShareTarget =
+  | { readonly kind: 'window'; readonly title?: string }
+  | { readonly kind: 'app'; readonly name: string }
+  | { readonly kind: 'system' };
+
+// The consent scope a target needs.
+export function scopeOf(target: ShareTarget): VoiceShareAudioScope {
+  return target.kind === 'system' ? LINUX_SHARE_AUDIO_SCOPE : APPLICATION_SCOPE;
+}
 
 // ---------------------------------------------------------------- framing
 
@@ -703,7 +744,8 @@ export type EventV2 =
 
 export type EventV3 =
   | { readonly kind: 'ack'; readonly seq: number; readonly ack: VoiceControlAckV3 }
-  | { readonly kind: 'state'; readonly seq: number; readonly state: VoiceControlStateV3 }
+  // selection: a v5 state's, present exactly while share_audio is on.
+  | { readonly kind: 'state'; readonly seq: number; readonly state: VoiceControlStateV3; readonly selection?: ShareAudioSelection }
   | { readonly kind: 'protocol_error'; readonly seq: number; readonly error: VoiceControlProtocolErrorV3 }
   | { readonly kind: 'unknown'; readonly seq: number };
 
@@ -854,13 +896,28 @@ function shareAudioStreams(value: Json | undefined, line: Uint8Array): VoiceCont
   return isShareAudioStreams(streams) ? streams : undefined;
 }
 
+function processingProblem(field: Json | undefined, line: Uint8Array): string | null {
+  if (field?.t !== 'obj') return 'state needs microphone processing';
+  try {
+    const reader = new FieldReader(new Reader(utf8.decode(line).slice(field.start, field.end)).object());
+    const echo = reader.bool('echo_cancellation');
+    const noise = reader.bool('noise_suppression');
+    if (reader.missing === '' && echo === noise) return null;
+  } catch {
+    // Malformed nested fields are refused as invalid state.
+  }
+  return 'invalid microphone processing';
+}
+
 // parseEventV3 is ParseVoiceControlEventV3: every event of a v3 session after
 // the hello. A v3 state adds share-audio status and optional diagnostics to
 // v2's state. A v1 or v2 line in a v3 session is
 // unknown_schema, and a hello in v3 is invalid (it is v1's, read before the
 // version is chosen).
-export function parseEventV3(line: Uint8Array): Parsed<{ event: EventV3 }> {
-  const h = eventHead(line, SCHEMA_V3);
+// The desktop uses the shared ack, state and error fields in v4 and v5; a v5
+// state adds what the share's sound is (ParseVoiceControlEventV5).
+export function parseEventV3(line: Uint8Array, version: typeof SCHEMA_V3 | typeof SCHEMA_V4 | typeof SCHEMA_V5 = SCHEMA_V3): Parsed<{ event: EventV3 }> {
+  const h = eventHead(line, version);
   if (!h.ok) return h;
   const { fields, seq, kind } = h.head;
   if (kind === null) return { ok: true, event: { kind: 'unknown', seq } };
@@ -887,10 +944,16 @@ export function parseEventV3(line: Uint8Array): Parsed<{ event: EventV3 }> {
       };
       const problem = r.optWord('share_audio_problem');
       if (problem !== undefined) state.share_audio_problem = problem as VoiceControlShareAudioProblem;
-      const streams = state.share_audio === 'on' ? shareAudioStreams(fields.get('share_audio_streams'), line) : undefined;
+      const streams = version === SCHEMA_V3 && state.share_audio === 'on' ? shareAudioStreams(fields.get('share_audio_streams'), line) : undefined;
       if (streams !== undefined) state.share_audio_streams = streams;
-      const why = r.missing === '' ? (stateProblem(state, state) ?? shareAudioProblem(state) ?? checked(voiceControlStateV3, state)) : null;
-      return done(r, why, { event: { kind, seq, state } });
+      const selection = version === SCHEMA_V5 ? readSelection(r, fields) : undefined;
+      const why = r.missing === '' ? (
+        stateProblem(state, state) ?? shareAudioProblem(state) ?? checked(voiceControlStateV3, state) ??
+        (version === SCHEMA_V3 ? null : processingProblem(fields.get('processing'), line)) ??
+        (version === SCHEMA_V5 ? selectionPresence(state, selection) : null)
+      ) : null;
+      // A selection is kept only once selectionPresence found it whole and valid.
+      return done(r, why, { event: selection === undefined || selection === null ? { kind, seq, state } : { kind, seq, state, selection: selection as ShareAudioSelection } });
     }
     case 'protocol_error': {
       const error: VoiceControlProtocolErrorV3 = { schema: SCHEMA_V3, kind, seq, code: r.str('code') as VoiceControlErrorCode };
@@ -898,6 +961,30 @@ export function parseEventV3(line: Uint8Array): Parsed<{ event: EventV3 }> {
       return done(r, r.missing === '' ? problem : null, { event: { kind, seq, error } });
     }
   }
+}
+
+// readSelection reads a v5 state's selection fields: null when none is there,
+// a partial one when some are (selectionPresence refuses it unless whole).
+function readSelection(r: FieldReader, fields: Fields): ShareAudioSelection | Partial<ShareAudioSelection> | null {
+  const selection = r.optWord('share_audio_selection');
+  const app = r.optWord('share_audio_app');
+  const listed = fields.get('share_audio_apps');
+  const apps = listed === undefined || listed.t === 'null' ? undefined : r.strs('share_audio_apps');
+  if (selection === undefined && app === undefined && apps === undefined) return null;
+  return {
+    ...(selection === undefined ? {} : { selection: selection as ShareAudioSelection['selection'] }),
+    ...(app === undefined ? {} : { app }),
+    ...(apps === undefined ? {} : { apps }),
+  };
+}
+
+// selectionPresence: the selection fields come exactly with share_audio on,
+// all of them that the selection needs, under v5's rule.
+function selectionPresence(state: VoiceControlStateV3, selection: ShareAudioSelection | Partial<ShareAudioSelection> | null | undefined): string | null {
+  const on = state.share_audio === 'on';
+  if (!on) return selection === null || selection === undefined ? null : 'the share sound selection comes only with share_audio on';
+  if (selection?.selection === undefined || selection.apps === undefined) return 'share_audio on needs share_audio_selection and share_audio_apps';
+  return selectionProblem(selection as ShareAudioSelection, state.share_audio_sources);
 }
 
 // ------------------------------------------------------------ attach line
@@ -960,7 +1047,31 @@ export type Command =
   | VoiceControlSetDevicesV3
   | VoiceControlSetTalkModeV3
   | VoiceControlSetShareAudioV3
-  | VoiceControlSetShareAudioMuteV3;
+  | VoiceControlSetShareAudioMuteV3
+  | VoiceControlGetStateV4
+  | VoiceControlLeaveV4
+  | VoiceControlSetMuteV4
+  | VoiceControlSetDeafenV4
+  | VoiceControlSetDevicesV4
+  | VoiceControlSetTalkModeV4
+  | VoiceControlSetShareAudioV4
+  | VoiceControlSetShareAudioMuteV4
+  | VoiceControlStartV4
+  | CarriedV5
+  | VoiceControlSetShareAudioV5;
+
+// A v4 command carried into v5 unchanged but for its schema.
+type WithSchemaV5<T> = T extends { readonly schema: unknown } ? Omit<T, 'schema'> & { schema: typeof SCHEMA_V5 } : never;
+type CarriedV5 = WithSchemaV5<
+  | VoiceControlGetStateV4
+  | VoiceControlLeaveV4
+  | VoiceControlSetMuteV4
+  | VoiceControlSetDeafenV4
+  | VoiceControlSetDevicesV4
+  | VoiceControlSetTalkModeV4
+  | VoiceControlSetShareAudioMuteV4
+  | VoiceControlStartV4
+>;
 
 // The owner's wishes, before the version and the id are known.
 export type Want =
@@ -970,10 +1081,12 @@ export type Want =
   | { readonly kind: 'leave' }
   | { readonly kind: 'set_devices'; readonly input?: string; readonly output?: string }
   | { readonly kind: 'set_talk_mode'; readonly talkMode: VoiceControlTalkMode }
-  // v3's. The scope is the one literal this owner writes on Linux: it cannot
-  // be built with the application scope, and nothing a page says reaches it.
+  // v3's and later. The scope follows from the target (scopeOf): v3 and v4
+  // carry only everything but the call, v5 one application as well. Main
+  // builds the target; a page's word reaches it only as an application name
+  // the helper itself listed, checked again here.
   | { readonly kind: 'set_share_audio'; readonly capturing: false }
-  | { readonly kind: 'set_share_audio'; readonly capturing: true; readonly scope: typeof LINUX_SHARE_AUDIO_SCOPE; readonly applicationName: string }
+  | { readonly kind: 'set_share_audio'; readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }
   | { readonly kind: 'set_share_audio_mute'; readonly muted: boolean };
 
 const CONTROL = /\p{Cc}/u;
@@ -1022,16 +1135,30 @@ export function validDeviceName(name: string): boolean {
 
 // startCommand is the start, always with credential env: the desktop owner
 // hands the token over in CONCH_TOKEN (linux-desktop.md §4.1).
-export function startCommand(version: Version, id: number, p: StartParams): VoiceControlStartV1 | VoiceControlStartV2 | VoiceControlStartV3 {
+export function startCommand(version: Version, id: number, p: StartParams): VoiceControlStartV1 | VoiceControlStartV2 | VoiceControlStartV3 | CarriedV5 {
   const body = { kind: 'start' as const, id, server: p.server, channel: p.channel, principal_id: p.principalId, credential: 'env' as const, muted: p.muted, deafened: p.deafened };
+  if (version === SCHEMA_V5) return { schema: SCHEMA_V5, ...body };
   if (version === SCHEMA_V3) return { schema: SCHEMA_V3, ...body };
   return version === SCHEMA_V2 ? { schema: SCHEMA_V2, ...body } : { schema: SCHEMA_V1, ...body };
 }
 
+export function startCallCommand(id: number, p: Omit<StartParams, 'channel'> & { readonly call: string }): VoiceControlStartV4 {
+  return { schema: SCHEMA_V4, kind: 'start', id, server: p.server, call: p.call, principal_id: p.principalId, credential: 'env', muted: p.muted, deafened: p.deafened };
+}
+
 // command builds a later command in the session's version, or null when
 // that version has no such command (set_devices and set_talk_mode are v2's
-// and v3's; the two share-audio commands are v3's alone).
+// and later's; share-audio commands are v3 and v4).
 export function command(version: Version, id: number, want: Want): Command | null {
+  if (version === SCHEMA_V5) {
+    if (want.kind === 'set_share_audio' && want.capturing) return shareAudioV5(id, want.applicationName, want.target);
+    const carried = command(SCHEMA_V3, id, want);
+    return carried === null ? null : { ...carried, schema: SCHEMA_V5 };
+  }
+  if (version === SCHEMA_V4) {
+    const carried = command(SCHEMA_V3, id, want);
+    return carried === null ? null : { ...carried, schema: SCHEMA_V4 };
+  }
   const v2 = version === SCHEMA_V2;
   const v3 = version === SCHEMA_V3;
   switch (want.kind) {
@@ -1060,14 +1187,44 @@ export function command(version: Version, id: number, want: Want): Command | nul
       if (v3) return { schema: SCHEMA_V3, kind: 'set_talk_mode', id, talk_mode: want.talkMode };
       return v2 ? { schema: SCHEMA_V2, kind: 'set_talk_mode', id, talk_mode: want.talkMode } : null;
     case 'set_share_audio':
-      if (!v3) return null;
+      // v3 and v4 cannot name an application: only everything but the call.
+      if (!v3 || (want.capturing && want.target.kind !== 'system')) return null;
       // A stop carries no scope and no name, so none left over is read as a consent.
       return want.capturing
-        ? { schema: SCHEMA_V3, kind: 'set_share_audio', id, capturing: true, scope: want.scope, application_name: want.applicationName }
+        ? { schema: SCHEMA_V3, kind: 'set_share_audio', id, capturing: true, scope: LINUX_SHARE_AUDIO_SCOPE, application_name: want.applicationName }
         : { schema: SCHEMA_V3, kind: 'set_share_audio', id, capturing: false };
     case 'set_share_audio_mute':
       return v3 ? { schema: SCHEMA_V3, kind: 'set_share_audio_mute', id, muted: want.muted } : null;
   }
+}
+
+// shareAudioV5 is v5's set_share_audio capturing: the scope the target needs,
+// and the window's title or the application's name with the application scope.
+function shareAudioV5(id: number, applicationName: string, target: ShareTarget): VoiceControlSetShareAudioV5 {
+  const c: VoiceControlSetShareAudioV5 = { schema: SCHEMA_V5, kind: 'set_share_audio', id, capturing: true, scope: scopeOf(target), application_name: applicationName };
+  if (target.kind === 'window' && target.title !== undefined) c.window = target.title;
+  if (target.kind === 'app') c.app = target.name;
+  return c;
+}
+
+// shareAudioV5Problem is VoiceControlSetShareAudioV5.Validate for what this
+// owner writes: v3's rule for the base, and a window or an app only with the
+// application scope, never both, each a valid label.
+function shareAudioV5Problem(c: VoiceControlSetShareAudioV5): string | null {
+  const { window, app, ...base } = c;
+  if (base.capturing && base.scope === APPLICATION_SCOPE) {
+    if (base.application_name === undefined || !validApplicationName(base.application_name)) return 'set_share_audio needs an application_name of printable ASCII';
+  } else {
+    const v3 = shareAudioCommandProblem({ ...base, schema: SCHEMA_V3 } as VoiceControlSetShareAudioV3);
+    if (v3 !== null) return v3;
+  }
+  if (window !== undefined || app !== undefined) {
+    if (base.scope !== APPLICATION_SCOPE) return 'set_share_audio window and app go with the application scope only';
+    if (window !== undefined && app !== undefined) return 'set_share_audio carries a window or an app, not both';
+    if (window !== undefined && !validShareAudioWindow(window)) return 'set_share_audio window is not a title';
+    if (app !== undefined && !validShareAudioApp(app)) return 'set_share_audio app is not a name';
+  }
+  return checked(voiceControlSetShareAudioV5, c);
 }
 
 // validApplicationName is the rule of set_share_audio's application_name: 1 to
@@ -1078,8 +1235,8 @@ export function validApplicationName(name: string): boolean {
 
 function shareAudioCommandProblem(c: VoiceControlSetShareAudioV3): string | null {
   if (c.capturing) {
-    // Never the application scope: this owner asks for everything but the
-    // call, and the page cannot ask for anything else.
+    // Never the application scope in v3 and v4: they cannot name the
+    // application, so it would be nothing (v5 names it: shareAudioV5Problem).
     if (c.scope !== LINUX_SHARE_AUDIO_SCOPE) return 'set_share_audio capturing needs the system_excluding_call scope';
     if (c.application_name === undefined || !validApplicationName(c.application_name)) return 'set_share_audio needs an application_name of printable ASCII';
   } else if (c.scope !== undefined || c.application_name !== undefined) {
@@ -1090,6 +1247,27 @@ function shareAudioCommandProblem(c: VoiceControlSetShareAudioV3): string | null
 
 function commandProblem(c: Command): string | null {
   if (!validId(c.id)) return 'id out of range';
+  if (c.schema === SCHEMA_V5) {
+    if (c.kind === 'set_share_audio') return shareAudioV5Problem(c as VoiceControlSetShareAudioV5);
+    if (c.kind !== 'start') return commandProblem({ ...c, schema: SCHEMA_V3 } as Command);
+    // v5 starts as v4 does: a channel or a call, never both.
+    const start = { ...c, schema: SCHEMA_V4 } as VoiceControlStartV4;
+    if (start.channel !== undefined) {
+      if (start.call !== undefined || !validChannel(start.channel)) return 'invalid channel destination';
+      if (!validServer(start.server)) return 'the server address is not one a start may carry';
+      if (!validId(start.principal_id)) return 'principal_id must be positive';
+      return checked(voiceControlStartV4, start);
+    }
+    return commandProblem(start);
+  }
+  if (c.schema === SCHEMA_V4) {
+    if (c.kind !== 'start') return commandProblem({ ...c, schema: SCHEMA_V3 } as Command);
+    const start = c as VoiceControlStartV4;
+    if (!validServer(start.server)) return 'the server address is not one a start may carry';
+    if (start.call === undefined || !validCallId(start.call) || start.channel !== undefined) return 'invalid call destination';
+    if (!validId(start.principal_id)) return 'principal_id must be positive';
+    return checked(voiceControlStartV4, start);
+  }
   const v2 = c.schema === SCHEMA_V2;
   const v3 = c.schema === SCHEMA_V3;
   // The generated kind field is the whole vocabulary, so it does not narrow
@@ -1245,7 +1423,7 @@ export class Tracker {
   read(line: Buffer | 'too_long'): TrackResult {
     if (line === 'too_long') return { ok: false, detail: 'too_long' };
     const started = this.hello !== null;
-    const parsed = started && this.version === SCHEMA_V3 ? parseEventV3(line) : started && this.version === SCHEMA_V2 ? parseEventV2(line) : parseEventV1(line);
+    const parsed = started && (this.version === SCHEMA_V3 || this.version === SCHEMA_V4 || this.version === SCHEMA_V5) ? parseEventV3(line, this.version) : started && this.version === SCHEMA_V2 ? parseEventV2(line) : parseEventV1(line);
     if (!parsed.ok) return { ok: false, detail: parsed.code };
     const ev = parsed.event;
     if (this.final) return { ok: false, detail: 'an event after the final state' };

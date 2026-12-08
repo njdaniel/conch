@@ -1,0 +1,12 @@
+{
+  "type": "release-evidence",
+  "version": 1,
+  "kind": "migration",
+  "tag": "v0.1.0-alpha.30",
+  "candidate_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+  "prev": "2222222222222222222222222222222222222222222222222222222222222222",
+  "migration": {
+    "previous_tag": "v0.1.0-alpha.29",
+    "result": "schema-unchanged"
+  }
+}

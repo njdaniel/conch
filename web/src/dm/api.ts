@@ -11,6 +11,7 @@
 import { dmRequest, dmTransport, type DmCall } from '../api';
 import { platform } from '../platform';
 import { withRequestDeadline } from '../requestDeadline';
+import { personHub } from '../state/personHub';
 import {
   dmConversationV1,
   dmFileV1,
@@ -60,6 +61,7 @@ export type DmFailure =
   | 'own_sign_in_required' // an act-as credential
   | 'forbidden' // a route-level 403 outside the DM contact policy
   | 'rate_limited'
+  | 'not_sent' // the request never went out (the caller gave up, or the sign-in changed while it waited)
   | 'refused'; // anything else the server said no to
 
 export type DmResult<T> =
@@ -158,6 +160,7 @@ async function readResult<T>(request: DmCall, check: Validator<T>, signal: Abort
 }
 
 async function settled<T>(reply: Awaited<ReturnType<typeof dmTransport.write>>, check: Validator<unknown> | null, value: (parsed: unknown) => T): Promise<DmResult<T>> {
+  if (reply.kind === 'unsent') return { ok: false, failure: 'not_sent' };
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
   if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
   const res = reply.res;
@@ -255,6 +258,10 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
     ...(nativeSave === undefined ? {} : {
       // The native service owns its file requests and waits for a save dialog.
       saveFile: (conversation: number, file: number) => withAccess<null>(async () => {
+        // Its file requests are the native service's; the wait for a credential
+        // replacement and the check of the sign-in are done here, before them.
+        const go = await dmTransport.ready(new AbortController().signal);
+        if (go !== 'ready') return { ok: false, failure: go === 'unauthorized' ? 'unauthorized' : 'network' };
         const outcome = await nativeSave({ conversation, file });
         if (outcome === 'unauthorized' || outcome === 'forbidden') return { ok: false, failure: outcome };
         if (outcome === 'failed') return { ok: false, failure: 'refused' };
@@ -269,12 +276,54 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
       const request: DMPreferencesV1 = { accept };
       return write(call('putDmPreferences'), request, dmPreferencesV1, (parsed) => parsed as DMPreferencesV1);
     },
-    // Refresh the inbox snapshot and open conversation's changes while visible.
+    // The per-person stream (state/personHub.ts), shared with calls, carries
+    // the inbox's and the open transcript's updates as they happen. Polling is
+    // only the fallback for while that stream is not connected; the snapshot
+    // that follows a reconnect resyncs unread counts and history.
     live: (listener) => {
+      let connected = false;
+      const stream = personHub.subscribe({
+        receive: (event) => {
+          if ('open' in event) {
+            connected = true;
+            return;
+          }
+          if ('frame' in event) {
+            const { frame } = event;
+            switch (frame.kind) {
+              case 'snapshot':
+                connected = true;
+                listener({ type: 'snapshot', snapshot: frame.snapshot });
+                return;
+              case 'dm_message':
+                listener({ type: 'message', message: frame.message });
+                return;
+              case 'dm_message_edited':
+                listener({ type: 'edited', frame: frame.edited });
+                return;
+              case 'dm_message_removed':
+                listener({ type: 'removed', frame: frame.removed });
+                return;
+              case 'dm_changed':
+                listener({ type: 'changed', conversation: frame.changed.conversation_id });
+                return;
+              default:
+                return;
+            }
+          }
+          // connecting, disconnected and access lost: not connected until the
+          // socket opens again, so the poll below covers the gap.
+          if (connected) listener({ type: 'lost' });
+          connected = false;
+        },
+      });
       const timer = window.setInterval(() => {
-        if (document.visibilityState === 'visible') listener({ type: 'poll' });
+        if (!connected && document.visibilityState === 'visible') listener({ type: 'poll' });
       }, 15_000);
-      return () => { window.clearInterval(timer); };
+      return () => {
+        window.clearInterval(timer);
+        stream();
+      };
     },
   };
 }

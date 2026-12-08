@@ -39,7 +39,9 @@ import (
 // declined, or the caller gave up), PrivateCallStateV1 (the attempt changed:
 // both people's sockets for an attempt that rang, subject to current access)
 // and, on every (re)connect, a PrivateCallSnapshotV1 right after the DM
-// snapshot.
+// snapshot. A PrivateCallSnapshotV1 can also arrive mid-stream: when a change
+// in directory visibility moves whether the person sees a call (theirs or
+// their peer's), the server sends a fresh one, with no call revision behind it.
 //
 // What no client-visible shape carries: a LiveKit room name, a token, or a
 // URL. They exist in PrivateCallSessionV1 alone, the grant answer to the
@@ -820,6 +822,8 @@ func (f PrivateCallStateV1) Validate() error {
 // PrivateCallSnapshotV1 is the reconnect snapshot: the body of GET
 // /v1/calls/current and the first call frame on every (re)connect of the
 // per-person events stream, right after the DM snapshot (DMSnapshotV1). It
+// is also sent mid-stream when a directory-visibility change alters whether
+// the reader sees a call; a client treats it exactly as on connect. It
 // is a document of its own and DMSnapshotV1 is unchanged: a call has a
 // revision, not a message high-water, and a client that reads only DMs
 // skips it.

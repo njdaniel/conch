@@ -1,0 +1,60 @@
+# The flake quarantine list (issue #2367; flake policy in
+# docs/design/release-engineering/00-design.md §3.3).
+#
+# A re-run that passes means a `Flake:` issue the same day. A second sighting
+# of the same flake puts the test here: the gating CI jobs then skip it, and
+# the nightly workflow .github/workflows/quarantine.yml reports each listed
+# test's result after attempting to run it. An entry older than 14
+# days blocks the next release unless it carries a waiver naming Nick, and an
+# entry whose issue is closed fails `make check`: fix the test, then remove
+# its entry in the same PR that closes the issue.
+# scripts/quarantine-check.sh enforces both (in `make check`).
+#
+# Fields, one entry per test:
+#   test    the test's stable id:
+#             go          the top-level test name: TestHubFanout
+#                         (every package's test of that name is skipped)
+#             vitest      the file, then the describe and test names, joined
+#                         by " > ": web/src/chat/list.test.tsx > list > scrolls
+#                         (file and name must both match)
+#             desktop-vitest
+#                         the same form under desktop/tests/unit or desktop/tests/e2e:
+#                         desktop/tests/unit/list.test.ts > list > scrolls
+#                         (file and name must both match a Vitest test. The nightly
+#                         run covers unit entries and fails if any e2e entry is
+#                         listed, reporting it as not run. Desktop-voice-check
+#                         reports e2e skips.)
+#             playwright  the spec file, then each describe title and the test
+#                         title, joined by " > ", as `playwright test --list`
+#                         shows them: web/e2e/chat.spec.ts > chat > sends a message
+#                         (each title matched whole; option tags are allowed
+#                         around them, so a title must not differ from a listed
+#                         one only by trailing @words written into it)
+#   suite   go, vitest, desktop-vitest or playwright
+#   issue   the open issue tracking the flake (a number)
+#   since   the day it was quarantined, YYYY-MM-DD (UTC)
+#   waiver  optional, "who: why"; only "Nick: <reason>" lifts the 14-day limit
+#
+# Only this subset of YAML is read (scripts/quarantine.sh): the line
+# `quarantine:`, then for each entry a line `  - test: ...` and indented
+# `key: value` lines. A value may be wrapped in double quotes, and holds no
+# tab and no double quote of its own. An empty list is `quarantine: []`.
+#
+# Example (commented out):
+#
+# quarantine:
+#   - test: "web/e2e/voice.spec.ts > voice > reconnects after a drop"
+#     suite: playwright
+#     issue: 2400
+#     since: 2026-12-01
+#     waiver: "Nick: LiveKit upstream fix lands in 1.9; review 2026-12-20"
+
+quarantine:
+  - test: "web/e2e/88-voice-strip-stable.spec.ts > the voice strip > P2202 the controls do not move after joining at 360×740 phone, joining two people with names of 18 and 21 characters"
+    suite: playwright
+    issue: 2512
+    since: 2026-12-07
+  - test: "web/e2e/88-voice-strip-stable.spec.ts > the roster chips > P2211 a fourth person joining and leaving moves no control at 360×740 phone"
+    suite: playwright
+    issue: 2512
+    since: 2026-12-07

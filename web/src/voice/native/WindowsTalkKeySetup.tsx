@@ -43,7 +43,9 @@ export function WindowsTalkKeySetup({ source, binding = 'talk', onSaved, onDetac
       (saving ? headingElement.current : closeButton.current)?.focus();
     }
   }, [canTest, testFocused, saving]);
-  useEffect(() => {
+  // Reset during the commit. A passive effect can run after a click on the
+  // newly visible controls and cancel the capture or test it just started.
+  useLayoutEffect(() => {
     setCapturing(false);
     setTesting(false);
   }, [view.generation, view.channel, view.status]);

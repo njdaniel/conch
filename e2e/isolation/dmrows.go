@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -68,7 +69,7 @@ func dmPersonRESTRows() []row {
 		rows = append(rows, row{route: r.route, what: r.what, pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
 			probe: func(w *world, s subject) probe { return r.probe(dmMessagesPath(s.id), w.a.dmMessageID) }})
 	}
-	return rows
+	return append(rows, dmFileRows()...)
 }
 
 // dmMatrixRows adds the administrative gates and member-only comparisons.
@@ -99,12 +100,33 @@ func dmMatrixRows() []row {
 			pick: aDMMessage, want: answer{http.StatusBadRequest, "invalid_request"}, withoutPassword: personNotOwn,
 			probe: func(w *world, s subject) probe { return get(dmMessagesPath(w.b.dmID) + "?" + cursor.query + id(s.id)) }})
 	}
+	rows = append(rows, row{route: "POST /v1/dms/{conversation}/files", what: "uploads a picture to B's own conversation",
+		own: true, withoutPassword: personNotOwn, inspect: checkDMUpload,
+		probe: func(w *world, _ subject) probe {
+			return probe{method: http.MethodPost, path: dmFilesPath(w.b.dmID) + "?filename=b.png", raw: []byte("B's picture"), contentType: "image/png"}
+		}})
 	rows = append(rows, row{route: "POST /v1/dms/{conversation}/messages", what: "sends the first message in B's conversation",
 		own: true, withoutPassword: personNotOwn, inspect: checkDMFirstSend,
 		probe: func(w *world, _ subject) probe {
 			return post(dmMessagesPath(w.b.dmID), schema.PostDMMessageRequestV1{Body: "B's first direct message", ClientNonce: "isolation-first"})
 		}})
 	return rows
+}
+
+func checkDMUpload(w *world, _ api, body []byte) error {
+	var file schema.DMFileV1
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&file); err != nil {
+		return err
+	}
+	if err := file.Validate(); err != nil {
+		return err
+	}
+	if file.ConversationID != w.b.dmID || file.UploaderID != w.prober.id || file.ID <= 0 {
+		return fmt.Errorf("the upload to B's conversation returned %+v", file)
+	}
+	return nil
 }
 
 func checkDMFirstSend(w *world, _ api, body []byte) error {
@@ -165,9 +187,22 @@ func aDMMessage(w *world) subject {
 }
 
 func (w *world) seedDMMessage(ann *member) error {
+	// Ann attaches one picture to the fixture message and leaves a second
+	// upload pending: the two states a DM file has.
+	attached, err := w.uploadDMFile(ann, w.a.dmID, w.aName("word-dm-file"))
+	if err != nil {
+		return err
+	}
+	pending, err := w.uploadDMFile(ann, w.a.dmID, w.aName("word-dm-pending"))
+	if err != nil {
+		return err
+	}
+	w.a.dmFileID, w.a.dmPendingFileID = attached.ID, pending.ID
+	w.marks.id(dmFileKind(w.a.dmID), "A's direct message file", attached.ID)
+	w.marks.id(dmFileKind(w.a.dmID), "A's pending direct message file", pending.ID)
 	body := w.aName("word-dm")
 	var sent schema.PostDMMessageResponseV1
-	if err := ann.api.call(http.MethodPost, dmMessagesPath(w.a.dmID), schema.PostDMMessageRequestV1{Body: body, ClientNonce: "isolation-fixture"}, &sent); err != nil {
+	if err := ann.api.call(http.MethodPost, dmMessagesPath(w.a.dmID), schema.PostDMMessageRequestV1{Body: body, ClientNonce: "isolation-fixture", FileIDs: []int64{attached.ID}}, &sent); err != nil {
 		return fmt.Errorf("ann sends a direct message to abe: %w", err)
 	}
 	if err := sent.Validate(); err != nil {
@@ -178,6 +213,67 @@ func (w *world) seedDMMessage(ann *member) error {
 	w.marks.str("A's direct message", body)
 	return nil
 }
+
+// uploadDMFile has m upload content as a picture to a conversation. The text
+// is one of A's, so a response that carries the file's bytes is a leak.
+func (w *world) uploadDMFile(m *member, conversation int64, content string) (schema.DMFileV1, error) {
+	var file schema.DMFileV1
+	status, data, err := m.api.send(http.MethodPost, dmFilesPath(conversation)+"?filename="+content+".png", "image/png", []byte(content))
+	if err != nil {
+		return file, err
+	}
+	if status != http.StatusCreated {
+		return file, fmt.Errorf("%s uploads to conversation %d: %d %s", m.name, conversation, status, data)
+	}
+	if err := json.Unmarshal(data, &file); err != nil {
+		return file, err
+	}
+	if err := file.Validate(); err != nil {
+		return file, err
+	}
+	w.marks.str("A's direct message file name", content)
+	return file, nil
+}
+
+func dmFilesPath(conversation int64) string { return "/v1/dms/" + id(conversation) + "/files" }
+
+// dmFileRoutes are the DM file routes (#2023), each tried against A's
+// conversation and files: the upload, the metadata and the bytes. A file's id
+// is a number within its conversation, so a row also tries A's file numbers
+// in B's own conversation, where they name nothing.
+func dmFileRows() []row {
+	var rows []row
+	upload := func(conversation int64) probe {
+		return probe{method: http.MethodPost, path: dmFilesPath(conversation) + "?filename=x.png", raw: []byte("x"), contentType: "image/png"}
+	}
+	rows = append(rows, row{route: "POST /v1/dms/{conversation}/files", what: "uploads to A's conversation", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+		probe: func(_ *world, s subject) probe { return upload(s.id) }})
+	for _, r := range []struct{ suffix, what string }{{"", "reads the metadata of"}, {"/content", "downloads"}} {
+		route := "GET /v1/dms/{conversation}/files/{file}" + r.suffix
+		for _, f := range []struct {
+			name string
+			file func(w *world) int64
+		}{
+			{"A's attached file", func(w *world) int64 { return w.a.dmFileID }},
+			{"A's pending file", func(w *world) int64 { return w.a.dmPendingFileID }},
+		} {
+			rows = append(rows,
+				row{route: route, what: r.what + " " + f.name + " in A's conversation", pick: aConversation, want: dmNotFound, withoutPassword: personNotOwn,
+					probe: func(w *world, s subject) probe { return get(dmFilesPath(s.id) + "/" + id(f.file(w)) + r.suffix) }},
+				row{route: route, what: r.what + " " + f.name + "'s number in B's own conversation", pick: aDMFile, want: dmNotFound, withoutPassword: personNotOwn,
+					probe: func(w *world, s subject) probe { return get(dmFilesPath(w.b.dmID) + "/" + id(s.id) + r.suffix) }})
+		}
+	}
+	return rows
+}
+
+func dmFileKind(conversationID int64) string {
+	return fmt.Sprintf("dm_file in conversation %d", conversationID)
+}
+
+// aDMFile is A's attached file; the subject is the number alone, which names
+// nothing in any other conversation.
+func aDMFile(w *world) subject { return subject{kind: dmFileKind(w.a.dmID), id: w.a.dmFileID} }
 
 // The DM routes (issue #2019) refuse an agent first, with the same audited
 // reason as the person stream (#2098). No id it names is looked up.
@@ -240,22 +336,62 @@ func (w *world) checkDMParticipantRefused(m *member, want answer) error {
 	return err
 }
 
-// liveDMSignIn checks a self-issued sign-in can read Ann's fixture before it
-// is revoked. The act-as credential cannot read even on that same account.
+// liveDMSignIn checks a self-issued sign-in can read Ann's fixture. The act-as
+// credential cannot read even on that same account. The self-made credential
+// keeps the fixture and Ann's call history after renewal. A separate,
+// undoctored sign-in is returned to carry the revocation proof.
 func (w *world) liveDMSignIn(ann *member) (*member, error) {
 	session, err := w.signIn(w.newcomer("Ann's DM sign-in"), ann.name, ann.id, joinPassword)
 	if err != nil {
 		return nil, err
 	}
 	w.registerMember(session)
-	var history schema.ListDMMessagesResponseV1
-	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID)+"?order=asc&limit=1", nil, &history); err != nil {
+	if err := w.checkDMFixture(session); err != nil {
 		return nil, err
 	}
-	if len(history.Messages) != 1 || history.Messages[0].ID != w.a.dmMessageID || history.Messages[0].Body != w.aName("word-dm") {
-		return nil, fmt.Errorf("the live sign-in of Ann did not read the fixture message in her conversation")
+	callsBefore, err := w.ownCallHistory(session)
+	if err != nil {
+		return nil, fmt.Errorf("the self-made sign-in before renewal: %w", err)
 	}
-	return session, nil
+	// Password sign-ins are renewable, and public issuance cannot make a
+	// self-made fixed-expiry credential. Clear only renew_ms on this real
+	// sign-in, leaving its bearer, id, expiry and self-made provenance intact.
+	if err := w.underDB("UPDATE credentials SET renew_ms = NULL WHERE id = ?", session.credID); err != nil {
+		return nil, fmt.Errorf("make Ann's self-made sign-in fixed-expiry: %w", err)
+	}
+	if err := w.renewCredential(session, session.expiresAt.Time().Add(time.Hour)); err != nil {
+		return nil, fmt.Errorf("renew Ann's self-made sign-in: %w", err)
+	}
+	if err := w.checkDMFixture(session); err != nil {
+		return nil, fmt.Errorf("the renewed self-made sign-in: %w", err)
+	}
+	callsAfter, err := w.ownCallHistory(session)
+	if err != nil {
+		return nil, fmt.Errorf("the renewed self-made sign-in: %w", err)
+	}
+	if !bytes.Equal(callsAfter, callsBefore) {
+		return nil, fmt.Errorf("the call history changed when Ann's self-made credential was renewed")
+	}
+	proof, err := w.signIn(w.newcomer("Ann's DM revocation sign-in"), ann.name, ann.id, joinPassword)
+	if err != nil {
+		return nil, err
+	}
+	w.registerMember(proof)
+	if err := w.checkDMFixture(proof); err != nil {
+		return nil, fmt.Errorf("the separate DM revocation sign-in: %w", err)
+	}
+	return proof, nil
+}
+
+func (w *world) checkDMFixture(session *member) error {
+	var history schema.ListDMMessagesResponseV1
+	if err := session.api.call(http.MethodGet, dmMessagesPath(w.a.dmID)+"?order=asc&limit=1", nil, &history); err != nil {
+		return err
+	}
+	if len(history.Messages) != 1 || history.Messages[0].ID != w.a.dmMessageID || history.Messages[0].Body != w.aName("word-dm") {
+		return fmt.Errorf("the live sign-in of Ann did not read the fixture message in her conversation")
+	}
+	return nil
 }
 
 // checkDMOpen is the open row's own check: the answer is a valid response, the

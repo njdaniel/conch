@@ -21,10 +21,11 @@ import (
 // invites; their confinement is what the guests' phase checks. So the
 // visits and the guest invites are made here, in the running server's
 // database beside it, as the entry routes made them before (a host command
-// beside the server is the precedent: hostCommand). It is the one thing this
-// check does other than through the public API; everything the guests then
-// do, and everything done to them, goes through it, and the entry routes are
-// tried as refusals (gates.go, the newcomers' rows).
+// beside the server is the precedent: hostCommand). Those guest fixtures and
+// the DM renewal fixture's conversion of a real password sign-in to fixed expiry
+// (dmrows.go) are the only things this check does other than through the public
+// API; everything the guests then do, and everything done to them, goes through
+// it, and the entry routes are tried as refusals (gates.go, the newcomers' rows).
 
 // underStore runs fn on the running server's store, opened beside it.
 func (w *world) underStore(fn func(ctx context.Context, st *store.Store) error) error {

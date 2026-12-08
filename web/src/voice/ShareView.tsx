@@ -1,15 +1,18 @@
 // The watch view (issue #444; multi-share voice-multi-share.md §7.1, issue
 // #1509): one watched stream, with its sound on a volume and a mute of its own,
 // apart from voice and every other watched stream. It is open only while this
-// page watches that stream. An unfocused stream is held to the lowest layer;
-// the focused one may take the top layer, which the SDK sizes to this view
+// page watches that stream. An unfocused stream is held to 720p, the layer
+// above the preview layer (#2556), or to its lowest where it has none; the
+// focused one may take the top layer, which the SDK sizes to this view
 // (adaptive stream), so a phone gets a smaller layer than a full-screen
 // desktop, and a closed view gets none (voice-multi-share.md §8). It asks for
 // no device.
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type PointerEvent } from 'react';
 import { Glyph } from '../Icons';
+import { usePhone } from '../phone';
 import { platform } from '../platform';
 import { fullscreenVideo } from './fullscreen';
+import { LiveBadge, LivePublisher } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { ShareSurface, VoiceClient, VoiceState } from './connection';
 import { askedText, nextShortfall, noShortfall, shareReadout, type ShortfallState } from './sdk';
@@ -136,12 +139,14 @@ export function ShareCaptureWarning({ stalled, client }: {
 
 // ShareView plays one watched publisher's screen and sound with independent
 // controls and an optional focus action (voice-multi-share.md §7.1, #1509).
-// Compact changes only its presentation and controls, never its attachment or
-// subscription. It carries the layout toggle only when given one: on a closed
-// stage with no call header (CallView says where; issue #1498). Reconnecting:
+// Compact keeps the LIVE badge in the thumbnail row in place of the full
+// title. It leaves the player attached and subscribed. The view carries the
+// layout toggle only when given one: on a closed stage with no call header
+// (CallView says where; issue #1498). Reconnecting:
 // the stream went with a renewed room and the client waits for it; the view
 // stays, with its video element, which the next room plays into again, so a
-// picture popped out stays out (#1839).
+// picture popped out stays out (#1839). Given watching, its title marks it as
+// the stream being watched, beside the stream tiles' previews (#2556).
 export function ShareView({
   client,
   state,
@@ -155,6 +160,7 @@ export function ShareView({
   compact = false,
   onToggleLayout,
   reconnecting = false,
+  watching = false,
 }: {
   readonly client: ShareViewClient;
   readonly state: VoiceState;
@@ -173,7 +179,11 @@ export function ShareView({
   readonly compact?: boolean;
   readonly onToggleLayout?: () => void;
   readonly reconnecting?: boolean;
+  // Whether to mark the tile as the one watched (the call view's stream
+  // tiles, issue #2556); the desktop strip has no previews beside it.
+  readonly watching?: boolean;
 }) {
+  const browserPhone = usePhone() && platform.services.browserVoice;
   const box = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const sound = useRef<HTMLAudioElement>(null);
@@ -337,12 +347,29 @@ export function ShareView({
   ) : null;
 
   return (
-    <section aria-label="Shared screen" className={`share-view${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
-      <p className="share-title">
-        <Glyph name="screen" />
-        {name} · {reconnecting ? 'Reconnecting' : 'LIVE'}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}
-        <ShareReadout client={client} direction="received" principal={principal} />
-      </p>
+    <section aria-label="Shared screen" className={`share-view${browserPhone ? ' watched-share' : ''}${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
+      {compact ? !reconnecting && <LiveBadge /> : browserPhone ? (
+        <p className="share-title">
+          <Glyph name="screen" />
+          <span className="share-words">
+            <span className="share-identity">
+              {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
+              {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
+            </span>
+            <span className="share-details">
+              {quality === null || quality === undefined ? null : <span className="share-declared-quality">{quality}</span>}
+              {audio && quality !== null && quality !== undefined ? <span className="share-detail-separator" aria-hidden> · </span> : null}
+              {audio ? <span className="share-sound">with sound</span> : null}
+            </span>
+          </span>
+        </p>
+      ) : (
+        <p className="share-title">
+          <Glyph name="screen" />
+          <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{watching && !reconnecting ? <> <span className="watching-badge">Watching</span></> : null}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
+          <ShareReadout client={client} direction="received" principal={principal} />
+        </p>
+      )}
       <div ref={box} className="share-frame">
         <video ref={video} aria-label={`${name}'s screen`} playsInline autoPlay muted />
         {tracks.video ? null : <p className="hint">{reconnecting ? 'Waiting for the stream to come back' : 'Waiting for the picture'}</p>}
@@ -439,10 +466,10 @@ export function surfaceWords(surface: ShareSurface | null): string | null {
 // is never played back) and with no subscription or upload of its own; the
 // client follows it through the capture's stopping or replacing, so no frame is
 // left after Stop sharing. The title names the kind of surface shared. Hide
-// preview collapses the tile to the title and Stop sharing. None of a watched
-// share's controls (mute, volume, full screen, pop out) applies to one's own
-// share, so none wakes or fades. The tile is the container its toggle is sized
-// by: icon alone when it is narrow (CSS).
+// preview collapses the tile to the title (LIVE in compact) and controls.
+// None of a watched share's controls (mute, volume, full screen, pop out)
+// applies to one's own share, so none wakes or fades. The tile is the
+// container its toggle is sized by: icon alone when it is narrow (CSS).
 export function SelfShareView({ client, quality, compact = false }: {
   readonly client: SelfShareClient;
   // In the compact strip the toggle is an icon (its name is the same, its
@@ -461,13 +488,15 @@ export function SelfShareView({ client, quality, compact = false }: {
   }, [client, hidden]);
   const label = hidden ? 'Show preview' : 'Hide preview';
   const surface = surfaceWords(client.shareSurface());
-  const words = `You · LIVE${surface === null ? '' : ` · ${surface}`}${quality === null || quality === undefined ? '' : ` · ${quality}`}`;
+  const details = `${surface === null ? '' : ` · ${surface}`}${quality === null || quality === undefined ? '' : ` · ${quality}`}`;
   return (
     <section aria-label="Your stream" className={`share-view own${hidden ? '' : ' self'}`}>
-      <p className="share-title">
-        <Glyph name="screen" />
-        <span className="share-words" title={words}>{words}</span>
-      </p>
+      {compact ? <LiveBadge /> : (
+        <p className="share-title">
+          <Glyph name="screen" />
+          <span className="share-words" title={`You · LIVE${details}`}><LivePublisher name="You" />{details}</span>
+        </p>
+      )}
       {hidden ? null : (
         <div className="share-frame">
           <video ref={video} aria-label="Preview of your screen" playsInline autoPlay muted />

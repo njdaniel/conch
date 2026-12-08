@@ -61,6 +61,7 @@ type TSConstant struct {
 // another version than the server validates against without
 // scripts/schema-ts-check.sh noticing.
 var TSConstants = []TSConstant{
+	{Name: "MAX_RECOVERY_INSTRUCTIONS_BYTES", Value: MaxRecoveryInstructionsBytes},
 	{Name: "EMOJI_VERSION", Value: EmojiVersion},
 	{Name: "MAX_REACTION_KEY_BYTES", Value: MaxReactionKeyBytes},
 	{Name: "MAX_REACTION_KEY_CODE_POINTS", Value: MaxReactionKeyCodePoints},
@@ -89,6 +90,9 @@ var TSConstants = []TSConstant{
 	{Name: "VOICE_CONTROL_MAX_SERVER_BYTES", Value: VoiceControlMaxServerBytes},
 	{Name: "VOICE_CONTROL_MAX_CHANNEL_BYTES", Value: VoiceControlMaxChannelBytes},
 	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_STREAMS", Value: VoiceControlMaxShareAudioStreams},
+	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES", Value: VoiceControlMaxShareAudioWindowBytes},
+	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES", Value: VoiceControlMaxShareAudioAppBytes},
+	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_APPS", Value: VoiceControlMaxShareAudioApps},
 	{Name: "VOICE_CONTROL_MAX_SHARE_AUDIO_LABEL_BYTES", Value: VoiceControlMaxShareAudioLabelBytes},
 	{Name: "VOICE_CONTROL_MAX_RETRY_IN_MS", Value: VoiceControlMaxRetryInMS},
 	{Name: "VOICE_CONTROL_V4_MIN_LEVEL_DB", Value: VoiceControlV4MinLevelDB},
@@ -151,6 +155,15 @@ var TSConstants = []TSConstant{
 	{Name: "MAX_PRIVATE_CALL_ID_BYTES", Value: MaxPrivateCallIDBytes},
 	{Name: "MAX_PRIVATE_CALL_ACTION_ID_BYTES", Value: MaxPrivateCallActionIDBytes},
 	{Name: "MAX_PRIVATE_CALL_HISTORY_PAGE", Value: MaxPrivateCallHistoryPage},
+
+	// Avatars (issue #974, docs/design/avatars.md): the page refuses an
+	// upload the server would refuse, before the round trip, and knows the
+	// size and type of what it fetches.
+	{Name: "MAX_AVATAR_UPLOAD_BYTES", Value: MaxAvatarUploadBytes},
+	{Name: "MAX_AVATAR_SOURCE_AXIS", Value: MaxAvatarSourceAxis},
+	{Name: "MAX_AVATAR_SOURCE_PIXELS", Value: MaxAvatarSourcePixels},
+	{Name: "AVATAR_SIZE", Value: AvatarSize},
+	{Name: "AVATAR_MEDIA_TYPE", Value: AvatarMediaType},
 }
 
 // TSTypes is every struct the web client reads or sends, and the refusal
@@ -349,6 +362,12 @@ var TSTypes = []TSType{
 	{Value: VoiceControlLevelsV4{}, Schema: VoiceControlSchemaV4},
 	{Value: VoiceControlGateEventV4{}, Schema: VoiceControlSchemaV4},
 	{Value: VoiceControlCallQualityV4{}, Schema: VoiceControlSchemaV4},
+	// v5 (issue #2557, docs/design/linux-share-audio.md §19): v4 with the
+	// share's sound matched to the picked window or chosen by the person.
+	// Every other v5 message is v4's under v5's name. Its fixtures are in
+	// testdata/voice-control-v5/.
+	{Value: VoiceControlSetShareAudioV5{}, Schema: VoiceControlSchemaV5},
+	{Value: VoiceControlStateV5{}, Schema: VoiceControlSchemaV5},
 	{Value: VoiceControlPipeAttachedV1{}, Schema: VoiceControlPipeSchemaV1},
 	// The device list `conch-voice devices --json` writes (issue #1378, D3-7
 	// of #771): the desktop owner reads it from a one-shot run. Its fixtures
@@ -402,6 +421,7 @@ var TSTypes = []TSType{
 	{Value: CreatePrincipalRequest{}, Family: "create-principal-request-v0"},
 	{Value: CreatePrincipalResponse{}, Family: "create-principal-response-v0"},
 	{Value: CreateCredentialRequestV1{}, Family: "create-credential-request-v1"},
+	{Value: RenewCredentialRequestV1{}, Family: "renew-credential-request-v1"},
 	{Value: CreateCredentialResponseV1{}, Family: "create-credential-response-v1"},
 	// Binding a hook to a person (POST /v1/hooks), which the console's member
 	// menu does as acting as that person (issue #1020).
@@ -412,6 +432,7 @@ var TSTypes = []TSType{
 	{Value: RenamePrincipalResponseV1{}, Family: "rename-principal-response-v1"},
 	// Operator administration of principals (issue #445): the list, and
 	// hiding one or many.
+	{Value: UploadStorageV1{}},
 	{Value: PrincipalAdminV1{}, Family: "principal-admin-v1"},
 	{Value: ListPrincipalsResponseV1{}, Family: "list-principals-response-v1"},
 	{Value: HidePrincipalResponseV1{}, Family: "hide-principal-response-v1"},
@@ -471,6 +492,16 @@ var TSTypes = []TSType{
 	// Account notices (issue #2042): the member's own, dismissible.
 	{Value: AccountNoticeV1{}, Family: "account-notice-v1"},
 	{Value: ListAccountNoticesResponseV1{}, Family: "list-account-notices-response-v1"},
+	{Value: RequestPasswordRecoveryV1{}, Family: "request-password-recovery-v1"},
+	{Value: RequestPasswordRecoveryResponseV1{}, Family: "request-password-recovery-response-v1"},
+	{Value: RecoveryInstructionsV1{}, Family: "recovery-instructions-v1"},
+	{Value: PutRecoveryInstructionsRequestV1{}, Family: "put-recovery-instructions-request-v1"},
+	{Value: RecoveryRequestV1{}, Family: "recovery-request-v1"},
+	{Value: RecoveryResetHandoffV1{}, Family: "recovery-reset-handoff-v1"},
+	{Value: RecoveryCodeSetV1{}, Family: "recovery-code-set-v1"},
+	{Value: RecoveryCodeStatusV1{}, Family: "recovery-code-status-v1"},
+	{Value: RedeemRecoveryCodeRequestV1{}, Family: "redeem-recovery-code-request-v1"},
+	{Value: ListRecoveryRequestsResponseV1{}, Family: "list-recovery-requests-response-v1"},
 
 	// The server's health, which carries its version (the sign-in page shows
 	// it). Not a versioned payload, so it has no fixture family.
@@ -549,6 +580,8 @@ var TSTypes = []TSType{
 	{Value: DirectoryChangedV1{}, Family: "directory-changed-v1", Schema: DirectoryChangedSchemaV1},
 	{Value: ChannelAuthorV1{}, Family: "channel-author-v1"},
 	{Value: ChannelAuthorsResponseV1{}, Family: "channel-authors-response-v1"},
+	// The body of PUT /v1/principals/{id}/avatar (issue #974).
+	{Value: PrincipalAvatarV1{}, Family: "principal-avatar-v1"},
 	// The families are named for the route, PUT /v1/principals/{id}/voice-
 	// permission, not "voice-…": the voice client's test claims every
 	// voice-* fixture, and this switch is administration, not the client's.
@@ -781,6 +814,7 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"ActivityKind":      TSStrict,
 	"ApprovalState":     TSStrict,
 	"ChannelVisibility": TSStrict,
+	"ChannelPosting":    TSStrict,
 	"DMAcceptPolicy":    TSStrict,
 	"DMState":           TSStrict,
 	"DMOrder":           TSStrict,
@@ -868,6 +902,7 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"VoiceControlGateWhyV4":              TSStrict,
 	"VoiceControlShareAudio":             TSStrict,
 	"VoiceControlShareAudioProblem":      TSStrict,
+	"VoiceControlShareAudioSelectionV5":  TSStrict,
 	"VoiceControlShareAudioStreamReason": TSStrict,
 
 	// Phone push and notification preferences (issue #1712). Strict: the

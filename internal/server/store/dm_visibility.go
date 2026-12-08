@@ -508,7 +508,7 @@ func scanDMMessagesTx(ctx context.Context, q execer, rows *sql.Rows, viewer int6
 	if len(rowIDs) == 0 {
 		return msgs, nil
 	}
-	frows, err := q.QueryContext(ctx, `SELECT message_id, id FROM dm_files WHERE message_id IN (?`+strings.Repeat(",?", len(rowIDs)-1)+`)
+	frows, err := q.QueryContext(ctx, `SELECT message_id, sequence FROM dm_files WHERE message_id IN (?`+strings.Repeat(",?", len(rowIDs)-1)+`)
 		ORDER BY message_id, position, id`, rowIDs...)
 	if err != nil {
 		return nil, err
@@ -797,7 +797,7 @@ func dmNonceReplayTx(ctx context.Context, q execer, post DMPost, since time.Time
 	if body != post.Body {
 		return 0, ErrDMNonceConflict
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id FROM dm_files WHERE message_id = ? ORDER BY position, id`, rowID)
+	rows, err := q.QueryContext(ctx, `SELECT sequence FROM dm_files WHERE message_id = ? ORDER BY position, id`, rowID)
 	if err != nil {
 		return 0, fmt.Errorf("store: read original attachments of direct message %d: %w", id, err)
 	}
@@ -871,21 +871,41 @@ func dmMessageAuthorTx(ctx context.Context, q execer, convID, messageID int64) (
 // attached, or named twice. One error for each, so a send never says which.
 var ErrDMFileNotAttachable = errors.New("store: direct message file not attachable")
 
-// dmAttachableTx reports whether file fileID is unattached, in convID and
-// uploaded by author. The caller has run dmViewTx.
-func dmAttachableTx(ctx context.Context, q execer, convID, author, fileID int64) (bool, error) {
-	var ok bool
-	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM dm_files
-		WHERE id = ? AND conversation_id = ? AND uploader_id = ? AND message_id IS NULL)`,
-		fileID, convID, author).Scan(&ok); err != nil {
-		return false, fmt.Errorf("store: read file %d: %w", fileID, err)
+// dmAttachableTx returns the private row id of file fileID (its sequence
+// number in convID) if it is unattached, in convID and uploaded by author, or
+// 0 if not. The caller has run dmViewTx.
+func dmAttachableTx(ctx context.Context, q execer, convID, author, fileID int64) (int64, error) {
+	var rowID int64
+	err := q.QueryRowContext(ctx, `SELECT id FROM dm_files
+		WHERE conversation_id = ? AND sequence = ? AND uploader_id = ? AND message_id IS NULL`,
+		convID, fileID, author).Scan(&rowID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
 	}
-	return ok, nil
+	if err != nil {
+		return 0, fmt.Errorf("store: read file %d: %w", fileID, err)
+	}
+	return rowID, nil
+}
+
+// dmNewestFileIDTx returns the largest file id convID has issued, 0 for none.
+// Attached files are never deleted; a pending upload is, when it expires
+// (migration 61), so the next id is this plus one and repeats only the id of
+// an upload that expired unattached and was never sent to anyone.
+func dmNewestFileIDTx(ctx context.Context, q execer, convID int64) (int64, error) {
+	var newest int64
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(MAX(sequence), 0) FROM dm_files WHERE conversation_id = ?`, convID).Scan(&newest); err != nil {
+		return 0, fmt.Errorf("store: number file in conversation %d: %w", convID, err)
+	}
+	return newest, nil
 }
 
 // DMFile is the metadata of a file of a conversation. The bytes are the blob
 // store's, by SHA256.
 type DMFile struct {
+	// ID is the file's sequence number within ConversationID, as a message's
+	// is: ids of different conversations are unrelated, and the row key under
+	// them is never shown.
 	ID             int64
 	ConversationID int64
 	UploaderID     int64
@@ -896,20 +916,26 @@ type DMFile struct {
 	CreatedAt      time.Time
 }
 
-// dmFileTx reads file fileID for viewer, who must be a participant who may
-// see the conversation (dmViewTx). The file is readable when it is attached
-// to a message that stands, or unattached and viewer uploaded it: a removed
-// message's files go with it, and one participant's upload waiting for a send
-// is not the other's to see. Every other case is ErrDMNotFound.
-func dmFileTx(ctx context.Context, q execer, viewer, fileID int64) (DMFile, error) {
+// dmFileTx reads file fileID of conversation convID for viewer, who must be a
+// participant who may see the conversation (dmViewTx, first: a conversation
+// the viewer cannot see answers the same whatever the file id). The file is
+// readable when it is attached to a message that stands, or unattached and
+// viewer uploaded it: a removed message's files go with it, and one
+// participant's upload waiting for a send is not the other's to see. Every
+// other case is ErrDMNotFound. The id is only meaningful within convID, so a
+// file of another conversation (or any channel file) cannot be named here.
+func dmFileTx(ctx context.Context, q execer, viewer, convID, fileID int64) (DMFile, error) {
+	if _, err := dmViewTx(ctx, q, viewer, convID); err != nil {
+		return DMFile{}, err
+	}
 	var f DMFile
 	var at int64
-	err := q.QueryRowContext(ctx, `SELECT fl.id, fl.conversation_id, fl.uploader_id, fl.filename, fl.media_type, fl.size, fl.sha256, fl.created_at
+	err := q.QueryRowContext(ctx, `SELECT fl.sequence, fl.conversation_id, fl.uploader_id, fl.filename, fl.media_type, fl.size, fl.sha256, fl.created_at
 		FROM dm_files fl
-		WHERE fl.id = ?2 AND (
+		WHERE fl.conversation_id = ?2 AND fl.sequence = ?3 AND (
 			(fl.message_id IS NULL AND fl.uploader_id = ?1)
 			OR (fl.message_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM direct_message_removals r WHERE r.message_id = fl.message_id)))`,
-		viewer, fileID).Scan(&f.ID, &f.ConversationID, &f.UploaderID, &f.Filename, &f.MediaType, &f.Size, &f.SHA256, &at)
+		viewer, convID, fileID).Scan(&f.ID, &f.ConversationID, &f.UploaderID, &f.Filename, &f.MediaType, &f.Size, &f.SHA256, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DMFile{}, ErrDMNotFound
 	}
@@ -917,22 +943,108 @@ func dmFileTx(ctx context.Context, q execer, viewer, fileID int64) (DMFile, erro
 		return DMFile{}, fmt.Errorf("store: read file %d: %w", fileID, err)
 	}
 	f.CreatedAt = time.UnixMilli(at)
-	if _, err := dmViewTx(ctx, q, viewer, f.ConversationID); err != nil {
-		return DMFile{}, err
-	}
 	return f, nil
 }
 
-// DMFileVisibleTo returns the metadata of file fileID if viewer may read it:
-// the one rule for DM files, the conversation's visibility and the file's
-// own (dmFileTx). Anything else is ErrDMNotFound, whether or not the file
-// exists. Agents never read DM files: that is the caller's rule
-// (humansOnlyFiles), and a viewer here is a human who stands.
-func (s *Store) DMFileVisibleTo(ctx context.Context, viewer, fileID int64) (DMFile, error) {
+// DMFileVisibleTo returns the metadata of file fileID of conversation convID
+// if viewer may read it: the one rule for DM files, the conversation's
+// visibility and the file's own (dmFileTx). Anything else is ErrDMNotFound,
+// whether or not the file exists. Reading stays open when the DM switches are
+// off or the pair is blocked (design §3.2: reads are allowed). Agents never
+// read DM files: that is the caller's rule (humansOnlyFiles), and a viewer
+// here is a human who stands.
+func (s *Store) DMFileVisibleTo(ctx context.Context, viewer, convID, fileID int64) (DMFile, error) {
 	var out DMFile
 	err := s.dmReadTx(ctx, func(tx execer) (err error) {
-		out, err = dmFileTx(ctx, tx, viewer, fileID)
+		out, err = dmFileTx(ctx, tx, viewer, convID, fileID)
 		return err
 	})
 	return out, err
+}
+
+// The functions below are the system and owner-only reads of dm_files that
+// the upload quotas and expiry need (#2292, #2323). None returns a file to
+// anyone: they count an uploader's own rows, delete pending rows no message
+// carries, and say whether a blob is still named. They live here because this
+// is the only file that reads DM rows.
+
+// dmPendingUploadsTx is how many DM files uploader holds that no message
+// carries, and their bytes.
+func dmPendingUploadsTx(ctx context.Context, q execer, uploader int64) (count, bytes int64, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(SUM(size), 0) FROM dm_files WHERE uploader_id = ? AND message_id IS NULL`,
+		uploader).Scan(&count, &bytes); err != nil {
+		return 0, 0, fmt.Errorf("store: count pending DM uploads of principal %d: %w", uploader, err)
+	}
+	return count, bytes, nil
+}
+
+// dmTotalUploadBytesTx is how many bytes uploader holds in DM files, attached
+// and pending.
+func dmTotalUploadBytesTx(ctx context.Context, q execer, uploader int64) (bytes int64, err error) {
+	if err := q.QueryRowContext(ctx, `SELECT COALESCE(SUM(size), 0) FROM dm_files WHERE uploader_id = ?`, uploader).Scan(&bytes); err != nil {
+		return 0, fmt.Errorf("store: count DM upload bytes of principal %d: %w", uploader, err)
+	}
+	return bytes, nil
+}
+
+// dmSumUploadBytes adds DM bytes, attached and pending, to the operator's
+// per-account totals.
+func dmSumUploadBytes(ctx context.Context, q execer, ids string, totals map[int64]int64) error {
+	return sumUploadBytes(ctx, q, `SELECT uploader_id, SUM(size) FROM dm_files
+		WHERE uploader_id IN (SELECT value FROM json_each(?)) GROUP BY uploader_id`, ids, totals)
+}
+
+// dmExpirePendingTx deletes the DM files created before cutoffMs that no
+// message carries, audits each one at now, and returns the hashes of their
+// bytes and how many went.
+func dmExpirePendingTx(ctx context.Context, q execer, cutoffMs int64, now time.Time) (hashes []string, rows int64, err error) {
+	type expiredFile struct {
+		conversation, id, size int64
+		sha256                 string
+	}
+	var expired []expiredFile
+	found, err := q.QueryContext(ctx, `SELECT conversation_id, sequence, size, sha256 FROM dm_files WHERE message_id IS NULL AND created_at < ? ORDER BY id`, cutoffMs)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
+	}
+	for found.Next() {
+		var f expiredFile
+		if err := found.Scan(&f.conversation, &f.id, &f.size, &f.sha256); err != nil {
+			_ = found.Close()
+			return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
+		}
+		expired = append(expired, f)
+	}
+	if err := found.Close(); err != nil {
+		return nil, 0, fmt.Errorf("store: list expired DM uploads: %w", err)
+	}
+	res, err := q.ExecContext(ctx, `DELETE FROM dm_files WHERE message_id IS NULL AND created_at < ?`, cutoffMs)
+	if err != nil {
+		return nil, 0, fmt.Errorf("store: delete expired DM uploads: %w", err)
+	}
+	if rows, err = res.RowsAffected(); err != nil {
+		return nil, 0, fmt.Errorf("store: delete expired DM uploads: %w", err)
+	}
+	seen := make(map[string]bool, len(expired))
+	for _, f := range expired {
+		if !seen[f.sha256] {
+			hashes = append(hashes, f.sha256)
+			seen[f.sha256] = true
+		}
+		if err := appendAuditEventTx(ctx, q, hostActor, AuditFileExpired, fmt.Sprintf("dm_file:%d:%d", f.conversation, f.id),
+			fmt.Sprintf("conversation=%d size=%d sha256=%s", f.conversation, f.size, f.sha256), now); err != nil {
+			return nil, 0, err
+		}
+	}
+	return hashes, rows, nil
+}
+
+// dmBlobReferencedTx reports whether any DM file row names the bytes with
+// this hash.
+func dmBlobReferencedTx(ctx context.Context, q execer, sum string) (bool, error) {
+	var used bool
+	if err := q.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM dm_files WHERE sha256 = ?)`, sum).Scan(&used); err != nil {
+		return false, fmt.Errorf("store: check DM blob references: %w", err)
+	}
+	return used, nil
 }

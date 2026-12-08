@@ -96,6 +96,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use conch_voice_api::Destination;
 use conch_voice_api::{
     Client, Error as ApiError, Secret, ServerAddress, VoiceControlErrorCode, VoiceControlPhase,
     VoiceControlPlayback, VoiceControlReason, VoiceTransmitState,
@@ -120,7 +121,7 @@ use crate::output::{Connection, Event, Output, Stats, speaker_label};
 use crate::presence::{self, Presence, PresenceTimings};
 use crate::receive::{self, BoxedSink, MixCommand, MixStats, Playing};
 use crate::reports::{Answer, MakeClient, ReportEvent, ReportTimings, Reports};
-use crate::sdk::{DisconnectReason, MicTrack, RoomHandle, SdkError, SdkEvent, Transport};
+use crate::sdk::{DisconnectReason, MicFeed, MicTrack, RoomHandle, SdkError, SdkEvent, Transport};
 use crate::secrets::Scrubber;
 use crate::share_audio::{Answer as ShareAnswer, Link, STOP_LIMIT, ShareAudio};
 use crate::share_capture::ShareSource;
@@ -361,8 +362,8 @@ fn random() -> u32 {
 
 /// What `join` was asked to do, after the command line and the configuration.
 pub struct Settings {
-    /// The channel to join.
-    pub channel: String,
+    /// The destination to join.
+    pub destination: Destination,
     /// How the microphone is opened.
     pub open_mic: OpenMic,
     /// How the speakers are opened.
@@ -564,33 +565,50 @@ const STUCK_AFTER: Duration = Duration::from_secs(1);
 async fn establish<T: Transport>(
     client: Client,
     transport: Arc<T>,
-    channel: String,
+    destination: Destination,
     scrubber: Arc<Scrubber>,
     share_audio_owner: ShareAudioOwner,
     limits: AttemptLimits,
 ) -> Result<Established<T>, Failure> {
-    // A new session, immediately before the attempt it is for.
-    let session = client.session(&channel).await.map_err(Failure::Session)?;
-    // The room of the grant with no audience. Any other grant is ignored: nets are V5.
-    let grant = session.channel_grant().ok_or(Failure::NoChannelGrant)?;
-    // The rule is built from this session and no other: a re-join asks for a new session
-    // and so builds a new rule, and none outlives the connection it was made for.
-    let subscription = Subscription::for_session(&session, share_audio_owner);
-    let companion = session.companion_identity().is_some();
-    // From here on, whatever the SDK writes is searched for these two values. They are not
-    // forgotten when the connection ends: the SDK's tasks for a room go on, and may log,
-    // after the room was left.
-    scrubber.connection(&grant.token, &grant.room);
-    // `session` is not used past this function. The join token goes to the SDK for this
-    // one join; this program's only other copy is the scrubber's, which replaces it in
-    // text and does nothing else with it.
+    // Request a fresh, destination-scoped grant immediately before each connection.
+    let (url, token, room, identity, can_publish, subscription, companion) = match destination {
+        Destination::Channel(channel) => {
+            let session = client.session(&channel).await.map_err(Failure::Session)?;
+            let grant = session.channel_grant().ok_or(Failure::NoChannelGrant)?;
+            let subscription = Subscription::for_session(&session, share_audio_owner);
+            let companion = session.companion_identity().is_some();
+            (
+                session.livekit_url.clone(),
+                grant.token.clone(),
+                grant.room.clone(),
+                session.identity.clone(),
+                grant.can_publish,
+                subscription,
+                companion,
+            )
+        }
+        Destination::Call(call) => {
+            let session = client.call_session(&call).await.map_err(Failure::Session)?;
+            (
+                session.livekit_url,
+                session.token,
+                session.room,
+                session.identity,
+                true,
+                Subscription::private_call(),
+                false,
+            )
+        }
+    };
+    // The SDK can log after a room has closed, so the scrubber keeps both values.
+    scrubber.connection(&token, &room);
     let joining = join_room(
         transport,
-        session.livekit_url.clone(),
-        grant.token.clone(),
+        url,
+        token,
         As {
-            can_publish: grant.can_publish,
-            identity: session.identity.clone(),
+            can_publish,
+            identity,
             companion,
         },
         subscription,
@@ -671,15 +689,23 @@ async fn join_room<T: Transport>(
     let failure = match published {
         Ok(Ok((track, feed))) => {
             // Straight after the publish, which left the track enabled.
-            track.mute();
-            return Ok(Established {
-                room,
-                events,
-                mic: Some((track, feed)),
-                can_publish,
-                identity,
-                companion,
+            // Straight after the publish, which left the track enabled. The SDK call is
+            // synchronous, so even it is bounded rather than allowed to strand Leave.
+            let muted = tokio::task::spawn_blocking(move || {
+                track.mute();
+                track
             });
+            if let Ok(Ok(track)) = tokio::time::timeout(limits.publish, muted).await {
+                return Ok(Established {
+                    room,
+                    events,
+                    mic: Some((track, feed)),
+                    can_publish,
+                    identity,
+                    companion,
+                });
+            }
+            took_too_long("muting the published microphone", limits.publish)
         }
         Ok(Err(error)) => Failure::Sdk(error),
         Err(_) => took_too_long("publishing the microphone", limits.publish),
@@ -814,6 +840,40 @@ async fn abandon_if_late<F: Future>(limit: Duration, step: F) {
     }
 }
 
+/// Gives an SDK reconnect a bounded chance to settle before Leave closes the room. A full
+/// reconnect can already hold the engine task and be closing its old session: closing here
+/// then returns without waiting for that close, and process exit can cancel its LiveKit Leave
+/// (#2449). Once `Reconnected` arrives the engine task is back and `close` waits for the send.
+async fn reconnect_settled<T: Transport>(live: &mut Live<T>, deadline: Instant) {
+    loop {
+        let event = if live.reconnecting_since.is_none() && live.room.is_connected() {
+            // Even a settled SDK can have a republish waiting in its event queue.
+            live.events.try_recv().ok()
+        } else {
+            tokio::time::timeout_at(deadline, live.events.recv())
+                .await
+                .ok()
+                .flatten()
+        };
+        match event {
+            Some(SdkEvent::Reconnected) => {
+                live.reconnecting_since = None;
+            }
+            Some(SdkEvent::Republished) => {
+                // Leave has already shut the gate and capture. A republish enables the SDK
+                // track again even when it was muted, so silence it again before waiting longer.
+                // The detached feeds and per-frame gates are that silence: a synchronous SDK
+                // mute here could otherwise overrun Leave's one deadline.
+                if let Some(track) = live.track.clone() {
+                    silence_microphone(track, deadline);
+                }
+            }
+            Some(SdkEvent::Disconnected(_)) | None => return,
+            Some(_) => {}
+        }
+    }
+}
+
 async fn sleep_until(at: Option<Instant>) {
     match at {
         Some(at) => tokio::time::sleep_until(at).await,
@@ -822,7 +882,8 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 struct Session<T: Transport> {
-    channel: String,
+    destination: Destination,
+    echo_enabled: bool,
     timings: Timings,
     release_tail: Duration,
     open_mic: OpenMic,
@@ -836,6 +897,7 @@ struct Session<T: Transport> {
     scrubber: Arc<Scrubber>,
     share_audio_owner: ShareAudioOwner,
     out: Output,
+    test_stats: Option<Output>,
     key_device: Option<String>,
     unreachable_note: Option<String>,
     inputs: mpsc::UnboundedReceiver<Input>,
@@ -866,6 +928,8 @@ struct Session<T: Transport> {
     /// Whether the owner has sent `leave`: the room step of an explicit leave keeps its
     /// full limit even if a signal or owner loss was seen first (#1690, #2097).
     leave_asked: bool,
+    /// The one deadline for every wait after stopping begins, capture and gate included.
+    leave_deadline: Option<Instant>,
     /// What the key device's watcher last said, for the owner's `ptt`.
     key_state: Option<DeviceState>,
     /// Whether a talk key is bound on the key device, for the owner's `ptt`.
@@ -920,7 +984,8 @@ pub async fn join<T: Transport>(
 /// Runs a managed helper's session (`managed.rs`) from the moment its identity, its
 /// configuration, its audio and its key device have been set up, until it has left: for
 /// leave, the owner going, a signal, or a stop. The owner is told every state and answered
-/// every command, and its last state is the final one. Nothing is shown on standard output.
+/// every command, and its last state is the final one. Only the synthetic tone-counting
+/// sink used by live tests emits stats on standard output.
 ///
 /// # Errors
 ///
@@ -934,11 +999,12 @@ pub async fn serve<T: Transport>(
     inputs: mpsc::UnboundedReceiver<Input>,
     handoff: Handoff,
 ) -> Result<(), Error> {
-    // Standard output carries a managed helper's native noise, which its owner discards;
-    // nothing of this program's goes there. Standard error is the owner's to read, and it
+    // Standard output carries native noise, which the owner discards, and stats from a test
+    // sink requested with count:<tones>. Standard error is the owner's to read, and it
     // keeps the tail of it: so the connection's changes are written there, with the
     // error's text (scrubbed), and nothing of who is in the room or the user's own state.
     let out = Output::queued(false, Box::new(std::io::stderr())).diagnostics_only();
+    let test_stats = !settings.sink_tones.is_empty();
     let mut session = match Session::new(settings, conchd, transport, scrubber, inputs, out) {
         Ok(session) => session,
         Err(error) => {
@@ -946,6 +1012,7 @@ pub async fn serve<T: Transport>(
             return Err(error);
         }
     };
+    session.test_stats = test_stats.then(|| Output::queued(true, Box::new(std::io::stdout())));
     let Handoff {
         owner,
         muted,
@@ -987,6 +1054,25 @@ pub async fn serve<T: Transport>(
     session.leave_managed().await
 }
 
+/// Mutes and disables without holding the session loop or waiting past Leave's capture bound.
+fn silence_microphone<T: MicTrack>(track: T, leave_deadline: Instant) {
+    let deadline = leave_deadline.min(Instant::now() + STOP_LIMIT);
+    let silenced = tokio::task::spawn_blocking(move || {
+        track.mute();
+        track.disable();
+    });
+    tokio::spawn(async move {
+        match tokio::time::timeout_at(deadline, silenced).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => log::warn!("the microphone track's mute or disable was interrupted"),
+            Err(_) => log::warn!(
+                "the microphone track's mute or disable took longer than {} ms",
+                STOP_LIMIT.as_millis()
+            ),
+        }
+    });
+}
+
 impl<T: Transport> Session<T> {
     /// Starts the tasks a session needs and gives the machine its first words. The
     /// speakers are opened here.
@@ -999,7 +1085,7 @@ impl<T: Transport> Session<T> {
         out: Output,
     ) -> Result<Self, Error> {
         let Settings {
-            channel,
+            destination,
             open_mic,
             mut open_sink,
             input,
@@ -1040,17 +1126,23 @@ impl<T: Transport> Session<T> {
             Playback::Unavailable
         };
         let receiver = receive::spawn_with_echo(&sink_tones, speakers, reference)?;
-        let reports = Reports::spawn(
-            conchd.report_client,
-            channel.clone(),
-            timings.reports.clone(),
-        );
-        let rosters = presence::spawn(conchd.client.clone(), channel.clone(), timings.presence);
+        let (reports, rosters) = match &destination {
+            Destination::Channel(channel) => (
+                Reports::spawn(
+                    conchd.report_client,
+                    channel.clone(),
+                    timings.reports.clone(),
+                ),
+                presence::spawn(conchd.client.clone(), channel.clone(), timings.presence),
+            ),
+            Destination::Call(_) => (Reports::disabled(), mpsc::unbounded_channel().1),
+        };
         let (ptt, first) = Ptt::with_limits(max_transmit, push_to_talk_max, talk_mode);
         let mut out = out;
         out.set_talk_mode(talk_mode);
         let mut session = Session {
-            channel,
+            destination,
+            echo_enabled: echo_cancellation,
             release_tail: Duration::from_millis(u64::from(release_tail_ms)),
             timings,
             open_mic,
@@ -1062,6 +1154,7 @@ impl<T: Transport> Session<T> {
             scrubber,
             share_audio_owner,
             out,
+            test_stats: None,
             key_device,
             unreachable_note,
             inputs,
@@ -1083,6 +1176,7 @@ impl<T: Transport> Session<T> {
             ending: None,
             owner_lost: false,
             leave_asked: false,
+            leave_deadline: None,
             key_state: None,
             talk_key: true,
             mic: Mic::NotOpened,
@@ -1143,9 +1237,9 @@ impl<T: Transport> Session<T> {
                 Some(report) = self.reports.events.recv() => self.on_report(&report),
                 Some(received) = self.receiver.stats.recv() => self.on_stats(received),
                 Some(said) = self.receiver.playing.recv() => self.on_playing(said),
-                // Asked for whether connected or not, so that each answer covers one
-                // interval; it is shown only while connected.
-                _ = stats.tick(), if self.out.is_json() => {
+                // Ask the mixer for each interval when JSON output or the managed
+                // tone-counting test sink needs stats. Show them only while connected.
+                _ = stats.tick(), if self.out.is_json() || self.test_stats.is_some() => {
                     let _ = self.receiver.commands.send(MixCommand::Stats);
                 }
             }
@@ -1190,10 +1284,12 @@ impl<T: Transport> Session<T> {
                     self.with_track(MicTrack::unmute);
                     self.transmitter.track_lock.reopen();
                     self.transmitter.send(TxCommand::Gate(GateCommand::Open));
-                    self.opening = Some(Opening {
-                        answer: None,
-                        until: Instant::now() + self.timings.report_wait,
-                    });
+                    if matches!(self.destination, Destination::Channel(_)) {
+                        self.opening = Some(Opening {
+                            answer: None,
+                            until: Instant::now() + self.timings.report_wait,
+                        });
+                    }
                 }
                 PttOutput::Gate(command) => {
                     // What shuts the gate at once, with no release tail: a reason, and a
@@ -1203,7 +1299,7 @@ impl<T: Transport> Session<T> {
                         GateCommand::ForceShut(_) | GateCommand::TalkMode(_)
                     );
                     self.transmitter.send(TxCommand::Gate(command));
-                    if at_once {
+                    if at_once && !self.stopping() {
                         // Nothing is left to send.
                         self.mute_track();
                     }
@@ -1293,7 +1389,7 @@ impl<T: Transport> Session<T> {
                 self.phase = Phase::Establishing(Box::pin(establish(
                     self.client.clone(),
                     Arc::clone(&self.transport),
-                    self.channel.clone(),
+                    self.destination.clone(),
                     Arc::clone(&self.scrubber),
                     self.share_audio_owner,
                     AttemptLimits {
@@ -1308,6 +1404,19 @@ impl<T: Transport> Session<T> {
                 // The attempt is over; whatever comes next replaces this.
                 self.phase = Phase::Settled;
                 match failure {
+                    Failure::Session(error)
+                        if matches!(self.destination, Destination::Call(_))
+                            && !matches!(error.status(), None | Some(500..=599)) =>
+                    {
+                        let reason = if error.status() == Some(401) {
+                            VoiceControlReason::NotSignedIn
+                        } else {
+                            VoiceControlReason::VoiceNotAllowed
+                        };
+                        self.ending = Some(Ending::failed(reason));
+                        self.exit =
+                            Some(Err(Error::Managed("the private call session was refused")));
+                    }
                     Failure::Session(error) => match session_outcome(&error) {
                         Some((outcome, reason)) => {
                             // A managed owner is told an invite that withheld voice for what
@@ -1320,13 +1429,22 @@ impl<T: Transport> Session<T> {
                             self.decide(Ended {
                                 outcome,
                                 reason,
-                                detail: Some(self.session_failure_text(&error)),
+                                detail: if matches!(self.destination, Destination::Call(_)) {
+                                    None
+                                } else {
+                                    Some(self.session_failure_text(&error))
+                                },
                             });
                         }
                         None => {
                             self.ending
                                 .get_or_insert(Ending::failed(VoiceControlReason::InternalError));
-                            self.exit = Some(Err(Error::Api(error)));
+                            self.exit =
+                                Some(Err(if matches!(self.destination, Destination::Call(_)) {
+                                    Error::Managed("the private call session failed")
+                                } else {
+                                    Error::Api(error)
+                                }));
                         }
                     },
                     Failure::NoChannelGrant => {
@@ -1367,6 +1485,7 @@ impl<T: Transport> Session<T> {
             if self.mic == Mic::NotOpened {
                 self.open_microphone();
             }
+            self.transmitter.track_lock.on_close(feed.leave_handle());
             self.transmitter.send(TxCommand::Attach(feed));
             track
         });
@@ -1597,6 +1716,21 @@ impl<T: Transport> Session<T> {
                 }
             }
             Some(SdkEvent::Disconnected(reason)) => {
+                if matches!(self.destination, Destination::Call(_)) {
+                    match reason {
+                        DisconnectReason::RoomDeleted => {
+                            self.ending = Some(Ending::stopped(VoiceControlReason::Left));
+                            self.exit = Some(Ok(()));
+                            return;
+                        }
+                        DisconnectReason::ParticipantRemoved => {
+                            self.ending = Some(Ending::failed(VoiceControlReason::VoiceRemoved));
+                            self.exit = Some(Err(Error::Managed("removed from the private call")));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
                 let (outcome, reason) = disconnect_outcome(reason);
                 self.disconnected(Ended {
                     outcome,
@@ -1672,7 +1806,10 @@ impl<T: Transport> Session<T> {
         match event {
             TxEvent::GateShut { limit_reached } => {
                 // A release mutes: the gate has shut, release tail included.
-                self.mute_track();
+                // Leave's detached feed is its mute; a synchronous SDK call cannot delay it.
+                if !self.stopping() {
+                    self.mute_track();
+                }
                 if limit_reached && let Some(deadline) = self.ptt.deadline() {
                     // The gate has forwarded as much audio as one press may transmit. Its
                     // clock is the audio itself, and it runs a few milliseconds ahead of
@@ -1691,6 +1828,7 @@ impl<T: Transport> Session<T> {
                     self.tell(PttInput::Microphone(present));
                 }
             }
+            TxEvent::MicrophoneClosed { .. } => {}
             // Open mode: the level detector's word, for the machine to decide on, if it was
             // made after the detector's last restart. One made before it (quiet, or an onset,
             // on its way when a reason ended) is stale: passed on, quiet and an onset would
@@ -1709,12 +1847,10 @@ impl<T: Transport> Session<T> {
             self.out.typed_line();
         }
         match input {
-            Some(Input::Line(command)) => {
-                self.tell(PttInput::Line(command));
-                if command == LineCommand::Quit {
-                    self.exit.get_or_insert(Ok(()));
-                }
+            Some(Input::Line(LineCommand::Quit)) => {
+                self.exit.get_or_insert(Ok(()));
             }
+            Some(Input::Line(command)) => self.tell(PttInput::Line(command)),
             Some(Input::UnknownLine) => self.out.show(&Event::UnknownCommand),
             // The key device is one more source of presses for the same machine.
             Some(Input::Key(event)) => self.tell(PttInput::Key(event)),
@@ -1742,7 +1878,6 @@ impl<T: Transport> Session<T> {
             }
             Some(Input::Eof) | None => {
                 self.inputs_open = false;
-                self.tell(PttInput::Line(LineCommand::Up));
                 self.exit.get_or_insert(Ok(()));
             }
         }
@@ -1829,15 +1964,14 @@ impl<T: Transport> Session<T> {
             Control::Refused { id, code } => self.ack(id, Some(code)),
             Control::Fatal { code } => {
                 let now = self.snapshot();
-                if let Some(owner) = self.owner.as_mut() {
-                    owner.protocol_error(code, &now);
-                }
                 // The owner sent what cannot be acted on: the session fails for it,
                 // whatever it was doing, and the next state the owner is told is the failed
                 // one (`settle` writes nothing more).
                 self.ending = Some(Ending::failed(VoiceControlReason::ProtocolError));
                 self.shut_now();
-                self.share.leave();
+                if let Some(owner) = self.owner.as_mut() {
+                    owner.protocol_error(code, &now);
+                }
                 self.exit = Some(Err(Error::Managed(PROTOCOL_ERROR)));
             }
         }
@@ -1962,6 +2096,8 @@ impl<T: Transport> Session<T> {
     /// connection that ended for a reason the policy stops on.
     fn stopping(&self) -> bool {
         self.ending.is_some()
+            || self.exit.is_some()
+            || self.leave_deadline.is_some()
             || matches!(&self.phase, Phase::Closing(_, ended) if ended.outcome.stops())
     }
 
@@ -1969,6 +2105,8 @@ impl<T: Transport> Session<T> {
     /// and the loop ends. A connection that is closing because of something the policy
     /// stops on keeps that reason: the session is failing already.
     fn begin_stopping(&mut self, reason: VoiceControlReason) {
+        self.leave_deadline
+            .get_or_insert_with(|| Instant::now() + ROOM_LIMIT);
         self.owner_lost |= reason == VoiceControlReason::OwnerLost;
         if self.ending.is_none() {
             match &self.phase {
@@ -1980,17 +2118,34 @@ impl<T: Transport> Session<T> {
             }
         }
         self.shut_now();
-        // The share's track is silenced and its captures begin to close at once; leaving
-        // waits for them before it says the share's sound is off.
-        self.share.leave();
         self.exit.get_or_insert(Ok(()));
     }
 
     /// Nothing more is sent from this moment: the machine is told the connection is gone,
     /// which forces the gate shut with no release tail, and the track is muted.
     fn shut_now(&mut self) {
+        let deadline = *self
+            .leave_deadline
+            .get_or_insert_with(|| Instant::now() + ROOM_LIMIT);
+        // Stop every capture route before a track call or any later wait: the closed track
+        // lock and detached feed keep an SDK re-enable or republish from supplying frames.
+        // Admission closes here. An SDK enqueue already in its first poll completes
+        // before the lock finishes closing and its source is flushed off-thread.
+        self.transmitter.track_lock.close_for_leave();
+        self.transmitter.send(TxCommand::Detach);
+        self.transmitter.send(TxCommand::CloseMicrophone);
+        // The share's track is silenced and its captures begin to close at once; leaving
+        // waits for them before it says the share's sound is off.
+        self.share.leave();
+        // Do not make a synchronous SDK mute or disable here: the send gates are already
+        // closed, and such a call could consume more than the deadline taken above.
+        if let Some(track) = self.live.as_ref().and_then(|live| live.track.clone()) {
+            silence_microphone(track, deadline);
+        }
         self.tell(PttInput::Connected(false));
-        self.mute_track();
+        // Muting an already-muted track does not disable it; Leave must cover that state too.
+        // The closed track lock and detached feed are the cutoff. A synchronous SDK mute
+        // or disable here could overrun the one Leave deadline.
     }
 
     fn ack(&mut self, id: i64, refusal: Option<VoiceControlErrorCode>) {
@@ -2051,6 +2206,8 @@ impl<T: Transport> Session<T> {
             .with_playback_and_mode(playback, self.ptt.talk_mode())
             .with_share(self.share.view(), self.share.muted())
             .with_share_streams(self.share.streams())
+            .with_share_selection(self.share.selection())
+            .with_processing(self.echo_enabled)
     }
 
     /// The phase a managed owner is shown, with its reason and how long until `conchd` is
@@ -2122,6 +2279,9 @@ impl<T: Transport> Session<T> {
         self.frames_sent_shown = total;
         if self.live.is_some() {
             self.out.show(&Event::Stats(&stats));
+            if let Some(out) = &mut self.test_stats {
+                out.show(&Event::Stats(&stats));
+            }
         }
     }
 
@@ -2131,11 +2291,16 @@ impl<T: Transport> Session<T> {
     /// closes.
     async fn leave(mut self) -> Result<(), Error> {
         let result = self.exit.take().unwrap_or(Ok(()));
+        let leave_deadline = *self
+            .leave_deadline
+            .get_or_insert_with(|| Instant::now() + ROOM_LIMIT);
 
+        self.shut_now();
         // As for `quit`, whatever the reason for leaving: the machine tells the gate to
         // shut, and produces `stopped` when the gate says it has.
         self.tell(PttInput::Line(LineCommand::Quit));
-        let limit = Instant::now() + self.release_tail + self.timings.gate_shut_grace;
+        let limit =
+            leave_deadline.min(Instant::now() + self.release_tail + self.timings.gate_shut_grace);
         while self.ptt.transmission_under_way() {
             match tokio::time::timeout_at(limit, self.transmitter.events.recv()).await {
                 Ok(Some(event)) => self.on_transmit(event),
@@ -2156,19 +2321,41 @@ impl<T: Transport> Session<T> {
         self.transmitter.send(TxCommand::Detach);
         // Leaving closes the microphone's stream: nothing is captured when not joined.
         self.transmitter.send(TxCommand::CloseMicrophone);
-        self.mute_track();
+        let mic_said = leave_deadline.min(Instant::now() + STOP_LIMIT);
+        loop {
+            match tokio::time::timeout_at(mic_said, self.transmitter.events.recv()).await {
+                Ok(Some(TxEvent::MicrophoneClosed { changes }))
+                    if self.transmitter.is_current_microphone(changes) =>
+                {
+                    break;
+                }
+                Ok(Some(event)) => self.on_transmit(event),
+                Ok(None) | Err(_) => {
+                    log::warn!("the microphone did not report that its capture closed");
+                    break;
+                }
+            }
+        }
 
         let live = self.live.take();
-        let close_limit = self.timings.close_limit;
         let attempt_limit = self.timings.attempt_limit;
         let phase = std::mem::replace(&mut self.phase, Phase::Settled);
         let left = async {
-            if let Some(live) = live {
-                abandon_if_late(close_limit, live.room.close()).await;
+            if let Some(mut live) = live {
+                reconnect_settled(&mut live, leave_deadline).await;
+                abandon_if_late(
+                    leave_deadline.saturating_duration_since(Instant::now()),
+                    live.room.close(),
+                )
+                .await;
             }
             match phase {
                 Phase::Closing(closing, _) => {
-                    abandon_if_late(close_limit, closing).await;
+                    abandon_if_late(
+                        leave_deadline.saturating_duration_since(Instant::now()),
+                        closing,
+                    )
+                    .await;
                 }
                 // An attempt that is dropped where it stands can leave a participant in the
                 // room that nobody closes, and between its publish and its mute that
@@ -2176,8 +2363,14 @@ impl<T: Transport> Session<T> {
                 // nobody reported. So the attempt is given a short time to finish (its
                 // track is then muted), and the room it joined is left like any other.
                 Phase::Establishing(attempt) => {
-                    if let Ok(Ok(joined)) = tokio::time::timeout(attempt_limit, attempt).await {
-                        abandon_if_late(close_limit, joined.room.close()).await;
+                    let left =
+                        attempt_limit.min(leave_deadline.saturating_duration_since(Instant::now()));
+                    if let Ok(Ok(joined)) = tokio::time::timeout(left, attempt).await {
+                        abandon_if_late(
+                            leave_deadline.saturating_duration_since(Instant::now()),
+                            joined.room.close(),
+                        )
+                        .await;
                     }
                 }
                 Phase::Ask(_) | Phase::Settled => {}
@@ -2206,11 +2399,22 @@ impl<T: Transport> Session<T> {
     /// room close each get at most [`OWNER_LOST_STEP`]. An explicit `leave` keeps the full
     /// limits. The owner's commands are answered meanwhile, and its last state is final.
     async fn leave_managed(mut self) -> Result<(), Error> {
+        let leave_deadline = self
+            .leave_deadline
+            .unwrap_or_else(|| Instant::now() + ROOM_LIMIT);
         let mut result = self.exit.take().unwrap_or(Ok(()));
         let mut ending = self.ending.unwrap_or(match result {
             Ok(()) => Ending::stopped(VoiceControlReason::Left),
             Err(_) => Ending::failed(VoiceControlReason::InternalError),
         });
+
+        let leave_began = leave_deadline - ROOM_LIMIT;
+        let owner_cutoff = leave_began + OWNER_LOST_STEP;
+        let owner_limited =
+            (self.owner_lost && !self.leave_asked && ending.reason != VoiceControlReason::Left)
+                .then_some(owner_cutoff);
+        let waiting_limit =
+            owner_limited.map_or(leave_deadline, |cutoff| cutoff.min(leave_deadline));
 
         // Nothing more is sent, captured or played. The gate was shut when stopping began;
         // this makes sure of it whatever else happened, and closes what is open.
@@ -2218,8 +2422,30 @@ impl<T: Transport> Session<T> {
         self.transmitter.send(shut);
         self.transmitter.send(TxCommand::Detach);
         self.transmitter.send(TxCommand::CloseMicrophone);
-        self.mic = Mic::Closed;
-        self.mute_track();
+        // A queued close is not a closed capture. Wait for the transmit task to drop the
+        // microphone before any room step, with the same Leave deadline as every later wait.
+        let mic_said = waiting_limit.min(Instant::now() + STOP_LIMIT);
+        let mut mic_closed = false;
+        loop {
+            match tokio::time::timeout_at(mic_said, self.transmitter.events.recv()).await {
+                Ok(Some(TxEvent::MicrophoneClosed { changes }))
+                    if self.transmitter.is_current_microphone(changes) =>
+                {
+                    mic_closed = true;
+                    break;
+                }
+                Ok(Some(event)) => self.on_transmit(event),
+                Ok(None) | Err(_) => {
+                    log::warn!("the microphone did not report that its capture closed");
+                    break;
+                }
+            }
+        }
+        self.mic = if mic_closed {
+            Mic::Closed
+        } else {
+            Mic::Unavailable
+        };
         // The mix task ends when its commands do, and the speakers close with it.
         let (none, _) = mpsc::unbounded_channel();
         drop(std::mem::replace(&mut self.receiver.commands, none));
@@ -2232,7 +2458,9 @@ impl<T: Transport> Session<T> {
         // sessions end as they always did.
         let shown = self.share.view();
         self.share.leave();
-        self.share.until_closed(STOP_LIMIT).await;
+        self.share
+            .until_closed(STOP_LIMIT.min(waiting_limit.saturating_duration_since(Instant::now())))
+            .await;
         if self.share.view() != shown {
             self.settle(false);
         }
@@ -2241,7 +2469,7 @@ impl<T: Transport> Session<T> {
         // A press that was open is over: the machine produces its `stopped` once the gate
         // says it has shut, which after a forced shut it says at once.
         self.tell(PttInput::Line(LineCommand::Quit));
-        let gate_said = Instant::now() + self.timings.gate_shut_grace;
+        let gate_said = waiting_limit.min(Instant::now() + self.timings.gate_shut_grace);
         while self.ptt.transmission_under_way() {
             match tokio::time::timeout_at(gate_said, self.transmitter.events.recv()).await {
                 Ok(Some(event)) => self.on_transmit(event),
@@ -2259,20 +2487,43 @@ impl<T: Transport> Session<T> {
         crate::managed::set_room_leave_under_way(true);
         let room_left = AtomicBool::new(false);
         let joined_during_shutdown = Notify::new();
+        // Settle and close share this 2 s deadline. After Leave and stdin EOF, the 3 s
+        // watchdog starts ordinary exit after its 500 ms grace, at 2.5 s: 2 s is strictly
+        // inside that window, so the watchdog cannot interrupt a close in progress. Without
+        // an explicit Leave, the separate owner-loss cutoff still ends this work after 1 s.
+        // The deadline was taken by `begin_stopping`: the 500 ms capture and 500 ms gate
+        // limits consume it too, leaving settle and close only what remains. Adding the
+        // 250 ms final-state limit gives 2.25 s < 2.5 s; owner loss gives 1.25 s < 2.5 s.
+        let room_deadline = leave_deadline;
         let left = async {
-            if let Some(live) = live {
-                abandon_if_late(ROOM_LIMIT, live.room.close()).await;
+            if let Some(mut live) = live {
+                reconnect_settled(&mut live, room_deadline).await;
+                abandon_if_late(
+                    room_deadline.saturating_duration_since(Instant::now()),
+                    live.room.close(),
+                )
+                .await;
             }
             match phase {
                 Phase::Closing(closing, _) => {
-                    abandon_if_late(ROOM_LIMIT, closing).await;
+                    abandon_if_late(
+                        room_deadline.saturating_duration_since(Instant::now()),
+                        closing,
+                    )
+                    .await;
                 }
                 // As for `join`: an attempt under way is given a moment to finish, so that
                 // the room it joins is left and its track is not abandoned unmuted.
                 Phase::Establishing(attempt) => {
-                    if let Ok(Ok(joined)) = tokio::time::timeout(attempt_limit, attempt).await {
+                    let left =
+                        attempt_limit.min(room_deadline.saturating_duration_since(Instant::now()));
+                    if let Ok(Ok(joined)) = tokio::time::timeout(left, attempt).await {
                         joined_during_shutdown.notify_one();
-                        abandon_if_late(ROOM_LIMIT, joined.room.close()).await;
+                        abandon_if_late(
+                            room_deadline.saturating_duration_since(Instant::now()),
+                            joined.room.close(),
+                        )
+                        .await;
                     }
                 }
                 Phase::Ask(_) | Phase::Settled => {}
@@ -2297,10 +2548,11 @@ impl<T: Transport> Session<T> {
         // Keep the owner-loss cutoff separate so that leave can clear it without restarting
         // the room close. The process still has its owner-loss watchdog.
         let mut leave_asked = self.leave_asked || ending.reason == VoiceControlReason::Left;
-        let mut cutoff =
-            (self.owner_lost && !leave_asked).then(|| Instant::now() + OWNER_LOST_STEP);
+        let mut cutoff = (self.owner_lost && !leave_asked).then_some(owner_cutoff);
         {
-            let work = async { tokio::join!(self.reports.flush(REPORT_LIMIT), left) };
+            let report_limit =
+                REPORT_LIMIT.min(room_deadline.saturating_duration_since(Instant::now()));
+            let work = async { tokio::join!(self.reports.flush(report_limit), left) };
             tokio::pin!(work);
             loop {
                 tokio::select! {
@@ -2313,7 +2565,9 @@ impl<T: Transport> Session<T> {
                     }
                     () = joined_during_shutdown.notified() => {
                         // The room close gets its own budget once the join has finished.
-                        cutoff = cutoff.map(|_| Instant::now() + OWNER_LOST_STEP);
+                        // It is whatever remains of the cutoff measured from Leave, never a
+                        // fresh owner-loss interval begun by the late join.
+                        cutoff = cutoff.map(|at| at.min(owner_cutoff));
                     }
                     () = sleep_until(cutoff) => {
                         if room_left.load(Ordering::SeqCst) {
@@ -2348,7 +2602,7 @@ impl<T: Transport> Session<T> {
                             // After explicit leave, closing the pipes is part of stopping.
                             // Cutting the room step could drop the LiveKit Leave (#1685).
                             if !leave_asked {
-                                let sooner = Instant::now() + OWNER_LOST_STEP;
+                                let sooner = owner_cutoff;
                                 cutoff = Some(cutoff.map_or(sooner, |at| at.min(sooner)));
                             }
                         }
@@ -2369,7 +2623,10 @@ impl<T: Transport> Session<T> {
         } else {
             VoiceControlPhase::Stopped
         };
-        let last = self.snapshot_in(last, Some(ending.reason), None);
+        let mut last = self.snapshot_in(last, Some(ending.reason), None);
+        // A final snapshot has no "unverified" capture value: off is the closed send gate,
+        // not proof that a timed-out device acknowledged its close.
+        last.capture = Capture::Off;
         if let Some(owner) = owner {
             owner.finish(&last).await;
         }
@@ -2462,7 +2719,11 @@ mod tests {
         fn publish_share_audio(
             &self,
         ) -> impl Future<Output = Result<(NoTrack, NoFeed), SdkError>> + Send + 'static {
-            std::future::pending()
+            std::future::ready(Ok((NoTrack::default(), NoFeed)))
+        }
+
+        fn is_connected(&self) -> bool {
+            true
         }
 
         async fn close(self) {
@@ -2490,21 +2751,43 @@ mod tests {
     }
 
     impl crate::sdk::ShareAudioFeed for NoFeed {
-        async fn send(&mut self, _frame: &conch_voice_audio::StereoFrame) {}
+        async fn send(
+            &mut self,
+            _frame: &conch_voice_audio::StereoFrame,
+            _leaving: &crate::transmit::TrackLock,
+        ) {
+        }
     }
 
-    struct NoTrack;
+    #[derive(Clone, Default)]
+    struct NoTrack {
+        set_muted: Option<Arc<dyn Fn(bool) + Send + Sync>>,
+    }
 
     impl MicTrack for NoTrack {
-        fn mute(&self) {}
-        fn unmute(&self) {}
+        fn mute(&self) {
+            if let Some(set_muted) = &self.set_muted {
+                set_muted(true);
+            }
+        }
+        fn unmute(&self) {
+            if let Some(set_muted) = &self.set_muted {
+                set_muted(false);
+            }
+        }
         fn disable(&self) {}
     }
 
     struct NoFeed;
 
     impl MicFeed for NoFeed {
-        async fn send(&mut self, _frame: GatedFrame<'_>) {}
+        async fn send(
+            &mut self,
+            _frame: GatedFrame<'_>,
+            _leaving: &crate::transmit::TrackLock,
+        ) -> bool {
+            false
+        }
     }
 
     /// Speakers whose playing the test decides.
@@ -2531,7 +2814,7 @@ mod tests {
         )
         .unwrap();
         let settings = Settings {
-            channel: "ops".to_owned(),
+            destination: Destination::Channel("ops".to_owned()),
             open_mic: Box::new(|_| Ok(None)),
             open_sink,
             input: None,
@@ -2571,6 +2854,254 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn ceiling_cut_finishes_mute_before_handling_a_queued_repress() {
+        let limit = Duration::from_secs(5);
+        for timer_first in [false, true] {
+            let session_thread = std::thread::current().id();
+            let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+            session.reports = Reports::disabled();
+            let (inputs, received) = mpsc::unbounded_channel();
+            session.inputs = received;
+            let (muting, at_mute) = std::sync::mpsc::channel();
+            let (queued, wait_for_press) = std::sync::mpsc::channel();
+            let wait_for_press = Mutex::new(Some(wait_for_press));
+            let muted = Arc::new(AtomicBool::new(true));
+            let track = NoTrack {
+                set_muted: Some(Arc::new({
+                    let muted = Arc::clone(&muted);
+                    move |mute| {
+                        assert_eq!(std::thread::current().id(), session_thread);
+                        if mute && let Some(wait_for_press) = wait_for_press.lock().unwrap().take()
+                        {
+                            muting.send(()).unwrap();
+                            wait_for_press.recv_timeout(limit).unwrap();
+                        }
+                        muted.store(mute, Ordering::SeqCst);
+                    }
+                })),
+            };
+            let (mut joined, _room_closed) = room_that_closes_after(0);
+            joined.can_publish = true;
+            joined.mic = Some((track, NoFeed));
+            session.connected(joined);
+            session.tell(PttInput::Microphone(true));
+            session.tell(PttInput::Line(LineCommand::Down));
+            assert!(!muted.load(Ordering::SeqCst));
+
+            let gate = session.transmitter.track_lock.clone();
+            let buffer = Arc::new(Mutex::new(vec![1]));
+            gate.on_close({
+                let buffer = Arc::clone(&buffer);
+                Arc::new(move || {
+                    assert_eq!(std::thread::current().id(), session_thread);
+                    buffer.lock().unwrap().clear();
+                })
+            });
+            let owner = std::thread::spawn(move || {
+                at_mute.recv_timeout(limit).unwrap();
+                for command in [LineCommand::Up, LineCommand::Down] {
+                    inputs.send(Input::Line(command)).unwrap();
+                }
+                queued.send(()).unwrap();
+            });
+
+            // Either clock can end the same press. In the timer case, deliver the re-press
+            // before the transmit task's acknowledgment of the forced cut.
+            let cut = TxEvent::GateShut {
+                limit_reached: true,
+            };
+            let deadline = session.ptt.deadline().unwrap();
+            if timer_first {
+                session.start = Instant::now() - deadline;
+                session.tell(PttInput::Tick);
+            } else {
+                session.on_transmit(cut);
+                session.start = Instant::now() - deadline;
+            }
+            owner.join().unwrap();
+            assert!(gate.is_closed());
+            assert!(muted.load(Ordering::SeqCst));
+            assert!(buffer.lock().unwrap().is_empty());
+
+            for _ in 0..2 {
+                let input = session.inputs.try_recv().unwrap();
+                session.on_input(Some(input));
+            }
+            if timer_first {
+                assert!(gate.is_closed());
+                assert!(muted.load(Ordering::SeqCst));
+                session.on_transmit(cut);
+            }
+
+            assert!(
+                gate.hand_over(|| async {
+                    assert!(!muted.load(Ordering::SeqCst));
+                    buffer.lock().unwrap().push(2);
+                })
+                .await
+            );
+            assert_eq!(*buffer.lock().unwrap(), [2]);
+        }
+    }
+
+    fn slow_share() -> ShareSource {
+        use crate::share_capture::Captures;
+        use crate::share_eligibility::ProcessTree;
+
+        ShareSource::Captures(Captures {
+            graph: Arc::new(|_| Some(Box::new(SlowGraph))),
+            tree: Arc::new(|| ProcessTree::build(Some(4100), 4000, &[(4100, 4000)])),
+            own_pid: Some(4100),
+        })
+    }
+
+    struct SlowGraph;
+
+    impl crate::share_capture::Graph for SlowGraph {
+        fn look(&mut self, since: Option<u64>) -> crate::share_capture::Look {
+            use crate::share_capture::{Look, Registry};
+            use crate::share_eligibility::StreamFacts;
+
+            if since == Some(1) {
+                return Look::Unchanged;
+            }
+            Look::Changed(Registry {
+                generation: 1,
+                streams: vec![StreamFacts {
+                    application_binary: None,
+                    serial: Some(100),
+                    sec_pid: Some(7000),
+                    application_process_id: Some(7000),
+                    application_name: Some("player".to_owned()),
+                    media_name: None,
+                }],
+            })
+        }
+
+        fn open_capture(
+            &mut self,
+            _spec: crate::share_capture::CaptureSpec,
+        ) -> Result<Box<dyn crate::share_capture::Capture>, crate::share_capture::OpenFailed>
+        {
+            Ok(Box::new(SlowCapture(
+                crate::share_capture::ToneCapture::new(200.0, 0.1),
+            )))
+        }
+    }
+
+    struct SlowCapture(crate::share_capture::ToneCapture);
+
+    impl crate::share_capture::Capture for SlowCapture {
+        fn health(&self) -> crate::share_capture::Health {
+            self.0.health()
+        }
+
+        fn take(
+            &mut self,
+            frame: &mut conch_voice_audio::StereoFrame,
+        ) -> crate::share_capture::Taken {
+            self.0.take(frame)
+        }
+
+        fn stop(self: Box<Self>) {
+            std::thread::sleep(crate::share_capture::STOP_BUDGET);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn leave_capture_gate_settle_and_close_share_one_deadline_from_leave() {
+        use crate::share_audio::ShareRequest;
+        use conch_voice_api::VoiceShareAudioScope;
+
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+        session.share = ShareAudio::new(slow_share());
+        session.timings.gate_shut_grace = Duration::from_millis(500);
+        let (mut joined, room_closed) = room_that_closes_after(1200);
+        let (sdk_events, events) = mpsc::unbounded_channel();
+        joined.events = events;
+        joined.companion = true;
+        session.connected(joined);
+        let request = ShareRequest {
+            capturing: true,
+            scope: Some(VoiceShareAudioScope::SystemExcludingCall),
+            application_name: Some("Conch".to_owned()),
+            target: None,
+        };
+        let link = share_link::<Nowhere>(session.live.as_ref(), true);
+        assert_eq!(session.share.request(request, &link), ShareAnswer::Held);
+        while session.share.view().sources != 1 {
+            let wake = session.share.wake().await;
+            let link = share_link::<Nowhere>(session.live.as_ref(), true);
+            session.share.on_wake(wake, &link);
+        }
+
+        session.tell(PttInput::PublishGrant(true));
+        session.tell(PttInput::Microphone(true));
+        session.tell(PttInput::Line(LineCommand::Down));
+        assert!(session.ptt.transmission_under_way());
+        let (_gate_events, gate_events) = mpsc::unbounded_channel();
+        session.transmitter.events = gate_events;
+        session.live.as_mut().unwrap().reconnecting_since = Some(Instant::now());
+
+        let asked = Instant::now();
+        session.on_input(Some(Input::Control(Control::Leave { id: 2 })));
+        let settle = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(1200)).await;
+            let _ = sdk_events.send(SdkEvent::Reconnected);
+        });
+        session.leave_managed().await.unwrap();
+        let exited = asked.elapsed();
+        assert!(exited >= ROOM_LIMIT, "ended early: {exited:?}");
+        assert!(
+            exited < Duration::from_millis(2500),
+            "the stdin-EOF watchdog would have fired: {exited:?}"
+        );
+        assert!(
+            room_closed.await.is_err(),
+            "capture and gate waits were not deducted from the close budget"
+        );
+        settle.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn leave_report_flush_uses_only_the_remaining_deadline() {
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+        session.reports = Reports::spawn(
+            Box::new(|| Err(conch_voice_api::Error::InvalidToken)),
+            "ops".to_owned(),
+            ReportTimings {
+                waits: vec![Duration::from_secs(10)],
+            },
+        );
+        session.reports.push(VoiceTransmitState::Stopped);
+        let retry = tokio::time::timeout(REPORT_LIMIT, session.reports.events.recv())
+            .await
+            .expect("the report task never tried to stop")
+            .unwrap();
+        assert!(matches!(
+            retry.problem,
+            crate::reports::ReportProblem::Retrying { .. }
+        ));
+
+        session.on_input(Some(Input::Control(Control::Leave { id: 2 })));
+        // Model the time already spent on capture and gate shutdown. The stopped report
+        // is still waiting for its next attempt when the remaining Leave budget expires.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        session.leave_deadline = Some(deadline);
+        session.leave_managed().await.unwrap();
+        let exited = Instant::now();
+        assert!(
+            exited >= deadline,
+            "Leave returned before the report budget expired"
+        );
+        assert!(
+            exited < deadline + Duration::from_millis(400),
+            "the report flush extended Leave by {:?}",
+            exited - deadline
+        );
+    }
+
+    #[tokio::test]
     async fn leave_after_the_events_pipe_ends_lets_the_room_close_finish() {
         let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
         let (joined, room_closed) = room_that_closes_after(1500);
@@ -2591,7 +3122,72 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owner_loss_gives_a_late_join_its_own_room_close_budget() {
+    async fn stale_microphone_close_ack_does_not_verify_capture_closed() {
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+        let (joined, room_closed) = room_that_closes_after(0);
+        session.connected(joined);
+        let (said, events) = mpsc::unbounded_channel();
+        session.transmitter.events = events;
+        session.on_input(Some(Input::Control(Control::Leave { id: 2 })));
+        said.send(TxEvent::MicrophoneClosed { changes: 0 }).unwrap();
+
+        let asked = Instant::now();
+        session.leave_managed().await.unwrap();
+        assert!(
+            asked.elapsed() >= STOP_LIMIT,
+            "a stale device-switch acknowledgment verified closure: {:?}",
+            asked.elapsed()
+        );
+        room_closed.await.expect("the room close was cancelled");
+    }
+
+    #[tokio::test]
+    async fn owner_loss_capture_share_and_gate_waits_share_the_cutoff_from_leave() {
+        use crate::share_audio::ShareRequest;
+        use conch_voice_api::VoiceShareAudioScope;
+
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
+        session.share = ShareAudio::new(slow_share());
+        session.timings.gate_shut_grace = Duration::from_millis(500);
+        let (mut joined, room_closed) = room_that_closes_after(1200);
+        let (_sdk_events, events) = mpsc::unbounded_channel();
+        joined.events = events;
+        joined.companion = true;
+        session.connected(joined);
+        let request = ShareRequest {
+            capturing: true,
+            scope: Some(VoiceShareAudioScope::SystemExcludingCall),
+            application_name: Some("Conch".to_owned()),
+            target: None,
+        };
+        let link = share_link::<Nowhere>(session.live.as_ref(), true);
+        assert_eq!(session.share.request(request, &link), ShareAnswer::Held);
+        while session.share.view().sources != 1 {
+            let wake = session.share.wake().await;
+            let link = share_link::<Nowhere>(session.live.as_ref(), true);
+            session.share.on_wake(wake, &link);
+        }
+        session.tell(PttInput::PublishGrant(true));
+        session.tell(PttInput::Microphone(true));
+        session.tell(PttInput::Line(LineCommand::Down));
+        assert!(session.ptt.transmission_under_way());
+        let (_gate_events, gate_events) = mpsc::unbounded_channel();
+        session.transmitter.events = gate_events;
+        session.live.as_mut().unwrap().reconnecting_since = Some(Instant::now());
+
+        let asked = Instant::now();
+        session.on_input(Some(Input::OwnerLost));
+        session.leave_managed().await.unwrap();
+        assert!(
+            asked.elapsed() < OWNER_LOST_STEP + Duration::from_millis(250),
+            "capture and gate waits ran past the owner-loss cutoff: {:?}",
+            asked.elapsed()
+        );
+        assert!(room_closed.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn owner_loss_late_join_and_close_share_the_cutoff_from_leave() {
         let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[])?))));
         let (joined, room_closed) = room_that_closes_after(500);
         session.phase = Phase::Establishing(Box::pin(async {
@@ -2600,10 +3196,15 @@ mod tests {
         }));
         let (_inputs, received) = mpsc::unbounded_channel();
         session.inputs = received;
+        let asked = Instant::now();
         session.on_input(Some(Input::OwnerLost));
 
         session.leave_managed().await.unwrap();
-        room_closed.await.expect("the room close was cancelled");
+        assert!(asked.elapsed() < OWNER_LOST_STEP + Duration::from_millis(250));
+        assert!(
+            room_closed.await.is_err(),
+            "the late join restarted the owner-loss cutoff"
+        );
     }
 
     #[tokio::test]
@@ -2813,6 +3414,38 @@ mod tests {
         fn flush(&mut self) -> std::io::Result<()> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn the_managed_tone_counting_sink_receives_periodic_json_stats() {
+        let mut session = session(Box::new(|_| Ok(Box::new(CountingSink::new(&[440.0])?))));
+        let diagnostics = Written::default();
+        session.out = Output::new(false, Box::new(diagnostics.clone())).diagnostics_only();
+        let stats = Written::default();
+        session.test_stats = Some(Output::new(true, Box::new(stats.clone())));
+        session.timings.stats_every = Duration::from_millis(10);
+        let (_stdin, inputs) = mpsc::unbounded_channel();
+        session.inputs = inputs;
+        let (mut joined, _closed) = room_that_closes_after(0);
+        let (_sdk, events) = mpsc::unbounded_channel();
+        joined.events = events;
+        session.connected(joined);
+
+        let line = tokio::select! {
+            () = session.run() => panic!("the session ended before producing stats"),
+            line = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    if let Some(line) = stats.0.lock().unwrap().split(|&byte| byte == b'\n').next().filter(|line| !line.is_empty()) {
+                        break line.to_vec();
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }) => line.expect("the tone-counting sink did not receive stats"),
+        };
+        let event: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(event["event"], "stats");
+        assert!(event["mix"]["frames"].is_number());
+        assert!(!String::from_utf8_lossy(&diagnostics.0.lock().unwrap()).contains("stats"));
     }
 
     /// A managed session writes why the connection failed to the stream it was given, with

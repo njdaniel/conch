@@ -76,6 +76,11 @@ describe('the transcript', () => {
     const log = await ready();
     const scrollTo = vi.fn();
     Object.defineProperty(log, 'scrollTo', { value: scrollTo });
+    // The first render's scroll to the newest message runs in an effect that may
+    // not have flushed when the log appeared. Flush it, then count only what
+    // loading earlier history adds.
+    await act(async () => {});
+    scrollTo.mockClear();
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
     await screen.findByText('Earlier');
     expect(scrollTo).not.toHaveBeenCalled();
@@ -101,16 +106,14 @@ describe('the transcript', () => {
     const f = fake({ markRead });
     mount(f);
     await ready();
-    expect(markRead.mock.calls).toEqual([[12, 4310]]);
-    await act(async () => {
-      f.frames({ type: 'poll' });
-      await Promise.resolve();
-    });
-    expect(markRead.mock.calls).toEqual([[12, 4310], [12, 4310]]);
-    await act(async () => {
-      f.frames({ type: 'poll' });
-      await Promise.resolve();
-    });
+    // The mark is sent by an effect after the log first renders; wait for it
+    // rather than read the mock in the tick the log appears.
+    await waitFor(() => { expect(markRead.mock.calls).toEqual([[12, 4310]]); });
+    act(() => { f.frames({ type: 'poll' }); });
+    await waitFor(() => { expect(markRead.mock.calls).toEqual([[12, 4310], [12, 4310]]); });
+    act(() => { f.frames({ type: 'poll' }); });
+    // A mark already acknowledged is not sent again: let the poll settle, then count.
+    await act(async () => { await new Promise<void>((resolve) => { setTimeout(resolve, 0); }); });
     expect(markRead).toHaveBeenCalledTimes(2);
   });
 
@@ -251,6 +254,23 @@ describe('the transcript', () => {
     expect(bodies().filter((b) => b === 'hello')).toHaveLength(1);
   });
 
+  it('tells a send that never went out as not sent, and keeps it with Retry on the same nonce', async () => {
+    const send = vi.fn<DmApi['send']>()
+      .mockResolvedValueOnce({ ok: false, failure: 'not_sent' })
+      .mockResolvedValueOnce({ ok: true, message: { ...ownMessage(), id: 4311, revision: 7, body: 'hello' } });
+    const f = fake({ send });
+    mount(f);
+    await ready();
+    fireEvent.change(screen.getByRole('textbox', { name: 'Message to Grace' }), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }));
+    const alert = (await screen.findByRole('alert')).textContent;
+    expect(alert).toContain('Not sent.');
+    expect(alert).not.toContain('may not have been sent');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    await waitFor(() => { expect(send).toHaveBeenCalledTimes(2); });
+    expect(send.mock.calls[1]?.[1].client_nonce).toBe(send.mock.calls[0]?.[1].client_nonce);
+  });
+
   it('keeps the send and its attachments when the reply arrives after switching routes', async () => {
     mockOperationAvailability({ uploadDmFile: true });
     const answer = later<Awaited<ReturnType<DmApi['send']>>>();
@@ -341,7 +361,7 @@ describe('the transcript', () => {
       f.frames({ type: 'poll' });
       await Promise.resolve();
     });
-    expect(screen.queryByText('Direct messages are off.', { selector: '.banner' })).toBeNull();
+    await waitFor(() => { expect(screen.queryByText('Direct messages are off.', { selector: '.banner' })).toBeNull(); });
     expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBeDefined();
     expect(screen.getByRole('log', { name: 'Messages' })).toBe(log);
   });
@@ -482,7 +502,7 @@ describe('the transcript', () => {
       await Promise.resolve();
     });
     expect(screen.getByRole('log', { name: 'Messages' })).toBe(log);
-    expect(bodies()).toEqual([removedBody, edited.body]);
+    await waitFor(() => { expect(bodies()).toEqual([removedBody, edited.body]); });
     expect(changes).toHaveBeenCalledExactlyOnceWith(12, 6);
     expect(history).toHaveBeenCalledTimes(2);
     expect(screen.queryByRole('button', { name: 'Load earlier messages' })).toBeNull();
@@ -516,7 +536,7 @@ describe('the transcript', () => {
       await Promise.resolve();
     });
     const caughtUp = [...initialBodies, ...replies.map((reply) => reply.body)];
-    expect(bodies()).toEqual(caughtUp);
+    await waitFor(() => { expect(bodies()).toEqual(caughtUp); });
     expect(changes.mock.calls).toEqual([[12, 6], [12, 56]]);
     expect(history).toHaveBeenCalledExactlyOnceWith(12, { order: 'desc' });
     fireEvent.click(screen.getByRole('button', { name: 'Load earlier messages' }));
@@ -531,10 +551,19 @@ describe('the transcript', () => {
     ['Attach a file', () => screen.queryByLabelText('Attach a file')],
     ['Download', () => screen.queryByRole('button', { name: 'Download draft.pdf' })],
   ] as const)('hides %s while its route is unserved', async (_label, query) => {
+    // The file routes are served (#2023); a server without them is simulated.
+    mockOperationAvailability({ uploadDmFile: false, dmFileMeta: false, dmFileBytes: false });
     mount(fake());
     await ready();
     expect(screen.getByRole('textbox', { name: 'Message to Grace' })).toBeDefined();
     expect(query()).toBeNull();
+  });
+
+  it('offers attaching and downloading once the file routes are served', async () => {
+    mount(fake());
+    await ready();
+    expect(screen.getByLabelText('Attach a file')).toBeDefined();
+    expect(await screen.findByRole('button', { name: 'Download draft.pdf' })).toBeDefined();
   });
 
   it('marks the newest message read, once', async () => {
@@ -694,7 +723,7 @@ describe('the transcript', () => {
         ? Promise.resolve(new Response(new ReadableStream(), { status: 403 }))
         : later<Response>().promise)
       .mockResolvedValueOnce(Response.json({ messages: [reply] }))
-      .mockResolvedValueOnce(Response.json({ messages: [] }));
+      .mockImplementation(() => Promise.resolve(Response.json({ messages: [] })));
     vi.stubGlobal('fetch', vi.fn<typeof fetch>((path, init) => {
       if (path === '/v1/whoami') return Promise.resolve(Response.json({ id: me, kind: 'human', name: 'Ada', role: 'member' }));
       if (typeof path === 'string' && path.startsWith('/v1/dms/12/changes?')) return changes(path, init);
@@ -718,7 +747,8 @@ describe('the transcript', () => {
         expect(changes).toHaveBeenCalledTimes(1);
       }
       await act(async () => { await vi.advanceTimersByTimeAsync(stall === 'body' ? 10_000 : 15_000); });
-      expect(changes.mock.calls.map(([path]) => path)).toEqual([
+      // The failed read is also retried by itself (5 s), with no stream poll to do it.
+      expect(changes.mock.calls.map(([path]) => path).slice(0, 2)).toEqual([
         '/v1/dms/12/changes?after=6', '/v1/dms/12/changes?after=6',
       ]);
       expect(changes.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);

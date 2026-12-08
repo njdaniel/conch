@@ -54,6 +54,8 @@ function install(supportsV3 = false): Subscription[] {
     redeemSignInLink: unexpected('redeemSignInLink'),
     redeemSetupToken: unexpected('redeemSetupToken'),
     resetPassword: unexpected('resetPassword'),
+    redeemRecoveryCode: unexpected('redeemRecoveryCode'),
+    generateRecoveryCodes: unexpected('generateRecoveryCodes'),
     joinAsGuest: unexpected('joinAsGuest'),
     createAccount: unexpected('createAccount'),
     signOut: unexpected('signOut'),
@@ -62,6 +64,7 @@ function install(supportsV3 = false): Subscription[] {
     createSignInLink: unexpected('createSignInLink'),
     totpEnroll: unexpected('totpEnroll'),
     createPrincipalSignInLink: unexpected('createPrincipalSignInLink'),
+    issueRecoveryResetLink: unexpected('issueRecoveryResetLink'),
     createPrincipalCredential: unexpected('createPrincipalCredential'),
     createHook: unexpected('createHook'),
     profiles: unexpected('profiles'),
@@ -70,6 +73,7 @@ function install(supportsV3 = false): Subscription[] {
     profileRemove: unexpected('profileRemove'),
     profileSwitch: unexpected('profileSwitch'),
     storageRetry: unexpected('storageRetry'),
+    keyringQuit: unexpected('keyringQuit'),
     profileKeep: unexpected('profileKeep'),
     profilesRecover: unexpected('profilesRecover'),
     uploadFile: unexpected('uploadFile'),
@@ -267,4 +271,12 @@ describe('the client on the desktop', () => {
     expect(statuses).toEqual(['connecting', 'open', 'waiting', 'connecting', 'denied']);
     feed.stop();
   });
+});
+
+it('opens the per-person feed without a channel or a browser ticket', () => {
+  const subscriptions = install();
+  const handle = sockets.open('personSocket', {});
+  expect(subscriptions.map((sub) => sub.feed)).toEqual([{ kind: 'person' }]);
+  handle.close();
+  expect(subscriptions[0]?.unsubscribed).toBe(1);
 });

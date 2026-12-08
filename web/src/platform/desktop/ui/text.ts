@@ -77,18 +77,22 @@ export function storageLine(storage: StorageStatus, platform: string): string {
 // operator rule and the help link.
 export const keepText = {
   label: 'Keep me signed in on this computer',
-  operator: 'Operator sign-ins are never kept: they last for this window, and the server ends them after 12 hours or an hour idle.',
+  member: 'This choice applies to member sign-ins.',
+  operator: 'Operators can choose to stay signed in on the code step. An authenticator app is required.',
+  operatorProtected: 'If the server allows it, Conch saves this sign-in in your computer’s protected storage.',
+  operatorUnavailable: 'Protected storage is unavailable. This operator sign-in will last only in this window.',
   help: 'How staying signed in works',
   checking: 'Checking whether this computer can keep your sign-in…',
   retry: 'Check again',
+  restart: 'Quit Conch',
+  restartHelp: 'Unlock your keyring, then open Conch again.',
 };
 
 // keepLine is the status beside the choice, and says what will happen, never
 // something else: with the choice off, the sign-in lasts until the app
 // closes; with it on, where a kept sign-in goes, or why none can be kept here.
-// Where the keyring may still answer before the sign-in (it has not answered
-// yet, or none is unlocked yet), main will keep the sign-in if it does, and
-// the line says that too.
+// The choice starts off when storage is unavailable. After the person asks
+// to keep a sign-in, the line gives the reason and any recovery step.
 export function keepLine(storage: StorageStatus, platform: string, keep: boolean): string {
   const each = 'you’ll be asked to sign in each time Conch starts';
   if (!keep) return 'This sign-in will last only until Conch closes, and you’ll be asked to sign in next time.';
@@ -103,7 +107,7 @@ export function keepLine(storage: StorageStatus, platform: string, keep: boolean
     case 'session-only':
       switch (storage.reason) {
         case 'no-keyring':
-          return `No system keyring is unlocked, so ${each}. If you unlock one before you sign in, your sign-in will be kept in it; uncheck this to keep it only until Conch closes.`;
+          return `No system keyring is unlocked, so ${each}.`;
         case 'insecure-backend':
           return `This desktop gives Conch no keyring that protects anything, so ${each}.`;
         case 'unavailable':
@@ -116,22 +120,35 @@ export function keepLine(storage: StorageStatus, platform: string, keep: boolean
   }
 }
 
+export function canRetryRestore(notice: ProfileNotice | null): boolean {
+  return notice === 'could-not-verify' || notice === 'sign-in-again';
+}
+
 // The fixed notices. legacy-not-ended names its server, so it is made by
 // noticeLine below.
 export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-ended'>, string>> = {
   'operator-window-only':
-    'Operator sign-ins aren’t remembered on this computer. They’re kept for this window only, and the server ends them after 12 hours or an hour idle. Use a member account for everyday use.',
-  'sign-in-again': 'The saved sign-in for this server could not be used. Sign in again.',
+    'This operator sign-in lasts only in this window. The server ends it after 12 hours or an hour idle.',
+  'operator-keep-needs-totp': 'This sign-in lasts only in this window. To stay signed in as an operator, set up an authenticator app first.',
+  'operator-keep-disabled': 'This sign-in lasts only in this window. This server does not allow kept operator sign-ins.',
+  'operator-keep-unavailable': keepText.operatorUnavailable,
+  'sign-in-again': 'The saved sign-in for this server could not be read. Choose Check again or sign in again.',
   'sign-in-ended': 'Your saved sign-in for this server has ended: it was signed out elsewhere, revoked or expired. Sign in again.',
-  'not-kept': 'The system keyring did not take this sign-in, so it lasts only until the app closes.',
+  'not-kept': 'Conch couldn’t save this sign-in to protected storage. It lasts only until the app closes.',
   'could-not-verify':
-    'The saved sign-in for this server could not be checked because the server did not answer, so it was not used. Switch to the server again when it can be reached.',
+    'Conch couldn’t restore your saved sign-in. If you’ve unlocked your keyring or reconnected to the server, choose Check again.',
+  'restart-for-keyring': 'Conch couldn’t restore your saved sign-in.',
   'account-mismatch':
     'That sign-in is for a different account than the one this saved server belongs to, so it was not kept. To use another account, add the server again as a new entry.',
   'revocation-unconfirmed': 'Signed out on this computer. The server did not confirm that it ended that sign-in.',
   'revocation-unsent': 'Signed out on this computer. The server could not be reached, so the app cannot prove the sign-in was ended there; it was forgotten here.',
   'teardown-slow': 'Something that was using the old sign-in did not stop in time. It was left behind, and the new server was started without it.',
 };
+
+export function operatorKeepCompletion(notice: ProfileNotice | null): string | undefined {
+  if (notice === 'operator-keep-needs-totp' || notice === 'operator-keep-disabled' || notice === 'operator-keep-unavailable') return noticeLines[notice];
+  return undefined;
+}
 
 // Conch could not confirm that a saved sign-in was ended at the server.
 // server is the active profile's host.
@@ -143,10 +160,43 @@ export function noticeLine(notice: ProfileNotice, server: string | null): string
   return notice === 'legacy-not-ended' ? legacyNotEnded(server ?? 'this server') : noticeLines[notice];
 }
 
-// What the app says of the server's release (issue #946). X is the server's
-// version as /healthz named it, or "unknown"; Y is this app's own.
+// The warning when the development override lets an untested release through
+// (issue #946). The server's version comes from /healthz, when available.
 export const untested = (server: string | null, desktop: string): string =>
   `This server’s version (${server ?? 'unknown'}) has not been tested with this app (${desktop}).`;
+
+// What the paused server's row says (issue #2580). The app's version is
+// already provided by main. Release packages use a release tag; test builds
+// use the development stamp, even when packaged (scripts/desktop-build.sh).
+export const pausedVersion = (server: string | null, desktop: string): string =>
+  `This app (${desktop}) hasn’t been tested with this server version (${server ?? 'unknown'}).`;
+
+// The renderer knows which account the profile belongs to. That does not
+// tell it whether a saved credential still exists.
+export const pausedSavedSignIn = 'If you have a saved sign-in, you’re still signed in, waiting for a compatible version.';
+export const unreachableSavedSignIn = 'Any saved sign-in is kept while the server is unreachable.';
+
+export const isTestBuild = (desktop: string): boolean => desktop === '0.0.0' || desktop.startsWith('0.0.0-dev+');
+
+export const testBuildNextStep = (server: string | null): string =>
+  server === null
+    ? 'This is a test build. Check the server version and the tested list in desktop/build/compat.json.'
+    : 'This is a test build. Its desktop/build/compat.json is missing this server version. Use a compatible build.';
+
+// This link uses the desktop's external-link handler when clicked. It stays
+// on GitHub even when the server has a /get-conch page (#2594 security
+// review): the row is shown precisely when the server's version is one this
+// app does not know, so a hostile server could claim any version and lead
+// the person to its own page offering a fake installer. A clean release tag
+// deep-links that release; anything else opens the releases list.
+// Mirror downloadTag and the development build exclusions in
+// internal/server/download.go. v0.0.0-dev is buildinfo.Unknown.
+const releaseTag = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/u;
+const releasesRoot = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
+export const releasesPage = (server: string | null): string =>
+  server !== null && server !== 'v0.0.0-dev' && !server.endsWith('-dirty') && releaseTag.test(server)
+    ? `${releasesRoot}/tag/${server}`
+    : releasesRoot;
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;

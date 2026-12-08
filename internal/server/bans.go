@@ -56,7 +56,7 @@ func (s *Server) serveChannelBan(w http.ResponseWriter, r *http.Request, write f
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "bans: find channel failed", "error", err)
+		logStoreErr(ctx, "bans: find channel failed", err)
 		writeInternalError(w)
 		return
 	}
@@ -93,7 +93,7 @@ func (s *Server) handleListChannelBans(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "bans: find channel failed", "error", err)
+		logStoreErr(ctx, "bans: find channel failed", err)
 		writeInternalError(w)
 		return
 	}

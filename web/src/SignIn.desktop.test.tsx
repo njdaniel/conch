@@ -7,7 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ConchDesktopBridge, ProfilesView, StorageStatus } from './platform/desktop/bridge';
 import { KeepSignIn } from './platform/desktop/ui/KeepSignIn';
-import { SignIn } from './SignIn';
+import { operatorKeepCompletion } from './platform/desktop/ui/text';
+import { SignIn, SignInComplete } from './SignIn';
 
 vi.mock('./api', () => ({
   joinInfo: () => Promise.resolve({ ok: false, failure: 'unreachable' }),
@@ -50,6 +51,12 @@ function signIn(onPassword = vi.fn()) {
   return onPassword;
 }
 
+function codeSignIn(checking = false) {
+  const onCode = vi.fn();
+  render(<SignIn origin="https://a.example" notice={null} checking={false} code={{ name: 'op', until: new Date(Date.now() + 60_000).toISOString(), checking }} onCode={onCode} onSubmit={vi.fn()} onPassword={vi.fn()} onForget={vi.fn()} onJoined={vi.fn()} />);
+  return onCode;
+}
+
 const keepBox = () => screen.findByRole<HTMLInputElement>('checkbox', { name: 'Keep me signed in on this computer' });
 const status = () => screen.findByRole('status', { name: 'Staying signed in' });
 
@@ -70,8 +77,9 @@ describe('Keep me signed in on this computer', () => {
     expect(within(form as HTMLFormElement).getByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBe(box);
     expect((await status()).textContent).toContain('Your sign-in will be kept in the system keyring.');
     // The operator rule is said before the sign-in, not only after it.
-    expect((await status()).textContent).toContain('Operator sign-ins are never kept');
+    expect((await status()).textContent).toContain('An authenticator app is required.');
     expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+    expect(screen.queryByText(/password manager/i)).toBeNull();
   });
 
   it('unchecked, it tells main, and the password still goes only to the sign-in', async () => {
@@ -98,51 +106,37 @@ describe('Keep me signed in on this computer', () => {
     expect((await keepBox()).checked).toBe(false);
   });
 
-  // What main does is what the box and the line say (#2077 review): main
-  // keeps a member's sign-in if the keyring answers by the time of the
-  // sign-in, whatever the form saw when it opened, so the box shows main's
-  // choice, unchecking is always allowed, and checking is only where storage
-  // is protected.
-  it.each<[string, StorageStatus, string, string, boolean]>([
-    ['no keyring unlocked', { kind: 'session-only', reason: 'no-keyring' }, 'linux', 'No system keyring is unlocked, so you’ll be asked to sign in each time Conch starts.', true],
-    ['a keyring that protects nothing', { kind: 'session-only', reason: 'insecure-backend' }, 'linux', 'This desktop gives Conch no keyring that protects anything, so you’ll be asked to sign in each time Conch starts.', false],
-    ['no secret store', { kind: 'session-only', reason: 'unavailable' }, 'linux', 'This computer has no secret store, so you’ll be asked to sign in each time Conch starts.', false],
-    ['no Windows protection', { kind: 'session-only', reason: 'unavailable' }, 'win32', 'Windows credential protection is unavailable, so you’ll be asked to sign in each time Conch starts.', false],
-    ['an unknown keyring', { kind: 'session-only', reason: 'unknown-backend' }, 'linux', 'Conch can’t tell that this computer’s keyring is a safe one, so you’ll be asked to sign in each time Conch starts.', false],
-    ['a data folder that is not private', { kind: 'session-only', reason: 'unsafe-root' }, 'linux', 'Conch’s data folder is not private to you, so nothing is saved and you’ll be asked to sign in each time Conch starts.', false],
-    ['a keyring that has not answered', { kind: 'unavailable' }, 'linux', 'The system keyring has not answered yet.', true],
-  ])('%s: the box shows main’s choice, the line says why, unchecking is allowed and checking is not, and Check again asks again', async (_name, storage, platform, line, mayYetKeep) => {
-    const { profileKeep, storageRetry } = install(view({ storage, platform }));
+  // The unavailable reasons stay out of the form until the person opts in.
+  it.each<[string, StorageStatus, string, string]>([
+    ['no keyring unlocked', { kind: 'session-only', reason: 'no-keyring' }, 'linux', 'No system keyring is unlocked, so you’ll be asked to sign in each time Conch starts.'],
+    ['a keyring that protects nothing', { kind: 'session-only', reason: 'insecure-backend' }, 'linux', 'This desktop gives Conch no keyring that protects anything, so you’ll be asked to sign in each time Conch starts.'],
+    ['no secret store', { kind: 'session-only', reason: 'unavailable' }, 'linux', 'This computer has no secret store, so you’ll be asked to sign in each time Conch starts.'],
+    ['no Windows protection', { kind: 'session-only', reason: 'unavailable' }, 'win32', 'Windows credential protection is unavailable, so you’ll be asked to sign in each time Conch starts.'],
+    ['an unknown keyring', { kind: 'session-only', reason: 'unknown-backend' }, 'linux', 'Conch can’t tell that this computer’s keyring is a safe one, so you’ll be asked to sign in each time Conch starts.'],
+    ['a data folder that is not private', { kind: 'session-only', reason: 'unsafe-root' }, 'linux', 'Conch’s data folder is not private to you, so nothing is saved and you’ll be asked to sign in each time Conch starts.'],
+    ['a keyring that has not answered', { kind: 'unavailable' }, 'linux', 'The system keyring has not answered yet.'],
+  ])('%s: starts unchecked and explains the reason after opt-in', async (_name, storage, platform, line) => {
+    const { profileKeep } = install(view({ storage, platform, keep: false }));
     signIn();
     const box = await keepBox();
-    expect(box.checked).toBe(true);
+    expect(box.checked).toBe(false);
     expect(box.disabled).toBe(false);
-    const said = (await status()).textContent;
-    expect(said).toContain(line);
-    // Where the keyring may still answer before the sign-in, the line says
-    // that the sign-in will then be kept; where it cannot, it does not.
-    expect(said.includes('your sign-in will be kept in it')).toBe(mayYetKeep);
+    expect((await status()).textContent).not.toContain(line);
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(profileKeep).toHaveBeenCalledWith(true);
+      expect(box.disabled).toBe(false);
+    });
+    expect(box.checked).toBe(true);
+    expect((await status()).textContent).toContain(line);
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeNull();
     fireEvent.click(box);
     await waitFor(() => {
       expect(profileKeep).toHaveBeenCalledWith(false);
     });
-    await waitFor(() => {
-      expect(box.checked).toBe(false);
-    });
-    // Off here cannot be turned back on: there is nothing to keep it in.
-    expect(box.disabled).toBe(true);
+    expect(box.checked).toBe(false);
     expect((await status()).textContent).toContain('This sign-in will last only until Conch closes');
-    fireEvent.click(screen.getByRole('button', { name: 'Check again' }));
-    await waitFor(() => {
-      expect(storageRetry).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it('never says the sign-in will not be kept while main will keep it: no keyring yet, choice on', async () => {
-    install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: true }));
-    signIn();
-    expect((await keepBox()).checked).toBe(true);
-    expect((await status()).textContent).toContain('If you unlock one before you sign in, your sign-in will be kept in it');
   });
 
   it('with the choice off on protected storage, says the sign-in lasts only until Conch closes', async () => {
@@ -165,14 +159,43 @@ describe('Keep me signed in on this computer', () => {
     expect((await status()).textContent).toContain(line);
   });
 
-  it('a check that finds the keyring unlocked turns the choice on', async () => {
-    install(view({ storage: { kind: 'session-only', reason: 'no-keyring' } }), { storageRetry: () => Promise.resolve(view()) });
+  it('offers Check again for a skipped saved sign-in while the choice is off', async () => {
+    const storageRetry = vi.fn(() => Promise.resolve(view({ keep: false })));
+    install(view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'could-not-verify' }), {
+      storageRetry,
+      profileKeep: (keep) => Promise.resolve(view({ keep })),
+    });
     signIn();
+    expect((await keepBox()).checked).toBe(false);
     fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
-    await waitFor(async () => {
-      expect((await keepBox()).checked).toBe(true);
+    const box = await keepBox();
+    await waitFor(() => {
+      expect(box.disabled).toBe(false);
+    });
+    expect(storageRetry).toHaveBeenCalledOnce();
+    expect(box.checked).toBe(false);
+    fireEvent.click(box);
+    await waitFor(() => {
+      expect(box.checked).toBe(true);
     });
     expect((await status()).textContent).toContain('kept in the system keyring');
+  });
+
+  it('offers to quit after Check again finds the current process has no keyring', async () => {
+    const skipped = view({ storage: { kind: 'session-only', reason: 'no-keyring' }, keep: false, notice: 'could-not-verify' });
+    const keyringQuit = vi.fn(() => Promise.resolve());
+    install(skipped, {
+      storageRetry: () => Promise.resolve({ ...skipped, notice: 'restart-for-keyring' }),
+      keyringQuit,
+    });
+    signIn();
+    fireEvent.click(await screen.findByRole('button', { name: 'Check again' }));
+    const restart = await screen.findByRole('button', { name: 'Quit Conch' });
+    expect(restart.getAttribute('type')).toBe('button');
+    expect(screen.getByText('Unlock your keyring, then open Conch again.')).toBeTruthy();
+    expect(keyringQuit).not.toHaveBeenCalled();
+    fireEvent.click(restart);
+    expect(keyringQuit).toHaveBeenCalledOnce();
   });
 
   it('links the help main names, and none where main names none', async () => {
@@ -192,5 +215,50 @@ describe('Keep me signed in on this computer', () => {
     install(view(), { profiles: () => new Promise<ProfilesView>(() => undefined) });
     render(<KeepSignIn />);
     expect(screen.getByRole('status').textContent).toContain('Checking whether this computer can keep your sign-in');
+  });
+});
+
+describe('keeping an operator sign-in', () => {
+  it('locks the operator choice while the code is being checked', async () => {
+    install(view());
+    codeSignIn(true);
+    expect((await keepBox()).disabled).toBe(true);
+  });
+
+  it.each([false, true])('sends an explicit choice only when the operator ticks the box (%s)', async (checked) => {
+    const { profileKeep } = install(view({ keep: true }));
+    const onCode = codeSignIn();
+    const box = await keepBox();
+    expect(box.checked).toBe(false);
+    if (checked) fireEvent.click(box);
+    fireEvent.change(screen.getByLabelText('Code from your authenticator app'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onCode.mock.calls).toEqual([checked ? ['123456', true] : ['123456']]);
+    expect(profileKeep).not.toHaveBeenCalled();
+  });
+
+  it.each<StorageStatus>([{ kind: 'unavailable' }, { kind: 'session-only', reason: 'no-keyring' }])('hides the operator choice without protected storage (%j)', async (storage) => {
+    install(view({ storage }));
+    const onCode = codeSignIn();
+    expect((await status()).textContent).toContain('Protected storage is unavailable.');
+    expect(screen.queryByRole('checkbox', { name: 'Keep me signed in on this computer' })).toBeNull();
+    fireEvent.change(screen.getByLabelText('Code from your authenticator app'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Sign in' }));
+    expect(onCode).toHaveBeenCalledWith('123456');
+  });
+
+  it.each([
+    ['operator-keep-needs-totp', 'set up an authenticator app first'],
+    ['operator-keep-disabled', 'This server does not allow kept operator sign-ins'],
+  ] as const)('explains %s before continuing from the sign-in form', (notice, reason) => {
+    const onContinue = vi.fn();
+    render(<SignInComplete origin="https://a.example" line={operatorKeepCompletion(notice) ?? ''} onContinue={onContinue} />);
+    const message = screen.getByRole('status');
+    expect(message.textContent).toContain('only in this window');
+    expect(message.textContent).toContain(reason);
+    const button = screen.getByRole('button', { name: 'Continue' });
+    expect(document.activeElement).toBe(button);
+    fireEvent.click(button);
+    expect(onContinue).toHaveBeenCalledOnce();
   });
 });

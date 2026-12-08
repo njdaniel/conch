@@ -8,7 +8,7 @@ import { platform } from './platform';
 import { ServerVersion } from './ServerVersion';
 
 beforeEach(() => {
-  vi.spyOn(api, 'serverHealth').mockResolvedValue({ status: 'ok', version: 'v0.1.0-alpha.9', temporary: false } as never);
+  vi.spyOn(api, 'serverHealth').mockResolvedValue({ version: 'v0.1.0-alpha.9', temporary: false, downloadPage: false });
 });
 
 afterEach(() => {

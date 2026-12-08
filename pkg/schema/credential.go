@@ -31,6 +31,20 @@ const (
 	MaxCredentialRenewLifetimeSeconds = MaxInviteCredentialLifetimeSeconds
 )
 
+//nolint:gosec // G101: these are public wire codes and audit actions, not credentials.
+const (
+	// ErrorCodeCredentialExpired refuses renewal of a credential whose current
+	// fixed deadline has passed.
+	ErrorCodeCredentialExpired = "credential_expired"
+	// ErrorCodeCredentialNotFixedExpiry refuses renewal of a credential with no
+	// fixed expiry, or one whose expiry instead moves on use or with idleness.
+	ErrorCodeCredentialNotFixedExpiry = "credential_not_fixed_expiry"
+	// AuditActionCredentialRenewed records a kept sign-in's daily renewal.
+	AuditActionCredentialRenewed = "credential_renewed"
+	// AuditActionCredentialExtended records an explicit fixed-expiry renewal.
+	AuditActionCredentialExtended = "credential_extended"
+)
+
 // CredentialV1 describes one credential. It never contains the token or its
 // hash. ExpiresAt is omitted when the credential does not expire; RevokedAt is
 // omitted while the credential is active. Renews is true for a credential
@@ -45,7 +59,10 @@ const (
 // socket, a ping, a ticket or the voice poller; security review F5). The
 // credential is live until the earlier of the two. Scope is the
 // credential's reach; absent means full, which every credential had before
-// setup tokens existed.
+// setup tokens existed. Kept identifies a TOTP-backed operator desktop
+// sign-in, whose idle deadline moves on use within its hard ExpiresAt.
+// DeviceName is the name supplied for that desktop. Ordinary operator
+// password sign-in replies explicitly report kept=false.
 type CredentialV1 struct {
 	ID            int64           `json:"id"`
 	PrincipalID   int64           `json:"principal_id"`
@@ -56,6 +73,8 @@ type CredentialV1 struct {
 	Renews        bool            `json:"renews,omitempty"`
 	IdleExpiresAt *Timestamp      `json:"idle_expires_at,omitempty"`
 	Scope         CredentialScope `json:"scope,omitempty"`
+	Kept          *bool           `json:"kept,omitempty"`
+	DeviceName    string          `json:"device_name,omitempty"`
 }
 
 // CreateCredentialRequestV1 is the body of POST /v1/principals/{id}/credentials.
@@ -93,6 +112,22 @@ func (r CreateCredentialRequestV1) Validate(now time.Time) error {
 		if s := *r.RenewLifetimeSeconds; s < MinCredentialRenewLifetimeSeconds || s > MaxCredentialRenewLifetimeSeconds {
 			return fmt.Errorf("schema: credential renew_lifetime_seconds must be between %d and %d", MinCredentialRenewLifetimeSeconds, MaxCredentialRenewLifetimeSeconds)
 		}
+	}
+	return nil
+}
+
+// RenewCredentialRequestV1 is the body of
+// POST /v1/credentials/{credential_id}/renew. ExpiresAt is required and sets
+// the credential's absolute fixed deadline.
+type RenewCredentialRequestV1 struct {
+	ExpiresAt Timestamp `json:"expires_at"`
+}
+
+// Validate requires a normalized deadline strictly after now at millisecond
+// precision. The zero value covers a missing expires_at.
+func (r RenewCredentialRequestV1) Validate(now time.Time) error {
+	if r.ExpiresAt.IsZero() || !r.ExpiresAt.Time().After(now.Truncate(time.Millisecond)) {
+		return errors.New("schema: credential expires_at must be in the future")
 	}
 	return nil
 }
@@ -141,6 +176,8 @@ type OwnCredentialV1 struct {
 	Current       bool       `json:"current,omitempty"`
 	IdleExpiresAt *Timestamp `json:"idle_expires_at,omitempty"`
 	Push          bool       `json:"push,omitempty"`
+	Kept          bool       `json:"kept,omitempty"`
+	DeviceName    string     `json:"device_name,omitempty"`
 }
 
 // ListOwnCredentialsResponseV1 is the response to GET /v1/credentials/mine:

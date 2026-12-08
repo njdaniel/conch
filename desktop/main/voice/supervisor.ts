@@ -30,11 +30,12 @@
 //     version both sides implement, or nothing written at all;
 //   - every command acknowledged within VoiceControlAckTimeoutMS, at most
 //     VoiceControlMaxInFlight unanswered;
-//   - stop is leave, close standard input and the events endpoint, SIGTERM at
+//   - stop is leave, close standard input, SIGTERM at
 //     VoiceControlStopTermAfterMS and SIGKILL at VoiceControlStopKillAfterMS
 //     from the start of the stop, through the ChildProcess object only, then
-//     wait for its exit; no new helper is spawned until the old one is
-//     reaped;
+//     wait for its exit and close the events connection. Without a Leave to
+//     deliver, close events at once. No new helper is spawned until the old
+//     one is reaped;
 //   - helper loss (the process exits, the events connection ends, or a line
 //     breaks the protocol) is one typed state, and only that: the rest of the
 //     app goes on;
@@ -78,7 +79,6 @@ import {
 import { EndpointError, listenPipe, listenUnix, type AttachFailure, type EndpointDeps, type EndpointRefusal, type Listening } from './endpoint.ts';
 import { validProfileId } from '../vault/files.ts';
 import {
-  LINUX_SHARE_AUDIO_SCOPE,
   OWNER_VERSIONS,
   SCHEMA_V2,
   SCHEMA_V3,
@@ -89,16 +89,21 @@ import {
   finalPhase,
   negotiate,
   startCommand,
+  startCallCommand,
+  SCHEMA_V4,
+  SCHEMA_V5,
   type Command,
   type Event,
   type Version,
+  type ShareTarget,
   type Want,
 } from './protocol.ts';
+import type { ShareAudioSelection } from '../../shared/share-audio-selection.ts';
 import { defaultSpawn, findHelper, HelperError, helperArgs, helperEnv, spawnHelper, type FindDeps, type HelperRefusal, type SpawnFn, type UntrustedCause } from './spawn.ts';
 
 // What the helper says it is doing, as the UI may show it.
 export interface HelperView {
-  readonly version: 1 | 2 | 3;
+  readonly version: 1 | 2 | 3 | 4 | 5;
   readonly helperVersion: string;
   readonly phase: VoiceControlPhase;
   readonly reason?: VoiceControlReason;
@@ -112,8 +117,8 @@ export interface HelperView {
   readonly talkMode?: VoiceControlTalkMode;
   readonly ptt: VoiceControlPTT;
   readonly pttProblem?: VoiceControlPTTProblem;
-  // The confirmed state of the share's sound (v3 only): what the helper said,
-  // never what was asked.
+  // The confirmed state of the share's sound (v3 and later): what the helper
+  // said, never what was asked.
   readonly shareAudio?: ShareAudioView;
 }
 
@@ -123,6 +128,10 @@ export interface ShareAudioView {
   readonly problem?: VoiceControlShareAudioProblem;
   readonly sources: number;
   readonly streams?: readonly VoiceControlShareAudioStreamV3[];
+  // v5's word on what the sound is, while it is on (issue #2557).
+  readonly selection?: ShareAudioSelection['selection'];
+  readonly app?: string;
+  readonly apps?: readonly string[];
 }
 
 // Why a start did not get as far as a running session.
@@ -152,7 +161,7 @@ export type VoiceState =
   | { readonly status: 'failed'; readonly generation: number; readonly reason: StartFailure }
   | { readonly status: 'lost'; readonly generation: number; readonly reason: LossReason };
 
-export interface StartRequest {
+export type StartRequest = {
   // The profile's random local id: names conch/<profile-id> in the runtime
   // directory.
   readonly profileId: string;
@@ -160,14 +169,13 @@ export interface StartRequest {
   readonly configDir: string;
   readonly token: string;
   readonly server: string;
-  readonly channel: string;
   readonly principalId: number;
   readonly muted?: boolean;
   readonly deafened?: boolean;
   // Further helper options, such as #771's missed-release default. Never a
   // secret; helperArgs refuses one holding the token or the nonce.
   readonly extraArgs?: readonly string[];
-}
+} & ({ readonly channel: string; readonly call?: never } | { readonly call: string; readonly channel?: never });
 
 export interface Timings {
   readonly helloTimeoutMs: number;
@@ -267,11 +275,11 @@ class Run {
   }
 }
 
-function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string): HelperView {
+function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string, version: Version | null, selection?: ShareAudioSelection): HelperView {
   const v3 = state.schema === SCHEMA_V3 ? state : null;
   const v2 = v3 ?? (state.schema === SCHEMA_V2 ? state : null);
   return {
-    version: v3 !== null ? 3 : v2 === null ? 1 : 2,
+    version: version === SCHEMA_V5 ? 5 : version === SCHEMA_V4 ? 4 : v3 !== null ? 3 : v2 === null ? 1 : 2,
     helperVersion,
     phase: state.phase,
     ...(state.reason === undefined ? {} : { reason: state.reason }),
@@ -293,6 +301,10 @@ function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlS
             ...(v3.share_audio_problem === undefined ? {} : { problem: v3.share_audio_problem }),
             sources: v3.share_audio_sources,
             ...(v3.share_audio_streams === undefined ? {} : { streams: v3.share_audio_streams }),
+            // v5's word on what the sound is, while it is on (issue #2557).
+            ...(selection === undefined
+              ? {}
+              : { selection: selection.selection, ...(selection.app === undefined ? {} : { app: selection.app }), apps: [...selection.apps] }),
           },
         }),
   };
@@ -473,11 +485,13 @@ export class Supervisor {
 
   private async launch(req: StartRequest): Promise<VoiceState> {
     const generation = ++this.generation;
-    const params = { server: req.server, channel: req.channel, principalId: req.principalId, muted: req.muted ?? false, deafened: req.deafened ?? false };
+    const params = { server: req.server, principalId: req.principalId, muted: req.muted ?? false, deafened: req.deafened ?? false };
     // A start the helper would have to refuse is refused here, before
     // anything is spawned.
     try {
-      encodeCommand(startCommand(SCHEMA_V2, 1, params));
+      encodeCommand(req.call === undefined
+        ? startCommand(SCHEMA_V2, 1, { ...params, channel: req.channel })
+        : startCallCommand(1, { ...params, call: req.call }));
     } catch {
       this.log('voice: the start is not one the helper could accept', { ring: true });
       return { status: 'failed', generation, reason: 'invalid-start' };
@@ -578,7 +592,7 @@ export class Supervisor {
     }
     if (typeof got === 'string') return run.ownerStopped ? (run.outcome ?? this.stateValue) : this.settle(run);
     run.hello = got;
-    const version = negotiate(got, this.deps.versions ?? OWNER_VERSIONS);
+    const version = negotiate(got, req.call === undefined ? this.deps.versions ?? OWNER_VERSIONS : [SCHEMA_V4]);
     if (version === null) {
       // Nothing is written: the helper, never started, exits on the end of
       // its standard input having opened nothing.
@@ -592,7 +606,9 @@ export class Supervisor {
     this.log(`voice: helper ${String(generation)} speaks ${version}`, { ring: true });
 
     if (run.stopping) return run.outcome ?? this.stateValue;
-    const start = startCommand(version, run.nextId++, params);
+    const start = req.call === undefined
+      ? startCommand(version, run.nextId++, { ...params, channel: req.channel })
+      : startCallCommand(run.nextId++, { ...params, call: req.call });
     run.started = true;
     const acked = await this.exchange(run, start);
     if (!acked.ok) {
@@ -792,7 +808,7 @@ export class Supervisor {
         return;
       case 'state': {
         const previous = run.view;
-        run.view = viewOf(ev.state, run.hello?.helper_version ?? '');
+        run.view = viewOf(ev.state, run.hello?.helper_version ?? '', run.version, 'selection' in ev ? ev.selection : undefined);
         // Log only checked protocol vocabulary. Raw input, device names and
         // helper stderr are unnecessary to distinguish a removal from a stall.
         const { ptt, pttProblem, talkMode } = run.view;
@@ -879,12 +895,13 @@ export class Supervisor {
     return this.send({ kind: 'set_talk_mode', talkMode });
   }
 
-  // setShareAudio and setShareAudioMute are v3's (issue #1854): in a v1 or v2
-  // session they are unsupported and nothing is written. Only main's share
-  // sound calls them, after a recorded consent. The scope is the one literal
-  // of the Linux route; the page never supplies it, or the name.
-  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string }): Promise<CommandResult> {
-    return this.send(want.capturing ? { kind: 'set_share_audio', capturing: true, scope: LINUX_SHARE_AUDIO_SCOPE, applicationName: want.applicationName } : { kind: 'set_share_audio', capturing: false });
+  // setShareAudio and setShareAudioMute are v3's and later (issue #1854): in a
+  // v1 or v2 session they are unsupported and nothing is written. Only main's
+  // share sound calls them, after a recorded consent of the target's scope.
+  // The target is main's (issue #2557); a v3 or v4 session carries only
+  // everything but the call, and an application target is unsupported there.
+  setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult> {
+    return this.send(want.capturing ? { kind: 'set_share_audio', capturing: true, applicationName: want.applicationName, target: want.target } : { kind: 'set_share_audio', capturing: false });
   }
 
   setShareAudioMute(muted: boolean): Promise<CommandResult> {
@@ -926,12 +943,16 @@ export class Supervisor {
         return;
       }
       // leave, unless nothing was started or the session is already over.
+      let leaveQueued = false;
       if (leave && run.started && run.version !== null && !finalPhase(run.view?.phase ?? 'starting') && child.stdin.writable) {
         const c = command(run.version, run.nextId++, { kind: 'leave' });
         if (c !== null) {
           try {
             run.tracker.written(c);
-            child.stdin.write(encodeCommand(c));
+            child.stdin.write(encodeCommand(c), (error) => {
+              if (error != null) run.socket?.destroy();
+            });
+            leaveQueued = true;
           } catch {
             // The stop goes on whatever the write did.
           }
@@ -939,7 +960,10 @@ export class Supervisor {
       }
       child.stdin.end();
       run.listening?.close();
-      run.socket?.destroy();
+      // stdin EOF follows Leave on the same pipe. Closing events now can
+      // overtake it and start the helper's one-second owner-loss cutoff
+      // before it reads Leave (#2424). exitedRun closes the attached socket.
+      if (!leaveQueued) run.socket?.destroy();
       // Windows has no graceful signal: kill() there ends the process
       // forcibly, so the SIGTERM step is skipped and the one escalation is
       // the kill (windows-desktop.md §3.6). Still through the ChildProcess

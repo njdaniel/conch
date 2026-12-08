@@ -1,35 +1,45 @@
 // The saved servers: switch, add, rename and remove (issue #945). Each entry
 // shows the server's host and, once someone has signed in, the account the
-// entry is for. Main does every change; this only asks and shows.
+// entry is for. A paused sign-in is explained on its own row (issue #2580).
+// Main does every change; this only asks and shows.
 import { useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { bridge } from '../access';
 import type { InviteCheck, ProfileView, ProfilesView } from '../bridge';
 import { InviteLink } from './InviteLink';
 import { StorageStatus } from './StorageStatus';
-import { addRefusalLines, example, noticeLine } from './text';
+import {
+  addRefusalLines, example, isTestBuild, noticeLine, pausedSavedSignIn, pausedVersion, releasesPage, testBuildNextStep, unreachableSavedSignIn, unreadable,
+} from './text';
+import './servers.css';
 
 interface Props {
   readonly view: ProfilesView;
   readonly onView: (view: ProfilesView) => void;
   // Shown when the list is the whole screen, not a panel over the client.
   readonly heading?: boolean;
-  // Whether the active profile's client is on the page; false on the
-  // "unsupported release" page (./Compat).
-  readonly clientMounted?: boolean;
+  // The active profile is on the compatibility screen (./Compat).
+  readonly paused?: { readonly checking: boolean; readonly retry: () => void };
   // Main's check of a conch:// link for the invite section below (issue #1592).
   // Undefined: the section asks for it itself.
   readonly arrival?: InviteCheck | null;
   readonly onArrivalTaken?: () => void;
 }
 
-export function ServerList({ view, onView, heading = false, clientMounted = true, arrival, onArrivalTaken }: Props) {
+export function ServerList({ view, onView, heading = false, paused, arrival, onArrivalTaken }: Props) {
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
+  const addOptions = useRef<HTMLDetailsElement>(null);
   const id = useId();
+  const current = view.profiles.find((profile) => profile.id === view.active);
+  // The person may have many saved servers; the hold must be visible at the
+  // top even when the current profile was the last one added.
+  const held = paused === undefined ? undefined : current;
+  const profiles = held === undefined ? view.profiles : [held, ...view.profiles.filter((profile) => profile.id !== held.id)];
+  const { compat } = view;
 
   async function refresh(): Promise<void> {
     const b = bridge();
@@ -99,18 +109,51 @@ export function ServerList({ view, onView, heading = false, clientMounted = true
     });
   }
 
+  const addForms = (
+    <>
+      <form
+        className="desktop-server-add"
+        onSubmit={(event) => {
+          void add(event);
+        }}
+      >
+        <label htmlFor={id}>Server address</label>
+        <input id={id} ref={field} type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder={example} />
+        <button type="submit" disabled={busy}>
+          Continue
+        </button>
+      </form>
+      <InviteLink
+        clientMounted={paused === undefined}
+        arrival={arrival}
+        onArrivalTaken={onArrivalTaken}
+        onInviteArrived={() => {
+          if (addOptions.current !== null) addOptions.current.open = true;
+        }}
+      />
+      <p className="hint">Another account on a server you have already saved is another entry: add the same address again.</p>
+    </>
+  );
+
+  const storage = <StorageStatus view={view} onView={onView} />;
+  const notice = view.notice === null ? null : (
+    <p role="status" className="notice">
+      {noticeLine(view.notice, current?.host ?? null)}
+    </p>
+  );
+
   return (
-    <section className="desktop-servers" aria-label="Servers">
+    <section className={held === undefined ? 'desktop-servers' : 'desktop-servers desktop-servers-paused'} aria-label="Servers">
       {heading ? <h2>Servers</h2> : null}
-      {view.notice === null ? null : (
-        <p role="status" className="notice">
-          {noticeLine(view.notice, view.profiles.find((p) => p.id === view.active)?.host ?? null)}
-        </p>
-      )}
-      <StorageStatus view={view} onView={onView} />
+      {held === undefined ? (
+        <>
+          {notice}
+          {storage}
+        </>
+      ) : null}
       {view.profiles.length === 0 ? <p className="hint">No servers are saved yet. Add the address of the Conch server you use.</p> : null}
       <ul className="desktop-server-list">
-        {view.profiles.map((profile) => (
+        {profiles.map((profile) => (
           <li key={profile.id} className={profile.active ? 'desktop-server desktop-server-active' : 'desktop-server'}>
             {renaming === profile.id ? (
               <form
@@ -139,10 +182,35 @@ export function ServerList({ view, onView, heading = false, clientMounted = true
               <>
                 <span className="desktop-server-name">{profile.label}</span>
                 <span className="desktop-server-host">{profile.host}</span>
-                <span className="desktop-server-account">{profile.account === null ? 'not signed in yet' : profile.account}</span>
+                {profile === held && profile.account === null ? null : (
+                  <span className="desktop-server-account">{profile.account ?? 'not signed in yet'}</span>
+                )}
                 {profile.active ? <span className="desktop-server-current">current</span> : null}
               </>
             )}
+            {profile === held && paused !== undefined ? (
+              <div className="desktop-server-hold">
+                <p role="alert" className="notice">
+                  {compat.state === 'unreachable' ? unreadable(compat.desktop) : pausedVersion(compat.server, compat.desktop)}
+                </p>
+                {profile.account === null ? null : (
+                  <p>{compat.state === 'unreachable' ? unreachableSavedSignIn : pausedSavedSignIn}</p>
+                )}
+                {compat.state !== 'unsupported' ? null : isTestBuild(compat.desktop) ? (
+                  <p>{testBuildNextStep(compat.server)}</p>
+                ) : (
+                  <p>
+                    <a href={releasesPage(compat.server)} target="_blank" rel="noopener noreferrer">
+                      Get the app release that matches this server
+                    </a>{' '}
+                    to sign in, or ask the server’s operator which app release to use.
+                  </p>
+                )}
+                <button type="button" disabled={paused.checking} onClick={paused.retry}>
+                  Check again
+                </button>
+              </div>
+            ) : null}
             {removing === profile.id ? (
               <div className="desktop-server-confirm" role="alertdialog" aria-label={`Remove ${profile.label}`}>
                 <p>
@@ -205,23 +273,21 @@ export function ServerList({ view, onView, heading = false, clientMounted = true
           </li>
         ))}
       </ul>
-      <p role="alert" className="notice">
-        {line}
-      </p>
-      <form
-        className="desktop-server-add"
-        onSubmit={(event) => {
-          void add(event);
-        }}
-      >
-        <label htmlFor={id}>Server address</label>
-        <input id={id} ref={field} type="text" inputMode="url" autoComplete="off" spellCheck={false} placeholder={example} />
-        <button type="submit" disabled={busy}>
-          Continue
-        </button>
-      </form>
-      <InviteLink clientMounted={clientMounted} arrival={arrival} onArrivalTaken={onArrivalTaken} />
-      <p className="hint">Another account on a server you have already saved is another entry: add the same address again.</p>
+      {line === '' ? null : (
+        <p role="alert" className="notice">
+          {line}
+        </p>
+      )}
+      {held === undefined ? addForms : (
+        <>
+          {notice}
+          <details ref={addOptions} className="desktop-server-options">
+            <summary>Add a server or open an invite</summary>
+            {addForms}
+          </details>
+          {storage}
+        </>
+      )}
     </section>
   );
 }

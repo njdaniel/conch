@@ -14,43 +14,68 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
+	"time"
 
 	_ "modernc.org/sqlite"
 
 	"github.com/njdaniel/conch/internal/server/names"
+	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// migrations is the ordered list of schema migrations. Each migration is a
-// slice of individual SQL statements executed sequentially in a single
-// transaction. The schema version of a database (PRAGMA user_version) is the
-// number of migrations applied, so entries must never be edited or reordered
-// once released — only appended.
-var migrations = [][]string{
+//go:generate go run ../../../cmd/migrationlock
+
+// migration is one schema migration, declared under a stable name.
+//
+// The name is what two branches collide on: a new migration appends a line to
+// migrations.lock (see migration_lock.go), so two branches that each append
+// one conflict in git instead of silently taking the same number. The number
+// is still the 1-based position in namedMigrations, and it is the schema
+// version a database holds.
+type migration struct {
+	// name is lower snake case, unique, and never changes once released.
+	name string
+	// stmts are individual SQL statements executed sequentially in the
+	// migration's transaction.
+	stmts []string
+	// step, when set, is Go code that runs inside the migration's
+	// transaction after its statements, for the rare change SQL cannot
+	// express.
+	step func(ctx context.Context, tx *sql.Tx) error
+}
+
+// namedMigrations is the ordered list of schema migrations. The schema version
+// of a database (PRAGMA user_version) is the number of migrations applied, so
+// entries must never be edited or reordered once released, only appended, and
+// each new entry needs its line in migrations.lock (go generate ./internal/server/store).
+var namedMigrations = []migration{
 	// 1: P0 baseline — principals, channels, messages, audit_events.
 	// Message payload columns are deferred to P1 (issue #2).
 	{
-		`CREATE TABLE principals (
+		name: "baseline",
+		stmts: []string{
+			`CREATE TABLE principals (
 	id         INTEGER PRIMARY KEY,
 	kind       TEXT    NOT NULL CHECK (kind IN ('human', 'agent')),
 	name       TEXT    NOT NULL UNIQUE,
 	created_at INTEGER NOT NULL
 )`,
-		`CREATE TABLE channels (
+			`CREATE TABLE channels (
 	id         INTEGER PRIMARY KEY,
 	name       TEXT    NOT NULL UNIQUE,
 	created_at INTEGER NOT NULL
 )`,
-		`CREATE TABLE messages (
+			`CREATE TABLE messages (
 	id         INTEGER PRIMARY KEY,
 	channel_id INTEGER NOT NULL REFERENCES channels (id),
 	author_id  INTEGER NOT NULL REFERENCES principals (id),
 	body       TEXT    NOT NULL,
 	created_at INTEGER NOT NULL
 )`,
-		`CREATE INDEX messages_by_channel ON messages (channel_id, id)`,
-		// No foreign keys: the audit log must outlive whatever it refers to, so
-		// the actor is recorded as text (e.g. "principal:3" or "system").
-		`CREATE TABLE audit_events (
+			`CREATE INDEX messages_by_channel ON messages (channel_id, id)`,
+			// No foreign keys: the audit log must outlive whatever it refers to, so
+			// the actor is recorded as text (e.g. "principal:3" or "system").
+			`CREATE TABLE audit_events (
 	id         INTEGER PRIMARY KEY,
 	actor      TEXT    NOT NULL,
 	action     TEXT    NOT NULL,
@@ -58,26 +83,32 @@ var migrations = [][]string{
 	detail     TEXT    NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL
 )`,
-		`CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
+			`CREATE TRIGGER audit_events_no_update BEFORE UPDATE ON audit_events
 BEGIN
 	SELECT RAISE(ABORT, 'audit_events is append-only');
 END`,
-		`CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
+			`CREATE TRIGGER audit_events_no_delete BEFORE DELETE ON audit_events
 BEGIN
 	SELECT RAISE(ABORT, 'audit_events is append-only');
 END`,
+		},
 	},
 	// 2: MessageV1 typed payload persistence. NULL columns represent a message
 	// without a payload.
 	{
-		`ALTER TABLE messages ADD COLUMN payload_schema TEXT`,
-		`ALTER TABLE messages ADD COLUMN payload_json BLOB`,
+		name: "message_payload",
+		stmts: []string{
+			`ALTER TABLE messages ADD COLUMN payload_schema TEXT`,
+			`ALTER TABLE messages ADD COLUMN payload_json BLOB`,
+		},
 	},
 	// 3: P1 approvals (issue #12) — first-class approval entity with its own
 	// state machine (docs/design/approval-object.md), decisions, and the shared
 	// resolution store. Timestamps are unix milliseconds UTC throughout.
 	{
-		`CREATE TABLE approvals (
+		name: "approvals",
+		stmts: []string{
+			`CREATE TABLE approvals (
 	id             INTEGER PRIMARY KEY,
 	requester_id   INTEGER NOT NULL REFERENCES principals (id),
 	channel_id     INTEGER NOT NULL REFERENCES channels (id),
@@ -95,8 +126,8 @@ END`,
 	state          TEXT    NOT NULL CHECK (state IN ('pending', 'escalated', 'resolved', 'expired')),
 	created_at     INTEGER NOT NULL
 )`,
-		`CREATE INDEX approvals_open_by_deadline ON approvals (state, deadline)`,
-		`CREATE TABLE approval_decisions (
+			`CREATE INDEX approvals_open_by_deadline ON approvals (state, deadline)`,
+			`CREATE TABLE approval_decisions (
 	id           INTEGER PRIMARY KEY,
 	approval_id  INTEGER NOT NULL REFERENCES approvals (id),
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
@@ -105,27 +136,31 @@ END`,
 	created_at   INTEGER NOT NULL,
 	UNIQUE (approval_id, principal_id)
 )`,
-		// The shared resolution store (approval-object.md §3): exactly one
-		// resolution event per approval, stored as canonical
-		// approval.resolution.v1 JSON — what waiters, pollers, and the audit
-		// trail all read.
-		`CREATE TABLE approval_resolutions (
+			// The shared resolution store (approval-object.md §3): exactly one
+			// resolution event per approval, stored as canonical
+			// approval.resolution.v1 JSON — what waiters, pollers, and the audit
+			// trail all read.
+			`CREATE TABLE approval_resolutions (
 	approval_id     INTEGER PRIMARY KEY REFERENCES approvals (id),
 	outcome         TEXT    NOT NULL CHECK (outcome IN ('approved', 'rejected', 'custom', 'expired')),
 	option_id       TEXT    NOT NULL DEFAULT '',
 	resolution_json TEXT    NOT NULL,
 	resolved_at     INTEGER NOT NULL
 )`,
+		},
 	},
 	// 4: Webhook tokens map unauthenticated ingest requests to an existing
 	// channel and principal identity.
 	{
-		`CREATE TABLE hooks (
+		name: "webhook_tokens",
+		stmts: []string{
+			`CREATE TABLE hooks (
 	token        TEXT PRIMARY KEY,
 	channel_id   INTEGER NOT NULL REFERENCES channels (id),
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	created_at   INTEGER NOT NULL
 )`,
+		},
 	},
 	// 5: Agent capability manifests (issue #77, docs/design/agent-manifest.md).
 	// One row per agent principal; the three policy lists are JSON text and the
@@ -133,7 +168,9 @@ END`,
 	// principals get no manifest, which means no access once enforcement lands
 	// (#79). Timestamps are unix milliseconds UTC.
 	{
-		`CREATE TABLE agent_manifests (
+		name: "agent_manifests",
+		stmts: []string{
+			`CREATE TABLE agent_manifests (
 	principal_id INTEGER PRIMARY KEY REFERENCES principals (id),
 	display_name TEXT    NOT NULL,
 	tier         TEXT    NOT NULL,
@@ -143,6 +180,7 @@ END`,
 	created_at   INTEGER NOT NULL,
 	updated_at   INTEGER NOT NULL
 )`,
+		},
 	},
 	// 6: Bearer credentials (issue #78). Each row binds one token to exactly
 	// one principal. Only the SHA-256 of the token (lowercase hex) is stored,
@@ -150,7 +188,9 @@ END`,
 	// table only: existing principals get no credentials. Timestamps are unix
 	// milliseconds UTC.
 	{
-		`CREATE TABLE credentials (
+		name: "credentials",
+		stmts: []string{
+			`CREATE TABLE credentials (
 	id           INTEGER PRIMARY KEY,
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	label        TEXT    NOT NULL,
@@ -159,14 +199,18 @@ END`,
 	expires_at   INTEGER,
 	revoked_at   INTEGER
 )`,
-		`CREATE UNIQUE INDEX credentials_by_token_hash ON credentials (token_hash)`,
-		`CREATE INDEX credentials_by_principal ON credentials (principal_id)`,
+			`CREATE UNIQUE INDEX credentials_by_token_hash ON credentials (token_hash)`,
+			`CREATE INDEX credentials_by_principal ON credentials (principal_id)`,
+		},
 	},
 	// 7: Principal roles (issue #89). Every existing principal becomes a
 	// member; nobody is silently promoted. Operators are created only by
 	// Store.BootstrapOperator.
 	{
-		`ALTER TABLE principals ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('operator','member'))`,
+		name: "principal_roles",
+		stmts: []string{
+			`ALTER TABLE principals ADD COLUMN role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('operator','member'))`,
+		},
 	},
 	// 8: Channel membership (issue #90, ADR-003). An explicit member list per
 	// channel. The backfill makes today's effective behaviour (every principal
@@ -175,22 +219,28 @@ END`,
 	// created afterwards are not auto-joined. Timestamps are unix milliseconds
 	// UTC.
 	{
-		`CREATE TABLE channel_members (
+		name: "channel_members",
+		stmts: []string{
+			`CREATE TABLE channel_members (
 	channel_id   INTEGER NOT NULL REFERENCES channels (id),
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	added_by     INTEGER REFERENCES principals (id),
 	created_at   INTEGER NOT NULL,
 	PRIMARY KEY (channel_id, principal_id)
 )`,
-		`CREATE INDEX channel_members_by_principal ON channel_members (principal_id)`,
-		`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at)
+			`CREATE INDEX channel_members_by_principal ON channel_members (principal_id)`,
+			`INSERT INTO channel_members (channel_id, principal_id, added_by, created_at)
 	SELECT c.id, p.id, NULL, CAST(strftime('%s', 'now') AS INTEGER) * 1000
 	FROM channels c CROSS JOIN principals p`,
+		},
 	},
 	// 9: Principal disabling (issue #101). disabled_at is unix milliseconds
 	// UTC; NULL means enabled. Existing principals stay enabled.
 	{
-		`ALTER TABLE principals ADD COLUMN disabled_at INTEGER`,
+		name: "principal_disable",
+		stmts: []string{
+			`ALTER TABLE principals ADD COLUMN disabled_at INTEGER`,
+		},
 	},
 	// 10: Hashed, revocable webhook hooks (issue #104). The plaintext token
 	// primary key is replaced by token_hash (lowercase hex SHA-256, as
@@ -200,8 +250,10 @@ END`,
 	// working. The old table is dropped by that step, with secure_delete on
 	// (see Open) so its pages do not keep the plaintext tokens.
 	{
-		`ALTER TABLE hooks RENAME TO hooks_plaintext`,
-		`CREATE TABLE hooks (
+		name: "hooks_hashed",
+		stmts: []string{
+			`ALTER TABLE hooks RENAME TO hooks_plaintext`,
+			`CREATE TABLE hooks (
 	id           INTEGER PRIMARY KEY,
 	token_hash   TEXT    NOT NULL,
 	label        TEXT    NOT NULL DEFAULT '',
@@ -210,7 +262,9 @@ END`,
 	created_at   INTEGER NOT NULL,
 	revoked_at   INTEGER
 )`,
-		`CREATE UNIQUE INDEX hooks_by_token_hash ON hooks (token_hash)`,
+			`CREATE UNIQUE INDEX hooks_by_token_hash ON hooks (token_hash)`,
+		},
+		step: hashPlaintextHooks,
 	},
 	// 11: Nets (issue #115, ADR-005). A net is a named subset of one channel's
 	// members. Nets are archived, never deleted, so messages that reference a
@@ -220,7 +274,9 @@ END`,
 	// channel. Timestamps are unix milliseconds UTC. No data is backfilled: a
 	// database from before this migration has no nets.
 	{
-		`CREATE TABLE nets (
+		name: "nets",
+		stmts: []string{
+			`CREATE TABLE nets (
 	id          INTEGER PRIMARY KEY,
 	channel_id  INTEGER NOT NULL REFERENCES channels (id),
 	name        TEXT    NOT NULL,
@@ -228,8 +284,8 @@ END`,
 	created_at  INTEGER NOT NULL,
 	archived_at INTEGER
 )`,
-		`CREATE UNIQUE INDEX nets_live_name ON nets (channel_id, name) WHERE archived_at IS NULL`,
-		`CREATE TABLE net_members (
+			`CREATE UNIQUE INDEX nets_live_name ON nets (channel_id, name) WHERE archived_at IS NULL`,
+			`CREATE TABLE net_members (
 	net_id       INTEGER NOT NULL REFERENCES nets (id),
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	role         TEXT    NOT NULL CHECK (role IN ('member','monitor')),
@@ -237,7 +293,8 @@ END`,
 	created_at   INTEGER NOT NULL,
 	PRIMARY KEY (net_id, principal_id)
 )`,
-		`CREATE INDEX net_members_by_principal ON net_members (principal_id)`,
+			`CREATE INDEX net_members_by_principal ON net_members (principal_id)`,
+		},
 	},
 	// 12: Scoped messages (issue #116, ADR-005). audience_kind is NULL for a
 	// channel-wide message, which is what every existing row is and stays, and
@@ -249,14 +306,17 @@ END`,
 	// updated or deleted. A channel-wide message has none. The unique pair is
 	// the primary key; the principal index serves "what was I sent".
 	{
-		`ALTER TABLE messages ADD COLUMN audience_kind TEXT CHECK (audience_kind IN ('net','principals'))`,
-		`ALTER TABLE messages ADD COLUMN net_id INTEGER REFERENCES nets (id)`,
-		`CREATE TABLE message_recipients (
+		name: "scoped_messages",
+		stmts: []string{
+			`ALTER TABLE messages ADD COLUMN audience_kind TEXT CHECK (audience_kind IN ('net','principals'))`,
+			`ALTER TABLE messages ADD COLUMN net_id INTEGER REFERENCES nets (id)`,
+			`CREATE TABLE message_recipients (
 	message_id   INTEGER NOT NULL REFERENCES messages (id),
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	PRIMARY KEY (message_id, principal_id)
 )`,
-		`CREATE INDEX message_recipients_by_principal ON message_recipients (principal_id)`,
+			`CREATE INDEX message_recipients_by_principal ON message_recipients (principal_id)`,
+		},
 	},
 	// 13: Voice rooms (issue #126, docs/design/voice-control-plane.md §3).
 	// conchd names the LiveKit room for an audience and keeps the name; LiveKit
@@ -269,8 +329,10 @@ END`,
 	// the unique index on nets it references, and is not checked while net_id
 	// is NULL), so a row can never pair one channel with another's net.
 	{
-		`CREATE UNIQUE INDEX nets_id_channel ON nets (id, channel_id)`,
-		`CREATE TABLE voice_rooms (
+		name: "voice_rooms",
+		stmts: []string{
+			`CREATE UNIQUE INDEX nets_id_channel ON nets (id, channel_id)`,
+			`CREATE TABLE voice_rooms (
 	id         INTEGER PRIMARY KEY,
 	channel_id INTEGER NOT NULL REFERENCES channels (id),
 	net_id     INTEGER,
@@ -278,8 +340,9 @@ END`,
 	created_at INTEGER NOT NULL,
 	FOREIGN KEY (net_id, channel_id) REFERENCES nets (id, channel_id)
 )`,
-		`CREATE UNIQUE INDEX voice_rooms_channel_wide ON voice_rooms (channel_id) WHERE net_id IS NULL`,
-		`CREATE UNIQUE INDEX voice_rooms_by_net ON voice_rooms (net_id) WHERE net_id IS NOT NULL`,
+			`CREATE UNIQUE INDEX voice_rooms_channel_wide ON voice_rooms (channel_id) WHERE net_id IS NULL`,
+			`CREATE UNIQUE INDEX voice_rooms_by_net ON voice_rooms (net_id) WHERE net_id IS NOT NULL`,
+		},
 	},
 	// 14: Rotating voice rooms (issue #161, docs/design/voice-control-plane.md
 	// §5). LiveKit gives every connected participant a renewable token of its
@@ -300,20 +363,23 @@ END`,
 	// the first sweep deletes any that LiveKit still has, and the next session
 	// for a channel creates its room afresh, with holders recorded.
 	{
-		`ALTER TABLE voice_rooms ADD COLUMN retired_at INTEGER`,
-		`UPDATE voice_rooms SET retired_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000`,
-		`DROP INDEX voice_rooms_channel_wide`,
-		`DROP INDEX voice_rooms_by_net`,
-		`CREATE UNIQUE INDEX voice_rooms_channel_wide ON voice_rooms (channel_id) WHERE net_id IS NULL AND retired_at IS NULL`,
-		`CREATE UNIQUE INDEX voice_rooms_by_net ON voice_rooms (net_id) WHERE net_id IS NOT NULL AND retired_at IS NULL`,
-		`CREATE TABLE voice_room_holders (
+		name: "voice_room_rotation",
+		stmts: []string{
+			`ALTER TABLE voice_rooms ADD COLUMN retired_at INTEGER`,
+			`UPDATE voice_rooms SET retired_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000`,
+			`DROP INDEX voice_rooms_channel_wide`,
+			`DROP INDEX voice_rooms_by_net`,
+			`CREATE UNIQUE INDEX voice_rooms_channel_wide ON voice_rooms (channel_id) WHERE net_id IS NULL AND retired_at IS NULL`,
+			`CREATE UNIQUE INDEX voice_rooms_by_net ON voice_rooms (net_id) WHERE net_id IS NOT NULL AND retired_at IS NULL`,
+			`CREATE TABLE voice_room_holders (
 	room_id       INTEGER NOT NULL REFERENCES voice_rooms (id),
 	principal_id  INTEGER NOT NULL REFERENCES principals (id),
 	credential_id INTEGER NOT NULL REFERENCES credentials (id),
 	created_at    INTEGER NOT NULL,
 	PRIMARY KEY (room_id, principal_id, credential_id)
 )`,
-		`CREATE INDEX voice_room_holders_by_credential ON voice_room_holders (credential_id)`,
+			`CREATE INDEX voice_room_holders_by_credential ON voice_room_holders (credential_id)`,
+		},
 	},
 	// 15: Message search (issue #22). messages_fts is an external-content FTS5
 	// index over messages.body (default unicode61 tokenizer: case-insensitive
@@ -325,11 +391,14 @@ END`,
 	// nothing of audiences, and visibility is applied by the one search query
 	// in audience.go, in the same statement as the match.
 	{
-		`CREATE VIRTUAL TABLE messages_fts USING fts5(body, content='messages', content_rowid='id')`,
-		`CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+		name: "message_search",
+		stmts: []string{
+			`CREATE VIRTUAL TABLE messages_fts USING fts5(body, content='messages', content_rowid='id')`,
+			`CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
 	INSERT INTO messages_fts (rowid, body) VALUES (new.id, new.body);
 END`,
-		`INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')`,
+			`INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')`,
+		},
 	},
 	// 16: File uploads (issue #23). One row per uploaded file; the bytes live
 	// on disk under a path derived from sha256 alone (internal/server/files.go),
@@ -342,7 +411,9 @@ END`,
 	// since it joins messages. Files are never deleted. Timestamps are unix
 	// milliseconds UTC. No data is backfilled.
 	{
-		`CREATE TABLE files (
+		name: "file_uploads",
+		stmts: []string{
+			`CREATE TABLE files (
 	id          INTEGER PRIMARY KEY,
 	channel_id  INTEGER NOT NULL REFERENCES channels (id),
 	uploader_id INTEGER NOT NULL REFERENCES principals (id),
@@ -353,7 +424,8 @@ END`,
 	created_at  INTEGER NOT NULL,
 	message_id  INTEGER REFERENCES messages (id)
 )`,
-		`CREATE INDEX files_by_message ON files (message_id) WHERE message_id IS NOT NULL`,
+			`CREATE INDEX files_by_message ON files (message_id) WHERE message_id IS NOT NULL`,
+		},
 	},
 	// 17: Threads (issue #25). thread_root_id is the message a reply answers,
 	// NULL for every message that is not a reply, which includes all that exist
@@ -363,8 +435,11 @@ END`,
 	// transaction), so the column carries no access rule of its own. The index
 	// serves the thread listing.
 	{
-		`ALTER TABLE messages ADD COLUMN thread_root_id INTEGER REFERENCES messages (id)`,
-		`CREATE INDEX messages_by_thread ON messages (thread_root_id, id)`,
+		name: "threads",
+		stmts: []string{
+			`ALTER TABLE messages ADD COLUMN thread_root_id INTEGER REFERENCES messages (id)`,
+			`CREATE INDEX messages_by_thread ON messages (thread_root_id, id)`,
+		},
 	},
 	// 18: Sessions (issue #265, P3 epic #263, decision D1). One row per live
 	// client or runtime of a principal, human or agent. A session belongs to
@@ -377,7 +452,9 @@ END`,
 	// are unix milliseconds UTC. No data is backfilled. The partial index is
 	// for the sweeper, which looks only at sessions that can still change.
 	{
-		`CREATE TABLE sessions (
+		name: "sessions",
+		stmts: []string{
+			`CREATE TABLE sessions (
 	id            INTEGER PRIMARY KEY,
 	principal_id  INTEGER NOT NULL REFERENCES principals (id),
 	credential_id INTEGER NOT NULL REFERENCES credentials (id),
@@ -392,9 +469,10 @@ END`,
 	state         TEXT    NOT NULL CHECK (state IN ('online','stale','offline')),
 	CHECK (ended_at IS NULL OR state = 'offline')
 )`,
-		`CREATE INDEX sessions_by_principal ON sessions (principal_id, ended_at)`,
-		`CREATE INDEX sessions_by_credential ON sessions (credential_id)`,
-		`CREATE INDEX sessions_live_by_last_seen ON sessions (last_seen_at) WHERE ended_at IS NULL AND state <> 'offline'`,
+			`CREATE INDEX sessions_by_principal ON sessions (principal_id, ended_at)`,
+			`CREATE INDEX sessions_by_credential ON sessions (credential_id)`,
+			`CREATE INDEX sessions_live_by_last_seen ON sessions (last_seen_at) WHERE ended_at IS NULL AND state <> 'offline'`,
+		},
 	},
 	// 19: Runs (issue #266, P3 epic #263, decision D8). One row per piece of
 	// work an agent session reports. A run belongs to one channel and may
@@ -407,7 +485,9 @@ END`,
 	// UTC. Rows are never deleted. No data is backfilled. The indexes serve
 	// the channel listing and the roster's look-up of a session's runs.
 	{
-		`CREATE TABLE runs (
+		name: "runs",
+		stmts: []string{
+			`CREATE TABLE runs (
 	id           INTEGER PRIMARY KEY,
 	session_id   INTEGER NOT NULL REFERENCES sessions (id),
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
@@ -421,8 +501,9 @@ END`,
 	outcome      TEXT    NOT NULL DEFAULT '',
 	CHECK ((ended_at IS NULL) = (state NOT IN ('completed','failed','cancelled')))
 )`,
-		`CREATE INDEX runs_by_channel ON runs (channel_id, id)`,
-		`CREATE INDEX runs_by_session ON runs (session_id, state)`,
+			`CREATE INDEX runs_by_channel ON runs (channel_id, id)`,
+			`CREATE INDEX runs_by_session ON runs (session_id, state)`,
+		},
 	},
 	// 20: Run activity (issue #266). One row per entry an agent appends to
 	// one of its runs. An entry has no visibility of its own: it is read only
@@ -430,7 +511,9 @@ END`,
 	// the server encoded it, NULL when there is none. at is the server's
 	// clock, unix milliseconds UTC. Rows are never deleted.
 	{
-		`CREATE TABLE run_activity (
+		name: "run_activity",
+		stmts: []string{
+			`CREATE TABLE run_activity (
 	id      INTEGER PRIMARY KEY,
 	run_id  INTEGER NOT NULL REFERENCES runs (id),
 	kind    TEXT    NOT NULL,
@@ -439,7 +522,8 @@ END`,
 	data    BLOB,
 	at      INTEGER NOT NULL
 )`,
-		`CREATE INDEX run_activity_by_run ON run_activity (run_id, id)`,
+			`CREATE INDEX run_activity_by_run ON run_activity (run_id, id)`,
+		},
 	},
 	// 21: Interventions (issue #287, P3 epic #263, decision D10). One row per
 	// request a person makes of a run: take a message, cancel, pause or
@@ -453,7 +537,9 @@ END`,
 	// Rows are never deleted, and nothing in this table changes a run. No data
 	// is backfilled. The index serves the per-run list and the 16-open bound.
 	{
-		`CREATE TABLE interventions (
+		name: "interventions",
+		stmts: []string{
+			`CREATE TABLE interventions (
 	id           INTEGER PRIMARY KEY,
 	run_id       INTEGER NOT NULL REFERENCES runs (id),
 	kind         TEXT    NOT NULL CHECK (kind IN ('message','cancel','pause','resume')),
@@ -468,7 +554,8 @@ END`,
 	CHECK (state <> 'requested' OR reason = ''),
 	CHECK (state <> 'failed' OR reason <> '')
 )`,
-		`CREATE INDEX interventions_by_run ON interventions (run_id, id)`,
+			`CREATE INDEX interventions_by_run ON interventions (run_id, id)`,
+		},
 	},
 	// 22: Search knows the channel (issue #235). The index of migration 15 had
 	// no notion of a channel, so a search first found every message anywhere
@@ -485,14 +572,17 @@ END`,
 	// column appears in SELECT * on messages: a later migration that rebuilds
 	// the table must name its columns, never copy it with a bare SELECT *.
 	{
-		`ALTER TABLE messages ADD COLUMN fts_channel TEXT GENERATED ALWAYS AS ('c' || channel_id) VIRTUAL`,
-		`DROP TRIGGER messages_fts_insert`,
-		`DROP TABLE messages_fts`,
-		`CREATE VIRTUAL TABLE messages_fts USING fts5(body, fts_channel, content='messages', content_rowid='id')`,
-		`CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
+		name: "search_channel",
+		stmts: []string{
+			`ALTER TABLE messages ADD COLUMN fts_channel TEXT GENERATED ALWAYS AS ('c' || channel_id) VIRTUAL`,
+			`DROP TRIGGER messages_fts_insert`,
+			`DROP TABLE messages_fts`,
+			`CREATE VIRTUAL TABLE messages_fts USING fts5(body, fts_channel, content='messages', content_rowid='id')`,
+			`CREATE TRIGGER messages_fts_insert AFTER INSERT ON messages BEGIN
 	INSERT INTO messages_fts (rowid, body, fts_channel) VALUES (new.id, new.body, new.fts_channel);
 END`,
-		`INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')`,
+			`INSERT INTO messages_fts (messages_fts) VALUES ('rebuild')`,
+		},
 	},
 	// 23: Read marks (issue #351). How far one person has read one channel:
 	// the id of the newest message they marked, per principal and not per
@@ -502,13 +592,16 @@ END`,
 	// upsert in MarkRead keeps the larger id). A row outlives the person's
 	// membership of the channel, so rejoining picks the mark up again.
 	{
-		`CREATE TABLE read_marks (
+		name: "read_marks",
+		stmts: []string{
+			`CREATE TABLE read_marks (
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	channel_id   INTEGER NOT NULL REFERENCES channels (id),
 	last_read_id INTEGER NOT NULL CHECK (last_read_id >= 0),
 	updated_at   INTEGER NOT NULL,
 	PRIMARY KEY (principal_id, channel_id)
 )`,
+		},
 	},
 	// 24: Invites (issue #436, ADR-008 §4). An invite is a second way to get
 	// a credential: whoever holds its code joins as a new human principal
@@ -525,7 +618,9 @@ END`,
 	// ADD COLUMN-safe. server_settings holds switches an operator flips at
 	// runtime; invites_paused is the first.
 	{
-		`CREATE TABLE invites (
+		name: "invites",
+		stmts: []string{
+			`CREATE TABLE invites (
 	id                     INTEGER PRIMARY KEY,
 	kind                   TEXT    NOT NULL CHECK (kind IN ('personal', 'open')),
 	code_hash              TEXT    NOT NULL UNIQUE,
@@ -541,22 +636,23 @@ END`,
 	credential_lifetime_ms INTEGER NOT NULL CHECK (credential_lifetime_ms > 0),
 	CHECK (kind = 'open' OR COALESCE(max_uses, 0) = 1)
 )`,
-		`CREATE INDEX invites_by_creator ON invites (created_by, kind)`,
-		`CREATE TABLE invite_channels (
+			`CREATE INDEX invites_by_creator ON invites (created_by, kind)`,
+			`CREATE TABLE invite_channels (
 	invite_id  INTEGER NOT NULL REFERENCES invites (id),
 	channel_id INTEGER NOT NULL REFERENCES channels (id),
 	PRIMARY KEY (invite_id, channel_id)
 )`,
-		`ALTER TABLE principals ADD COLUMN invited_by INTEGER REFERENCES principals (id)`,
-		`ALTER TABLE principals ADD COLUMN invite_id INTEGER REFERENCES invites (id)`,
-		`ALTER TABLE principals ADD COLUMN may_invite INTEGER NOT NULL DEFAULT 0 CHECK (may_invite IN (0, 1))`,
-		`ALTER TABLE principals ADD COLUMN voice_allowed INTEGER NOT NULL DEFAULT 1 CHECK (voice_allowed IN (0, 1))`,
-		`CREATE INDEX principals_by_invite ON principals (invite_id) WHERE invite_id IS NOT NULL`,
-		`CREATE TABLE server_settings (
+			`ALTER TABLE principals ADD COLUMN invited_by INTEGER REFERENCES principals (id)`,
+			`ALTER TABLE principals ADD COLUMN invite_id INTEGER REFERENCES invites (id)`,
+			`ALTER TABLE principals ADD COLUMN may_invite INTEGER NOT NULL DEFAULT 0 CHECK (may_invite IN (0, 1))`,
+			`ALTER TABLE principals ADD COLUMN voice_allowed INTEGER NOT NULL DEFAULT 1 CHECK (voice_allowed IN (0, 1))`,
+			`CREATE INDEX principals_by_invite ON principals (invite_id) WHERE invite_id IS NOT NULL`,
+			`CREATE TABLE server_settings (
 	key        TEXT    PRIMARY KEY,
 	value      TEXT    NOT NULL,
 	updated_at INTEGER NOT NULL
 )`,
+		},
 	},
 	// 25: Who may decide a channel's approvals (issue #450). Until now any
 	// human member could, which stops being safe once people join through
@@ -565,7 +661,10 @@ END`,
 	// without saying otherwise. A member who joins through an invite is
 	// inserted with 0.
 	{
-		`ALTER TABLE channel_members ADD COLUMN can_decide INTEGER NOT NULL DEFAULT 1 CHECK (can_decide IN (0, 1))`,
+		name: "can_decide",
+		stmts: []string{
+			`ALTER TABLE channel_members ADD COLUMN can_decide INTEGER NOT NULL DEFAULT 1 CHECK (can_decide IN (0, 1))`,
+		},
 	},
 	// 26: Renewable credentials (issue #439). renew_ms, when set, is how far
 	// past a use the credential's expiry moves: a request that authenticates
@@ -574,7 +673,10 @@ END`,
 	// existing credential keeps. A renewable credential always has an expiry,
 	// so one left unused runs out.
 	{
-		`ALTER TABLE credentials ADD COLUMN renew_ms INTEGER CHECK (renew_ms IS NULL OR (renew_ms > 0 AND expires_at IS NOT NULL))`,
+		name: "renewable_credentials",
+		stmts: []string{
+			`ALTER TABLE credentials ADD COLUMN renew_ms INTEGER CHECK (renew_ms IS NULL OR (renew_ms > 0 AND expires_at IS NOT NULL))`,
+		},
 	},
 	// 27: Name keys (issue #441). name_key and name_skel are a principal
 	// name's two keys (names.KeysOf): case-folded and reduced to its UTS #39
@@ -588,20 +690,24 @@ END`,
 	// written without them: no path that creates or renames a principal can
 	// forget them.
 	{
-		`ALTER TABLE principals ADD COLUMN name_key TEXT`,
-		`ALTER TABLE principals ADD COLUMN name_skel TEXT`,
-		`CREATE INDEX principals_by_name_key ON principals (name_key)`,
-		`CREATE INDEX principals_by_name_skel ON principals (name_skel)`,
-		`CREATE TRIGGER principals_name_key_insert BEFORE INSERT ON principals
+		name: "name_keys",
+		stmts: []string{
+			`ALTER TABLE principals ADD COLUMN name_key TEXT`,
+			`ALTER TABLE principals ADD COLUMN name_skel TEXT`,
+			`CREATE INDEX principals_by_name_key ON principals (name_key)`,
+			`CREATE INDEX principals_by_name_skel ON principals (name_skel)`,
+			`CREATE TRIGGER principals_name_key_insert BEFORE INSERT ON principals
 WHEN NEW.name_key IS NULL OR NEW.name_skel IS NULL
 BEGIN
 	SELECT RAISE(ABORT, 'principals.name_key and name_skel are required');
 END`,
-		`CREATE TRIGGER principals_name_key_update BEFORE UPDATE OF name, name_key, name_skel ON principals
+			`CREATE TRIGGER principals_name_key_update BEFORE UPDATE OF name, name_key, name_skel ON principals
 WHEN NEW.name_key IS NULL OR NEW.name_skel IS NULL
 BEGIN
 	SELECT RAISE(ABORT, 'principals.name_key and name_skel are required');
 END`,
+		},
+		step: fillNameKeys,
 	},
 	// 28: Hidden principals (issue #445). Deleting an account means disabling
 	// and hiding it: hidden_at is when it was hidden, NULL for every existing
@@ -610,7 +716,11 @@ END`,
 	// for hidden principals from now on, and the Go step logs any principal
 	// that already has one: it keeps its name.
 	{
-		`ALTER TABLE principals ADD COLUMN hidden_at INTEGER CHECK (hidden_at IS NULL OR disabled_at IS NOT NULL)`,
+		name: "hidden_principals",
+		stmts: []string{
+			`ALTER TABLE principals ADD COLUMN hidden_at INTEGER CHECK (hidden_at IS NULL OR disabled_at IS NOT NULL)`,
+		},
+		step: reportReservedNames,
 	},
 	// 29 (problemReportsMigration): Problem reports (issue #446). One row per
 	// report a person sent. document is the report as the operator reads it
@@ -618,7 +728,9 @@ END`,
 	// shows and filters on, and what changes when an operator files it.
 	// Nothing existing changes, so nothing is backfilled.
 	{
-		`CREATE TABLE problem_reports (
+		name: "problem_reports",
+		stmts: []string{
+			`CREATE TABLE problem_reports (
 	id             INTEGER PRIMARY KEY,
 	principal_id   INTEGER NOT NULL REFERENCES principals (id),
 	created_at     INTEGER NOT NULL,
@@ -633,7 +745,8 @@ END`,
 	filed_by       INTEGER REFERENCES principals (id),
 	CHECK ((state = 'filed') = (issue IS NOT NULL AND filed_at IS NOT NULL))
 )`,
-		`CREATE INDEX problem_reports_by_principal ON problem_reports (principal_id, created_at)`,
+			`CREATE INDEX problem_reports_by_principal ON problem_reports (principal_id, created_at)`,
+		},
 	},
 	// 30: Sign-in links (issue #493). Number 30 on main, after problem
 	// reports (29, issue #446). An operator makes a one-time code that
@@ -643,7 +756,9 @@ END`,
 	// closed_at is set when the person, or the operator who made it, is
 	// disabled. The row stays afterwards, for the record.
 	{
-		`CREATE TABLE sign_in_links (
+		name: "sign_in_links",
+		stmts: []string{
+			`CREATE TABLE sign_in_links (
 	id            INTEGER PRIMARY KEY,
 	code_hash     TEXT    NOT NULL UNIQUE,
 	principal_id  INTEGER NOT NULL REFERENCES principals (id),
@@ -655,10 +770,11 @@ END`,
 	closed_at     INTEGER,
 	CHECK ((used_at IS NULL) = (credential_id IS NULL))
 )`,
-		`CREATE INDEX sign_in_links_by_principal ON sign_in_links (principal_id)`,
-		`CREATE INDEX sign_in_links_by_creator ON sign_in_links (created_by)`,
+			`CREATE INDEX sign_in_links_by_principal ON sign_in_links (principal_id)`,
+			`CREATE INDEX sign_in_links_by_creator ON sign_in_links (created_by)`,
+		},
 	},
-	// 31 (guestMigration): Temporary guests (issue #705, ADR-009,
+	// 31 (guests): Temporary guests (issue #705, ADR-009,
 	// docs/design/guests-and-accounts.md §7.3). A guest is a human member
 	// principal with a guest_visits row: it is a guest exactly while that row
 	// is active. The row is never deleted and its handle is UNIQUE, so no
@@ -675,7 +791,9 @@ END`,
 	// policy columns the entry routes use. The Go step logs the principals
 	// whose names are now in the reserved guest namespace; none is renamed.
 	{
-		`CREATE TABLE guest_visits (
+		name: "guests",
+		stmts: []string{
+			`CREATE TABLE guest_visits (
 	principal_id INTEGER PRIMARY KEY REFERENCES principals (id),
 	handle       TEXT    NOT NULL UNIQUE,
 	label        TEXT,
@@ -692,47 +810,49 @@ END`,
 	CHECK ((state = 'converted') = (converted_at IS NOT NULL)),
 	CHECK ((origin = 'invite') = (invite_id IS NOT NULL))
 )`,
-		`CREATE INDEX guest_visits_active ON guest_visits (expires_at) WHERE state = 'active'`,
-		`CREATE INDEX guest_visits_by_invite ON guest_visits (invite_id) WHERE invite_id IS NOT NULL`,
-		`CREATE TRIGGER guest_visits_terminal BEFORE UPDATE ON guest_visits
+			`CREATE INDEX guest_visits_active ON guest_visits (expires_at) WHERE state = 'active'`,
+			`CREATE INDEX guest_visits_by_invite ON guest_visits (invite_id) WHERE invite_id IS NOT NULL`,
+			`CREATE TRIGGER guest_visits_terminal BEFORE UPDATE ON guest_visits
 WHEN OLD.state <> 'active' OR NEW.handle IS NOT OLD.handle OR NEW.label IS NOT OLD.label
   OR NEW.origin IS NOT OLD.origin OR NEW.invite_id IS NOT OLD.invite_id OR NEW.principal_id IS NOT OLD.principal_id
   OR NEW.started_at IS NOT OLD.started_at OR NEW.expires_at IS NOT OLD.expires_at OR NEW.idle_ms IS NOT OLD.idle_ms
 BEGIN
 	SELECT RAISE(ABORT, 'a guest visit only ever moves from active to ended or converted');
 END`,
-		`CREATE TRIGGER guest_visits_no_delete BEFORE DELETE ON guest_visits
+			`CREATE TRIGGER guest_visits_no_delete BEFORE DELETE ON guest_visits
 BEGIN
 	SELECT RAISE(ABORT, 'guest visits are never deleted');
 END`,
-		`ALTER TABLE channel_members ADD COLUMN history_after INTEGER CHECK (history_after IS NULL OR history_after >= 0)`,
-		`CREATE TABLE message_guest_attribution (
+			`ALTER TABLE channel_members ADD COLUMN history_after INTEGER CHECK (history_after IS NULL OR history_after >= 0)`,
+			`CREATE TABLE message_guest_attribution (
 	message_id INTEGER PRIMARY KEY REFERENCES messages (id),
 	handle     TEXT    NOT NULL,
 	label      TEXT
 )`,
-		`CREATE TRIGGER messages_guest_attribution AFTER INSERT ON messages
+			`CREATE TRIGGER messages_guest_attribution AFTER INSERT ON messages
 BEGIN
 	INSERT INTO message_guest_attribution (message_id, handle, label)
 	SELECT NEW.id, v.handle, v.label FROM guest_visits v
 	WHERE v.principal_id = NEW.author_id AND v.state = 'active';
 END`,
-		`CREATE TRIGGER message_guest_attribution_no_update BEFORE UPDATE ON message_guest_attribution
+			`CREATE TRIGGER message_guest_attribution_no_update BEFORE UPDATE ON message_guest_attribution
 BEGIN
 	SELECT RAISE(ABORT, 'message guest attribution is immutable');
 END`,
-		`CREATE TRIGGER message_guest_attribution_no_delete BEFORE DELETE ON message_guest_attribution
+			`CREATE TRIGGER message_guest_attribution_no_delete BEFORE DELETE ON message_guest_attribution
 BEGIN
 	SELECT RAISE(ABORT, 'message guest attribution is immutable');
 END`,
-		`ALTER TABLE credentials ADD COLUMN idle_ms INTEGER CHECK (idle_ms IS NULL OR idle_ms > 0)`,
-		`ALTER TABLE credentials ADD COLUMN last_used_at INTEGER`,
-		`CREATE TABLE open_channels (
+			`ALTER TABLE credentials ADD COLUMN idle_ms INTEGER CHECK (idle_ms IS NULL OR idle_ms > 0)`,
+			`ALTER TABLE credentials ADD COLUMN last_used_at INTEGER`,
+			`CREATE TABLE open_channels (
 	channel_id INTEGER PRIMARY KEY REFERENCES channels (id),
 	added_by   INTEGER REFERENCES principals (id),
 	added_at   INTEGER NOT NULL
 )`,
-		`ALTER TABLE invites ADD COLUMN join_as TEXT NOT NULL DEFAULT 'account' CHECK (join_as IN ('account', 'guest', 'both'))`,
+			`ALTER TABLE invites ADD COLUMN join_as TEXT NOT NULL DEFAULT 'account' CHECK (join_as IN ('account', 'guest', 'both'))`,
+		},
+		step: reportReservedGuestNames,
 	},
 	// 32 (passwordsMigration): Passwords and operator authentication (issue #707,
 	// docs/design/guests-and-accounts.md §7.3). passwords holds one Argon2id
@@ -752,20 +872,22 @@ END`,
 	// totp and setup_tokens are the operator's second factor and the
 	// host-made setup tokens. Nothing is backfilled.
 	{
-		`CREATE TABLE passwords (
+		name: "passwords",
+		stmts: []string{
+			`CREATE TABLE passwords (
 	principal_id INTEGER PRIMARY KEY REFERENCES principals (id),
 	hash         TEXT    NOT NULL,
 	created_at   INTEGER NOT NULL,
 	updated_at   INTEGER NOT NULL
 )`,
-		`ALTER TABLE principals ADD COLUMN auth_generation INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE credentials ADD COLUMN auth_generation INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE credentials ADD COLUMN scope TEXT NOT NULL DEFAULT 'full' CHECK (scope IN ('full', 'setup'))`,
-		`ALTER TABLE credentials ADD COLUMN recent_auth_until INTEGER`,
-		`ALTER TABLE sign_in_links ADD COLUMN auth_generation INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE sign_in_links ADD COLUMN purpose TEXT NOT NULL DEFAULT 'sign_in' CHECK (purpose IN ('sign_in', 'device', 'reset', 'enrollment', 'conversion'))`,
-		`ALTER TABLE sign_in_links ADD COLUMN label TEXT`,
-		`CREATE TABLE pending_logins (
+			`ALTER TABLE principals ADD COLUMN auth_generation INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE credentials ADD COLUMN auth_generation INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE credentials ADD COLUMN scope TEXT NOT NULL DEFAULT 'full' CHECK (scope IN ('full', 'setup'))`,
+			`ALTER TABLE credentials ADD COLUMN recent_auth_until INTEGER`,
+			`ALTER TABLE sign_in_links ADD COLUMN auth_generation INTEGER NOT NULL DEFAULT 0`,
+			`ALTER TABLE sign_in_links ADD COLUMN purpose TEXT NOT NULL DEFAULT 'sign_in' CHECK (purpose IN ('sign_in', 'device', 'reset', 'enrollment', 'conversion'))`,
+			`ALTER TABLE sign_in_links ADD COLUMN label TEXT`,
+			`CREATE TABLE pending_logins (
 	id              INTEGER PRIMARY KEY,
 	challenge_hash  TEXT    NOT NULL UNIQUE,
 	principal_id    INTEGER NOT NULL REFERENCES principals (id),
@@ -776,8 +898,8 @@ END`,
 	attempts        INTEGER NOT NULL DEFAULT 0,
 	spent_at        INTEGER
 )`,
-		`CREATE INDEX pending_logins_by_principal ON pending_logins (principal_id)`,
-		`CREATE TABLE totp (
+			`CREATE INDEX pending_logins_by_principal ON pending_logins (principal_id)`,
+			`CREATE TABLE totp (
 	principal_id   INTEGER PRIMARY KEY REFERENCES principals (id),
 	secret         BLOB,
 	enrolled_at    INTEGER,
@@ -785,7 +907,7 @@ END`,
 	pending_at     INTEGER,
 	last_step      INTEGER NOT NULL DEFAULT 0
 )`,
-		`CREATE TABLE setup_tokens (
+			`CREATE TABLE setup_tokens (
 	id              INTEGER PRIMARY KEY,
 	token_hash      TEXT    NOT NULL UNIQUE,
 	principal_id    INTEGER NOT NULL REFERENCES principals (id),
@@ -794,7 +916,8 @@ END`,
 	expires_at      INTEGER NOT NULL,
 	spent_at        INTEGER
 )`,
-		`CREATE INDEX setup_tokens_by_principal ON setup_tokens (principal_id)`,
+			`CREATE INDEX setup_tokens_by_principal ON setup_tokens (principal_id)`,
+		},
 	},
 	// 33 (channelNameKeyMigration): Channel name keys (issue #727,
 	// docs/design/channel-rename.md §3.5). A channel name is unique by its
@@ -806,35 +929,46 @@ END`,
 	// The step fills the keys of every existing channel and writes no audit
 	// row; the triggers refuse a row written without them.
 	{
-		`ALTER TABLE channels ADD COLUMN name_key TEXT`,
-		`ALTER TABLE channels ADD COLUMN name_skel TEXT`,
-		`CREATE INDEX channels_by_name_key ON channels (name_key)`,
-		`CREATE INDEX channels_by_name_skel ON channels (name_skel)`,
-		`CREATE TRIGGER channels_name_key_insert BEFORE INSERT ON channels
+		name: "channel_name_keys",
+		stmts: []string{
+			`ALTER TABLE channels ADD COLUMN name_key TEXT`,
+			`ALTER TABLE channels ADD COLUMN name_skel TEXT`,
+			`CREATE INDEX channels_by_name_key ON channels (name_key)`,
+			`CREATE INDEX channels_by_name_skel ON channels (name_skel)`,
+			`CREATE TRIGGER channels_name_key_insert BEFORE INSERT ON channels
 WHEN NEW.name_key IS NULL OR NEW.name_skel IS NULL
 BEGIN
 	SELECT RAISE(ABORT, 'channels.name_key and name_skel are required');
 END`,
-		`CREATE TRIGGER channels_name_key_update BEFORE UPDATE OF name, name_key, name_skel ON channels
+			`CREATE TRIGGER channels_name_key_update BEFORE UPDATE OF name, name_key, name_skel ON channels
 WHEN NEW.name_key IS NULL OR NEW.name_skel IS NULL
 BEGIN
 	SELECT RAISE(ABORT, 'channels.name_key and name_skel are required');
 END`,
+		},
+		step: fillChannelNameKeys,
 	},
 	// 34 (ownerMarkMigration): the owner mark on principals (issue #788,
 	// ADR-010, docs/design/delegated-administration.md §3.1). Every existing
 	// operator is promoted so an upgraded server is never left without an
 	// owner; reportPromotedOwners logs their live credentials and bound hooks.
 	{
-		`ALTER TABLE principals ADD COLUMN owner INTEGER NOT NULL DEFAULT 0
+		name: "owner_mark",
+		stmts: []string{
+			`ALTER TABLE principals ADD COLUMN owner INTEGER NOT NULL DEFAULT 0
 			CHECK (owner IN (0, 1) AND (owner = 0 OR role = 'operator'))`,
-		`UPDATE principals SET owner = 1 WHERE role = 'operator'`,
+			`UPDATE principals SET owner = 1 WHERE role = 'operator'`,
+		},
+		step: reportPromotedOwners,
 	},
 	// 35 (channelManagesMigration): per-channel manager grant (issue #789,
 	// ADR-010, docs/design/delegated-administration.md §3.2). Every existing
 	// membership starts with manages = 0.
 	{
-		`ALTER TABLE channel_members ADD COLUMN manages INTEGER NOT NULL DEFAULT 0 CHECK (manages IN (0, 1))`,
+		name: "channel_manages",
+		stmts: []string{
+			`ALTER TABLE channel_members ADD COLUMN manages INTEGER NOT NULL DEFAULT 0 CHECK (manages IN (0, 1))`,
+		},
 	},
 	// 36: Temporary servers and password-only operators (issues #866 and
 	// #875, ADR-011 items 1, 2.1 and 5, ADR-012 items 3 and 4). server_mode
@@ -849,14 +983,17 @@ END`,
 	// cannot replace the password again. It is on setup credentials only. Every existing credential starts without it,
 	// so nothing changes for them.
 	{
-		`CREATE TABLE server_mode (
+		name: "server_mode",
+		stmts: []string{
+			`CREATE TABLE server_mode (
 	id            INTEGER PRIMARY KEY CHECK (id = 1),
 	mode          TEXT    NOT NULL CHECK (mode IN ('normal', 'temporary')),
 	password_only INTEGER NOT NULL CHECK (password_only IN (0, 1) AND (password_only = 1 OR mode = 'normal')),
 	updated_at    INTEGER NOT NULL
 )`,
-		`ALTER TABLE credentials ADD COLUMN setup_totp_only INTEGER NOT NULL DEFAULT 0
+			`ALTER TABLE credentials ADD COLUMN setup_totp_only INTEGER NOT NULL DEFAULT 0
 			CHECK (setup_totp_only IN (0, 1) AND (setup_totp_only = 0 OR scope = 'setup'))`,
+		},
 	},
 	// Message reactions (issue #765, docs/design/message-reactions.md §7.1). A
 	// reaction is one durable record (message, principal, emoji): one principal
@@ -871,7 +1008,9 @@ END`,
 	// reactor's access (leaving, disabling, hiding, ending a guest visit,
 	// conversion) on purpose, as messages do. Nothing is backfilled.
 	{
-		`CREATE TABLE message_reactions (
+		name: "message_reactions",
+		stmts: []string{
+			`CREATE TABLE message_reactions (
 	message_id   INTEGER NOT NULL REFERENCES messages (id),
 	emoji        TEXT    NOT NULL,
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
@@ -881,7 +1020,8 @@ END`,
 	guest_label  TEXT,
 	PRIMARY KEY (message_id, emoji, principal_id)
 ) WITHOUT ROWID`,
-		`CREATE INDEX message_reactions_by_principal ON message_reactions (message_id, principal_id)`,
+			`CREATE INDEX message_reactions_by_principal ON message_reactions (message_id, principal_id)`,
+		},
 	},
 	// 38: Message edits (issue #845, docs/design/message-editing.md §8). The
 	// first migration under which a messages row changes: body and edited_at
@@ -894,37 +1034,40 @@ END`,
 	// stop matching. This supersedes the "messages are never updated" of
 	// migrations 15 and 22. Nothing is backfilled.
 	{
-		`ALTER TABLE messages ADD COLUMN edited_at INTEGER`,
-		`CREATE TABLE message_revisions (
+		name: "message_edits",
+		stmts: []string{
+			`ALTER TABLE messages ADD COLUMN edited_at INTEGER`,
+			`CREATE TABLE message_revisions (
 	message_id INTEGER NOT NULL REFERENCES messages (id),
 	revision   INTEGER NOT NULL CHECK (revision >= 1),
 	body       TEXT    NOT NULL,
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (message_id, revision)
 )`,
-		`CREATE TRIGGER message_revisions_no_update BEFORE UPDATE ON message_revisions
+			`CREATE TRIGGER message_revisions_no_update BEFORE UPDATE ON message_revisions
 BEGIN SELECT RAISE(ABORT, 'message revisions are append-only'); END`,
-		`CREATE TRIGGER message_revisions_no_delete BEFORE DELETE ON message_revisions
+			`CREATE TRIGGER message_revisions_no_delete BEFORE DELETE ON message_revisions
 BEGIN SELECT RAISE(ABORT, 'message revisions are append-only'); END`,
-		// A value comparison, not "UPDATE OF <columns>": the column list does not
-		// fire for an update through the rowid alias, which would change id.
-		`CREATE TRIGGER messages_only_body_changes BEFORE UPDATE ON messages
+			// A value comparison, not "UPDATE OF <columns>": the column list does not
+			// fire for an update through the rowid alias, which would change id.
+			`CREATE TRIGGER messages_only_body_changes BEFORE UPDATE ON messages
 WHEN NEW.id IS NOT OLD.id OR NEW.channel_id IS NOT OLD.channel_id
   OR NEW.author_id IS NOT OLD.author_id OR NEW.created_at IS NOT OLD.created_at
   OR NEW.payload_schema IS NOT OLD.payload_schema OR NEW.payload_json IS NOT OLD.payload_json
   OR NEW.audience_kind IS NOT OLD.audience_kind OR NEW.net_id IS NOT OLD.net_id
   OR NEW.thread_root_id IS NOT OLD.thread_root_id
 BEGIN SELECT RAISE(ABORT, 'only a message body and edited_at may change'); END`,
-		`CREATE TRIGGER messages_edited_at_forward BEFORE UPDATE OF edited_at ON messages
+			`CREATE TRIGGER messages_edited_at_forward BEFORE UPDATE OF edited_at ON messages
 WHEN NEW.edited_at IS NULL OR NEW.edited_at <= COALESCE(OLD.edited_at, OLD.created_at)
 BEGIN SELECT RAISE(ABORT, 'edited_at must move forward'); END`,
-		`CREATE TRIGGER messages_fts_update AFTER UPDATE OF body ON messages
+			`CREATE TRIGGER messages_fts_update AFTER UPDATE OF body ON messages
 BEGIN
 	INSERT INTO messages_fts (messages_fts, rowid, body, fts_channel)
 		VALUES ('delete', OLD.id, OLD.body, OLD.fts_channel);
 	INSERT INTO messages_fts (rowid, body, fts_channel)
 		VALUES (NEW.id, NEW.body, NEW.fts_channel);
 END`,
+		},
 	},
 	// 39 (permissionsMigration): Configurable role permissions (issue #1013,
 	// ADR-014, docs/design/admin-roles.md §9). role_permissions holds the
@@ -938,13 +1081,17 @@ END`,
 	// onto the member cell of see_member_directory, writes the
 	// permissions_revision setting as 1 and audits permissions_initialized.
 	{
-		`CREATE TABLE role_permissions (
+		name: "role_permissions",
+		stmts: []string{
+			`CREATE TABLE role_permissions (
 	role       TEXT    NOT NULL CHECK (role IN ('member', 'operator')),
 	permission TEXT    NOT NULL,
 	granted    INTEGER NOT NULL CHECK (granted IN (0, 1)),
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (role, permission)
 )`,
+		},
+		step: initializePermissions,
 	},
 	// 40 (communityMigration): One community (issue #979, ADR-013,
 	// docs/design/community-model.md §6). These are the DDL steps: a
@@ -959,29 +1106,36 @@ END`,
 	// preflight and steps 3 to 11 in this same transaction. open_channels
 	// stays, unread, until migration 46 drops it (I13).
 	{
-		`ALTER TABLE channels ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('public', 'private'))`,
-		`ALTER TABLE channels ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))`,
-		`ALTER TABLE channels ADD COLUMN default_listed_by INTEGER`,
-		`CREATE TRIGGER channels_default_public_insert BEFORE INSERT ON channels
+		name: "community",
+		stmts: []string{
+			`ALTER TABLE channels ADD COLUMN visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('public', 'private'))`,
+			`ALTER TABLE channels ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1))`,
+			`ALTER TABLE channels ADD COLUMN default_listed_by INTEGER`,
+			`CREATE TRIGGER channels_default_public_insert BEFORE INSERT ON channels
 WHEN NEW.is_default = 1 AND NEW.visibility <> 'public'
 BEGIN SELECT RAISE(ABORT, 'a default channel must be public'); END`,
-		`CREATE TRIGGER channels_default_public_update BEFORE UPDATE OF is_default, visibility ON channels
+			`CREATE TRIGGER channels_default_public_update BEFORE UPDATE OF is_default, visibility ON channels
 WHEN NEW.is_default = 1 AND NEW.visibility <> 'public'
 BEGIN SELECT RAISE(ABORT, 'a default channel must be public'); END`,
-		`CREATE TABLE legacy_history_bounds (
+			`CREATE TABLE legacy_history_bounds (
 	channel_id    INTEGER NOT NULL,
 	principal_id  INTEGER NOT NULL,
 	history_after INTEGER NOT NULL,
 	cleared_at    INTEGER NOT NULL,
 	PRIMARY KEY (channel_id, principal_id)
 )`,
-		`ALTER TABLE invites ADD COLUMN link TEXT NOT NULL DEFAULT 'legacy' CHECK (link IN ('legacy', 'member', 'guest'))`,
+			`ALTER TABLE invites ADD COLUMN link TEXT NOT NULL DEFAULT 'legacy' CHECK (link IN ('legacy', 'member', 'guest'))`,
+		},
+		step: migrateToCommunity,
 	},
 	// 41 (archiveMigration): archive a channel without deleting it (issue
 	// #844). archived_at is Unix seconds; NULL means the channel is live, so
 	// every existing channel stays live.
 	{
-		`ALTER TABLE channels ADD COLUMN archived_at INTEGER`,
+		name: "channel_archive",
+		stmts: []string{
+			`ALTER TABLE channels ADD COLUMN archived_at INTEGER`,
+		},
 	},
 	// 42 (issuedByMigration): who issued each credential and hook (issue
 	// #1024, ADR-014 O13, docs/design/admin-roles.md §7.5, §12 A12). The
@@ -993,8 +1147,12 @@ BEGIN SELECT RAISE(ABORT, 'a default channel must be public'); END`,
 	// stays NULL. The live paths (insertCredentialTx, CreateHookWithLabel)
 	// write it from then on.
 	{
-		`ALTER TABLE credentials ADD COLUMN issued_by INTEGER REFERENCES principals (id)`,
-		`ALTER TABLE hooks ADD COLUMN issued_by INTEGER REFERENCES principals (id)`,
+		name: "issued_by",
+		stmts: []string{
+			`ALTER TABLE credentials ADD COLUMN issued_by INTEGER REFERENCES principals (id)`,
+			`ALTER TABLE hooks ADD COLUMN issued_by INTEGER REFERENCES principals (id)`,
+		},
+		step: backfillIssuedBy,
 	},
 	// 43: AI administrators (issue #1326, slice S2 #1329,
 	// docs/design/ai-administrators.md §7). An agent's manifest may carry a
@@ -1007,9 +1165,11 @@ BEGIN SELECT RAISE(ABORT, 'a default channel must be public'); END`,
 	// claimed_at is set once, by the run. Nothing changes on upgrade: no
 	// agent holds anything until an owner grants it.
 	{
-		`ALTER TABLE agent_manifests ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'`,
-		`ALTER TABLE agent_manifests ADD COLUMN admin TEXT NOT NULL DEFAULT ''`,
-		`CREATE TABLE admin_actions (
+		name: "ai_administrators",
+		stmts: []string{
+			`ALTER TABLE agent_manifests ADD COLUMN permissions TEXT NOT NULL DEFAULT '[]'`,
+			`ALTER TABLE agent_manifests ADD COLUMN admin TEXT NOT NULL DEFAULT ''`,
+			`CREATE TABLE admin_actions (
 	approval_id  INTEGER PRIMARY KEY REFERENCES approvals (id),
 	agent_id     INTEGER NOT NULL REFERENCES principals (id),
 	action       TEXT    NOT NULL,
@@ -1019,11 +1179,12 @@ BEGIN SELECT RAISE(ABORT, 'a default channel must be public'); END`,
 	http_status  INTEGER,
 	error_code   TEXT
 )`,
+		},
 	},
 	// 44 (cameraDefaultMigration): use_camera is on by default from now on
 	// (issue #1361), and a server that existed before keeps it off. No SQL:
 	// pinCameraOff stores the old value where no cell was stored.
-	{},
+	{name: "camera_default", step: pinCameraOff},
 	// 45: Channel moderation (issue #849, docs/design/moderation.md §6 and
 	// §7, signed off 2026-11-05). channel_bans keeps a principal out of a
 	// channel, keyed by id so a rename, conversion or hide does not lift it;
@@ -1036,23 +1197,26 @@ BEGIN SELECT RAISE(ABORT, 'a default channel must be public'); END`,
 	// authentication off (the system actor), as credentials.issued_by is.
 	// Nothing is backfilled; no published field changes meaning.
 	{
-		`CREATE TABLE channel_bans (
+		name: "channel_moderation",
+		stmts: []string{
+			`CREATE TABLE channel_bans (
 	channel_id   INTEGER NOT NULL REFERENCES channels (id),
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	created_by   INTEGER REFERENCES principals (id),
 	created_at   INTEGER NOT NULL,
 	PRIMARY KEY (channel_id, principal_id)
 )`,
-		`CREATE TABLE message_removals (
+			`CREATE TABLE message_removals (
 	message_id INTEGER PRIMARY KEY REFERENCES messages (id),
 	channel_id INTEGER NOT NULL REFERENCES channels (id),
 	removed_by INTEGER REFERENCES principals (id),
 	removed_at INTEGER NOT NULL
 )`,
-		`CREATE TRIGGER message_removals_no_update BEFORE UPDATE ON message_removals
+			`CREATE TRIGGER message_removals_no_update BEFORE UPDATE ON message_removals
 BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
-		`CREATE TRIGGER message_removals_no_delete BEFORE DELETE ON message_removals
+			`CREATE TRIGGER message_removals_no_delete BEFORE DELETE ON message_removals
 BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
+		},
 	},
 	// 46: drop open_channels (issue #998, design I13). Migration 40 turned
 	// every channel listed there into a public default channel
@@ -1062,13 +1226,19 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// channels. Every other table is untouched. A rollback to an older
 	// binary uses the pre-upgrade backup, not this table.
 	{
-		`DROP TABLE open_channels`,
+		name: "drop_open_channels",
+		stmts: []string{
+			`DROP TABLE open_channels`,
+		},
 	},
 	// 47 (channelTopicMigration): a channel's one-line topic (issue #1503,
 	// docs/design/channel-topic.md). The empty string is no topic, so every
 	// existing channel has none; there is no audit row and no fill step.
 	{
-		`ALTER TABLE channels ADD COLUMN topic TEXT NOT NULL DEFAULT ''`,
+		name: "channel_topic",
+		stmts: []string{
+			`ALTER TABLE channels ADD COLUMN topic TEXT NOT NULL DEFAULT ''`,
+		},
 	},
 	// 48: per-credential notification preferences (issue #1713, Mobile M11-A,
 	// docs/design/mobile-notifications.md §6.1). One row per credential, which
@@ -1080,7 +1250,9 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// (endCredentialNotificationsTx), and the session sweep deletes the rows
 	// of credentials that have expired or gone idle.
 	{
-		`CREATE TABLE notification_preferences (
+		name: "notification_preferences",
+		stmts: []string{
+			`CREATE TABLE notification_preferences (
 	credential_id          INTEGER PRIMARY KEY REFERENCES credentials (id),
 	policy                 TEXT    NOT NULL CHECK (policy IN ('off', 'mentions', 'all')),
 	preview                INTEGER NOT NULL CHECK (preview IN (0, 1)),
@@ -1088,6 +1260,7 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	muted                  TEXT    NOT NULL CHECK (json_valid(muted)),
 	updated_at             INTEGER NOT NULL
 )`,
+		},
 	},
 	// 49: push registrations (issue #1714, Mobile M11-B,
 	// docs/design/mobile-notifications.md §5). One row per registration: an
@@ -1102,7 +1275,9 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// credentials that expired or went idle and those with no fetch and no
 	// update for 35 days.
 	{
-		`CREATE TABLE push_registrations (
+		name: "push_registrations",
+		stmts: []string{
+			`CREATE TABLE push_registrations (
 	id                 TEXT    PRIMARY KEY,
 	credential_id      INTEGER NOT NULL REFERENCES credentials (id),
 	principal_id       INTEGER NOT NULL REFERENCES principals (id),
@@ -1125,12 +1300,13 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	CHECK (state = 'active' OR (ended_at IS NOT NULL AND end_reason IS NOT NULL
 		AND endpoint = '' AND p256dh = '' AND auth = '' AND provider = '' AND token = ''))
 )`,
-		`CREATE INDEX push_registrations_by_credential ON push_registrations (credential_id) WHERE state = 'active'`,
-		`CREATE INDEX push_registrations_by_principal ON push_registrations (principal_id) WHERE state = 'active'`,
+			`CREATE INDEX push_registrations_by_credential ON push_registrations (credential_id) WHERE state = 'active'`,
+			`CREATE INDEX push_registrations_by_principal ON push_registrations (principal_id) WHERE state = 'active'`,
+		},
 	},
 	// 50: distinguish author removals from moderation, including a moderator
 	// removing their own message. Existing rows keep their original meaning.
-	{`ALTER TABLE message_removals ADD COLUMN by_author INTEGER NOT NULL DEFAULT 0 CHECK (by_author IN (0, 1))`},
+	{name: "removal_by_author", stmts: []string{`ALTER TABLE message_removals ADD COLUMN by_author INTEGER NOT NULL DEFAULT 0 CHECK (by_author IN (0, 1))`}},
 	// 51: personal blocks (issue #1832, docs/design/blocks.md). One row per
 	// (owner, blocked) pair: owner_id would rather not see or be alerted
 	// about blocked_id. It is a preference of the owner's, read only for the
@@ -1140,13 +1316,16 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// owner, enforced in PutBlock. The primary key serves "does owner block
 	// author?", the only question the alert paths ask. Nothing is backfilled.
 	{
-		`CREATE TABLE blocks (
+		name: "personal_blocks",
+		stmts: []string{
+			`CREATE TABLE blocks (
 	owner_id   INTEGER NOT NULL REFERENCES principals (id),
 	blocked_id INTEGER NOT NULL REFERENCES principals (id),
 	created_at INTEGER NOT NULL,
 	PRIMARY KEY (owner_id, blocked_id),
 	CHECK (owner_id <> blocked_id)
 ) WITHOUT ROWID`,
+		},
 	},
 	// 52 (credentialProvenanceMigration): who made each credential (issue
 	// #2042, provenance.go). credentials.self_made is 1 when the principal
@@ -1160,9 +1339,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// (account_notices.go): a password set through a link another principal
 	// made. It starts empty; nothing is backfilled.
 	{
-		`ALTER TABLE credentials ADD COLUMN self_made INTEGER NOT NULL DEFAULT 0 CHECK (self_made IN (0, 1))`,
-		`ALTER TABLE sign_in_links ADD COLUMN self_made INTEGER NOT NULL DEFAULT 0 CHECK (self_made IN (0, 1))`,
-		`CREATE TABLE account_notices (
+		name: "credential_provenance",
+		stmts: []string{
+			`ALTER TABLE credentials ADD COLUMN self_made INTEGER NOT NULL DEFAULT 0 CHECK (self_made IN (0, 1))`,
+			`ALTER TABLE sign_in_links ADD COLUMN self_made INTEGER NOT NULL DEFAULT 0 CHECK (self_made IN (0, 1))`,
+			`CREATE TABLE account_notices (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
 	principal_id INTEGER NOT NULL REFERENCES principals (id),
 	kind         TEXT    NOT NULL,
@@ -1170,62 +1351,164 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	at           INTEGER NOT NULL,
 	dismissed_at INTEGER
 )`,
-		`CREATE INDEX account_notices_open ON account_notices (principal_id, id) WHERE dismissed_at IS NULL`,
+			`CREATE INDEX account_notices_open ON account_notices (principal_id, id) WHERE dismissed_at IS NULL`,
+		},
 	},
 	// 53 (dmMigration): local direct messages (issue #2017, ADR-017). The
 	// statements are in dm_migration.go, beside the store code they serve.
-	dmMigration,
+	{name: "dm", stmts: dmMigration},
 	// 54 (dmPolicyMigration): who may contact whom by direct message (issue
 	// #2018, ADR-017 Decisions 4 and 9): principals.dm_allowed, the
 	// operator's per-person switch, 1 for every existing row; and
 	// dm_contact_preferences, a person's own preference, empty (everyone).
 	// The server-wide switch is a server_settings row, absent (on). The
 	// statements are in dm_policy.go.
-	dmPolicyMigrationStatements,
+	{name: "dm_policy", stmts: dmPolicyMigrationStatements},
 	// 55 (privateCallMigration): private 1:1 calls (issue #2030, ADR-017).
 	// The statements are in private_call.go.
-	privateCallMigration,
+	{name: "private_call", stmts: privateCallMigration},
 	// 56 and 57: private-call media rooms and the retired-room sweep (#2032).
-	privateCallMediaMigration,
-	privateCallMediaWatchMigration,
+	{name: "private_call_media", stmts: privateCallMediaMigration},
+	{name: "private_call_media_watch", stmts: privateCallMediaWatchMigration},
 	// 58: per-conversation direct message IDs (#2236).
-	dmSequenceMigration,
+	{name: "dm_sequence", stmts: dmSequenceMigration},
+	// 59: per-conversation direct message file IDs (#2023).
+	{name: "dm_file_sequence", stmts: dmFileSequenceMigration},
+	// 60 (agentAccessSweepMigration): revokes, once, the credentials and
+	// hooks an operator issued to an agent that holds admin Permissions
+	// (issue #2286). No SQL: sweepForeignIssuedAgentAccess does it.
+	{name: "agent_access_sweep", step: sweepForeignIssuedAgentAccess},
+	// 61: pending DM uploads may expire (#2292).
+	{name: "dm_file_expiry", stmts: dmFileExpiryMigration},
+	// 62: channel file ids are never reused after a pending upload expires
+	// (#2323). The table rebuild is in channel_file_autoincrement_migration.go.
+	{name: "channel_file_autoincrement", stmts: channelFileAutoincrementMigration},
+	// 63: kept operator sign-ins (issue #2261, ADR-012 amendment).
+	// Existing credentials and pending logins remain ordinary.
+	{
+		name: "kept_operator_sign_in",
+		stmts: []string{
+			`ALTER TABLE credentials ADD COLUMN kept INTEGER NOT NULL DEFAULT 0 CHECK (kept IN (0, 1))`,
+			`ALTER TABLE credentials ADD COLUMN device_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE credentials ADD COLUMN kept_renewal_audited_at INTEGER`,
+			`ALTER TABLE pending_logins ADD COLUMN keep_device_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE account_notices ADD COLUMN device_name TEXT NOT NULL DEFAULT ''`,
+			`ALTER TABLE server_mode ADD COLUMN keep_operator_signin INTEGER NOT NULL DEFAULT 1 CHECK (keep_operator_signin IN (0, 1))`,
+		},
+	},
+	// 64: operator-assisted password recovery (issue #2263, ADR-018).
+	{
+		name: "password_recovery_requests",
+		stmts: []string{
+			`CREATE TABLE password_recovery_requests (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	principal_id INTEGER NOT NULL REFERENCES principals (id),
+	address      TEXT    NOT NULL,
+	created_at   INTEGER NOT NULL,
+	closed_at    INTEGER
+)`,
+			`CREATE INDEX password_recovery_requests_open
+			 ON password_recovery_requests (id) WHERE closed_at IS NULL`,
+			`CREATE UNIQUE INDEX password_recovery_requests_open_principal
+			 ON password_recovery_requests (principal_id) WHERE closed_at IS NULL`,
+			`ALTER TABLE account_notices ADD COLUMN recovery_request_id INTEGER REFERENCES password_recovery_requests (id)`,
+			`CREATE INDEX account_notices_open_recovery_request
+			 ON account_notices (recovery_request_id) WHERE recovery_request_id IS NOT NULL AND dismissed_at IS NULL`,
+		},
+	},
+	// 65: channel posting mode for announcement channels (#2427).
+	{name: "channel_posting", stmts: []string{
+		`ALTER TABLE channels ADD COLUMN posting TEXT NOT NULL DEFAULT 'everyone' CHECK (posting IN ('everyone', 'managers'))`,
+	}},
+	// 66: recovery code sets (#2266, ADR-018 B-2).
+	{
+		name: "password_recovery_codes",
+		stmts: []string{
+			`CREATE TABLE password_recovery_codes (
+			 code_hash TEXT PRIMARY KEY NOT NULL,
+			 principal_id INTEGER NOT NULL REFERENCES principals (id) ON DELETE CASCADE
+			)`,
+			`CREATE INDEX password_recovery_codes_principal ON password_recovery_codes (principal_id)`,
+		},
+	},
+	// 67: retryable principal provisioning by an immutable external reference (#2386).
+	{name: "principal_external_ref", stmts: []string{
+		`ALTER TABLE principals ADD COLUMN external_ref TEXT COLLATE BINARY`,
+		`CREATE UNIQUE INDEX principals_external_ref_unique
+			ON principals(external_ref) WHERE external_ref IS NOT NULL`,
+	}},
+	// 68: avatars (#2596, docs/design/avatars.md §3.1, §6): one re-encoded
+	// PNG per principal, its bytes in the row, nothing to back-fill. The
+	// index serves the authored clause of the avatar read (§3.6, §10):
+	// whether a principal wrote anything in a channel.
+	{name: "principal_avatars", stmts: []string{
+		`CREATE TABLE principal_avatars (
+	principal_id INTEGER PRIMARY KEY REFERENCES principals (id),
+	sha256       TEXT    NOT NULL CHECK (length(sha256) = 64),
+	media_type   TEXT    NOT NULL,
+	width        INTEGER NOT NULL CHECK (width > 0),
+	height       INTEGER NOT NULL CHECK (height > 0),
+	size         INTEGER NOT NULL CHECK (size > 0),
+	bytes        BLOB    NOT NULL,
+	created_at   INTEGER NOT NULL
+)`,
+		`CREATE INDEX messages_by_author ON messages (author_id, channel_id)`,
+	}},
 }
 
-// migrationSteps holds Go code that runs inside a migration's transaction
-// after its SQL statements, for the rare change SQL cannot express. It is
-// keyed by the migration's 1-based number (the schema version it produces).
-var migrationSteps = map[int]func(ctx context.Context, tx *sql.Tx) error{
-	10:                hashPlaintextHooks,
-	nameKeyMigration:  fillNameKeys,
-	hiddenAtMigration: reportReservedNames,
-	guestMigration:    reportReservedGuestNames,
+// migrations holds each migration's SQL statements, by position: the view of
+// namedMigrations that applyMigration and the tests that build an old schema
+// read.
+var migrations = migrationStatements(namedMigrations)
 
-	// Channel names are keyed as principal names are (issue #727).
-	channelNameKeyMigration: fillChannelNameKeys,
-	ownerMarkMigration:      reportPromotedOwners,
+// migrationSteps holds the Go code that runs inside a migration's transaction
+// after its SQL statements, keyed by the migration's 1-based number (the schema
+// version it produces). It is the view of namedMigrations' step fields.
+var migrationSteps = migrationStepsByNumber(namedMigrations)
 
-	// The permissions document starts at revision 1 (issue #1013).
-	permissionsMigration: initializePermissions,
+func migrationStatements(ms []migration) [][]string {
+	out := make([][]string, len(ms))
+	for i, m := range ms {
+		out[i] = m.stmts
+	}
+	return out
+}
 
-	// One community: the preflight and steps 3 to 11 (issue #979).
-	communityMigration: migrateToCommunity,
+func migrationStepsByNumber(ms []migration) map[int]func(ctx context.Context, tx *sql.Tx) error {
+	out := map[int]func(ctx context.Context, tx *sql.Tx) error{}
+	for i, m := range ms {
+		if m.step != nil {
+			out[i+1] = m.step
+		}
+	}
+	return out
+}
 
-	// Who issued each credential and hook, from the audit trail (issue #1024).
-	issuedByMigration: backfillIssuedBy,
-
-	// Cameras stay off on a server that existed before they became a default
-	// (issue #1361).
-	cameraDefaultMigration: pinCameraOff,
+// MigrationNames returns the migrations' names in order; the name at index i
+// is migration i+1. The migration lock generator (cmd/migrationlock) reads it.
+func MigrationNames() []string {
+	out := make([]string, len(namedMigrations))
+	for i, m := range namedMigrations {
+		out[i] = m.name
+	}
+	return out
 }
 
 // Store is the embedded SQLite database. It is safe for concurrent use.
 type Store struct {
 	db *sql.DB
+	// reactionMu orders the opening of summary snapshots with commits of
+	// reaction writes. reactionAsOf is the newest stamp issued under it.
+	reactionMu   sync.Mutex
+	reactionAsOf time.Time
 	// rollbackSQL replaces "ROLLBACK" in withImmediateTx when set. Tests set
 	// it to a statement that fails, to exercise the path where a transaction
 	// cannot be ended and the connection must be discarded.
 	rollbackSQL string
+	// adminActionPermission, when set, maps an administrative catalog action
+	// to the permission it needs, for decision-time authority (issue #2287;
+	// OnAdminActionPermission).
+	adminActionPermission func(action string) (schema.Permission, bool)
 	// runsEnded, when set, is told which runs a committed transaction failed
 	// because their session ended (issue #405).
 	runsEnded func([]EndedRun)
@@ -1407,13 +1690,13 @@ func (s *Store) migrate(ctx context.Context) error {
 	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 		return fmt.Errorf("store: read schema version: %w", err)
 	}
-	if version > len(migrations) {
-		return fmt.Errorf("store: database schema version %d is newer than this binary (max %d)", version, len(migrations))
+	if version > len(namedMigrations) {
+		return fmt.Errorf("store: database schema version %d is newer than this binary (max %d)", version, len(namedMigrations))
 	}
 
-	for i := version; i < len(migrations); i++ {
+	for i := version; i < len(namedMigrations); i++ {
 		if err := s.applyMigration(ctx, i); err != nil {
-			return fmt.Errorf("store: apply migration %d: %w", i+1, err)
+			return fmt.Errorf("store: apply migration %d (%s): %w", i+1, namedMigrations[i].name, err)
 		}
 	}
 	return s.truncateWAL(ctx)
@@ -1448,13 +1731,14 @@ func (s *Store) applyMigration(ctx context.Context, i int) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	for _, stmt := range migrations[i] {
+	m := namedMigrations[i]
+	for _, stmt := range m.stmts {
 		if _, err := tx.ExecContext(ctx, stmt); err != nil {
 			return err
 		}
 	}
-	if step, ok := migrationSteps[i+1]; ok {
-		if err := step(ctx, tx); err != nil {
+	if m.step != nil {
+		if err := m.step(ctx, tx); err != nil {
 			return err
 		}
 	}

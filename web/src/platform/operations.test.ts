@@ -90,15 +90,19 @@ describe('the operation table', () => {
         'createPrincipalCredential',
         'createPrincipalSignInLink',
         'createSignInLink',
+        'issueRecoveryResetLink',
         'joinAccount',
         'joinGuest',
         'login',
         'loginTotp',
+        'privateCallSession',
         'reauth',
         'redeemInvite',
         'redeemInviteGuest',
         'redeemSignInLink',
         'resetPassword',
+        'redeemRecoveryCode',
+        'generateRecoveryCodes',
         'setPassword',
         'setupRedeem',
         'totpEnroll',
@@ -128,6 +132,8 @@ describe('the operation table', () => {
       changePassword: 'token',
       setPassword: 'token',
       resetPassword: 'token',
+      redeemRecoveryCode: 'token',
+      generateRecoveryCodes: 'codes',
       setupRedeem: 'token',
       redeemInvite: 'token',
       redeemInviteGuest: 'token',
@@ -137,11 +143,13 @@ describe('the operation table', () => {
       convertGuest: 'token',
       wsTicket: 'ticket',
       voiceSession: 'rooms',
+      privateCallSession: 'token',
       voiceViewer: 'token',
       createSignInLink: 'code',
       createMemberLink: 'code',
       totpEnroll: 'secret',
       createPrincipalSignInLink: 'code',
+      issueRecoveryResetLink: 'code',
       createPrincipalCredential: 'token',
       createHook: 'token',
     };
@@ -149,6 +157,13 @@ describe('the operation table', () => {
       expect(operations[id].renderer, id).toBe(false);
       expect(operations[id].credentials, id).toContain(field);
     }
+  });
+
+  // The call grant is as the channel voice grant: the room's name and its token
+  // are credentials, and the renderer cannot reach the operation.
+  it('keeps the private call session grant out of the renderer, with its token and room named as credentials', () => {
+    expect(operations.privateCallSession.renderer).toBe(false);
+    expect(operations.privateCallSession.credentials).toEqual(expect.arrayContaining(['token', 'room']));
   });
 
   it('marks the routes that take a secret with a working credential', () => {

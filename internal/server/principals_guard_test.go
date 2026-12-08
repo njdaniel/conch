@@ -60,6 +60,7 @@ var principalReads = []principalRead{
 	// administrator's grant), and at the run by the agent that asked.
 	{"store/admin_actions.go", "adminTargetNameTx", 1, readOperatorOrMaker},
 	{"store/approvals.go", "Store.castDecision", 2, readGated},
+	{"store/approvals.go", "Store.countHoldersTx", 1, readGated},
 	// #851: the ban list, behind the channel-manager class (an owner, an
 	// operator holding manage_channels, or a manager of the channel), and a
 	// manager's ban target, a member of the channel it manages.
@@ -132,9 +133,16 @@ var principalReads = []principalRead{
 	{"store/credentials.go", "Store.ListCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.ListLiveCredentials", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.RotateCredential", 2, readOwnOrInternal},
+	{"store/credentials.go", "Store.RenewCredential", 2, readOwnOrInternal},
 	{"store/credentials.go", "Store.createCredential", 1, readOwnOrInternal},
 	{"store/credentials.go", "Store.revokeCredential", 1, readOwnOrInternal},
 	{"store/credentials.go", "insertCredentialTx", 1, readOwnOrInternal},
+	// #2596: whether a viewer may see a picture is the name's rule: the
+	// directory's predicate, or the authors route's clause (an author of a
+	// message the viewer may read, authoredReadableSQL in audience.go).
+	{"store/avatars.go", "avatarVisibleTx", 1, readPredicate},
+	// #2596: the caller's own hash, for whoami.
+	{"store/avatars.go", "Store.AvatarHash", 1, readOwnOrInternal},
 	{"store/directory.go", "directoryKnowersTx", 1, readPredicate},
 	{"store/directory.go", "Store.DirectoryMembershipAudience", 2, readPredicate},
 	{"store/directory.go", "Store.ListDirectory", 1, readPredicate},
@@ -166,14 +174,21 @@ var principalReads = []principalRead{
 	{"store/invites_v2.go", "Store.ListMemberLinks", 1, readOperatorOrMaker},
 	{"store/invites_v2.go", "inviteJoinersTx", 1, readOperatorOrMaker},
 	{"store/manifests.go", "Store.CountAgentsWithoutManifest", 1, readOperatorOrMaker},
-	{"store/manifests.go", "Store.PutAgentManifest", 1, readOwnOrInternal},
+	// #2307: the deciders named when a manifest write is refused, shown only
+	// to the writer of a manifest (an operator, or the host).
+	{"store/manifests.go", "decidersHoldManageMembersTx", 1, readOperatorOrMaker},
+	{"store/manifests.go", "Store.PutAgentManifestRevoking", 1, readOwnOrInternal},
+	// #2286: the subset rule reads a target's kind and an issuer's owner mark
+	// to decide a refusal; neither is returned to anyone.
+	{"store/act_as_subset.go", "agentGrantTx", 1, readOwnOrInternal},
+	{"store/act_as_subset.go", "Store.CredentialMayUseAgentGrant", 1, readOwnOrInternal},
 	{"store/members.go", "Store.AddChannelMemberIfAbsent", 1, readGated},
 	{"store/members.go", "Store.CanDecideApprovals", 1, readGated},
 	{"store/members.go", "Store.ListChannelMembers", 1, readGated},
 	{"store/members.go", "Store.ManagesChannel", 1, readGated},
 	{"store/members.go", "Store.RemoveChannelMember", 1, readGated},
 	{"store/members.go", "channelMemberTx", 1, readGated},
-	{"store/mode.go", "Store.StartMode", 1, readOwnOrInternal},
+	{"store/mode.go", "Store.StartModeWithKeepSignIn", 1, readOwnOrInternal},
 	{"store/mode.go", "endPasswordOnlyTx", 1, readOwnOrInternal},
 	{"store/operator_auth.go", "Store.CompleteTOTPLogin", 1, readOwnOrInternal},
 	{"store/operator_auth.go", "Store.PendingLoginOf", 1, readOwnOrInternal},
@@ -184,7 +199,7 @@ var principalReads = []principalRead{
 	// sets it; the member reads their own notice, which carries only that
 	// name, and no list of principals.
 	{"store/account_notices.go", "noticePasswordSetByLinkTx", 1, readOwnOrInternal},
-	{"store/passwords.go", "Store.LoginCandidate", 1, readOwnOrInternal},
+	{"store/passwords.go", "loginCandidate", 1, readOwnOrInternal},
 	// #1361: migration 44 asks only whether any principal exists.
 	{"store/camera_default.go", "pinCameraOff", 1, readOwnOrInternal},
 	{"store/passwords.go", "Store.PasswordSubject", 1, readOwnOrInternal},
@@ -195,11 +210,15 @@ var principalReads = []principalRead{
 	{"store/permissions.go", "auditLinkSuspensionsTx", 1, readOwnOrInternal},
 	{"store/permissions.go", "initializePermissions", 1, readOwnOrInternal},
 	{"store/queries.go", "ownerProtectedTx", 1, readOwnOrInternal},
+	{"store/queries.go", "principalByExternalRefTx", 1, readOperatorOrMaker},
 	{"store/queries.go", "queryPrincipal", 1, readOwnOrInternal},
 	{"store/reactions.go", "reactionReaderTx", 1, readGated},
 	{"store/rename.go", "Store.serverNameHoldersTx", 1, readOwnOrInternal},
 	{"store/rename.go", "fillNameKeys", 1, readOwnOrInternal},
+	{"store/recovery_requests.go", "Store.ListRecoveryRequests", 1, readGated},
+	{"store/recovery_requests.go", "noticeRecoveryRequestTx", 1, readOwnOrInternal},
 	{"store/reports.go", "Store.ProblemReportRedaction", 1, readOperatorOrMaker},
+	{"store/kept_sign_in.go", "Store.renewKeptOperatorSignIn", 1, readOwnOrInternal},
 	{"store/resolve.go", "Store.CredentialLive", 1, readOwnOrInternal},
 	{"store/resolve.go", "Store.resolveCredential", 1, readOwnOrInternal},
 	{"store/restore.go", "Store.InvalidateRestored", 1, readOwnOrInternal},
@@ -214,7 +233,7 @@ var principalReads = []principalRead{
 	{"store/sign_in_links.go", "Store.CloseSignInLink", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "Store.CreateConversionPermit", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "Store.CreateDeviceLink", 1, readOwnOrInternal},
-	{"store/sign_in_links.go", "Store.CreateSignInLink", 1, readOwnOrInternal},
+	{"store/sign_in_links.go", "createSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "liveSignInLinkTx", 1, readOwnOrInternal},
 	{"store/sign_in_links.go", "signInLinkCredentialLifetimeTx", 1, readOwnOrInternal},
 	{"store/voice.go", "Store.invalidVoiceRooms", 1, readOperatorOrMaker},
@@ -224,6 +243,7 @@ var principalReads = []principalRead{
 // predicateNames are the identifiers a readPredicate function must use.
 var predicateNames = map[string][]string{
 	"Store.ListDirectory":               {"knownPrincipalsSQL"},
+	"avatarVisibleTx":                   {"knownPrincipalsSQL", "authoredReadableSQL"},
 	"mayKnowTx":                         {"knownPrincipalsSQL"},
 	"directoryKnowersTx":                {"knowsCond"},
 	"Store.DirectoryMembershipAudience": {"knowsCondExcept"},

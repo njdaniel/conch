@@ -1,0 +1,26 @@
+/* The paused row precedes storage and add options, even in a short window. */
+.signin .desktop-servers-paused {
+  margin-top: 0;
+  padding: 0;
+  border-bottom: 0;
+}
+
+.desktop-server-hold {
+  flex: 0 0 100%;
+  min-width: 0;
+  display: grid;
+  gap: var(--s2);
+  justify-items: start;
+}
+
+.desktop-server-hold p {
+  margin: 0;
+}
+
+.desktop-server-options > summary {
+  cursor: pointer;
+}
+
+.desktop-server-options[open] > summary {
+  margin-bottom: var(--s3);
+}

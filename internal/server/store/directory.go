@@ -101,7 +101,7 @@ func (s *Store) ListDirectory(ctx context.Context, viewer DirectoryViewer, after
 	cond, args, scope := knownPrincipalsSQL(viewer.ID, viewer.SeeAll)
 	out.Scope = scope
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.voice_allowed, p.may_invite, p.invited_by
+		`SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.voice_allowed, p.may_invite, p.invited_by, `+avatarHashSQL+`
 		 FROM principals p
 		 WHERE p.id > ? AND (`+cond+`)
 		   AND ((`+memberPredicateSQL+`)
@@ -120,14 +120,16 @@ func (s *Store) ListDirectory(ctx context.Context, viewer DirectoryViewer, after
 			owner            bool
 			voice, mayInvite bool
 			invitedBy        sql.NullInt64
+			avatar           sql.NullString
 		)
-		if err := rows.Scan(&m.ID, &kind, &m.Name, &role, &owner, &createdAt, &voice, &mayInvite, &invitedBy); err != nil {
+		if err := rows.Scan(&m.ID, &kind, &m.Name, &role, &owner, &createdAt, &voice, &mayInvite, &invitedBy, &avatar); err != nil {
 			return out, fmt.Errorf("store: list directory: %w", err)
 		}
 		m.Kind = schema.PrincipalKind(kind)
 		m.CreatedAt = schema.NewTimestamp(time.UnixMilli(createdAt))
 		if m.Kind == schema.PrincipalHuman {
 			m.Role = schema.PrincipalRole(role)
+			m.AvatarSHA256 = avatar.String
 			if viewer.Operator {
 				m.Owner = owner
 				m.VoiceAllowed = &voice

@@ -264,6 +264,17 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
       setPanel({ kind: 'people' });
     },
   });
+  if (channel.posting !== undefined) {
+    const restrict = channel.posting === 'everyone';
+    items.push({
+      key: 'posting',
+      label: restrict ? 'Restrict posting…' : 'Allow everyone to post…',
+      onSelect: () => {
+        setLine(null);
+        setPanel({ kind: 'settings', change: { kind: 'posting', to: restrict ? 'managers' : 'everyone' } });
+      },
+    });
+  }
   if (archived) {
     items.push({
       key: 'restore',
@@ -508,7 +519,7 @@ function Row({ channel, people, personal, reload, reread, notify, loadPeople, ap
       {panel?.kind === 'settings' ? (
         <ChannelSettingsAsk
           key={`${panel.change.kind}:${String(panel.change.to)}`}
-          channel={{ id: channel.id, name: channel.name, created_at: channel.created_at, visibility: channel.visibility, default: channel.default === true, ...(channel.archived_at === undefined ? {} : { archived_at: channel.archived_at }) }}
+          channel={channel}
           change={panel.change}
           onApplied={(next) => {
             applied(channel.id, next);
@@ -668,7 +679,7 @@ export function ChannelsSection({ who, refresh, directoryTick, onChannelsChanged
               notify={onChannelsChanged}
               loadPeople={loadPeople}
               applied={(id, next) => {
-                setRows((now) => now?.map((r) => (r.id === id ? withArchived({ ...r, visibility: next.visibility ?? r.visibility, default: next.default === true }, next.archived_at) : r)) ?? now);
+                setRows((now) => now?.map((r) => (r.id === id ? withArchived({ ...r, visibility: next.visibility ?? r.visibility, default: next.default === true, ...(next.posting === undefined ? {} : { posting: next.posting }) }, next.archived_at) : r)) ?? now);
                 onChannelsChanged();
               }}
               onUnauthorized={onUnauthorized}

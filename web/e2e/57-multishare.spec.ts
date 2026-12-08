@@ -88,15 +88,18 @@ test.describe('voice multi-share', () => {
       await expect(tile(b.page, 'alice')).toContainText('720p · 15 fps', { timeout: 20_000 });
       await expect(tile(a.page, 'bob')).toContainText('LIVE');
 
-      // 2. A third context sees both with Watch and receives no video before one.
-      await expect(tile(c.page, 'alice').getByRole('button', { name: 'Watch' })).toBeVisible();
-      await expect(tile(c.page, 'bob').getByRole('button', { name: 'Watch' })).toBeVisible();
-      expect(await videoFrames(c.page)).toBe(0);
-      await tile(c.page, 'alice').getByRole('button', { name: 'Watch' }).click();
+      // 2. A third context sees both with Watch stream and, before one, only
+      // their live previews (issue #2556): a picture each, no sound.
+      await expect(tile(c.page, 'alice').getByRole('button', { name: 'Watch stream' })).toBeVisible();
+      await expect(tile(c.page, 'bob').getByRole('button', { name: 'Watch stream' })).toBeVisible();
+      await expect(tile(c.page, 'alice').getByLabel("Preview of alice's screen")).toBeVisible();
+      await expect(c.page.locator('.call-share audio')).toHaveCount(0);
+      await tile(c.page, 'alice').getByRole('button', { name: 'Watch stream' }).click();
       await expectPlaying(c.page, tile(c.page, 'alice'));
 
       // 3. Both play together, each in its own tile, with independent mutes.
-      await tile(c.page, 'bob').getByRole('button', { name: 'Watch' }).click();
+      // Watch stream puts bob on the stage; alice goes on in the strip.
+      await tile(c.page, 'bob').getByRole('button', { name: 'Watch stream' }).click();
       await expectPlaying(c.page, tile(c.page, 'bob'));
       await expectPlaying(c.page, tile(c.page, 'alice'));
       await tile(c.page, 'alice').getByRole('button', { name: 'Mute share' }).click();
@@ -114,7 +117,7 @@ test.describe('voice multi-share', () => {
       // 5. Stop watching unsubscribes only that tile.
       await tile(c.page, 'bob').getByRole('button', { name: 'Stop watching' }).click();
       await expect(tile(c.page, 'bob').locator('audio')).toHaveCount(0);
-      await expect(tile(c.page, 'bob').getByRole('button', { name: 'Watch' })).toBeVisible();
+      await expect(tile(c.page, 'bob').getByRole('button', { name: 'Watch stream' })).toBeVisible();
       await expectPlaying(c.page, tile(c.page, 'alice'));
 
       // 6. The first sharer stops: its tile leaves, with a note, and focus returns.

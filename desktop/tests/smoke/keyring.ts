@@ -8,7 +8,8 @@
 // fresh login keyring (its data directory is the throwaway one) and unlocked
 // with a fixed test password; with `keyring: 'none'` the bus has no Secret
 // Service at all, which is what a desktop without a keyring looks like to
-// Chromium. Nothing outside the throwaway directories is read or written.
+// Chromium. The test can lock and unlock its existing login collection on
+// the same bus. Nothing outside the throwaway directories is read or written.
 //
 // The bus socket lives in a short private directory under /tmp, because a
 // Unix socket path is limited to 108 bytes and a test's tmpdir may be long.
@@ -21,8 +22,14 @@ export interface SecretBus {
   // The environment the app is launched with: the private bus, the throwaway
   // XDG directories and a desktop name Chromium maps to libsecret.
   readonly env: Readonly<Record<string, string>>;
+  readonly lock: () => Promise<void>;
+  readonly unlock: () => Promise<void>;
   readonly stop: () => Promise<void>;
 }
+
+const SERVICE = 'org.freedesktop.secrets';
+const COLLECTION = '/org/freedesktop/secrets/collection/login';
+const PASSPHRASE = 'conch-smoke-keyring';
 
 function onPath(command: string): boolean {
   return spawnSync('sh', ['-c', `command -v ${command}`], { stdio: 'ignore' }).status === 0;
@@ -111,20 +118,46 @@ export async function startSecretBus(options: { readonly keyring: 'unlocked' | '
     await waitFor(() => address.includes('\n'), 10_000, 'the private bus did not start');
     const busAddress = address.trim();
     const env = { ...base, DBUS_SESSION_BUS_ADDRESS: busAddress };
-    if (options.keyring === 'unlocked') {
-      // --unlock reads the login keyring's password on stdin and makes that
-      // keyring, unlocked, when there is none yet.
+    const waitForLock = (locked: boolean): Promise<void> => waitFor(
+      () => {
+        const result = spawnSync('busctl', ['--user', 'get-property', SERVICE, COLLECTION, 'org.freedesktop.Secret.Collection', 'Locked'], { env, encoding: 'utf8', timeout: 3_000 });
+        return result.status === 0 && result.stdout.trim() === `b ${String(locked)}`;
+      },
+      10_000,
+      locked ? 'the test keyring did not lock' : 'the test keyring did not unlock',
+    );
+    const startUnlockedKeyring = async (): Promise<void> => {
+      // --unlock reads the password on stdin and opens the login keyring,
+      // creating it on the first start.
       keyring = spawn('gnome-keyring-daemon', ['--foreground', '--unlock', '--components=secrets', `--control-directory=${control}`], { env, stdio: ['pipe', 'ignore', 'ignore'] });
-      keyring.stdin?.end('conch-smoke-keyring');
-      await waitFor(
-        () => spawnSync('busctl', ['--user', 'status', 'org.freedesktop.secrets'], { env, stdio: 'ignore' }).status === 0,
-        10_000,
-        'the isolated Secret Service did not appear on the bus',
-      );
-    }
+      keyring.stdin?.end(PASSPHRASE);
+      await waitForLock(false);
+    };
+    const startLockedKeyring = async (): Promise<void> => {
+      // Service.Lock may leave the collection waiting on a prompt, which cannot
+      // run on this bus. Starting the existing keyring without --unlock locks
+      // it during daemon initialization instead.
+      keyring = spawn('gnome-keyring-daemon', ['--foreground', '--components=secrets', `--control-directory=${control}`], { env, stdio: ['ignore', 'ignore', 'ignore'] });
+      await waitForLock(true);
+    };
+    if (options.keyring === 'unlocked') await startUnlockedKeyring();
+
     // GNOME: a desktop name Chromium maps to its libsecret backend, as it does
     // COSMIC (measured with Electron 44 for #2077).
-    return { env: { ...env, XDG_CURRENT_DESKTOP: 'GNOME' }, stop };
+    return {
+      env: { ...env, XDG_CURRENT_DESKTOP: 'GNOME' },
+      lock: async () => {
+        await stopChild(keyring);
+        await startLockedKeyring();
+      },
+      unlock: async () => {
+        // --unlock applies at daemon startup. Reopen the existing collection
+        // from the same data directory and serve it on the same private bus.
+        await stopChild(keyring);
+        await startUnlockedKeyring();
+      },
+      stop,
+    };
   } catch (err) {
     await stop();
     throw err;

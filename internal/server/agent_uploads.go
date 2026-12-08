@@ -363,6 +363,13 @@ type pendingUploads struct {
 	// placed says at least one file's bytes were put under their hash. From
 	// then on the budget stays spent, whatever becomes of the post.
 	placed bool
+	// locked says this call holds s.blobMu for reading, taken at the end of
+	// prepareUploads, before the store's transaction begins, and held until
+	// finish, so the pending-upload sweep cannot remove bytes that a row about
+	// to be committed names. The lock order everywhere is blobMu, then the
+	// database: taking it inside the transaction would hold SQLite's write lock
+	// while waiting on a sweep that waits on the database (upload_quota.go).
+	locked bool
 }
 
 // forStore is what the store's message insert needs: the rows to make and the
@@ -392,6 +399,13 @@ func (p *pendingUploads) forStore(ctx context.Context) *store.MessageUploads {
 // every temporary file that was not placed, and gives the budget back if
 // nothing was. After a post that was stored there is nothing left to do.
 func (p *pendingUploads) finish() {
+	if p == nil {
+		return
+	}
+	if p.locked {
+		p.locked = false
+		p.s.blobMu.RUnlock()
+	}
 	for _, b := range p.staged {
 		b.discard()
 	}
@@ -422,9 +436,15 @@ func (p *pendingUploads) finish() {
 // (removeStaleUploads). The one way bytes can be left under a hash with no row
 // is a commit that fails after Place, as for the upload route's own orphan
 // (files.go), and the budget for them stays spent.
-func (a *agentScope) prepareUploads(ctx context.Context, channelName string, items []mcpAttachmentInput) (*pendingUploads, *schema.Error) {
+func (a *agentScope) prepareUploads(ctx context.Context, channel store.Channel, items []mcpAttachmentInput) (*pendingUploads, *schema.Error) {
 	s, principalID := a.s, a.identity.principalID
-	m, _, reason, err := s.agentUploadGrant(ctx, principalID, a.subject, channelName)
+	if serr := s.postingRefusal(ctx, channel, principalID, store.PostingAuthenticated); serr != nil {
+		return nil, serr
+	}
+	if len(items) == 0 {
+		return nil, nil
+	}
+	m, reason, err := s.agentUploadGrantIn(ctx, principalID, a.subject, channel)
 	switch {
 	case err != nil:
 		slog.ErrorContext(ctx, "mcp: decide agent upload grant failed", "principal", principalID, "error", err)
@@ -466,7 +486,8 @@ func (a *agentScope) prepareUploads(ctx context.Context, channelName string, ite
 			return nil, errAgentMediaType
 		}
 		contents = append(contents, data)
-		p.files = append(p.files, store.NewFile{Filename: item.Name, MediaType: item.MediaType, Size: int64(len(data))})
+		p.files = append(p.files, store.NewFile{Filename: item.Name, MediaType: item.MediaType, Size: int64(len(data)),
+			Quota: store.UploadQuota{MaxTotalBytes: s.cfg.MaxTotalUploadBytes}})
 	}
 	if limited := s.spendAgentUploads(ctx, principalID, a.subject, m, len(items)); limited != nil {
 		return nil, limited.schemaError()
@@ -474,13 +495,17 @@ func (a *agentScope) prepareUploads(ctx context.Context, channelName string, ite
 	for i, data := range contents {
 		b, err := s.stageBlob(bytes.NewReader(data))
 		if err != nil {
-			slog.ErrorContext(ctx, "mcp: stage attachment failed", "principal", principalID, "error", err)
+			slog.ErrorContext(ctx, "mcp: stage attachment failed", "principal", principalID, "error", withoutPath(err))
 			p.finish()
 			return nil, errInternal
 		}
 		p.staged = append(p.staged, b)
 		p.files[i].SHA256 = b.sum
 	}
+	// Staged, and nothing more is read from the network: from here to finish
+	// the sweep waits.
+	s.blobMu.RLock()
+	p.locked = true
 	return p, nil
 }
 

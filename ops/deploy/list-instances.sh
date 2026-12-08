@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# list-instances.sh [--names | --addresses] — what Conch servers this droplet
-# runs (issue #861). It reads and changes nothing else.
+# list-instances.sh [--instance-class production|staging] [--names | --addresses] — what Conch servers this droplet
+# runs (issue #861). Selects production by default and makes no changes.
 #
 #   (no flag)    one line per instance: name, port, mode, operator TOTP
 #                setting, whether conchd@<name> is active, and what /healthz
 #                on its loopback port answers (status and version)
 #   --names      the instance names, one per line (conch-server upgrade
-#                passes them all to conch-upgrade.sh)
+#                selects a class when no upgrade names are given)
 #   --addresses  this droplet's public addresses, "ipv4 <a>" and "ipv6 <a>",
 #                from the DigitalOcean metadata service (conch-server new
 #                makes the DNS records from them)
@@ -14,8 +14,8 @@
 # An instance is a regular file /etc/conch/<name>.env whose name follows the
 # rule of add-instance.sh: so backup.env and alpha.env.bak-* are not
 # instances. The env files are never sourced: CONCHD_LISTEN, CONCHD_MODE and
-# CONCHD_OPERATOR_TOTP are read one key at a time and checked, and no other
-# value is read. What /healthz answers is stripped of control characters.
+# CONCHD_OPERATOR_TOTP are read one key at a time and checked. The class
+# comes from the same file, with no class assignment meaning production. What /healthz answers is stripped of control characters.
 #
 # Run as root (the env files are root's). For tests, the locations can be moved:
 #   CONCH_ETC (/etc/conch)  SYSTEMCTL (systemctl)
@@ -31,6 +31,20 @@ metadata_url=${CONCH_METADATA_URL:-http://169.254.169.254/metadata/v1}
 clean() { LC_ALL=C tr -cd '\011\012\040-\176'; }
 die() { printf 'list-instances: %s\n' "$1" | clean >&2; exit "${2:-1}"; }
 
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=ops/deploy/instance-class.sh
+source "$here/instance-class.sh"
+
+instance_class=production
+if [ "${1:-}" = --all-classes ]; then
+    instance_class=all
+    shift
+fi
+if [ "${1:-}" = --instance-class ]; then
+    if ! [[ $# -ge 2 && $instance_class != all ]] || ! valid_instance_class "$2"; then die "expected --instance-class production or staging" 2; fi
+    instance_class=$2
+    shift 2
+fi
 what=table
 case "${1:-}" in
     '') ;;
@@ -127,11 +141,22 @@ env_mode() {
 
 names=()
 for f in "$etc"/*.env; do
-    if [ ! -f "$f" ] || [ -L "$f" ]; then continue; fi
     n=${f##*/}
     n=${n%.env}
     case "$n" in livekit | turn | backup | drill | www | removed) continue ;; esac
-    if [[ $n =~ ^[a-z][a-z0-9-]{0,25}$ ]] && [[ $n != *- ]]; then names+=("$n"); fi
+    [[ $n =~ ^[a-z][a-z0-9-]{0,25}$ && $n != *- ]] || continue
+    if [[ $n != staging && ( ! -f $f || -L $f ) ]]; then continue; fi
+    if ! class=$(read_instance_class "$f"); then
+        if [[ $n = staging && $instance_class = production ]]; then
+            printf 'list-instances: skipping staging entry %s; could not determine the instance class\n' "$f" | clean >&2
+            continue
+        fi
+        die "could not determine the instance class of $n"
+    fi
+    # An old stray staging.env was a reserved name, never a production instance.
+    [[ $n != staging || $class = staging ]] || continue
+    [[ $instance_class = all || $class = "$instance_class" ]] || continue
+    names+=("$n")
 done
 
 if [ "$what" = names ]; then

@@ -2,7 +2,8 @@
 // Input: the checked-in allowlist (build/compat.json), what /healthz said, and
 // whether this is a packaged build with the development flag on the command
 // line. Output: a verdict that says whether the app may sign in to the server
-// (no automatic sign-in of a saved profile, and no sign-in form, otherwise).
+// (a saved sign-in stays sealed, including on retry, and no sign-in form
+// is offered otherwise).
 //
 // It owns: the manifest's shape, the exact-match rule (an allowlist of
 // releases, never a `>=` range), and the one development override, which only
@@ -24,7 +25,9 @@ export interface CompatPolicy {
 
 // What /healthz said: an answer (with the version it named, or none), or no
 // usable answer.
-export type HealthResult = { readonly kind: 'answered'; readonly version: string | null } | { readonly kind: 'unreachable' };
+export type HealthResult =
+  | { readonly kind: 'answered'; readonly version: string | null }
+  | { readonly kind: 'unreachable' };
 
 export interface Verdict {
   readonly state: Exclude<CompatState, 'none'>;

@@ -506,7 +506,7 @@ func TestEventsChannelTopicChanged(t *testing.T) {
 		t.Fatalf("set topic = %d %s", rec.Code, rec.Body)
 	}
 
-	want := schema.ChannelDocV1{Schema: schema.ChannelSchemaV1, ChannelID: f.ops.ID, Name: "ops", CreatedAt: schema.NewTimestamp(f.ops.CreatedAt), Visibility: schema.ChannelPrivate, Topic: topic}
+	want := schema.ChannelDocV1{Schema: schema.ChannelSchemaV1, ChannelID: f.ops.ID, Name: "ops", CreatedAt: schema.NewTimestamp(f.ops.CreatedAt), Visibility: schema.ChannelPrivate, Topic: topic, Posting: schema.ChannelPostingEveryone}
 	for i, c := range socks {
 		var docs []schema.ChannelDocV1
 		changed := 0

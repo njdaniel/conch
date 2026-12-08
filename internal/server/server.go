@@ -12,9 +12,11 @@ import (
 	"net/netip"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/approvals"
+	"github.com/njdaniel/conch/internal/server/avatar"
 	"github.com/njdaniel/conch/internal/server/hub"
 	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/push"
@@ -38,7 +40,7 @@ type Config struct {
 	Broadcaster Broadcaster
 	// MCPBearerTokens maps bearer tokens to agent principal IDs for the MCP endpoint.
 	MCPBearerTokens map[string]int64
-	// Ntfy configures optional approval lifecycle push notifications. When
+	// Ntfy configures optional approval and recovery push notifications. When
 	// unconfigured, notification hooks are silent and append no audit rows.
 	Ntfy approvals.NtfyConfig
 	// AuthMode selects REST/WebSocket authentication. Unset means
@@ -53,6 +55,23 @@ type Config struct {
 	// disables uploads (fetching existing files still works). conchd defaults
 	// it to DefaultMaxUploadBytes; the zero value here is off.
 	MaxUploadBytes int64
+	// MaxPendingUploads and MaxPendingUploadBytes cap what one principal may
+	// hold in pending uploads: files uploaded, to a channel or a
+	// conversation, and not yet sent in a message (issue #2292). Zero or less
+	// is no cap on that count; conchd defaults them to
+	// DefaultMaxPendingUploads and DefaultMaxPendingUploadBytes.
+	MaxPendingUploads     int64
+	MaxPendingUploadBytes int64
+	// MaxTotalUploadBytes caps all the bytes one principal has uploaded,
+	// attached and pending, in channels and conversations together (issue
+	// #2323). Zero or less is no total cap; conchd defaults it to
+	// DefaultMaxTotalUploadBytes.
+	MaxTotalUploadBytes int64
+	// PendingUploadTTL is how long a pending upload is kept before the sweep
+	// deletes it, row and bytes. Zero or less keeps them for good, which
+	// leaves only the cap to bound them; conchd defaults it to
+	// DefaultPendingUploadTTL.
+	PendingUploadTTL time.Duration
 	// AgentUploadsPerHour is how many files an hour each agent may upload,
 	// under the grant of issue #1798 (agent_uploads.go). Zero or less means
 	// agents upload nothing, whatever their manifests grant. conchd defaults
@@ -125,6 +144,9 @@ type Config struct {
 	// was recorded, so a Config that allows password-only over a store that
 	// does not still asks for the code.
 	OperatorTOTP store.OperatorTOTP
+	// DisableOperatorKeepSignIn turns off the ADR-012 desktop opt-in.
+	// conchd also records the policy in the store before serving traffic.
+	DisableOperatorKeepSignIn bool
 	// Push configures phone push (issue #1714). The zero value is push off:
 	// the routes answer as the design says and nothing is sent. conchd loads
 	// the VAPID key and records it with the store before New (see
@@ -215,6 +237,11 @@ type Server struct {
 	// sessionSweepInterval is how often the session sweeper runs. Unexported
 	// so tests can shorten it before serving.
 	sessionSweepInterval time.Duration
+	// uploadSweepInterval is how often the pending-upload sweep runs; zero
+	// means defaultUploadSweepInterval. blobMu keeps that sweep from removing
+	// bytes an upload in flight is about to name (upload_quota.go).
+	uploadSweepInterval time.Duration
+	blobMu              sync.RWMutex
 	// guestSweepInterval is the guest deadline sweeper's fallback poll
 	// (guests.go); zero means defaultGuestSweepInterval.
 	guestSweepInterval time.Duration
@@ -274,6 +301,10 @@ type Server struct {
 	// memory only; its clock is now. Tests replace it with setInviteLimits
 	// before serving.
 	inviteLimits *inviteLimiter
+	// Recovery submissions have their own budgets. They share the anonymous
+	// hashing pool with sign-in and use the ordinary operator ntfy topic.
+	recoveryLimits recoveryRequestLimiter
+	recoveryNtfy   *approvals.NtfyNotifier
 	// diag is each principal's recent request ids and socket closes, and
 	// connLogs thins the connection log (issue #446). Both are in memory
 	// only.
@@ -294,6 +325,7 @@ type Server struct {
 	// (dm_limits.go), in memory only; tests replace it with setDMNewLimit.
 	dmNewLimits    *dmWriteLimiter
 	dmSendLimits   *dmWriteLimiter
+	dmUploadLimits *dmWriteLimiter
 	dmEditLimits   *dmWriteLimiter
 	dmRemoveLimits *dmWriteLimiter
 	dmReadLimits   *dmWriteLimiter
@@ -309,6 +341,13 @@ type Server struct {
 	// schema.MaxPostRequestBytes being handled (mcp_auth.go); its capacity is
 	// how many the server takes at once. Tests replace it before serving.
 	mcpLargeSlots chan struct{}
+	// avatarSlots holds one token for each avatar upload being decoded
+	// (avatars.go, issue #2596); its capacity is how many the server decodes
+	// at once. avatarSlotWait is how long an upload waits for one, and
+	// renderAvatar is avatar.Render; tests replace them before serving.
+	avatarSlots    chan struct{}
+	avatarSlotWait time.Duration
+	renderAvatar   func(context.Context, avatar.Source) (avatar.Rendition, error)
 	// messageEditLimits is the people's message edit limit (message_edit.go),
 	// in memory only; its clock is now. Tests replace it with
 	// setMessageEditLimit before serving.
@@ -340,6 +379,18 @@ type Server struct {
 	// (join.go, conversion.go): it runs after a password was verified or
 	// hashed and before the transaction that writes. Nil in conchd.
 	beforePasswordWrite func()
+	// beforeAuthorityWrite is the same seam for authority routes the route
+	// guard lets through: it runs after the guard and before the store's
+	// write transaction, so a test can remove the caller's permission or
+	// owner mark in that gap (issues #2306 and #2316, G04). Nil in conchd.
+	beforeAuthorityWrite func()
+}
+
+// authorityWriteGap runs beforeAuthorityWrite, when a test set it.
+func (s *Server) authorityWriteGap() {
+	if s.beforeAuthorityWrite != nil {
+		s.beforeAuthorityWrite()
+	}
 }
 
 // New builds a Server for cfg backed by st. It does not bind a socket; call
@@ -369,14 +420,18 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots),
+	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
+		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),
 		dmEditLimits:   newDMWriteLimiter(defaultMessageEditLimit()),
 		dmRemoveLimits: newDMWriteLimiter(inviteLimit{"dm_removals_per_principal", 10, time.Minute}),
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
 		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
 		setupLimits: newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
+	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
+		s.recoveryNtfy = ntfy
+	}
 	// The server's name is a permanent name nobody may take (issue #760):
 	// the store refuses it on every write of a name from here on.
 	st.SetServerName(s.serverName())
@@ -400,6 +455,12 @@ func New(cfg Config, st *store.Store) *Server {
 	// revoke, a disable); the store reports each after its commit (issue
 	// #705), and what follows is the same whichever it was.
 	st.OnGuestsEnded(s.guestsEnded)
+	// Decision-time authority (issue #2287): a decision on an approval that
+	// gates a catalog action needs that action's permission.
+	st.OnAdminActionPermission(func(action string) (schema.Permission, bool) {
+		e, ok := adminCatalogByAction[schema.AdminAction(action)]
+		return e.operatorPermission(), ok
+	})
 	// A restore run on a store this server holds moves every principal's
 	// authentication generation on (issue #716); what they have open closes
 	// as after any other bump.
@@ -597,6 +658,10 @@ func (s *Server) Serve(ctx context.Context) error {
 	// stops with ctx and Serve waits for it, so no goroutine outlives Serve.
 	defer s.startSessionSweeper(ctx)()
 
+	// Pending uploads: the sweeper deletes those older than the TTL, with
+	// their bytes. It stops with ctx, waited for like the rest.
+	defer s.startUploadSweeper(ctx)()
+
 	// Guest visits: the sweeper ends each at its deadline (access is refused
 	// at the deadline already) and stops with ctx, waited for like the rest.
 	defer s.startGuestSweeper(ctx)()
@@ -643,10 +708,11 @@ func (s *Server) Serve(ctx context.Context) error {
 // without it (ADR-002).
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	h := schema.Health{
-		Status:  schema.HealthOK,
-		Version: s.cfg.Version,
-		DB:      schema.HealthOK,
-		Voice:   s.voice.health(),
+		Status:       schema.HealthOK,
+		Version:      s.cfg.Version,
+		DB:           schema.HealthOK,
+		Voice:        s.voice.health(),
+		DownloadPage: true,
 	}
 	// Public on purpose (ADR-011 item 2.3): the sign-in page shows the
 	// banner before anyone signs in. Normal mode says nothing.

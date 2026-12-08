@@ -1,6 +1,6 @@
 // The browser's HttpTransport: fetch against the page's own origin. The
 // fetch arguments are built from the operation table; http.test.ts pins them.
-import { operations, pathOf, previewHeader, type Call } from '../operations';
+import { operations, pathOf, previewHeader, withFileNameHeader, type Call } from '../operations';
 import type { HttpTransport } from '../types';
 
 const json = 'application/json';
@@ -50,6 +50,7 @@ export const http: HttpTransport = {
       method: body === undefined ? 'GET' : 'POST',
       headers: body === undefined ? { Accept: json } : { Accept: json, 'Content-Type': json },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(call.op === 'redeemRecoveryCode' ? { redirect: 'error' } : {}),
       cache: 'no-store',
       credentials: 'omit',
     });
@@ -60,11 +61,15 @@ export const http: HttpTransport = {
   },
 
   upload(call, token, mediaType, bytes, signal) {
-    return fetch(pathOf(plain(call)), {
+    // The file's name travels in a header, not the query string, so a proxy's
+    // access log does not record it.
+    const sent = withFileNameHeader(plain(call));
+    return fetch(pathOf(sent.call), {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: json,
+        ...sent.headers,
         ...(mediaType === '' ? {} : { 'Content-Type': mediaType }),
       },
       body: bytes,

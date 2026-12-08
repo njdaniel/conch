@@ -14,12 +14,12 @@
 //    the credential is not sent to the target;
 //  - TLS is never relaxed: a certificate this machine does not trust is the
 //    typed failure 'certificate';
-//  - the answer is read up to a cap, parsed, and validated by the operation's
-//    validator before anything returns, including a typed conflict or error;
+//  - the answer is read up to a cap, and a JSON body is returned only after
+//    validation as the operation's response, typed conflict, or error document;
 //  - the answer is dropped when the identity that asked has ended.
 import { errorV0 } from '../../../web/src/schema/error.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
-import { previewHeader, type Operation } from '../../../web/src/platform/operations.ts';
+import { fileNameHeader, fileNameHeaderValue, previewHeader } from '../../../web/src/platform/operations.ts';
 import type { NoAnswerReason } from '../../../web/src/platform/desktop/bridge.ts';
 import { operationOf, type SendableOperationId } from './main-operations.ts';
 import type { Capture, Session } from './session.ts';
@@ -68,10 +68,14 @@ export interface Send {
   readonly previewAs?: number;
   // The request body is these bytes with this declared media type, not JSON
   // (an upload). The type is untrusted data the caller has already shaped.
-  readonly upload?: { readonly mediaType: string; readonly bytes: Uint8Array };
+  // filename, when given, is sent in the X-Conch-Filename header, as a URI
+  // component, so the name stays out of the address a proxy logs (#2292).
+  readonly upload?: { readonly mediaType: string; readonly bytes: Uint8Array; readonly filename?: string };
   // The answer is bytes, up to maxBytes, not a JSON document (a download).
   readonly download?: { readonly maxBytes: number };
   readonly timeoutMs?: number;
+  // A deadline shared by a sequence of requests, including any resend.
+  readonly signal?: AbortSignal;
 }
 
 const none = (reason?: NoAnswerReason): Exchange => (reason === undefined ? { kind: 'none' } : { kind: 'none', reason });
@@ -145,7 +149,7 @@ export class Client {
   async #send(request: Send, resendToken: string | null): Promise<Exchange> {
     const { session } = this.#deps;
     const capture = request.capture ?? session.capture();
-    const op: Operation = operationOf(request.op);
+    const op = operationOf(request.op);
     if (op.socket === true || capture.origin === null) return none(capture.origin === null ? 'no-server' : 'unsupported');
     const target = targetOf(request.op, request.params, request.query);
     if (target === null) return none('unsupported');
@@ -163,6 +167,7 @@ export class Client {
     if (request.upload !== undefined) {
       body = request.upload.bytes;
       headers.set('Content-Type', request.upload.mediaType);
+      if (request.upload.filename !== undefined) headers.set(fileNameHeader, fileNameHeaderValue(request.upload.filename));
     } else if (request.body !== undefined) {
       body = JSON.stringify(request.body);
       headers.set('Content-Type', 'application/json');
@@ -177,7 +182,10 @@ export class Client {
         ...(body === undefined ? {} : { body: body as RequestInit['body'] }),
         redirect: 'manual',
         cache: 'no-store',
-        signal: AbortSignal.any([capture.signal, AbortSignal.timeout(request.timeoutMs ?? this.#deps.timeoutMs ?? REQUEST_TIMEOUT_MS)]),
+        signal: AbortSignal.any([
+          capture.signal, AbortSignal.timeout(request.timeoutMs ?? this.#deps.timeoutMs ?? REQUEST_TIMEOUT_MS),
+          ...(request.signal === undefined ? [] : [request.signal]),
+        ]),
       });
     } catch (error) {
       if (stale()) return none('stale');
@@ -191,20 +199,24 @@ export class Client {
       return none('redirect');
     }
 
+    const ok = response.status >= 200 && response.status < 300;
+    const retryAfter = retryAfterOf(response);
+    const requestId = requestIdOf(response);
+    const extras = { ...(retryAfter === undefined ? {} : { retryAfter }), ...(requestId === undefined ? {} : { requestId }) };
+    const withoutBody = { kind: 'answer' as const, status: response.status, ok, ...extras };
+    // A successful revoke-all ends the credentials even if the count is unreadable.
+    const countOptional = ok && request.op === 'revokeAll';
     let bytes: Uint8Array | null;
     try {
       bytes = await readCapped(response, request.download?.maxBytes ?? this.#deps.maxResponseBytes ?? MAX_RESPONSE_BYTES);
     } catch {
-      return none(stale() ? 'stale' : undefined);
+      if (stale()) return none('stale');
+      return countOptional ? withoutBody : none();
     }
     // The identity that asked has ended: whatever came back is not for the
     // identity in force.
     if (stale()) return none('stale');
-    if (bytes === null) return none('oversize');
-
-    const retryAfter = retryAfterOf(response);
-    const requestId = requestIdOf(response);
-    const extras = { ...(retryAfter === undefined ? {} : { retryAfter }), ...(requestId === undefined ? {} : { requestId }) };
+    if (bytes === null) return countOptional ? withoutBody : none('oversize');
 
     // A 401 on a bearer operation ends the sign-in, as the client has always
     // done, unless the operation takes a secret with a working credential
@@ -220,29 +232,35 @@ export class Client {
       const sent = capture.token;
       const next = resendToken === null && request.detached !== true && sent !== null && !carriesPassword(request.op) ? session.successor(capture, sent) : null;
       if (next !== null) return this.#send(request, next);
+      // The credential this request used was replaced by a rotation (more
+      // than one, or one whose re-send is spent) and is not the one in force:
+      // the 401 is for the old credential only. Answer stale, keep the
+      // sign-in, and send nothing under another credential (#2321). A write that
+      // carries a password keeps its old answer.
+      const used = resendToken ?? capture.token;
+      if (used !== null && !carriesPassword(request.op) && session.superseded(capture, used)) return none('stale');
       session.forget();
       return { kind: 'unauthorized' };
     }
 
-    const ok = response.status >= 200 && response.status < 300;
     if (ok && request.download !== undefined) return { kind: 'answer', status: response.status, ok, bytes, ...extras };
     if (bytes.byteLength === 0) {
       // No document: fine for an answer that is its status alone, not for one
       // that promises a body.
-      if (ok && op.response !== undefined && response.status !== 204) return none('invalid');
-      return { kind: 'answer', status: response.status, ok, ...extras };
+      if (ok && op.response !== undefined && response.status !== 204 && !countOptional) return none('invalid');
+      return withoutBody;
     }
     const parsed = parseJson(bytes);
     if (ok) {
       if (op.response === undefined) return { kind: 'answer', status: response.status, ok, ...extras };
-      if (!parsed.ok || op.response(parsed.value).length > 0) return none('invalid');
+      if (!parsed.ok || op.response(parsed.value).length > 0) return countOptional ? withoutBody : none('invalid');
       return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
     }
-    // An operation's typed conflict can give the renderer the current state.
-    if (parsed.ok && response.status === 409 && op.conflict?.(parsed.value).length === 0) {
+    // An operation's typed conflict can give the caller the current state.
+    if (response.status === 409 && parsed.ok && op.conflict?.(parsed.value).length === 0) {
       return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
     }
-    // A refusal: its error document if it is one, else only its status.
+    // For other refusals, return a validated error document when present.
     if (parsed.ok && fromServer(errorV0)(parsed.value).length === 0) return { kind: 'answer', status: response.status, ok, body: parsed.value, ...extras };
     return { kind: 'answer', status: response.status, ok, ...extras };
   }

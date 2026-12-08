@@ -3,8 +3,8 @@
 //!
 //! Input: the application output streams the audio system lists, as plain values
 //! ([`StreamFacts`]: an `object.serial`, the owning client's `pipewire.sec.pid`, the
-//! advisory `application.process.id` and `application.name`, and the display-only
-//! `media.name`), and the process table
+//! advisory `application.process.id`, `application.name` and process binary, and the
+//! display-only `media.name`), and the process table
 //! (`/proc/<pid>/stat`, read by [`Proc`], or a fake in the tests). Output: the serials that
 //! may be captured, or [`NoTree`] when what to leave out cannot be worked out. Owns: nothing
 //! but the rule. It opens nothing and connects to nothing; the captures are
@@ -30,7 +30,7 @@
 //! helper is not its parent's child gives [`NoTree`], and [`eligible`] then names no stream
 //! at all. It never answers "I could not tell what to leave out" by capturing everything.
 //!
-//! Nothing here logs, and [`StreamFacts`]'s `Debug` leaves out both display labels.
+//! Nothing here logs, and [`StreamFacts`]'s `Debug` leaves out every display label.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -48,6 +48,11 @@ pub struct StreamFacts {
     pub application_process_id: Option<u32>,
     /// `application.name`: advisory.
     pub application_name: Option<String>,
+    /// The process binary (`application.process.binary`), where the audio system gives it:
+    /// advisory, and with the pinned `dmn-audio` known only for a stream with no
+    /// `application.name`. Used to name and match the application (`share_match.rs`), never
+    /// to decide eligibility.
+    pub application_binary: Option<String>,
     /// `media.name`: display metadata, never used to decide eligibility.
     pub media_name: Option<String>,
 }
@@ -62,6 +67,10 @@ impl fmt::Debug for StreamFacts {
             .field(
                 "application_name",
                 &self.application_name.as_ref().map(|_| ".."),
+            )
+            .field(
+                "application_binary",
+                &self.application_binary.as_ref().map(|_| ".."),
             )
             .finish()
     }
@@ -449,6 +458,7 @@ mod tests {
 
     fn stream(serial: u64, sec_pid: u32) -> StreamFacts {
         StreamFacts {
+            application_binary: None,
             serial: Some(serial),
             sec_pid: Some(sec_pid),
             application_process_id: Some(sec_pid),

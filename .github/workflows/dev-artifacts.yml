@@ -1,0 +1,180 @@
+name: Dev artifacts
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  build:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == 'njdaniel/conch' &&
+      github.repository == 'njdaniel/conch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read # Verify the upstream check job in this CI run attempt.
+    defaults:
+      run:
+        shell: bash
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      DEV_VERSION: dev-${{ github.event.workflow_run.head_sha }}
+    steps:
+      # A green workflow can have skipped jobs. Require check itself to have
+      # passed in the triggering attempt before running any build code. A tag
+      # named main also matches head_branch, so verify main ancestry first.
+      - name: Verify the CI gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CI_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+          repo_api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          api=(curl --fail --silent --show-error --retry 3
+            -H "Authorization: Bearer $GH_TOKEN"
+            -H 'Accept: application/vnd.github+json'
+            -H 'X-GitHub-Api-Version: 2022-11-28')
+          main_sha=$("${api[@]}" "$repo_api/git/ref/heads/main" |
+            jq -er '.object.sha | strings | select(test("^[0-9a-f]{40}$"))')
+          if ! "${api[@]}" "$repo_api/compare/$HEAD_SHA...$main_sha" |
+              jq -e '.behind_by == 0' > /dev/null; then
+            echo 'Could not verify that the CI commit is on main' >&2
+            exit 1
+          fi
+
+          "${api[@]}" "$repo_api/actions/runs/$CI_RUN_ID/attempts/$CI_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -e --arg sha "$HEAD_SHA" --argjson run "$CI_RUN_ID" --argjson attempt "$CI_RUN_ATTEMPT" '
+              if .total_count != (.jobs | length) then error("incomplete CI job list") else . end
+              | [.jobs[] | select(.name == "check")]
+              | if length == 1 and (.[0] | .head_sha == $sha and .run_id == $run
+                   and .status == "completed" and .conclusion == "success") then
+                  .[0] | {sha: $sha, ci_run_id: $run, ci_run_attempt: $attempt,
+                         check_job_id: .id, check_job_url: .html_url}
+                else error("expected one successful check job for this CI run and SHA") end
+            ' > "$RUNNER_TEMP/dev-provenance.json"
+
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+          persist-credentials: false
+
+      # Match the release toolchains and build without restoring Actions caches.
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: web/.nvmrc
+
+      - name: web-check
+        run: make web-check
+
+      - name: Build the web client for embedding
+        run: make web-embed
+
+      - name: Build binaries
+        run: |
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 \
+              go build -tags conchweb -trimpath -ldflags "-s -w -X main.version=${DEV_VERSION}" \
+              -o "dist/conchd_${DEV_VERSION}_${target%/*}_${target#*/}" ./cmd/conchd
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 \
+              go build -trimpath -ldflags "-s -w -X main.version=${DEV_VERSION}" \
+              -o "dist/conch_${DEV_VERSION}_${target%/*}_${target#*/}" ./cmd/conch
+          done
+
+      - name: Record checksums and CI provenance
+        run: |
+          cp "$RUNNER_TEMP/dev-provenance.json" dist/provenance.json
+          cd dist
+          sha256sum -- conch{,d}_"${DEV_VERSION}"_linux_{amd64,arm64} provenance.json > checksums.txt
+
+      - name: Upload the build files for signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: build-${{ env.DEV_VERSION }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # Only this job can sign. It runs no repository code.
+  attest:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read # Download the build files and verify their CI record.
+      id-token: write
+      attestations: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+      DEV_VERSION: dev-${{ github.event.workflow_run.head_sha }}
+    steps:
+      - name: Download and verify the build files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ github.event.workflow_run.id }}
+          CI_RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          [[ $HEAD_SHA =~ ^[0-9a-f]{40}$ ]]
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "build-$DEV_VERSION" --dir dist
+          cd dist
+
+          # Derive the exact file set from the event SHA. Verify the manifest
+          # against that set before letting sha256sum -c read any of its paths.
+          files=(conch{,d}_"${DEV_VERSION}"_linux_{amd64,arm64} provenance.json)
+          want=$(printf '%s\n' "${files[@]}" checksums.txt | LC_ALL=C sort)
+          have=$(find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort)
+          if [[ $have != "$want" || -n $(find . -mindepth 1 ! -type f -print -quit) ]]; then
+            echo 'Expected only the development binaries, provenance and checksums' >&2
+            exit 1
+          fi
+          if ! sha256sum -- "${files[@]}" | cmp -s - checksums.txt; then
+            echo 'Build files do not match checksums.txt' >&2
+            exit 1
+          fi
+          sha256sum -c --strict checksums.txt
+
+          # Match the carried provenance to the triggering event and CI API.
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/runs/$CI_RUN_ID/attempts/$CI_RUN_ATTEMPT/jobs?per_page=100" |
+            jq -e --arg sha "$HEAD_SHA" --argjson run "$CI_RUN_ID" --argjson attempt "$CI_RUN_ATTEMPT" \
+              --slurpfile provenance provenance.json '
+              .total_count == (.jobs | length) and
+              ([.jobs[] | select(.name == "check")] | length == 1 and
+                (.[0] | .head_sha == $sha and .run_id == $run and .status == "completed" and .conclusion == "success"
+                  and $provenance == [{sha: $sha, ci_run_id: $run, ci_run_attempt: $attempt,
+                                      check_job_id: .id, check_job_url: .html_url}]))
+            ' > /dev/null; then
+            echo 'Build provenance does not match the triggering CI run' >&2
+            exit 1
+          fi
+
+      # The signer identifies this workflow. The attested provenance.json
+      # identifies the commit actually built and its passing CI attempt.
+      - name: Attest the development files
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+
+      - name: Upload the development artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ env.DEV_VERSION }}
+          path: dist
+          if-no-files-found: error
+          retention-days: 14

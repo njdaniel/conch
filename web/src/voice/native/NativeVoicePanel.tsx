@@ -8,7 +8,8 @@
 //
 // Share and watch (issue #1582, D4-05 of #772) are the screen companion's, not
 // the helper's: NativeShare draws the control, the indicator, the notes and
-// the others' streams from the companion's state, and leaves voice alone.
+// the others' streams and leaves voice alone. Room presence marks live
+// sharers in the roster and on the stream tiles (#2555).
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { isArchived } from '../../archived';
 import { Glyph } from '../../Icons';
@@ -22,6 +23,7 @@ import { useChannelJoin } from '../channelJoin';
 import { occupants, sharers } from '../presence';
 import { nameOf, Options, Roster, useOptionsDisclosure } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
+import { voiceSilence } from '../VoiceSilence';
 import { useVoiceNames } from '../useVoiceNames';
 import { usePresence } from './usePresence';
 import { useNativeVoice } from './useNativeVoice';
@@ -186,6 +188,8 @@ export function NativeVoicePanel({
   // taken for another client's (#558).
   const own = useRef<{ readonly channel: string; readonly joinedAt: string } | null>(null);
   const room = occupants(presence);
+  const streams = sharers(presence);
+  const liveStreams = new Set(streams.map((s) => s.principal));
   const mine = room.find((o) => o.principal === viewer);
   if (session && joined !== null && mine !== undefined && presence !== null) own.current = { channel: joined, joinedAt: mine.joinedAt };
   const otherDevice = (occupant: typeof mine) =>
@@ -274,6 +278,8 @@ export function NativeVoicePanel({
   const live = helper !== undefined && view.status === 'running' && helper.phase === 'connected';
   const muted = helper?.muted === true;
   const deafened = helper?.deafened === true;
+  // The helper's mute or deafen takes precedence over sending in room presence.
+  const ownSilence = session ? voiceSilence({ muted, deafened }) : undefined;
   const needsTalkSetup = helper?.talkMode !== 'open' &&
     (helper?.ptt === 'not_configured' || helper?.ptt === 'unavailable' || helper?.ptt === 'lost');
   const dest = channel === null ? null : <span className="dest">in #{channel}</span>;
@@ -312,7 +318,7 @@ export function NativeVoicePanel({
   return (
     <section aria-label="Voice" className={`voice ${phaseClass(view)}${helper?.transmitting === true ? ' sending' : ''}`}>
       <div className="voice-bar" inert={covered}>
-        {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} speaking={noSpeaking} volumes={noVolumes} />}
+        {roster.length === 0 ? null : <Roster roster={roster} people={named} viewer={viewer} viewerName={viewerName} elsewhere={duplicate} ownSilence={ownSilence} speaking={noSpeaking} liveStreams={liveStreams} volumes={noVolumes} />}
         <div className="voice-row">
           <div className="voice-state">
             <p className="voice-phase">
@@ -425,7 +431,7 @@ export function NativeVoicePanel({
             desktop
             client={companionClient}
             sharing={companion?.state.share.kind === 'sharing'}
-            watched={sharers(presence)
+            watched={streams
               .filter(({ principal }) => principal !== viewer && companion?.state.watched.has(principal))
               .map(({ principal }) => ({ principal, name: nameOf(named, principal, viewer) }))}
           />

@@ -1,20 +1,32 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useLayoutEffect, type ComponentType, type PropsWithChildren } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { NativeVoice } from '../../platform/types';
 import type { NativeVoiceView, VoiceTalkBindingRequest } from '../../platform/desktop/bridge';
 import { WindowsTalkKeySetup } from './WindowsTalkKeySetup';
 
 afterEach(cleanup);
-function setup() {
+function setup(wrapper?: ComponentType<PropsWithChildren>) {
   let view: NativeVoiceView = { status: 'running', generation: 7, channel: 'voice-room', retryable: false,
     helper: { version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready' } };
   const listeners = new Set<() => void>();
   const saveTalkBinding = vi.fn<(request: VoiceTalkBindingRequest) => Promise<{ ok: true }>>(() => Promise.resolve({ ok: true }));
   const source = { snapshot: () => view, subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; }, saveTalkBinding } as unknown as NativeVoice;
   const saved = vi.fn();
-  render(<WindowsTalkKeySetup source={source} onSaved={saved} onClose={vi.fn()} />);
+  render(<WindowsTalkKeySetup source={source} onSaved={saved} onClose={vi.fn()} />, { wrapper });
   return { saveTalkBinding, saved, update: (next: NativeVoiceView) => { act(() => { view = next; for (const l of listeners) l(); }); }, view };
 }
+it('keeps capture started as soon as the Windows setup is committed', () => {
+  function ClickOnCommit({ children }: PropsWithChildren) {
+    useLayoutEffect(() => {
+      // Deliver the click after the controls mount and before passive effects.
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Set talk key' }).click();
+    }, []);
+    return children;
+  }
+  setup(ClickOnCommit);
+  expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+});
 it('captures only explicitly, ignores repeat and text, translates Mouse 5, and sends no event or raw text', async () => {
   const f = setup();
   fireEvent.keyDown(window, { code: 'KeyA', key: 'private text' });

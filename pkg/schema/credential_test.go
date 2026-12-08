@@ -17,19 +17,23 @@ func TestCredentialGoldenFixtures(t *testing.T) {
 		new  func() any
 	}{
 		{"credential-v1.json", func() any { return new(CredentialV1) }},
+		{"credential-v1-kept.json", func() any { return new(CredentialV1) }},
 		{"credential-v1-revoked.json", func() any { return new(CredentialV1) }},
 		{"credential-v1-renews.json", func() any { return new(CredentialV1) }},
+		{"credential-v1-renewed.json", func() any { return new(CredentialV1) }},
 		// An idle bound and the setup scope (ADR-009, issue #704).
 		{"credential-v1-idle.json", func() any { return new(CredentialV1) }},
 		{"credential-v1-setup.json", func() any { return new(CredentialV1) }},
 		{"own-credential-v1-idle.json", func() any { return new(OwnCredentialV1) }},
 		{"create-credential-request-v1.json", func() any { return new(CreateCredentialRequestV1) }},
 		{"create-credential-request-v1-renews.json", func() any { return new(CreateCredentialRequestV1) }},
+		{"renew-credential-request-v1.json", func() any { return new(RenewCredentialRequestV1) }},
 		{"create-credential-response-v1.json", func() any { return new(CreateCredentialResponseV1) }},
 		{"rotate-credential-response-v1.json", func() any { return new(RotateCredentialResponseV1) }},
 		{"list-credentials-response-v1.json", func() any { return new(ListCredentialsResponseV1) }},
 		{"list-credentials-response-v1-empty.json", func() any { return new(ListCredentialsResponseV1) }},
 		{"own-credential-v1.json", func() any { return new(OwnCredentialV1) }},
+		{"own-credential-v1-kept.json", func() any { return new(OwnCredentialV1) }},
 		{"own-credential-v1-current.json", func() any { return new(OwnCredentialV1) }},
 		// A sign-in with an active push registration (issue #1712).
 		{"own-credential-v1-push.json", func() any { return new(OwnCredentialV1) }},
@@ -158,6 +162,46 @@ func TestCreateCredentialRequestValidate(t *testing.T) {
 				t.Fatalf("Validate() = %v, want error containing %q", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestRenewCredentialRequestValidate(t *testing.T) {
+	now := time.Date(2026, 12, 2, 15, 0, 0, 999999, time.UTC)
+	for _, tt := range []struct {
+		name string
+		at   time.Time
+		want bool
+	}{
+		{"future", now.Add(time.Hour), true},
+		{"past", now.Add(-time.Hour), false},
+		{"at now after normalization", now, false},
+		{"next millisecond", now.Truncate(time.Millisecond).Add(time.Millisecond), true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			req := RenewCredentialRequestV1{ExpiresAt: NewTimestamp(tt.at)}
+			if err := req.Validate(now); (err == nil) != tt.want {
+				t.Errorf("Validate() = %v, want valid %v", err, tt.want)
+			}
+		})
+	}
+	t.Run("required", func(t *testing.T) {
+		if err := (RenewCredentialRequestV1{}).Validate(now); err == nil {
+			t.Error("a missing expires_at was accepted")
+		}
+	})
+}
+
+func TestRenewCredentialRequestCanonicalizes(t *testing.T) {
+	var req RenewCredentialRequestV1
+	if err := json.Unmarshal([]byte(`{"expires_at":"2026-12-02T17:00:00.123456+01:00"}`), &req); err != nil {
+		t.Fatal(err)
+	}
+	got, err := json.Marshal(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `{"expires_at":"2026-12-02T16:00:00.123Z"}`; string(got) != want {
+		t.Errorf("wire form = %s, want %s", got, want)
 	}
 }
 

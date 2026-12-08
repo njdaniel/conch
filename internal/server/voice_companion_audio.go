@@ -181,7 +181,7 @@ func (s *Server) handleVoiceCompanionAudioDelete(w http.ResponseWriter, r *http.
 //   - a first consent naming the companion, or one replacing a consent that
 //     named the person: it is recorded before LiveKit is asked (a pass sees it
 //     and leaves the sound alone), the companion is granted the screen and the
-//     sound with its own canSubscribe, and the row is written under the room's
+//     sound with its current canSubscribe, and the row is written under the room's
 //     order, before the answer. If LiveKit refuses, or cannot be asked, or the
 //     companion is gone (not found), or the row cannot be written, the consent
 //     is put back as it was and whatever LiveKit may have granted is left owed
@@ -216,8 +216,7 @@ func (p *voicePoller) grantCompanionAudio(ctx context.Context, room store.VoiceR
 		r.order.Unlock()
 		return schema.VoiceCompanionAudioV1{}, errVoiceShareRoomGone
 	}
-	comp := r.companions[principalID]
-	if !comp.screen {
+	if !r.companions[principalID].screen {
 		p.mu.Unlock()
 		r.order.Unlock()
 		return schema.VoiceCompanionAudioV1{}, errVoiceShareNotConnected
@@ -301,7 +300,7 @@ func (p *voicePoller) grantCompanionAudio(ctx context.Context, room store.VoiceR
 		p.mu.Unlock()
 		r.order.Unlock()
 	}
-	found, err := p.setPublishPermission(lctx, r, principalID, voiceRoleScreen, publishInput{canSubscribe: comp.screenSubscribes, share: true, audio: true})
+	found, err := p.setCompanionPermission(lctx, r, principalID, voiceRoleScreen, publishInput{share: true, audio: true})
 	if err != nil || !found {
 		undo()
 		if err != nil {
@@ -334,7 +333,7 @@ func (p *voicePoller) grantCompanionAudio(ctx context.Context, room store.VoiceR
 		// to the pass.
 		p.mu.Unlock()
 		r.order.Unlock()
-		if p.withdrawCompanion(ctx, r, principalID, voiceRoleScreen, comp.screenSubscribes) {
+		if p.withdrawCompanionSources(ctx, r, principalID, voiceRoleScreen, false, true) {
 			p.withdrawConfirmed(r, key)
 		}
 		return schema.VoiceCompanionAudioV1{}, errVoiceShareRoomGone
@@ -356,7 +355,7 @@ func (p *voicePoller) grantCompanionAudio(ctx context.Context, room store.VoiceR
 		// taken back at once, and if LiveKit will not take that, the passes
 		// retry it, quietly.
 		undo()
-		if p.withdrawCompanionAudio(ctx, r, principalID, comp.screenSubscribes) {
+		if p.withdrawCompanionSources(ctx, r, principalID, voiceRoleScreen, true, true) {
 			p.withdrawConfirmed(r, key)
 		}
 		return schema.VoiceCompanionAudioV1{}, fmt.Errorf("voice: audit voice_share_audio_started: %w", err)
@@ -413,22 +412,6 @@ func (p *voicePoller) stopCompanionAudio(ctx context.Context, room store.VoiceRo
 	}
 }
 
-// withdrawCompanionAudio sets principalID's companion back to the screen
-// alone: canPublish on, screen_share the one source, canSubscribe as the
-// participant has it (canSubscribe), never more. For the holder's companion
-// only; a companion whose person does not hold the share is withdrawn whole
-// (withdrawCompanion). The caller holds the room's claims. It reports whether
-// LiveKit answered; a participant who is not there has nothing to withdraw.
-func (p *voicePoller) withdrawCompanionAudio(ctx context.Context, r *voiceRoomState, principalID int64, canSubscribe bool) bool {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), voiceEvictTimeout)
-	defer cancel()
-	if _, err := p.setPublishPermission(ctx, r, principalID, voiceRoleScreen, publishInput{canSubscribe: canSubscribe, share: true}); err != nil {
-		slog.WarnContext(ctx, "voice: withdrawing a companion's share audio failed; passes retry", "channel", r.channelID, "principal", principalID, "error", err)
-		return false
-	}
-	return true
-}
-
 // withdrawCompanionAudioNow takes the share's sound away from principalID's
 // companion whether or not any pass has listed it, as withdrawCompanionNow
 // does for the whole grant: the one participant is looked up first so that
@@ -452,9 +435,13 @@ func (p *voicePoller) withdrawCompanionAudioNow(ctx context.Context, r *voiceRoo
 	if !known {
 		slog.WarnContext(lctx, "voice: looking up a companion to withdraw its share audio failed; withdrawing without its subscribe permission", "channel", r.channelID, "principal", principalID, "error", err)
 	}
-	if p.withdrawCompanionAudio(ctx, r, principalID, known && part.CanSubscribe) {
+	// Conch only grants companion share audio alongside the screen.
+	in := publishInput{canSubscribe: known && part.CanSubscribe, share: !known || part.ShareSourcesGranted}
+	if _, err := p.setPublishPermission(lctx, r, principalID, voiceRoleScreen, in); err == nil {
 		p.withdrawConfirmed(r, voiceWithdrawKey{principalID, voiceRoleScreen})
 		return
+	} else {
+		slog.WarnContext(lctx, "voice: withdrawing a companion's share audio failed; passes retry", "channel", r.channelID, "principal", principalID, "error", err)
 	}
 	if known && !part.ScreenShareAudioPublished {
 		return // no sound is being streamed; the passes retry the withdrawal

@@ -1,0 +1,80 @@
+# The cross-release compatibility matrix (issue #2374, step 1 of #2147): this
+# checkout's conch and conchd against the previous published releases' (their
+# binaries from the release, checked against its checksums.txt and their
+# build-provenance attestations), both ways, plus each previous database
+# served by this conchd. The promotion check reads evidence from tag runs.
+# The evidence (compat-evidence.json and compat-summary.md) is the run's
+# artifact, and the summary is the run's job summary.
+#
+# Daily on the default branch, and on demand for any branch or a release tag
+# as the candidate. A failing check is reported, not fatal, unless "strict" is
+# set: the job fails only when the matrix could not run.
+name: compat-matrix
+
+on:
+  schedule:
+    - cron: "41 4 * * *"
+  workflow_dispatch:
+    inputs:
+      candidate:
+        description: '"local" (this ref''s build) or a release tag'
+        default: local
+      previous:
+        description: "comma-separated previous tags (empty: the two newest before the candidate)"
+        default: ""
+      strict:
+        description: "fail the job on an incompatibility"
+        type: boolean
+        default: false
+
+# gh reads releases and their build-provenance attestations; nothing here
+# writes to the repository.
+permissions:
+  contents: read
+  attestations: read
+
+concurrency:
+  group: compat-matrix-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compat-matrix:
+    if: github.repository == 'njdaniel/conch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Every tag: git describe names the local build, and each release's
+      # desktop server list is read at its tag.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          # Promotion evidence must be built without restoring caches from other refs.
+          cache: false
+
+      - name: matrix
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CANDIDATE: ${{ inputs.candidate || 'local' }}
+          PREVIOUS: ${{ inputs.previous }}
+          STRICT: ${{ inputs.strict && 'true' || 'false' }}
+        run: |
+          go run ./e2e/compat -candidate "$CANDIDATE" -previous "$PREVIOUS" -strict="$STRICT" -out compat-out
+
+      - name: summary
+        if: always()
+        run: |
+          for f in compat-out/*/compat-summary.md; do
+            if [ -f "$f" ]; then cat "$f" >> "$GITHUB_STEP_SUMMARY"; fi
+          done
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: compat-evidence
+          path: compat-out/
+          if-no-files-found: ignore

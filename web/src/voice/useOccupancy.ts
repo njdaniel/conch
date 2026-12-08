@@ -3,7 +3,8 @@
 // channel the viewer may see voice in, so that "meet in voice" can be found
 // from any channel. One socket per signed-in page, not one per channel.
 //
-// It is counts and principal ids and nothing else: names are resolved from
+// It is counts and principal ids, and who of them is sharing a screen (issue
+// #2555), and nothing else: names are resolved from
 // the channel's members (useOccupantNames.ts). It joins nothing: this file
 // reaches neither the SDK nor the voice client, and asks for no device.
 // Seeing that people are in voice somewhere only says so; opening that
@@ -25,9 +26,12 @@ const realClock = {
 // Who is in one channel's voice: how many, and, when the server states it,
 // which principals, ascending by id. `people` is null for a document that
 // did not state them (a conchd from before issue #1103): the count alone.
+// `sharing` is who of `people` is sharing a screen (issue #2555), ascending;
+// absent or empty when nobody is, or from a conchd that does not say.
 export interface Voices {
   readonly count: number;
   readonly people: readonly number[] | null;
+  readonly sharing?: readonly number[];
 }
 
 // Who is in each channel's voice, by channel id. A channel with nobody in
@@ -54,15 +58,28 @@ export function parseOccupancy(data: unknown): VoiceOccupancyV1 | null {
 export function countsOf(doc: VoiceOccupancyV1): InVoice {
   if (!doc.configured || !doc.available) return nobody;
   const counts = new Map<number, Voices>();
-  for (const c of doc.channels) if (c.in_voice > 0) counts.set(c.channel_id, { count: c.in_voice, people: c.principal_ids ?? null });
+  for (const c of doc.channels) {
+    if (c.in_voice <= 0) continue;
+    const people = c.principal_ids ?? null;
+    // A share is a person's: one the row does not name is not shown.
+    const sharing = people === null ? [] : (c.sharing_principal_ids ?? []).filter((id) => people.includes(id));
+    counts.set(c.channel_id, sharing.length === 0 ? { count: c.in_voice, people } : { count: c.in_voice, people, sharing });
+  }
   return counts;
 }
 
-// sameVoices says whether two channels' voices are the same people.
+// sameIds says whether two ascending id lists are the same ids.
+function sameIds(a: readonly number[], b: readonly number[]): boolean {
+  return a.length === b.length && a.every((id, i) => id === b[i]);
+}
+
+// sameVoices says whether two channels' voices are the same people, sharing
+// the same screens.
 function sameVoices(a: Voices, b: Voices): boolean {
   if (a.count !== b.count) return false;
+  if (!sameIds(a.sharing ?? [], b.sharing ?? [])) return false;
   if (a.people === null || b.people === null) return a.people === b.people;
-  return a.people.length === b.people.length && a.people.every((id, i) => id === b.people?.[i]);
+  return sameIds(a.people, b.people);
 }
 
 // same says whether two sets of voices are equal, so that a frame that

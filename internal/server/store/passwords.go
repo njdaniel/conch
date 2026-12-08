@@ -48,6 +48,10 @@ const (
 	// AuditPasswordSet is a password stored for a principal that had none,
 	// or replaced without the current one (detail says how).
 	AuditPasswordSet = "password_set"
+	// AuditSetupRefused is a setup-scoped credential refused a
+	// password write because its principal is no longer an operator: actor
+	// the credential's principal, detail the credential id and the reason.
+	AuditSetupRefused = "setup_refused"
 	// AuditAuthGenerationBumped is the principal's authentication generation
 	// moving on: detail the cause and the new generation.
 	AuditAuthGenerationBumped = "auth_generation_bumped"
@@ -100,11 +104,15 @@ func (c LoginCandidate) IsGuestTarget() bool { return c.Principal.guestTarget() 
 // neither signs in as nobody. found is false, with no error, when no
 // principal answers to name. Nothing is written.
 func (s *Store) LoginCandidate(ctx context.Context, name string) (LoginCandidate, bool, error) {
+	return loginCandidate(ctx, s.db, name)
+}
+
+func loginCandidate(ctx context.Context, q execer, name string) (LoginCandidate, bool, error) {
 	key := names.KeysOf(name).Folded
 	if key == "" {
 		return LoginCandidate{}, false, nil
 	}
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT p.id, p.kind, p.name, p.role, p.owner, p.created_at, p.disabled_at, p.hidden_at, p.invited_by, p.invite_id,
 		        p.may_invite, p.voice_allowed, p.auth_generation, COALESCE(pw.hash, ''),
 		        t.enrolled_at IS NOT NULL AND t.secret IS NOT NULL,
@@ -243,7 +251,11 @@ type PendingLogin struct {
 // operator has a confirmed second factor: an operator whose setup is
 // incomplete gets ErrLoginStale, never a challenge. Nothing is audited here:
 // the sign-in is audited when the second factor completes it.
-func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKey string, now time.Time) (PendingLogin, error) {
+func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKey string, now time.Time, keepDeviceName ...string) (PendingLogin, error) {
+	var device string
+	if len(keepDeviceName) != 0 {
+		device = keepDeviceName[0]
+	}
 	now = now.Truncate(time.Millisecond)
 	challenge, err := newOpaqueSecret(schema.PendingLoginPrefix, schema.PendingLoginRandomBytes)
 	if err != nil {
@@ -264,9 +276,9 @@ func (s *Store) CreatePendingLogin(ctx context.Context, in LoginIssue, addressKe
 			return ErrLoginStale
 		}
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO pending_logins (challenge_hash, principal_id, address_key, auth_generation, created_at, expires_at)
-			 VALUES (?, ?, ?, ?, ?, ?)`,
-			hashCredentialToken(challenge), in.PrincipalID, addressKey, in.AuthGeneration, now.UnixMilli(), exp.UnixMilli()); err != nil {
+			`INSERT INTO pending_logins (challenge_hash, principal_id, address_key, auth_generation, created_at, expires_at, keep_device_name)
+			 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			hashCredentialToken(challenge), in.PrincipalID, addressKey, in.AuthGeneration, now.UnixMilli(), exp.UnixMilli(), device); err != nil {
 			return fmt.Errorf("store: pending login: %w", err)
 		}
 		return nil
@@ -349,7 +361,9 @@ func setPasswordTx(ctx context.Context, tx execer, principalID int64, record str
 // record that is not one ErrPasswordRecordInvalid; neither writes anything.
 func (s *Store) SetPassword(ctx context.Context, actor string, principalID int64, record, via string, now time.Time) (replaced bool, err error) {
 	now = now.Truncate(time.Millisecond)
-	err = s.withImmediateTx(ctx, func(tx execer) error {
+	var runs []EndedRun
+	err = s.withPrivateCallTx(ctx, func(tx execer) error {
+		runs = nil
 		p, found, err := queryPrincipal(ctx, tx, principalID)
 		switch {
 		case err != nil:
@@ -370,11 +384,19 @@ func (s *Store) SetPassword(ctx context.Context, actor string, principalID int64
 			fmt.Sprintf("via=%s replaced=%t", via, replaced), now); err != nil {
 			return err
 		}
-		if replaced {
-			_, err = bumpAuthGenerationTx(ctx, tx, actor, principalID, "password_replaced", now)
+		if !replaced {
+			return nil
 		}
+		if _, err := bumpAuthGenerationTx(ctx, tx, actor, principalID, "password_replaced", now); err != nil {
+			return err
+		}
+		_, err = revokeCredentialsWhereTx(ctx, tx, actor, principalID, 0, "kept = 1",
+			"password replaced", SessionEndedByRevocation, now, &runs)
 		return err
 	})
+	if err == nil {
+		s.announceRunsEnded(runs)
+	}
 	return replaced, err
 }
 
@@ -512,6 +534,7 @@ type PasswordSubject struct {
 	// (signInSessionSQL), not a script credential.
 	Scope   schema.CredentialScope
 	Session bool
+	Kept    bool
 	// Record is the principal's password record, empty when it has none;
 	// AuthGeneration is the generation it was read under.
 	Record         string
@@ -541,9 +564,9 @@ func (s *Store) PasswordSubject(ctx context.Context, principalID, credentialID i
 		expiresAt, idleExpires, recent sql.NullInt64
 	)
 	switch err := s.db.QueryRowContext(ctx,
-		`SELECT principal_id, scope, `+signInSessionSQL+`, expires_at, `+idleExpirySQL+`, recent_auth_until
+		`SELECT principal_id, scope, `+signInSessionSQL+`, expires_at, `+idleExpirySQL+`, recent_auth_until, kept
 		 FROM credentials WHERE id = ?`, credentialID,
-	).Scan(&owner, &scope, &out.Session, &expiresAt, &idleExpires, &recent); {
+	).Scan(&owner, &scope, &out.Session, &expiresAt, &idleExpires, &recent, &out.Kept); {
 	case errors.Is(err, sql.ErrNoRows):
 		return PasswordSubject{}, ErrCredentialNotFound
 	case err != nil:
@@ -618,6 +641,7 @@ type callerCredential struct {
 	// server that allows password-only and keeps only the authenticator routes (ADR-011
 	// item 2.1, migration 36).
 	totpOnly bool
+	kept     bool
 }
 
 // callerCredentialTx re-reads the credential a request came with: it must be
@@ -630,16 +654,17 @@ func callerCredentialTx(ctx context.Context, tx execer, principalID, credentialI
 		scope    string
 		session  bool
 		totpOnly bool
+		kept     bool
 		live     bool
 	)
 	switch err := tx.QueryRowContext(ctx,
-		`SELECT c.principal_id, c.scope, (c.renew_ms IS NOT NULL OR c.idle_ms IS NOT NULL), c.setup_totp_only,
+		`SELECT c.principal_id, c.scope, (c.renew_ms IS NOT NULL OR c.idle_ms IS NOT NULL), c.setup_totp_only, c.kept,
 		        c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)
 		        AND (c.idle_ms IS NULL OR COALESCE(c.last_used_at, c.created_at) + c.idle_ms > ?)
 		        AND c.auth_generation = p.auth_generation
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`,
 		now.UnixMilli(), now.UnixMilli(), credentialID,
-	).Scan(&owner, &scope, &session, &totpOnly, &live); {
+	).Scan(&owner, &scope, &session, &totpOnly, &kept, &live); {
 	case errors.Is(err, sql.ErrNoRows):
 		return callerCredential{}, ErrLoginStale
 	case err != nil:
@@ -648,7 +673,7 @@ func callerCredentialTx(ctx context.Context, tx execer, principalID, credentialI
 	if owner != principalID || !live {
 		return callerCredential{}, ErrLoginStale
 	}
-	return callerCredential{scope: schema.CredentialScope(scope), session: session, totpOnly: totpOnly}, nil
+	return callerCredential{scope: schema.CredentialScope(scope), session: session, totpOnly: totpOnly, kept: kept}, nil
 }
 
 // rotateSessionTx revokes credentialID and issues its principal a new one
@@ -664,11 +689,11 @@ func rotateSessionTx(ctx context.Context, tx execer, actor string, credentialID 
 		principalID             int64
 		label                   string
 		expiresAt, renews, idle sql.NullInt64
-		selfMade                bool
+		selfMade, kept          bool
 	)
 	if err := tx.QueryRowContext(ctx,
-		"SELECT principal_id, label, expires_at, renew_ms, idle_ms, self_made FROM credentials WHERE id = ?", credentialID,
-	).Scan(&principalID, &label, &expiresAt, &renews, &idle, &selfMade); err != nil {
+		"SELECT principal_id, label, expires_at, renew_ms, idle_ms, self_made, kept FROM credentials WHERE id = ?", credentialID,
+	).Scan(&principalID, &label, &expiresAt, &renews, &idle, &selfMade, &kept); err != nil {
 		return schema.CredentialV1{}, fmt.Errorf("store: rotate session: read: %w", err)
 	}
 	res, err := tx.ExecContext(ctx,
@@ -684,6 +709,18 @@ func rotateSessionTx(ctx context.Context, tx execer, actor string, credentialID 
 	// The caller's own session, rotated: it keeps the provenance of the one
 	// it replaces (issue #2042), so a password change made on a credential
 	// someone else made does not make it self-made.
+	// Changing the password ends the kept sign-in. The password and TOTP
+	// verified for the change earn the ordinary operator session bounds.
+	if kept {
+		if err := appendAuditEventTx(ctx, tx, actor, "credential_revoked", principalActor(principalID),
+			credentialDetail(credentialID, label)+" reason=password changed", now); err != nil {
+			return schema.CredentialV1{}, err
+		}
+		exp := now.Add(schema.OperatorSessionAbsoluteSeconds * time.Second)
+		expiresAt = sql.NullInt64{Int64: exp.UnixMilli(), Valid: true}
+		idle.Int64 = schema.OperatorSessionIdleSeconds * 1000
+		label = OperatorSessionLabel
+	}
 	c, err := insertCredentialTx(ctx, tx, principalID, label, token, now, millisPtr(expiresAt), time.Duration(renews.Int64)*time.Millisecond, issuerOf(actor), credentialMaker(selfMade))
 	if err != nil {
 		return schema.CredentialV1{}, err
@@ -826,11 +863,12 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 		return PasswordUpdate{}, err
 	}
 	var (
-		out  PasswordUpdate
-		runs []EndedRun
+		out     PasswordUpdate
+		runs    []EndedRun
+		refused bool
 	)
 	err = s.withImmediateTx(ctx, func(tx execer) error {
-		out, runs = PasswordUpdate{PrincipalID: in.PrincipalID}, nil
+		out, runs, refused = PasswordUpdate{PrincipalID: in.PrincipalID}, nil, false
 		p, err := passwordPrincipalTx(ctx, tx, in.PrincipalID)
 		if err != nil {
 			return err
@@ -840,6 +878,15 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 			return err
 		}
 		setup := cred.scope == schema.CredentialScopeSetup
+		if setup && p.Role != RoleOperator {
+			// A setup credential is an operator's. Demotion does not end it,
+			// so its authority is read again here, in the write transaction
+			// (issue #2440): the refusal is audited and commits, the
+			// password is not written.
+			refused = true
+			return appendAuditEventTx(ctx, tx, actor, AuditSetupRefused, principalActor(in.PrincipalID),
+				fmt.Sprintf("credential=%d reason=not_operator", in.CredentialID), now)
+		}
 		if setup && cred.totpOnly {
 			// Checked again here, beside the middleware's route check, so two
 			// requests in flight on one credential cannot both set it.
@@ -902,6 +949,11 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 			return nil
 		}
 		if replaced {
+			// A host-issued setup credential can replace an existing password
+			// without proving it when an operator has yet to enroll TOTP.
+			if err := invalidateRecoveryCodesTx(ctx, tx, in.PrincipalID); err != nil {
+				return err
+			}
 			generation, err := bumpAuthGenerationTx(ctx, tx, actor, in.PrincipalID, "password_replaced", now)
 			if err != nil {
 				return err
@@ -946,6 +998,9 @@ func (s *Store) EnrollPassword(ctx context.Context, actor string, in PasswordEnr
 	})
 	if err != nil {
 		return PasswordUpdate{}, err
+	}
+	if refused {
+		return PasswordUpdate{}, ErrSetupOnHost
 	}
 	s.announceRunsEnded(runs)
 	if out.Rotated != 0 {
@@ -1038,6 +1093,9 @@ func (s *Store) ChangePassword(ctx context.Context, actor string, in PasswordCha
 		if cred.scope != schema.CredentialScopeFull {
 			return ErrLoginStale
 		}
+		if cred.kept && in.SecondFactor == nil {
+			return ErrSecondFactorRequired
+		}
 		if p.Role == RoleOperator && in.SecondFactor != nil {
 			if err := consumeTOTPTx(ctx, tx, in.PrincipalID, in.SecondFactor); err != nil {
 				return err
@@ -1100,6 +1158,33 @@ func (s *Store) CheckResetLink(ctx context.Context, codeHash string, now time.Ti
 // uses one wins. The audit rows are attributed to "sign_in_link:<id>", as
 // a sign-in link's use is.
 func (s *Store) ResetPassword(ctx context.Context, codeHash, record string, now time.Time) (PasswordUpdate, error) {
+	return s.resetPassword(ctx, record, now, func(tx execer, now time.Time) (passwordResetFactor, error) {
+		l, err := usableLinkOfTx(ctx, tx, codeHash, now, schema.SignInLinkPurposeReset)
+		if err != nil {
+			return passwordResetFactor{}, err
+		}
+		if err := spendPasswordLinkTx(ctx, tx, l.id, now); err != nil {
+			return passwordResetFactor{}, err
+		}
+		return passwordResetFactor{
+			principalID: l.principal.ID, actor: signInLinkSubject(l.id),
+			auditDetail: fmt.Sprintf("sign_in_link=%d", l.id), linkMakerID: l.createdBy,
+		}, nil
+	})
+}
+
+type passwordResetFactor struct {
+	principalID int64
+	actor       string
+	auditDetail string
+	linkMakerID int64
+	noticeKind  schema.AccountNoticeKind
+}
+
+// resetPassword commits factor consumption, password replacement, the account
+// notice and all revocations together. The factor callback reads and spends
+// only through this transaction.
+func (s *Store) resetPassword(ctx context.Context, record string, now time.Time, consume func(execer, time.Time) (passwordResetFactor, error)) (PasswordUpdate, error) {
 	now = now.Truncate(time.Millisecond)
 	if !strings.HasPrefix(record, passwordRecordPrefix) {
 		return PasswordUpdate{}, ErrPasswordRecordInvalid
@@ -1110,24 +1195,27 @@ func (s *Store) ResetPassword(ctx context.Context, codeHash, record string, now 
 	)
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		out, runs = PasswordUpdate{}, nil
-		l, err := usableLinkOfTx(ctx, tx, codeHash, now, schema.SignInLinkPurposeReset)
+		factor, err := consume(tx, now)
 		if err != nil {
 			return err
 		}
-		if err := spendPasswordLinkTx(ctx, tx, l.id, now); err != nil {
-			return err
-		}
-		id := l.principal.ID
+		id, actor := factor.principalID, factor.actor
 		replaced, err := setPasswordTx(ctx, tx, id, record, now)
 		if err != nil {
 			return err
 		}
-		if err := noticePasswordSetByLinkTx(ctx, tx, id, l.createdBy, now); err != nil {
+		if err := invalidateRecoveryCodesTx(ctx, tx, id); err != nil {
 			return err
 		}
-		actor := signInLinkSubject(l.id)
+		if factor.noticeKind != "" {
+			if err := noticeSelfServiceResetTx(ctx, tx, id, factor.noticeKind, now); err != nil {
+				return err
+			}
+		} else if err := noticePasswordSetByLinkTx(ctx, tx, id, factor.linkMakerID, now); err != nil {
+			return err
+		}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditPasswordReset, principalActor(id),
-			fmt.Sprintf("sign_in_link=%d replaced=%t", l.id, replaced), now); err != nil {
+			fmt.Sprintf("%s replaced=%t", factor.auditDetail, replaced), now); err != nil {
 			return err
 		}
 		if _, err := bumpAuthGenerationTx(ctx, tx, actor, id, "password_reset", now); err != nil {
@@ -1185,6 +1273,8 @@ func (s *Store) recordRecentAuth(ctx context.Context, in LoginIssue, credentialI
 			if err := consumeTOTPTx(ctx, tx, in.PrincipalID, check); err != nil {
 				return err
 			}
+		case cred.kept:
+			return ErrSecondFactorRequired
 		case role == RoleOperator:
 			if ok, err := passwordOnlyOperatorTx(ctx, tx, in.PrincipalID); err != nil {
 				return err
@@ -1226,30 +1316,48 @@ func setRecentAuthTx(ctx context.Context, tx execer, credentialID int64, until t
 // enabled, of the present generation and full scope) and its proof has not
 // run out. It is what a route of the re-authentication class asks; making a
 // device link (#712) asks it again inside its transaction (recentAuthTx).
+// The same transactional check applies when a kept sign-in decides a gated
+// approval or dismisses a kept sign-in notice.
 // An unknown credential is false, with no error.
 func (s *Store) RecentAuthStands(ctx context.Context, credentialID int64, now time.Time) (bool, error) {
-	_, stands, err := recentAuthTx(ctx, s.db, credentialID, now)
+	_, _, stands, err := recentAuthTx(ctx, s.db, credentialID, now)
 	return stands, err
 }
 
-// recentAuthTx is RecentAuthStands on tx, and also says whose the credential
-// is (0 for an unknown one), so a write that needs the proof
-// (CreateDeviceLink) checks it, and that it is the caller's, inside its own
-// transaction.
-func recentAuthTx(ctx context.Context, tx execer, credentialID int64, now time.Time) (owner int64, stands bool, err error) {
+// recentAuthTx is RecentAuthStands on tx, and also says whether the credential
+// is kept and whose it is (0 for an unknown one), so a write that needs the
+// proof (CreateDeviceLink) checks it, and that it is the caller's, inside its
+// own transaction.
+func recentAuthTx(ctx context.Context, tx execer, credentialID int64, now time.Time) (owner int64, kept, stands bool, err error) {
 	err = tx.QueryRowContext(ctx,
-		`SELECT c.principal_id, c.recent_auth_until IS NOT NULL AND c.recent_auth_until > ?
+		`SELECT c.principal_id, c.kept, c.recent_auth_until IS NOT NULL AND c.recent_auth_until > ?
 		        AND c.revoked_at IS NULL AND (c.expires_at IS NULL OR c.expires_at > ?)
+		        AND (c.idle_ms IS NULL OR COALESCE(c.last_used_at, c.created_at) + c.idle_ms > ?)
 		        AND p.disabled_at IS NULL AND `+currentAuthSQL+`
 		 FROM credentials c JOIN principals p ON p.id = c.principal_id WHERE c.id = ?`,
-		now.UnixMilli(), now.UnixMilli(), credentialID).Scan(&owner, &stands)
+		now.UnixMilli(), now.UnixMilli(), now.UnixMilli(), credentialID).Scan(&owner, &kept, &stands)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
-		return 0, false, nil
+		return 0, false, false, nil
 	case err != nil:
-		return 0, false, fmt.Errorf("store: recent auth: %w", err)
+		return 0, false, false, fmt.Errorf("store: recent auth: %w", err)
 	}
-	return owner, stands, nil
+	return owner, kept, stands, nil
+}
+
+// requireKeptRecentAuthTx requires a standing proof when credentialID is kept.
+func requireKeptRecentAuthTx(ctx context.Context, tx execer, principalID, credentialID int64, now time.Time) error {
+	owner, kept, stands, err := recentAuthTx(ctx, tx, credentialID, now)
+	switch {
+	case err != nil:
+		return err
+	case owner != principalID:
+		return ErrCredentialNotFound
+	case kept && !stands:
+		return ErrReauthRequired
+	default:
+		return nil
+	}
 }
 
 // newOpaqueSecret returns prefix followed by n bytes from crypto/rand in

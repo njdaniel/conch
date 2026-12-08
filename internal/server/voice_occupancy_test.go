@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ import (
 // Voice occupancy (issue #596, docs/design/voice-occupancy.md): the read, its
 // socket, and what the poller wakes them for. The fixture is the presence
 // fixture (voice_presence_fake_test.go); joinWithoutVoiceP adds a member of
-// ops whose invite did not grant voice.
+// ops whose voice permission was turned off.
 
 // joinWithoutVoiceP adds "vic", a member of ops through an operator's invite
 // whose voice an operator then turned off (issue #984), to a presence fixture.
@@ -811,5 +812,324 @@ func TestVoiceOccupancyNotConfigured(t *testing.T) {
 	}
 	if _, doc := f.getOccupancy(t, "ann"); f.occ(doc) != "x" {
 		t.Errorf("read = %q, want not configured", f.occ(doc))
+	}
+}
+
+// occSharing renders who a document says is sharing a screen in each channel
+// (issue #2555), as occWho renders who is there: "ops:ann+ann2,ops2:".
+func (f *presenceFixture) occSharing(doc schema.VoiceOccupancyV1) string {
+	channels := map[int64]string{f.ops.ID: "ops", f.ops2.ID: "ops2"}
+	people := map[int64]string{}
+	for name, id := range f.ids {
+		people[id] = name
+	}
+	var out []string
+	for _, c := range doc.Channels {
+		var names []string
+		for _, id := range c.SharingPrincipalIDs {
+			name, ok := people[id]
+			if !ok {
+				name = fmt.Sprintf("principal%d", id)
+			}
+			names = append(names, name)
+		}
+		out = append(out, fmt.Sprintf("%s:%s", channels[c.ChannelID], strings.Join(names, "+")))
+	}
+	return strings.Join(out, ",")
+}
+
+// addWatcher adds "cal", a member of ops who holds voice and is not in its
+// call: someone looking at the channel list.
+func (f *presenceFixture) addWatcher(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	p, err := f.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, "cal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tok, err := f.srv.store.CreateCredential(ctx, "system", p.ID, "test", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.srv.store.AddChannelMember(ctx, "system", f.ops.ID, p.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	f.tokens["cal"], f.ids["cal"] = tok, p.ID
+}
+
+// TestVoiceOccupancyShowsWhoIsSharing (issue #2555): a row says who of its
+// people is sharing a screen, exactly as the channel's presence marks them,
+// to a member who is not in the call as much as to one who is. A share
+// starting or ending wakes the occupancy subscribers and sends a frame on the
+// socket; a transmit flip still wakes none of them. Nobody sharing leaves
+// the field out, so the row is what it was before it.
+func TestVoiceOccupancyShowsWhoIsSharing(t *testing.T) {
+	f, room := newShareFixture(t)
+	base := wsTestServer(t, f.srv)
+	f.addWatcher(t)
+	conn, _, err := dialOccupancy(t, base, f.tokens["cal"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := f.occSharing(readOccupancy(t, conn)); got != "ops:" {
+		t.Fatalf("on connect: sharing %q, want nobody", got)
+	}
+	occ := f.srv.voice.subscribeOccupancy(f.ids["cal"], 0)
+	defer occ.cancel()
+	drain := func() {
+		select {
+		case <-occ.wake:
+		default:
+		}
+	}
+	tests := []struct {
+		name    string
+		script  func()
+		wake    bool
+		sharing string
+	}{
+		{"ann starts sharing", func() { f.mustClaim(t, "ann") }, true, "ops:ann"},
+		{"ann2 starts sharing too", func() { f.mustClaim(t, "ann2") }, true, "ops:ann+ann2"},
+		{"ann claims again, keeping her share", func() { f.mustClaim(t, "ann") }, false, "ops:ann+ann2"},
+		{"ann2 talks", func() {
+			f.lk.update(room, f.identity("ann2"), func(p *fakeParticipant) { p.muted = false })
+			f.clock.Advance(testPassGap)
+			f.pass(t)
+		}, false, "ops:ann+ann2"},
+		{"ann stops sharing", func() { f.mustStop(t, "ann") }, true, "ops:ann2"},
+		{"a moderator stops ann2's share", func() { f.mustStopOf(t, "ann2") }, true, "ops:"},
+		{"nothing changes", func() {}, false, "ops:"},
+	}
+	for _, tt := range tests {
+		drain()
+		tt.script()
+		if got := len(occ.wake) == 1; got != tt.wake {
+			t.Errorf("%s: occupancy woken = %v, want %v", tt.name, got, tt.wake)
+		}
+		for _, who := range []string{"cal", "ann2"} {
+			_, doc := f.getOccupancy(t, who)
+			if got := f.occSharing(doc); got != tt.sharing {
+				t.Errorf("%s: %s reads sharing %q, want %q", tt.name, who, got, tt.sharing)
+			}
+			// What presence marks sharing, the same reader, the same names.
+			if got, want := strings.Join(f.sharers(f.presenceV2(t, who)), "+"), strings.TrimPrefix(tt.sharing, "ops:"); got != want {
+				t.Errorf("%s: %s's presence shows sharing %q, occupancy %q", tt.name, who, got, want)
+			}
+		}
+		if tt.wake {
+			if got := f.occSharing(readOccupancy(t, conn)); got != tt.sharing {
+				t.Errorf("%s: socket frame shows sharing %q, want %q", tt.name, got, tt.sharing)
+			}
+		}
+	}
+	// Nobody sharing: the field is left out of every row.
+	res, _ := f.getOccupancy(t, "cal")
+	if strings.Contains(res.body, "sharing_principal_ids") {
+		t.Errorf("nobody sharing, the document states sharing_principal_ids: %s", res.body)
+	}
+}
+
+// newOccupancySharingFixture puts the same two people in both rooms so
+// leaking a share from ops into ops2 would still pass document validation.
+// Bob can see only ops2. Cal can see both without joining either call.
+func newOccupancySharingFixture(t *testing.T) (*presenceFixture, string, string) {
+	t.Helper()
+	f, ops := newShareFixture(t)
+	f.addWatcher(t)
+	for _, who := range []string{"ann2", "bob", "cal"} {
+		if _, err := f.srv.store.AddChannelMember(context.Background(), "system", f.ops2.ID, f.ids[who], 0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ops2 := f.inUse(t, f.ops2)
+	f.lk.setRoom(ops2,
+		fakeParticipant{identity: f.identity("ann"), joinedMs: 3_000},
+		fakeParticipant{identity: f.identity("ann2"), joinedMs: 4_000})
+	f.clock.Advance(testPassGap)
+	f.pass(t)
+	return f, ops, ops2
+}
+
+// TestVoiceOccupancyHidesSharingFromNonAdmittedReaders (issue #2588): while
+// two people share in ops, a reader without access to ops sees only ops2
+// with no sharers, or gets an HTTP refusal if they cannot read occupancy.
+func TestVoiceOccupancyHidesSharingFromNonAdmittedReaders(t *testing.T) {
+	tests := []struct {
+		name, who    string
+		method, path string // optional change to the reader's membership in ops
+		wantStatus   int
+		wantCode     string
+	}{
+		{"non-member", "bob", "", "", http.StatusOK, ""},
+		{"banned member", "cal", http.MethodPut, "bans", http.StatusOK, ""},
+		{"removed member", "cal", http.MethodDelete, "members", http.StatusOK, ""},
+		{"agent", "robo", "", "", http.StatusForbidden, "forbidden"},
+		{"member without use_voice", "vic", "", "", http.StatusForbidden, schema.ErrorCodeVoiceNotAllowed},
+		{"anonymous", "", "", "", http.StatusUnauthorized, "unauthenticated"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f, _, _ := newOccupancySharingFixture(t)
+			if tt.who == "vic" {
+				f.joinWithoutVoiceP(t)
+			}
+			f.mustClaim(t, "ann")
+			f.mustClaim(t, "ann2")
+			if tt.method != "" {
+				path := fmt.Sprintf("/v1/channels/ops/%s/%d", tt.path, f.ids[tt.who])
+				if rec := f.do(t, tt.method, path, f.rootTok, ""); rec.Code != http.StatusNoContent {
+					t.Fatalf("%s %s = %d %s", tt.method, path, rec.Code, rec.Body)
+				}
+			}
+			if got := f.sharers(f.presenceV2(t, "ann")); !slices.Equal(got, []string{"ann", "ann2"}) {
+				t.Fatalf("ops sharers = %v, want ann and ann2", got)
+			}
+
+			base := wsTestServer(t, f.srv)
+			res, doc := f.getOccupancy(t, tt.who)
+			if tt.wantStatus != http.StatusOK {
+				refusals := []struct {
+					transport string
+					response  wireResult
+				}{
+					{"REST", res},
+					{"socket upgrade", callWS(t, base, "/v1/voice/occupancy/ws", f.tokens[tt.who])},
+				}
+				for _, refusal := range refusals {
+					got := refusal.response
+					if got.status != tt.wantStatus {
+						t.Errorf("%s status = %d, want %d; body %s", refusal.transport, got.status, tt.wantStatus, got.body)
+						continue
+					}
+					// Decode only the error schema, so any occupancy fields fail.
+					var body schema.Error
+					strict(t, got.body, &body)
+					if body.Code != tt.wantCode {
+						t.Errorf("%s code = %q, want %q", refusal.transport, body.Code, tt.wantCode)
+					}
+				}
+				return
+			}
+
+			if res.status != http.StatusOK {
+				t.Fatalf("REST status = %d, want 200; body %s", res.status, res.body)
+			}
+			if who, sharing := f.occWho(doc), f.occSharing(doc); who != "ops2:ann+ann2" || sharing != "ops2:" {
+				t.Errorf("REST shows people %q and sharing %q, want ops2 with ann and ann2 and no sharers", who, sharing)
+			}
+			conn, _, err := dialOccupancy(t, base, f.tokens[tt.who])
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc = readOccupancy(t, conn)
+			if who, sharing := f.occWho(doc), f.occSharing(doc); who != "ops2:ann+ann2" || sharing != "ops2:" {
+				t.Errorf("socket shows people %q and sharing %q, want ops2 with ann and ann2 and no sharers", who, sharing)
+			}
+		})
+	}
+}
+
+// occupancyResponseRecorder observes the subscription when the response
+// starts, while the membership handler is still running.
+type occupancyResponseRecorder struct {
+	*httptest.ResponseRecorder
+	beforeHeader func()
+}
+
+func (r *occupancyResponseRecorder) WriteHeader(code int) {
+	r.beforeHeader()
+	r.ResponseRecorder.WriteHeader(code)
+}
+
+// TestVoiceOccupancySocketHidesSharingAfterMembershipLoss (issue #2588):
+// removal and banning drop ops before answering and keep the socket open
+// for ops2. A later share in ops must send it nothing about ops.
+func TestVoiceOccupancySocketHidesSharingAfterMembershipLoss(t *testing.T) {
+	for _, tt := range []struct {
+		name, method, path string
+	}{
+		{"removed", http.MethodDelete, "members"},
+		{"banned", http.MethodPut, "bans"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f, ops, ops2 := newOccupancySharingFixture(t)
+			f.srv.credRecheckInterval = time.Hour // only the membership hook can drop the row during the request
+			base := wsTestServer(t, f.srv)
+			conn, _, err := dialOccupancy(t, base, f.tokens["cal"])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := f.occ(readOccupancy(t, conn)); got != "ops:2,ops2:2" {
+				t.Fatalf("initial socket rows = %q, want both channels", got)
+			}
+
+			path := fmt.Sprintf("/v1/channels/ops/%s/%d", tt.path, f.ids["cal"])
+			req := httptest.NewRequest(tt.method, path, nil)
+			req.Header.Set("Authorization", "Bearer "+f.rootTok)
+			rec := &occupancyResponseRecorder{
+				ResponseRecorder: httptest.NewRecorder(),
+				beforeHeader: func() {
+					p := f.srv.voice
+					p.mu.Lock()
+					defer p.mu.Unlock()
+					for sub := range p.occSubs {
+						if sub.principalID == f.ids["cal"] {
+							if !slices.Equal(sub.channels, []int64{f.ops2.ID}) {
+								t.Errorf("subscription at response = %v, want only ops2", sub.channels)
+							}
+							return
+						}
+					}
+					t.Error("cal's subscription was gone when the response started")
+				},
+			}
+			f.srv.Handler().ServeHTTP(rec, req)
+			if rec.Code != http.StatusNoContent {
+				t.Fatalf("%s %s = %d %s", tt.method, path, rec.Code, rec.Body)
+			}
+			doc := readOccupancy(t, conn)
+			if who, sharing := f.occWho(doc), f.occSharing(doc); who != "ops2:ann+ann2" || sharing != "ops2:" {
+				t.Fatalf("after membership loss, socket shows people %q and sharing %q, want only ops2 with no sharers", who, sharing)
+			}
+
+			f.mustClaim(t, "ann")
+			f.publish(ops, "ann", true, true)
+			// The next frame must be the visible departure, with no sharers.
+			// Any earlier frame about the share would be read in its place.
+			f.lk.drop(ops2, f.identity("ann2"))
+			f.clock.Advance(testPassGap)
+			f.pass(t)
+			if got := f.sharers(f.presenceV2(t, "ann")); !slices.Equal(got, []string{"ann"}) {
+				t.Fatalf("ops sharers = %v, want ann", got)
+			}
+			doc = readOccupancy(t, conn)
+			if who, sharing := f.occWho(doc), f.occSharing(doc); who != "ops2:ann" || sharing != "ops2:" {
+				t.Errorf("after the hidden share and visible departure, socket shows people %q and sharing %q, want only ann in ops2 with no sharers", who, sharing)
+			}
+		})
+	}
+}
+
+// TestVoiceOccupancySharerWhoLeaves (issue #2555): a sharer who leaves the
+// room is gone from the row, share and all, in the frame that says they left.
+func TestVoiceOccupancySharerWhoLeaves(t *testing.T) {
+	f, room := newShareFixture(t)
+	f.addWatcher(t)
+	base := wsTestServer(t, f.srv)
+	conn, _, err := dialOccupancy(t, base, f.tokens["cal"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	readOccupancy(t, conn)
+	f.mustClaim(t, "ann")
+	if got := f.occSharing(readOccupancy(t, conn)); got != "ops:ann" {
+		t.Fatalf("after ann's claim: sharing %q", got)
+	}
+	f.lk.drop(room, f.identity("ann"))
+	f.clock.Advance(testPassGap)
+	f.pass(t)
+	doc := readOccupancy(t, conn)
+	if got, who := f.occSharing(doc), f.occWho(doc); got != "ops:" || who != "ops:ann2" {
+		t.Errorf("after ann leaves: in voice %q sharing %q, want ops:ann2 and nobody sharing", who, got)
 	}
 }

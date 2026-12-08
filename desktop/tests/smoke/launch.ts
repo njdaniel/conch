@@ -12,6 +12,7 @@ import type { Browser, Locator, Page } from '@playwright/test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { assertNoAppSecrets } from '../fixtures/app-output';
 
 export const APP = resolve(import.meta.dirname, '../../dist/linux-unpacked/conch-desktop');
 
@@ -72,16 +73,31 @@ export function launch(options: LaunchOptions = {}): Launched {
   const child = spawn(executable, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
 
   let text = '';
-  const append = (chunk: Buffer): void => {
-    text += chunk.toString('utf8');
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
+    stdout += chunk;
+    text += chunk;
+  });
+  child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
+    stderr += chunk;
+    text += chunk;
+  });
+  const checkOutput = (): void => {
+    assertNoAppSecrets(stdout, stderr, text);
   };
-  child.stdout.on('data', append);
-  child.stderr.on('data', append);
+  const output = (): string => {
+    checkOutput();
+    return text;
+  };
 
   const exited = new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((done) => {
     child.on('exit', (code, signal) => {
       done({ code, signal });
     });
+  });
+  const closed = new Promise<void>((done) => {
+    child.once('close', () => { done(); });
   });
 
   const cdpUrl = async (): Promise<string> => {
@@ -91,20 +107,22 @@ export function launch(options: LaunchOptions = {}): Launched {
       if (m?.[1] !== undefined) return m[1];
       await new Promise((r) => setTimeout(r, 100));
     }
-    throw new Error(`no "DevTools listening on" line within 30 s; output:\n${text}`);
+    throw new Error(`no "DevTools listening on" line within 30 s; output:\n${output()}`);
   };
 
   const stop = async (): Promise<void> => {
+    let timer: NodeJS.Timeout | undefined;
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM');
-      const timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
-      await exited;
-      clearTimeout(timer);
+      timer = setTimeout(() => child.kill('SIGKILL'), 5_000);
     }
+    await closed;
+    clearTimeout(timer);
     if (options.userData === undefined) rmSync(userData, { recursive: true, force: true });
+    checkOutput();
   };
 
-  return { child, output: () => text, cdpUrl, exited, stop };
+  return { child, output, cdpUrl, exited, stop };
 }
 
 // livePage is the page of the app's current window. A switch, a sign-out and an
@@ -128,8 +146,24 @@ export async function livePage(browser: Browser, not?: Page): Promise<Page> {
 // where the credential field lives (#1042, F24), and returns the field. As
 // web/e2e/fixtures.ts does for the browser specs.
 export async function credentialField(page: Page): Promise<Locator> {
+  await openOperatorSection(page);
+  return page.getByLabel('Credential');
+}
+
+// fillSecret types a secret into a field. Playwright puts a failed action's
+// value in its call log, which the reporter prints, so a failure here is
+// rethrown with the label alone (#2465). Playwright's own debug log
+// (DEBUG=pw:api) still prints the value as it types; CI never sets it.
+export async function fillSecret(field: Locator, secret: string, label: string): Promise<void> {
+  try {
+    await field.fill(secret);
+  } catch {
+    throw new Error(`could not fill ${label}`);
+  }
+}
+
+export async function openOperatorSection(page: Page): Promise<void> {
   const disclosure = page.locator('details.operator-signin');
   await disclosure.waitFor({ state: 'attached' });
   if (!(await disclosure.evaluate((d) => (d as HTMLDetailsElement).open))) await disclosure.locator('summary').click();
-  return page.getByLabel('Credential');
 }

@@ -93,27 +93,9 @@ type TOTPCheck func(sealed []byte, lastStep int64) (int64, error)
 // with no confirmed second factor is ErrLoginStale: it was removed (by a
 // recovery) after the request began.
 func consumeTOTPTx(ctx context.Context, tx execer, principalID int64, check TOTPCheck) error {
-	if check == nil {
-		return ErrSecondFactorRequired
-	}
-	var (
-		sealed   []byte
-		lastStep int64
-	)
-	switch err := tx.QueryRowContext(ctx,
-		"SELECT secret, last_step FROM totp WHERE principal_id = ? AND secret IS NOT NULL AND enrolled_at IS NOT NULL",
-		principalID).Scan(&sealed, &lastStep); {
-	case errors.Is(err, sql.ErrNoRows):
-		return ErrLoginStale
-	case err != nil:
-		return fmt.Errorf("store: second factor: %w", err)
-	}
-	step, err := check(sealed, lastStep)
+	step, err := checkTOTPStep(ctx, tx, principalID, check)
 	if err != nil {
 		return err
-	}
-	if step <= lastStep {
-		return ErrSecondFactorWrong
 	}
 	// The guard is the replay refusal: the transaction already serializes
 	// writers, and the update still takes the step only if nothing took it
@@ -128,6 +110,33 @@ func consumeTOTPTx(ctx context.Context, tx execer, principalID int64, check TOTP
 		return ErrSecondFactorWrong
 	}
 	return nil
+}
+
+// checkTOTPStep checks the current second factor without recording the step.
+func checkTOTPStep(ctx context.Context, q execer, principalID int64, check TOTPCheck) (int64, error) {
+	if check == nil {
+		return 0, ErrSecondFactorRequired
+	}
+	var (
+		sealed   []byte
+		lastStep int64
+	)
+	switch err := q.QueryRowContext(ctx,
+		"SELECT secret, last_step FROM totp WHERE principal_id = ? AND secret IS NOT NULL AND enrolled_at IS NOT NULL",
+		principalID).Scan(&sealed, &lastStep); {
+	case errors.Is(err, sql.ErrNoRows):
+		return 0, ErrLoginStale
+	case err != nil:
+		return 0, fmt.Errorf("store: second factor: %w", err)
+	}
+	step, err := check(sealed, lastStep)
+	if err != nil {
+		return 0, err
+	}
+	if step <= lastStep {
+		return 0, ErrSecondFactorWrong
+	}
+	return step, nil
 }
 
 // PendingChallenge is a pending login as the TOTP completion first reads
@@ -169,6 +178,10 @@ type TOTPLogin struct {
 	ChallengeHash  string
 	AddressMatches bool
 	Check          TOTPCheck
+	// KeepDeviceName is set only for an explicit desktop opt-in. It can
+	// supply or override the opt-in recorded with the pending login.
+	KeepDeviceName    string
+	DisableKeepSignIn bool
 }
 
 // CompleteTOTPLogin completes an operator's sign-in, in one IMMEDIATE
@@ -186,6 +199,9 @@ type TOTPLogin struct {
 // after now, cleared as a re-authentication's is. login and
 // credential_created are audited; the proof is part of the login, not a
 // reauth.
+//
+// If the desktop opted in and the startup policy permits it, the operator
+// gets a kept sign-in instead, with no recent-auth proof.
 //
 // A wrong address or code counts as one of the challenge's attempts and is
 // committed as such (the challenge is spent at the last one), then answered
@@ -209,10 +225,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 			id, principalID, generation, expiresAt int64
 			attempts                               int
 			spent                                  sql.NullInt64
+			keepDevice                             string
 		)
 		switch err := tx.QueryRowContext(ctx,
-			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at FROM pending_logins WHERE challenge_hash = ?",
-			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent); {
+			"SELECT id, principal_id, auth_generation, expires_at, attempts, spent_at, keep_device_name FROM pending_logins WHERE challenge_hash = ?",
+			in.ChallengeHash).Scan(&id, &principalID, &generation, &expiresAt, &attempts, &spent, &keepDevice); {
 		case errors.Is(err, sql.ErrNoRows):
 			return ErrChallengeInvalid
 		case err != nil:
@@ -265,13 +282,11 @@ func (s *Store) CompleteTOTPLogin(ctx context.Context, in TOTPLogin, now time.Ti
 		} else if n != 1 {
 			return ErrChallengeInvalid
 		}
-		cred, err := insertOperatorSessionTx(ctx, tx, principalID, token, now)
-		if err != nil {
-			return err
+		if in.KeepDeviceName != "" {
+			keepDevice = in.KeepDeviceName
 		}
-		// The password and the code just verified are the recent proof
-		// (design §5.3, issue #1033), on this session alone.
-		if err := setRecentAuthTx(ctx, tx, cred.ID, now.Add(schema.RecentAuthLifetimeSeconds*time.Second)); err != nil {
+		cred, err := completeOperatorSessionTx(ctx, tx, principalID, token, keepDevice, in.DisableKeepSignIn, now)
+		if err != nil {
 			return err
 		}
 		out.Principal, out.Credential = p, cred
@@ -627,6 +642,9 @@ func (s *Store) RecoverOperator(ctx context.Context, principalID int64, now time
 		}
 		if _, err := tx.ExecContext(ctx, "DELETE FROM totp WHERE principal_id = ?", principalID); err != nil {
 			return fmt.Errorf("store: recover operator: remove second factor: %w", err)
+		}
+		if err := invalidateRecoveryCodesTx(ctx, tx, principalID); err != nil {
+			return err
 		}
 		if _, err := bumpAuthGenerationTx(ctx, tx, hostActor, principalID, "operator_recovered", now); err != nil {
 			return err

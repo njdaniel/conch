@@ -4,8 +4,8 @@ import { createCredentialResponseV1, createPrincipalResponse } from '../src/sche
 import { fileAttachmentPayloadSchema, fileAttachmentV1 } from '../src/schema/file';
 import type { MessageV2 } from '../src/schema/message';
 import { listNetsResponseV1 } from '../src/schema/net';
-import { attach, history, post } from './api';
-import { channelButton, credentialField, expect, expectFits, messages, phones, signIn, statusLine, test } from './fixtures';
+import { attach, history, makeChannel, memberOf, post } from './api';
+import { channelButton, credentialField, expect, expectFits, messages, openChannel, phones, signIn, statusLine, test as base } from './fixtures';
 import { call, ok, type World } from './world';
 
 const buffer = (globalThis as unknown as { Buffer: {
@@ -34,6 +34,15 @@ async function person(world: World, secrets: string[], name: string, channels: r
   for (const channel of channels) await done(world, 'PUT', `/v1/channels/${encodeURIComponent(channel)}/members/${String(made.principal.id)}`);
   return { id: made.principal.id, name, token: issued.token, credentialId: issued.credential.id };
 }
+
+const test = base.extend<{ uploadRoom: { channel: string; author: Awaited<ReturnType<typeof person>> } }>({
+  uploadRoom: async ({ world, secrets }, use) => {
+    const channel = unique('upload');
+    await makeChannel(world, channel);
+    const author = await person(world, secrets, unique('author'), [channel]);
+    await use({ channel, author });
+  },
+});
 
 function fileIds(message: MessageV2): number[] {
   if (message.payload?.schema !== fileAttachmentPayloadSchema) throw new Error('message has no file attachment payload');
@@ -88,7 +97,7 @@ function activeDraftObjectURLs(page: Page): Promise<number> {
   });
 }
 
-async function pasteFiles(page: Page, files: readonly { name: string; type: string; bytes: Uint8Array<ArrayBuffer> }[], box = 'Message #general'): Promise<void> {
+async function pasteFiles(page: Page, files: readonly { name: string; type: string; bytes: Uint8Array<ArrayBuffer> }[], box: string): Promise<void> {
   const incoming = files.map((file) => ({ ...file, bytes: Array.from(file.bytes) }));
   await page.getByLabel(box).evaluate((textarea, files) => {
     const transfer = new DataTransfer();
@@ -132,10 +141,12 @@ async function jpeg(page: Page): Promise<Uint8Array<ArrayBuffer>> {
   return buffer.from(encoded, 'base64');
 }
 
-test('picker previews without uploading, sends a captioned image, and restores it from history', async ({ meet, world }) => {
+test('picker previews without uploading, sends a captioned image, and restores it from history', async ({ meet, world, uploadRoom: { channel, author } }) => {
   const { page } = await meet();
-  await signIn(page, world, world.tokens.browser, 'browser-test');
-  await expect(page.getByLabel('Message #general')).toBeEnabled();
+  await signIn(page, world, author.token, author.name);
+  await openChannel(page, channel);
+  const composer = page.getByLabel(`Message #${channel}`);
+  await expect(composer).toBeEnabled();
   const uploads: string[] = [];
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/files')) uploads.push(request.url());
@@ -145,13 +156,13 @@ test('picker previews without uploading, sends a captioned image, and restores i
   await expect(page.getByRole('list', { name: 'Files to send' }).getByText('browser-image.png')).toBeVisible();
   expect(uploads).toEqual([]);
   const caption = unique('browser-caption');
-  await page.getByLabel('Message #general').fill(caption);
+  await composer.fill(caption);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(messages(page).getByText(caption)).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Enlarge browser-image.png' })).toBeVisible();
   expect(uploads).toHaveLength(1);
 
-  const stored = (await history(world, world.tokens.browser, 'general')).filter((message) => message.body === caption);
+  const stored = (await history(world, author.token, channel)).filter((message) => message.body === caption);
   expect(stored).toHaveLength(1);
   expect(stored[0]?.payload).toEqual({ schema: 'conch.file_attachment.v1', data: { file_ids: [expect.any(Number)] } });
   await page.reload();
@@ -159,37 +170,43 @@ test('picker previews without uploading, sends a captioned image, and restores i
   await expect(page.getByRole('button', { name: 'Enlarge browser-image.png' })).toBeVisible();
 });
 
-test('image and text drafts survive channel and audience switches without uploading', async ({ meet, world }) => {
+test('image and text drafts survive channel and audience switches without uploading', async ({ meet, world, uploadRoom: { channel, author } }) => {
+  const other = unique('drafts-other');
+  await makeChannel(world, other);
+  await memberOf(world, other, author.id, true);
   const { page } = await meet();
-  await signIn(page, world, world.tokens.browser, 'browser-test');
-  await expect(page.getByLabel('Message #general')).toBeEnabled();
+  await signIn(page, world, author.token, author.name);
+  await openChannel(page, channel);
+  const composer = page.getByLabel(`Message #${channel}`);
+  await expect(composer).toBeEnabled();
   const uploads: string[] = [];
   page.on('request', (request) => {
     if (request.method() === 'POST' && new URL(request.url()).pathname.endsWith('/files')) uploads.push(request.url());
   });
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'switch.png' });
   await expect(page.getByText('switch.png')).toBeVisible();
-  await page.getByLabel('Message #general').fill('unsent switch caption');
+  await composer.fill('unsent switch caption');
 
-  await channelButton(page, 'nets-demo').click();
-  await expect(page.getByLabel('Message #nets-demo')).toBeVisible();
+  await channelButton(page, other).click();
+  await expect(page.getByLabel(`Message #${other}`)).toBeVisible();
   await expect(page.getByText('switch.png')).toHaveCount(0);
-  await channelButton(page, 'general').click();
+  await channelButton(page, channel).click();
   await expect(page.getByText('switch.png')).toBeVisible();
-  await expect(page.getByLabel('Message #general')).toHaveValue('unsent switch caption');
+  await expect(composer).toHaveValue('unsent switch caption');
 
   await page.getByLabel('To:').selectOption({ label: 'Whisper to…' });
   await expect(page.getByText('switch.png')).toHaveCount(0);
   await page.getByLabel('To:').selectOption('channel');
   await expect(page.getByText('switch.png')).toBeVisible();
-  await expect(page.getByLabel('Message #general')).toHaveValue('unsent switch caption');
+  await expect(composer).toHaveValue('unsent switch caption');
   expect(uploads).toEqual([]);
 });
 
-test('mobile picker sends an image-only message with a filename fallback', async ({ meet, world }) => {
+test('mobile picker sends an image-only message with a filename fallback', async ({ meet, world, uploadRoom: { channel, author } }) => {
   const { page } = await meet(phones[0][1]);
-  await signIn(page, world, world.tokens.browser, 'browser-test');
-  await expect(page.getByLabel('Message #general')).toBeEnabled();
+  await signIn(page, world, author.token, author.name);
+  await openChannel(page, channel);
+  await expect(page.getByLabel(`Message #${channel}`)).toBeEnabled();
   const name = `${unique('mobile')}.png`;
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name });
   await expect(page.getByText(name)).toBeVisible();
@@ -199,12 +216,14 @@ test('mobile picker sends an image-only message with a filename fallback', async
   await expect(page.getByRole('button', { name: `Enlarge ${name}` })).toBeVisible();
 });
 
-test('paste and drop share removable drafts, and a cancelled upload retries without duplicate posts', async ({ meet, world }) => {
+test('paste and drop share removable drafts, and a cancelled upload retries without duplicate posts', async ({ meet, world, uploadRoom: { channel, author } }) => {
   const { page } = await meet();
   await trackObjectURLs(page);
-  await signIn(page, world, world.tokens.browser, 'browser-test');
-  await expect(page.getByLabel('Message #general')).toBeEnabled();
-  const composer = page.getByLabel('Message #general');
+  await signIn(page, world, author.token, author.name);
+  await openChannel(page, channel);
+  const composerLabel = `Message #${channel}`;
+  const composer = page.getByLabel(composerLabel);
+  await expect(composer).toBeEnabled();
   const ordinaryPaste = await composer.evaluate((textarea) => {
     const transfer = new DataTransfer();
     transfer.setData('text/plain', 'ordinary text');
@@ -216,7 +235,7 @@ test('paste and drop share removable drafts, and a cancelled upload retries with
   await expect(page.getByRole('list', { name: 'Files to send' })).toHaveCount(0);
 
   const drafts = page.getByRole('list', { name: 'Files to send' });
-  await pasteFiles(page, [{ name: 'pasted.png', type: 'image/png', bytes: png }]);
+  await pasteFiles(page, [{ name: 'pasted.png', type: 'image/png', bytes: png }], composerLabel);
   await expect(drafts.getByText('pasted.png')).toBeVisible();
   await dropFiles(page, [{ name: 'dropped.png', type: 'image/png', bytes: png }]);
   await expect(drafts.getByText('dropped.png')).toBeVisible();
@@ -229,7 +248,8 @@ test('paste and drop share removable drafts, and a cancelled upload retries with
   let uploads = 0;
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route('**/v2/channels/general/files?*', async (route) => {
+  const files = `**/v2/channels/${channel}/files`;
+  await page.route(files, async (route) => {
     uploads++;
     if (uploads === 1) await gate;
     await route.abort('connectionreset').catch(() => undefined);
@@ -242,20 +262,22 @@ test('paste and drop share removable drafts, and a cancelled upload retries with
   await expect(page.getByText('Upload cancelled.')).toBeVisible();
   await expect(page.getByLabel('To:')).toBeEnabled();
   release();
-  await page.unroute('**/v2/channels/general/files?*');
+  await page.unroute(files);
   await page.getByRole('button', { name: 'Retry upload of dropped.png' }).click();
   await expect(page.getByRole('button', { name: 'Send', exact: true })).toBeEnabled();
   await expect(page.getByRole('progressbar')).toHaveCount(0);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(messages(page).getByRole('listitem').filter({ hasText: body }).filter({ hasText: 'Sent' })).toHaveCount(1);
-  expect((await history(world, world.tokens.browser, 'general')).filter((message) => message.body === body)).toHaveLength(1);
+  expect((await history(world, author.token, channel)).filter((message) => message.body === body)).toHaveLength(1);
   expect(uploads).toBe(1);
 });
 
-test('content that fails the image check goes as a file with no preview', async ({ meet, world }) => {
+test('content that fails the image check goes as a file with no preview', async ({ meet, world, uploadRoom: { channel, author } }) => {
   const { page } = await meet();
-  await signIn(page, world, world.tokens.browser, 'browser-test');
-  await expect(page.getByLabel('Message #general')).toBeEnabled();
+  await signIn(page, world, author.token, author.name);
+  await openChannel(page, channel);
+  const composer = page.getByLabel(`Message #${channel}`);
+  await expect(composer).toBeEnabled();
   const picker = page.getByLabel('Choose files');
   const alert = page.locator('form.composer').getByRole('alert');
   const rejected = [
@@ -295,58 +317,62 @@ test('content that fails the image check goes as a file with no preview', async 
   await picker.setInputFiles({ name: largeName, mimeType: 'image/png', buffer: buffer.from(oversized) });
   await expect(page.getByText(largeName)).toBeVisible();
   const largeCaption = unique('large-caption');
-  await page.getByLabel('Message #general').fill(largeCaption);
+  await composer.fill(largeCaption);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByRole('alert', { name: '' }).filter({ hasText: `${largeName} is too large: this server takes files up to 10 MB.` })).toBeVisible();
-  await expect(page.getByLabel('Message #general')).toHaveValue(largeCaption);
+  await expect(composer).toHaveValue(largeCaption);
   await expect(page.getByText(largeName, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: `Remove ${largeName}` }).click();
 
-  await page.route('**/v2/channels/general/files?*', async (route) => {
+  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
     await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'uploads_disabled', message: 'file uploads are disabled on this server' }) });
   });
   const disabledName = `${unique('disabled')}.png`;
   await picker.setInputFiles({ name: disabledName, mimeType: 'image/png', buffer: png });
   const disabledCaption = unique('disabled-caption');
-  await page.getByLabel('Message #general').fill(disabledCaption);
+  await composer.fill(disabledCaption);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(page.getByText('file uploads are disabled on this server')).toBeVisible();
-  await expect(page.getByLabel('Message #general')).toHaveValue(disabledCaption);
+  await expect(composer).toHaveValue(disabledCaption);
   await expect(page.getByText(disabledName)).toBeVisible();
   await expect(page.getByRole('button', { name: `Retry upload of ${disabledName}` })).toBeVisible();
 });
 
-test('uncertain sends reconcile across complete history walks and never duplicate a post or upload', async ({ meet, world }) => {
+test('uncertain sends reconcile across complete history walks and never duplicate a post or upload', async ({ meet, secrets, world, uploadRoom: { channel, author } }) => {
+  const peer = await person(world, secrets, unique('peer'), [channel]);
   const { page } = await meet();
-  await signIn(page, world, world.tokens.browser, 'browser-test');
-  await expect(page.getByLabel('Message #general')).toBeEnabled();
+  await signIn(page, world, author.token, author.name);
+  await openChannel(page, channel);
+  const composer = page.getByLabel(`Message #${channel}`);
+  await expect(composer).toBeEnabled();
   let uploads = 0;
-  await page.route('**/v2/channels/general/files?*', async (route) => {
+  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
     uploads++;
     await route.continue();
   });
   const first = unique('lost-before-post');
-  await page.route('**/v2/channels/general/messages', async (route) => {
+  const posts = `**/v2/channels/${channel}/messages`;
+  await page.route(posts, async (route) => {
     if (route.request().method() === 'POST' && route.request().postData()?.includes(first) === true) await route.abort('connectionreset');
     else await route.continue();
   });
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'uncertain.png' });
-  await page.getByLabel('Message #general').fill(first);
+  await composer.fill(first);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   const pending = messages(page).getByRole('listitem').filter({ hasText: first });
   await expect(pending).toContainText('Not confirmed: check the conversation before retrying');
-  expect((await history(world, world.tokens.browser, 'general')).filter((message) => message.body === first)).toHaveLength(0);
-  for (let n = 0; n < 105; n++) await post(world, world.tokens.nick, 'general', `${first}-history-${String(n)}`);
-  await page.unroute('**/v2/channels/general/messages');
+  expect((await history(world, author.token, channel)).filter((message) => message.body === first)).toHaveLength(0);
+  for (let n = 0; n < 105; n++) await post(world, peer.token, channel, `${first}-history-${String(n)}`);
+  await page.unroute(posts);
   await pending.getByRole('button', { name: 'Retry' }).click();
   await expect(messages(page).getByRole('listitem').filter({ hasText: first }).filter({ hasText: 'Sent' })).toHaveCount(1);
   await expect(page.getByRole('button', { name: 'Enlarge uncertain.png' })).toBeVisible();
-  expect((await history(world, world.tokens.browser, 'general')).filter((message) => message.body === first)).toHaveLength(1);
+  expect((await history(world, author.token, channel)).filter((message) => message.body === first)).toHaveLength(1);
   await expect.poll(() => uploads).toBe(1);
 
   const second = unique('lost-after-post');
   let answered = 0;
-  await page.route('**/v2/channels/general/messages', async (route) => {
+  await page.route(posts, async (route) => {
     if (route.request().method() === 'POST' && route.request().postData()?.includes(second) === true) {
       answered++;
       await route.fetch();
@@ -354,12 +380,12 @@ test('uncertain sends reconcile across complete history walks and never duplicat
     } else await route.continue();
   });
   await page.getByLabel('Choose files').setInputFiles({ ...pickerFile, name: 'uncertain-after.png' });
-  await page.getByLabel('Message #general').fill(second);
+  await composer.fill(second);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
   await expect(messages(page).getByRole('listitem').filter({ hasText: second }).filter({ hasText: 'Sent' })).toHaveCount(1);
-  await page.unroute('**/v2/channels/general/messages');
+  await page.unroute(posts);
   expect(answered).toBe(1);
-  expect((await history(world, world.tokens.browser, 'general')).filter((message) => message.body === second)).toHaveLength(1);
+  expect((await history(world, author.token, channel)).filter((message) => message.body === second)).toHaveLength(1);
   await expect.poll(() => uploads).toBe(2);
 });
 
@@ -369,6 +395,7 @@ test('two clients deliver only authorized previews to members, nets and whispers
   const sender = await person(world, secrets, unique('sender'), [channel]);
   const member = await person(world, secrets, unique('member'), [channel]);
   const wrong = await person(world, secrets, unique('wrong'), [channel]);
+  const outsider = await person(world, secrets, unique('outsider'));
   await done(world, 'POST', `/v1/channels/${encodeURIComponent(channel)}/nets`, { name: 'blue' });
   const nets = await ok(world, world.tokens.operator, 'GET', `/v1/channels/${encodeURIComponent(channel)}/nets`, listNetsResponseV1);
   const net = nets.nets.find((candidate) => candidate.name === 'blue');
@@ -389,7 +416,7 @@ test('two clients deliver only authorized previews to members, nets and whispers
     signIn(senderPage, world, sender.token, sender.name),
     signIn(memberPage, world, member.token, member.name),
     signIn(wrongPage, world, wrong.token, wrong.name),
-    signIn(outsiderPage, world, world.tokens.browser, 'browser-test'),
+    signIn(outsiderPage, world, outsider.token, outsider.name),
   ]);
   for (const page of [senderPage, memberPage, wrongPage]) await channelButton(page, channel).click();
 
@@ -404,12 +431,12 @@ test('two clients deliver only authorized previews to members, nets and whispers
   await expect(wrongPage.getByRole('button', { name: /Enlarge (net|whisper)\.png/ })).toHaveCount(0);
   await expect(channelButton(outsiderPage, channel)).toHaveCount(0);
 
-  for (const id of fileIds(wide)) await expectDenied(world, world.tokens.browser, id);
+  for (const id of fileIds(wide)) await expectDenied(world, outsider.token, id);
   for (const message of [netMessage, whisper]) {
     for (const id of fileIds(message)) await expectDenied(world, wrong.token, id);
   }
   for (const message of [wide, netMessage, whisper]) {
-    for (const id of fileIds(message)) await expectDenied(world, world.tokens.browser, id);
+    for (const id of fileIds(message)) await expectDenied(world, outsider.token, id);
   }
 
   const after = unique('wide-after');
@@ -422,7 +449,7 @@ test('two clients deliver only authorized previews to members, nets and whispers
   }
   const stored = (await history(world, sender.token, channel)).find((message) => message.body === after);
   if (stored === undefined) throw new Error('the after-watermark message was not stored');
-  for (const id of fileIds(stored)) await expectDenied(world, world.tokens.browser, id);
+  for (const id of fileIds(stored)) await expectDenied(world, outsider.token, id);
   const wrongIds = requestedFileIds(wrongReads);
   expect(fileIds(netMessage).concat(fileIds(whisper)).some((id) => wrongIds.has(id))).toBe(false);
   const outsiderIds = requestedFileIds(outsiderReads);
@@ -448,7 +475,7 @@ test('revocation clears cached previews and a second credential restores the com
   await page.getByLabel(`Message #${channel}`).fill(caption);
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`**/v2/channels/${channel}/files?*`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
     await gate;
     await route.abort('connectionreset').catch(() => undefined);
   });
@@ -463,7 +490,7 @@ test('revocation clears cached previews and a second credential restores the com
   if (historyMessage === undefined) throw new Error('the history attachment was not stored');
   for (const id of fileIds(historyMessage)) await expectDenied(world, first.token, id, 401);
   release();
-  await page.unroute(`**/v2/channels/${channel}/files?*`);
+  await page.unroute(`**/v2/channels/${channel}/files`);
 
   await (await credentialField(page)).fill(second.token);
   await page.getByRole('button', { name: 'Use credential' }).click();
@@ -490,7 +517,7 @@ test('changing server origin invalidates an in-flight upload without retargeting
   await page.getByLabel(`Message #${channel}`).fill(caption);
   let release = () => {};
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  await page.route(`**/v2/channels/${channel}/files?*`, async (route) => {
+  await page.route(`**/v2/channels/${channel}/files`, async (route) => {
     await gate;
     await route.abort('connectionreset').catch(() => undefined);
   });
@@ -501,7 +528,7 @@ test('changing server origin invalidates an in-flight upload without retargeting
   await page.goto(elsewhere);
   await expect((await credentialField(page))).toBeVisible();
   release();
-  await page.unroute(`**/v2/channels/${channel}/files?*`);
+  await page.unroute(`**/v2/channels/${channel}/files`);
   await signIn(page, { appUrl: elsewhere }, author.token, author.name);
   await channelButton(page, channel).click();
   await expect(page.getByLabel(`Message #${channel}`)).toHaveValue('');

@@ -1,12 +1,17 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -25,7 +30,9 @@ func lanIP() string {
 	return ""
 }
 
-// freePort is a port nothing listens on at ip right now.
+// freePort is a port nothing listens on at ip right now. --advertise needs
+// an explicit port, which conchd takes over when it binds. The number may
+// already be in use on a different address, including loopback.
 func freePort(t *testing.T, ip string) int {
 	t.Helper()
 	l, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
@@ -101,31 +108,54 @@ func TestAdvertiseWarning(t *testing.T) {
 	}
 }
 
+// nonLocalTestIP chooses a documentation address absent from the host's interfaces.
+func nonLocalTestIP(t *testing.T) string {
+	t.Helper()
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		// The runner refuses an address if it cannot enumerate the interfaces.
+		return "192.0.2.1"
+	}
+	local := make(map[string]bool, len(addrs))
+	for _, a := range addrs {
+		if n, ok := a.(*net.IPNet); ok {
+			local[n.IP.String()] = true
+		}
+	}
+	for _, ip := range []string{"192.0.2.1", "198.51.100.1", "203.0.113.1"} {
+		if !local[ip] {
+			return ip
+		}
+	}
+	t.Fatal("all candidate documentation addresses are assigned to this host")
+	return ""
+}
+
 // TestAdvertiseRefusals runs the program with arguments that must be refused,
 // and checks that it said so before creating anything: no root, no warning.
 func TestAdvertiseRefusals(t *testing.T) {
 	for _, tt := range []struct {
-		name string
-		args []string
+		name    string
+		args    []string
+		wantErr string
 	}{
-		{"not this host", []string{"--keep", "--advertise", "http://192.0.2.1:8080"}},
-		{"without --keep", []string{"--advertise", "http://127.0.0.1:8080"}},
-		{"with --reset", []string{"--reset", "--advertise", "http://127.0.0.1:8080"}},
-		{"not http", []string{"--keep", "--advertise", "ftp://127.0.0.1:8080"}},
-		{"https", []string{"--keep", "--advertise", "https://192.0.2.1:8443"}},
-		{"loopback", []string{"--keep", "--advertise", "http://127.0.0.1:8080"}},
+		{"not this host", []string{"--keep", "--advertise", "http://" + nonLocalTestIP(t) + ":8080"}, "is not an address of this machine"},
+		{"without --keep", []string{"--advertise", "http://127.0.0.1:8080"}, "needs --keep"},
+		{"with --reset", []string{"--reset", "--advertise", "http://127.0.0.1:8080"}, "cannot be used with --reset"},
+		{"not http", []string{"--keep", "--advertise", "ftp://127.0.0.1:8080"}, "the scheme must be http"},
+		{"https", []string{"--keep", "--advertise", "https://192.0.2.1:8443"}, "https needs a TLS front end"},
+		{"loopback", []string{"--keep", "--advertise", "http://127.0.0.1:8080"}, "is loopback"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newScratch(t)
 			stdout, stderr, err := s.run(tt.args...)
-			if err == nil {
-				t.Fatalf("p3-local %v succeeded", tt.args)
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 || stdout != "" ||
+				!strings.HasPrefix(stderr, "p3-local: FAIL: --advertise") || !strings.Contains(stderr, tt.wantErr) {
+				t.Errorf("p3-local %v: %v\n%s\nwant exit status 2, no stdout, and an --advertise refusal containing %q", tt.args, err, runOutput(stdout, stderr), tt.wantErr)
 			}
-			if stdout != "" || !strings.Contains(stderr, "--advertise") {
-				t.Errorf("stdout %q, stderr %q: want a refusal naming --advertise and nothing else printed", stdout, stderr)
-			}
-			if _, err := os.Lstat(s.root); err == nil {
-				t.Errorf("the refusal left %s behind", s.root)
+			if _, err := os.Lstat(s.root); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("expected %s to be absent after refusal, stat returned %v", s.root, err)
 			}
 		})
 	}
@@ -144,26 +174,48 @@ func TestKeepAdvertise(t *testing.T) {
 	bind := net.JoinHostPort(ip, fmt.Sprint(freePort(t, ip)))
 	advertised := "http://" + bind
 
-	out := s.mustRun("--keep", "--advertise", advertised)
+	out, stderr, err := s.run("--keep", "--advertise", advertised)
+	if err != nil {
+		t.Fatalf("p3-local --keep --advertise %s: %v\n%s", advertised, err, runOutput(out, stderr))
+	}
+	defer func() {
+		if t.Failed() {
+			t.Log(runOutput(out, stderr))
+		}
+	}()
 	runID := runIDOf(t, s.root)
 
 	if !strings.HasPrefix(out, "WARNING: --advertise over http://") || !strings.Contains(strings.SplitN(out, "== build ==", 2)[0], "clear text") {
-		t.Errorf("the warning is not the first thing printed:\n%.300s", out)
+		t.Error("the clear-text warning is not the first thing printed")
 	}
 	if got := printedValue(t, out, "address", ""); got != bind {
-		t.Errorf("address = %s, want %s", got, bind)
+		t.Errorf("address = %s, want %s", runOutputTail(got), bind)
 	}
 
-	// The bind: reachable on the advertised address, refused on loopback.
+	// The bind: reachable on the advertised address. An unrelated loopback
+	// listener can use the same port, so inspect this conchd's own sockets.
+	pid, err := strconv.Atoi(printedValue(t, out, "pid", "conchd"))
+	if err != nil || pid <= 0 {
+		t.Fatal("the runner did not print a valid conchd PID")
+	}
+	root, err := filepath.EvalSymlinks(s.root)
+	must(t, err)
+	if !ownsProcess(pid, root) {
+		t.Fatalf("conchd PID %d does not belong to this run", pid)
+	}
+	want := netip.MustParseAddrPort(bind)
+	listeners, err := ownedTCPListeners(filepath.Join("/proc", strconv.Itoa(pid)), want.Port())
+	must(t, err)
+	if len(listeners) != 1 || listeners[0] != want.Addr() {
+		t.Errorf("conchd PID %d listens on %v at port %d, want only %s", pid, listeners, want.Port(), want.Addr())
+	}
 	resp, err := http.Get(advertised + "/healthz") // #nosec G107 -- this test's own server
 	if err != nil {
 		t.Fatalf("the server is not on %s: %v", advertised, err)
 	}
 	_ = resp.Body.Close()
-	_, port, _ := net.SplitHostPort(bind)
-	if c, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", port)); err == nil {
-		_ = c.Close()
-		t.Errorf("the server also answers on loopback port %s", port)
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("the server answered %d on %s/healthz", resp.StatusCode, advertised)
 	}
 
 	// Every written file names the advertised URL, and none the loopback one.
@@ -181,11 +233,17 @@ func TestKeepAdvertise(t *testing.T) {
 
 	// The guest's commands are printed, and use the advertised URL for what
 	// they say, never a credential.
-	guest := out[strings.Index(out, "# ---- on the guest ----"):]
-	guest = guest[:strings.Index(guest, "values the walkthrough names")]
+	_, guest, found := strings.Cut(out, "# ---- on the guest ----")
+	if !found {
+		t.Fatal("the guest section is missing")
+	}
+	guest, _, found = strings.Cut(guest, "values the walkthrough names")
+	if !found {
+		t.Fatal("the walkthrough values are missing after the guest section")
+	}
 	for _, want := range []string{"/bin/conch\n", "/bin/conch-adapter\n", advertised + "/app/"} {
 		if !strings.Contains(guest, want) {
-			t.Errorf("the guest section lacks %q:\n%s", want, guest)
+			t.Errorf("the guest section lacks %q", want)
 		}
 	}
 	opEnv, err := os.ReadFile(filepath.Join(s.root, "operator.env")) // #nosec G304 -- a path in this test's scratch
@@ -194,12 +252,9 @@ func TestKeepAdvertise(t *testing.T) {
 		t.Error("the operator's credential is missing from operator.env or printed")
 	}
 
+	// A process that has exited can no longer own the listening socket.
 	s.mustRun("--reset")
 	assertGone(t, s.root, runID)
-	if c, err := net.Dial("tcp", bind); err == nil {
-		_ = c.Close()
-		t.Errorf("something still listens on %s after --reset", bind)
-	}
 }
 
 // TestHostIPv4: the suite's own address is the first non-loopback,
@@ -256,10 +311,10 @@ func TestNonLoopbackRefusals(t *testing.T) {
 			s := newScratch(t)
 			stdout, stderr, err := s.run(tt.args...)
 			if err == nil {
-				t.Fatalf("p3-local %v succeeded", tt.args)
+				t.Fatalf("p3-local %v succeeded\n%s", tt.args, runOutput(stdout, stderr))
 			}
 			if stdout != "" || !strings.Contains(stderr, "usage") {
-				t.Errorf("stdout %q, stderr %q: want the usage and nothing else printed", stdout, stderr)
+				t.Errorf("want the usage on stderr and nothing on stdout\n%s", runOutput(stdout, stderr))
 			}
 			if _, err := os.Lstat(s.root); err == nil {
 				t.Errorf("the refusal left %s behind", s.root)

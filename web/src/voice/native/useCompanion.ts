@@ -1,19 +1,20 @@
 // The desktop strip's screen companion (issue #1582, D4-05 of #772): the one
 // VoiceClient the page builds on the desktop, for sharing the screen and
-// watching others' shares (#1581). It is never the person's voice (the helper
-// is), so it is created only where the native voice has a companion bridge,
-// and it is not joined until the person shares or watches. Its share quality
-// is the desktop's (Q-D4-3), kept like the browser's own choice.
+// previewing or watching others' shares (#1581, #2556). The helper carries
+// the person's voice. The companion is created only where native voice has
+// a companion bridge, and it joins when the person shares or watches. Its
+// share quality is the desktop's (Q-D4-3), kept like the browser's own choice.
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import * as api from '../../api';
 import type { NativeVoice } from '../../platform/types';
 import { VoiceClient, initialVoice, type VoiceState } from '../connection';
 import { newLiveKitRoom } from '../sdk';
+import type { PreviewClient } from '../StreamPreview';
 import { companionEnv } from './companionEnv';
 
 // What the share control and the stream tiles need of the companion; a fake
 // satisfies it in a test.
-export type CompanionClient = Pick<
+export type CompanionClient = PreviewClient & Pick<
   VoiceClient,
   'subscribe' | 'snapshot' | 'startCompanionShare' | 'watchCompanionStream' | 'stopShare' | 'restartShare' | 'watchStream' | 'focusShare' | 'setShareQuality' | 'presence' | 'attachStream' | 'readShareStats' | 'diagnosticsSources' | 'outOfVoice'
 >;

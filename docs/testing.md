@@ -4,8 +4,7 @@ Which suite runs where, what it proves and what it does not, and the rules for
 the tags, the pull request budget, flakes and artifacts (issue #1613, epic
 #1607). The unit tests (`go test`, `cargo test`, Vitest) are not here: `make
 check` runs them. Nothing below runs against production or the alpha by
-default; every suite starts its own throwaway `conchd` (except `desktop-smoke`,
-which serves the packaged files and starts none).
+default. The suites that need a server start their own throwaway `conchd`.
 
 ## The suites
 
@@ -22,7 +21,7 @@ which serves the packaged files and starts none).
 | `nets-check` | every pull request | nets and whispers over the public API | voice media | `go run ./e2e/nets` | the log |
 | `dogfood-check` | pull requests labelled `approval-path`, and every push to `main` | the approval chain: an agent over MCP requests, ntfy fires, a human resolves with `conch approve`, the audit chain is asserted | a real AI agent (scripted); a phone's notification | `go run ./e2e/dogfood` | the log |
 | `conch-bot-check` | every pull request | the reference bot as a client of the public API | other bots | `go run ./e2e/conch-bot` | the log |
-| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display and serves the web client | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
+| `desktop-smoke` | every pull request | the packaged desktop app starts under a virtual display, serves the web client, and exercises kept sign-in against a throwaway server | real windowing, the installed `.deb`, other distributions (#1603) | `xvfb-run -a make desktop-smoke` (after `make desktop-build`) | the log |
 
 Docs-only pull requests run none of these (`scripts/ci-docs-only.sh`), with
 one exception: a docs-only pull request labelled `approval-path` still runs
@@ -43,6 +42,60 @@ flows, not that anyone can hear or see well.
   push-to-talk, share and watch, every failure path.
 - #448 and #1513: screen share to many viewers, and multi-share measurements,
   on the droplet.
+
+## Sign-in and recovery release evidence (#2269)
+
+Run the Go checks from the repository root.
+
+```sh
+go vet ./e2e/...
+golangci-lint run ./e2e/...
+go test ./e2e/isolation/...
+```
+
+Run `go run ./e2e/isolation` with Docker for the live evidence. It builds
+`conchd`, uses a throwaway data directory and exercises the public routes.
+The matrix covers recovery requests and recovery-code access across the
+operator, member, guest, agent, act-as, disabled and revoked cases. The
+operator issues a reset link through the queue, and the existing reset race
+checks that old credentials and links stop working. The operator phase also
+checks a kept sign-in's recent-auth gate, renewal and rotation refusals, and
+revocation by host recovery. The end-of-run scan checks captured `conchd`
+and LiveKit output for bearer tokens, tickets, recovery codes and reset-link
+secrets. Keep the redacted run transcript with the build commit and result.
+
+The browser recovery flows run with
+`make web-e2e E2E_ARGS=13-password-recovery.spec.ts`. The suite covers the
+assisted reset and recovery-code reset on a phone-sized viewport.
+After `make desktop-build`, run `xvfb-run -a make desktop-smoke` for the Linux
+packaged checks. The suite in `desktop/tests/smoke/persistence.spec.ts`
+exercises the keyring, full quit and relaunch, and server-side revocation.
+The release approval-loop canary remains `go run ./e2e/p2-hardening`, which
+includes `e2e/dogfood`.
+
+### Manual verification for Nick
+
+- [ ] **Manual verification recorded**
+
+Record the build, server, platform and result for each of these checks.
+
+1. **Linux desktop, Nick's operator account on alpha.** With the system
+   keyring unlocked, confirm **Keep me signed in on this computer** starts
+   unchecked at the authenticator step. Select it, finish signing in, quit
+   Conch completely, and relaunch. Confirm the app restores the account
+   without asking for a password or code, shows **Kept on** with the device
+   name in **Your sign-ins**, and asks for fresh proof on a sensitive action.
+2. **Member account.** Use a test member to submit **Forgot password?**.
+   As the operator, verify the request appears, issue a reset link and
+   deliver it to the tester. On the member account, use the link, confirm
+   the old sign-in is rejected, and sign in with the new password. Generate
+   recovery codes, change the password normally, then use **Sign out
+   everywhere**. Confirm one of the original codes resets the password and
+   a second code from that same set is refused afterward.
+3. **Windows packaged build.** Install and launch the release package. With
+   an operator test account, check the default unchecked choice, opt in,
+   quit completely and relaunch. Confirm the kept session restores. Sign
+   out, quit and relaunch again, and confirm the app asks you to sign in.
 
 ## Who may do what: where it is tested
 
@@ -212,6 +265,7 @@ browser test of their own. The browser voice specs use plain members.
 | `W68a` | `68-restricted-operator`: R1669 an operator with manage_channels off is offered no rename, archive, visibility change or private-channel view, and the server refuses each | the channel menu is exactly Invite people, Leave channel, Favorite; the person menu in Settings is nine items, none of them Add to a channel…; no Channels section, no Every channel list; from the page, Rename channel, Ban from channel and Remove from channel are 403 `forbidden`, Make private, Make default, Archive and `GET /v1/directory/channels?scope=all` are 403 `permission_denied` naming `manage_channels`, and a private channel it is not in is 404 `channel_not_found` for adding a member and listing members; the cells are restored and read back |
 | `W68b` | `68-restricted-operator`: R1669 an operator with manage_members off is offered no removal, disabling or role change, and the server refuses each | `act_as_members` goes with it (it needs `manage_members`); the person menu in Settings is exactly Add to a channel…, so no voice or member-link switch, sign-out, Disable sign-in…, Remove from server… or act-as item; the channel menu and the channel member panel's Remove from voice, Ban from channel and Remove from channel stay (they are `manage_channels`'s); from the page, remove from server, disable, enable, voice and member-link switches, credential list, making a person and the joining settings are 403 `permission_denied` naming `manage_members`, and Change role is 403 `forbidden`; the cells are restored and read back |
 | `W73` | `73-local-dms` (#2035): two local password sign-ins discover each other through Message and exchange DMs with Cloud unreachable and LiveKit absent | after Bob comes back online, polling recovers the two unread messages and opening the conversation shows them and clears the badge. History and the read mark survive reload. After conchd restarts on the same database, the single unread message and the full history survive |
+| `W89` | `89-private-calls` (#2036): private 1:1 calls over the voice world's real LiveKit, Cloud unreachable | two humans, the callee's second device and an outsider; ring on both devices and the other ring stops on an answer; accept, join and hang up; decline and cancel; a ring that times out and a missed call after reconnect (`@heavy`); the outsider has no ring, call, DM or grant (404), cannot invite on the pair's conversation, and is not in LiveKit; the pages of the join, decline and cancel, block and outsider tests (the outsider's included) pass `expectClean` with every device's credential, room name and join token as secrets (no secret, console error or failed request); the revocation, closed-page and restart pages are not scanned, as their requests fail by design; a block and the per-person and server-wide DM switches refuse calling; LiveKit lists one MICROPHONE per person and the page never asked for a camera or display; a revoked credential leaves the room; a closed page ends the call for the peer (`@heavy`); conchd restarted mid-ring and mid-call. One `test.fixme` for the dropped join below |
 
 ### Go keys
 
@@ -269,6 +323,73 @@ restart. The backup and restore drill in `scripts/deploy-scripts-test.sh`
 uses channel messages and files. The desktop app uses the same DM client,
 and this evidence covers the browser build only. DM release checks on
 the packaged desktop app remain pending.
+
+### Private call release coverage (alpha.24)
+
+`W89` is the browser evidence for private calls (#2036); the desktop path is
+`desktop/tests/e2e/private-call-live.test.ts` under `desktop-voice-check`
+(real helpers, a real LiveKit, tone sources and counting sinks: accept, both
+directions of audio, hang up, helper exit and room removal). Run the browser
+spec with `make web-e2e E2E_ARGS=89-private-calls.spec.ts` (the two `@heavy`
+tests only in the heavy lane). It needs Docker for the pinned LiveKit image,
+as `58-call-workspace` does, and fails without it when `CI` is set.
+
+Every test makes fresh accounts, because a person has one live call at a
+time and a pair has a repeat-invite limit. Each page is signed in with a
+password, so it has its own credential, and its context can reach only conchd
+and this LiveKit (every other HTTP and WebSocket request is aborted).
+
+**Observed bounds** (Chromium, one local machine, three runs each; conchd and
+LiveKit on loopback; each figure is the time from the cause to the effect and
+the polling step is 100 to 300 ms):
+
+| From | To | Observed | Server value |
+| --- | --- | --- | --- |
+| invite click | ring on both callee devices | 80 ms | none |
+| answer on one device | the other device's ring gone | 130 ms | none |
+| both Join clicks | both people listed by LiveKit | 0.3 s | join deadline 30 s |
+| hang up | peer page ended; room gone from LiveKit | 30 ms; 0.6 to 0.9 s | one poller pass |
+| operator revokes the callee's credential | callee out of the room; caller's page ended; room gone | 0.11 s; 0.11 s; 0.4 to 0.7 s | "about 4 s plus one pass" (design 6) |
+| the same | LiveKit's `/rtc/validate` answer for the callee's join token (200 while the call was live) | 404 "room does not exist", 0.4 to 0.7 s after the revoke | token 15 s plus 60 s leeway |
+| callee closes the page mid-call | callee out of the room; caller's page ended; room removed | 10 ms; 21.1 s; 22.0 s | 20 s reconnect grace |
+| invite with nobody answering | caller's page says the call went unanswered | 40.3 to 40.9 s | ring deadline 40 s |
+| conchd restarted mid-ring | ring gone on both pages | 1.2 s (restart itself 0.23 s) | the failed sweep at start |
+| conchd restarted mid-call | both pages ended; room removed | 0.24 s after conchd answered | rooms swept at start |
+| a block while ringing | both rings stopped | 17 ms | none |
+
+The test limits are looser than these figures (for example 45 s for the grace
+and 30 s for rooms), so a slow runner does not flake, but a figure moving by
+an order of magnitude is worth a look.
+
+**Not proved here.**
+
+- The stale-token cutoff "including leeway" is only measured with the room
+  deleted: the world's LiveKit has `auto_create: false`, so a token held past
+  the revoke is refused at once (`/rtc/validate` answers 404 "room does not exist", where it answered 200 for the same token while the call was live). The 75 s
+  window of design section 6 (15 s lifetime plus LiveKit's 60 s leeway) with
+  auto-create on, and the re-created room it allows, is not exercised.
+- LiveKit downtime during a call (pause, stop, restart) and the sweep after it
+  returns are not run for calls; the channel-voice version is `e2e/voice`.
+- The media is Chromium's fake microphone. The tests assert what LiveKit lists
+  (one `MICROPHONE` track per person) and that the page never called
+  `getDisplayMedia` or asked for video; they do not judge what anyone hears.
+- Chromium only: the spec is not `@cross`, so Firefox and WebKit do not run it.
+- Cloud is made unreachable by aborting requests in the browser context. conchd
+  itself has no outbound dependency in these runs.
+- A restart is a SIGTERM and start on the same port and data; a kill or a
+  restore is not run. Phones and the TUI and CLI have no calls (ADR-017).
+- Camera and screen share in calls are #2053 and #2054.
+
+**Product finding.** When the second person's room entry turns the call
+`active` before their own Join has resolved, `web/src/calls/controller.ts`
+(`setCurrent`, the `revisionChanged && this.view.media === 'joining'` branch,
+line 203) drops the join in progress: the page leaves the room, shows "Join
+call" again with no message, and the call ends after the 20 s grace unless the
+person clicks again. Two simultaneous clicks hit it in about 1 run in 10 here
+(3 of 30 in the first full run, and every time in a world that had restarted
+conchd); the test `both people clicking Join together are both joined without
+a second click` is `test.fixme` for it, and the other tests click again, as a
+person would, and record the retries.
 
 #### DM follow-ups
 
@@ -358,7 +479,7 @@ builds. Firefox launched and passed the `@cross` set locally. `getDisplayMedia` 
 probed on a page of 127.0.0.1 with a click (it needs a user gesture) and never
 answered. WebKit does not launch on the development host (missing `libevent-2.1-7t64`,
 `libavif16`, `libwoff1`; no root here), so its column comes from CI, where
-`--with-deps` installs them: sign-in, messages and the `63` messaging smoke run
+`scripts/ci-apt.sh playwright-deps` installs them: sign-in, messages and the `63` messaging smoke run
 there. WebKit's fake microphone, fake display and WebRTC rows stay not
 established (`@voice` tests are left out of it). WebKit logs one console error on
 every page, "Viewport argument key "interactive-widget" not recognized and
@@ -472,3 +593,26 @@ says so (CLAUDE.md, rule 6): never skip or delete a failing test silently.
   through the world's secret list. No secrets are printed to a log.
 - Each LiveKit container is labelled with the run (`VOICE_CHECK_RUN`), and an
   `if: always()` step removes only that run's containers.
+
+## Linux CI image
+
+The publisher in `.github/workflows/ci-image.yml` builds the Linux x64 CI image
+from a pinned Ubuntu 24.04 base. The `build` target contains packaging and voice
+tools and the checked Electron zip. The publisher produces one image from the
+`test` target, which adds Playwright's Chromium and Firefox, Xvfb and PulseAudio.
+All direct downloads, including the browsers, are pinned by SHA-256. Ubuntu
+packages are verified against signed apt metadata. PR B will use this same
+image for CI and release `desktop-deb`, so one attested subject covers both.
+
+The build log prints each target's inventory from
+`/usr/local/share/conch-ci/package-manifest.tsv`.
+The publisher records the attested digest, source commit and run ID. The first
+build requires Nick's reviewed digests for the placeholders in `ci/image/pins.sh`.
+The `sha-<commit>` and `weekly-<date>` tags help browse the package.
+
+After the first push, Nick sets `ghcr.io/njdaniel/conch-ci-linux` to public,
+links it only to `njdaniel/conch` and grants that repository's Actions access
+the **Write** role. The lock and its consumers arrive in PR B. To rotate the
+digest, open a reviewed PR updating `ci/image.lock` with the publisher's
+record and include the manifest diff against the old digest. CI tests the
+proposed digest before merge. Keep digests named by published releases.

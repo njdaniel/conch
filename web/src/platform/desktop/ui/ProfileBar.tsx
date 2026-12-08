@@ -1,7 +1,7 @@
 // The strip over the client in the desktop app: the active server's host and
 // the account signed in, always (issue #945), and the way to the server list.
-// It asks main for the view now and then, because the account is bound when a
-// sign-in completes inside the client, which does not tell this strip.
+// It asks main for the view periodically and when the window comes back from
+// the tray, so a sign-in notice appears even if the window was hidden.
 import { useEffect, useState } from 'react';
 
 import { usePageModal } from '../../../pageModal';
@@ -10,7 +10,7 @@ import type { InviteCheck, ProfilesView } from '../bridge';
 import { DevelopmentNote, Incompatible } from './Compat';
 import { DesktopSettings } from './DesktopSettings';
 import { ServerList } from './ServerList';
-import { noticeLine } from './text';
+import { noticeLine, operatorKeepCompletion } from './text';
 
 const POLL_MS = 2_000;
 
@@ -51,22 +51,37 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
     const b = bridge();
     if (b === undefined) return;
     let live = true;
-    const timer = setInterval(() => {
+    let requested = 0;
+    let applied = 0;
+    const refresh = (): void => {
+      const request = ++requested;
       void b.profiles().then(
         (next) => {
-          if (live) setView(next);
+          if (live && request > applied) {
+            applied = request;
+            setView(next);
+          }
         },
         () => undefined,
       );
-    }, POLL_MS);
+    };
+    const onVisibility = (): void => {
+      if (document.visibilityState === 'visible') refresh();
+    };
+    const timer = setInterval(refresh, POLL_MS);
+    window.addEventListener('focus', refresh);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
       live = false;
       clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
   const current = view.profiles.find((p) => p.id === view.active);
   const kept = view.storage.kind === 'protected';
+  const operatorWindowOnly = view.notice === 'operator-window-only' || operatorKeepCompletion(view.notice) !== undefined;
 
   // Behind a modal of the lobby the strip, its notes and its panels are inert
   // (pageModal). The strip is a direct child of the page (the layout's rules
@@ -78,9 +93,9 @@ export function ProfileBar({ initial }: { readonly initial: ProfilesView }) {
       <header className="desktop-bar" aria-label="Server" inert={modal}>
         <span className="desktop-bar-host">{current?.host ?? 'No server'}</span>
         <span className="desktop-bar-account">{current?.account ?? 'not signed in yet'}</span>
-        {kept || view.notice === 'operator-window-only' ? null : <span className="desktop-bar-session">sign-in kept until the app closes</span>}
+        {kept || operatorWindowOnly ? null : <span className="desktop-bar-session">sign-in kept until the app closes</span>}
         {/* The open server list already shows the operator note; say it once. */}
-        {view.notice === null || (open && view.notice === 'operator-window-only') ? null : <span className="desktop-bar-notice">{noticeLine(view.notice, current?.host ?? null)}</span>}
+        {view.notice === null || (open && operatorWindowOnly) ? null : <span className="desktop-bar-notice">{noticeLine(view.notice, current?.host ?? null)}</span>}
         <button
           type="button"
           className="desktop-bar-settings"

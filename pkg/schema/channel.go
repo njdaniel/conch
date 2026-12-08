@@ -37,6 +37,8 @@ type ChannelV0 struct {
 	// ValidateDisplayName with MaxChannelTopicLength, so it is safe in a
 	// header, a terminal title and an audit line.
 	Topic string `json:"topic,omitempty"`
+	// Posting is the channel write policy. An omitted value means everyone.
+	Posting ChannelPosting `json:"posting,omitempty"`
 }
 
 // The community model (ADR-013, docs/design/community-model.md §3.2, issue
@@ -70,6 +72,24 @@ func (v ChannelVisibility) Valid() bool {
 	}
 }
 
+// ChannelPosting defines who may post in a channel.
+type ChannelPosting string
+
+const (
+	ChannelPostingEveryone ChannelPosting = "everyone"
+	ChannelPostingManagers ChannelPosting = "managers"
+)
+
+// Valid reports whether p is a recognized posting mode.
+func (p ChannelPosting) Valid() bool {
+	switch p {
+	case ChannelPostingEveryone, ChannelPostingManagers:
+		return true
+	default:
+		return false
+	}
+}
+
 // Error codes of the channel routes of the community model (Error.Code).
 const (
 	// ErrorCodeChannelNotJoinable (HTTP 403): the caller may not join this
@@ -93,6 +113,8 @@ const (
 	// anyone else it is the uniform 404. Restoring the channel allows the
 	// write again.
 	ErrorCodeChannelArchived = "channel_archived"
+	// ErrorCodeChannelAnnouncementOnly (HTTP 403) refuses a write in an announcement channel.
+	ErrorCodeChannelAnnouncementOnly = "channel_announcement_only"
 	// ErrorCodeChannelArchiveDefault (HTTP 409, issue #844): the channel is
 	// a default channel, or the request marks it one, and so cannot be
 	// archived. Stop it being a default channel first, so that open sign-up
@@ -170,6 +192,8 @@ type ChannelListingV1 struct {
 	// ValidateDisplayName with MaxChannelTopicLength, so it is safe in a
 	// header, a terminal title and an audit line.
 	Topic string `json:"topic,omitempty"`
+	// Posting is the channel write policy. An omitted value means everyone.
+	Posting ChannelPosting `json:"posting,omitempty"`
 }
 
 // ChannelDirectoryResponseV1 is the body of GET /v1/directory/channels.
@@ -200,17 +224,21 @@ type ChannelSettingsRequestV1 struct {
 	Visibility *ChannelVisibility `json:"visibility,omitempty"`
 	Default    *bool              `json:"default,omitempty"`
 	Archived   *bool              `json:"archived,omitempty"`
+	Posting    *ChannelPosting    `json:"posting,omitempty"`
 }
 
 // Validate reports whether the request changes something and names a known
 // visibility when it names one. Whether the result is consistent with the
 // channel (a default channel is public) is the server's to decide.
 func (r ChannelSettingsRequestV1) Validate() error {
-	if r.Visibility == nil && r.Default == nil && r.Archived == nil {
+	if r.Visibility == nil && r.Default == nil && r.Archived == nil && r.Posting == nil {
 		return errors.New("schema: the request changes no setting")
 	}
 	if r.Visibility != nil && !r.Visibility.Valid() {
 		return fmt.Errorf("schema: channel visibility must be one of: %s", strings.Join(Vocabularies["ChannelVisibility"], ", "))
+	}
+	if r.Posting != nil && !r.Posting.Valid() {
+		return fmt.Errorf("schema: channel posting must be one of: %s", strings.Join(Vocabularies["ChannelPosting"], ", "))
 	}
 	return nil
 }
@@ -311,7 +339,7 @@ const ChannelSchemaV1 = "conch.channel.v1"
 // never on connect, and carries no old name: the reader knows the name it
 // opened the socket with, and finds its entry by channel_id. Since the
 // community model (ADR-013) it is also sent when a channel's settings
-// change, and carries the same two optional fields as ChannelV0.
+// change, and carries the same optional settings as ChannelV0.
 type ChannelDocV1 struct {
 	// Schema is the document discriminator; always ChannelSchemaV1.
 	Schema string `json:"schema"`
@@ -333,6 +361,8 @@ type ChannelDocV1 struct {
 	// ValidateDisplayName with MaxChannelTopicLength, so it is safe in a
 	// header, a terminal title and an audit line.
 	Topic string `json:"topic,omitempty"`
+	// Posting is the channel write policy. An omitted value means everyone.
+	Posting ChannelPosting `json:"posting,omitempty"`
 }
 
 // Validate reports whether the document is structurally well-formed: the v1
@@ -354,6 +384,9 @@ func (d ChannelDocV1) Validate() error {
 	}
 	if d.Visibility != "" && !d.Visibility.Valid() {
 		return fmt.Errorf("schema: channel visibility must be one of: %s", strings.Join(Vocabularies["ChannelVisibility"], ", "))
+	}
+	if d.Posting != "" && !d.Posting.Valid() {
+		return fmt.Errorf("schema: channel posting must be one of: %s", strings.Join(Vocabularies["ChannelPosting"], ", "))
 	}
 	return validateChannelTopic(d.Topic)
 }

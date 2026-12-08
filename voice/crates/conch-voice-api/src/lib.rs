@@ -1,11 +1,11 @@
 //! The client of `conchd` that `conch-voice` uses, and nothing else: no audio and no LiveKit.
 //!
 //! Input: a server address, the login `conch login` stored (or the value of `CONCH_TOKEN`),
-//! and a channel; and the lines of a managed helper's control protocol.
+//! and a channel or private call attempt; and the lines of a managed helper's control protocol.
 //! Output: who the login is, voice sessions, presence snapshots and the presence stream,
 //! and the answers to transmit reports, as Rust copies of the wire types in `pkg/schema`;
 //! or one [`Error`] that says which refusal or failure it was. The managed helper's
-//! commands, read, and its events, written (`conch.voice_control.v1`, `v2` and `v3`).
+//! commands, read, and its events, written (`conch.voice_control.v1` through `v4`).
 //! `pkg/schema` is the single source of truth; the types here are checked against its
 //! golden fixtures.
 //! Owns: nothing that outlives a call, other than the connections a [`Client`] keeps open
@@ -54,10 +54,13 @@ mod control;
 mod control_pipe;
 mod control_v2;
 mod control_v3;
+mod control_v4;
+mod control_v5;
 mod error;
 mod login;
 mod mute_key_event;
 mod presence;
+mod private_call;
 mod server;
 mod types;
 mod voice_devices;
@@ -103,12 +106,24 @@ pub use control_v3::{
     VoiceControlShareAudioStreamV3, VoiceControlStartV3, VoiceControlStateV3, VoiceShareAudioScope,
     parse_command_v3, parse_event_v3,
 };
+pub use control_v4::{
+    CommandV4, Destination, StartV4, VOICE_CONTROL_SCHEMA_V4, carried_event_v4, parse_command_v4,
+    state_line_v4, valid_call_id,
+};
+pub use control_v5::{
+    CommandV5, SetShareAudioV5, ShareAudioSelectionV5, ShareAudioTarget,
+    VOICE_CONTROL_MAX_SHARE_AUDIO_APP_BYTES, VOICE_CONTROL_MAX_SHARE_AUDIO_APPS,
+    VOICE_CONTROL_MAX_SHARE_AUDIO_WINDOW_BYTES, VOICE_CONTROL_SCHEMA_V5,
+    VoiceControlShareAudioSelectionV5, carried_event_v5, parse_command_v5, state_line_v5,
+    valid_share_audio_label,
+};
 pub use error::{Error, Refusal, code};
 pub use login::{TOKEN_ENV, credentials_path, default_config_dir, resolve_token, stored_servers};
 #[cfg(windows)]
 pub use login::{Unfollowed, open_unfollowed};
 pub use mute_key_event::MuteKeyEventV1;
 pub use presence::{CLOSE_VOICE_REMOVED, PresenceEvent, PresenceStream, StreamEnd};
+pub use private_call::PrivateCallSession;
 pub use server::ServerAddress;
 pub use types::{
     Audience, AudienceKind, ErrorBody, MAX_AUDIENCE_PRINCIPALS, Secret, Timestamp,

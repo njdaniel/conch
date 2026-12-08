@@ -455,8 +455,12 @@ func (s *Sender) send(ctx context.Context, j *job) {
 	}
 	switch {
 	case res.class == "":
+		// Count coalescing from the successful send, before notifying the observer.
+		id := j.target.RegistrationID
+		now := s.cfg.Now()
+		s.limits.sent(id, now)
 		s.cfg.Observer.Wake(OutcomeSent)
-		s.markWake(ctx, j.target.RegistrationID)
+		s.markWake(ctx, id, now)
 		return
 	case res.status == http.StatusNotFound || res.status == http.StatusGone:
 		// The push service forgot the subscription: that is not an outage, so
@@ -569,11 +573,9 @@ func (s *Sender) fire(j *job) {
 // markWake and reject write to the store after a send. Their errors are the
 // store's, which name no target; a failure is a debug line, because a wake that
 // was sent is sent.
-func (s *Sender) markWake(ctx context.Context, id string) {
+func (s *Sender) markWake(ctx context.Context, id string, now time.Time) {
 	sctx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
-	now := s.cfg.Now()
-	s.limits.sent(id, now)
 	if err := s.cfg.Source.MarkWake(sctx, id, now); err != nil && ctx.Err() == nil {
 		slog.Debug("push: could not record a wake", "registration", id)
 	}

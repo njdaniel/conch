@@ -1,5 +1,19 @@
 import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
+import {
+  listRecoveryRequestsResponseV1,
+  recoveryCodeSetV1,
+  recoveryCodeStatusV1,
+  type RecoveryCodeSetV1,
+  type RecoveryCodeStatusV1,
+  type RedeemRecoveryCodeRequestV1,
+  recoveryInstructionsV1,
+  requestPasswordRecoveryResponseV1,
+  type PutRecoveryInstructionsRequestV1,
+  type RecoveryInstructionsV1,
+  type RecoveryRequestV1,
+  type RequestPasswordRecoveryV1,
+} from './schema/generated';
 import { defaultShareQuality, type SettledQuality, type ShareQuality } from './voice/share';
 // The only module that holds the credential in use, and the only one that
 // asks conchd anything. Where the token lives depends on whose it is (issue
@@ -22,6 +36,7 @@ import { listActivityResponseV1, type AgentActivityV1 } from './schema/activity'
 import {
   createHookResponse,
   hidePrincipalResponseV1,
+  listPrincipalsResponseV1,
   roleChangeResponseV1,
   voicePermissionResponseV1,
   type CreateHookRequest,
@@ -29,6 +44,7 @@ import {
   type InvitePermissionRequestV1,
   type RoleChangeRequestV1,
   type RoleChangeResponseV1,
+  type UploadStorageV1,
   type VoicePermissionRequestV1,
   type VoicePermissionResponseV1,
 } from './schema/admin';
@@ -72,7 +88,7 @@ import {
   type JoinSettingsResponseV1,
   type PutJoinSettingsRequestV1,
 } from './schema/guest';
-import { health } from './schema/health';
+import { health, type Health } from './schema/health';
 import {
   inviteJoinersResponseV1,
   listInvitesResponseV2,
@@ -162,6 +178,7 @@ import {
   type AccountNoticeV1,
   type CreateDeviceLinkRequestV1,
   type CreateSignInLinkRequestV1,
+  type CreateSignInLinkResponseV1,
   type RedeemSignInLinkRequestV1,
   type SignInLinkPreviewRequestV1,
   type SignInLinkPreviewV1,
@@ -271,6 +288,11 @@ let pinned: Held | null = null;
 // same person's. Every other way the pin changes (a sign-in, a sign-out, a
 // 401) empties it, so a call is never sent again as someone else.
 const replacing = new Map<string, Promise<void>>();
+// When each change in replacing began (performance.now(), monotonic: a clock
+// step or a resume cannot skip or stretch the wait). readyToSend measures its bound from
+// here, not from the request, so a change that never answers is waited for
+// once in all and not once by every DM request (issue #2317).
+const replacingSince = new Map<string, number>();
 const replaced = new Set<string>();
 
 // The writes that replace the credential in force (a password change among
@@ -332,7 +354,13 @@ async function holdSockets(): Promise<void> {
 function pin(held: Held | null): void {
   pinned = held;
   replaced.clear();
+  // A sign-in that is over lets go of what waited on a change of its credential.
+  for (const release of [...pinWatchers]) release();
 }
+
+// What waits for a credential replacement (readyToSend) and is to be let go
+// when the pinned credential changes by anything but a rotation.
+const pinWatchers = new Set<() => void>();
 
 // rotate pins next in the place of from, which the server has revoked: the
 // same sign-in, under a new credential.
@@ -377,18 +405,23 @@ function whileReplacing<T>(from: Held | null, work: () => Promise<T>): Promise<T
       answered = true;
       clearTimeout(timer);
       const rotated = replaced.has(from.token);
-      if (!expired) tellReplacing({ phase: 'end', id, rotated, late: false });
-      else if (rotated) tellReplacing({ phase: 'end', id, rotated, late: true });
+      // Let go first: a listener that reads at once is not held by this write.
       requestHolds.delete(hold);
       release();
+      if (!expired) tellReplacing({ phase: 'end', id, rotated, late: false });
+      else if (rotated) tellReplacing({ phase: 'end', id, rotated, late: true });
     });
   const settled = done.then(
     () => undefined,
     () => undefined,
   );
   replacing.set(from.token, settled);
+  replacingSince.set(from.token, performance.now());
   void settled.then(() => {
-    if (replacing.get(from.token) === settled) replacing.delete(from.token);
+    if (replacing.get(from.token) === settled) {
+      replacing.delete(from.token);
+      replacingSince.delete(from.token);
+    }
   });
   return done;
 }
@@ -721,11 +754,12 @@ export async function serverVersion(): Promise<string | null> {
   return (await serverHealth())?.version ?? null;
 }
 
-// What /healthz says that the page shows: the version, and whether this is a
-// temporary server (ADR-011). Only a temporary server carries server_mode.
+// What the page uses from /healthz: the version, whether this is a temporary
+// server (ADR-011), and whether it advertises a download page.
 export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
+  readonly downloadPage: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -735,9 +769,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode } = body as { version: string; server_mode?: string };
+    const { version, server_mode: mode, download_page: downloadPage } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary' };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true };
   } catch {
     return null;
   }
@@ -1303,12 +1337,67 @@ export async function enablePrincipal(id: number): Promise<InviteResult<null>> {
 // makeLinkFor makes a one-use link that signs in as another person, or resets
 // their password or enrols them (POST /v1/principals/{id}/sign-in-links;
 // act_as_members). The code is in the answer alone, to be shown once.
-export async function makeLinkFor(id: number, purpose: SignInLinkPurpose): Promise<InviteResult<{ readonly secret: string; readonly expiresAt: string }>> {
+export async function makeLinkFor(id: number, purpose: SignInLinkPurpose): Promise<InviteResult<IssuedSignInLink>> {
   const request: CreateSignInLinkRequestV1 = { purpose };
-  const made = await readSent(await authedSend(call('createPrincipalSignInLink', { id }), request), createSignInLinkResponseV1);
+  return issuedSignInLink(await readSent(await authedSend(call('createPrincipalSignInLink', { id }), request), createSignInLinkResponseV1));
+}
+
+export interface IssuedSignInLink {
+  readonly secret: string;
+  readonly expiresAt: string;
+}
+
+function issuedSignInLink(made: InviteResult<CreateSignInLinkResponseV1>): InviteResult<IssuedSignInLink> {
   if (!made.ok) return made;
-  const { sign_in_link: link, ...rest } = made.value;
-  return { ok: true, value: { secret: rest.code, expiresAt: link.expires_at } };
+  const { sign_in_link: link, code } = made.value;
+  return { ok: true, value: { secret: code, expiresAt: link.expires_at } };
+}
+
+export async function recoveryCodeStatus(signal?: AbortSignal): Promise<ApiResult<RecoveryCodeStatusV1>> {
+  return authed(call('recoveryCodeStatus'), recoveryCodeStatusV1, false, signal);
+}
+
+export async function generateRecoveryCodes(signal?: AbortSignal): Promise<InviteResult<RecoveryCodeSetV1>> {
+  return readSent(await authedSend(call('generateRecoveryCodes'), undefined, false, signal), recoveryCodeSetV1);
+}
+
+export async function redeemRecoveryCode(request: RedeemRecoveryCodeRequestV1): Promise<InviteResult<PasswordUpdatedResponseV1>> {
+  const res = await sendOpen(call('redeemRecoveryCode'), request);
+  if (res === null) return { ok: false, failure: 'network' };
+  return res.ok ? readBody(res, passwordUpdatedResponseV1) : inviteRefused(res);
+}
+
+export async function recoveryInstructions(): Promise<InviteResult<RecoveryInstructionsV1>> {
+  const res = await sendOpen(call('recoveryInstructions'));
+  if (res === null) return { ok: false, failure: 'network' };
+  return res.ok ? readBody(res, recoveryInstructionsV1) : inviteRefused(res);
+}
+
+export async function requestPasswordRecovery(name: string): Promise<'sent' | 'rate_limited' | 'failed'> {
+  const request: RequestPasswordRecoveryV1 = { name };
+  const res = await sendOpen(call('requestPasswordRecovery'), request);
+  if (res?.status === 429) return 'rate_limited';
+  if (res?.status !== 202) return 'failed';
+  const result = await readBody(res, requestPasswordRecoveryResponseV1);
+  return result.ok ? 'sent' : 'failed';
+}
+
+export async function listRecoveryRequests(signal?: AbortSignal): Promise<ApiResult<RecoveryRequestV1[]>> {
+  const result = await authed(call('listRecoveryRequests'), listRecoveryRequestsResponseV1, false, signal);
+  return result.ok ? { ok: true, value: result.value.requests } : result;
+}
+
+export async function issueRecoveryResetLink(id: number, signal: AbortSignal): Promise<InviteResult<IssuedSignInLink>> {
+  return issuedSignInLink(await readSent(await authedSend(call('issueRecoveryResetLink', { id }), undefined, false, signal), createSignInLinkResponseV1));
+}
+
+export async function dismissRecoveryRequest(id: number, signal: AbortSignal): Promise<InviteResult<null>> {
+  return readDone(await authedSend(call('dismissRecoveryRequest', { id }), undefined, false, signal));
+}
+
+export async function putRecoveryInstructions(instructions: string, signal: AbortSignal): Promise<InviteResult<null>> {
+  const request: PutRecoveryInstructionsRequestV1 = { instructions };
+  return readDone(await authedSend(call('putRecoveryInstructions'), request, false, signal));
 }
 
 // issueCredentialFor issues a credential that acts as another person (POST
@@ -1678,7 +1767,7 @@ export type CodeSignInResult = RedeemResult | { readonly ok: false; readonly fai
 // alone (keepRedeemed). A code that is not right, a replayed one included,
 // is the server's one answer, auth_failed, and the challenge stays for the
 // next try until its tries are spent; any other refusal ends it.
-export async function signInWithCode(code: string): Promise<CodeSignInResult> {
+export async function signInWithCode(code: string, keep?: boolean): Promise<CodeSignInResult> {
   const login = pendingLogin;
   if (login === null || Date.now() >= login.expiresAt) {
     pendingLogin = null;
@@ -1689,7 +1778,7 @@ export async function signInWithCode(code: string): Promise<CodeSignInResult> {
     return { ok: false, failure: 'held' };
   }
   login.tries++;
-  const request: TOTPLoginRequestV1 = { challenge: login.challenge, code };
+  const request: TOTPLoginRequestV1 = { challenge: login.challenge, code, ...(platform.name === 'desktop' && keep === true && { keep }) };
   const res = await sendOpen(call('loginTotp'), request);
   if (res === null) {
     // No answer: the code may or may not have been looked at. The next try
@@ -2027,6 +2116,25 @@ const maxDirectoryPages = 50;
 // server sent them, and the scope it says it applied.
 export function directoryMembers(): Promise<ApiResult<ServerMembersResponseV1>> {
   return readDirectoryMembers(undefined);
+}
+
+// memberUploadStorage reads the operator list for the Members screen, keyed
+// by the principal IDs it shares with the community directory.
+export async function memberUploadStorage(signal: AbortSignal): Promise<ApiResult<ReadonlyMap<number, UploadStorageV1>>> {
+  const storage = new Map<number, UploadStorageV1>();
+  let before: number | undefined;
+  for (;;) {
+    const query = `state=active&limit=200${before === undefined ? '' : `&before=${String(before)}`}`;
+    const result = await authed(call('listAdminPrincipals', {}, query), listPrincipalsResponseV1, false, signal);
+    if (!result.ok) return result;
+    for (const person of result.value.principals) {
+      if (person.upload_storage !== undefined) storage.set(person.id, person.upload_storage);
+    }
+    const next = result.value.next_before;
+    if (next === undefined) return { ok: true, value: storage };
+    if (next <= 0 || (before !== undefined && next >= before)) return { ok: false, failure: 'invalid' };
+    before = next;
+  }
 }
 
 // as, when given, is the member whose view of the list is asked for (a
@@ -3530,13 +3638,69 @@ async function authedFile(send: (token: string) => Promise<Response>, signal?: A
   return { kind: 'none' };
 }
 
+// readyToSend settles what a DM request does after a write replacing its
+// credential (a password change, issue #2312). It is bound to the sign-in it
+// started under: it waits (bounded by replacingWait, and let go at once when
+// the pinned credential changes) only for a change of that credential, and
+// sends only if the credential now pinned is that one or its rotation. A
+// sign-out, or another sign-in meanwhile, is never sent as: 'unauthorized' for
+// a page with nobody signed in, 'stale' for one signed in as someone else, or
+// when the caller gave up (signal).
+export async function readyToSend(signal: AbortSignal): Promise<'ready' | 'unauthorized' | 'stale'> {
+  const before = current();
+  if (before === null) return 'unauthorized';
+  const change = replacing.get(before.token);
+  if (change !== undefined && !signal.aborted) {
+    let letGo = (): void => undefined;
+    const released = new Promise<void>((resolve) => { letGo = resolve; });
+    pinWatchers.add(letGo);
+    signal.addEventListener('abort', letGo, { once: true });
+    try {
+      // The bound runs from the start of the change: once it has been out
+      // that long, the request goes on with the credential pinned now, which is
+      // not known to be revoked (a 401 is settled by settleRefusal), and the check
+      // below still refuses a superseded or another sign-in's credential.
+      const left = replacingWait - (performance.now() - (replacingSince.get(before.token) ?? performance.now()));
+      if (left > 0) await within(Promise.race([change, released]), left);
+    } finally {
+      pinWatchers.delete(letGo);
+      signal.removeEventListener('abort', letGo);
+    }
+  }
+  if (signal.aborted) return 'stale';
+  const now = current();
+  if (now === null) return 'unauthorized';
+  if (now.token !== before.token && !replaced.has(before.token)) return 'stale';
+  return 'ready';
+}
+
 // DMs and private calls use the same credential and refusal handling as channels.
+// Each request first settles with readyToSend, then reads the credential in
+// force when it is sent, never one it held before.
 export const dmTransport = {
-  read: <T>(request: Call, check: Validator<T>, signal: AbortSignal) => authed(request, check, true, signal),
-  write: (request: Call, body: unknown, signal: AbortSignal) => authedSend(request, body, false, signal),
-  upload: (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal) =>
-    authedFile((token) => platform.http.upload(request, token, mediaType, bytes, signal), signal),
-  download: (request: Call, signal: AbortSignal) => authedFile((token) => platform.http.download(request, token, signal), signal),
+  ready: readyToSend,
+  read: async <T>(request: Call, check: Validator<T>, signal: AbortSignal): Promise<ApiResult<T>> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return { ok: false, failure: go === 'unauthorized' ? 'unauthorized' : 'network' };
+    return authed(request, check, true, signal);
+  },
+  // A write that never went out says so ('unsent'), unlike 'none', which is no
+  // answer to one that did: the caller may tell the person it was not sent.
+  write: async (request: Call, body: unknown, signal: AbortSignal): Promise<PostReply | { readonly kind: 'unsent' }> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'unsent' };
+    return authedSend(request, body, false, signal);
+  },
+  upload: async (request: Call, mediaType: string, bytes: Blob, signal: AbortSignal): Promise<PostReply> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'none' };
+    return authedFile((token) => platform.http.upload(request, token, mediaType, bytes, signal), signal);
+  },
+  download: async (request: Call, signal: AbortSignal): Promise<PostReply> => {
+    const go = await readyToSend(signal);
+    if (go !== 'ready') return go === 'unauthorized' ? { kind: 'unauthorized' } : { kind: 'none' };
+    return authedFile((token) => platform.http.download(request, token, signal), signal);
+  },
 } as const;
 
 // The request builders and route availability for DMs and private calls.

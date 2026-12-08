@@ -18,6 +18,7 @@
 //    shape (decision Q1: these in-process messages carry only existing
 //    pkg/schema types).
 import type {
+  RedeemRecoveryCodeRequestV1,
   VoiceControlBlock,
   VoiceControlCapture,
   VoiceControlErrorCode,
@@ -29,6 +30,7 @@ import type {
   VoiceControlShareAudio,
   VoiceControlShareAudioProblem,
   VoiceControlShareAudioStreamV3,
+  VoiceControlShareAudioSelectionV5,
   VoiceControlTalkMode,
   VoiceDevice,
   VoiceDevicesPipeWire,
@@ -90,10 +92,14 @@ export type StorageStatus =
 // ended at the server (issues #2217 and #2227); the line names that server.
 export type ProfileNotice =
   | 'operator-window-only'
+  | 'operator-keep-needs-totp'
+  | 'operator-keep-disabled'
+  | 'operator-keep-unavailable'
   | 'sign-in-again'
   | 'sign-in-ended'
   | 'not-kept'
   | 'could-not-verify'
+  | 'restart-for-keyring'
   | 'account-mismatch'
   | 'revocation-unconfirmed'
   | 'revocation-unsent'
@@ -315,6 +321,8 @@ export interface ConchDesktopBridge {
   redeemSignInLink(request: RedeemSignInLinkRequestV1): Promise<SignInOutcome>;
   redeemSetupToken(request: RedeemSetupTokenRequestV1): Promise<SignInOutcome>;
   resetPassword(request: ResetPasswordRequestV1): Promise<SignInOutcome>;
+  redeemRecoveryCode(request: RedeemRecoveryCodeRequestV1): Promise<SignInOutcome>;
+  generateRecoveryCodes(): Promise<BridgeReply>;
   joinAsGuest(request: JoinGuestRequestV1): Promise<SignInOutcome>;
   createAccount(request: JoinAccountRequestV1): Promise<SignInOutcome>;
   signOut(): Promise<SignOutOutcome>;
@@ -339,6 +347,7 @@ export interface ConchDesktopBridge {
   createSignInLink(request: CreateDeviceLinkRequestV1): Promise<BridgeReply>;
   totpEnroll(): Promise<BridgeReply>;
   createPrincipalSignInLink(request: { readonly id: number; readonly body: CreateSignInLinkRequestV1 }): Promise<BridgeReply>;
+  issueRecoveryResetLink(requestId: number): Promise<BridgeReply>;
   createPrincipalCredential(request: { readonly id: number; readonly body: CreateCredentialRequestV1 }): Promise<BridgeReply>;
   createHook(request: CreateHookRequest): Promise<BridgeReply>;
 
@@ -366,8 +375,11 @@ export interface ConchDesktopBridge {
   // page is replaced; the returned promise may never settle for the page that
   // asked.
   profileSwitch(id: string | null): Promise<boolean>;
-  // Re-checks whether credentials can be kept, and keeps those held in memory.
+  // Rechecks storage and retries a skipped saved sign-in.
   storageRetry(): Promise<ProfilesView>;
+  // Quits Conch cleanly (even in close-to-tray mode) so the person can unlock
+  // the keyring and open Conch again; storage is chosen once per process.
+  keyringQuit(): Promise<void>;
   // The "Keep me signed in on this computer" choice for the window in force
   // (issue #2077). Off keeps a member's sign-in in main's memory only.
   profileKeep(keep: boolean): Promise<ProfilesView>;
@@ -398,7 +410,7 @@ export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' 
 // The helper's confirmed state, from VoiceControlStateV1 or V2: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
-  readonly version: 1 | 2 | 3;
+  readonly version: 1 | 2 | 3 | 4 | 5;
   readonly phase: VoiceControlPhase;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
@@ -426,7 +438,22 @@ export interface NativeShareAudio {
   readonly sources: number;
   // Display labels and decisions for the current Linux share with sound.
   readonly streams?: readonly VoiceControlShareAudioStreamV3[];
+  // A v5 helper's word on what the sound is while it is on (issue #2557):
+  // one application ('app', named by app), everything but the call
+  // ('system'), or nothing because the picked window matched no application
+  // ('no_match') or more than one ('ambiguous'). apps lists the applications
+  // playing (display names, at most 16) for the person to choose from.
+  readonly selection?: VoiceControlShareAudioSelectionV5;
+  readonly app?: string;
+  readonly apps?: readonly string[];
 }
+
+// The person's choice of what the share's sound is, from the share strip
+// (issue #2557): an application the helper listed, or the whole computer but
+// the call. Main checks the name against the helper's list again.
+export type ShareSoundSource = { readonly kind: 'app'; readonly name: string } | { readonly kind: 'system' };
+
+export type ShareSoundSourceResult = { readonly ok: true } | { readonly ok: false; readonly error: 'not-running' | 'not-listed' | 'failed' };
 
 // The per-profile choice (issue #1854, #1552): the scope everything but the
 // call, or none. Kept by main with the profile; never in the page.
@@ -452,8 +479,9 @@ export interface ShareSoundView {
 export interface NativeVoiceView {
   readonly status: NativeVoiceStatus;
   readonly generation: number;
-  // The destination: set only by voiceJoin, never by browsing.
+  // The voice destination, set by a channel join or a private call.
   readonly channel: ChannelName | null;
+  readonly call?: string;
   // A supervisor refusal, failure or loss kind, or a helper's reason: a
   // fixed vocabulary, never free text.
   readonly problem?: string;
@@ -576,7 +604,17 @@ export type VoiceTalkBindingResult =
 // The desktop log accepts only these fixed renderer diagnostics.
 export type VoiceDiagnostic = 'capture-stalled' | 'encoder-cpu' | 'sdp-retry' | 'sdp-rejected' | 'sdp-bundle-collision' | 'sdk-warning' | 'sdk-error';
 
+export type PrivateCallIntent = { readonly permit: string } & (
+  | { readonly action: 'arm-invite'; readonly conversation: number }
+  | { readonly action: 'arm-answer' | 'arm-join'; readonly call: string; readonly leaveChannel: boolean }
+  | { readonly action: 'start'; readonly call: string }
+  | { readonly action: 'stop' }
+);
+
+export type PrivateCallResult = { readonly ok: boolean };
+
 export interface DesktopVoiceBridge {
+  privateCall?(request: PrivateCallIntent): Promise<PrivateCallResult>;
   voiceState(): Promise<NativeVoiceView>;
   voiceJoin(request: { readonly channel: ChannelName; readonly muted: boolean; readonly deafened: boolean }): Promise<NativeVoiceView>;
   voiceLeave(): Promise<NativeVoiceView>;
@@ -848,6 +886,9 @@ export interface DesktopCompanionBridge {
   // why, when given, is logged by main (issue #1992) and changes nothing else.
   companionEnd(why?: CompanionPageEnd): Promise<boolean>;
   onCompanion(listener: (event: CompanionEvent) => void): Unsubscribe;
+  // Main's fixed command to stop the display capture now. It carries no
+  // arguments, event object or replaceable page handler.
+  onCompanionStopCapture(listener: () => void): Unsubscribe;
 }
 
 // The Linux screen share's sound (issue #1854; docs/design/linux-share-audio.md
@@ -897,6 +938,11 @@ export interface DesktopShareSoundBridge {
   // The share-sound mute (the helper's, confirmed in the view), apart from the
   // microphone mute and deafen, which it does not touch and which do not touch it.
   shareSoundMute(muted: boolean): Promise<VoiceCommandResult>;
+  // The person's choice of what the live share's sound is (issue #2557): an
+  // application the helper listed, or the whole computer but the call. Main
+  // records the consent for the new scope first, then tells the helper. An
+  // older desktop has no such function: the page then offers no chooser.
+  shareSoundSource?(request: { readonly source: ShareSoundSource }): Promise<ShareSoundSourceResult>;
   // The share ended in the page: stop its sound (the helper's stop, then the
   // withdrawal). Names the share main gave; one that is not the live one is
   // ignored. Answers whether it ended anything.

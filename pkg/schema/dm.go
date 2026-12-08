@@ -1165,6 +1165,13 @@ type DMPermissionResponseV1 struct {
 // answers its route's not-attachable error and does not say why. A file of
 // a conversation the caller cannot see answers
 // ErrorCodeDMNotFound.
+//
+// ID is a number within ConversationID, as a DM message's id is: two
+// conversations each have a file 1, and the gap between one pair's ids counts
+// only that pair's uploads. Upload follows the send policy (the switches and
+// the contact rules, refusals 3 and 4 of the order above); reading follows the
+// read policy, which stays open when those refuse writes. A file never
+// uploaded-and-sent has no age limit: conchd has no retention job.
 type DMFileV1 struct {
 	Schema         string    `json:"schema"`
 	ID             int64     `json:"id"`

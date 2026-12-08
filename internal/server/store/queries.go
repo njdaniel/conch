@@ -140,7 +140,8 @@ type Channel struct {
 	ArchivedAt time.Time
 	// Topic is the channel's one-line topic (migration 47, issue #1503); ""
 	// when it has none.
-	Topic string
+	Topic   string
+	Posting schema.ChannelPosting
 }
 
 // Archived reports whether the channel is archived.
@@ -178,7 +179,7 @@ func channelNotArchivedTx(ctx context.Context, tx execer, channelID int64) error
 
 // channelColumns are the channel columns every Channel reader selects, in
 // scanChannel's order.
-const channelColumns = "id, name, created_at, visibility, is_default, archived_at, topic"
+const channelColumns = "id, name, created_at, visibility, is_default, archived_at, topic, posting"
 
 // scanChannel reads one row of channelColumns.
 func scanChannel(scan func(dest ...any) error) (Channel, error) {
@@ -186,7 +187,7 @@ func scanChannel(scan func(dest ...any) error) (Channel, error) {
 	var created int64
 	var vis string
 	var archived sql.NullInt64
-	if err := scan(&c.ID, &c.Name, &created, &vis, &c.IsDefault, &archived, &c.Topic); err != nil {
+	if err := scan(&c.ID, &c.Name, &created, &vis, &c.IsDefault, &archived, &c.Topic, &c.Posting); err != nil {
 		return Channel{}, err
 	}
 	c.CreatedAt = time.UnixMilli(created)
@@ -245,7 +246,8 @@ type AuditEvent struct {
 // seeding a store in tests; no route creates a principal through it
 // (TestCreatesAreAudited in the server package checks).
 func (s *Store) CreatePrincipal(ctx context.Context, kind PrincipalKind, name string) (Principal, error) {
-	return s.createPrincipal(ctx, "", kind, name)
+	principal, _, err := s.createPrincipal(ctx, "", kind, name, nil)
+	return principal, err
 }
 
 // CreatePrincipalAs registers a human or agent identity and writes
@@ -258,48 +260,111 @@ func (s *Store) CreatePrincipalAs(ctx context.Context, actor string, kind Princi
 	if actor == "" {
 		return Principal{}, errors.New("store: create principal: an actor is required")
 	}
-	return s.createPrincipal(ctx, actor, kind, name)
+	principal, _, err := s.createPrincipal(ctx, actor, kind, name, nil)
+	return principal, err
+}
+
+// ErrExternalRefConflict is a create replay whose reference belongs to the other kind.
+var ErrExternalRefConflict = errors.New("store: external reference belongs to a principal of a different kind")
+
+// CreatePrincipalWithRefAs creates a principal with an external reference, or
+// returns its current row with created false when the reference and kind match.
+func (s *Store) CreatePrincipalWithRefAs(ctx context.Context, actor string, kind PrincipalKind, name string, externalRef *string) (Principal, bool, error) {
+	if actor == "" {
+		return Principal{}, false, errors.New("store: create principal: an actor is required")
+	}
+	return s.createPrincipal(ctx, actor, kind, name, externalRef)
 }
 
 // createPrincipal is CreatePrincipalAs, with no audit row when actor is
 // empty.
-func (s *Store) createPrincipal(ctx context.Context, actor string, kind PrincipalKind, name string) (Principal, error) {
+func (s *Store) createPrincipal(ctx context.Context, actor string, kind PrincipalKind, name string, externalRef *string) (Principal, bool, error) {
 	if kind != PrincipalHuman && kind != PrincipalAgent {
-		return Principal{}, fmt.Errorf("store: invalid principal kind %q", kind)
+		return Principal{}, false, fmt.Errorf("store: invalid principal kind %q", kind)
+	}
+	if externalRef != nil {
+		if err := schema.ValidateExternalRef(*externalRef); err != nil {
+			return Principal{}, false, err
+		}
 	}
 	// SQLite stores timestamps at millisecond precision. Normalize the
 	// returned value to the same precision so a create response exactly
 	// describes what a subsequent read returns.
 	now := time.Now().Truncate(time.Millisecond)
-	var id int64
+	principal := Principal{Kind: kind, Name: name, Role: RoleMember, CreatedAt: now, VoiceAllowed: true}
+	created := false
 	// IMMEDIATE, so the clash check and the insert are one step: a second
 	// create of the same key waits for this one and then sees its row.
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if actor != "" {
+			// The route guard asked manage_members; ask again under the write
+			// lock (G04). An empty actor is the unaudited seeding path.
+			if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageMembers); err != nil {
+				return err
+			}
+		}
+		if externalRef != nil {
+			existing, found, err := principalByExternalRefTx(ctx, tx, *externalRef)
+			if err != nil {
+				return err
+			}
+			if found {
+				if existing.Kind != kind {
+					return ErrExternalRefConflict
+				}
+				principal = existing
+				return nil
+			}
+		}
 		keys, err := s.claimNameTx(ctx, tx, name, 0)
 		if err != nil {
 			return err
 		}
+		var ref any
+		if externalRef != nil {
+			ref = *externalRef
+		}
 		res, err := tx.ExecContext(ctx,
-			"INSERT INTO principals (kind, name, name_key, name_skel, created_at) VALUES (?, ?, ?, ?, ?)",
-			string(kind), name, keys.Folded, keys.Skeletal, now.UnixMilli())
+			"INSERT INTO principals (kind, name, name_key, name_skel, created_at, external_ref) VALUES (?, ?, ?, ?, ?, ?)",
+			string(kind), name, keys.Folded, keys.Skeletal, now.UnixMilli(), ref)
 		if isUniqueConstraintErr(err) {
 			return fmt.Errorf("store: create principal %q: %w", name, ErrDuplicate)
 		}
 		if err != nil {
 			return fmt.Errorf("store: create principal %q: %w", name, err)
 		}
-		if id, err = res.LastInsertId(); err != nil {
+		if principal.ID, err = res.LastInsertId(); err != nil {
 			return fmt.Errorf("store: create principal %q: %w", name, err)
 		}
+		created = true
 		if actor == "" {
 			return nil
 		}
-		return appendAuditEventTx(ctx, tx, actor, AuditPrincipalCreated, principalActor(id), "kind="+string(kind), now)
+		detail := "kind=" + string(kind)
+		if externalRef != nil {
+			detail += " external_ref_set=true"
+		}
+		return appendAuditEventTx(ctx, tx, actor, AuditPrincipalCreated, principalActor(principal.ID), detail, now)
 	})
 	if err != nil {
-		return Principal{}, err
+		return Principal{}, false, err
 	}
-	return Principal{ID: id, Kind: kind, Name: name, Role: RoleMember, CreatedAt: now, VoiceAllowed: true}, nil
+	return principal, created, nil
+}
+
+// principalByExternalRefTx finds the current row for an exact reference,
+// including disabled and hidden principals.
+func principalByExternalRefTx(ctx context.Context, tx execer, externalRef string) (Principal, bool, error) {
+	var id int64
+	err := tx.QueryRowContext(ctx, "SELECT id FROM principals WHERE external_ref = ?", externalRef).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Principal{}, false, nil
+	}
+	if err != nil {
+		return Principal{}, false, fmt.Errorf("store: find principal by external reference: %w", err)
+	}
+	principal, err := principalByIDTx(ctx, tx, id)
+	return principal, err == nil, err
 }
 
 // CreateChannel creates a named channel with no members and no audit row. It
@@ -321,7 +386,7 @@ func (s *Store) CreateChannel(ctx context.Context, name string) (Channel, error)
 	if err != nil {
 		return Channel{}, err
 	}
-	return Channel{ID: id, Name: name, CreatedAt: now, Visibility: schema.ChannelPrivate}, nil
+	return Channel{ID: id, Name: name, CreatedAt: now, Visibility: schema.ChannelPrivate, Posting: schema.ChannelPostingEveryone}, nil
 }
 
 // ChannelByName returns the channel with name. It returns ErrNotFound when no
@@ -428,7 +493,7 @@ func (s *Store) InsertMessage(ctx context.Context, channelID, authorID int64, bo
 // InsertMessageV1 appends a message and its author-attributed audit event in
 // one transaction. The payload is stored opaquely for forward compatibility.
 func (s *Store) InsertMessageV1(
-	ctx context.Context, channelID, authorID int64, body string, payload *schema.Payload,
+	ctx context.Context, channelID, authorID int64, body string, payload *schema.Payload, origin ...PostingOrigin,
 ) (Message, error) {
 	// SQLite stores message timestamps at millisecond precision. Normalize the
 	// returned value to the same precision so a POST response exactly describes
@@ -442,7 +507,7 @@ func (s *Store) InsertMessageV1(
 	// retry. Taking the write lock first makes them queue instead.
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		var err error
-		if id, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, payload, 0, now); err != nil {
+		if id, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, payload, 0, now, origin...); err != nil {
 			return err
 		}
 		guest, err = guestAuthorTx(ctx, tx, id)
@@ -458,7 +523,7 @@ func (s *Store) InsertMessageV1(
 // root when rootID is not zero), its author-attributed audit event and any file
 // it attaches, in the caller's transaction, and returns its id.
 func insertChannelWideTx(
-	ctx context.Context, tx execer, channelID, authorID int64, body string, payload *schema.Payload, rootID int64, now time.Time,
+	ctx context.Context, tx execer, channelID, authorID int64, body string, payload *schema.Payload, rootID int64, now time.Time, origin ...PostingOrigin,
 ) (int64, error) {
 	// A payload only the server may author is refused here, in the insert
 	// every channel-wide post, reply and webhook post ends in (issue #1345).
@@ -467,7 +532,7 @@ func insertChannelWideTx(
 	}
 	// The archived guard of every channel-wide post, reply and webhook post
 	// (issue #844): this is one of the two INSERT INTO messages.
-	if err := channelNotArchivedTx(ctx, tx, channelID); err != nil {
+	if err := channelPostingTx(ctx, tx, channelID, authorID, postingOrigin(origin)); err != nil {
 		return 0, err
 	}
 	var payloadSchema, payloadJSON, thread any
@@ -526,6 +591,29 @@ func (s *Store) AppendAuditEventAt(ctx context.Context, actor, action, subject, 
 		return AuditEvent{}, fmt.Errorf("store: append audit event %q: %w", action, err)
 	}
 	return AuditEvent{ID: id, Actor: actor, Action: action, Subject: subject, Detail: detail, CreatedAt: at}, nil
+}
+
+// RecordAuditExport appends the audit row of an export (AuditExported) after
+// asking, in the write's own transaction, that the actor still holds
+// read_audit_log (G04): the route guard asked it before the export began, and
+// a permission removed since refuses the export before its first byte. A
+// system actor (a server run with --auth off) names no principal and is not
+// asked, as before. The refusal is a *PermissionError wrapping
+// ErrPermissionDenied.
+func (s *Store) RecordAuditExport(ctx context.Context, actor, detail string) (AuditEvent, error) {
+	at := time.Now()
+	var out AuditEvent
+	err := s.withImmediateTx(ctx, func(tx execer) error {
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermReadAuditLog); err != nil {
+			return err
+		}
+		if err := appendAuditEventTx(ctx, tx, actor, AuditExported, "", detail, at); err != nil {
+			return err
+		}
+		out = AuditEvent{Actor: actor, Action: AuditExported, Detail: detail, CreatedAt: at}
+		return nil
+	})
+	return out, err
 }
 
 // LastAuditEvent returns the most recent audit event with the given action,
@@ -609,6 +697,7 @@ type ChannelSettingsChange struct {
 	Default    *bool
 	// Archived archives (true) or restores (false) the channel (issue #844).
 	Archived *bool
+	Posting  *schema.ChannelPosting
 }
 
 // ChannelSettingsResult is what a channel-settings change did.
@@ -715,6 +804,12 @@ func (s *Store) ChannelSettings(ctx context.Context, actor string, actorID, chan
 				return fmt.Errorf("store: channel settings %d: set archived_at: %w", channelID, err)
 			}
 			changes = append(changes, fmt.Sprintf("archived=%t->%t", cur.Archived(), archived))
+		}
+		if req.Posting != nil && *req.Posting != cur.Posting {
+			if _, err := tx.ExecContext(ctx, "UPDATE channels SET posting = ? WHERE id = ?", *req.Posting, channelID); err != nil {
+				return fmt.Errorf("store: channel settings %d: set posting: %w", channelID, err)
+			}
+			changes = append(changes, fmt.Sprintf("posting=%s->%s", cur.Posting, *req.Posting))
 		}
 		if len(changes) == 0 {
 			res.Channel = cur

@@ -38,7 +38,7 @@ func (s *Server) handlePostMessage(w http.ResponseWriter, r *http.Request) {
 	if !s.decodePostRequest(w, r, &req) || !s.bindAuthor(w, r, &req.AuthorID) {
 		return
 	}
-	s.postMessage(w, r, req.AuthorID, req.Body, nil, apiV0)
+	s.postMessage(w, r, req.AuthorID, req.Body, nil, apiV0, requestPostingOrigin(r))
 }
 
 func (s *Server) handlePostMessageV1(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +55,7 @@ func (s *Server) handlePostMessageV1(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
-	s.postMessage(w, r, req.AuthorID, req.Body, req.Payload, apiV1)
+	s.postMessage(w, r, req.AuthorID, req.Body, req.Payload, apiV1, requestPostingOrigin(r))
 }
 
 func (s *Server) decodePostRequest(w http.ResponseWriter, r *http.Request, req any) bool {
@@ -76,12 +76,17 @@ func (s *Server) decodePostRequest(w http.ResponseWriter, r *http.Request, req a
 var errReservedPayload = &schema.Error{Code: "invalid_request", Message: "payload schema is reserved: approvals and admin actions are not posted as messages"}
 
 func (s *Server) postMessage(
-	w http.ResponseWriter, r *http.Request, authorID int64, body string, payload *schema.Payload, version apiVersion,
+	w http.ResponseWriter, r *http.Request, authorID int64, body string, payload *schema.Payload, version apiVersion, origin store.PostingOrigin,
 ) {
 	ctx := r.Context()
 	// Membership is enforced here: a non-member gets the unknown-channel 404.
 	channel, ok := s.channelForCaller(w, r, r.PathValue("channel"), schema.CapabilityMessagesPost, schema.ChannelPermissionPost)
 	if !ok {
+		return
+	}
+
+	if serr := s.postingRefusal(ctx, channel, authorID, origin); serr != nil {
+		writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
 		return
 	}
 
@@ -124,7 +129,7 @@ func (s *Server) postMessage(
 		return
 	}
 
-	stored, err := s.store.InsertMessageV1(ctx, channel.ID, authorID, body, payload)
+	stored, err := s.store.InsertMessageV1(ctx, channel.ID, authorID, body, payload, origin)
 	if errors.Is(err, store.ErrFileAttachment) {
 		// Nothing was stored, and the answer is the same whichever file was
 		// at fault (issue #23).
@@ -133,6 +138,14 @@ func (s *Server) postMessage(
 	}
 	if errors.Is(err, store.ErrReservedPayload) {
 		writeError(w, http.StatusBadRequest, errReservedPayload.Code, errReservedPayload.Message)
+		return
+	}
+	if errors.Is(err, store.ErrChannelAnnouncementOnly) {
+		writeError(w, http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
+		return
+	}
+	if errors.Is(err, store.ErrNotChannelMember) {
+		writeChannelNotFound(w)
 		return
 	}
 	if errors.Is(err, store.ErrChannelArchived) {
@@ -528,7 +541,7 @@ func (s *Server) handlePostMessageV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.Audience == nil {
-		s.postMessage(w, r, req.AuthorID, req.Body, req.Payload, apiV2)
+		s.postMessage(w, r, req.AuthorID, req.Body, req.Payload, apiV2, requestPostingOrigin(r))
 		return
 	}
 	s.postScopedMessage(w, r, req)
@@ -575,6 +588,13 @@ func (s *Server) postScopedMessage(w http.ResponseWriter, r *http.Request, req s
 		writeError(w, http.StatusBadRequest, "invalid_request", "body must not be empty")
 		return
 	}
+	if req.Payload != nil && req.Payload.Schema == schema.FileAttachmentV1Name {
+		if serr := s.postingRefusal(ctx, channel, req.AuthorID, requestPostingOrigin(r)); serr != nil {
+			writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
+			return
+		}
+	}
+
 	// An agent that attaches files it uploaded earlier needs the grant to
 	// upload, now, as on every post route (agentAttachRefusal).
 	if serr := s.callerAttachRefusal(r, channel, req.Payload); serr != nil {
@@ -586,6 +606,7 @@ func (s *Server) postScopedMessage(w http.ResponseWriter, r *http.Request, req s
 	agentSubject := agentSubjectFor(r, caller)
 	message, recipients, serr := s.storeScopedPost(ctx, store.ScopedPost{
 		ChannelID: channel.ID, AuthorID: req.AuthorID, Body: req.Body, Payload: req.Payload, Audience: audience,
+		Origin: requestPostingOrigin(r),
 	}, agentSubject)
 	if serr != nil {
 		writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
@@ -657,9 +678,13 @@ func (s *Server) scopedPostRefusal(ctx context.Context, err error, channelID, au
 	case errors.Is(err, store.ErrNotChannelMember):
 		// Removed from the channel after the caller's membership check.
 		return errChannelNotFound
+	case errors.Is(err, store.ErrChannelAnnouncementOnly):
+		return errChannelAnnouncementOnly
 	case errors.Is(err, store.ErrChannelArchived):
 		// The store's archived guard (issue #844): nothing was stored.
 		return errChannelArchived
+	case errors.Is(err, store.ErrUploadQuota):
+		return errUploadQuota
 	default:
 		slog.ErrorContext(ctx, "messages: insert scoped failed", "error", err)
 		return errInternal
@@ -749,6 +774,13 @@ func (s *Server) postReply(w http.ResponseWriter, r *http.Request, req schema.Po
 		}
 	}
 
+	if req.Payload != nil && req.Payload.Schema == schema.FileAttachmentV1Name {
+		if serr := s.postingRefusal(ctx, channel, req.AuthorID, requestPostingOrigin(r)); serr != nil {
+			writeError(w, scopedPostStatus(serr.Code), serr.Code, serr.Message)
+			return
+		}
+	}
+
 	// As for any post: attaching a file takes the uploader's own credential,
 	// and for an agent the grant to upload, now (agentAttachRefusal).
 	if req.Payload != nil && req.Payload.Schema == schema.FileAttachmentV1Name {
@@ -806,10 +838,12 @@ func scopedPostStatus(code string) int {
 	switch code {
 	case "net_not_found", errChannelNotFound.Code, errThreadNotFound.Code:
 		return http.StatusNotFound
-	case errForbidden.Code:
+	case errForbidden.Code, errChannelAnnouncementOnly.Code:
 		return http.StatusForbidden
 	case errChannelArchived.Code:
 		return http.StatusConflict
+	case errUploadQuota.Code:
+		return http.StatusTooManyRequests
 	case "invalid_audience", errInvalidFileAttachment.Code, errReservedPayload.Code:
 		return http.StatusBadRequest
 	default:
@@ -829,7 +863,7 @@ func (s *Server) channelForScopedPost(w http.ResponseWriter, r *http.Request) (s
 		return store.Channel{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "messages: find channel failed", "error", err)
+		logStoreErr(ctx, "messages: find channel failed", err)
 		writeInternalError(w)
 		return store.Channel{}, false
 	}

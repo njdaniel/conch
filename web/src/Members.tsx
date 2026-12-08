@@ -8,12 +8,14 @@ import { Avatar } from './Icons';
 import { IdentityMarks } from './Identity';
 import { ProfileCard } from './ProfileCard';
 import { MessageAction } from './dm/MessageAction';
+import { formatSize } from './fileSize';
 import { memberName } from './guestName';
 import { ActionsMenu, useOpeners, type MenuItem } from './MessageMenu';
 import type { Entry } from './agents/join';
 import { PersonActions } from './admin/PersonActions';
 import { memberActions } from './memberActions';
 import { canDo } from './admin/permissions';
+import type { UploadStorageV1 } from './schema/admin';
 import type { IssuedByOperatorV1, PermissionRowV1 } from './schema/permission';
 import { IssuedList } from './admin/PermissionsSection';
 import type { ChannelMemberV1, ChannelV0, PutChannelMemberRequestV1 } from './schema/channel';
@@ -512,12 +514,14 @@ function CommunityRow({
   byId,
   viewer,
   manage,
+  uploadStorage,
   onProfileDisappear,
 }: {
   readonly person: ServerMemberV1;
   readonly byId: ReadonlyMap<number, ServerMemberV1>;
   readonly viewer: number;
   readonly manage?: RowManage | undefined;
+  readonly uploadStorage?: UploadStorageV1 | undefined;
   readonly onProfileDisappear: () => void;
 }) {
   const inviter = person.invited_by === undefined ? undefined : byId.get(person.invited_by);
@@ -565,6 +569,12 @@ function CommunityRow({
           }}
         />
       )}
+      {uploadStorage === undefined ? null : (
+        <span className="hint community-upload-storage">
+          Upload storage: {formatSize(uploadStorage.used_bytes)}
+          {uploadStorage.cap_bytes === 0 ? ' used · No cap' : ` of ${formatSize(uploadStorage.cap_bytes)}`}
+        </span>
+      )}
     </li>
   );
 }
@@ -587,6 +597,7 @@ export function CommunityMembers({
   showTitle = true,
   active = true,
   header,
+  uploadStorage,
   onUnauthorized,
 }: {
   readonly viewer: number;
@@ -603,6 +614,7 @@ export function CommunityMembers({
   // False while the Settings drawer that holds the console is shut: nothing is read.
   readonly active?: boolean;
   readonly header?: ReactNode;
+  readonly uploadStorage?: ReadonlyMap<number, UploadStorageV1> | undefined;
   readonly channelIds: string;
   // Counts live changes of the person's own permissions (conch.permissions_changed.v1):
   // what they may see here may have changed, so the list is read again.
@@ -754,6 +766,7 @@ export function CommunityMembers({
                   person={person}
                   byId={byId}
                   viewer={viewer}
+                  uploadStorage={uploadStorage?.get(person.id)}
                   onProfileDisappear={() => { noteLine.current?.focus(); }}
                   manage={who === undefined ? undefined : { who, origin, rows, readRows, beginIssued: () => {
                       const started = context.current;

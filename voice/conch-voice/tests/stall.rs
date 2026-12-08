@@ -106,6 +106,7 @@ async fn each_way_of_leaving_ends_the_client_although_nobody_is_reading_standard
         ("a signal", Input::Signal),
     ] {
         let rig = talking_to_a_reader_that_stopped().await;
+        let disabled = rig.sdk.watch_next_disable();
         let asked = tokio::time::Instant::now();
         rig.input(input);
         let (result, ended) = rig.ended().await;
@@ -119,7 +120,11 @@ async fn each_way_of_leaving_ends_the_client_although_nobody_is_reading_standard
             took < Duration::from_secs(2),
             "{way}: leaving took {took:?}"
         );
+        tokio::time::timeout(Duration::from_secs(1), disabled.notified())
+            .await
+            .expect("the bounded task did not disable the microphone");
         assert!(ended.sdk.is_muted(), "{way}");
+        assert!(!ended.sdk.is_enabled(), "{way}");
         assert_eq!(ended.conchd.reported(), ["started", "stopped"], "{way}");
         assert_eq!(ended.sdk.count(Call::Close), 1, "{way}: the room was left");
         let sent = ended.sdk.frames();

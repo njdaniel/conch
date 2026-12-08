@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import type { IpcMainEvent } from 'electron';
 import { describe, expect, it } from 'vitest';
 
+import { PrivateCalls } from '../../main/voice/private-calls.ts';
 import type { Feeds } from '../../main/api/feeds.ts';
 import type { Files } from '../../main/files.ts';
 import type { Service } from '../../main/api/service.ts';
@@ -12,8 +13,8 @@ import { checkCaller, Ipc, parseRequest, plain, type CompanionApi, type Diagnost
 import { COMPANION_FUNCTIONS, INVOKED_FUNCTIONS, TAG_MAX, VOICE_EVENTS, VOICE_FUNCTIONS } from '../../shared/bridge-names.ts';
 import { ShareAllowance } from '../../main/share-allowance.ts';
 import { deliverVoice } from '../../main/voice/events.ts';
-import type { NativeVoiceView } from '../../../web/src/platform/desktop/bridge.ts';
-import { VOICE_CONTROL_MAX_CHANNEL_BYTES } from '../../../web/src/schema/generated.ts';
+import type { NativeVoiceView, SignInOutcome } from '../../../web/src/platform/desktop/bridge.ts';
+import { VOICE_CONTROL_MAX_CHANNEL_BYTES, type PrivateCallV1 } from '../../../web/src/schema/generated.ts';
 
 function frame(token = 'frame-1', over: Partial<FrameLike> = {}): FrameLike {
   return { frameToken: token, parent: null, detached: false, url: 'conch-app://ui/', ...over };
@@ -30,6 +31,8 @@ interface Fixture {
   readonly clock: { now: number };
   // Whether main's compatibility verdict lets a sign-in happen (issue #946).
   readonly permit: { value: boolean };
+  readonly protectedStorage: { value: boolean };
+  readonly signIn: { outcome?: SignInOutcome; binding: Awaited<ReturnType<ProfilesApi['signedIn']>> };
   readonly input: { recent: boolean };
   readonly share: ShareAllowance;
   readonly activation: object;
@@ -37,7 +40,7 @@ interface Fixture {
   replaceWindow(): InvokeEvent;
 }
 
-function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log: MainLog) => DiagnosticsApi): Fixture {
+function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log: MainLog) => DiagnosticsApi, callMedia?: PrivateCalls): Fixture {
   const main = frame();
   const contents = Object.assign(new EventEmitter(), { destroyed: false, mainFrame: main, isDestroyed() { return this.destroyed; } });
   const gate = new DocumentGate();
@@ -48,12 +51,27 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
     calls.push([name, args]);
     return Promise.resolve({ ran: name });
   };
-  const service = new Proxy({} as Service, { get: (_t, name: string) => record(name) });
+  const signIn: Fixture['signIn'] = { binding: true };
+  const service = new Proxy({} as Service, { get: (_t, name: string) => {
+    if (name === 'signIn' && signIn.outcome !== undefined) {
+      return (...args: unknown[]) => {
+        calls.push([name, args]);
+        return Promise.resolve(signIn.outcome);
+      };
+    }
+    return record(name);
+  } });
   const feeds = new Proxy({} as Feeds, { get: (_t, name: string) => record(`feeds.${name}`) });
   const permit = { value: true };
+  const protectedStorage = { value: true };
   const activation = {};
   const profiles = new Proxy({} as ProfilesApi, { get: (_t, name: string) => {
     if (name === 'active') return activation;
+    if (name === 'operatorKeepAvailable') return () => Promise.resolve(protectedStorage.value);
+    if (name === 'signedIn') return (...args: unknown[]) => {
+      calls.push(['profiles.signedIn', args]);
+      return Promise.resolve(signIn.binding);
+    };
     return name === 'signInPermitted' ? () => permit.value : record(`profiles.${name}`);
   } });
   const logs: string[] = [];
@@ -77,9 +95,11 @@ function fixture(realGestures?: Gestures, makeDiagnostics?: (ring: LogRing, log:
   const share = new ShareAllowance({ now: () => clock.now, generation: () => gate.generation });
   let owned: ContentsLike = contents;
   const diagnostics = makeDiagnostics?.(ring, log);
-  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, voice, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
+  const keyringQuit = (): void => { calls.push(['keyringQuit', []]); };
+  const privateCalls = callMedia ?? { act: record('privateCalls.act') as unknown as PrivateCalls['act'], leaveVoice: voice.leave };
+  const ipc = new Ipc({ owned: () => owned, gate, service, feeds, files, gestures, profiles, keyringQuit, voice, privateCalls, invites, notifications, settings, integrations, companion, share, installed, ...(diagnostics === undefined ? {} : { diagnostics }), now: () => clock.now, log });
   return {
-    ipc, gate, contents, main, calls, logs, ring, clock, permit, input, share, activation,
+    ipc, gate, contents, main, calls, logs, ring, clock, permit, protectedStorage, signIn, input, share, activation,
     event: (over = {}) => ({ sender: owned, senderFrame: owned.mainFrame, ...over }),
     replaceWindow: () => {
       const replacement = frame('replacement');
@@ -256,6 +276,18 @@ describe('every invocation is checked before anything else', () => {
 
 // The "Keep me signed in on this computer" choice (issue #2077): one boolean,
 // handed to the profiles as it is, and nothing else accepted.
+it('quits for the keyring only after a gesture in the current document', async () => {
+  const f = fixture();
+  expect(await f.ipc.invoke(f.event(), 'keyringQuit', [])).toEqual({ ok: false, kind: 'refused' });
+  expect(f.calls).toEqual([]);
+  f.input.recent = true;
+  expect(await f.ipc.invoke(f.event(), 'keyringQuit', ['extra'])).toEqual({ ok: false, kind: 'refused' });
+  expect((await f.ipc.invoke(f.event(), 'keyringQuit', [])).ok).toBe(true);
+  f.gate.begin();
+  expect(await f.ipc.invoke(f.event(), 'keyringQuit', [])).toEqual({ ok: false, kind: 'refused' });
+  expect(f.calls).toEqual([['keyringQuit', []]]);
+});
+
 describe('profileKeep', () => {
   it.each([true, false])('hands the choice %s to the profiles after the person’s act', async (keep) => {
     const f = fixture();
@@ -368,11 +400,11 @@ describe('arguments', () => {
 
   it('refuses every operation the renderer may not invoke, and a socket, and logout', async () => {
     const f = fixture();
-    for (const operation of ['login', 'loginTotp', 'redeemInvite', 'resetPassword', 'setupRedeem', 'wsTicket', 'voiceSession', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'createPrincipalCredential', 'createHook', 'reauth', 'changePassword', 'messagesSocket', 'eventsSocket', 'logout']) {
+    for (const operation of ['login', 'loginTotp', 'redeemInvite', 'resetPassword', 'redeemRecoveryCode', 'generateRecoveryCodes', 'setupRedeem', 'wsTicket', 'voiceSession', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'issueRecoveryResetLink', 'createPrincipalCredential', 'createHook', 'reauth', 'changePassword', 'messagesSocket', 'eventsSocket', 'logout']) {
       expect(await f.ipc.invoke(f.event(), 'request', [{ operation, params: operation === 'voiceSession' ? { channel: 'a' } : undefined }]), operation).toEqual({ ok: false, kind: 'refused' });
     }
     expect(f.calls).toEqual([]);
-    expect(f.ipc.refusals).toBe(18);
+    expect(f.ipc.refusals).toBe(21);
   });
 
   it('passes a good request to the service, and the sign-in family to signIn with the operation fixed by the function', async () => {
@@ -423,7 +455,9 @@ describe('arguments', () => {
     ['createMemberLink', [{ kind: 'member' }], ['display', ['createMemberLink', undefined, { kind: 'member' }]]],
     ['createSignInLink', [{ label: 'phone' }], ['display', ['createSignInLink', undefined, { label: 'phone' }]]],
     ['totpEnroll', [], ['display', ['totpEnroll', undefined, undefined]]],
+    ['generateRecoveryCodes', [], ['display', ['generateRecoveryCodes', undefined, undefined]]],
     ['createPrincipalSignInLink', [{ id: 12, body: { purpose: 'sign_in' } }], ['display', ['createPrincipalSignInLink', { id: 12 }, { purpose: 'sign_in' }]]],
+    ['issueRecoveryResetLink', [12], ['display', ['issueRecoveryResetLink', { id: 12 }, undefined]]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }], ['display', ['createPrincipalCredential', { id: 12 }, { label: 'ci' }]]],
     ['createHook', [{ channel: 'general', principal: 12 }], ['display', ['createHook', undefined, { channel: 'general', principal: 12 }]]],
   ] as const)('runs %s as its own operation and nothing else, right after the person’s own click', async (name, args, call) => {
@@ -440,6 +474,7 @@ describe('arguments', () => {
     ['createMemberLink', ['member']],
     ['createSignInLink', [{ label: 5 }]],
     ['totpEnroll', [{}]],
+    ['generateRecoveryCodes', [{}]],
     ['createPrincipalSignInLink', [{ body: { purpose: 'sign_in' } }]],
     ['createPrincipalSignInLink', [{ id: '12', body: { purpose: 'sign_in' } }]],
     ['createPrincipalSignInLink', [{ id: -1, body: { purpose: 'sign_in' } }]],
@@ -453,6 +488,9 @@ describe('arguments', () => {
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci', token: 'x' } }]],
     ['createPrincipalCredential', [{ id: 2 ** 53, body: { label: 'ci' } }]],
     ['createPrincipalSignInLink', [{ id: 2 ** 53, body: { purpose: 'sign_in' } }]],
+    ['issueRecoveryResetLink', ['12']],
+    ['issueRecoveryResetLink', [0]],
+    ['issueRecoveryResetLink', [12, { approval_id: 1 }]],
   ] as const)('refuses a bad shape: %s %j', async (name, args) => {
     const f = fixture();
     expect(await f.ipc.invoke(f.event(), name, args)).toEqual({ ok: false, kind: 'refused' });
@@ -463,7 +501,9 @@ describe('arguments', () => {
     ['createMemberLink', [{ kind: 'member' }]],
     ['createSignInLink', [{}]],
     ['totpEnroll', []],
+    ['generateRecoveryCodes', []],
     ['createPrincipalSignInLink', [{ id: 12, body: {} }]],
+    ['issueRecoveryResetLink', [12]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }]],
     ['createHook', [{ channel: 'general', principal: 12 }]],
   ] as const)('refuses %s from a script with no click or key just before it, and sends nothing (issue #1768)', async (name, args) => {
@@ -492,6 +532,7 @@ describe('arguments', () => {
     ['createMemberLink', [{ kind: 'member' }]],
     ['createSignInLink', [{}]],
     ['totpEnroll', []],
+    ['generateRecoveryCodes', []],
     ['createPrincipalSignInLink', [{ id: 12, body: {} }]],
     ['createPrincipalCredential', [{ id: 12, body: { label: 'ci' } }]],
     ['createHook', [{ channel: 'general', principal: 12 }]],
@@ -658,6 +699,58 @@ describe('the credential-replacing writes (issue #1422)', () => {
     expect(answer).toEqual({ ok: true, value: { ok: true, who, answer: { revoked: 1 } } });
     expect(JSON.stringify(answer)).not.toContain('token');
     expect(bound).toEqual([{ id: 7, name: 'ada', lasting: true, guest: false }]);
+  });
+});
+
+describe('kept operator sign-in requests', () => {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+  ])('requires protected storage (%s) and opt-in (%s) before sending keep', async (protectedStorage, keep) => {
+    const f = fixture();
+    f.protectedStorage.value = protectedStorage;
+    const code = { challenge: 'challenge', code: '123456' };
+    await f.ipc.invoke(f.event(), 'signInWithCode', [{ ...code, client: 'desktop', keep, device_name: 'renderer-name' }]);
+    const request = protectedStorage && keep
+      ? { ...code, client: 'desktop', keep: true, device_name: expect.stringMatching(/^[a-zA-Z0-9.-]{1,100}$/) as unknown }
+      : code;
+    expect(f.calls).toEqual([['signIn', ['loginTotp', request]]]);
+    expect(JSON.stringify(f.calls)).not.toContain('renderer-name');
+  });
+
+  it('leaves the password challenge free of operator keep fields', async () => {
+    const f = fixture();
+    const password = { name: 'op', password: 'password' };
+    await f.ipc.invoke(f.event(), 'signInWithPassword', [{ ...password, keep: true, client: 'desktop', device_name: 'test' }]);
+    expect(f.calls).toEqual([['signIn', ['login', password]]]);
+  });
+
+  it.each([
+    ['signInWithPassword', { name: 'op', password: 'password' }, true, 'password', 'password'],
+    ['signInWithCode', { challenge: 'challenge', code: '123456', keep: true }, true, 'kept', 'requested'],
+    ['signInWithCode', { challenge: 'challenge', code: '123456', keep: true }, false, 'totp', 'unavailable'],
+    ['signInWithCode', { challenge: 'challenge', code: '123456' }, true, 'totp', undefined],
+  ] as const)('binds %s with the main process’s keep intent (%s, storage %s, %s, %s)', async (channel, body, storage, operator, intent) => {
+    const f = fixture();
+    f.protectedStorage.value = storage;
+    f.signIn.outcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator',
+      auth: { scope: 'full', password_set: true, setup_complete: true, kept: operator === 'kept', totp_enrolled: operator !== 'password' },
+    }, answer: {} };
+    expect(await f.ipc.invoke(f.event(), channel, [body])).toEqual({ ok: true, value: f.signIn.outcome });
+    expect(f.calls.at(-1)).toEqual(['profiles.signedIn', [{ id: 7, name: 'op', lasting: false, guest: false, operator }, undefined, intent]]);
+  });
+
+  it.each([
+    ['ended', 'operator_keep_save_failed'],
+    ['unsent', 'operator_keep_save_unconfirmed'],
+    ['unconfirmed', 'operator_keep_save_unconfirmed'],
+  ] as const)('reports a failed operator seal when revocation is %s', async (keepFailure, code) => {
+    const f = fixture();
+    f.signIn.outcome = { ok: true, who: { id: 7, kind: 'human', name: 'op', role: 'operator' }, answer: {} };
+    f.signIn.binding = { keepFailure };
+    expect(await f.ipc.invoke(f.event(), 'signInWithCode', [{ challenge: 'challenge', code: '123456', keep: true }]))
+      .toEqual({ ok: true, value: { ok: false, kind: 'invalid', status: 409, code } });
   });
 });
 
@@ -1050,6 +1143,7 @@ describe('the voice family (issue #1374)', () => {
       ['voiceDevices', []], ['voiceSaveDevice', [{ key: 'audio.input', value: 'Mic' }]],
       ['voiceKeyDevices', []], ['voiceSaveTalkBinding', [{ deviceId: 'abc', code: 275 }]],
       ['reportVoiceDiagnostic', ['encoder-cpu']],
+      ['privateCall', [{ action: 'arm-answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg', permit: '0'.repeat(32), leaveChannel: true }]],
     ];
     expect(calls.map(([name]) => name).sort()).toEqual([...VOICE_FUNCTIONS].sort());
     for (const [name, args] of calls) expect(await f.ipc.invoke(event, name, args), name).toEqual({ ok: false, kind: 'refused' });
@@ -1592,4 +1686,55 @@ describe('the diagnostics bundle (issue #2084)', () => {
     expect(shown.text).not.toContain('second preview');
     expect(await f.ipc.invoke(f.event(), 'diagnosticsSave', [newer.id])).toEqual(refused);
   });
+});
+
+it('gates the private-call media permit on a gesture and accepts only an attempt id', async () => {
+  const f = fixture();
+  const answer = { action: 'arm-answer', call: 'k3Jx9dQ0mT7vB2nYw5LcRg', permit: '0'.repeat(32), leaveChannel: true };
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [answer])).ok).toBe(false);
+  f.input.recent = true;
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [{ ...answer, token: 'not-an-ipc-field' }])).ok).toBe(false);
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [{ ...answer, call: 'ops' }])).ok).toBe(false);
+  expect((await f.ipc.invoke(f.event(), 'privateCall', [answer])).ok).toBe(true);
+  expect(f.calls).toEqual([['privateCalls.act', [answer, expect.any(Function)]]]);
+});
+
+it('stops the private-call helper without a gesture after the arm and start bucket is exhausted', async () => {
+  const call: PrivateCallV1 = {
+    schema: 'conch.private_call.v1', id: 'c4Kq9ZxT2mWb7LpR1vNs3A', conversation_id: 12,
+    caller_id: 3, callee_id: 5, role: 'callee', state: 'active', revision: 3,
+    created_at: '2026-11-19T10:00:00.000Z', selected_here: true,
+  };
+  let helperCall: string | undefined;
+  const client = { send: () => { throw new Error('unexpected request'); } };
+  const media = new PrivateCalls({
+    voice: {
+      joinCall: (id) => { helperCall = id; return Promise.resolve(true); },
+      leaveCall: (id) => {
+        if (helperCall === id) helperCall = undefined;
+        return Promise.resolve();
+      },
+      leave: () => { throw new Error('unexpected channel leave'); },
+    },
+    client: () => client,
+    confirmSwitch: () => Promise.resolve(true),
+    endCompanion: () => Promise.resolve(),
+  });
+  media.observe({ kind: 'call', frame: { schema: 'conch.private_call_snapshot.v1', taken_at: call.created_at, call } });
+  const f = fixture(undefined, undefined, media);
+  const permit = '0'.repeat(32);
+  const invoke = (request: unknown) => f.ipc.invoke(f.event(), 'privateCall', [request]);
+  f.input.recent = true;
+  expect(await invoke({ action: 'arm-join', call: call.id, permit, leaveChannel: false })).toEqual({ ok: true, value: { ok: true } });
+  f.input.recent = false;
+  const start = { action: 'start', call: call.id, permit };
+  expect(await invoke(start)).toEqual({ ok: true, value: { ok: true } });
+  for (let i = 0; i < 28; i++) expect((await invoke(start)).ok).toBe(true);
+  expect(await invoke(start)).toEqual({ ok: false, kind: 'refused' });
+  expect(f.logs.at(-1)).toContain('(rate)');
+  expect(helperCall).toBe(call.id);
+
+  expect(await invoke({ action: 'stop', permit })).toEqual({ ok: true, value: { ok: true } });
+  expect(helperCall).toBeUndefined();
+  expect(await invoke({ action: 'stop', permit })).toEqual({ ok: true, value: { ok: false } });
 });

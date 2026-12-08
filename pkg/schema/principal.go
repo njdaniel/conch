@@ -17,6 +17,26 @@ const (
 // MaxPrincipalNameLength is the longest allowed principal name, in characters.
 const MaxPrincipalNameLength = 100
 
+const (
+	// MaxExternalRefBytes is the longest allowed principal external reference.
+	MaxExternalRefBytes = 128
+	// ErrorCodeExternalRefConflict: the reference is bound to another kind (HTTP 409).
+	ErrorCodeExternalRefConflict = "external_ref_conflict"
+)
+
+// ValidateExternalRef checks an external reference without normalizing it.
+func ValidateExternalRef(ref string) error {
+	if len(ref) == 0 || len(ref) > MaxExternalRefBytes {
+		return errors.New("schema: external_ref must be 1 to 128 bytes")
+	}
+	for i := range len(ref) {
+		if ref[i] < 0x21 || ref[i] > 0x7e {
+			return errors.New("schema: external_ref must contain only printable ASCII excluding space")
+		}
+	}
+	return nil
+}
+
 // PrincipalV0 is the v0 wire representation of a principal.
 type PrincipalV0 struct {
 	ID        int64         `json:"id"`
@@ -27,8 +47,9 @@ type PrincipalV0 struct {
 
 // CreatePrincipalRequest is the request body for creating a v0 principal.
 type CreatePrincipalRequest struct {
-	Kind PrincipalKind `json:"kind"`
-	Name string        `json:"name"`
+	Kind        PrincipalKind `json:"kind"`
+	Name        string        `json:"name"`
+	ExternalRef *string       `json:"external_ref,omitempty"`
 }
 
 // Validate reports whether the create request is well-formed: the kind is
@@ -42,7 +63,13 @@ func (r CreatePrincipalRequest) Validate() error {
 	if strings.TrimSpace(r.Name) == "" {
 		return errors.New("schema: principal name must not be empty")
 	}
-	return ValidateDisplayName("principal name", r.Name, MaxPrincipalNameLength)
+	if err := ValidateDisplayName("principal name", r.Name, MaxPrincipalNameLength); err != nil {
+		return err
+	}
+	if r.ExternalRef != nil {
+		return ValidateExternalRef(*r.ExternalRef)
+	}
+	return nil
 }
 
 // CreatePrincipalResponse is the response body after a principal is created.

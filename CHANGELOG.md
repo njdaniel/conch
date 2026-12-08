@@ -8,6 +8,99 @@ release that Nick publishes.
 
 ## [Unreleased]
 
+**Don't downgrade the desktop app below this release once it has run.** It keeps the app you last chose for a Linux share's sound in `profiles.json` (`shareAudioApp`, #2557), and an older desktop reads that file as corrupt.
+
+## [0.1.0-alpha.27] - 2026-12-04
+
+`v0.1.0-alpha.25` and `v0.1.0-alpha.26` were tagged but never published: alpha.25's release run could not record the Android signing approval and was cancelled, and alpha.26's failed a test timeout in the release build. Their notes are folded into this release, which also carries the fixes merged since.
+
+This pre-release adds kept operator sign-in on trusted desktops and two ways back into an account after a forgotten password (#2257). It also adds announcement channels and tightens voice privacy when you leave. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server.** A packaged desktop accepts only the server release it was built for.
+
+**Back up each server before upgrading from alpha.24.** Migrations 61–67 apply automatically at startup. They add expiry for pending DM files, prevent reuse of channel file ids, and add support for kept operator sign-ins, recovery requests, channel posting settings, recovery codes and principal external references. An older binary refuses the migrated database. Rolling back requires the pre-upgrade backup. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back).
+
+**Kept operator sign-in is available by default** (#2430, #2433). `CONCHD_OPERATOR_KEEP_SIGNIN` defaults to `on`, and each operator opts in on a trusted desktop. Set it to `off` and restart `conchd` to disable the option and revoke saved operator sign-ins. See [Keeping an operator signed in on desktop](docs/deploy.md#keeping-an-operator-signed-in-on-desktop).
+
+**Uploads now have per-account limits** (#2322, #2407, #2448). `CONCHD_MAX_TOTAL_UPLOAD_BYTES` defaults to 1 GiB across attached and pending uploads in channels and DMs. Pending uploads also have separate limits of 50 files (`CONCHD_MAX_PENDING_UPLOADS`) and 100 MiB (`CONCHD_MAX_PENDING_UPLOAD_BYTES`), and expire after 24 hours (`CONCHD_PENDING_UPLOAD_TTL`). Set a limit to `0` to remove it or the TTL to `0` to keep pending uploads until they are used or removed. Operators with `manage_members` can see each account's usage against the total cap in **Admin → Members**.
+
+**Restoring a backup invalidates every recovery-code set** (#2441, #2453). Generate fresh codes after signing back in. **Recovery email is unavailable in this release.** Operator-assisted requests and recovery codes work without a mail service. See [A member who forgot their password](docs/deploy.md#a-member-who-forgot-their-password).
+
+### Added
+- **Keep an operator signed in on a trusted desktop** (#2430, #2433). With protected credential storage and an enrolled authenticator, select **Keep me signed in on this computer** at sign-in. The saved sign-in expires after 14 days without use or 30 days after issuance, whichever comes first. Sensitive actions still ask for a recent sign-in proof. End the saved session in **Settings → Your sign-ins**.
+- **Ask an operator for a password reset** (#2428, #2434). On web and desktop, **Forgot password?** shows the server's recovery instructions and lets members submit a request. An operator with `act_as_members` can verify the member's identity and issue a one-use, ten-minute reset link from **Settings → Server administration → Recovery requests**.
+- **Reset your password with a recovery code** (#2441). Generate ten one-time codes in **Settings → Password → Recovery codes** or with the CLI. Conch shows the set once and later shows how many codes remain. Use one from **Forgot password? → Use a recovery code** to choose a new password.
+- **Announcement channels** (#2429). **Restrict posting** limits posts, replies, edits and uploads to joined channel managers, operators and agents granted posting in that channel. Members can still read and react. The server enforces it on the posting, reply, edit and upload paths, and refuses hooks.
+- **Renew a live credential's fixed expiry over REST** (#2437). An operator with `act_as_members` can move a fixed-expiry credential's deadline earlier or later, to any future time, without rotating the bearer or interrupting active voice sessions. Renewing a credential another operator issued needs owner standing. Renewable, idle-expiry, kept, expired and revoked credentials are refused. The change is audited.
+- **Retry principal creation with an external reference** (#2436). Provisioners can supply an optional `external_ref` over REST. Retrying with the same reference and kind returns the same principal even if it has been renamed, disabled or hidden.
+- **See per-account upload usage** (#2448). **Admin → Members** shows bytes used and the cap for each account, counting channel and DM uploads, including pending files.
+- **Pull off-site backups to an operator's workstation** (#2379, #2396). The optional nightly pull verifies archives and checks their freshness. The timer starts disabled. In pulled mode the server's backup job fails if it sees no recent pull login. Encrypted pulls can stage plaintext in memory. See [Off-site option B](docs/deploy.md#off-site-option-b-pull-to-a-workstation).
+- **Signed Android preview for testers** (#2354). The release includes a sideloadable APK with app id `com.gankbears.conch` for Android 12 or later. See [Conch for Android](docs/mobile/android-install.md).
+
+### Changed
+- **Unsent uploads expire and count toward storage limits** (#2322, #2407). Sending a pending file frees its pending allowance. Its bytes still count toward the total cap. The expiry sweep removes abandoned uploads and audits the cleanup.
+- **A client that disconnects mid-request is no longer logged as a server error** (#1989, #2485). A cancelled channel lookup logs at debug level; store failures and server-side timeouts still log as errors.
+- **More reliable CI for releases** (#2390, #2391, #2397, #2414, #2420, #2380, #2403, #2425, #2466, #2473, #2477, #2244, #2457, #2468, #2489, #2493, #2495). The merge queue takes approved PRs one at a time on their tested heads and requires a passing dogfood check for approval-path changes; a PR that has ever carried the approval-path label stays approval-path, and after a PR-description fix the newest `issue-reference` and `changelog-fragment` runs decide, so no new commit is needed. The p3-local tests judge a run by its own processes and print a redacted output tail on failure. Flaky tests run in a nightly quarantine, with a 14-day release limit unless waived, and download retries are limited to transient failures.
+
+### Fixed
+- **The run list stays current** (#2418). A late snapshot no longer takes a live run back to an older state.
+- **Channel file ids are never reused** (#2407). Deleting a file can no longer make its old id point to a later upload.
+- **Setting a talk or mute key on Windows no longer cancels itself** (#2480). A click on "Set talk key" right as the key setup opened could be undone a moment later, so no key was captured; the capture now stays on.
+- **Desktop Leave finishes cleanly during a reconnect** (#2426, #2451). The voice helper gives the reconnect a bounded time to settle before closing the room, and the app keeps the helper's event connection open until it exits.
+
+### Security
+- **Demotion ends operator setup authority** (#2447). Demoting an operator revokes their setup credentials and spends unredeemed setup tokens, so they can no longer use them to replace the account's password.
+- **Administrative writes re-check permission in the database transaction** (#2410). Channel and principal creation, net changes, guest removal, conversion permits and sign-in-link closure now refuse the write if permission was lost before it ran. Owner protections for renames and net member removal are checked in the same transaction.
+- **Recovery-code resets are rate-limited and require an authenticator for operators** (#2441, #2456). Generating codes requires a recent proof on your own sign-in. The server stores only hashes, limits attempts by network address and failed attempts by account name, and gives a generic refusal for invalid recovery details. A successful reset revokes existing sign-ins and invalidates the whole set.
+- **Desktop Leave stops local media from reaching LiveKit** (#2451, #2454, #2471). Leaving immediately stops new microphone and shared-audio frames and ends screen capture, including when a reconnect or screen picker is in flight.
+- **Desktop voice CI keeps credentials out of failure logs** (#2443, #2446). Failures report the step, timings and any leak match counts and line numbers. Raw helper output and matching lines stay out of the logs.
+
+## [0.1.0-alpha.24] - 2026-12-01
+
+This pre-release updates the server, web client and desktop app together. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server:** a packaged desktop accepts only the server release it was built for.
+
+**Back up each server before upgrading from alpha.23.** The database gains migrations for direct messages and for the credential sweep below. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back).
+
+**Deciding an administrative approval now takes the action's permission** (#2294). When an AI administrator's gated action needs approval, a plain member with `can_decide` can no longer approve it. For example, `disable_member` needs `manage_members`, so only an operator or owner who holds that permission can decide it. The person who requested an approval can't decide it unless they are an owner. A credential someone else issued decides only if its issuer still holds the permission. Ordinary approvals are unchanged. If your approval channel's deciders are plain members, move the approvers to operators or owners before upgrading.
+
+**`conchd ai-admin create --channel` refuses a channel whose deciders lack `manage_members`** (#2313). Use a channel whose deciders are operators or owners. Related: a member link that names landing channels now needs approval, and so does lifting a brake (turning an invite or voice permission on).
+
+**The upgrade revokes some agent credentials once** (#2295). A one-time, audited sweep (migration 60) revokes agent credentials and hooks whose issuer lacked the authority the agent carried. Credentials made by owners, by the host or by the agent itself are kept. If an agent stops working after the upgrade, issue it a new credential.
+
+### Added
+- **Private calls, in the browser and the desktop app** (#2032, #2033, #2041, #2034). Start a call from a direct message with **Call**. The other person sees **Answer** and **Decline**, and you see **Cancel** while it rings. Media starts only after an explicit join, and answering from channel voice asks before leaving it. Busy, offline and blocked all show as one "unavailable".
+  - **Ringing reaches the right devices** (#2031): it rings eligible sessions, dismisses the other tabs when one answers, declines or cancels, and restores the call on reconnect. A call ends when a person loses access or a block takes effect.
+  - **Mute and push-to-talk work in browser calls** (#2034). They use your saved microphone and voice mode. In push-to-talk, nothing is sent until you hold the key.
+  - **The desktop app joins calls through its voice helper** (#2041). Switching from channel voice to a call asks first, and hanging up, a server-side end or losing the helper stops the call.
+  - Calls need LiveKit, as channel voice does. Messaging works without it.
+- **Local direct messages** (#2021, #2022, #2026, #2027, #2023). The web client has a Message action on profiles and member rows, an inbox with unread counts, and a transcript with send, edit, remove and retry. Read marks and a changes feed keep devices in step.
+  - **Updates arrive live** (#2253). One connection per tab applies new messages and edits without a reload. It polls every 15 seconds only while that connection is down.
+  - **Attachments in DMs** (#2023). Upload and download are limited to the two people in the conversation. Agents, guests and act-as sessions are refused. Files stay readable after a block, and a removed message's files go with it.
+  - **The operator's per-person DM switch** (#2243). An operator with `manage_members` can turn DMs off for one person, and it takes effect at once, including ringing calls.
+  - **The server-wide DM switch and each member's contact preference** (#2235). Sends and edits honour both.
+  - `whoami` reports a `dm` capability (#2232), so the web client skips DM requests for operators, agents and act-as sessions instead of logging a 403 on every page load.
+- **A blocked person can't tell they are blocked** (#2238). A block no longer silences a person's own read marks or sent messages, so their view looks the same as when the other side set "nobody" or DMs are off.
+
+### Changed
+- **Direct-message ids count per conversation** (#2236), so one conversation's activity no longer shows in another's ids. A migration renumbers existing DM messages and needs the backup above.
+- **Desktop: Check again re-reads a kept sign-in** (#2258) that was skipped at launch, for example because the keyring was locked and then unlocked. A failed save or restore while the window is in the tray shows when it reopens and in the tray status. When the sign-in wasn't restored because the server is not compatible with the app, the app says so and keeps the saved sign-in. **Keep me signed in** isn't pre-checked when protected storage is unavailable.
+- **The notice for an old Linux desktop sign-in gives steps that work** (#2226): **Settings, Your sign-ins, End this sign-in**, **Sign out everywhere**, or ask an operator. The old text said to sign out on another device, which ends only that device's sign-in.
+
+### Fixed
+- **"Who can message me" now shows** (#2251). The web client wasn't reading the contact preference, so the selector stayed hidden.
+- **A private-call join no longer drops when the other person enters the room** (#2302). The join is tied to the call, not to its revision.
+- **Desktop calls survive a reload** (#2254). An invite or cancel reply still in flight is kept and acted on: a ringing call is cancelled and an accepted one is hung up.
+- **A call vanishes from the lobby when it should** (#2282). When a change in who can see whom hides a call, an open stream is sent a fresh snapshot, and an outsider never learns of the call.
+- **Desktop sign-out revokes a saved sign-in that was never loaded** (#2279). If the keyring was locked, the server unreachable or the sign-in held for compatibility, signing out or removing a server now still ends the saved sign-in at the server, and says so if it couldn't.
+- **DM requests no longer carry a replaced credential** (#2312, #2317, #2321). In this release's DM client, a read or retry sent during a password change could carry the old credential. It now waits for the replacement, for at most 30 seconds from the change's start, then sends the credential still in force. A desktop file save open across two credential changes reports "stale" instead of signing the window out. This was found and fixed before it shipped.
+- **Voice options closes when the window narrows** (#2203), including the browser's, which could stay open until a later resize.
+- Test and release-process fixes (#2280, #2283, #2309, #2311, #2036) that don't change behaviour: an isolation check that matched a random id, flaky smoke and voice-report tests, an end-to-end test of private calls and DMs, and download retries when fetching the voice toolchain.
+
+### Security
+- **Deciding a gated approval re-checks authority at decision time** (#2287). The decider must hold the action's permission now, a vote stops counting if its decider loses it, the requester can't decide their own request unless an owner, and an act-as credential decides only if its issuer holds the permission. Unmapped actions are refused.
+- **Act-as never gives an agent more than its issuer holds** (#2286). An operator without `read_audit_log` could mint a credential for an AI administrator that had it and export the audit log through the admin door. Minting, rotating and hooks for an agent now need the issuer to hold every permission the agent carries. Using the credential does too. Widening an agent's permissions revokes the credentials others issued for it. Owners, the host and self-issue are unchanged.
+- **Authority writes re-check permission inside the database transaction** (#2306). Credential create, rotate and revoke, hook create and revoke, disable, enable and hide, agent permission changes, join settings and the start of an audit export are refused if the permission is removed between the check and the write. Changing a person's invite permission and the server's invite settings are re-checked too, and an owner's protection is read in the same transaction. The remaining writes are tracked in #2316.
+- **AI-admin approval channels need deciders who hold `manage_members`** (#2307), and lifting an invite or voice brake is gated, failing closed on missing or malformed parameters.
+- **Linux desktop deletes an exposed saved sign-in without reading it** (#2227). A saved sign-in file with group or other permission bits is deleted unread at startup, and the notice above tells the person to end it.
+
 ## [0.1.0-alpha.23] - 2026-11-27
 
 This pre-release updates the web client, the desktop app and the server. Reload open browser tabs after upgrading to get the new web client. **Upgrade the desktop app with the server:** a packaged desktop accepts only the server release it was built for, so an alpha.22 desktop refuses an alpha.23 server, and the reverse. There are no schema version changes and no database migrations since alpha.22.

@@ -64,7 +64,7 @@ func (s *Server) channelForCaller(w http.ResponseWriter, r *http.Request, name s
 		return store.Channel{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "channels: find channel failed", "error", err)
+		logStoreErr(ctx, "channels: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return store.Channel{}, false
 	}
@@ -101,7 +101,7 @@ func (s *Server) channelMembersGate(w http.ResponseWriter, r *http.Request) (cha
 		return channel, false, false
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "members: find channel failed", "error", err)
+		logStoreErr(ctx, "members: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return channel, false, false
 	}
@@ -166,7 +166,8 @@ func (s *Server) handleListChannelAuthors(w http.ResponseWriter, r *http.Request
 	}
 	out := schema.ChannelAuthorsResponseV1{Authors: make([]schema.ChannelAuthorV1, 0, len(authors))}
 	for _, a := range authors {
-		out.Authors = append(out.Authors, schema.ChannelAuthorV1{PrincipalID: a.PrincipalID, Name: a.Name, Kind: schema.PrincipalKind(a.Kind)})
+		out.Authors = append(out.Authors, schema.ChannelAuthorV1{PrincipalID: a.PrincipalID, Name: a.Name, Kind: schema.PrincipalKind(a.Kind),
+			AvatarSHA256: a.AvatarSHA256})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -275,6 +276,9 @@ func memberDoc(m store.ChannelMember, viewer *store.Principal, privileged bool) 
 		Role:         role,
 		HistoryAfter: m.HistoryAfter,
 		Guest:        m.Guest,
+		// The store fills it for a human member in the avatar base set
+		// only: never an agent's or a guest's (avatars.md §3.4).
+		AvatarSHA256: m.AvatarSHA256,
 	}
 }
 
@@ -311,7 +315,7 @@ func (s *Server) handlePutChannelMember(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "members: find channel failed", "error", err)
+		logStoreErr(ctx, "members: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -405,7 +409,7 @@ func (s *Server) handleAddChannelMemberByName(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "members: find channel failed", "error", err)
+		logStoreErr(ctx, "members: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -488,7 +492,7 @@ func (s *Server) handleDeleteChannelMember(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "members: find channel failed", "error", err)
+		logStoreErr(ctx, "members: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}

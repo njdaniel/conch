@@ -45,6 +45,7 @@ import { extname, join } from 'node:path';
 import { chromium, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { build } from 'vite';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import type { PageFacts } from './page/main';
 
 import type { BridgeRequest, CompanionEvent } from '../../../web/src/platform/desktop/bridge.ts';
 import { voicePresenceV1, type VoicePresenceV1 } from '../../../web/src/schema/voice.ts';
@@ -56,6 +57,7 @@ import { targetOf } from '../../main/api/target.ts';
 import { Session } from '../../main/api/session.ts';
 import { Companion } from '../../main/voice/companion.ts';
 import { ShareAllowance } from '../../main/share-allowance.ts';
+import { expectNoLeakedTokens } from './log-safety.ts';
 import { absent, absentSoon, closeOwners, eventually, inRoom, note, onlyOnce, owner, sleep, world, type Owner, type Who } from './support.ts';
 
 // ---------------------------------------------------------------- the world
@@ -85,18 +87,6 @@ const CHROMIUM_ARGS = [
   '--auto-select-desktop-capture-source=Entire screen',
   '--disable-features=WebRtcHideLocalIpsWithMdns',
 ];
-
-interface PageFacts {
-  readonly phase: string;
-  readonly companion: boolean;
-  readonly share: string;
-  readonly watched: number[];
-  readonly why: string | null;
-  readonly captures: number;
-  readonly rooms: number;
-  readonly roomState: string | null;
-  readonly publications: { who: string; local: boolean; source: string; kind: string; subscribed: boolean }[];
-}
 
 // ---------------------------------------------------------------- the pages
 
@@ -171,6 +161,9 @@ class Desk {
   readonly companion: Companion;
   context: BrowserContext | null = null;
   page: Page | null = null;
+  deliverEnds = true;
+  removeGate: Promise<void> | null = null;
+  leaveFrames: { readonly video: number; readonly audio: number } | null = null;
 
   // The person this desktop is (A unless the owner was made for another).
   readonly who: Who;
@@ -180,7 +173,14 @@ class Desk {
     const session = new Session();
     session.setOrigin(world.origin);
     session.adopt(this.who.token);
-    this.client = new Client({ fetch: globalThis.fetch, session });
+    this.client = new Client({
+      fetch: async (input, init) => {
+        const target = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+        if (this.removeGate !== null && init?.method === 'DELETE' && target.includes('/voice/companion')) await this.removeGate;
+        return globalThis.fetch(input, init);
+      },
+      session,
+    });
     this.service = new Service({ client: this.client, session, now: Date.now, log: (line) => this.logs.push(line) });
     this.companion = new Companion({
       voice: owner.service,
@@ -190,14 +190,28 @@ class Desk {
       tell: (_document: number, event: CompanionEvent) => {
         this.ends.push(event.reason);
         // The page may be closed by the time the owner is torn down.
-        void this.page
-          ?.evaluate((reason) => {
-            (window as unknown as { companionPage: { mainEnded: (r: string) => void } }).companionPage.mainEnded(reason);
-          }, event.reason)
-          .catch(() => undefined);
+        if (this.deliverEnds) {
+          void this.page
+            ?.evaluate((reason) => {
+              (window as unknown as { companionPage: { mainEnded: (r: string) => void } }).companionPage.mainEnded(reason);
+            }, event.reason)
+            .catch(() => undefined);
+        }
       },
       log: (line) => this.logs.push(line),
       contents: () => this.contents,
+      stopCapture: () => {
+        void this.page
+          ?.evaluate(async () => {
+            const atLeave = await window.companionPage.sentFrames();
+            window.companionPage.mainStopCapture();
+            return atLeave;
+          })
+          .then((atLeave) => {
+            this.leaveFrames = atLeave;
+          })
+          .catch(() => undefined);
+      },
       granted: (contents, document) => {
         this.allowance.confirmGrant(contents, document);
       },
@@ -260,6 +274,14 @@ class Desk {
     return this.p.evaluate(() => (window as unknown as { companionPage: { facts: () => PageFacts } }).companionPage.facts());
   }
 
+  captureStates(): Promise<string[]> {
+    return this.p.evaluate(() => (window as unknown as { companionPage: { captureStates: () => string[] } }).companionPage.captureStates());
+  }
+
+  sentFrames(): Promise<{ readonly video: number; readonly audio: number }> {
+    return this.p.evaluate(() => (window as unknown as { companionPage: { sentFrames: () => Promise<{ readonly video: number; readonly audio: number }> } }).companionPage.sentFrames());
+  }
+
   // The Share button: its click arms the allowance, then the page joins the
   // companion, claims and publishes (connection.ts startCompanionShare).
   share(): Promise<void> {
@@ -278,7 +300,7 @@ class Desk {
   }
 
   // setQuality is the strip's quality select; it answers the choice the
-  // companion holds (a choice the desktop does not offer comes back as 720p30).
+  // companion holds (a choice the desktop does not offer comes back as Source at 60 fps).
   setQuality(quality: { resolution: string; frameRate: number }): Promise<{ resolution: string; frameRate: number }> {
     return this.p.evaluate((q) => (window as unknown as { companionPage: { setQuality: (q: unknown) => Promise<{ resolution: string; frameRate: number }> } }).companionPage.setQuality(q), quality);
   }
@@ -376,7 +398,7 @@ class Viewer {
 
   // watch: V's Watch button for A's stream, and the stage shows A's name.
   async watch(): Promise<void> {
-    await this.p.getByRole('button', { name: 'Watch', exact: true }).click({ timeout: 30_000 });
+    await this.p.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
     await this.p.getByRole('region', { name: 'Shared screen' }).filter({ hasText: `${A_NAME} · LIVE` }).waitFor({ timeout: 30_000 });
   }
 
@@ -460,13 +482,9 @@ async function askWithoutClick(a: Desk): Promise<{ capture: string; grant: unkno
 async function startShare(a: Desk): Promise<void> {
   if (a.page === null) await a.open();
   await a.share();
-  try {
-    await eventually(async () => (await a.facts()).share === 'sharing', 45_000, 'the companion to be sharing');
-  } catch (error) {
-    // What the page and main said, for finding why (no token is in any of it).
-    const said = JSON.stringify({ facts: await a.facts(), main: a.logs, claims: a.claims, page: a.consoleLines.slice(-40) });
-    throw new Error(`${error instanceof Error ? error.message : 'failed'}: ${said}`);
-  }
+  // The timeout names its step and limit; captured page and main text stays
+  // out of public CI failures.
+  await eventually(async () => (await a.facts()).share === 'sharing', 45_000, 'the companion to be sharing');
 }
 
 // ------------------------------------------------------------------- tests
@@ -497,6 +515,10 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
 
     // LiveKit lists p<A> and p<A>.screen together; presence lists A once.
     await eventually(async () => (await listed(idOf(world.a, '.screen')))?.some((s) => SCREEN.test(s)) === true, 20_000, 'LiveKit to list p<A>.screen with a screen');
+    expect((await a.facts()).publishedScreen, 'a fresh share publishes with the Source at 60 fps limits').toMatchObject({
+      constraints: { width: { max: 3840 }, height: { max: 2160 }, frameRate: { max: 60 } },
+      topFrameRate: 60,
+    });
     expect(await listed(idOf(world.a)), 'p<A> still publishes only the microphone').toEqual(expect.arrayContaining([expect.stringMatching(/^(MICROPHONE|2)$/)]));
     expect((await listed(idOf(world.a)))?.some((s) => SCREEN.test(s))).toBe(false);
     const screenSources = (await listed(idOf(world.a, '.screen'))) ?? [];
@@ -552,30 +574,39 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
 
     // No token appears in a line this test captured.
     const lines = [...a.logs, ...a.consoleLines, ...a.owner.logs.map((l) => l.line), ...w.consoleLines];
-    for (const secret of [world.a.token, v.token, ...a.grants]) {
-      expect(lines.filter((l) => l.includes(secret)), 'a token in a captured log or console line').toEqual([]);
-    }
+    expectNoLeakedTokens(lines, [world.a.token, v.token, ...a.grants]);
     note('share, watch and no voice held');
   });
 
-  // Issue #1772: the desktop offers 1080p60 and Source, and the sharer sees what
-  // is sent. The companion shares at 1080p60 (the choice reaches the capture's
-  // constraints and the encodings, as the unit tests assert row by row), and
-  // its own publication stats say what went out: the Sending line the strip
-  // shows next to "Asked 1080p · 60 fps". The fake screen is Chromium's, so the
-  // measured size and rate are whatever it gives; that a line is measured at
-  // all is what this proves, not that this machine reaches 60 fps (#1584).
-  it('shares at 1080p60 and the sharer reads Asked and Sending from the companion’s own stats', async () => {
+  // The selected 1080p60 (#1772) or 720p60 (#2591) reaches the published
+  // track's capture and encoding limits. The Sending line beside Asked comes
+  // from the companion's own publication stats. Chromium's fake screen
+  // determines the measured size and rate (#1584).
+  it.each([
+    { resolution: '1080p', width: 1920, height: 1080 },
+    { resolution: '720p', width: 1280, height: 720 },
+  ])('publishes a selected $resolution at 60 fps and reads Asked and Sending from its stats', async ({ resolution, width, height }) => {
     const a = desk(owner({ name: 'desk-a', who: world.a }));
     await a.owner.join();
     await onlyOnce(world.a);
     await a.open();
-    expect(await a.setQuality({ resolution: '1080p', frameRate: 60 })).toEqual({ resolution: '1080p', frameRate: 60 });
+    expect(await a.setQuality({ resolution: 'auto', frameRate: 30 })).toEqual({ resolution: 'source', frameRate: 60 });
+    const choice = { resolution, frameRate: 60 };
+    expect(await a.setQuality(choice)).toEqual(choice);
     await startShare(a);
-    const readout = await a.readout();
-    expect(readout.asked).toBe('Asked 1080p · 60 fps');
+    await eventually(async () => (await listed(idOf(world.a, '.screen')))?.some((s) => SCREEN.test(s)) === true, 20_000, 'LiveKit to list the selected screen share');
+    expect((await a.facts()).publishedScreen).toMatchObject({
+      constraints: { width: { max: width }, height: { max: height }, frameRate: { max: 60 } },
+      topFrameRate: 60,
+    });
+    let readout: { readonly asked: string; readonly sending: string | null } = { asked: '', sending: null };
+    await eventually(async () => {
+      readout = await a.readout();
+      return readout.sending !== null;
+    }, 20_000, 'the companion stats to produce a Sending line');
+    expect(readout.asked).toBe(`Asked ${resolution} · 60 fps`);
     expect(readout.sending, 'the companion’s stats give a Sending line').toMatch(/^\d+×\d+ · \d+ fps/);
-    note(`1080p60 readout: ${readout.asked}; Sending ${readout.sending ?? 'none'}`);
+    note(`${resolution}60 publication and readout checked`);
   });
 
   // Issue #1512 (voice-multi-share.md §7.4, §11.6): two desktops in one room,
@@ -625,7 +656,7 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
       // no voice, no camera, nothing of this person's own (p<id> or
       // p<id>.screen).
       const taken = facts.publications.filter((p) => !p.local && p.subscribed);
-      expect(taken.every((p) => p.who === idOf(other, '.screen') && (p.source === 'screen_share' || p.source === 'screen_share_audio')), JSON.stringify(taken)).toBe(true);
+      expect(taken.every((p) => p.who === idOf(other, '.screen') && (p.source === 'screen_share' || p.source === 'screen_share_audio')), `subscribed=${String(taken.length)} kinds=${taken.map((p) => p.kind).join(',')}`).toBe(true);
       expect(taken.filter((p) => p.who.startsWith(idOf(own))), 'none of this person\'s own tracks').toEqual([]);
       expectNoVoice(facts, 'while watching');
     };
@@ -679,6 +710,31 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     expect(await listed(idOf(world.a, '.screen')), 'no companion was made').toBeNull();
   });
 
+  it('Leave stops screen capture without waiting for the renderer end event, with no frames from Leave', async () => {
+    const a = desk(owner({ name: 'desk-a', who: world.a }));
+    await a.owner.join();
+    await a.open();
+    await startShare(a);
+    await eventually(async () => (await a.sentFrames()).video > 10, 20_000, 'the companion to send screen frames');
+    a.deliverEnds = false;
+    let releaseRemoval = (): void => undefined;
+    a.removeGate = new Promise((resolve) => {
+      releaseRemoval = resolve;
+    });
+    const ending = a.companion.end('leave');
+    await eventually(() => Promise.resolve(a.leaveFrames !== null), 5_000, 'main to deliver Leave before the direct stop unpublishes');
+    const atLeave = a.leaveFrames;
+    if (atLeave === null) throw new Error('main did not record the counters at Leave');
+    await eventually(async () => (await a.captureStates()).every((state) => state === 'ended'), 5_000, 'main to stop every captured track directly');
+    expect(await a.captureStates(), 'main stopped every captured track directly').toEqual(['ended']);
+    await eventually(async () => (await a.facts()).publications.every((p) => !p.local), 5_000, 'the direct stop to unpublish every local source');
+    await sleep(500);
+    expect(await a.sentFrames(), 'screen video or audio sent after Leave').toEqual(atLeave);
+    releaseRemoval();
+    await ending;
+    expect(a.ends).toEqual(['leave']);
+  });
+
   it("the page's own end removes p<A>.screen and never p<A>; the person's Leave ends the room", async () => {
     const a = desk(owner({ name: 'desk-a', who: world.a }));
     await a.owner.join();
@@ -705,23 +761,46 @@ describe('the desktop screen companion with the real helper, conchd, LiveKit and
     await startShare(a);
     expect(a.grants).toHaveLength(2);
     await eventually(async () => (await listed(idOf(world.a, '.screen'))) !== null, 20_000, 'p<A>.screen to be listed again');
-    const ended = a.companion.end('leave');
-    await a.owner.service.leave();
-    await ended;
-    await eventually(async () => (await listed(idOf(world.a, '.screen'))) === null, 10_000, 'p<A>.screen to be removed by Leave');
-    await eventually(async () => (await a.facts()).phase === 'stopped' || (await a.facts()).phase === 'idle', 10_000, "the companion's room to be left");
-    expect((await a.facts()).roomState, "the companion's room disconnected").toBe('disconnected');
-    expect(a.ends).toContain('leave');
-    // #1685: a lost Leave can leave a roughly 21 s ghost. Keep the shorter
-    // polling window and include the helper's redacted diagnostics on failure.
-    const pollStarted = Date.now();
-    const gone = await absentSoon(world.a);
-    const waited = Date.now() - pollStarted;
-    if (!gone) {
-      note(`p<A> still listed after ${String(waited)} ms of polling. Helper stderr was ${JSON.stringify(a.owner.sup.diagnostics())}`);
+    const leaveStarted = Date.now();
+    let stepStarted = leaveStarted;
+    let step = 'the helper to leave';
+    const completedMs: Record<string, number> = {};
+    const completed = (name: string): void => {
+      completedMs[name] = Date.now() - stepStarted;
+      stepStarted = Date.now();
+    };
+    try {
+      const ended = a.companion.end('leave');
+      await a.owner.service.leave();
+      completed('helperLeave');
+      step = 'the companion end to finish';
+      await ended;
+      completed('companionEnd');
+      step = 'p<A>.screen to be removed by Leave';
+      await eventually(async () => (await listed(idOf(world.a, '.screen'))) === null, 10_000, 'p<A>.screen to be removed by Leave');
+      completed('screenRemoval');
+      step = "the companion's room to be left";
+      await eventually(async () => (await a.facts()).phase === 'stopped' || (await a.facts()).phase === 'idle', 10_000, "the companion's room to be left");
+      completed('companionRoomLeave');
+      step = 'the companion disconnected assertions';
+      expect((await a.facts()).roomState, "the companion's room disconnected").toBe('disconnected');
+      expect(a.ends).toContain('leave');
+      completed('companionAssertions');
+      // #1685: a lost Leave can leave a roughly 21 s ghost. Keep the shorter
+      // polling window and keep the helper's diagnostics out of failures.
+      step = 'polling for p<A> to be gone';
+      const pollStarted = Date.now();
+      const gone = await absentSoon(world.a);
+      const waited = Date.now() - pollStarted;
+      if (!gone) {
+        note(`p<A> still listed after ${String(waited)} ms of polling`);
+      }
+      expect(gone, 'p<A> is gone from LiveKit after the person’s Leave').toBe(true);
+      note(`polling for p<A> to be gone took ${String(waited)} ms`);
+    } catch (error) {
+      note(`Leave failed during ${step}: ${JSON.stringify({ elapsedMs: Date.now() - leaveStarted, stepMs: Date.now() - stepStarted, completedMs })}`);
+      throw error;
     }
-    expect(gone, 'p<A> went with the helper').toBe(true);
-    note(`polling for p<A> to be gone took ${String(waited)} ms`);
   });
 
   it('the helper killed by its pid ends the companion, removed within the poller grace', async () => {

@@ -8,6 +8,7 @@
 // clipboard or the Notification API, and nothing but browser/credentials.ts
 // touches the credential's storage.
 import type { ComponentType, ReactNode } from 'react';
+import type { PrivateCallOptions } from '../calls/PrivateCallControls';
 import type { AudioSink } from '../sounds';
 import type { VoiceControlTalkMode } from '../schema/generated';
 import type { Call, OperationId } from './operations';
@@ -22,6 +23,8 @@ import type {
   SaveOutcome,
   ShareSoundChoice,
   ShareSoundChooseResult,
+  ShareSoundSource,
+  ShareSoundSourceResult,
   ShareSoundStartResult,
   VoiceCommandResult,
   VoiceDiagnostic,
@@ -201,6 +204,8 @@ export interface NativeCompanion {
   // leave, helper loss, renewal, lock, suspend, sign-out, crash. Returns the
   // function that stops listening.
   onEnd(listener: (event: CompanionEvent) => void): () => void;
+  // Main's argument-free command to stop capture before its end event.
+  onStopCapture(listener: () => void): () => void;
 }
 
 // The Linux screen share's sound (issue #1854), over the bridge's five
@@ -217,6 +222,10 @@ export interface NativeShareSound {
   choose(choice: ShareSoundChoice): Promise<ShareSoundChooseResult>;
   // The share-sound mute: apart from the microphone's mute and deafen.
   mute(muted: boolean): Promise<VoiceCommandResult>;
+  // The person's choice of what the live share's sound is (issue #2557): an
+  // application the helper listed, or the whole computer but the call. Absent
+  // with an older desktop, whose bridge has no such call: no chooser then.
+  source?(source: ShareSoundSource): Promise<ShareSoundSourceResult>;
   // The share ended in the page; names the share main gave.
   end(share: number): Promise<boolean>;
   // The share ended in the page, whether or not it had a sound: main forgets
@@ -273,7 +282,9 @@ export interface Platform {
   // place's storage status (issue #2077), where the place keeps sign-ins
   // itself: the desktop shell. The browser has none; its sign-in follows the
   // browser's own storage, and its password manager.
-  readonly SignInKeep?: ComponentType;
+  readonly SignInKeep?: ComponentType<{ readonly operator?: boolean; readonly checking?: boolean }>;
+  readonly signInCompletion?: () => Promise<string | undefined>;
+  readonly privateCallMedia?: Pick<PrivateCallOptions, 'media' | 'MediaControls'>;
   readonly http: HttpTransport;
   readonly sockets: SocketTransport;
   readonly credentials: CredentialStore;

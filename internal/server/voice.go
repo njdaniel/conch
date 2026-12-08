@@ -190,7 +190,7 @@ func (s *Server) voicePresenceChannel(w http.ResponseWriter, r *http.Request, na
 		return store.Channel{}, store.Principal{}, false
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "voice: find channel failed", "error", err)
+		logStoreErr(ctx, "voice: find channel failed", err)
 		writeInternalError(w)
 		return store.Channel{}, store.Principal{}, false
 	}

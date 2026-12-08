@@ -133,7 +133,7 @@ test.describe('@smoke screen share permission and pixels with LiveKit', () => {
 
   // watch presses Watch on the sharer's tile and waits for it to show.
   async function watch(p: Someone): Promise<void> {
-    await p.page.getByRole('button', { name: 'Watch' }).click({ timeout: 30_000 });
+    await p.page.getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
     await expect(shareView(p.page)).toContainText('alice · LIVE');
   }
 

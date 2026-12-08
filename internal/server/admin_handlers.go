@@ -88,6 +88,32 @@ func (s *Server) adminDoorCaller(ctx context.Context, p store.Principal, subject
 	return c, nil
 }
 
+// adminCredentialAuthority refuses an agent's credential that stands on an
+// issuer who no longer holds the agent's grant (issue #2286): act_as_members
+// never reaches past the operator's own permissions. It is asked after the
+// door's permission check, so a widening that commits between the two reads
+// cannot let one action run on a credential it just revoked. A request with
+// no credential fails closed.
+func (s *Server) adminCredentialAuthority(ctx context.Context, c adminCaller, subject string) *adminRefusal {
+	if !c.agent {
+		return nil
+	}
+	credID, hasCred := credentialIDFrom(ctx)
+	ok := false
+	if hasCred {
+		var err error
+		if ok, err = s.store.CredentialMayUseAgentGrant(ctx, credID, c.p.ID); err != nil {
+			slog.ErrorContext(ctx, "admin door: credential authority check failed", "principal", c.p.ID, "error", err)
+			return doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
+		}
+	}
+	if !ok {
+		s.auditAgentDenial(ctx, c.p.ID, subject, schema.CapabilityAdminAct, 0, "credential_issuer_lacks_grant")
+		return doorRefuse(http.StatusForbidden, errForbidden.Code, errForbidden.Message)
+	}
+	return nil
+}
+
 // spend charges the agent's admin.act budget, last, after every check passed.
 func (s *Server) adminSpend(ctx context.Context, c adminCaller, subject string) *adminRefusal {
 	if !c.agent {
@@ -103,11 +129,14 @@ func (s *Server) adminSpend(ctx context.Context, c adminCaller, subject string) 
 // gated reports whether entry raises an approval for c: an agent's gated
 // action, by the catalog's default or its manifest's require_approval.
 // A human at the door is an operator acting for themself: nothing is gated.
-func (c adminCaller) gated(entry adminCatalogEntry) bool {
+//
+// The catalog's default gate is per request for a brake action: applying a
+// brake runs direct, lifting one is gated (issue #2307).
+func (c adminCaller) gated(entry adminCatalogEntry, body json.RawMessage) bool {
 	if !c.agent {
 		return false
 	}
-	return entry.gate == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
+	return entry.gateFor(body) == schema.AdminGateApproval || slices.Contains(c.admin.RequireApproval, entry.action)
 }
 
 // auditDoor writes one row of the door's trail; a failure is logged, not
@@ -148,7 +177,11 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	// grant is authority. Refused before anything is built, so a refused
 	// action costs nothing and raises nothing (design §3.4 point 3).
 	dctx := store.WithAdminDispatch(ctx)
-	allowed, err := s.can(dctx, p, entry.permission)
+	required := entry.operatorPermission()
+	if c.agent {
+		required = entry.permission
+	}
+	allowed, err := s.can(dctx, p, required)
 	if err != nil {
 		slog.ErrorContext(ctx, "admin door: permission check failed", "principal", p.ID, "error", err)
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
@@ -158,9 +191,9 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 		// an owner may grant it (design §3.6). A member is never told of an
 		// operator permission (ADR-014 design §7.4): it gets the answer an
 		// operator route gives it.
-		named := refusedPermission(p, entry.permission)
+		named := refusedPermission(p, required)
 		if c.agent {
-			named = entry.permission
+			named = required
 		}
 		if named == "" {
 			r := doorRefuse(http.StatusForbidden, "forbidden", "operator role required")
@@ -174,6 +207,9 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 		r.audit = schema.ErrorCodePermissionDenied + " permission=" + string(named)
 		s.auditDenied(ctx, p, subject, r.audit)
 		return schema.AdminActionResultV1{}, 0, r
+	}
+	if refusal := s.adminCredentialAuthority(ctx, c, subject); refusal != nil {
+		return schema.AdminActionResultV1{}, 0, refusal
 	}
 	built, refusal := s.buildAdminRequest(dctx, c, entry, req.Target, req.Params)
 	if refusal != nil {
@@ -189,7 +225,7 @@ func (s *Server) submitAdminAction(ctx context.Context, p store.Principal, req s
 	if refusal := s.adminSpend(ctx, c, subject); refusal != nil {
 		return schema.AdminActionResultV1{}, 0, refusal
 	}
-	if c.gated(entry) {
+	if c.gated(entry, built.req.body) {
 		return s.requestAdminAction(ctx, c, entry, built, req.Reason, via)
 	}
 	out, err := s.dispatch(ctx, entry, 0, built.req)
@@ -234,7 +270,11 @@ func (s *Server) buildAdminRequest(ctx context.Context, c adminCaller, entry adm
 		return builtAdminRequest{}, doorRefuse(http.StatusBadRequest, "invalid_request", fmt.Sprintf("%s takes a target of kind %s", entry.action, entry.target))
 	}
 	var b builtAdminRequest
-	if target != nil {
+	if target != nil && target.Kind == schema.AdminTargetRecoveryRequest {
+		// The approval may name the immutable request ID. Its existence and
+		// member identity belong to the protected queue.
+		b.target = &schema.AdminTargetV1{Kind: target.Kind, ID: target.ID}
+	} else if target != nil {
 		name, err := s.store.AdminTargetName(ctx, *target)
 		if errors.Is(err, store.ErrNotFound) {
 			code := adminNotFoundCodes[target.Kind]
@@ -340,6 +380,7 @@ func (s *Server) requestAdminAction(ctx context.Context, c adminCaller, entry ad
 		Deadline:   now.Add(ttl),
 		Quorum:     quorum,
 		Escalation: c.admin.EscalationTarget,
+		Origin:     store.PostingAuthenticated,
 		AdminAction: &store.AdminActionRequest{
 			Action:     action,
 			MaxPending: maxPending,
@@ -356,6 +397,8 @@ func (s *Server) requestAdminAction(ctx context.Context, c adminCaller, entry ad
 			fmt.Sprintf("%d admin actions already await a decision; one must resolve first", maxPending))
 	case errors.Is(err, store.ErrChannelArchived):
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusConflict, "channel_archived", "the approval channel is archived")
+	case errors.Is(err, store.ErrNotChannelMember), errors.Is(err, store.ErrChannelAnnouncementOnly):
+		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusForbidden, errChannelAnnouncementOnly.Code, errChannelAnnouncementOnly.Message)
 	case errors.Is(err, approvals.ErrInvalid):
 		return schema.AdminActionResultV1{}, 0, doorRefuse(http.StatusBadRequest, "invalid_request", err.Error())
 	case err != nil:
@@ -442,7 +485,11 @@ func adminApprovalBody(agent store.Principal, action schema.AdminAction, b built
 	if reason != "" {
 		fmt.Fprintf(&sb, "The agent's stated reason: %q\n", reason)
 	}
-	fmt.Fprintf(&sb, "If approved, conchd runs exactly this action once, as agent #%d, within %s of the decision. Nothing else runs.", agent.ID, window)
+	if action == schema.AdminActionIssueRecoveryResetLink {
+		fmt.Fprintf(&sb, "If approved, the agent has %s to request the handoff. An operator with recent authentication must then issue and deliver the reset link.", window)
+	} else {
+		fmt.Fprintf(&sb, "If approved, conchd runs exactly this action once, as agent #%d, within %s of the decision. Nothing else runs.", agent.ID, window)
+	}
 	return sb.String()
 }
 
@@ -457,6 +504,10 @@ func (s *Server) runApprovedAction(ctx context.Context, p store.Principal, appro
 	if !c.agent {
 		// Only the agent that requested a gated action runs it.
 		return schema.AdminActionResultV1{}, 0, notFound
+	}
+	// Before the claim, so a refused credential does not burn the approval.
+	if refusal := s.adminCredentialAuthority(ctx, c, subject); refusal != nil {
+		return schema.AdminActionResultV1{}, 0, refusal
 	}
 	subjectApproval := fmt.Sprintf("approval:%d", approvalID)
 	action, err := s.store.ClaimAdminAction(ctx, approvalID, p.ID, s.runWindow(c), s.now())
@@ -545,18 +596,22 @@ func (s *Server) adminCatalogFor(ctx context.Context, p store.Principal, subject
 	out := schema.AdminCatalogResponseV1{Actions: make([]schema.AdminCatalogEntryV1, 0, len(adminCatalog))}
 	holds := map[schema.Permission]bool{}
 	for _, e := range adminCatalog {
-		held, asked := holds[e.permission]
+		required := e.operatorPermission()
+		if c.agent {
+			required = e.permission
+		}
+		held, asked := holds[required]
 		if !asked {
 			var err error
-			if held, err = s.can(dctx, p, e.permission); err != nil {
+			if held, err = s.can(dctx, p, required); err != nil {
 				slog.ErrorContext(ctx, "admin door: permission check failed", "error", err)
 				return schema.AdminCatalogResponseV1{}, doorRefuse(http.StatusInternalServerError, errInternal.Code, errInternal.Message)
 			}
-			holds[e.permission] = held
+			holds[required] = held
 		}
 		out.Actions = append(out.Actions, schema.AdminCatalogEntryV1{
-			Action: e.action, Route: e.pattern, Permission: e.permission, Gate: e.gate,
-			Held: held, Gated: e.gate == schema.AdminGateApproval || c.gated(e),
+			Action: e.action, Route: e.pattern, Permission: required, Gate: e.listedGate(),
+			Held: held, Gated: e.listedGate() == schema.AdminGateApproval || c.gated(e, nil),
 		})
 	}
 	if c.agent {
@@ -622,7 +677,7 @@ func (s *Server) handleSubmitAdminAction(w http.ResponseWriter, r *http.Request)
 		writeAdminRefusal(w, refusal)
 		return
 	}
-	writeJSON(w, status, out)
+	writeSecretJSON(w, status, out)
 }
 
 func (s *Server) handleRunAdminAction(w http.ResponseWriter, r *http.Request) {
@@ -640,7 +695,7 @@ func (s *Server) handleRunAdminAction(w http.ResponseWriter, r *http.Request) {
 		writeAdminRefusal(w, refusal)
 		return
 	}
-	writeJSON(w, status, out)
+	writeSecretJSON(w, status, out)
 }
 
 // The three MCP tools (issue #1331, design §3.6) are fronts on the same core

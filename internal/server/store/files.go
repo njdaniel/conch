@@ -25,6 +25,11 @@ const (
 	// message, for each file the message attaches. Its subject is "file:<id>"
 	// and the detail names the message.
 	AuditFileAttached = "file_attached"
+	// AuditFileExpired is written, in the transaction that deletes a pending
+	// upload, for every expired file. A channel file's subject is "file:<id>";
+	// a DM file's is "dm_file:<conversation>:<id>". The detail names the
+	// channel or conversation, the size and the hash, never the filename.
+	AuditFileExpired = "file_expired"
 )
 
 // ErrFileAttachment is returned by the message inserts when a message's
@@ -54,12 +59,22 @@ type File struct {
 // NewFile is a file to record. The caller has already written the bytes to
 // disk and computed Size and SHA256 from them.
 type NewFile struct {
+	Origin     PostingOrigin
 	ChannelID  int64
 	UploaderID int64
 	Filename   string
 	MediaType  string
 	Size       int64
 	SHA256     string
+	// Quota, when set, refuses the upload (ErrUploadQuota) that would leave
+	// the uploader holding more pending uploads or total bytes than it allows
+	// (#2292, #2323). Left zero for an upload a message brings with it when no
+	// total cap applies; its pending caps do not, since it is never pending.
+	Quota UploadQuota
+	// Place, when set, puts the staged bytes under their hash. InsertFile
+	// runs it last, inside the transaction, after every check, so a refused
+	// upload places none; an error from it rolls the row back.
+	Place func() error
 }
 
 // fileColumns is the column list scanFile reads.
@@ -85,7 +100,13 @@ func (s *Store) InsertFile(ctx context.Context, n NewFile) (File, error) {
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		var err error
 		id, err = insertFileTx(ctx, tx, n, now)
-		return err
+		if err != nil {
+			return err
+		}
+		if n.Place != nil {
+			return n.Place()
+		}
+		return nil
 	})
 	if err != nil {
 		return File{}, err
@@ -107,7 +128,10 @@ func insertFileTx(ctx context.Context, tx execer, n NewFile, now time.Time) (int
 		return 0, ErrNotChannelMember
 	}
 	// The archived guard of an upload (issue #844).
-	if err := channelNotArchivedTx(ctx, tx, n.ChannelID); err != nil {
+	if err := channelPostingTx(ctx, tx, n.ChannelID, n.UploaderID, n.Origin); err != nil {
+		return 0, err
+	}
+	if err := checkUploadQuotaTx(ctx, tx, n.UploaderID, n.Size, n.Quota); err != nil {
 		return 0, err
 	}
 	res, err := tx.ExecContext(ctx,
@@ -156,17 +180,20 @@ var errUploadsWithPayload = errors.New("store: a post with uploads carries no pa
 // follows in the same transaction. With no uploads it returns payload as it
 // was given.
 func recordUploadsTx(
-	ctx context.Context, tx execer, channelID, authorID int64, u *MessageUploads, payload *schema.Payload, now time.Time,
+	ctx context.Context, tx execer, channelID, authorID int64, u *MessageUploads, payload *schema.Payload, now time.Time, origin PostingOrigin,
 ) (*schema.Payload, error) {
 	if u == nil {
 		return payload, nil
+	}
+	if err := channelPostingTx(ctx, tx, channelID, authorID, origin); err != nil {
+		return nil, err
 	}
 	if payload != nil {
 		return nil, errUploadsWithPayload
 	}
 	att := schema.FileAttachmentV1{FileIDs: make([]int64, 0, len(u.Files))}
 	for _, n := range u.Files {
-		n.ChannelID, n.UploaderID = channelID, authorID
+		n.ChannelID, n.UploaderID, n.Origin = channelID, authorID, origin
 		id, err := insertFileTx(ctx, tx, n, now)
 		if err != nil {
 			return nil, err
@@ -194,17 +221,17 @@ func (u *MessageUploads) place() error {
 // InsertMessageWithUploads is InsertMessageV1 for a channel-wide message that
 // brings its files with it: the file rows, the message that attaches them and
 // every audit event are one transaction (see MessageUploads).
-func (s *Store) InsertMessageWithUploads(ctx context.Context, channelID, authorID int64, body string, uploads *MessageUploads) (Message, error) {
+func (s *Store) InsertMessageWithUploads(ctx context.Context, channelID, authorID int64, body string, uploads *MessageUploads, origin ...PostingOrigin) (Message, error) {
 	now := time.Now().Truncate(time.Millisecond)
 	var id int64
 	var payload *schema.Payload
 	var guest *schema.GuestAttributionV1
 	err := s.withImmediateTx(ctx, func(tx execer) error {
 		var err error
-		if payload, err = recordUploadsTx(ctx, tx, channelID, authorID, uploads, nil, now); err != nil {
+		if payload, err = recordUploadsTx(ctx, tx, channelID, authorID, uploads, nil, now, postingOrigin(origin)); err != nil {
 			return err
 		}
-		if id, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, payload, 0, now); err != nil {
+		if id, err = insertChannelWideTx(ctx, tx, channelID, authorID, body, payload, 0, now, origin...); err != nil {
 			return err
 		}
 		if guest, err = guestAuthorTx(ctx, tx, id); err != nil {

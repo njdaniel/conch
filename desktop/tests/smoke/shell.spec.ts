@@ -69,12 +69,12 @@ test.describe('the packaged shell', () => {
     expect(await page.evaluate('[typeof conchDesktop, Object.keys(conchDesktop).sort(), Object.values(conchDesktop).every((v) => typeof v === "function")]')).toEqual([
       'object',
       [
-        'createAccount', 'joinAsGuest', 'keepCredential', 'redeemInvite', 'redeemInviteAsGuest', 'redeemSetupToken', 'redeemSignInLink', 'request', 'restore', 'resetPassword',
+        'createAccount', 'issueRecoveryResetLink', 'joinAsGuest', 'keepCredential', 'redeemInvite', 'redeemInviteAsGuest', 'redeemSetupToken', 'redeemSignInLink', 'request', 'restore', 'resetPassword', 'redeemRecoveryCode', 'generateRecoveryCodes',
         'serverAddress', 'signInWithCode', 'signInWithCredential', 'signInWithPassword', 'signOut', 'replaceCredential', 'createMemberLink', 'createSignInLink', 'totpEnroll', 'createPrincipalSignInLink', 'createPrincipalCredential', 'createHook', 'subscribe', 'uploadFile', 'downloadFile', 'saveFile',
-        'profiles', 'profileAdd', 'profileRename', 'profileRemove', 'profileSwitch', 'storageRetry', 'profileKeep', 'profilesRecover',
+        'profiles', 'profileAdd', 'profileRename', 'profileRemove', 'profileSwitch', 'storageRetry', 'keyringQuit', 'profileKeep', 'profilesRecover',
         // The voice family (#1374): state, commands and its event, and no press,
         // release or transmit function.
-        'voiceState', 'voiceJoin', 'voiceLeave', 'voiceRetry', 'voiceSetMute', 'voiceSetDeafen', 'voiceSetDevices', 'voiceSetTalkMode', 'onVoiceState',
+        'voiceState', 'voiceJoin', 'privateCall', 'voiceLeave', 'voiceRetry', 'voiceSetMute', 'voiceSetDeafen', 'voiceSetDevices', 'voiceSetTalkMode', 'onVoiceState',
         // One-shot helper runs (#1378).
         'voiceDevices', 'voiceSaveDevice',
         // Talk-key setup (#1381).
@@ -88,10 +88,15 @@ test.describe('the packaged shell', () => {
         // The screen companion (#1579): its grant, its end and its event; and
         // the share allowance's arming (#1580).
         'companionGrant', 'companionEnd', 'shareArm', 'onCompanion',
-        // The share's sound on Linux (#1854). Named here whatever the switch
-        // says: main refuses each with 'disabled', before taking any act,
-        // unless CONCH_LINUX_SHARE_AUDIO=1 gave the family a handler.
-        'shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundEnd', 'shareSoundShareEnded',
+        // Main's argument-free order to stop the screen capture at Leave
+        // (#2452): a listener the page registers, never a call it makes.
+        'onCompanionStopCapture',
+        // The share's sound on Linux (#1854), and the choice of what it is
+        // (#2557). Named here whatever the switch says: main refuses each with
+        // 'disabled', before taking any act, outside Linux or when
+        // CONCH_LINUX_SHARE_AUDIO=0 left the family without a handler (on
+        // Linux it is on by default, #2554).
+        'shareSoundStart', 'shareSoundChoose', 'shareSoundMute', 'shareSoundSource', 'shareSoundEnd', 'shareSoundShareEnded',
         // The installed files replaced under the running app (#1600).
         'updateState', 'updateRestart', 'onUpdateState',
         // A fixed, redacted voice or share diagnostic for the main log (#2055).

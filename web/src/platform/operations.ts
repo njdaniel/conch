@@ -15,6 +15,7 @@ import {
   listDMConversationsResponseV1,
   listDMMessagesResponseV1,
   listPrivateCallsResponseV1,
+  listRecoveryRequestsResponseV1,
   openDMRequestV1,
   openDMResponseV1,
   postDMMessageRequestV1,
@@ -22,6 +23,14 @@ import {
   privateCallActionRequestV1,
   privateCallConflictV1,
   privateCallResponseV1,
+  privateCallSessionV1,
+  putRecoveryInstructionsRequestV1,
+  recoveryCodeSetV1,
+  recoveryCodeStatusV1,
+  redeemRecoveryCodeRequestV1,
+  recoveryInstructionsV1,
+  requestPasswordRecoveryResponseV1,
+  requestPasswordRecoveryV1,
   revokeIssuedResponseV1,
   searchDMMessagesResponseV1,
   setDMStateRequestV1,
@@ -77,6 +86,7 @@ import {
   createSignInLinkRequestV1,
   hidePrincipalResponseV1,
   invitePermissionRequestV1,
+  listPrincipalsResponseV1,
   roleChangeRequestV1,
   roleChangeResponseV1,
   voicePermissionRequestV1,
@@ -206,7 +216,7 @@ export interface Operation {
   // and never returns to the renderer. The exception is a secret made for
   // someone or something else (issue #1768: createMemberLink, createSignInLink,
   // totpEnroll, createPrincipalSignInLink, createPrincipalCredential,
-  // createHook): the person has to see and copy it, so main's one bridge
+  // createHook, issueRecoveryResetLink): the person has to see and copy it, so main's one bridge
   // function for the operation returns it once, in that call's result. The
   // operation stays renderer: false, so the generic request still refuses it.
   readonly credentials?: readonly string[];
@@ -252,6 +262,8 @@ const presenceReply: Validator<never> = check((value: unknown, path?: string) =>
   return asV3.length === 0 ? asV3 : fromServer(voicePresenceV2)(value, path);
 });
 
+// Both renderers use the same signaling operations. The desktop helper gets
+// its media session separately, under main's person-feed selection check.
 const privateCallAction = {
   request: check(privateCallActionRequestV1),
   response: reply(privateCallResponseV1),
@@ -294,6 +306,31 @@ export const operations = {
     credentials: token,
   }),
   resetPassword: op('POST', '/v1/password/reset', 'none', { request: check(resetPasswordRequestV1), response: reply(passwordUpdatedResponseV1), renderer: false, credentials: token }),
+  recoveryCodeStatus: op('GET', '/v1/password/recovery/codes', 'bearer', { response: reply(recoveryCodeStatusV1) }),
+  generateRecoveryCodes: op('POST', '/v1/password/recovery/codes', 'bearer', {
+    response: reply(recoveryCodeSetV1),
+    renderer: false,
+    credentials: ['codes'],
+  }),
+  redeemRecoveryCode: op('POST', '/v1/password/recovery/codes/redeem', 'none', {
+    request: check(redeemRecoveryCodeRequestV1),
+    response: reply(passwordUpdatedResponseV1),
+    renderer: false,
+    credentials: token,
+  }),
+  recoveryInstructions: op('GET', '/v1/password/recovery/instructions', 'none', { response: reply(recoveryInstructionsV1) }),
+  requestPasswordRecovery: op('POST', '/v1/password/recovery/requests', 'none', {
+    request: check(requestPasswordRecoveryV1),
+    response: reply(requestPasswordRecoveryResponseV1),
+  }),
+  listRecoveryRequests: op('GET', '/v1/password/recovery/requests', 'bearer', { response: reply(listRecoveryRequestsResponseV1) }),
+  issueRecoveryResetLink: op('POST', '/v1/password/recovery/requests/{id}/issue', 'bearer', {
+    response: reply(createSignInLinkResponseV1),
+    renderer: false,
+    credentials: ['code'],
+  }),
+  dismissRecoveryRequest: op('DELETE', '/v1/password/recovery/requests/{id}', 'bearer'),
+  putRecoveryInstructions: op('PUT', '/v1/password/recovery/instructions', 'bearer', { request: check(putRecoveryInstructionsRequestV1) }),
   setupRedeem: op('POST', '/v1/setup/redeem', 'none', { request: check(redeemSetupTokenRequestV1), response: reply(redeemSetupTokenResponseV1), renderer: false, credentials: token }),
   // The authenticator's seed and its otpauth URI: a second factor in the clear.
   totpEnroll: op('POST', '/v1/totp/enroll', 'bearer', { response: reply(totpEnrollmentV1), renderer: false, credentials: ['secret', 'uri'] }),
@@ -406,6 +443,7 @@ export const operations = {
   joinChannel: op('POST', '/v1/channels/{channel}/join', 'bearer', { response: reply(joinChannelResponseV1) }),
   leaveChannel: op('POST', '/v1/channels/{channel}/leave', 'bearer'),
   directoryMembers: op('GET', '/v1/directory/members', 'bearer', { response: reply(serverMembersResponseV1), previewable: true }),
+  listAdminPrincipals: op('GET', '/v1/principals', 'bearer', { response: reply(listPrincipalsResponseV1) }),
   renameChannel: op('PUT', '/v1/channels/{id}/name', 'bearer', { request: check(renameChannelRequestV1), response: reply(renameChannelResponseV1) }),
   setChannelTopic: op('PUT', '/v1/channels/{id}/topic', 'bearer', { request: check(setChannelTopicRequestV1), response: reply(setChannelTopicResponseV1) }),
   channelSettings: op('PUT', '/v1/channels/{id}/settings', 'bearer', { request: check(channelSettingsRequestV1), response: reply(channelSettingsResponseV1) }),
@@ -474,9 +512,9 @@ export const operations = {
   markDmRead: op('PUT', '/v1/dms/{conversation}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(dmReadStateV1) }),
   setDmState: op('PUT', '/v1/dms/{conversation}/state', 'bearer', { request: check(setDMStateRequestV1), response: reply(dmConversationV1) }),
   searchDmMessages: op('GET', '/v1/dms/{conversation}/search', 'bearer', { awaitingServer: true, response: reply(searchDMMessagesResponseV1) }),
-  uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
-  dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { awaitingServer: true, response: reply(dmFileV1) }),
-  dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer', { awaitingServer: true }),
+  uploadDmFile: op('POST', '/v1/dms/{conversation}/files', 'bearer', { response: reply(dmFileV1) }),
+  dmFileMeta: op('GET', '/v1/dms/{conversation}/files/{file}', 'bearer', { response: reply(dmFileV1) }),
+  dmFileBytes: op('GET', '/v1/dms/{conversation}/files/{file}/content', 'bearer'),
 
   invitePrivateCall: op('POST', '/v1/dms/{conversation}/calls', 'bearer', { request: check(invitePrivateCallRequestV1), response: reply(privateCallResponseV1) }),
   listPrivateCalls: op('GET', '/v1/dms/{conversation}/calls', 'bearer', { response: reply(listPrivateCallsResponseV1) }),
@@ -484,6 +522,11 @@ export const operations = {
   declinePrivateCall: op('POST', '/v1/calls/{call}/decline', 'bearer', privateCallAction),
   cancelPrivateCall: op('POST', '/v1/calls/{call}/cancel', 'bearer', privateCallAction),
   hangupPrivateCall: op('POST', '/v1/calls/{call}/hangup', 'bearer', privateCallAction),
+  privateCallSession: op('POST', '/v1/calls/{call}/session', 'bearer', {
+    // The grant names the room and carries its token: both are credentials,
+    // so the desktop renderer can never fetch a call grant through the bridge.
+    response: reply(privateCallSessionV1), renderer: false, credentials: ['token', 'room'],
+  }),
 
   // Live feeds. A ticket is a single-use credential for one socket: main asks
   // for it and opens the socket itself, so the renderer never holds one.
@@ -579,6 +622,38 @@ export function queryOf(values: Readonly<Record<string, string>>): string {
 // component (a space is %20).
 export function fileQuery(name: string): string {
   return `filename=${encodeURIComponent(name)}`;
+}
+
+// fileNameHeader carries an upload's file name to conchd. A name in the query
+// string is written into a reverse proxy's access log with the rest of the
+// request line (#2292); a header is not. conchd still reads the query, for
+// clients older than this one.
+export const fileNameHeader = 'X-Conch-Filename';
+
+// fileNameHeaderValue is a file name as the header takes it: a URI component,
+// so a name with any character, a space or a non-ASCII one included, travels
+// as ASCII and conchd decodes it back.
+export function fileNameHeaderValue(name: string): string {
+  return encodeURIComponent(name);
+}
+
+// withFileNameHeader splits an upload call into the call to send, with the
+// file name taken out of its query, and the header that carries the name
+// instead. A call whose query names no file is returned as it is, with no
+// header; the server refuses it.
+export function withFileNameHeader(c: Call): { readonly call: Call; readonly headers: Readonly<Record<string, string>> } {
+  const query = new URLSearchParams(c.query ?? '');
+  const name = query.get('filename');
+  if (name === null) return { call: c, headers: {} };
+  query.delete('filename');
+  const rest = query.toString();
+  const sent: Call = {
+    op: c.op,
+    ...(c.params === undefined ? {} : { params: c.params }),
+    ...(rest === '' ? {} : { query: rest }),
+    ...(c.previewAs === undefined ? {} : { previewAs: c.previewAs }),
+  };
+  return { call: sent, headers: { [fileNameHeader]: fileNameHeaderValue(name) } };
 }
 
 // pathOf is the request target of a call: the path template with each {name}

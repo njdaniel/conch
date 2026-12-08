@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -169,27 +170,67 @@ func (k kitHost) Log(what, path string) {
 	k.h.mu.Unlock()
 }
 
-// scanLogs checks that no credential, ticket or token of the run is in a log
-// the run kept: conchd's and lk's.
+// Match the wire forms as well as the registered values, so the scan also
+// catches an unregistered value such as a guessed recovery code.
+// Check the specific prefixes before the shorter bearer form.
+var logSecretPatterns = []struct {
+	label   string
+	pattern *regexp.Regexp
+}{
+	{"a recovery code", logSecretPattern(schema.RecoveryCodePrefix, schema.RecoveryCodeBytes)},
+	{"a sign-in or reset link secret", logSecretPattern(schema.SignInLinkCodePrefix, schema.SignInLinkCodeRandomBytes)},
+	{"a setup token", logSecretPattern(schema.SetupTokenPrefix, schema.SetupTokenRandomBytes)},
+	{"a WebSocket ticket", logSecretPattern(schema.WSTicketPrefix, schema.WSTicketRandomBytes)},
+	{"an invite code", logSecretPattern(schema.InviteCodePrefix, schema.InviteCodeRandomBytes)},
+	{"a pending login challenge", logSecretPattern(schema.PendingLoginPrefix, schema.PendingLoginRandomBytes)},
+	{"a bearer token", logSecretPattern(schema.CredentialTokenPrefix, schema.CredentialTokenRandomBytes)},
+}
+
+func logSecretPattern(prefix string, payloadBytes int) *regexp.Regexp {
+	// Match the fixed-length base64url payload with zero unused bits in its
+	// final character. Text can touch either end, as in value%3D<token>_suffix.
+	// A longer identifier with a canonical token substring still counts as a leak.
+	// A fabricated probe value must end on a canonical character too (all of
+	// today's end in A or Q), or this scan cannot see it echoed.
+	lastChars := "A-Za-z0-9_-"
+	switch payloadBytes % 3 {
+	case 1: // 16-byte recovery codes leave four unused bits.
+		lastChars = "AQgw"
+	case 2: // 32-byte tokens leave two unused bits.
+		lastChars = "AEIMQUYcgkosw048"
+	}
+	return regexp.MustCompile(fmt.Sprintf(`%s[A-Za-z0-9_-]{%d}[%s]`, regexp.QuoteMeta(prefix), base64.RawURLEncoding.EncodedLen(payloadBytes)-1, lastChars))
+}
+
+// scanLogs checks that no credential, ticket, token, recovery code or reset
+// link secret of the run is in a log the run kept: conchd's and lk's.
 func (h *harness) scanLogs() error {
 	h.mu.Lock()
 	logs := append([]namedFile(nil), h.logs...)
-	secrets := make(map[string]string, len(h.secrets))
-	for v, l := range h.secrets {
-		if !h.private[v] {
-			secrets[v] = l
-		}
-	}
 	h.mu.Unlock()
 	for _, l := range logs {
 		data, err := os.ReadFile(l.path) // #nosec G304 -- a path under this run's temp dir
 		if err != nil {
 			return fmt.Errorf("read %s: %w", l.what, err)
 		}
-		for v, label := range secrets {
-			if bytes.Contains(data, []byte(v)) {
-				return fmt.Errorf("secret leak: %s appears in %s", label, l.what)
-			}
+		if err := h.scanLog(l.what, data); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *harness) scanLog(what string, data []byte) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for v, label := range h.secrets {
+		if !h.private[v] && bytes.Contains(data, []byte(v)) {
+			return fmt.Errorf("secret leak: %s appears in %s", label, what)
+		}
+	}
+	for _, secret := range logSecretPatterns {
+		if secret.pattern.Match(data) {
+			return fmt.Errorf("secret leak: %s appears in %s", secret.label, what)
 		}
 	}
 	return nil
@@ -334,7 +375,7 @@ const trustedProxy = "127.0.0.1/32"
 
 // startConchd bootstraps an operator into a fresh data directory and serves
 // it, configured for srv when there is one.
-func (h *harness) startConchd(srv *lkit.Server) (*conchdProc, error) {
+func (h *harness) startConchd(srv *lkit.Server, envOverrides ...string) (*conchdProc, error) {
 	root, err := h.mkdir("conchd-")
 	if err != nil {
 		return nil, err
@@ -355,6 +396,7 @@ func (h *harness) startConchd(srv *lkit.Server) (*conchdProc, error) {
 	h.secret("the server's TOTP key", totpKey)
 	env := append(cleanEnv(), "HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, "config"), "XDG_DATA_HOME="+filepath.Join(home, "data"),
 		"CONCHD_TOTP_KEY="+totpKey)
+	env = append(env, envOverrides...)
 	boot := lkit.GroupCommand(stopCtx, h.conchd, "bootstrap-operator", "--data", dataDir, "--name", "isolation-operator")
 	boot.Env = env
 	out, err := boot.Output()
@@ -481,16 +523,24 @@ func serverMode(h schema.Health) string {
 // the operator would on the host, beside the running server, and returns
 // what it printed on stdout. Its stderr, which says what it did, is in the
 // error when it fails.
-func (p *conchdProc) hostCommand(h *harness, args ...string) (string, error) {
+func (p *conchdProc) hostCommand(h *harness, command string, flags ...string) (string, error) {
+	args := append([]string{"operator", command}, flags...)
 	cmd := lkit.GroupCommand(stopCtx, h.conchd, args...)
 	cmd.Env = p.env
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
+	token := strings.TrimSpace(string(out))
+	if err == nil {
+		h.secret("a setup token", token)
+	}
+	if leak := h.scanLog("conchd operator "+command+" stderr", stderr.Bytes()); leak != nil {
+		return "", leak
+	}
 	if err != nil {
 		return "", fmt.Errorf("conchd %s: %w: %s", strings.Join(args, " "), err, h.redact(lkit.Truncate(stderr.String(), 400)))
 	}
-	return strings.TrimSpace(string(out)), nil
+	return token, nil
 }
 
 func freeAddr() (string, error) {

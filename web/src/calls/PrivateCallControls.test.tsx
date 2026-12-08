@@ -479,7 +479,7 @@ describe('private call controls', () => {
 
     fireEvent.click(within(first.container).getByRole('button', { name: 'Join call' }));
     await waitFor(() => { expect(connect).toHaveBeenCalledTimes(1); });
-    expect(connect).toHaveBeenCalledWith(callee, expect.objectContaining({ call_id: accepted.call.id, revision: 2 }), expect.any(AbortSignal));
+    expect(connect).toHaveBeenCalledWith(callee, expect.objectContaining({ call_id: accepted.call.id, revision: 2 }), expect.any(AbortSignal), expect.any(Function));
     emit({ scope: callee, frame: active });
     const signal = connect.mock.calls[0]?.[2];
     expect(signal?.aborted).toBe(false);
@@ -1376,7 +1376,7 @@ describe('private call controls', () => {
       const { api, subscribers } = fakeAPI({ initialSnapshot: false });
       let controller!: PrivateCalls;
       const alert = () => undefined;
-      const media = { connect: async () => {} };
+      const media = { connect: () => Promise.resolve(undefined) };
       const callPage = (inDM: boolean) => (
         <PrivateCallProvider scope={scope} options={{ api, media, alert }} channelVoice={noVoice}>
           <ObserveCalls observe={(calls) => { controller = calls; }} />
@@ -1756,7 +1756,7 @@ ${JSON.stringify(examples, null, 2)}`)
   });
 
   it.each([
-    { revision: 3 },
+    { revision: 1 },
     { identity: 'p99' },
     { call_id: 'another-attempt' },
     { expires_at: '2000-01-01T00:00:00.000Z' },
@@ -1796,6 +1796,29 @@ ${JSON.stringify(examples, null, 2)}`)
     } else {
       expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
     }
+  });
+
+  // Private calls are voice only in v1: neither the banner nor the DM controls
+  // offer a camera or a screen share, at any stage of the call.
+  it('offers no camera or screen share control while ringing, joining or joined', async () => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
+    const getDisplayMedia = vi.fn();
+    const getUserMedia = vi.fn();
+    vi.stubGlobal('navigator', { mediaDevices: { getDisplayMedia, getUserMedia } });
+    render(controls(api, callee, { connect }));
+    const none = () => { expect(screen.queryByRole('button', { name: /camera|video|screen|share/i })).toBeNull(); };
+    emit({ scope: callee, frame: ringing });
+    none();
+    await act(() => { click('Answer'); return Promise.resolve(); });
+    emit({ scope: callee, frame: { ...active, call: accepted.call } });
+    none();
+    click('Join call');
+    await waitFor(() => { expect(connect).toHaveBeenCalledOnce(); });
+    none();
+    expect(getDisplayMedia).not.toHaveBeenCalled();
+    expect(getUserMedia).not.toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 
   it('recovers from denied capture and aborts joined audio when call access is lost', async () => {
@@ -1841,7 +1864,7 @@ ${JSON.stringify(examples, null, 2)}`)
     }
   });
 
-  it('never forwards a late grant after a revision advance or revoked entitlement', async () => {
+  it('never forwards a late grant after a terminal state or revoked entitlement', async () => {
     const { api, emit } = fakeAPI();
     const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
     const grant = deferred<ReturnType<typeof validGrant>>();
@@ -1851,18 +1874,53 @@ ${JSON.stringify(examples, null, 2)}`)
     await act(() => { click('Answer'); return Promise.resolve(); });
     emit({ scope: callee, frame: { ...active, call: accepted.call } });
     click('Join call');
-    emit({ scope: callee, frame: active });
-    expect(button('Join call').disabled).toBe(false);
+    const ended = history.calls[0];
+    if (ended === undefined) throw new Error('missing ended fixture');
+    emit({ scope: callee, frame: { ...active, call: { ...ended, role: 'callee', revision: 3 } } });
     expect(api.session.mock.calls[0]?.[2].aborted).toBe(true);
     await act(async () => { grant.resolve(validGrant()); await grant.promise; });
     expect(connect).not.toHaveBeenCalled();
 
+  });
+
+  it('never forwards a late grant after revoked entitlement', async () => {
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
+    render(controls(api, callee, { connect }));
+    emit({ scope: callee, frame: ringing });
+    await act(() => { click('Answer'); return Promise.resolve(); });
+    emit({ scope: callee, frame: { ...active, call: accepted.call } });
     const revokedGrant = deferred<ReturnType<typeof validGrant>>();
     api.session.mockReturnValueOnce(revokedGrant.promise);
     click('Join call');
     emit({ scope: callee, accessLost: true });
     await act(async () => { revokedGrant.resolve({ ...validGrant(), revision: 3 }); await revokedGrant.promise; });
     expect(connect).not.toHaveBeenCalled();
-    expect(api.session.mock.calls[1]?.[2].aborted).toBe(true);
+    expect(api.session.mock.calls[0]?.[2].aborted).toBe(true);
+  });
+
+  // #2302: the peer's room entry makes the call active while this device's
+  // own Join is in flight. That non-terminal bump of the same call must not
+  // abort the join, whichever side of the grant it lands on.
+  it.each(Array.from({ length: 16 }, (_, seed) => seed))('completes a join when the peer turns the call active during it (seed %i)', async (seed) => {
+    const random = seededRandom(seed + 1);
+    const { api, emit } = fakeAPI();
+    const connect = vi.fn<PrivateCallMedia['connect']>().mockResolvedValue(undefined);
+    const grant = deferred<ReturnType<typeof validGrant>>();
+    api.session.mockReturnValueOnce(grant.promise);
+    render(controls(api, callee, { connect }));
+    emit({ scope: callee, frame: ringing });
+    await act(() => { click('Answer'); return Promise.resolve(); });
+    emit({ scope: callee, frame: { ...active, call: accepted.call } });
+    click('Join call');
+    const beforeGrant = random(2) === 0;
+    if (beforeGrant) emit({ scope: callee, frame: active });
+    await act(async () => { grant.resolve(validGrant()); await grant.promise; });
+    if (!beforeGrant) emit({ scope: callee, frame: active });
+    await waitFor(() => { expect(connect).toHaveBeenCalledTimes(1); });
+    expect(api.session.mock.calls[0]?.[2].aborted).toBe(false);
+    expect(connect.mock.calls[0]?.[2].aborted).toBe(false);
+    await waitFor(() => { expect(screen.getByRole('button', { name: 'Hang up' })).toBeDefined(); });
+    expect(screen.queryByRole('button', { name: 'Join call' })).toBeNull();
   });
 });

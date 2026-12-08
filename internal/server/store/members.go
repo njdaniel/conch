@@ -105,6 +105,9 @@ type ChannelMember struct {
 	// Guest is how the member is rendered while it is a guest; nil for
 	// everyone else.
 	Guest *schema.GuestAttributionV1
+	// AvatarSHA256 is the member's avatar hash (avatarHashSQL): "" for none,
+	// and for an agent, a guest, a disabled or a hidden principal.
+	AvatarSHA256 string
 }
 
 func channelSubject(id int64) string { return fmt.Sprintf("channel:%d", id) }
@@ -149,6 +152,11 @@ func (s *Store) createChannel(ctx context.Context, actor, name string, creatorID
 	now := time.Now().Truncate(time.Millisecond)
 	var ch Channel
 	err := s.withImmediateTx(ctx, func(tx execer) error {
+		// The legacy route guard asked manage_channels; ask again under the
+		// write lock (G04).
+		if err := requireActorPermissionTx(ctx, tx, actor, schema.PermManageChannels); err != nil {
+			return err
+		}
 		id, err := insertChannelTx(ctx, tx, name, now)
 		if err != nil {
 			return err
@@ -162,7 +170,7 @@ func (s *Store) createChannel(ctx context.Context, actor, name string, creatorID
 			}
 			detail += " visibility=" + string(v)
 		}
-		ch = Channel{ID: id, Name: name, CreatedAt: now, Visibility: v}
+		ch = Channel{ID: id, Name: name, CreatedAt: now, Visibility: v, Posting: schema.ChannelPostingEveryone}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelCreated, channelSubject(id), detail, now); err != nil {
 			return err
 		}
@@ -269,7 +277,7 @@ func (s *Store) CreateChannelV1(ctx context.Context, req ChannelCreate, now time
 		if _, err := tx.ExecContext(ctx, "UPDATE channels SET visibility = ? WHERE id = ?", string(req.Visibility), id); err != nil {
 			return fmt.Errorf("store: create channel %d: set visibility: %w", id, err)
 		}
-		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: true}
+		ch = Channel{ID: id, Name: req.Name, CreatedAt: now, Visibility: req.Visibility, Manages: true, Posting: schema.ChannelPostingEveryone}
 		if err := appendAuditEventTx(ctx, tx, actor, AuditChannelCreated, channelSubject(id),
 			fmt.Sprintf("name=%q visibility=%s", req.Name, req.Visibility)+detail, now); err != nil {
 			return err
@@ -1137,12 +1145,13 @@ func addGuestMemberTx(ctx context.Context, tx execer, actor string, channelID, p
 func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 	var m ChannelMember
 	var addedBy, historyAfter sql.NullInt64
-	var handle, label sql.NullString
+	var handle, label, avatar sql.NullString
 	var createdAt int64
 	var canDecide, manages int
-	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label); err != nil {
+	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label, &avatar); err != nil {
 		return ChannelMember{}, err
 	}
+	m.AvatarSHA256 = avatar.String
 	m.AddedBy = addedBy.Int64
 	m.HistoryAfter = historyAfter.Int64
 	if handle.Valid {
@@ -1157,7 +1166,7 @@ func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 
 func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int64) (ChannelMember, error) {
 	row := tx.QueryRowContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
@@ -1175,7 +1184,7 @@ func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int6
 // foreign key, and principals are never deleted.
 func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]ChannelMember, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
@@ -1204,7 +1213,7 @@ func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]Chan
 // slice when there are none.
 func (s *Store) ListChannelsForPrincipal(ctx context.Context, principalID int64) ([]Channel, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, m.manages FROM channels c
+		`SELECT c.id, c.name, c.created_at, c.visibility, c.is_default, c.archived_at, c.topic, c.posting, m.manages FROM channels c
 		 JOIN `+liveMembers+` m ON m.channel_id = c.id
 		 WHERE m.principal_id = ? ORDER BY c.id ASC`, principalID)
 	if err != nil {

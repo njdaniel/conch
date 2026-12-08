@@ -42,7 +42,9 @@ import {
   voiceControlShareAudioProblem,
   voiceControlTalkMode,
 } from '../../web/src/schema/generated.ts';
+import { validCallId } from '../shared/private-call.ts';
 import { isShareAudioStreams } from '../shared/share-audio-streams.ts';
+import { isShareAudioSelection } from '../shared/share-audio-selection.ts';
 import { channelOf, NOTIFICATION_SUPPORT, TAG_MAX, type Envelope, type FeedEvent, type InvokedFunction } from '../shared/bridge-names.ts';
 
 export type Invoke = (channel: string, ...args: unknown[]) => Promise<unknown>;
@@ -87,17 +89,21 @@ const isCount = (value: unknown): value is number => typeof value === 'number' &
 const isVocab = (check: (value: unknown) => string[], value: unknown): boolean => check(value).length === 0;
 
 // The helper's confirmed share-sound state (v3): the generated vocabularies
-// and a bounded count. The optional stream list is sanitized separately.
-function isShareAudio(value: unknown): boolean {
+// and a bounded count. The optional stream list is sanitized separately. A v5
+// helper's selection (issue #2557) comes only with state on, and holds to the
+// v5 rule: an app name exactly with 'app', a bounded list of valid names.
+function isShareAudio(value: unknown, version: unknown): boolean {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const a = value as Record<string, unknown>;
+  const selected = !absent(a['selection']) || !absent(a['app']) || !absent(a['apps']);
   return (
-    only(a, ['state', 'muted', 'problem', 'sources', 'streams']) &&
+    only(a, ['state', 'muted', 'problem', 'sources', 'streams', 'selection', 'app', 'apps']) &&
     isVocab(voiceControlShareAudio, a['state']) &&
     typeof a['muted'] === 'boolean' &&
     (absent(a['problem']) || isVocab(voiceControlShareAudioProblem, a['problem'])) &&
     isCount(a['sources']) &&
-    a['sources'] <= 1024
+    a['sources'] <= 1024 &&
+    (!selected || (version === 5 && a['state'] === 'on' && isShareAudioSelection({ selection: a['selection'], ...(absent(a['app']) ? {} : { app: a['app'] }), apps: a['apps'] }, a['sources'])))
   );
 }
 
@@ -116,10 +122,8 @@ function isHelper(value: unknown): boolean {
   const keys = ['version', 'phase', 'reason', 'retryInMs', 'capture', 'playback', 'transmitting', 'muted', 'deafened', 'blocked', 'talkMode', 'ptt', 'pttProblem', 'shareAudio'];
   return (
     only(h, keys) &&
-    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3) &&
-    // A v3 helper's view always has its share-sound state, and a v1 or v2
-    // one's never does.
-    (h['version'] === 3 ? isShareAudio(h['shareAudio']) : absent(h['shareAudio'])) &&
+    (h['version'] === 1 || h['version'] === 2 || h['version'] === 3 || h['version'] === 4 || h['version'] === 5) &&
+    (h['version'] >= 3 ? isShareAudio(h['shareAudio'], h['version']) : absent(h['shareAudio'])) &&
     isVocab(voiceControlPhase, h['phase']) &&
     (absent(h['reason']) || isVocab(voiceControlReason, h['reason'])) &&
     (absent(h['retryInMs']) || isCount(h['retryInMs'])) &&
@@ -141,10 +145,11 @@ function isNativeVoiceView(value: unknown): value is NativeVoiceView {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
   const v = value as Record<string, unknown>;
   return (
-    only(v, ['status', 'generation', 'channel', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound']) &&
+    only(v, ['status', 'generation', 'channel', 'call', 'problem', 'cause', 'detail', 'retryable', 'helper', 'mutedByLock', 'shareSound']) &&
     STATUSES.has(v['status']) &&
     isCount(v['generation']) &&
     (v['channel'] === null || (typeof v['channel'] === 'string' && v['channel'].length <= 1024)) &&
+    (absent(v['call']) || (v['channel'] === null && typeof v['call'] === 'string' && validCallId(v['call']))) &&
     (absent(v['problem']) || (typeof v['problem'] === 'string' && v['problem'].length <= 256)) &&
     (absent(v['cause']) || v['cause'] === 'folder-writable') &&
     (absent(v['detail']) || (typeof v['detail'] === 'string' && v['detail'].length <= 201 && /^[\x20-\x7e…]*$/.test(v['detail']))) &&
@@ -211,6 +216,7 @@ export function createBridge(
   sync: Sync = () => ({ ok: false, kind: 'refused' }),
   listenUpdate: Listen = () => undefined,
   listenInvite: Listen = () => undefined,
+  listenCompanionStopCapture: Listen = () => undefined,
 ): Readonly<ExposedDesktopBridge> {
   const call =
     <T>(name: InvokedFunction) =>
@@ -310,6 +316,25 @@ export function createBridge(
       companionListeners.delete(listener);
     };
   };
+  // The fixed capture-stop command has no payload to validate or forward.
+  const captureStopListeners = new Set<() => void>();
+  listenCompanionStopCapture(() => {
+    for (const listener of [...captureStopListeners]) {
+      try {
+        listener();
+      } catch (error) {
+        queueMicrotask(() => {
+          throw error;
+        });
+      }
+    }
+  });
+  const onCompanionStopCapture = (listener: () => void): Unsubscribe => {
+    captureStopListeners.add(listener);
+    return () => {
+      captureStopListeners.delete(listener);
+    };
+  };
   const onNotification = (listener: (event: NotificationClick) => void): Unsubscribe => {
     notificationListeners.add(listener);
     return () => {
@@ -396,6 +421,8 @@ export function createBridge(
     redeemSignInLink: call('redeemSignInLink'),
     redeemSetupToken: call('redeemSetupToken'),
     resetPassword: call('resetPassword'),
+    redeemRecoveryCode: call('redeemRecoveryCode'),
+    generateRecoveryCodes: call('generateRecoveryCodes'),
     joinAsGuest: call('joinAsGuest'),
     createAccount: call('createAccount'),
     signOut: call('signOut'),
@@ -405,6 +432,7 @@ export function createBridge(
     createSignInLink: call('createSignInLink'),
     totpEnroll: call('totpEnroll'),
     createPrincipalSignInLink: call('createPrincipalSignInLink'),
+    issueRecoveryResetLink: call('issueRecoveryResetLink'),
     createPrincipalCredential: call('createPrincipalCredential'),
     createHook: call('createHook'),
     uploadFile: call('uploadFile'),
@@ -422,12 +450,14 @@ export function createBridge(
     profileRemove: call('profileRemove'),
     profileSwitch: call('profileSwitch'),
     storageRetry: call('storageRetry'),
+    keyringQuit: call('keyringQuit'),
     profileKeep: call('profileKeep'),
     profilesRecover: call('profilesRecover'),
     // Native voice (issue #1374). No press or release: the helper reads the
     // talk key itself.
     voiceState: call('voiceState'),
     voiceJoin: call('voiceJoin'),
+    privateCall: call('privateCall'),
     voiceLeave: call('voiceLeave'),
     voiceRetry: call('voiceRetry'),
     voiceSetMute: call('voiceSetMute'),
@@ -460,6 +490,7 @@ export function createBridge(
     companionEnd: call('companionEnd'),
     shareArm: call('shareArm'),
     onCompanion,
+    onCompanionStopCapture,
     // The installed files replaced under the running app (issue #1600).
     updateState: call('updateState'),
     updateRestart: call('updateRestart'),
@@ -471,6 +502,7 @@ export function createBridge(
     // the scope and the application name, and answers only with its switch on.
     shareSoundStart: call('shareSoundStart'),
     shareSoundChoose: call('shareSoundChoose'),
+    shareSoundSource: call('shareSoundSource'),
     shareSoundMute: call('shareSoundMute'),
     shareSoundEnd: call('shareSoundEnd'),
     shareSoundShareEnded: call('shareSoundShareEnded'),

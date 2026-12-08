@@ -56,6 +56,7 @@ const conchd: Handler = (request, res) => {
       else sendJson(res, 401, { code: 'unauthorized', message: 'no' });
       return;
     case 'POST /v1/password/reset':
+    case 'POST /v1/password/recovery/codes/redeem':
       sendJson(res, 200, { revoked: 1, token: 'must-not-be-kept' });
       return;
     default:
@@ -165,9 +166,10 @@ describe('sign-in', () => {
     expect(revoked).toBe(1);
   });
 
-  it('signs nobody in on a password reset, whatever the answer holds', async () => {
+  it.each(['resetPassword', 'redeemRecoveryCode'] as const)('signs nobody in on %s, whatever the answer holds', async (step) => {
     const { service, session } = await ready();
-    const outcome = await service.signIn('resetPassword', { code: 'c', password: 'new' });
+    const request = { code: 'c', password: 'new', ...(step === 'redeemRecoveryCode' ? { name: 'ada' } : {}) };
+    const outcome = await service.signIn(step, request);
     expect(outcome).toEqual({ ok: true, who: null, answer: { revoked: 1 } });
     expect(session.signedIn).toBe(false);
   });

@@ -180,7 +180,7 @@ func (s *Server) handleWSVersion(w http.ResponseWriter, r *http.Request, version
 		return
 	}
 	if err != nil {
-		slog.ErrorContext(ctx, "ws: find channel failed", "error", err)
+		logStoreErr(ctx, "ws: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}

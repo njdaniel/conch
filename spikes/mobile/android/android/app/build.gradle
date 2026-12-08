@@ -70,18 +70,132 @@ def enableProguardInReleaseBuilds = false
  * this variant is about 6MiB larger per architecture than default.
  */
 
+/**
+ * The release version comes from the release tag (#2348). release.yml sets
+ * CONCH_RELEASE_VERSION to the tag, vMAJOR.MINOR.PATCH with an optional
+ * -alpha.N, -beta.N or -rc.N; versionName is the tag itself. versionCode is
+ *
+ *     MAJOR * 10_000_000 + MINOR * 100_000 + PATCH * 1_000 + STAGE
+ *
+ * where STAGE is N for alpha.N, 300 + N for beta.N, 600 + N for rc.N and 999
+ * for a stable tag (N is 1 to 299; MINOR and PATCH are at most 99; MAJOR at
+ * most 209, under Android's 2_100_000_000). So v0.1.0-alpha.25 is 100025,
+ * v0.1.0-beta.1 is 100301, v0.1.0-rc.1 is 100601, v0.1.0 is 100999 and
+ * v0.2.0-alpha.1 is 200001: every later tag has a larger code, which Android
+ * requires to install an update over the previous build.
+ *
+ * A build without the variable (debug, spike, a local build) is versionCode 1,
+ * versionName "0.0.0-dev". A release build, signed or not, refuses to start
+ * without it.
+ */
+def releaseTag = providers.environmentVariable("CONCH_RELEASE_VERSION").getOrNull()
+def releaseVersionCode = { String tag ->
+    def m = tag =~ /^v(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)\.(\d+))?$/
+    if (!m.matches()) {
+        throw new GradleException("CONCH_RELEASE_VERSION=${tag} is not vMAJOR.MINOR.PATCH with an optional -alpha.N, -beta.N or -rc.N")
+    }
+    int major = m.group(1) as int, minor = m.group(2) as int, patch = m.group(3) as int
+    int stage = 999
+    if (m.group(4) != null) {
+        int n = m.group(5) as int
+        if (n < 1 || n > 299) {
+            throw new GradleException("CONCH_RELEASE_VERSION=${tag}: the pre-release number must be 1 to 299")
+        }
+        stage = [alpha: 0, beta: 300, rc: 600][m.group(4)] + n
+    }
+    if (major > 209 || minor > 99 || patch > 99) {
+        throw new GradleException("CONCH_RELEASE_VERSION=${tag}: MAJOR must be at most 209, MINOR and PATCH at most 99")
+    }
+    return major * 10_000_000 + minor * 100_000 + patch * 1_000 + stage
+}
+
+/**
+ * Release signing (#2348). Two paths, neither of which ever uses the debug key:
+ *
+ * - release.yml builds with -PconchReleaseUnsigned=true: the release APK comes
+ *   out unsigned (app-release-unsigned.apk), and the job signs it afterwards
+ *   with apksigner (scripts/android-release-sign.sh), in a step of its own.
+ *   No secret reaches Gradle or Metro; this path refuses to run if a
+ *   CONCH_ANDROID_* signing variable is in the environment.
+ * - A developer's local build signs here, from these environment variables
+ *   only. Without them the build fails before it compiles, and a keystore
+ *   whose certificate is the debug keystore's is refused.
+ *
+ * Debug and spike builds do not use any of this. Whatever signed it, release.yml
+ * publishes an APK only when its certificate is the pinned release certificate
+ * (mobile/android-release-cert.sha256): that check is the real guard.
+ */
+def releaseUnsigned = providers.gradleProperty("conchReleaseUnsigned").getOrElse("false") == "true"
+def releaseSigningEnv = [
+    "CONCH_ANDROID_KEYSTORE",          // path to the keystore file
+    "CONCH_ANDROID_KEYSTORE_PASSWORD",
+    "CONCH_ANDROID_KEY_ALIAS",
+    "CONCH_ANDROID_KEY_PASSWORD",      // the store password, for a PKCS12 keystore
+].collectEntries { [(it): providers.environmentVariable(it).getOrNull()] }
+def releaseInputErrors = []
+if (!releaseTag) {
+    releaseInputErrors << "a release build needs CONCH_RELEASE_VERSION (the release tag) in the environment"
+}
+def releaseKeystore = null
+if (releaseUnsigned) {
+    def present = releaseSigningEnv.findAll { it.value }.keySet()
+    if (present) {
+        releaseInputErrors << "-PconchReleaseUnsigned=true builds without the signing secrets, but ${present.join(', ')} is set; unset it"
+    }
+} else {
+    def missing = releaseSigningEnv.findAll { !it.value }.keySet()
+    if (missing) {
+        releaseInputErrors << "a signed release build needs ${missing.join(', ')} in the environment; it is never signed with the debug key (see spikes/mobile/android/README.md)"
+    } else {
+        releaseKeystore = file(releaseSigningEnv["CONCH_ANDROID_KEYSTORE"])
+        // The SHA-256 of a keystore entry's certificate.
+        def certSha256 = { File ks, String storePass, String alias ->
+            def store = java.security.KeyStore.getInstance(ks, storePass.toCharArray())
+            def cert = store.getCertificate(alias)
+            if (cert == null) {
+                throw new GradleException("no certificate for that alias")
+            }
+            return java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).encodeHex().toString()
+        }
+        if (!releaseKeystore.isFile()) {
+            releaseInputErrors << "CONCH_ANDROID_KEYSTORE names no file"
+        } else {
+            try {
+                def debugCert = certSha256(file("debug.keystore"), "android", "androiddebugkey")
+                def releaseCert = certSha256(releaseKeystore, releaseSigningEnv["CONCH_ANDROID_KEYSTORE_PASSWORD"], releaseSigningEnv["CONCH_ANDROID_KEY_ALIAS"])
+                if (releaseCert == debugCert) {
+                    releaseInputErrors << "CONCH_ANDROID_KEYSTORE holds the debug certificate; a release is never signed with it"
+                }
+            } catch (Exception e) {
+                releaseInputErrors << "CONCH_ANDROID_KEYSTORE could not be read with CONCH_ANDROID_KEYSTORE_PASSWORD and CONCH_ANDROID_KEY_ALIAS (${e.class.simpleName})"
+            }
+        }
+    }
+}
+def releaseVersion = [code: 1, name: "0.0.0-dev"]
+if (releaseTag) {
+    try {
+        releaseVersion = [code: releaseVersionCode(releaseTag), name: releaseTag]
+    } catch (GradleException e) {
+        releaseInputErrors << e.message
+    }
+}
+
 android {
     ndkVersion rootProject.ext.ndkVersion
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
+    // The Kotlin package stays com.conchspike; the installed app's ID is
+    // applicationId, chosen permanently (#2348): the M14 client (#1119)
+    // installs over this one, so it keeps this ID and the release key.
     namespace "com.conchspike"
     defaultConfig {
-        applicationId "com.conchspike"
+        applicationId "com.gankbears.conch"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        versionCode releaseVersion.code
+        versionName releaseVersion.name
     }
     signingConfigs {
         debug {
@@ -90,19 +204,64 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        // Filled only from the environment, for a local signed build. When a
+        // variable is missing the config stays empty and checkReleaseInputs
+        // fails the build first.
+        release {
+            if (releaseKeystore != null) {
+                storeFile releaseKeystore
+            }
+            storePassword releaseSigningEnv["CONCH_ANDROID_KEYSTORE_PASSWORD"]
+            keyAlias releaseSigningEnv["CONCH_ANDROID_KEY_ALIAS"]
+            keyPassword releaseSigningEnv["CONCH_ANDROID_KEY_PASSWORD"]
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
+            // Debug-signed builds get their own ID, so they install beside
+            // the signed release instead of failing on its signature.
+            applicationIdSuffix ".debug"
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Signed with the release key from the environment only, never
+            // the debug key, or unsigned for release.yml to sign (#2348). See
+            // checkReleaseInputs below.
+            signingConfig releaseUnsigned ? null : signingConfigs.release
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
         }
+        // The standalone test build: the release build (the JS bundled, no
+        // Metro) signed with the committed debug keystore, for CI's spike
+        // artifact (#2007) and local device runs (#1920). Its own application
+        // ID, so it installs beside the signed release and never in its place.
+        // Never published.
+        spike {
+            initWith release
+            signingConfig signingConfigs.debug
+            // The React Native plugin sets this for debug and release only.
+            // Like release, the spike refuses cleartext.
+            manifestPlaceholders = [usesCleartextTraffic: "false"]
+            applicationIdSuffix ".spike"
+            versionNameSuffix "-spike"
+            matchingFallbacks = ["release"]
+        }
     }
+}
+
+// Fails a release build, before anything is compiled or signed, when the
+// version tag or (for a signed build) the signing environment is missing or
+// wrong, or when an unsigned build has the signing secrets in its environment.
+def checkReleaseInputs = tasks.register("checkReleaseInputs") {
+    def errors = releaseInputErrors.collect { it as String }
+    doLast {
+        if (!errors.isEmpty()) {
+            throw new GradleException("release build refused:\n  " + errors.join("\n  "))
+        }
+    }
+}
+tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+    dependsOn checkReleaseInputs
 }
 
 dependencies {

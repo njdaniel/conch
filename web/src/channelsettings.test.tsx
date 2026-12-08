@@ -267,3 +267,38 @@ describe('a refusal', () => {
     expect(unauthorized).toBe(1);
   });
 });
+
+describe('announcement posting settings', () => {
+  it('offers the setting only when the server sends a mode and the viewer can manage channels', () => {
+    const shown: ChannelV0 = { ...secret, posting: 'everyone', manages: true };
+    const control = render(view([general, shown], false));
+    expect(screen.queryByRole('button', { name: 'Actions for secret' })).toBeNull();
+    control.rerender(view([general, shown], true));
+    expect(labels('general')).not.toContain('Restrict posting…');
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
+    expect(labels('secret')).toContain('Restrict posting…');
+  });
+
+  it.each([
+    ['everyone', 'managers', 'Restrict posting…', 'Restrict posting'],
+    ['managers', 'everyone', 'Allow everyone to post…', 'Allow everyone to post'],
+  ] as const)('confirms changing posting from %s to %s', async (from, to, action, confirm) => {
+    const shown: ChannelV0 = { ...secret, posting: from };
+    settings.mockResolvedValue(ok({ ...shown, posting: to }));
+    render(view([general, shown], true));
+    fireEvent.click(within(menuOf('secret')).getByRole('menuitem', { name: action }));
+    expect(settings).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: confirm }));
+    await waitFor(() => { expect(applied).toEqual([{ ...shown, posting: to }]); });
+    expect(settings).toHaveBeenCalledExactlyOnceWith(secret.id, { posting: to });
+  });
+
+  it('applies live changes and preserves posting when older frames omit it', () => {
+    const state: ChannelsState = { channels, loaded: true, selected: 'general' };
+    const frame = { type: 'settings', id: 1, visibility: undefined, default: undefined } as const;
+    const restricted = channelsReducer(state, { ...frame, posting: 'managers' });
+    expect(restricted.channels[0]?.posting).toBe('managers');
+    expect(channelsReducer(restricted, frame)).toBe(restricted);
+    expect(channelsReducer(restricted, { ...frame, posting: 'everyone' }).channels[0]?.posting).toBe('everyone');
+  });
+});

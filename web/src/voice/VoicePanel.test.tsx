@@ -551,18 +551,19 @@ describe('the capped roster keeps the viewer', () => {
 });
 
 // Issue #587 (F12): the strip is two rows, the roster above the state and the
-// controls, and a longer status line changes only the text in the state
-// column: the elements, their order and their classes stay the same, so the
-// CSS that keeps the controls in place has nothing else to move.
+// controls. A longer status line keeps the layout elements, their order and
+// their classes. The mute and deafen badges sit out of flow on the avatar.
 describe('the strip in voice', () => {
   const joined = (deafened: boolean): VoiceState => ({ ...inVoice('connected', 'c'), muted: deafened, deafened });
   const someone: VoicePresenceV2 = {
     ...presence,
     rooms: [{ participants: [{ principal_id: 7, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z' }] }],
   };
-  // The strip's elements, in order, each with its classes.
+  // The strip's elements, in order, excluding the out-of-flow silence icon.
   const shape = (voice: HTMLElement) =>
-    Array.from(voice.querySelectorAll('.voice-bar, .voice-bar *')).map((el) => `${el.tagName}.${el.getAttribute('class') ?? ''}`);
+    Array.from(voice.querySelectorAll('.voice-bar, .voice-bar *'))
+      .filter((el) => el.closest('.voice-silence') === null)
+      .map((el) => `${el.tagName}.${el.getAttribute('class') ?? ''}`);
 
   // Issue #2202: the page's own chip arrives with a presence snapshot a moment
   // after the join; the room for it, in the real chip's markup, is there before.
@@ -626,7 +627,7 @@ describe('the strip in voice', () => {
     expect(leave.parentElement?.className).toBe('voice-controls');
   });
 
-  it('keeps the same elements, order and classes when deafened, the longest status line', () => {
+  it('keeps the same layout elements when deafened, the longest status line', () => {
     const before = shape(panel(joined(false), 'c', { kind: 'presence', presence: someone }).voice);
     cleanup();
     const { voice } = panel(joined(true), 'c', { kind: 'presence', presence: someone });
@@ -799,6 +800,35 @@ describe('what is sent, as the strip says it', () => {
     expect(chip()).toContain('speaking');
     expect(chip()).not.toContain('sending');
     expect(voice.querySelector('.voice-roster li.speaking')).not.toBeNull();
+  });
+
+  it.each([
+    ['speaking', false, false, false, null],
+    ['muted', true, false, false, 'Muted'],
+    ['deafened with explicit mute off', false, true, false, 'Deafened'],
+    ['deafened with explicit mute on', true, true, false, 'Deafened'],
+    ['watching beside a connection on another device', true, true, true, null],
+  ])('draws the right chip for %s', (_, muted, deafened, viewer, label) => {
+    // Both activity signals can still be present when the local control changes.
+    const participants = [7, 8].map((principal_id) => ({ principal_id, can_publish: true, transmitting: true, joined_at: '2026-10-18T00:00:00Z' }));
+    const snap: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants }] } };
+    const { voice } = panel({ ...inVoice('connected', 'c'), muted, deafened, viewer, speaking: new Set([7, 8]) }, 'c', snap, new Map(), 'Alice');
+    const list = within(voice).getByRole('list', { name: '2 in voice' });
+    const [own, other] = within(list).getAllByRole('listitem');
+    if (own === undefined || other === undefined) throw new Error('expected both chips');
+    expect(other.classList.contains('speaking')).toBe(true);
+    if (label === null) {
+      expect(own.classList.contains('speaking')).toBe(true);
+      expect(own.querySelector('.state.speaking')).not.toBeNull();
+      expect(within(own).getByText('(speaking)')).toBeTruthy();
+      expect(within(own).queryByRole('img')).toBeNull();
+    } else {
+      expect(own).toBe(within(list).getByRole('listitem', { name: `Alice, ${label.toLowerCase()}` }));
+      expect(within(own).getByRole('img', { name: label }).querySelector('svg')).not.toBeNull();
+      expect(own.classList.contains('speaking')).toBe(false);
+      expect(own.querySelector('.state')).toBeNull();
+      expect(own.querySelector('.said')).toBeNull();
+    }
   });
 
   // Issue #2211: the badge was a pill after the name, and on a phone a manager's
@@ -1079,6 +1109,63 @@ it('an open anchored panel closes when it would become a sheet, with focus on it
   } finally {
     rect.mockRestore();
     height.mockRestore();
+  }
+});
+
+// Issue #2203: the resize event can precede the phone re-render, so the old
+// desktop geometry must not keep a browser panel open until a ResizeObserver
+// callback arrives. Unlike the native panel, the browser has no controls row.
+it('an anchored browser panel closes at the narrow breakpoint before its section moves', () => {
+  const voice = control(inVoice('connected', 'c'), [], { kind: 'presence', presence });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: 700, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 700, toJSON: () => ({}) });
+  const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(800);
+  const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1050);
+  try {
+    render(<VoicePanel voice={voice} viewer={7} people={new Map()} viewed="c" onOpen={() => undefined} />);
+    const button = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(button);
+    expect(document.querySelector('#voice-options')?.classList.contains('sheet')).toBe(false);
+    const slider = screen.getByRole('slider', { name: /Release delay/ });
+    slider.focus();
+    width.mockReturnValue(390);
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+    expect(document.activeElement).toBe(button);
+  } finally {
+    rect.mockRestore();
+    height.mockRestore();
+    width.mockRestore();
+  }
+});
+
+// Issue #2203: an open browser sheet was never anchored, so narrowing into the
+// Voice view must leave it open and keep its modal focus.
+it('an open browser sheet stays open at the narrow breakpoint with focus on Close', () => {
+  const voice = control(inVoice('connected', 'c'), [], { kind: 'presence', presence });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({ top: 100, left: 0, right: 0, bottom: 0, width: 0, height: 0, x: 0, y: 100, toJSON: () => ({}) });
+  const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(800);
+  const width = vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(1050);
+  try {
+    render(<VoicePanel voice={voice} viewer={7} people={new Map()} viewed="c" onOpen={() => undefined} />);
+    const button = screen.getByRole('button', { name: 'Voice options' });
+    fireEvent.click(button);
+    const close = screen.getByRole('button', { name: 'Close' });
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('#voice-options')?.classList.contains('sheet')).toBe(true);
+    expect(document.activeElement).toBe(close);
+    width.mockReturnValue(390);
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+    expect(document.querySelector('#voice-options')?.classList.contains('sheet')).toBe(true);
+    expect(document.activeElement).toBe(close);
+  } finally {
+    rect.mockRestore();
+    height.mockRestore();
+    width.mockRestore();
   }
 });
 
@@ -1511,12 +1598,66 @@ describe('what the strip says is true', () => {
   });
 
   describe('Share screen beside other streams', () => {
+    it('marks only live sharers in the roster and on their person and stream tiles (#2555)', () => {
+      const people = new Map([...bob, [4, { name: 'Ada', kind: null }]]);
+      const state = joined({ viewing: true });
+      const roster = room(one(7), one(3), one(4));
+      const { voice, redraw } = panel(state, 'c', roster, people);
+      const list = within(within(voice).getByRole('list', { name: '3 in voice' }));
+      expect(list.queryByText('LIVE')).toBeNull();
+      expect(screen.queryByText('LIVE')).toBeNull();
+
+      redraw(state, room(one(7), one(3, true), one(4, true)));
+      expect(list.getAllByText('LIVE')).toHaveLength(2);
+      for (const name of ['bob', 'Ada']) {
+        const label = `${name}, sharing their screen`;
+        expect(within(list.getByRole('listitem', { name: label })).getByText('LIVE')).toBeTruthy();
+        expect(within(screen.getByRole('figure', { name: label })).getByText('LIVE')).toBeTruthy();
+        const stream = within(screen.getByRole('region', { name: `${name}'s stream` }));
+        expect(stream.getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
+      }
+      expect(screen.getAllByText('LIVE')).toHaveLength(6);
+
+      redraw(state, room(one(7), one(3), one(4, true)));
+      expect(list.getAllByText('LIVE')).toHaveLength(1);
+      expect(list.queryByRole('listitem', { name: /bob, sharing/ })).toBeNull();
+      expect(screen.queryByRole('figure', { name: /bob, sharing/ })).toBeNull();
+      expect(screen.queryByRole('region', { name: "bob's stream" })).toBeNull();
+      expect(screen.getAllByText('LIVE')).toHaveLength(3);
+      redraw(state, roster);
+      expect(screen.queryByText('LIVE')).toBeNull();
+    });
+
+    it('keeps one accessible LIVE badge in every compact stream tile', () => {
+      const people = new Map([...bob, [4, { name: 'Ada', kind: null }]]);
+      panel(joined({ watched: new Set([3]), share: { kind: 'sharing', audio: false } }), 'c',
+        room(one(7, true), one(3, true), one(4, true)), people);
+      fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
+      const call = within(screen.getByRole('region', { name: 'Video call' }));
+      expect(call.getByRole('button', { name: 'Expand', pressed: true })).toBeTruthy();
+      const checkBadge = (stream: HTMLElement) => {
+        const badge = within(stream).getByRole('img', { name: 'sharing their screen' });
+        expect(badge.textContent).toBe('LIVE');
+        // Compact lays out the badge directly in the tile's thumbnail row.
+        expect(badge.parentElement).toBe(stream);
+      };
+      checkBadge(call.getByRole('region', { name: 'Shared screen' }));
+      checkBadge(call.getByRole('region', { name: "Ada's stream" }));
+      const own = call.getByRole('region', { name: 'Your stream' });
+      checkBadge(own);
+      try {
+        fireEvent.click(within(own).getByRole('button', { name: 'Hide preview of your screen' }));
+        checkBadge(own);
+      } finally {
+        resetSharePreview();
+      }
+    });
+
     it('stays enabled while bob shares, with Watch on bob\'s tile and no busy description', () => {
       const { voice, redraw } = panel(joined(), 'c', bobShares, bob);
-      const button = within(voice).getByRole('button', { name: 'Share screen' });
+      const button = within(voice).getByRole('button', { name: 'Share screen', description: sourceSixtyNote });
       expect(button.hasAttribute('disabled')).toBe(false);
-      expect(button.hasAttribute('aria-describedby')).toBe(false);
-      expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch' })).toBeTruthy();
+      expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
       expect(voice.textContent).not.toContain('One person shares at a time.');
       redraw(joined(), nobodyShares);
       expect(screen.queryByRole('region', { name: "bob's stream" })).toBeNull();
@@ -1524,7 +1665,9 @@ describe('what the strip says is true', () => {
 
     it('stays enabled while watching too, with no busy note', () => {
       const { voice } = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
-      expect(screen.getByRole('region', { name: 'Shared screen' }).textContent).toContain('bob · LIVE');
+      const watched = screen.getByRole('region', { name: 'Shared screen' });
+      expect(watched.textContent).toContain('bob · LIVE');
+      expect(within(watched).getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
       expect(within(voice).getByRole('button', { name: 'Share screen' }).hasAttribute('disabled')).toBe(false);
       expect(voice.textContent).not.toContain('One person shares at a time.');
     });
@@ -1840,7 +1983,7 @@ describe('the notes about sharing', () => {
     expect(within(voice).getByText(line)).toBeTruthy();
     expect(within(voice).getByRole('button', { name: 'More about sharing' })).toBeTruthy();
     expect(voice.querySelector('#voice-options')?.hasAttribute('hidden')).toBe(true);
-    expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: "bob's stream" })).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
     redraw(joined({ watched: new Set([3]) }), bobShares);
     expect(within(voice).getByText(line)).toBeTruthy();
     expect(screen.getByRole('region', { name: 'Shared screen' }).textContent).toContain('bob · LIVE');
@@ -2502,7 +2645,7 @@ describe('the phone strip under Chat and Channels (issue #1028)', () => {
     expect(within(voice).queryByRole('button', { name: stateName.connected })).toBeNull();
     expect(within(voice).getByRole('list', { name: '3 in voice' })).toBeTruthy();
     expect(voice.querySelector('.voice-phase')?.textContent).toBe('Connected in #channel-a');
-    for (const name of ['Hold to talk', 'Open mic', 'Mute', 'Deafen', 'Share screen', 'Watch', 'Voice options', 'Leave voice']) {
+    for (const name of ['Hold to talk', 'Open mic', 'Mute', 'Deafen', 'Share screen', 'Watch stream', 'Voice options', 'Leave voice']) {
       expect(within(voice).getByRole('button', { name })).toBeTruthy();
     }
     expect(voice.querySelector('.voice-notes')?.hasAttribute('hidden')).toBe(false);
@@ -2714,6 +2857,34 @@ describe('the share quality menu', () => {
     expect(button.getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('describes Share screen at the default Source 60 and shows the caution only in the menu', () => {
+    const { voice } = panel(joined(), 'c');
+    const strip = within(voice);
+    expect(opener().getAttribute('aria-expanded')).toBe('false');
+    expect(strip.queryByRole('note')).toBeNull();
+    const share = strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote });
+    const description = document.getElementById(share.getAttribute('aria-describedby') ?? '');
+    expect(description?.hidden).toBe(true);
+
+    fireEvent.click(opener());
+    const menu = strip.getByRole('menu', { name: 'Share quality' });
+    const note = strip.getByRole('note');
+    expect(note.textContent).toBe(sourceSixtyNote);
+    expect(menu.contains(note)).toBe(true);
+    expect(strip.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBe(share);
+  });
+
+  it.each([
+    { resolution: 'source', frameRate: 30 },
+    { resolution: '720p', frameRate: 60 },
+    { resolution: 'auto', frameRate: 30 },
+  ] as const)('omits the direct-share caution at $resolution and $frameRate fps', (shareQuality) => {
+    const { voice } = panel(joined({ shareQuality }), 'c');
+    const strip = within(voice);
+    expect(strip.queryByRole('note')).toBeNull();
+    expect(strip.getByRole('button', { name: 'Share screen', description: /^$/ })).toBeTruthy();
+  });
+
   it('opens on a click with the current choice checked, and shows each choice with an estimate', () => {
     render(<Harness start={{ resolution: '1080p', frameRate: 30 }} />);
     fireEvent.click(opener());
@@ -2891,7 +3062,7 @@ describe('the sharer\'s preview', () => {
     expect(video?.hasAttribute('playsinline')).toBe(true);
     expect(video?.getAttribute('aria-label')).toBe('Preview of your screen');
     expect(own.querySelector('audio')).toBeNull();
-    expect(within(own).getByText(/You · LIVE/)).toBeTruthy();
+    expect(within(own).getByRole('img', { name: 'sharing their screen' }).textContent).toBe('LIVE');
     expect(within(own).getByRole('button', { name: 'Stop sharing' })).toBeTruthy();
   });
 

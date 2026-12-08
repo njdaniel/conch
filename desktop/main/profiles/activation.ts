@@ -12,10 +12,11 @@ import { GeometricSampler, type FeedDiagnosticKey, type MainLog } from '../diagn
 import type { BrowserWindow } from 'electron';
 
 import { FEED_EVENTS } from '../../shared/bridge-names.ts';
+import type { Health } from '../../../web/src/schema/health.ts';
 import { whoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { Client } from '../api/client.ts';
-import { Feeds, type Connect } from '../api/feeds.ts';
+import { Feeds, type Connect, type FeedsDeps } from '../api/feeds.ts';
 import type { Files } from '../files.ts';
 import { Service } from '../api/service.ts';
 import { Session } from '../api/session.ts';
@@ -26,7 +27,7 @@ import { handle, SCHEME, type Manifest, type SchemeDeps } from '../scheme.ts';
 import { createWindow, partitionFor, type WindowMaximized } from '../window.ts';
 import type { HealthResult } from '../compat.ts';
 import type { ActivationSpec, ProbeResult, StoredCheck } from './service.ts';
-import type { Account, Activation } from './switch.ts';
+import { accountFromWhoami, type Account, type Activation } from './switch.ts';
 
 export interface ActivationEnv {
   readonly packaged: boolean;
@@ -39,6 +40,8 @@ export interface ActivationEnv {
   // What the session's guards need: the same ones installGuards gave the web
   // contents, so that a new partition keeps the clipboard and link rules.
   readonly guard: GuardDeps;
+  readonly personFrame?: FeedsDeps['personFrame'];
+  readonly personClosed?: FeedsDeps['personClosed'];
   readonly feedSamples: GeometricSampler<FeedDiagnosticKey>;
   readonly makeFiles: (client: Client, session: Session) => Files;
   readonly now: () => number;
@@ -75,10 +78,12 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
     samples: new GeometricSampler(),
   };
   return (spec) => {
-    const { profile, token } = spec;
+    const { profile, token, onRevokeAll } = spec;
     const identity = new Session();
     const client = new Client({ fetch: globalThis.fetch, session: identity });
-    const service = new Service({ client, session: identity, now: env.now, log: env.log, onInvalid: spec.onInvalid });
+    const service = new Service({ client, session: identity, now: env.now, log: env.log, onInvalid: spec.onInvalid,
+      ...(onRevokeAll === undefined ? {} : { onRevokeAll }),
+    });
     if (profile !== null) {
       identity.setOrigin(profile.origin);
       if (token !== null) identity.adopt(token);
@@ -90,6 +95,8 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
       session: identity,
       client,
       connect: env.connect,
+      ...(env.personFrame === undefined ? {} : { personFrame: env.personFrame }),
+      ...(env.personClosed === undefined ? {} : { personClosed: env.personClosed }),
       deliver: (document, event) => {
         const contents = owned();
         if (contents !== null && gate.shows(document)) window?.webContents.send(FEED_EVENTS, event);
@@ -119,6 +126,25 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
     const activation: Activation = {
       profileId: profile?.id ?? null,
       token: () => identity.capture().token,
+      beginRestore: () => {
+        if (profile === null || identity.signedIn || window.isDestroyed()) return null;
+        const before = identity.capture();
+        const document = gate.generation;
+        const stillSignedOut = (): boolean => identity.current(before) && gate.shows(document) && !window.isDestroyed();
+        return {
+          stillSignedOut,
+          apply: (token) => {
+            if (!stillSignedOut()) return;
+            // End the signed-out document's IPC and feeds before the new
+            // identity can be used. The gate reopens on navigation commit.
+            gate.begin();
+            if (token !== null) identity.adopt(token);
+            // The same window and profile stay in place. The shell reads the
+            // verdict and restores its stand-in when the new document mounts.
+            window.webContents.reload();
+          },
+        };
+      },
       voiceCredential: () => identity.voiceCredential(),
       voiceGeneration: () => identity.signedIn && identity.origin !== null ? identity.generation : null,
       voiceCurrent: (generation) => identity.generation === generation && live.service === service,
@@ -126,7 +152,7 @@ export function activationFactory(env: ActivationEnv, live: Live): (spec: Activa
         const outcome = await service.restore();
         if (!outcome.ok || outcome.who === null || fromServer(whoAmIResponseV1)(outcome.who).length > 0) return null;
         const who = outcome.who;
-        return { id: who.id, name: who.name, lasting: who.role === 'member' && who.guest === undefined, guest: who.guest !== undefined };
+        return accountFromWhoami(who);
       },
       signOut: () => service.signOut(),
       endSockets: () => {
@@ -184,9 +210,9 @@ export function prober(log: MainLog): (origin: string) => Promise<ProbeResult> {
 
 // healthReader asks an address what /healthz says of its release, with no
 // credential, through the same client (so the same trust and redirect rules):
-// the version it names, or none. A document that is not the health document
-// answered, but named no version; no answer at all, or any status but 200, is
-// not an answer. Strict (the sweep of #2217, which opens an older build's
+// the version it names. A different document counts as an answer with no
+// version. An absent response or a status other than 200 is no answer.
+// Strict (the sweep of #2217, which opens an older build's
 // saved sign-in only for a server that answers): only the health document is
 // an answer, and anything else at 200 is not.
 export function healthReader(options: { readonly strict?: boolean } = {}): (origin: string) => Promise<HealthResult> {
@@ -198,9 +224,9 @@ export function healthReader(options: { readonly strict?: boolean } = {}): (orig
     session.forget();
     if (exchange.kind === 'none') return exchange.reason === 'invalid' && options.strict !== true ? { kind: 'answered', version: null } : { kind: 'unreachable' };
     if (exchange.kind !== 'answer' || exchange.status !== 200) return { kind: 'unreachable' };
-    const body = exchange.body;
-    const version = typeof body === 'object' && body !== null && 'version' in body && typeof body.version === 'string' ? body.version : null;
-    return { kind: 'answered', version };
+    // The health operation has already validated the response against schema.Health.
+    const body = exchange.body as Health;
+    return { kind: 'answered', version: body.version };
   };
 }
 
@@ -232,7 +258,7 @@ export function verifier(log: MainLog): (origin: string, token: string) => Promi
       const outcome = await service.restore();
       if (outcome.ok && outcome.who !== null && fromServer(whoAmIResponseV1)(outcome.who).length === 0) {
         const who = outcome.who;
-        return { kind: 'account', account: { id: who.id, name: who.name, lasting: who.role === 'member' && who.guest === undefined, guest: who.guest !== undefined } };
+        return { kind: 'account', account: accountFromWhoami(who) };
       }
       return !outcome.ok && outcome.kind === 'unauthorized' ? { kind: 'rejected' } : { kind: 'unreachable' };
     } catch {

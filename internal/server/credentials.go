@@ -64,6 +64,7 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 	)
 	caller, authed := callerFrom(ctx)
 	forbidOwner := authed && !isOwner(caller)
+	s.authorityWriteGap()
 	if req.RenewLifetimeSeconds != nil {
 		// A renewable credential (issue #439). Validate has refused one that
 		// also names expires_at.
@@ -76,6 +77,11 @@ func (s *Server) handleCreateCredential(w http.ResponseWriter, r *http.Request) 
 			expiresAt = &t
 		}
 		cred, token, err = s.store.CreateCredential(ctx, auditActor(ctx), principalID, req.Label, expiresAt, forbidOwner)
+	}
+	// A permission lost before the write (G04, #2306), or an agent grant the
+	// caller lacks (issue #2286): both are store PermissionErrors.
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
 	}
 	switch {
 	case errors.Is(err, store.ErrOwnerProtected):
@@ -123,14 +129,34 @@ func (s *Server) handleListCredentials(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, schema.ListCredentialsResponseV1{Credentials: creds})
 }
 
-func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) {
+// handleRenewCredential changes a fixed credential's absolute deadline without
+// replacing its ID or bearer, so voice rooms and other holder references stay.
+func (s *Server) handleRenewCredential(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id, ok := pathID(w, r, "credential_id", "credential")
 	if !ok {
 		return
 	}
+	var req schema.RenewCredentialRequestV1
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum size")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+		return
+	}
+	if err := req.Validate(time.Now()); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
 	caller, authed := callerFrom(ctx)
-	cred, token, err := s.store.RotateCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	s.authorityWriteGap()
+	cred, err := s.store.RenewCredential(ctx, auditActor(ctx), id, req.ExpiresAt.Time(), authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrCredentialNotFound):
 		writeError(w, http.StatusNotFound, "credential_not_found", "credential not found")
@@ -140,6 +166,49 @@ func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	case errors.Is(err, store.ErrCredentialRevoked):
 		writeError(w, http.StatusConflict, "credential_revoked", "credential is revoked")
+		return
+	case errors.Is(err, store.ErrCredentialNotFixedExpiry):
+		writeError(w, http.StatusConflict, schema.ErrorCodeCredentialNotFixedExpiry, "credential does not have a fixed expiry")
+		return
+	case errors.Is(err, store.ErrCredentialExpired):
+		writeError(w, http.StatusConflict, schema.ErrorCodeCredentialExpired, "credential has expired")
+		return
+	case errors.Is(err, store.ErrCredentialExpiryPast):
+		writeError(w, http.StatusBadRequest, "invalid_request", "credential expires_at must be in the future")
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "credentials: renew failed", "credential", id, "error", err)
+		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
+		return
+	}
+	writeSecretJSON(w, http.StatusOK, cred)
+}
+
+func (s *Server) handleRotateCredential(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, ok := pathID(w, r, "credential_id", "credential")
+	if !ok {
+		return
+	}
+	caller, authed := callerFrom(ctx)
+	cred, token, err := s.store.RotateCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	// A permission lost before the write (G04, #2306), or an agent grant the
+	// caller lacks (issue #2286): both are store PermissionErrors.
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
+	switch {
+	case errors.Is(err, store.ErrCredentialNotFound):
+		writeError(w, http.StatusNotFound, "credential_not_found", "credential not found")
+		return
+	case errors.Is(err, store.ErrPrincipalDisabled):
+		writeError(w, http.StatusConflict, "principal_disabled", "principal is disabled")
+		return
+	case errors.Is(err, store.ErrCredentialRevoked):
+		writeError(w, http.StatusConflict, "credential_revoked", "credential is revoked")
+		return
+	case errors.Is(err, store.ErrKeptCredentialRotation):
+		writeError(w, http.StatusConflict, "credential_not_rotatable", "sign in again on the desktop to replace a kept operator sign-in")
 		return
 	case errors.Is(err, store.ErrCredentialExpired):
 		writeError(w, http.StatusBadRequest, "invalid_request", "credential has expired; create a new credential with a new expiry instead of rotating")
@@ -165,7 +234,11 @@ func (s *Server) handleRevokeCredential(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	caller, authed := callerFrom(ctx)
+	s.authorityWriteGap()
 	err := s.store.RevokeCredential(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrCredentialNotFound):
 		writeError(w, http.StatusNotFound, "credential_not_found", "credential not found")
@@ -245,14 +318,23 @@ func (s *Server) handleListOwnCredentials(w http.ResponseWriter, r *http.Request
 	}
 	out := make([]schema.OwnCredentialV1, 0, len(creds))
 	for _, c := range creds {
+		kept := c.Kept != nil && *c.Kept
+		var idleExpiresAt *schema.Timestamp
+		if kept {
+			c.Label = "Kept on " + c.DeviceName
+			idleExpiresAt = c.IdleExpiresAt
+		}
 		out = append(out, schema.OwnCredentialV1{
-			Push:      withPush[c.ID],
-			ID:        c.ID,
-			Label:     c.Label,
-			CreatedAt: c.CreatedAt,
-			ExpiresAt: c.ExpiresAt,
-			Renews:    c.Renews,
-			Current:   c.ID == currentID,
+			Kept:          kept,
+			DeviceName:    c.DeviceName,
+			IdleExpiresAt: idleExpiresAt,
+			Push:          withPush[c.ID],
+			ID:            c.ID,
+			Label:         c.Label,
+			CreatedAt:     c.CreatedAt,
+			ExpiresAt:     c.ExpiresAt,
+			Renews:        c.Renews,
+			Current:       c.ID == currentID,
 		})
 	}
 	writeJSON(w, http.StatusOK, schema.ListOwnCredentialsResponseV1{Credentials: out})

@@ -27,7 +27,7 @@ value() {
 json_result() {
     local data=$1; shift
     local query; query=$(value --jq "$@")
-    if [[ -n $query ]]; then jq -r "$query" <<<"$data"; else printf '%s\n' "$data"; fi
+    if [[ -n $query ]]; then "${JQ:-jq}" -r "$query" <<<"$data"; else printf '%s\n' "$data"; fi
 }
 case "$1 $2" in
     'repo view') printf 'njdaniel/conch\n' ;;
@@ -35,18 +35,18 @@ case "$1 $2" in
     'issue view')
         if [[ " $* " == *' --comments '* ]]; then cat "$MOCK/issue.json";
         else json_result "$(cat "$MOCK/issue.json")" "$@"; fi ;;
-    'issue list') jq '[select(.state == "OPEN")]' "$MOCK/issue.json" ;;
+    'issue list') "${JQ:-jq}" '[select(.state == "OPEN")]' "$MOCK/issue.json" ;;
     'issue edit')
         add=$(value --add-label "$@"); remove=$(value --remove-label "$@")
         [[ $add != agent/in-progress || ! -f "$MOCK/fail-label" ]] || exit 1
-        jq --arg add "$add" --arg remove "$remove" \
+        "${JQ:-jq}" --arg add "$add" --arg remove "$remove" \
             '.labels |= (map(select(.name != $remove))
               | if $add == "" or any(.[]; .name == $add) then . else . + [{name:$add}] end)' \
             "$MOCK/issue.json" > "$MOCK/next"
         mv "$MOCK/next" "$MOCK/issue.json" ;;
     'issue comment')
         body=$(cat)
-        jq --arg body "$body" '.comments += [{body:$body}]' "$MOCK/issue.json" > "$MOCK/next"
+        "${JQ:-jq}" --arg body "$body" '.comments += [{body:$body}]' "$MOCK/issue.json" > "$MOCK/next"
         mv "$MOCK/next" "$MOCK/issue.json" ;;
     'project view')
         [[ ! -f "$MOCK/fail-project" ]] || { echo 'missing project scope' >&2; exit 1; }
@@ -58,19 +58,19 @@ case "$1 $2" in
         [[ $(value --project-id "$@") == project-discovered ]]
         [[ $(value --field-id "$@") == field-discovered ]]
         [[ $(value --id "$@") == item-discovered ]]
-        jq -n --arg option "$(value --single-select-option-id "$@")" '{option:$option}' > "$MOCK/board.json" ;;
+        "${JQ:-jq}" -n --arg option "$(value --single-select-option-id "$@")" '{option:$option}' > "$MOCK/board.json" ;;
     'api graphql')
         if [[ " $* " == *'projectItems('* ]]; then
-            option=$(jq -r .option "$MOCK/board.json")
-            name=$(jq -r --arg option "$option" '.fields[].options[]? | select(.id == $option) | .name' "$MOCK/fields.json")
-            jq -n --arg name "$name" '{nodes:[{project:{id:"project-discovered"},fieldValueByName:{name:$name}}],pageInfo:{hasNextPage:false}}'
+            option=$("${JQ:-jq}" -r .option "$MOCK/board.json")
+            name=$("${JQ:-jq}" -r --arg option "$option" '.fields[].options[]? | select(.id == $option) | .name' "$MOCK/fields.json")
+            "${JQ:-jq}" -n --arg name "$name" '{nodes:[{project:{id:"project-discovered"},fieldValueByName:{name:$name}}],pageInfo:{hasNextPage:false}}'
         elif [[ -f "$MOCK/fail-readback" ]]; then printf 'wrong-option\n';
-        else jq -r .option "$MOCK/board.json"; fi ;;
+        else "${JQ:-jq}" -r .option "$MOCK/board.json"; fi ;;
     'pr list')
         state=$(value --state "$@"); head=$(value --head "$@")
         data='[]'
         [[ ! -f "$MOCK/prs-$state.json" ]] || data=$(cat "$MOCK/prs-$state.json")
-        data=$(jq --arg head "$head" 'map(select(.headRefName == $head))' <<<"$data")
+        data=$("${JQ:-jq}" --arg head "$head" 'map(select(.headRefName == $head))' <<<"$data")
         json_result "$data" "$@" ;;
     *) printf 'unexpected gh call: %s\n' "$*" >&2; exit 90 ;;
 esac
@@ -93,8 +93,8 @@ cat > "$tmp/bin/claude" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
 printf 'started\n' >> "$MOCK/model-started"
-jq -e 'any(.labels[]; .name == "agent/in-progress")' "$MOCK/issue.json" >/dev/null
-[[ $(jq -r .option "$MOCK/board.json") == opt-busy ]]
+"${JQ:-jq}" -e 'any(.labels[]; .name == "agent/in-progress")' "$MOCK/issue.json" >/dev/null
+[[ $("${JQ:-jq}" -r .option "$MOCK/board.json") == opt-busy ]]
 [[ -n $(git ls-remote --refs origin refs/heads/agent-claims/issue-42) ]]
 [[ " $* " == *'dispatcher has already claimed'* ]]
 if [[ -f "$MOCK/model-pr" ]]; then
@@ -102,6 +102,7 @@ if [[ -f "$MOCK/model-pr" ]]; then
 fi
 STUB
 chmod +x "$tmp/bin/gh" "$tmp/bin/git" "$tmp/bin/claude"
+export GH="$tmp/bin/gh"
 
 case_n=0
 setup_case() {
@@ -118,7 +119,8 @@ setup_case() {
     for client in a b; do
         "$real_git" clone -q "$case_dir/origin.git" "$case_dir/$client"
         mkdir -p "$case_dir/$client/ops"
-        cp "$source_root/ops/issue-claim.sh" "$source_root/ops/conch-agent.sh" "$case_dir/$client/ops/"
+        cp "$source_root/ops/issue-claim.sh" "$source_root/ops/conch-agent.sh" \
+            "$source_root/ops/worktree-gc.sh" "$case_dir/$client/ops/"
     done
     printf '%s\n' '{"id":"fixture-issue","number":42,"title":"P0 fixture","state":"OPEN","url":"https://github.com/njdaniel/conch/issues/42","body":"## Files\n- src/fixture\n\n## Blocked by\nNothing.","labels":[],"comments":[],"closedByPullRequestsReferences":[]}' > "$MOCK/issue.json"
     printf '{"fields":[{"id":"field-discovered","name":"Status","options":[{"id":"opt-busy","name":"In Progress"},{"id":"opt-review","name":"Review"},{"id":"opt-backlog","name":"Backlog"},{"id":"opt-test","name":"Ready to test"}]}]}\n' > "$MOCK/fields.json"
@@ -129,13 +131,13 @@ claim() { (cd "$case_dir/$1" && bash ops/issue-claim.sh claim 42 --agent "$2" --
 transition() { local client=$1; shift; (cd "$case_dir/$client" && bash ops/issue-claim.sh "$@"); }
 ref_sha() { "$real_git" --git-dir="$case_dir/origin.git" rev-parse --verify refs/heads/agent-claims/issue-42 2>/dev/null || true; }
 reject() { if "$@" > "$MOCK/rejected" 2>&1; then echo "FAIL: unexpectedly succeeded: $*" >&2; exit 1; fi; }
-assert_option() { [[ $(jq -r .option "$MOCK/board.json") == "$1" ]]; }
-edit_fixture() { jq "$1" "$MOCK/issue.json" > "$MOCK/next"; mv "$MOCK/next" "$MOCK/issue.json"; }
+assert_option() { [[ $("${JQ:-jq}" -r .option "$MOCK/board.json") == "$1" ]]; }
+edit_fixture() { "${JQ:-jq}" "$1" "$MOCK/issue.json" > "$MOCK/next"; mv "$MOCK/next" "$MOCK/issue.json"; }
 
 setup_case
 claim a session-a > "$MOCK/claim"
 [[ -n $(ref_sha) ]]
-jq -e 'any(.labels[]; .name == "agent/in-progress") and (.comments[0].body | contains("session-a"))
+"${JQ:-jq}" -e 'any(.labels[]; .name == "agent/in-progress") and (.comments[0].body | contains("session-a"))
     and (.comments[0].body | contains("src/fixture"))' "$MOCK/issue.json" >/dev/null
 assert_option opt-busy
 reject claim b session-b
@@ -146,14 +148,14 @@ printf 'ok: visible claim and owner checks\n'
 setup_case
 mkdir "$case_dir/race"
 export TEST_RACE_DIR="$case_dir/race"
-(export TEST_CLIENT=a; claim a race-a) > "$case_dir/a.out" 2>&1 & pid_a=$!
-(export TEST_CLIENT=b; claim b race-b) > "$case_dir/b.out" 2>&1 & pid_b=$!
+TEST_CLIENT=a claim a race-a > "$case_dir/a.out" 2>&1 & pid_a=$!
+TEST_CLIENT=b claim b race-b > "$case_dir/b.out" 2>&1 & pid_b=$!
 result_a=0; wait "$pid_a" || result_a=$?
 result_b=0; wait "$pid_b" || result_b=$?
 unset TEST_RACE_DIR
 [[ $(( (result_a == 0) + (result_b == 0) )) == 1 ]]
 [[ -n $(ref_sha) ]]
-[[ $(jq '.comments | length' "$MOCK/issue.json") == 1 ]]
+[[ $("${JQ:-jq}" '.comments | length' "$MOCK/issue.json") == 1 ]]
 assert_option opt-busy
 printf 'ok: simultaneous remote claims have exactly one winner\n'
 
@@ -178,7 +180,7 @@ for failure in fail-project missing-option; do
     else printf '{"fields":[]}' > "$MOCK/fields.json"; fi
     reject claim a refused
     [[ -z $(ref_sha) ]]
-    [[ $(jq '.labels | length' "$MOCK/issue.json") == 0 ]]
+    [[ $("${JQ:-jq}" '.labels | length' "$MOCK/issue.json") == 0 ]]
 done
 printf 'ok: missing board access/options prevent claim and dispatch\n'
 
@@ -191,7 +193,7 @@ for failure in fail-label fail-edit fail-readback; do
     reject claim b duplicate
     if [[ $failure == fail-label ]]; then
         (cd "$case_dir/a" && CONCH_AGENT_LOG_DIR="$MOCK/queue" bash ops/conch-agent.sh queue) > "$MOCK/queue-out"
-        sed -n '/In progress \/ has open PR/,$p' "$MOCK/queue-out" | grep -q '#42'
+        sed -n '/In progress \/ has open PR/,$p' "$MOCK/queue-out" | grep '#42' >/dev/null
     fi
     rm "$MOCK/$failure"
     transition a resume 42 --agent partial > "$MOCK/resume"
@@ -208,12 +210,28 @@ transition a review 42 --agent lifecycle > "$MOCK/review"
 assert_option opt-review
 [[ -n $(ref_sha) ]]
 reject transition a complete 42 --agent lifecycle
+reject transition a review 42 --agent lifecycle --remove-worktree
+"$real_git" -C "$case_dir/a" worktree add -q -b issue-42/a "$case_dir/a work tree" origin/main 2>/dev/null
 mv "$MOCK/prs-open.json" "$MOCK/prs-merged.json"
-transition a complete 42 --agent lifecycle > "$MOCK/complete"
+"${JQ:-jq}" 'map(. + {state:"MERGED"})' "$MOCK/prs-merged.json" > "$MOCK/prs-all.json"
+transition a complete 42 --agent lifecycle --remove-worktree > "$MOCK/complete"
 assert_option opt-test
 [[ -z $(ref_sha) ]]
-jq -e 'all(.labels[]; .name != "agent/in-progress")' "$MOCK/issue.json" >/dev/null
-printf 'ok: PR handoff and merged completion retain acceptance gate\n'
+"${JQ:-jq}" -e 'all(.labels[]; .name != "agent/in-progress")' "$MOCK/issue.json" >/dev/null
+[[ ! -e "$case_dir/a work tree" ]] || { cat "$MOCK/complete" >&2; exit 1; }
+grep -q '^Removed 1 worktree(s)' "$MOCK/complete"
+printf 'ok: PR handoff and merged completion retain acceptance gate; --remove-worktree removes it\n'
+
+# A worktree already deleted by hand (prunable) is not an error.
+setup_case
+claim a gone > "$MOCK/claim"
+"$real_git" -C "$case_dir/a" worktree add -q -b issue-42/a "$case_dir/a gone" origin/main 2>/dev/null
+rm -rf "$case_dir/a gone"
+printf '[{"number":99,"url":"https://github.com/njdaniel/conch/pull/99","headRefName":"issue-42/a"}]' > "$MOCK/prs-merged.json"
+transition a complete 42 --agent gone --remove-worktree > "$MOCK/complete"
+grep -q 'already gone; pruned' "$MOCK/complete"
+if "$real_git" -C "$case_dir/a" worktree list --porcelain | grep -F "a gone" >/dev/null; then exit 1; fi
+printf 'ok: --remove-worktree treats an already-deleted worktree as done\n'
 
 setup_case
 claim a first > "$MOCK/claim"

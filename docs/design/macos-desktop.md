@@ -160,7 +160,7 @@ The Windows design proposed `conch.voice_devices.v2`, replacing v1's `pipewire: 
 
 - **The socketpair finding.** libuv creates `'pipe'` stdio entries with `socketpair` in its Unix process code, which macOS shares with Linux ([libuv `src/unix/process.c`](https://raw.githubusercontent.com/libuv/libuv/v1.x/src/unix/process.c)), so an Electron owner on macOS cannot hand over a FIFO on fd 3 either, and the events socket is the route for the same reason ([linux-desktop.md §5.1](linux-desktop.md)).
 - **The socket.** `net.createServer().listen(path)` in main and `std::os::unix::net::UnixStream::connect(path)` in the helper are the same safe calls. `symlink_metadata`, `FileTypeExt::is_socket`, `MetadataExt::uid` and `mode` are `std::os::unix` and exist on macOS.
-- **Signals and stop.** `SIGTERM` and `SIGINT` through tokio's Unix signals; the owner's stop is `leave`, close standard input and the events server, `child.kill('SIGTERM')` at `StopTermAfterMS`, `child.kill('SIGKILL')` at `StopKillAfterMS`, wait for `exit` ([linux-desktop.md §5.3](linux-desktop.md), the Electron column). Spawn **without** `detached`. Never `pkill`, `killall` or a process name.
+- **Signals and stop.** `SIGTERM` and `SIGINT` through tokio's Unix signals; the owner's stop is `leave`, close standard input and the events listener, `child.kill('SIGTERM')` at `StopTermAfterMS`, `child.kill('SIGKILL')` at `StopKillAfterMS`, wait for `exit` and close the attached events socket ([linux-desktop.md §5.3](linux-desktop.md), the Electron column). Spawn **without** `detached`. Never `pkill`, `killall` or a process name.
 - **The parent watch.** `std::os::unix::process::parent_id` is `getppid` and works on macOS; a child whose parent dies is given to `launchd` (memory, not checked), so the value changes and `watch_parent` fires as it does on Linux.
 
 ### 3.2 What does not carry over
@@ -309,7 +309,7 @@ This is the Linux decision in its macOS form. On Linux the screen-cast portal's 
 
 **If the experimental option does not work** in the pinned Electron (ME9), the alternative is `desktopCapturer.getSources` with a chooser main builds, which needs the Screen Recording permission and shows main every window title. That is a real decision, not a silent fallback: it comes back to the principal with ME9's receipt.
 
-Quality, the rotation rule and the stop rules are the shared ones: 720p30 by default and 1080p30, nothing unmeasured; the share ends on a room renewal and says so; a stop names its claim ([linux-desktop.md §8, §9](linux-desktop.md)). Source closed, minimised, a full-screen Space, a second display unplugged and protected content are capture-side facts for ME9, with "unsupported" as an allowed answer.
+The desktop shares the quality choices, including the Source at 60 fps default, described in [linux-desktop.md §8](linux-desktop.md). The share ends on a room renewal and says so, and a stop names its claim ([linux-desktop.md §9](linux-desktop.md)). Source closed, minimised, a full-screen Space, a second display unplugged and protected content are capture-side facts for ME9, with "unsupported" as an allowed answer.
 
 ### 8.2 The sound
 

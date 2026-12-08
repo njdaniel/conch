@@ -15,7 +15,7 @@
 // Every control inside keys on whoami (admin/permissions.ts). The server
 // decides every request again: nothing here is enforcement.
 import { useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import { JoiningSettings } from './joiningSettings';
+import { JoiningSettings, SettingsOpen } from './joiningSettings';
 import { usePhone } from './phone';
 import type { ChannelV0 } from './schema/channel';
 import type { Permission } from './schema/permission';
@@ -25,11 +25,13 @@ import { ChannelsSection } from './admin/ChannelsSection';
 import { MembersSection } from './admin/MembersSection';
 import { PermissionsSection } from './admin/PermissionsSection';
 import { ReportsSection } from './admin/ReportsSection';
+import { RecoveryRequests, useRecoveryQueue } from './admin/RecoveryRequests';
 import { ServerSection } from './admin/ServerSection';
 
 interface Section {
   readonly id: string;
   readonly label: string;
+  readonly badge?: string;
   readonly render: () => ReactNode;
 }
 
@@ -53,6 +55,11 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
   const id = useId();
   // The section open as a page on a phone; null is the list.
   const [page, setPage] = useState<string | null>(null);
+  const shown = useContext(SettingsOpen);
+  const canRecover = who.role === 'operator' && canDo(who, 'act_as_members');
+  const recovery = useRecoveryQueue(shown && canRecover, phone && page === 'recovery', onUnauthorized);
+  const pending = recovery.queue === null || recovery.queue === 'failed' ? 0 : recovery.queue.length;
+  const recoveryBadge = pending > 0 ? `${String(pending)} pending` : '';
   const heading = useRef<HTMLHeadingElement>(null);
   const opener = useRef<string | null>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -120,6 +127,17 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
           },
         ]
       : []),
+    ...(canRecover ? [{
+      id: 'recovery',
+      label: 'Recovery requests',
+      badge: recoveryBadge,
+      render: () => shown ? (
+        <>
+          {phone ? null : <h4 className="recovery-heading">Recovery requests {recoveryBadge ? <span className="recovery-badge">{recoveryBadge}</span> : null}</h4>}
+          <RecoveryRequests origin={origin} state={recovery} onUnauthorized={onUnauthorized} />
+        </>
+      ) : null,
+    }] : []),
     {
       id: 'reports',
       label: 'Reports',
@@ -171,6 +189,7 @@ export function AdminConsole({ who, origin, channels, names, permissionsChanged,
                 }}
               >
                 {s.label}
+                {s.badge ? <> <span className="recovery-badge">{s.badge}</span></> : null}
               </button>
             </li>
           ))}

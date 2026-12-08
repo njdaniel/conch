@@ -42,7 +42,7 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 	caller, authed := callerFrom(ctx)
 	channel, err := s.store.ChannelByName(ctx, req.Channel)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		slog.ErrorContext(ctx, "hooks: find channel failed", "error", err)
+		logStoreErr(ctx, "hooks: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -103,9 +103,19 @@ func (s *Server) handleCreateHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
+	s.authorityWriteGap()
 	hook, err := s.store.CreateHookWithLabel(ctx, auditActor(ctx), token, req.Label, channel.ID, req.Principal, forbidOwner)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	if errors.Is(err, store.ErrOwnerProtected) {
 		s.denyForbidden(w, r, caller, "forbidden", "only an owner may act on an owner")
+		return
+	}
+	var denied *store.PermissionError
+	if errors.As(err, &denied) && errors.Is(err, store.ErrPermissionDenied) {
+		// A hook for an agent whose grant the caller lacks (issue #2286).
+		s.denyForbiddenFor(w, r, caller, schema.ErrorCodePermissionDenied, denied.Reason, denied.Permission)
 		return
 	}
 	if err != nil {
@@ -169,6 +179,9 @@ func (s *Server) handleRevokeHook(w http.ResponseWriter, r *http.Request) {
 	}
 	caller, authed := callerFrom(ctx)
 	err := s.store.RevokeHook(ctx, auditActor(ctx), id, authed && !isOwner(caller))
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrHookNotFound):
 		writeError(w, http.StatusNotFound, "hook_not_found", "hook not found")
@@ -254,7 +267,7 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 	}
 	channel, err := s.store.ChannelByID(ctx, hook.ChannelID)
 	if err != nil {
-		slog.ErrorContext(ctx, "hooks: find channel failed", "error", err)
+		logStoreErr(ctx, "hooks: find channel failed", err)
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
@@ -307,7 +320,7 @@ func (s *Server) handleIngestHook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.SetPathValue("channel", channel.Name)
-	s.postMessage(w, r, post.AuthorID, post.Body, post.Payload, apiV1)
+	s.postMessage(w, r, post.AuthorID, post.Body, post.Payload, apiV1, store.PostingWebhook)
 }
 
 // validUTF8 returns s with each byte that is not part of valid UTF-8 replaced

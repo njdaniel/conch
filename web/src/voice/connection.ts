@@ -86,6 +86,7 @@ import { afterDisconnect, afterRefusal, afterViewerRefusal, cameraAfter, retryDe
 import { clampTail, defaultTail, TransmitGate, type GateMode, type GateOptions } from './gate';
 import type { DiagnosticsSource } from './stats';
 import { cameraHolders, occupants, personOf, principalOf, sharers } from './presence';
+import { maxPreviews } from './previews';
 import { ReportQueue, type ReportEvent } from './reports';
 import { autoFrameRate, defaultShareQuality, extendedResolution, idleShare, qualityLaterNote, resumeLimit, ScreenShare, type ScreenEnd, type SettledQuality, type ShareDirection, type ShareQuality, type ShareRoom, type ShareSample, type ShareState } from './share';
 import { record } from '../diagnostics';
@@ -205,8 +206,12 @@ export interface RoomEvents {
   readonly onScreenEnded: (cause: ScreenEnd) => void;
   // The held screen capture has been muted for 3 s, or has recovered.
   readonly onScreenStalled?: (stalled: boolean) => void;
-  // Which of one publisher's watched stream tracks have arrived (#1509).
+  // Which of one publisher's watched or previewed stream tracks have arrived
+  // (#1509, #2556).
   readonly onStreamTracks: (principal: number, tracks: ShareTracks) => void;
+  // Whether a previewed publisher's stream lacks a preview layer (issue
+  // #2556): told when it is first seen, and again whenever it changes.
+  readonly onPreviewUnavailable?: (principal: number, unavailable: boolean) => void;
   // The microphone was lost: its capture ended, or the device chosen is no
   // longer listed. The room has stopped the capture.
   readonly onMicrophoneLost: () => void;
@@ -299,10 +304,19 @@ export interface Room extends ShareRoom, CameraRoom {
   // device.
   outputs: () => Promise<readonly Output[]>;
   // Subscribes to each watched publisher's share, picture and sound, with the
-  // focused stream left to adaptive stream (the top layer on a full stage)
-  // and every other held to the lowest; unwatched streams get nothing
-  // (voice-multi-share.md §7.1, §8). Microphones are always subscribed.
+  // focused stream sized to its tile (the top layer on a full stage, never
+  // below 720p where the share has a preview layer) and every other held to 720p, above the preview layer, or to the lowest
+  // where there is none; unwatched streams get nothing but a preview
+  // (setPreviews; voice-multi-share.md §7.1, §7.6, §8). Microphones are
+  // always subscribed.
   setWatches: (watched: ReadonlySet<number>, focused: number | null) => void;
+  // Subscribes to each previewed publisher's share picture alone, never its
+  // sound, held to the lowest layer, and only where that layer is a preview
+  // layer (issue #2556, voice-multi-share.md §7.6); no more than
+  // maxPreviews. Absent on a room that never previews.
+  setPreviews?: (previewed: ReadonlySet<number>) => void;
+  // Plays one previewed publisher's picture into this element, or into none.
+  attachPreview?: (principal: number, el: HTMLVideoElement | null) => void;
   // Makes this connection the desktop's screen companion (issue #1581), before
   // it connects: no voice is subscribed, no microphone is captured or
   // published, and the share's capture asks for no sound. Absent on a room that
@@ -393,12 +407,17 @@ export interface VoiceState {
   readonly shareQuality: ShareQuality;
   readonly shareQualityV3: boolean;
   // Which shares this page watches by publisher, which one is focused (the
-  // stage's, its layer left to adaptive stream), and which of each watched
+  // stage's, its layer sized to its tile), and which of each watched
   // share's tracks have arrived (#1509). focusedShare is always one of
   // watched, or null.
   readonly watched: ReadonlySet<number>;
   readonly focusedShare: number | null;
   readonly streamTracks: ReadonlyMap<number, ShareTracks>;
+  // The live previews (issue #2556): the publishers whose preview picture has
+  // arrived, and those whose stream offers no preview layer, whose tile keeps
+  // the still card.
+  readonly previewPictures: ReadonlySet<number>;
+  readonly previewUnavailable: ReadonlySet<number>;
   // The microphones to choose from, or null while they are not read (watch
   // only, listen only) or the browser does not name them.
   readonly microphones: readonly Microphone[] | null;
@@ -460,6 +479,7 @@ export interface CompanionEnv {
   // invisible outside the page.
   readonly end: (why?: CompanionPageEnd) => Promise<unknown>;
   readonly onEnd: (listener: (reason: CompanionEndReason) => void) => () => void;
+  readonly onStopCapture: (listener: () => void) => () => void;
   readonly deafened: () => boolean;
   readonly onDeafened: (listener: () => void) => () => void;
 }
@@ -500,7 +520,7 @@ export interface VoiceEnv {
   // The microphone mode chosen earlier in this browser (issue #1244); without
   // it, the mode is open microphone and lasts as long as the client.
   readonly mode?: ModeStore;
-  // The share quality chosen earlier in this browser; default is 1080p30.
+  // The share quality chosen earlier in this client, or Source at 60 fps.
   readonly shareQuality?: ShareQuality;
   // Keep a user choice even when an older server temporarily limits the UI.
   readonly keepShareQuality?: (quality: ShareQuality) => void;
@@ -555,28 +575,27 @@ const leaveDrain = 1000;
 // reported.
 export const reportWait = 1000;
 
-// What the desktop offers for a share (Q-D4-3 on #1578, lifted by Nick on
-// 2026-11-11, #1772): 720p30, the default, 1080p30, 1080p60 and Source at 30
-// and 60 fps. Each resolution also offers 15 fps (#2128). #1584 still measures
-// the real numbers and may hide a choice
-// again; the sharer's Sending line (the browser's ShareReadout, fed from the
-// companion's own publication stats) says what is actually sent. Any other
-// choice is taken as the default, Auto (issue #1659) among them: the desktop
-// never offers it and reads a stored one as 720p30. The companion captures
+// The desktop offers 720p, 1080p and Source at 15, 30 and 60 fps
+// (#1772, #2128, #2591). #1584 still measures the real numbers and may hide
+// a choice again. The sharer's Sending line (the browser's ShareReadout, fed
+// from the companion's own publication stats) says what is sent. Any other
+// choice is taken as the default, Source at 60 fps, including a stored Auto
+// (issue #1659), which the desktop never offers. The companion captures
 // and publishes through the same sdk.ts rows as the browser (shareAsk,
 // shareTops, contentHint), so each choice means what it means there.
-export const companionDefaultQuality: ShareQuality = { resolution: '720p', frameRate: 30 };
+export const companionDefaultQuality = defaultShareQuality;
 // What a live capture that cannot take a quality change says (setShareQuality).
 export const shareQualityRefusedNote = 'The share quality could not be changed on this capture.';
 export const companionQualities: readonly ShareQuality[] = [
   { resolution: '720p', frameRate: 15 },
-  companionDefaultQuality,
+  { resolution: '720p', frameRate: 30 },
+  { resolution: '720p', frameRate: 60 },
   { resolution: '1080p', frameRate: 15 },
   { resolution: '1080p', frameRate: 30 },
   { resolution: '1080p', frameRate: 60 },
   { resolution: 'source', frameRate: 15 },
   { resolution: 'source', frameRate: 30 },
-  { resolution: 'source', frameRate: 60 },
+  companionDefaultQuality,
 ];
 const extendedCompanionQualities: readonly ShareQuality[] = [
   { resolution: '480p', frameRate: 15 },
@@ -718,6 +737,8 @@ export const initialVoice: VoiceState = {
   watched: new Set(),
   focusedShare: null,
   streamTracks: new Map(),
+  previewPictures: new Set(),
+  previewUnavailable: new Set(),
   microphones: null,
   microphone: null,
   inUse: null,
@@ -796,6 +817,11 @@ export class VoiceClient {
   // (voice-multi-share.md §7.1).
   private readonly streamSinks = new Map<number, ShareSink>();
   private readonly awaiting = new Map<number, unknown>();
+  // The live previews by publisher (issue #2556): the ones running now, at
+  // most maxPreviews, and the element each plays into; handed to every new
+  // connection.
+  private previews: ReadonlySet<number> = new Set();
+  private readonly previewSinks = new Map<number, HTMLVideoElement>();
   // Whether presence has listed this person since they joined. Until it has,
   // their absence from it is conchd not having seen them yet, not a renewed
   // room, and presence alone cannot tell a stopped share from a renewal
@@ -996,6 +1022,8 @@ export class VoiceClient {
       watched: new Set(),
       focusedShare: null,
       streamTracks: new Map(),
+      previewPictures: new Set(),
+      previewUnavailable: new Set(),
       missing: false,
       meter: true,
       playback: true,
@@ -1056,6 +1084,9 @@ export class VoiceClient {
     this.companionOffs = [
       c.onEnd((reason) => {
         this.companionEnded(reason);
+      }),
+      c.onStopCapture(() => {
+        void this.share.stop('left');
       }),
       c.onDeafened(() => {
         this.setDeafened(c.deafened());
@@ -1354,11 +1385,9 @@ export class VoiceClient {
   }
 
   private availableShareQuality(asked: ShareQuality, v3: boolean): ShareQuality {
-    // An older server's quality vocabulary is shared by both platforms.
-    // An older server has no 480p or 1440p: fall back to the nearest it has
-    // at the chosen rate (480p to 720p, so the lightest stays the lightest),
-    // and then, on the desktop, to its own choices (companionQualities: no
-    // 720p60, Q-D4-3 on #1578), so 480p60 there is the desktop's 720p30.
+    // Older servers have neither 480p nor 1440p. On both platforms, fall back
+    // to 720p or 1080p respectively at the chosen rate, including 720p at 60
+    // fps for a saved 480p at 60 fps (#2591).
     if (!v3 && extendedResolution(asked.resolution)) asked = { resolution: asked.resolution === '480p' ? '720p' : '1080p', frameRate: asked.frameRate };
     if (this.env.companion !== undefined) return companionQuality(asked, v3);
     return asked.resolution === 'auto' ? { resolution: 'auto', frameRate: autoFrameRate } : asked;
@@ -1373,9 +1402,9 @@ export class VoiceClient {
     // A new choice replaces any note an earlier choice left (it is about that
     // choice, not this one); the note comes back only if this one fails too.
     if (this.state.why === shareQualityRefusedNote || this.state.why === qualityLaterNote) this.set({ why: null });
-    // The desktop offers companionQualities only (Q-D4-3 on #1578, widened by
-    // #1772), with the saved rate carried over for a server fallback. Other
-    // choices outside them, Auto included, use its 720p30 default.
+    // The desktop uses its available choices, carrying the saved rate over
+    // for a server fallback. Choices outside that list, including Auto, use
+    // its default of Source at 60 fps.
     // The browser's Auto is always 30 fps (Q10 on #1614), whatever rate was
     // left on the choice.
     const quality = this.availableShareQuality(asked, this.state.shareQualityV3);
@@ -1606,8 +1635,8 @@ export class VoiceClient {
     this.watches(watched, focusedShare);
   }
 
-  // focusShare selects one watched stream for the stage, its layer left to
-  // adaptive stream rather than held to the lowest, or clears that choice;
+  // focusShare selects one watched stream for the stage, its layer sized to
+  // its tile rather than held to 720p or the lowest, or clears that choice;
   // an unwatched publisher is never selected (#1509).
   focusShare(principal: number | null): void {
     const focusedShare = principal !== null && this.state.watched.has(principal) ? principal : null;
@@ -1627,11 +1656,47 @@ export class VoiceClient {
 
   // watches sets what this page watches and which stream is focused, on the
   // connection and in the state; a stream no longer watched loses its tracks.
+  // A stream watched from its preview has its picture already (issue #2556):
+  // the subscription is kept, so no new arrival tells it, and without one
+  // its player would wait for a picture it plays. Its sound, if any, is told
+  // when it arrives.
   private watches(watched: ReadonlySet<number>, focusedShare: number | null): void {
     const streamTracks = new Map([...this.state.streamTracks].filter(([principal]) => watched.has(principal)));
+    for (const principal of watched) {
+      if (!streamTracks.has(principal) && this.state.previewPictures.has(principal)) streamTracks.set(principal, { video: true, audio: false });
+    }
     this.room?.setWatches(watched, focusedShare);
     this.set({ watched, focusedShare, streamTracks });
     this.settleCompanion();
+  }
+
+  // previewStream starts or stops one stream tile's live preview (issue
+  // #2556): its picture alone, at the preview layer. It refuses a preview
+  // beyond maxPreviews running at once, and this person's own stream, and
+  // answers whether the preview runs. A watched stream's tile is its player,
+  // not a preview; its preview is let go by the tile.
+  previewStream(principal: number, on: boolean): boolean {
+    if (on === this.previews.has(principal)) return on;
+    if (on && (principal === this.me || this.previews.size >= maxPreviews)) return false;
+    const previews = new Set(this.previews);
+    if (on) previews.add(principal);
+    else previews.delete(principal);
+    this.previews = previews;
+    this.room?.setPreviews?.(previews);
+    if (!on && this.state.previewPictures.has(principal)) {
+      const previewPictures = new Set(this.state.previewPictures);
+      previewPictures.delete(principal);
+      this.set({ previewPictures });
+    }
+    return on;
+  }
+
+  // attachPreview plays one previewed publisher's picture into its tile, on
+  // this connection and every one after it. A preview has no sound.
+  attachPreview(principal: number, el: HTMLVideoElement | null): void {
+    if (el === null) this.previewSinks.delete(principal);
+    else this.previewSinks.set(principal, el);
+    this.room?.attachPreview?.(principal, el);
   }
 
   // attachStream plays one watched publisher into its tile, on this connection
@@ -1824,6 +1889,8 @@ export class VoiceClient {
       watched: new Set(),
       focusedShare: null,
       streamTracks: new Map(),
+      previewPictures: new Set(),
+      previewUnavailable: new Set(),
       microphones: null,
       ...nothingInUse,
       missing: false,
@@ -2130,7 +2197,7 @@ export class VoiceClient {
     // The meter and the playback are the next room's to say: a note or a
     // button about this one's would stay up through the retry.
     this.forgetSpeakers();
-    this.set({ speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
+    this.set({ speaking: new Set(), level: 0, talking: false, transmitting: false, meter: true, playback: true, streamTracks: new Map(), previewPictures: new Set(), cameraTracks: noCameraTracks, ...nothingInUse, ...this.cameraNow() });
     if (room !== null) void room.close().catch(() => undefined);
     if (companion && !fromMain) void this.endCompanion(end);
     this.act(next, mine);
@@ -2225,6 +2292,10 @@ export class VoiceClient {
     this.room = room;
     // A room that failed after reporting speakers must not lend them to this one.
     this.forgetSpeakers();
+    // Nor which shares had no preview layer (issue #2556): the new room judges
+    // every share afresh as it sees it, and tells only of a change from what
+    // it has judged, so a word kept from the last would never be taken back.
+    if (this.state.previewUnavailable.size > 0) this.set({ previewUnavailable: new Set() });
     if (this.state.companion) room.setCompanion?.(true);
     // A companion's connection refused by the CSP is said as such to main
     // (issue #1992), from the connect until it is made or has failed.
@@ -2287,7 +2358,19 @@ export class VoiceClient {
         const streamTracks = new Map(this.state.streamTracks);
         if (this.state.watched.has(principal)) streamTracks.set(principal, tracks);
         else streamTracks.delete(principal);
-        this.set({ streamTracks });
+        // A preview's picture, for its tile (issue #2556).
+        const previewPictures = new Set(this.state.previewPictures);
+        if (this.previews.has(principal) && tracks.video) previewPictures.add(principal);
+        else previewPictures.delete(principal);
+        this.set({ streamTracks, previewPictures });
+      },
+      onPreviewUnavailable: (principal, unavailable) => {
+        if (mine !== this.attempt) return;
+        if (unavailable === this.state.previewUnavailable.has(principal)) return;
+        const previewUnavailable = new Set(this.state.previewUnavailable);
+        if (unavailable) previewUnavailable.add(principal);
+        else previewUnavailable.delete(principal);
+        this.set({ previewUnavailable });
       },
       onMicrophoneLost: () => {
         if (mine !== this.attempt) return;
@@ -2340,6 +2423,8 @@ export class VoiceClient {
     // arrives with the connection already finds it.
     room.setWatches(this.state.watched, this.state.focusedShare);
     for (const [principal, sink] of this.streamSinks) room.attachStream(principal, sink);
+    room.setPreviews?.(this.previews);
+    for (const [principal, el] of this.previewSinks) room.attachPreview?.(principal, el);
     // No capture on a new room, so this only records the choice synchronously.
     void room.setShareQuality(this.state.shareQuality).catch(() => undefined);
     // So is what the call view receives, and where it plays.

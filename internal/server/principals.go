@@ -32,7 +32,22 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// principal_created is written with the principal (issue #445).
-	principal, err := s.store.CreatePrincipalAs(ctx, auditActor(ctx), store.PrincipalKind(req.Kind), req.Name)
+	principal := store.Principal{}
+	created := true
+	var err error
+	if req.ExternalRef == nil {
+		principal, err = s.store.CreatePrincipalAs(ctx, auditActor(ctx), store.PrincipalKind(req.Kind), req.Name)
+	} else {
+		principal, created, err = s.store.CreatePrincipalWithRefAs(ctx, auditActor(ctx), store.PrincipalKind(req.Kind), req.Name, req.ExternalRef)
+	}
+	caller, _ := callerFrom(ctx)
+	if s.refuseLostPermission(w, r, caller, err) {
+		return
+	}
+	if errors.Is(err, store.ErrExternalRefConflict) {
+		writeError(w, http.StatusConflict, schema.ErrorCodeExternalRefConflict, "external_ref is already assigned to a principal of a different kind")
+		return
+	}
 	if errors.Is(err, store.ErrNameReserved) {
 		writeError(w, http.StatusConflict, schema.ErrorCodePrincipalExists, nameReservedMessageFor(err))
 		return
@@ -50,8 +65,13 @@ func (s *Server) handleCreatePrincipal(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "internal_error", "internal server error")
 		return
 	}
-	s.directoryPrincipalChanged(ctx, principal.ID, nil)
-	writeJSON(w, http.StatusCreated, schema.CreatePrincipalResponse{Principal: principalFromStore(principal)})
+	status := http.StatusCreated
+	if created {
+		s.directoryPrincipalChanged(ctx, principal.ID, nil)
+	} else {
+		status = http.StatusOK
+	}
+	writeJSON(w, status, schema.CreatePrincipalResponse{Principal: principalFromStore(principal)})
 }
 
 // The limits on a person's renames of their own name in a store.RenameWindow
@@ -137,7 +157,7 @@ func (s *Server) handleRenamePrincipal(w http.ResponseWriter, r *http.Request) {
 		actorID = caller.ID
 		lim = store.RenameLimits{Renames: renamesPerDay, Attempts: renameAttemptsPerDay}
 	}
-	res, err := s.store.RenamePrincipalAs(ctx, auditActor(ctx), actorID, id, req.Name, lim, s.now(), authed && !isOwner(caller))
+	res, err := s.store.RenamePrincipalAs(ctx, auditActor(ctx), actorID, id, req.Name, lim, s.now())
 	var limited *store.RenameLimitedError
 	switch {
 	case errors.Is(err, store.ErrManageMembersRequired):

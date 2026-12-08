@@ -6,7 +6,8 @@ import { Client } from '../../main/api/client.ts';
 import { Service } from '../../main/api/service.ts';
 import { Session } from '../../main/api/session.ts';
 import type { ActivationSpec } from '../../main/profiles/service.ts';
-import type { Activation } from '../../main/profiles/switch.ts';
+import { accountFromWhoami, type Activation } from '../../main/profiles/switch.ts';
+import type { WhoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { previewResponseV1 } from '../../../web/src/schema/preview.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { sendJson, startHttp, type Fake } from './support.ts';
@@ -17,6 +18,17 @@ import type { Profile } from '../../main/profiles/store.ts';
 import { fakeFactory, ORIGIN_A, ORIGIN_B } from './profiles-support.ts';
 
 const profile = (n: string, origin: string): Profile => ({ id: n.repeat(32), label: n, origin, principal: null });
+
+it.each([
+  ['kept', true, true],
+  ['totp', false, true],
+  ['password', false, false],
+] as const)('maps an operator’s whoami to %s', (operator, kept, totp_enrolled) => {
+  const who: WhoAmIResponseV1 = { id: 7, kind: 'human', name: 'ada', role: 'operator',
+    auth: { scope: 'full', password_set: true, setup_complete: true, totp_enrolled, kept },
+  };
+  expect(accountFromWhoami(who)).toEqual({ id: 7, name: 'ada', lasting: false, guest: false, operator });
+});
 
 function make(boundMs = 50) {
   const events: { name: string; at: number }[] = [];
