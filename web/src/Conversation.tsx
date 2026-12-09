@@ -819,6 +819,11 @@ export function Conversation({
   // has, or without one.
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
   const [newer, setNewer] = useState(0);
+  // onBottom as of the last render, for the resize observer.
+  const reportBottom = useRef(onBottom);
+  useLayoutEffect(() => {
+    reportBottom.current = onBottom;
+  });
   const updateNewer = useCallback((el: HTMLDivElement) => {
     setNewer(atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el));
   }, []);
@@ -1287,10 +1292,16 @@ export function Conversation({
     const watch = new ResizeObserver(() => {
       const { clientWidth: width, clientHeight: height } = el;
       const size = sized.current;
-      if (size?.width !== width || size.height !== height) sized.current = { width, height };
-      // The log, or a row in it (an image loading late), changed size: a
-      // reader at the newest message stays there.
-      if (atBottom.current) el.scrollTop = el.scrollHeight;
+      if (size?.width !== width || size.height !== height) {
+        sized.current = { width, height };
+        if (atBottom.current) el.scrollTop = el.scrollHeight;
+      } else {
+        // Only the rows changed size (an image loading late, a thread
+        // opening): the reader is left where they are, and whether they are
+        // still at the newest message is read again.
+        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
+        reportBottom.current(atBottom.current);
+      }
       updateNewer(el);
     });
     watch.observe(el);
@@ -1351,15 +1362,20 @@ export function Conversation({
     anchor.current = null;
     setJumpUnread(false);
     const el = log.current;
+    // At the end of the log, unless a tall pending send after the newest
+    // message would leave that message above the view: then its end is put
+    // on the bottom edge. It is on screen, so it is read; the log is not at
+    // its end, so the cue going (the log growing) does not move it again.
+    atBottom.current = true;
     if (el !== null) {
       el.scrollTop = el.scrollHeight;
-      // A tall pending send after the newest message could leave that
-      // message above the view: bring its end back to the bottom edge.
       const end = newestEnd(el);
       const top = el.getBoundingClientRect().top + el.clientTop;
-      if (end !== null && end < top) el.scrollTop -= top + el.clientHeight - end;
+      if (end !== null && end < top) {
+        el.scrollTop -= top + el.clientHeight - end;
+        atBottom.current = false;
+      }
     }
-    atBottom.current = true;
     setNewer(0);
     onBottom(true);
   }
@@ -1395,6 +1411,9 @@ export function Conversation({
       ) : null}
       <AdminApprovals channelId={channelId} viewer={viewer} names={(id) => nameOf(members, id)} onUnauthorized={onUnauthorized} />
       <div className="log-wrap">
+      {/* The log and the unread notice over it; Jump to latest is below, so
+          the notice never covers it nor it the notice (issue #2684). */}
+      <div className="log-area">
       <div
         ref={log}
         className="log"
@@ -1517,6 +1536,7 @@ export function Conversation({
           <button type="button" onClick={() => { setUnreadProblem(''); }}>Dismiss unread notice</button>
         </div>
       )}
+      </div>
       {newer > 0 ? (
         <button type="button" className="jump primary" onClick={jump}>
           Jump to latest ({newer} newer {newer === 1 ? 'message' : 'messages'})

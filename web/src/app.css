@@ -1733,6 +1733,14 @@ label {
   min-height: 6rem;
 }
 
+/* The log and the unread notice floating over it, above Jump to latest. */
+.log-area {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+
 .log {
   /* The containing block of whatever its rows position absolutely: each
      row's visually hidden ".vh" text, a continuation row's hidden header.
@@ -2265,9 +2273,6 @@ label {
   max-width: calc(100% - 2 * var(--s2));
   margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
-  /* Above the unread notice, which floats over a short log. */
-  position: relative;
-  z-index: 2;
 }
 
 .image-file-input {
@@ -5353,7 +5358,7 @@ button.link {
     min-height: min-content;
   }
 
-  .centre:has(> .stage:not(:empty)) .log-wrap > .log {
+  .centre:has(> .stage:not(:empty)) .log-area > .log {
     min-height: 7.5rem;
   }
 
@@ -7664,6 +7669,11 @@ button.link {
   top: calc(var(--s3) + 3rem);
   left: var(--s3);
   right: var(--s3);
+  /* Within the log's area on a short log: it scrolls rather than reach the
+     cue below. */
+  box-sizing: border-box;
+  max-height: calc(100% - var(--s3) - 3rem);
+  overflow-y: auto;
   padding: var(--s2);
   background: var(--raised);
 }

@@ -1408,7 +1408,7 @@ for (const [size, options] of [
     await expect(jump).toBeInViewport({ ratio: 1 });
 
     const button = await boxOf(jump, 'Jump to latest');
-    const feed = await boxOf(log.locator('..'), 'the feed');
+    const feed = await boxOf(page.locator('.log-wrap'), 'the feed');
     const after = await boxOf(composer, 'the composer while scrolled back');
     expect(button.x).toBeGreaterThanOrEqual(feed.x);
     expect(button.x + button.width).toBeLessThanOrEqual(feed.x + feed.width);
@@ -1454,8 +1454,9 @@ for (const [size, options] of [
 }
 
 // The unread notice floats over the top of the log; on a small phone the log
-// is short enough for it to reach the cue below. The cue stays clickable.
-test('P2684 Jump to latest stays above the unread notice on a small phone', async ({ meet, secrets, world }) => {
+// is short enough for it to reach the cue below. Neither covers the other:
+// both the cue and the notice's Dismiss take a tap.
+test('P2684 Jump to latest and the unread notice share a short feed on a small phone', async ({ meet, secrets, world }) => {
   const channel = `p2684-notice-${Date.now().toString(36)}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
   const reader = await member(world, channel, `${channel}-reader`);
@@ -1478,7 +1479,7 @@ test('P2684 Jump to latest stays above the unread notice on a small phone', asyn
   // the CSSOM (the page's style-src allows it), without a LiveKit share.
   const log = messages(page);
   await log.evaluate((element) => {
-    const wrap = element.parentElement;
+    const wrap = element.closest<HTMLElement>('.log-wrap');
     if (wrap === null) throw new Error('no log wrapper');
     wrap.style.flex = 'none';
     wrap.style.height = '200px';
@@ -1497,12 +1498,23 @@ test('P2684 Jump to latest stays above the unread notice on a small phone', asyn
   }).toPass();
   await expect(jump).toBeInViewport({ ratio: 1 });
   await expect(notice).toBeVisible();
-  const noticeBox = await boxOf(notice, 'the unread notice');
   const box = await boxOf(jump, 'Jump to latest beside the unread notice');
-  expect(noticeBox.y + noticeBox.height, 'the notice reaches the cue').toBeGreaterThan(box.y);
-  const onTop = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.jump') !== null,
-    { x: box.x + box.width / 2, y: box.y + box.height / 2 });
-  expect(onTop, 'the unread notice covers Jump to latest').toBe(true);
+  const noticeBox = await boxOf(notice, 'the unread notice');
+  expect(noticeBox.y + noticeBox.height, 'the notice ends above the cue').toBeLessThanOrEqual(box.y);
+  const centreOf = async (control: Locator) => {
+    const rect = await boxOf(control, 'a control');
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  };
+  const dismiss = page.getByRole('button', { name: 'Dismiss unread notice' });
+  await dismiss.scrollIntoViewIfNeeded();
+  for (const [control, name] of [[jump, '.jump'], [dismiss, '.unread-problem button']] as const) {
+    const onTop = await page.evaluate(({ at, selector }) => document.elementFromPoint(at.x, at.y)?.closest(selector) !== null,
+      { at: await centreOf(control), selector: name });
+    expect(onTop, `${name} is covered`).toBe(true);
+    await control.click({ trial: true });
+  }
+  await dismiss.click();
+  await expect(notice).toBeHidden();
   await jump.click({ trial: true });
   await jump.click();
   await expect(jump).toBeHidden();

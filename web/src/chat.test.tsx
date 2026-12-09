@@ -2207,24 +2207,6 @@ describe('scrolling', () => {
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
-  // A tall send still pending after the newest message: jumping to the end of
-  // the log would leave that message above the view.
-  it('brings the newest message into view when something tall follows it', async () => {
-    server.history.general = [message(1, 'one'), message(2, 'two')];
-    await openChat();
-    await screen.findByText('two');
-    const log = screen.getByRole('log');
-    const geo = { height: 1000, top: 0, client: 200 };
-    geometry(log, geo);
-    rowPositions(log, geo, new Map([[1, 100], [2, 300]]), new Map([[2, 40]]));
-    fireEvent.scroll(log);
-    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' }));
-    // The end of message 2 (at 340) sits on the bottom edge of the view.
-    expect(geo.top).toBe(140);
-    fireEvent.scroll(log);
-    expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
-  });
-
   it('keeps the cue while a long live message is only partly visible', async () => {
     server.history.general = [message(1, 'one')];
     const socket = await openChat();
@@ -2311,9 +2293,10 @@ describe('scrolling', () => {
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
-  // An image that loads late makes its row taller while the log's own box
-  // stays the same: the rows are watched too, and the reader follows.
-  it('keeps a reader at the newest message when a row grows', async () => {
+  // A row grows while the log's own box stays the same (an image loading
+  // late, a thread opening under the newest message): the reader is not moved
+  // past the start of what grew, and the cue says the newest runs below.
+  it('leaves a reader in place when a row grows, and offers Jump to latest', async () => {
     stubObserver();
     server.history.general = [message(1, 'one')];
     const socket = await openChat();
@@ -2323,13 +2306,45 @@ describe('scrolling', () => {
     if (!(rows instanceof HTMLElement)) throw new Error('no message list');
     const geo = { height: 1000, top: 700, client: 300 };
     geometry(log, geo);
+    const heights = new Map([[1, 100]]);
+    rowPositions(log, geo, new Map([[1, 900]]), heights);
     resized(log);
+    geo.top = 700;
     fireEvent.scroll(log);
+    expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
     geo.height = 1400;
+    heights.set(1, 500);
     act(() => {
       for (const o of FakeObserver.all.filter((x) => !x.disconnected && x.watched.includes(rows))) o.callback([], o);
     });
-    expect(geo.top).toBe(1400);
+    expect(geo.top).toBe(700);
+    expect(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeDefined();
+  });
+
+  // A tall send still pending after the newest message: jumping to the end of
+  // the log would leave that message above the view. Its end goes on the
+  // bottom edge instead, and stays there when the cue goes and the log grows.
+  it('brings the newest message into view when something tall follows it, and keeps it there', async () => {
+    stubObserver();
+    server.history.general = [message(1, 'one'), message(2, 'two')];
+    await openChat();
+    await screen.findByText('two');
+    const log = screen.getByRole('log');
+    const geo = { height: 1000, top: 0, client: 200 };
+    geometry(log, geo);
+    rowPositions(log, geo, new Map([[1, 100], [2, 300]]), new Map([[2, 40]]));
+    resized(log);
+    geo.top = 0;
+    fireEvent.scroll(log);
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' }));
+    // The end of message 2 (at 340) sits on the bottom edge of the view.
+    expect(geo.top).toBe(140);
+    expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
+    // The cue's row is given back to the log.
+    geo.client = 250;
+    resized(log);
+    expect(geo.top).toBe(140);
+    fireEvent.scroll(log);
     expect(screen.queryByRole('button', { name: /^Jump to latest/ })).toBeNull();
   });
 
