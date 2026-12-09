@@ -3,7 +3,8 @@
 // breaks the line) and none that do not (no mentions, whispers, threads or
 // typed payloads: a DM carries text and files alone). A draft is kept per
 // conversation by the provider, so switching away and back keeps it.
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
+import { Glyph } from '../Icons';
 import { formatSize } from '../fileSize';
 import type { DMFileV1 } from '../schema/generated';
 import { isDmOperationServed, type DmApi } from './api';
@@ -17,6 +18,7 @@ export function DmComposer({ api, conversation, name, draft, onDraft, onSend }: 
   // Once the transcript queues the send, it owns the text and attachments.
   readonly onSend: (body: string, fileIds: readonly number[]) => boolean;
 }) {
+  const messageId = useId();
   const [attached, setAttached] = useState<readonly DMFileV1[]>([]);
   const [uploading, setUploading] = useState(false);
   const [problem, setProblem] = useState('');
@@ -84,31 +86,41 @@ export function DmComposer({ api, conversation, name, draft, onDraft, onSend }: 
           ))}
         </ul>
       )}
-      <label>
-        {`Message to ${name}`}
+      <label htmlFor={messageId} className="composer-label">{`Message to ${name}`}</label>
+      <div className="composer-box">
         <textarea
+          id={messageId}
           rows={2}
+          placeholder="Write a message…"
           value={draft}
           onChange={(event) => { onDraft(event.target.value); }}
           onKeyDown={keyDown}
         />
-      </label>
-      <div className="composer-actions">
         {isDmOperationServed('uploadDmFile') ? (
-          <label className="attach">
-            Attach a file
+          <>
             <input
               ref={picker}
               type="file"
+              className="image-file-input"
+              aria-label="Attach a file"
+              tabIndex={-1}
               onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (picker.current !== null) picker.current.value = '';
+                const input = event.currentTarget;
+                const file = input.files?.[0];
+                input.value = '';
                 if (file !== undefined) void attach(file);
               }}
             />
-          </label>
+            <button type="button" className="attach-image" onClick={() => { picker.current?.click(); }}>
+              <Glyph name="image" />
+              <span className="label">Attach</span>
+            </button>
+          </>
         ) : null}
-        <button type="submit" disabled={!canSend}>Send</button>
+        <button type="submit" className="primary send" disabled={!canSend}>
+          <Glyph name="send" />
+          <span className="label">Send</span>
+        </button>
       </div>
       {uploading ? <p role="status" className="hint">Uploading…</p> : null}
       {problem === '' ? null : <p role="alert" className="hint">{problem}</p>}
