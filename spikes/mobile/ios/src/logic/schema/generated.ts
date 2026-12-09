@@ -4277,7 +4277,8 @@ export type KnownJoinWarning =
   | 'one_address'
   | 'reserved_names_in_use'
   | 'server_name_in_use'
-  | 'no_default_channel';
+  | 'no_default_channel'
+  | 'members_can_invite';
 export type JoinWarning = KnownJoinWarning | (string & {});
 
 export const joinWarning = tolerant<KnownJoinWarning>({
@@ -4287,6 +4288,7 @@ export const joinWarning = tolerant<KnownJoinWarning>({
   reserved_names_in_use: true,
   server_name_in_use: true,
   no_default_channel: true,
+  members_can_invite: true,
 });
 
 // schema.JoinSettingsResponseV1
@@ -5179,12 +5181,28 @@ export const permissionRole = tolerant<KnownPermissionRole>({ member: true, oper
 
 // schema.PermissionsWarning: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownPermissionsWarning is the known ones.
-export type KnownPermissionsWarning = 'default_channel_exposes_members' | 'open_signup_on';
+export type KnownPermissionsWarning =
+  | 'default_channel_exposes_members'
+  | 'open_signup_on'
+  | 'member_links_while_invite_only';
 export type PermissionsWarning = KnownPermissionsWarning | (string & {});
 
 export const permissionsWarning = tolerant<KnownPermissionsWarning>({
   default_channel_exposes_members: true,
   open_signup_on: true,
+  member_links_while_invite_only: true,
+});
+
+// schema.SetupChoice: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownSetupChoice is the known ones.
+export type KnownSetupChoice = 'pending' | 'open' | 'restricted' | 'existing';
+export type SetupChoice = KnownSetupChoice | (string & {});
+
+export const setupChoice = tolerant<KnownSetupChoice>({
+  pending: true,
+  open: true,
+  restricted: true,
+  existing: true,
 });
 
 // schema.PermissionsResponseV1
@@ -5197,6 +5215,7 @@ export interface PermissionsResponseV1 {
   warnings: PermissionsWarning[];
   updated_at: string;
   issued_to_others?: IssuedByOperatorV1[];
+  setup_choice?: SetupChoice;
 }
 
 export const permissionsResponseV1 = object<PermissionsResponseV1>({
@@ -5208,6 +5227,7 @@ export const permissionsResponseV1 = object<PermissionsResponseV1>({
   warnings: array(permissionsWarning),
   updated_at: timestamp,
   issued_to_others: optional(array(issuedByOperatorV1)),
+  setup_choice: optional(setupChoice),
 });
 
 // schema.PermissionChangeV1
@@ -5245,6 +5265,17 @@ export interface PermissionsChangedV1 {
 
 export const permissionsChangedV1 = object<PermissionsChangedV1>({
   schema: vocab<typeof permissionsChangedV1Schema>({ [permissionsChangedV1Schema]: true }),
+});
+
+// schema.PermissionsSetupRequestV1
+export interface PermissionsSetupRequestV1 {
+  choice: SetupChoice;
+  revision: number;
+}
+
+export const permissionsSetupRequestV1 = object<PermissionsSetupRequestV1>({
+  choice: setupChoice,
+  revision: int,
 });
 
 // schema.PreviewSimulation

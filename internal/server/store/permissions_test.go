@@ -1200,12 +1200,11 @@ func TestPermissionsMigration(t *testing.T) {
 		hide      string // the hide_members row's value; "" for none
 		directory bool   // member see_member_directory after
 		detail    string
-		rows      int
 	}{
-		{"no hide_members row", "", true, "revision=1;source=defaults", 0},
-		{"hide_members on", "true", false, "revision=1;hide_members=true->member.see_member_directory=false", 1},
-		{"hide_members off", "false", true, "revision=1;hide_members=false->member.see_member_directory=true", 1},
-		{"hide_members not a boolean", "sometimes", false, "revision=1;hide_members=true->member.see_member_directory=false", 1},
+		{"no hide_members row", "", true, "revision=1;source=defaults"},
+		{"hide_members on", "true", false, "revision=1;hide_members=true->member.see_member_directory=false"},
+		{"hide_members off", "false", true, "revision=1;hide_members=false->member.see_member_directory=true"},
+		{"hide_members not a boolean", "sometimes", false, "revision=1;hide_members=true->member.see_member_directory=false"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			seed := append([]string{}, base...)
@@ -1220,11 +1219,14 @@ func TestPermissionsMigration(t *testing.T) {
 				if err := s.db.QueryRow("PRAGMA user_version").Scan(&version); err != nil || version != len(migrations) {
 					t.Errorf("pass %d: user_version = %d, %v; want %d", pass, version, err, len(migrations))
 				}
-				// Plus the two use_camera cells migration 44 stores off on a
-				// database with history (issue #1361).
-				if n := countRows(t, s, "role_permissions"); n != tt.rows+2 {
-					t.Errorf("pass %d: %d role_permissions rows, want %d", pass, n, tt.rows+2)
+				// Migration 69 then stores every configurable cell on a
+				// database with history (the freeze, issue #2674), the
+				// mapped cell and migration 44's two camera cells included,
+				// each at the value it read.
+				if n := countRows(t, s, "role_permissions"); n != len(freezeB1Snapshot) {
+					t.Errorf("pass %d: %d role_permissions rows, want %d", pass, n, len(freezeB1Snapshot))
 				}
+
 				var rev string
 				if err := s.db.QueryRow("SELECT value FROM server_settings WHERE key = 'permissions_revision'").Scan(&rev); err != nil || rev != "1" {
 					t.Errorf("pass %d: permissions_revision = %q, %v; want 1", pass, rev, err)
@@ -1233,10 +1235,11 @@ func TestPermissionsMigration(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// The community migration (40) writes its own row after this one.
+				// The community migration (40) and the freeze (69) write
+				// their own rows after this one.
 				var evs []AuditEvent
 				for _, e := range all {
-					if e.Action != AuditCommunityMigrated {
+					if e.Action != AuditCommunityMigrated && e.Action != auditPermissionsFrozen {
 						evs = append(evs, e)
 					}
 				}
