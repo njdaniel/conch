@@ -1,0 +1,37 @@
+{
+  "migration": 69,
+  "permissions": [
+    "create_public_channels",
+    "create_private_channels",
+    "make_member_links",
+    "see_member_directory",
+    "use_voice",
+    "share_screen",
+    "manage_members",
+    "act_as_members",
+    "manage_channels",
+    "change_server_settings",
+    "read_audit_log",
+    "use_camera"
+  ],
+  "cells": [
+    {"permission": "create_public_channels", "role": "member", "granted": true},
+    {"permission": "create_public_channels", "role": "operator", "granted": true},
+    {"permission": "create_private_channels", "role": "member", "granted": true},
+    {"permission": "create_private_channels", "role": "operator", "granted": true},
+    {"permission": "make_member_links", "role": "member", "granted": true},
+    {"permission": "make_member_links", "role": "operator", "granted": true},
+    {"permission": "see_member_directory", "role": "member", "granted": true},
+    {"permission": "use_voice", "role": "member", "granted": true},
+    {"permission": "use_voice", "role": "operator", "granted": true},
+    {"permission": "share_screen", "role": "member", "granted": true},
+    {"permission": "share_screen", "role": "operator", "granted": true},
+    {"permission": "manage_members", "role": "operator", "granted": true},
+    {"permission": "act_as_members", "role": "operator", "granted": true},
+    {"permission": "manage_channels", "role": "operator", "granted": true},
+    {"permission": "change_server_settings", "role": "operator", "granted": false},
+    {"permission": "read_audit_log", "role": "operator", "granted": false},
+    {"permission": "use_camera", "role": "member", "granted": true},
+    {"permission": "use_camera", "role": "operator", "granted": true}
+  ]
+}

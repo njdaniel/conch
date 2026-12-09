@@ -1454,6 +1454,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 )`,
 		`CREATE INDEX messages_by_author ON messages (author_id, channel_id)`,
 	}},
+	// 69 (setupChoiceMigration): the setup choice and the freeze of existing
+	// servers (Permissions V2 B1, issue #2674, docs/design/permissions-v2/
+	// 03-design.md §4.2). The table, the literal snapshot and the Go step
+	// (freezePermissions) are in setup_choice_migration.go.
+	{name: "setup_choice", stmts: setupChoiceTableStatements, step: freezePermissions},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -545,6 +545,10 @@ var TSTypes = []TSType{
 	{Value: PermissionChangeV1{}},
 	{Value: PutPermissionsRequestV1{}, Family: "put-permissions-request-v1"},
 	{Value: PermissionsChangedV1{}, Family: "permissions-changed-v1", Schema: PermissionsChangedSchemaV1},
+	// The owner's one-time setup choice (Permissions V2 B1, design §4.1);
+	// the answer is PermissionsResponseV1, whose setup_choice says whether
+	// to ask.
+	{Value: PermissionsSetupRequestV1{}, Family: "permissions-setup-request-v1"},
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md
 	// §6.1): the entry read's answer, the previewed member's standing and
@@ -774,6 +778,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"PermissionPreset":   TSTolerant,
 	"PermissionsWarning": TSTolerant,
 	"IssuedKind":         TSTolerant,
+	// The setup choice (permission.go, Permissions V2 B1): a later way a
+	// server began, which the page shows by name; it asks only on pending.
+	"SetupChoice": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):
