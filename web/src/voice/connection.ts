@@ -261,6 +261,9 @@ export type ShareSurface = 'monitor' | 'window' | 'browser';
 export interface Room extends ShareRoom, CameraRoom {
   // The local participant's ID on this connection, assigned by LiveKit.
   participantSid?: () => string | undefined;
+  // When LiveKit says this connection joined, in whole seconds since the
+  // epoch, as it gives the local participant; undefined until it is joined.
+  joinedAt?: () => number | undefined;
   // The dock reads these track-scoped sources only while diagnostics is open.
   diagnosticsSources?: () => readonly DiagnosticsSource[];
   // Resolves once the room is joined and, when publish is set, the
@@ -365,6 +368,16 @@ export interface Room extends ShareRoom, CameraRoom {
   close: () => Promise<void>;
 }
 
+// Departure is the connection this page last left voice from, by Leave voice
+// (issue #2681): the channel, and the second LiveKit says that connection
+// joined. Presence names a person with the joined_at of the one connection it
+// shows for them, so the page can tell its own departed connection, which
+// presence lists until the poller's next pass, from another device's.
+export interface Departure {
+  readonly channel: string;
+  readonly joinedAt: number;
+}
+
 export type Phase = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'unavailable' | 'stopped';
 
 export interface VoiceState {
@@ -386,6 +399,9 @@ export interface VoiceState {
   // The desktop's screen companion (issue #1581): connected as p<id>.screen,
   // which publishes a screen and nothing else and subscribes to no voice.
   readonly companion: boolean;
+  // The connection this page last left voice from; null in voice, after any
+  // other end, or when it never joined (issue #2681).
+  readonly departed: Departure | null;
   // Why the grant for it was refused, or null (the words are in why).
   readonly companionRefusal: CompanionGrantError | null;
   // Why this desktop cannot share a screen, as the grant said (issue #1580):
@@ -717,6 +733,7 @@ export const initialVoice: VoiceState = {
   phase: 'idle',
   channel: null,
   participantSid: undefined,
+  departed: null,
   why: null,
   mode: 'open',
   muted: false,
@@ -1016,6 +1033,7 @@ export class VoiceClient {
     this.set({
       phase: 'connecting',
       channel,
+      departed: null,
       why: null,
       reportNote: null,
       watchOnly: options.watchOnly === true || companion,
@@ -1866,6 +1884,10 @@ export class VoiceClient {
     const room = this.room;
     const left = this.channel;
     const viewer = this.state.viewer;
+    // Read before the room closes. A companion is never the person presence
+    // lists, so its leave names no departure.
+    const joinedAt = companion || left === null ? undefined : room?.joinedAt?.();
+    const departed: Departure | null = joinedAt === undefined || left === null ? null : { channel: left, joinedAt };
     this.room = null;
     this.channel = null;
     // The room's close starts here, before the page says it is out of voice,
@@ -1888,6 +1910,7 @@ export class VoiceClient {
     this.set({
       phase: 'idle',
       channel: null,
+      departed,
       why: null,
       talking: false,
       transmitting: false,

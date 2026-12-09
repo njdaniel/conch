@@ -66,6 +66,7 @@ import type { Person } from '../useLiveChannel';
 import { openAudio, type Phase, type Processing } from './connection';
 import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
+import { isConnection, useDepartedOccupancy, useVisibleOccupancy } from './departure';
 import { occupants, qualityLabel, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
 import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
@@ -245,11 +246,13 @@ export function VoicePanel({
   const left = useRef(false);
   const joinButton = useRef<HTMLButtonElement>(null);
   // Whether presence lists the viewer: in voice on some page, this one or
-  // another. Presence lags a Leave voice by a few seconds, and until it
-  // catches up the viewer listed is this page's old place, not another
+  // another. Presence lags a Leave voice by up to a poller pass, and until it
+  // catches up the viewer listed may be this page's old place, not another
   // device's (issue #591). Only a Leave lingers so: a page stopped because
   // another device took over is not in that room any more.
-  const listed = occupants(presence).some((o) => o.principal === viewer);
+  const reportedRoster = useMemo(() => occupants(presence), [presence]);
+  const own = reportedRoster.find((o) => o.principal === viewer);
+  const listed = own !== undefined;
   const [wasIn, setWasIn] = useState(inVoice);
   const [lingers, setLingers] = useState(false);
   if (wasIn !== inVoice) {
@@ -258,7 +261,21 @@ export function VoicePanel({
   } else if (lingers && !listed) {
     setLingers(false);
   }
-  const elsewhere = !inVoice && listed && !lingers;
+  // The connection this page left, by Leave voice (issue #2681). Presence
+  // for its channel still showing that very connection is this page's old
+  // place: it is left out of the roster, and out of the channel list's
+  // count, until the server catches up. Once the departure is known, the
+  // viewer listed with any other connection, or in another channel, is
+  // another device, whatever lingers guessed (a Watch only viewer leaving
+  // beside the device that talks, say).
+  const departure = inVoice ? null : state.departed;
+  const departedRoom = departure === null ? undefined : channels.find((c) => c.name === departure.channel)?.id;
+  const known = departure !== null && departedRoom !== undefined && presence !== null && presence.available;
+  const departedHere = known && presence.channel_id === departedRoom;
+  const ownLeft = departedHere && own !== undefined && isConnection(own, departure.joinedAt);
+  useDepartedOccupancy(departedHere && (own === undefined || ownLeft) ? departedRoom : null, viewer);
+  const elsewhere = !inVoice && listed && (known ? !ownLeft : !lingers);
+  const shownRoster = ownLeft ? reportedRoster.filter((o) => o.principal !== viewer) : reportedRoster;
   // Every live share gets a tile; anyone else's may be watched on demand
   // (voice-multi-share.md §7.1, issue #1509).
   const streams = sharers(presence);
@@ -276,7 +293,7 @@ export function VoicePanel({
   // previous watch set, and the note that a stream stopped, said for stoppedFor.
   const watchedNames = useRef(new Map<number, string>());
   const wasWatching = useRef<ReadonlySet<number>>(new Set());
-  const [stopped, setStopped] = useState<{ readonly name: string } | null>(null);
+  const [stopped, setStopped] = useState<{ readonly principal: number; readonly name: string } | null>(null);
 
   useEffect(() => {
     if (!voice.capturing) return;
@@ -332,9 +349,11 @@ export function VoicePanel({
   // A watch ends without a note when its stream is still live (Stop watching),
   // when this page leaves voice, or while a renewed room is still being waited
   // for. A watched stream that disappears while this page remains in voice has
-  // ended: say whose it was. Other streams' state does not affect that decision
-  // (issue #591, F15; voice-multi-share.md §7.1, #1509).
+  // ended: say whose it was while its sharer is still in voice. The notice
+  // clears when they leave. Other streams' state does not affect that decision
+  // (issue #591, F15; voice-multi-share.md §7.1, #1509; issue #2681).
   const liveStreams = new Set(streams.map((s) => s.principal));
+  const sharerStillInVoice = stopped !== null && reportedRoster.some((o) => o.principal === stopped.principal);
   // Watches the client still holds while their streams are gone from
   // presence: the room is being renewed (heldTiles below).
   const held = [...state.watched].filter((principal) => principal !== viewer && !liveStreams.has(principal));
@@ -345,11 +364,11 @@ export function VoicePanel({
     for (const principal of wasWatching.current) {
       if (state.watched.has(principal) || liveStreams.has(principal) || !inVoice) continue;
       const name = watchedNames.current.get(principal);
-      if (name !== undefined) setStopped({ name });
+      if (name !== undefined && reportedRoster.some((o) => o.principal === principal)) setStopped({ principal, name });
       watchedNames.current.delete(principal);
     }
     wasWatching.current = new Set(state.watched);
-  }, [state.watched, liveStreams, inVoice, people, viewer]);
+  }, [state.watched, liveStreams, inVoice, people, viewer, reportedRoster]);
 
   // A phone plays one stream at a time, focused (voice-multi-share.md §7.1).
   // A page that becomes narrow while it watches several (a window made
@@ -373,13 +392,17 @@ export function VoicePanel({
 
   useEffect(() => {
     if (stopped === null) return;
+    if (!inVoice || !sharerStillInVoice) {
+      setStopped((current) => current === stopped ? null : current);
+      return;
+    }
     const timer = window.setTimeout(() => {
       setStopped(null);
     }, stoppedFor);
     return () => {
       window.clearTimeout(timer);
     };
-  }, [stopped]);
+  }, [stopped, inVoice, sharerStillInVoice]);
 
   // The roster is the joined channel's when in voice, else the one on screen:
   // its moderation action, question, request and standing all follow it.
@@ -388,10 +411,11 @@ export function VoicePanel({
 
   // Where else people are talking, while this page is not in voice: in voice,
   // the strip describes the viewer's own connection.
-  const away = inVoice ? null : busiest(channels, occupancy, viewed);
+  const visibleOccupancy = useVisibleOccupancy(occupancy, viewer);
+  const away = inVoice ? null : busiest(channels, visibleOccupancy, viewed);
   const awayLine = away === null ? null : <Elsewhere where={away} onOpen={onOpen} />;
 
-  const videoRoster = inVoice && presence !== null && !presence.available ? [] : occupants(presence);
+  const videoRoster = inVoice && presence !== null && !presence.available ? [] : shownRoster;
   const visibleCameraCount = videoRoster.filter((o) => o.principal !== viewer && o.camera).length + (state.cameraTrack === 'published' ? 1 : 0);
   const emptyCall =
     inVoice &&
@@ -466,7 +490,7 @@ export function VoicePanel({
   // media runs on, issue #644): presence has nothing true to list, so the
   // roster goes and the strip says so.
   const cutOff = inVoice && presence !== null && !presence.available;
-  const roster = cutOff ? [] : occupants(presence).sort((a, b) => a.principal - b.principal);
+  const roster = cutOff ? [] : [...shownRoster].sort((a, b) => a.principal - b.principal);
   const speaking = state.speaking;
   // Only on a live snapshot that says voice is up: not while loading, while
   // the server cannot be reached, or after the socket was closed for good.
@@ -590,7 +614,7 @@ export function VoicePanel({
   );
   // "<name> stopped sharing." is shown where the stage was, for stoppedFor
   // (issue #2198, UI-stream-5), not as small text after the help line.
-  const stoppedNotice = stopped === null || !inVoice ? null : <p role="status" className="stage-notice">{stopped.name} stopped sharing.</p>;
+  const stoppedNotice = stopped === null || !inVoice || !sharerStillInVoice ? null : <p role="status" className="stage-notice">{stopped.name} stopped sharing.</p>;
   // One fragment either way, so the call view keeps its place (and its
   // state) when the notice comes and goes.
   // Where there is no stage content (a phone under Chat once its last share

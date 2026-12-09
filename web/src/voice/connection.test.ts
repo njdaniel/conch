@@ -25,6 +25,9 @@ class StubRoom implements Room {
   connectFailure: Error | null = null;
   microphoneFailure: Error | null = null;
   connectArgs: { url: string; token: string; roomName: string; publish: boolean } | null = null;
+  // LiveKit's joined_at for the local participant, in seconds (issue #2681).
+  joinedSecond: number | undefined = 1_792_000_000;
+  joinedAt = (): number | undefined => this.joinedSecond;
   levelNow = 0;
   // What happened, in order, across the room and the reports (issue #495).
   log: string[] | null = null;
@@ -1594,6 +1597,27 @@ describe('leaving', () => {
     expect(t.reports).toEqual(['started', 'stopped']);
     expect(t.rooms[0]?.closed).toBe(true);
     expect(t.client.snapshot().phase).toBe('idle');
+  });
+
+  // Issue #2681: the page knows which connection it left, so the roster can
+  // drop that one connection, and no other device's, while presence lags.
+  it('names the connection it left, and forgets it on the next join', async () => {
+    const t = await joined();
+    expect(t.client.snapshot().departed).toBeNull();
+    const channel = t.client.snapshot().channel;
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: { channel, joinedAt: 1_792_000_000 } });
+    t.client.join(channel ?? 'general');
+    expect(t.client.snapshot().departed).toBeNull();
+  });
+
+  it('names no departure for a connection LiveKit had not answered', async () => {
+    const t = await joined();
+    const room = t.rooms[0];
+    if (room === undefined) throw new Error('no room');
+    room.joinedSecond = undefined;
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
   });
 });
 
@@ -3969,6 +3993,14 @@ describe('the screen companion', () => {
     expect(t.rooms[0]?.connectArgs).toEqual({ url: 'wss://lk.example', token: companionToken, roomName: '', publish: false });
     expect(t.rooms[0]?.companion).toBe(true);
     expect(t.client.snapshot()).toMatchObject({ phase: 'connected', companion: true, watchOnly: true, viewer: false });
+  });
+
+  it('names no departure when the companion leaves: presence never shows it as the person (#2681)', async () => {
+    const t = companionSetup();
+    t.client.startCompanionShare('general');
+    await settle();
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
   });
 
   it('restarts with a fresh picker, arming synchronously and keeping the companion joined between shares', async () => {

@@ -11,6 +11,7 @@ import type { ChannelV0 } from './schema/channel';
 import { badgeText } from './useReadState';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
 import { LiveBadge, sharingLabel } from './voice/LiveBadge';
+import { useVisibleOccupancy } from './voice/departure';
 
 // How many people a channel lists in voice before folding the rest into
 // "+M more" (issue #1103).
@@ -644,6 +645,7 @@ export function ChannelList({
 }) {
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const list = useRef<HTMLUListElement>(null);
+  const visibleOccupancy = useVisibleOccupancy(occupancy, viewer);
   // Archived channels (issue #844) are a collapsed group at the bottom. The
   // open one, if it is archived, keeps the group open so it is in sight.
   const live = channels.filter((channel) => !isArchived(channel));
@@ -780,7 +782,7 @@ export function ChannelList({
       selected={selected}
       stop={stop}
       unread={unread.get(channel.name) ?? 0}
-      voiced={occupancy.get(channel.id)}
+      voiced={visibleOccupancy.get(channel.id)}
       voiceNames={voiceNames}
       viewer={viewer}
       mayRename={canRename?.(channel) === true}
