@@ -51,6 +51,25 @@ func TestEveryApprovalLinkIsAGate(t *testing.T) {
 			ddl:  []string{`ALTER TABLE approval_decisions ADD COLUMN Prior_Approval_ID INTEGER`},
 			want: []string{"approval_decisions.Prior_Approval_ID"},
 		},
+		{
+			// pragma_table_info omits generated columns; the scan reads
+			// pragma_table_xinfo.
+			name: "generated approval columns, virtual and stored",
+			ddl: []string{`CREATE TABLE gen_links (id INTEGER PRIMARY KEY, raw INTEGER,
+				foo_approval_id INTEGER GENERATED ALWAYS AS (raw) VIRTUAL,
+				approval_id INTEGER GENERATED ALWAYS AS (raw) STORED)`},
+			want: []string{"gen_links.approval_id", "gen_links.foo_approval_id"},
+		},
+		{
+			name: "a foreign key into approval_resolutions",
+			ddl:  []string{`CREATE TABLE resolution_effects (id INTEGER PRIMARY KEY, resolution INTEGER REFERENCES approval_resolutions (approval_id))`},
+			want: []string{"resolution_effects.resolution"},
+		},
+		{
+			name: "a foreign key into approval_decisions",
+			ddl:  []string{`CREATE TABLE decision_effects (id INTEGER PRIMARY KEY, decision INTEGER REFERENCES approval_decisions)`},
+			want: []string{"decision_effects.decision"},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +91,15 @@ func TestEveryApprovalLinkIsAGate(t *testing.T) {
 				t.Errorf("uncovered approval links = %v, want %v", got, tc.want)
 			}
 			if tc.ddl == nil {
+				// Today's schema has exactly the three known links.
+				wantLinks := []approvalLink{
+					{Table: "admin_actions", Column: "approval_id"},
+					{Table: "approval_decisions", Column: "approval_id"},
+					{Table: "approval_resolutions", Column: "approval_id"},
+				}
+				if !slices.Equal(links, wantLinks) {
+					t.Errorf("approval links of today's schema = %v, want %v", links, wantLinks)
+				}
 				// Every registered gate and every allowlist entry is a real
 				// link of today's schema, and each allowlist entry says why.
 				for _, g := range approvalGates {
@@ -333,6 +361,29 @@ func TestApprovalGateDecisionTimeFallback(t *testing.T) {
 			link:   `INSERT INTO rogue_links (foo_approval_id) VALUES (?)`,
 			detail: "table=rogue_links column=foo_approval_id",
 		},
+		{
+			name:   "a stored generated approval_id column",
+			ddl:    `CREATE TABLE gen_links (id INTEGER PRIMARY KEY, raw INTEGER, approval_id INTEGER GENERATED ALWAYS AS (raw) STORED)`,
+			link:   `INSERT INTO gen_links (raw) VALUES (?)`,
+			detail: "table=gen_links column=approval_id",
+		},
+		{
+			// A resolution row on a still-pending approval is written by
+			// hand: it stands in for a consequence keyed on a resolution.
+			name: "a foreign key into approval_resolutions",
+			ddl:  `CREATE TABLE resolution_effects (id INTEGER PRIMARY KEY, resolution INTEGER REFERENCES approval_resolutions (approval_id))`,
+			link: `INSERT INTO approval_resolutions (approval_id, outcome, resolution_json, resolved_at) VALUES (?1, 'approved', '{}', 0);
+				INSERT INTO resolution_effects (resolution) VALUES (?1)`,
+			detail: "table=resolution_effects column=resolution",
+		},
+		{
+			name: "a foreign key into approval_decisions",
+			ddl:  `CREATE TABLE decision_effects (id INTEGER PRIMARY KEY, decision INTEGER REFERENCES approval_decisions)`,
+			link: `INSERT INTO approval_decisions (id, approval_id, principal_id, option_id, reason, created_at)
+				SELECT 900, ?1, requester_id, 'no', 'r', 0 FROM approvals WHERE id = ?1;
+				INSERT INTO decision_effects (decision) VALUES (900)`,
+			detail: "table=decision_effects column=decision",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -348,9 +399,11 @@ func TestApprovalGateDecisionTimeFallback(t *testing.T) {
 			}
 
 			// Even the owner is refused: an unregistered gate names no
-			// permission anyone could hold.
-			if _, _, err := f.s.CastMemberDecision(ctx, linked.ID, f.owner.ID, "yes", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
-				t.Fatalf("decision on the linked approval: err = %v, want ErrDecisionNeedsPermission", err)
+			// permission anyone could hold. Repeated attempts write one row.
+			for range 3 {
+				if _, _, err := f.s.CastMemberDecision(ctx, linked.ID, f.owner.ID, "yes", "x"); !errors.Is(err, ErrDecisionNeedsPermission) {
+					t.Fatalf("decision on the linked approval: err = %v, want ErrDecisionNeedsPermission", err)
+				}
 			}
 			if a, err := f.s.ApprovalByID(ctx, linked.ID); err != nil || a.State != schema.ApprovalStatePending {
 				t.Fatalf("linked approval = %+v, %v; want pending", a, err)
@@ -397,5 +450,41 @@ func TestUnregisteredGateErrorIsNeedsPermission(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "t.c") {
 		t.Errorf("%v does not name the link", err)
+	}
+}
+
+// TestApprovalGateStaleRegistryEntry: a registered gate whose table or
+// column is not an approval link of the schema is refused at startup, naming
+// it, and at decision time, never read as "not linked" (SQLite would take
+// an unknown double-quoted column for a string literal).
+func TestApprovalGateStaleRegistryEntry(t *testing.T) {
+	ctx := context.Background()
+	cases := []struct {
+		name string
+		gate approvalGate
+	}{
+		{name: "a column that does not exist", gate: approvalGate{table: "admin_actions", column: "gated_approval_id"}},
+		{name: "a missing table", gate: approvalGate{table: "no_such_gate", column: "approval_id"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAIAdminFixture(t)
+			gates := append(slices.Clone(approvalGates), tc.gate)
+			if err := checkApprovalGateCoverage(ctx, f.s.db, approvalGates); err != nil {
+				t.Fatalf("the registry itself: %v", err)
+			}
+			err := checkApprovalGateCoverage(ctx, f.s.db, gates)
+			if err == nil || !strings.Contains(err.Error(), tc.gate.table+"."+tc.gate.column) {
+				t.Errorf("startup check = %v; want refused, naming %s.%s", err, tc.gate.table, tc.gate.column)
+			}
+			a := f.ordinaryApproval(t, f.op.ID)
+			err = f.s.withImmediateTx(ctx, func(tx execer) error {
+				_, _, err := f.s.resolveApprovalGateTx(ctx, tx, gates, a.ID)
+				return err
+			})
+			if !errors.Is(err, ErrDecisionNeedsPermission) {
+				t.Errorf("decision-time resolution = %v, want ErrDecisionNeedsPermission", err)
+			}
+		})
 	}
 }
