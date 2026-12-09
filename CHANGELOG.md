@@ -8,11 +8,11 @@ release that Nick publishes.
 
 ## [Unreleased]
 
-## [0.1.0-alpha.29] - 2026-12-08
+## [0.1.0-alpha.30] - 2026-12-09
 
 This pre-release is about streaming and voice. Anyone who can see a channel's voice roster sees who is **LIVE**, and up to four eligible remote streams can show silent previews. Share sound is on by default again on Linux. The Wayland picker supplies no window title, so Conch can automatically share sound from a different app. Check the source in the share strip. A public **Get Conch** page lists the downloads. Reload open browser tabs after upgrading to get the new web client.
 
-Alpha.28 was tagged but never published after a flaky test failed its release build (#2652). Upgrade directly from alpha.27 to alpha.29.
+Alpha.28 and alpha.29 were tagged but never published: alpha.28 failed its release build on a flaky test (#2652) and alpha.29 on a transient Android build-tool download. Upgrade directly from alpha.27 to alpha.30.
 
 **Back up each server before upgrading from alpha.27.** Migration 68 applies automatically at startup: it adds the profile-picture table and an index on messages by author (#2596). An older binary refuses the migrated database, so rolling back to alpha.27 needs the pre-upgrade backup. **Production promotion still requires a passing migration rehearsal**, and restamping migrations 61–67 (#2505) changed the bytes of `migrations.lock`, which the evidence gate compares. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back) and [Promotion evidence](docs/deploy.md#promotion-evidence).
 
@@ -20,7 +20,7 @@ Alpha.28 was tagged but never published after a flaky test failed its release bu
 
 Before the first upgrade, sync the new deployment scripts with `conch-server --env production sync --scripts-ref <reviewed-ref>` and convert the existing droplet to per-instance release pointers (#2514, #2515). For production, pass the approved digest from `evidence-check` as `--candidate-sha256` (#2517). If you use the nightly backup pull, migrate its destination and restart its timer after a successful production pull. See [Per-instance pointer migration](docs/deploy.md#convert-an-existing-droplet-to-per-instance-pointers) and [Backup-pull migration](docs/deploy.md#off-site-option-b-pull-to-a-workstation).
 
-**Upgrade the desktop app with the server.** The packaged alpha.27 and alpha.29 desktops each accept only their own server tag. Linux desktop share sound requires `conch.voice_control.v5` (#2557). An older helper can still negotiate voice, but shares are silent. The new helper also speaks v1–v4.
+**Upgrade the desktop app with the server.** The packaged alpha.27 and alpha.30 desktops each accept only their own server tag. Linux desktop share sound requires `conch.voice_control.v5` (#2557). An older helper can still negotiate voice, but shares are silent. The new helper also speaks v1–v4.
 
 **Desktop downgrade after choosing a sound source.** Manually choosing an app for Linux share sound saves `shareAudioApp` in `profiles.json` (#2557). Alpha.27 and older desktops treat profiles containing that field as unreadable. See [Downgrade recovery](docs/desktop/linux.md#downgrade).
 
@@ -77,7 +77,7 @@ Before the first upgrade, sync the new deployment scripts with `conch-server --e
 - **Not supported.** X11 screen sharing. ARM64 packages, AppImage, Flatpak and RPM are not offered.
 - **Not tried.** The packaged app's install and upgrade, keyboard and Mouse 4 push-to-talk, Wayland screen sharing and share sound, tray, notifications, lock and suspend, and saved sign-ins await recorded acceptance runs.
 - **Known issues.** Share sound can feed call audio back to listeners through an audio relay or a Conch call in a browser tab ([#1999](https://github.com/njdaniel/conch/issues/1999)). A browser call can go out with that browser's sound or with whole-computer sound.
-- **Verify the download.** `checksums.txt` now uses the same `.deb` filename GitHub serves, `conch-desktop_0.1.0.alpha.29_amd64.deb` (#2506). Run `sha256sum -c --ignore-missing checksums.txt` and look for the downloaded `.deb`'s own `OK` line. Then verify the attestation for `v0.1.0-alpha.29` using the [Linux desktop tester guide](docs/desktop/linux.md#verify-the-download).
+- **Verify the download.** `checksums.txt` now uses the same `.deb` filename GitHub serves, `conch-desktop_0.1.0.alpha.30_amd64.deb` (#2506). Run `sha256sum -c --ignore-missing checksums.txt` and look for the downloaded `.deb`'s own `OK` line. Then verify the attestation for `v0.1.0-alpha.30` using the [Linux desktop tester guide](docs/desktop/linux.md#verify-the-download).
 
 ## [0.1.0-alpha.27] - 2026-12-04
 
