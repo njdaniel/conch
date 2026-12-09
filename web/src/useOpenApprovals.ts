@@ -35,8 +35,12 @@ export interface OpenApprovals {
   // The ids the viewer may see but not decide.
   readonly readOnly: ReadonlySet<number>;
   // The ids the server has answered this viewer's decision on, in this page.
-  readonly settled: ReadonlySet<number>;
+  readonly settled: ReadonlyMap<number, Settled>;
 }
+
+// What the server answered this viewer's decision on an approval: taken (the
+// option, when this page sent it), or refused as not theirs to decide.
+export type Settled = { readonly kind: 'decided'; readonly option?: string } | { readonly kind: 'refused' };
 
 // The approvals that wait for the viewer's decision: the open ones, less
 // those the server lists as read_only for them, those they requested, and
@@ -75,7 +79,22 @@ let reading = false;
 let refused = false;
 // Bumped on every reset, so an answer for an earlier viewer is dropped.
 let generation = 0;
-let settled = new Set<number>();
+// By viewer and approval ("viewer:id"): a reply that lands after the account
+// changed is for the other account, and is dropped (noteDecided).
+let settled = new Map<string, Settled>();
+const settleKey = (viewer: number, id: number) => `${String(viewer)}:${String(id)}`;
+
+function settledOf(viewer: number): Map<number, Settled> {
+  const mine = new Map<number, Settled>();
+  const prefix = `${String(viewer)}:`;
+  for (const [key, value] of settled) if (key.startsWith(prefix)) mine.set(Number(key.slice(prefix.length)), value);
+  return mine;
+}
+
+function republish() {
+  if (snapshot !== null) snapshot = { ...snapshot, settled: settledOf(snapshot.viewer) };
+  emit();
+}
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -103,7 +122,7 @@ function reset(viewer: number | null) {
   holds = new Set();
   reading = false;
   refused = false;
-  settled = new Set();
+  settled = new Map();
   if (snapshot !== null) {
     snapshot = null;
     emit();
@@ -131,10 +150,18 @@ function read() {
       schedule();
       return;
     }
-    // An id no longer open needs no remembering.
+    // An id no longer open needs no remembering. A refusal is forgotten once
+    // the list marks the approval read_only: the list now says it, and says
+    // it no longer once the right is given back.
     const open = new Set(result.value.approvals.map((a) => a.id));
-    settled = new Set([...settled].filter((id) => open.has(id)));
-    snapshot = { viewer, approvals: result.value.approvals, readOnly: new Set(result.value.readOnly), settled };
+    const readOnly = new Set(result.value.readOnly);
+    settled = new Map(
+      [...settled].filter(([key, value]) => {
+        const id = Number(key.slice(key.indexOf(':') + 1));
+        return open.has(id) && !(value.kind === 'refused' && readOnly.has(id));
+      }),
+    );
+    snapshot = { viewer, approvals: result.value.approvals, readOnly, settled: settledOf(viewer) };
     schedule();
     emit();
   });
@@ -155,19 +182,38 @@ export function holdOpenApprovals(viewer: number, onUnauthorized?: () => void): 
 }
 
 // noteDecided records that the server has answered this viewer's decision on
-// an approval: accepted, or refused as already decided or not theirs to
-// decide. It leaves the count at once.
-export function noteDecided(id: number): void {
-  if (settled.has(id)) return;
-  settled = new Set(settled).add(id);
-  if (snapshot !== null) snapshot = { ...snapshot, settled };
-  emit();
+// an approval: accepted (with the option this page sent), or refused as
+// already decided or not theirs to decide. It leaves the count at once, and
+// the card draws it again if the channel is opened again. A reply for an
+// account no longer signed in here is dropped.
+export function noteDecided(viewer: number, id: number, how: Settled): void {
+  if (viewer !== viewerNow) return;
+  settled = new Map(settled).set(settleKey(viewer, id), how);
+  republish();
 }
 
-// The refusal codes that mean this viewer cannot act on that approval now.
-export function decisionSettles(code: string | undefined): boolean {
-  return code === 'duplicate_decision' || code === 'decision_not_permitted' || code === 'approval_terminal';
+// settledFor is what noteDecided recorded for this viewer and approval.
+export function settledFor(viewer: number, id: number): Settled | undefined {
+  return viewer === viewerNow ? settled.get(settleKey(viewer, id)) : undefined;
 }
+
+// forgetRefusals drops the refusals recorded for this viewer: their
+// permissions changed, so the server may answer differently now.
+export function forgetRefusals(viewer: number): void {
+  const before = settled.size;
+  settled = new Map([...settled].filter(([key, value]) => !(value.kind === 'refused' && key.startsWith(`${String(viewer)}:`))));
+  if (settled.size !== before) republish();
+}
+
+// What a refusal code records: duplicate_decision is a decision already
+// taken; decision_not_permitted is not theirs to decide; approval_terminal
+// is over. Anything else records nothing.
+export function settledBy(code: string | undefined): Settled | null {
+  if (code === 'duplicate_decision' || code === 'approval_terminal') return { kind: 'decided' };
+  if (code === 'decision_not_permitted') return { kind: 'refused' };
+  return null;
+}
+
 
 // listenOpenApprovals calls back after every good read.
 export function listenOpenApprovals(listener: () => void): () => void {

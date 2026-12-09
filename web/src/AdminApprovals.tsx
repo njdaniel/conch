@@ -21,7 +21,7 @@ import type { ApprovalV1 } from './schema/approval';
 import { adminActionV1, adminActionV1PayloadSchema, type AdminActionV1 } from './schema/admin';
 import { fromServer } from './schema/validate';
 import type { Person } from './useLiveChannel';
-import { currentOpenApprovals, holdOpenApprovals, listenOpenApprovals, approvalShown, approvalToShow, type OpenApprovals } from './useOpenApprovals';
+import { currentOpenApprovals, holdOpenApprovals, listenOpenApprovals, approvalShown, approvalToShow, settledFor, type OpenApprovals } from './useOpenApprovals';
 
 function adminActionOf(approval: ApprovalV1): AdminActionV1 | null {
   const payload = approval.payload;
@@ -208,6 +208,7 @@ export function AdminApprovals({
               requester={people.get(approval.requester_id)?.name ?? `#${String(approval.requester_id)}`}
               viewer={viewer}
               readOnly={readOnly.has(approval.id)}
+              settled={settledFor(viewer, approval.id)}
               onUnauthorized={onUnauthorized}
             />
           );
@@ -220,6 +221,7 @@ export function AdminApprovals({
             people={people}
             viewer={viewer}
             readOnly={readOnly.has(approval.id)}
+            settled={settledFor(viewer, approval.id)}
             onSent={(id) => {
               readOne.current(id);
             }}

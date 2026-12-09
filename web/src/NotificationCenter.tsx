@@ -34,19 +34,29 @@ export function NotificationCenter({ alerts, onOpen, onClear, decisions = noDeci
   const deciding = decisions.length;
   const bell = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
-  // The entry that has focus, and where it was. A poll can take it away (the
-  // approval was decided elsewhere): focus then goes to the entry now in its
-  // place, the one before it, or the bell, never to the page's top.
-  const focused = useRef<{ readonly id: number; readonly index: number } | null>(null);
+  // The entry that has focus. A poll can take it away (the approval was
+  // decided elsewhere): focus then goes to the entry now in its place (the
+  // one after it in the list as it was just before), the one before it, or
+  // the bell, never to the page's top.
+  const focused = useRef<number | null>(null);
+  const before = useRef<readonly WaitingDecision[]>(decisions);
   useLayoutEffect(() => {
-    const was = focused.current;
-    if (was === null || decisions.some((d) => d.id === was.id)) return;
+    const was = before.current;
+    before.current = decisions;
+    const id = focused.current;
+    if (id === null || decisions.some((d) => d.id === id)) return;
     focused.current = null;
     const at = document.activeElement;
     if (at !== null && at !== document.body) return;
-    const left = list.current?.querySelectorAll<HTMLButtonElement>('button') ?? [];
-    const next = left.length === 0 ? bell.current : left[Math.min(was.index, left.length - 1)];
-    next?.focus();
+    // Where it was at the moment it went: the first entry after it that is
+    // still listed, else the last before it that is.
+    const index = was.findIndex((d) => d.id === id);
+    const still = new Set(decisions.map((d) => d.id));
+    const after = was.slice(index + 1).find((d) => still.has(d.id));
+    const prior = [...was.slice(0, Math.max(index, 0))].reverse().find((d) => still.has(d.id));
+    const next = after ?? prior;
+    const target = next === undefined ? bell.current : list.current?.querySelector<HTMLButtonElement>(`button[data-decision="${String(next.id)}"]`);
+    target?.focus();
   }, [decisions]);
   return (
     <div className="notification-center">
@@ -74,10 +84,10 @@ export function NotificationCenter({ alerts, onOpen, onClear, decisions = noDeci
           <section aria-labelledby={`${id}-deciding`} className="needs-decision">
             <h3 id={`${id}-deciding`}>Needs your decision</h3>
             <ul ref={list} aria-label="Needs your decision">
-              {decisions.map((decision, index) => (
+              {decisions.map((decision) => (
                 <li key={decision.id}>
-                  <button type="button" aria-label={`${decision.title}, in #${decision.channel}`} onFocus={() => {
-                    focused.current = { id: decision.id, index };
+                  <button type="button" data-decision={decision.id} aria-label={`${decision.title}, in #${decision.channel}`} onFocus={() => {
+                    focused.current = decision.id;
                   }} onBlur={(event) => {
                     // Moved on to something else; a removal has no next target.
                     if (event.relatedTarget !== null) focused.current = null;

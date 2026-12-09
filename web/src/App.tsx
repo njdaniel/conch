@@ -95,7 +95,7 @@ import type { ServerMemberV1 } from './schema/principal';
 import { AppearanceSettings } from './AppearanceSettings';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
 import { forgetFileNames, storedName } from './spoilerFiles';
-import { askToShowApproval, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
+import { askToShowApproval, forgetRefusals, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
 import type { WaitingDecision } from './NotificationCenter';
 
 const noUnread: ReadonlyMap<string, number> = new Map();
@@ -847,6 +847,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     const listed: WaitingDecision[] = mine.map((a) => ({ id: a.id, title: a.title, channel: names.get(a.channel_id) ?? '' }));
     return { decisions: listed, decisionCounts: waitingByChannel(openApprovals === null ? null : { ...openApprovals, approvals: mine }) };
   }, [openApprovals, channels.channels]);
+  // The viewer's permissions changed: a decision the server refused as not
+  // theirs may be theirs now, so it counts again until the server says no.
+  const settledViewer = principal?.id ?? null;
+  useEffect(() => {
+    if (settledViewer !== null && permissionsTick > 0) forgetRefusals(settledViewer);
+  }, [permissionsTick, settledViewer]);
   const closeRunDetail = agents.closeRun;
   const openDecision = useCallback(
     (decision: WaitingDecision) => {
@@ -854,6 +860,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       // Run detail and search are drawn in place of the conversation, so the
       // card would be hidden under them: leave them (onOpen closes search).
       if (agents.state.detail !== null) closeRunDetail();
+      // Search closes too (onOpen), and must not take focus back to its
+      // button from the card the person asked for.
+      restoreSearchFocus.current = false;
       onOpen(decision.channel);
     },
     [onOpen, agents.state.detail, closeRunDetail],

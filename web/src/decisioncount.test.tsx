@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { Option } from './schema/approval';
 import type { WhoAmIResponseV1 } from './schema/principal';
-import { approvalToShow, askToShowApproval, holdOpenApprovals, waitingByChannel, waitingForDecision, type OpenApprovals } from './useOpenApprovals';
+import { approvalToShow, askToShowApproval, currentOpenApprovals, forgetRefusals, holdOpenApprovals, noteDecided, settledFor, waitingByChannel, waitingForDecision, type OpenApprovals } from './useOpenApprovals';
 import type { Person } from './useLiveChannel';
 
 const origin = 'http://127.0.0.1:8080';
@@ -130,7 +130,7 @@ describe('waitingForDecision', () => {
     viewer: 1,
     approvals: [approval(58, 7), approval(59, 7), approval(60, 9)] as OpenApprovals['approvals'],
     readOnly: new Set(readOnly),
-    settled: new Set(),
+    settled: new Map(),
   });
 
   it('leaves out the read_only ids', () => {
@@ -141,7 +141,7 @@ describe('waitingForDecision', () => {
 
   it('leaves out what the viewer asked for, and what the server has answered their decision on', () => {
     const mine = { ...approval(62, 7), requester_id: 1 };
-    const open: OpenApprovals = { viewer: 1, approvals: [approval(58, 7), approval(59, 7), mine] as OpenApprovals['approvals'], readOnly: new Set(), settled: new Set([59]) };
+    const open: OpenApprovals = { viewer: 1, approvals: [approval(58, 7), approval(59, 7), mine] as OpenApprovals['approvals'], readOnly: new Set(), settled: new Map([[59, { kind: 'decided' as const }]]) };
     expect(waitingForDecision(open).map((a) => a.id)).toEqual([58]);
   });
 
@@ -390,5 +390,125 @@ describe('a Needs your decision entry that goes', () => {
       </>,
     );
     expect(document.activeElement).toBe(elsewhere);
+  });
+});
+
+describe('what the viewer has settled', () => {
+  const answer = (readOnly: number[]) => ({ ok: true as const, value: { approvals: [approval() as ApprovalV1], readOnly } });
+
+  it('counts a refused approval again once the list has marked it read_only and then given the right back', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const spy = vi.spyOn(api, 'openApprovals').mockResolvedValue(answer([]));
+    const release = holdOpenApprovals(1);
+    await vi.advanceTimersByTimeAsync(0);
+    noteDecided(1, 58, { kind: 'refused' });
+    expect(waitingForDecision(currentOpenApprovals())).toEqual([]);
+    // The right was taken away: the list now says read_only.
+    spy.mockResolvedValue(answer([58]));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(waitingForDecision(currentOpenApprovals())).toEqual([]);
+    // And given back: it waits for the viewer again.
+    spy.mockResolvedValue(answer([]));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(waitingForDecision(currentOpenApprovals()).map((a) => a.id)).toEqual([58]);
+    release();
+  });
+
+  it('counts a refused approval again when the viewer\'s permissions change', async () => {
+    vi.spyOn(api, 'openApprovals').mockResolvedValue(answer([]));
+    const release = holdOpenApprovals(1);
+    await waitFor(() => {
+      expect(currentOpenApprovals()).not.toBeNull();
+    });
+    noteDecided(1, 58, { kind: 'refused' });
+    noteDecided(1, 59, { kind: 'decided', option: 'approve' });
+    expect(waitingForDecision(currentOpenApprovals())).toEqual([]);
+    forgetRefusals(1);
+    expect(waitingForDecision(currentOpenApprovals()).map((a) => a.id)).toEqual([58]);
+    expect(settledFor(1, 59)).toEqual({ kind: 'decided', option: 'approve' });
+    release();
+  });
+
+  it('drops a reply for another account, and forgets everything on an account switch', async () => {
+    vi.spyOn(api, 'openApprovals').mockResolvedValue(answer([]));
+    const first = holdOpenApprovals(1);
+    await waitFor(() => {
+      expect(currentOpenApprovals()?.viewer).toBe(1);
+    });
+    noteDecided(1, 58, { kind: 'decided' });
+    // A late reply for account 2 while account 1 is here: dropped.
+    noteDecided(2, 58, { kind: 'decided' });
+    expect(settledFor(2, 58)).toBeUndefined();
+    // Account 2 signs in here: nothing of account 1 carries over.
+    const second = holdOpenApprovals(2);
+    await waitFor(() => {
+      expect(currentOpenApprovals()?.viewer).toBe(2);
+    });
+    expect(settledFor(1, 58)).toBeUndefined();
+    expect(settledFor(2, 58)).toBeUndefined();
+    expect(waitingForDecision(currentOpenApprovals()).map((a) => a.id)).toEqual([58]);
+    // A late reply for account 1 now: dropped, account 2 still counts it.
+    noteDecided(1, 58, { kind: 'decided' });
+    expect(waitingForDecision(currentOpenApprovals()).map((a) => a.id)).toEqual([58]);
+    first();
+    second();
+  });
+});
+
+describe('a card drawn again after the viewer voted', () => {
+  it('offers no second vote when the channel is opened again (quorum two)', async () => {
+    const two = { ...approval(), quorum: 2 };
+    serve(listed([two]), { 'POST /v1/approvals/58/decisions': () => json({ decision: {}, state: 'pending' }, 201), 'GET /v1/approvals/58': () => json({ approval: two }) });
+    open('channel-a');
+    const shown = await screen.findByRole('article', { name: 'Approval #58' }, { timeout: 5_000 });
+    fireEvent.change(within(shown).getByLabelText('Reason'), { target: { value: 'Checked.' } });
+    fireEvent.click(within(shown).getAllByRole('button', { name: /Approve/ })[0] as HTMLElement);
+    await within(shown).findByText(/You chose: .*Approve/);
+    fireEvent.click(screen.getByRole('button', { name: 'channel-b' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('article', { name: 'Approval #58' })).toBeNull();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'channel-a' }));
+    const again = await screen.findByRole('article', { name: 'Approval #58' }, { timeout: 5_000 });
+    await within(again).findByText(/You chose: .*Approve.*Waiting for the server's record/);
+    expect(within(again).queryAllByRole('button', { name: /Approve|Deny/ })).toHaveLength(0);
+  });
+});
+
+describe('an entry chosen with Search open', () => {
+  it('leaves focus on the card, not on the Search button', async () => {
+    serve(listed([approval()]));
+    open('channel-a');
+    await screen.findByRole('article', { name: 'Approval #58' }, { timeout: 5_000 });
+    const search = document.getElementById('channel-search-open');
+    if (search === null) throw new Error('no Search button');
+    fireEvent.click(search);
+    await waitFor(() => {
+      expect(screen.queryByRole('article', { name: 'Approval #58' })).toBeNull();
+    });
+    await counted(1);
+    fireEvent.click(bell());
+    fireEvent.click(within(screen.getByRole('list', { name: 'Needs your decision' })).getByRole('button', { name: /Publish the release notes 58/ }));
+    const card = await screen.findByRole('article', { name: 'Approval #58' }, { timeout: 5_000 });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(card);
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(document.activeElement).toBe(card);
+  });
+});
+
+describe('a focused entry that goes after another went', () => {
+  it('hands focus to the entry that followed it at the time it went', () => {
+    const e = (id: number, title: string): WaitingDecision => ({ id, title, channel: 'channel-a' });
+    const [a, b, c, d, f] = [e(1, 'A'), e(2, 'B'), e(3, 'C'), e(4, 'D'), e(5, 'E')];
+    const center = (list: readonly WaitingDecision[]) => <NotificationCenter alerts={[]} onOpen={() => undefined} onClear={() => undefined} decisions={list} />;
+    const { rerender } = render(center([a, b, c, d, f]));
+    fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }));
+    screen.getByRole('button', { name: 'C, in #channel-a' }).focus();
+    rerender(center([b, c, d, f]));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'C, in #channel-a' }));
+    rerender(center([b, d, f]));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'D, in #channel-a' }));
   });
 });

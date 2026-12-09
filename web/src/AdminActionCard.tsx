@@ -9,7 +9,8 @@
 import { useState } from 'react';
 import { personRefusal } from './admin/PersonActions';
 import * as api from './api';
-import { decisionSettles, noteDecided } from './useOpenApprovals';
+import { noteDecided, settledBy, type Settled } from './useOpenApprovals';
+import { optionText } from './ApprovalRequestCard';
 import type { AdminActionV1 } from './schema/admin';
 import type { ApprovalV1 } from './schema/approval';
 
@@ -22,6 +23,7 @@ export function AdminActionCard({
   viewer,
   readOnly = false,
   closing = false,
+  settled,
   onUnauthorized,
 }: {
   readonly approval: ApprovalV1;
@@ -34,6 +36,9 @@ export function AdminActionCard({
   // The server no longer lists it as open and its record has not been read
   // yet (issue #2688): no buttons, and no state the server has not given.
   readonly closing?: boolean;
+  // What the server answered this viewer's decision on it earlier in this
+  // page (issue #2689): a card drawn again offers no second vote.
+  readonly settled?: Settled | undefined;
   readonly onUnauthorized?: (() => void) | undefined;
 }) {
   const [busy, setBusy] = useState(false);
@@ -41,7 +46,10 @@ export function AdminActionCard({
   const [line, setLine] = useState<string | null>(null);
   const yes = approval.options.find((o) => o.kind === 'approve');
   const no = approval.options.find((o) => o.kind === 'reject');
-  const open = (approval.state === 'pending' || approval.state === 'escalated') && done === null && !readOnly && !closing;
+  const earlier = settled?.kind === 'decided' ? settled : undefined;
+  const chosen = earlier?.option === undefined ? undefined : approval.options.find((o) => o.id === earlier.option);
+  const doneLine = done ?? (earlier === undefined ? null : chosen === undefined ? 'You have decided this request.' : `You chose: ${optionText(chosen)}.`);
+  const open = (approval.state === 'pending' || approval.state === 'escalated') && doneLine === null && !readOnly && !closing;
   const target = action.target;
 
   function decide(option: { readonly id: string; readonly label: string } | undefined) {
@@ -53,14 +61,15 @@ export function AdminActionCard({
       if (result.ok) {
         setDone(`You chose: ${option.label}.`);
         // Out of the waiting count at once (issue #2689).
-        noteDecided(approval.id);
+        noteDecided(viewer, approval.id, { kind: 'decided', option: option.id });
         return;
       }
       if (result.failure === 'unauthorized') {
         onUnauthorized?.();
         return;
       }
-      if (decisionSettles(result.code)) noteDecided(approval.id);
+      const how = settledBy(result.code);
+      if (how !== null) noteDecided(viewer, approval.id, how);
       setLine(personRefusal(result, 'Nothing was decided.'));
     });
   }
@@ -110,7 +119,7 @@ export function AdminActionCard({
         </div>
       ) : null}
       {readOnly && !closing && approval.state !== 'resolved' ? <p className="hint">You can see this request; you do not decide in this channel.</p> : null}
-      {done === null ? null : <p role="status">{done}</p>}
+      {doneLine === null ? null : <p role="status">{doneLine}</p>}
       {line === null ? null : (
         <p role="status" className="notice">
           {line}
