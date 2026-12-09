@@ -7227,6 +7227,31 @@ button.link {
   overflow-wrap: anywhere;
 }
 
+/* The requester's title, the options row and each option's label are capped
+   at a few lines (the whole text is in the title attribute), so one long
+   label cannot push the other buttons far down. */
+.approval-request .approval-title,
+.approval-request .approval-options,
+.approval-request .approval-option-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.approval-request .approval-option-label {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.approval-request .actions button {
+  max-width: 100%;
+}
+
 .approval-request dl {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -7250,15 +7275,22 @@ button.link {
 }
 
 /* The requester's text is capped, so a long one cannot push the card's
-   state and controls off the screen. */
-.approval-request .approval-body,
-.approval-request pre {
+   state and controls off the screen; "Scroll for more" shows below it while
+   more is hidden. */
+.approval-request .approval-capped {
   max-height: 10rem;
   overflow: auto;
+  overflow-wrap: anywhere;
 }
 
 .approval-request .approval-body {
   white-space: pre-wrap;
+}
+
+.approval-request .approval-more {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+  font-size: 0.85em;
 }
 
 .approval-request.approval-approved {

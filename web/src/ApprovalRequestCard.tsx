@@ -12,7 +12,7 @@
 //
 // Everything here is drawn as text: the title, body and reasons are other
 // people's words.
-import { useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { personRefusal } from './admin/PersonActions';
 import * as api from './api';
 import { IdentityMarks } from './Identity';
@@ -46,11 +46,16 @@ const kindWord: Readonly<Record<Option['kind'], string>> = {
 // bidirectional controls.
 const invisible = /[\s\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
 
+// The bidirectional controls, embeddings, overrides and isolates and the
+// marks, taken out of a label wherever it is drawn: an unterminated override
+// would otherwise reorder the text after it, the card's own words included.
+const bidi = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+
 export function optionText(option: Pick<Option, 'kind' | 'label'>): string {
   const word = kindWord[option.kind];
   const seen = option.label.replace(invisible, '');
   // Nothing visible, or the kind's own word again: the word alone.
-  return seen === '' || seen.toLowerCase() === word.toLowerCase() ? word : `${word}: ${option.label.trim()}`;
+  return seen === '' || seen.toLowerCase() === word.toLowerCase() ? word : `${word}: ${option.label.replace(bidi, '').trim()}`;
 }
 
 const optionClass: Readonly<Record<Option['kind'], string | undefined>> = {
@@ -67,16 +72,55 @@ const outcomeWord: Readonly<Record<ApprovalResolutionV1['outcome'], string>> = {
 };
 
 // resolvedLines are the server's resolution as sentences: "Approved by alice ·
-// 01:37 · reason" for each decision cast, or the expiry with its time.
+// 01:37 · reason" for each decision cast, or the expiry with its time. For an
+// option of no fixed kind the decider and the time come before its label, so
+// a label cannot write a "by … · time" of its own after them.
 export function resolvedLines(resolution: ApprovalResolutionV1, options: readonly Option[], people: ReadonlyMap<number, Person>): string[] {
   if (resolution.outcome === 'expired' || resolution.decisions.length === 0) {
     return [`${outcomeWord[resolution.outcome]} · ${timeOf(resolution.resolved_at)}`];
   }
   return resolution.decisions.map((d) => {
     const option = options.find((o) => o.id === d.option_id);
-    const verb = option?.kind === 'approve' ? 'Approved' : option?.kind === 'reject' ? 'Rejected' : `Chose “${option === undefined ? d.option_id : optionText(option)}”`;
-    return `${verb} by ${nameOf(people, d.principal_id)} · ${timeOf(d.at)} · ${d.reason}`;
+    const who = `by ${nameOf(people, d.principal_id)} · ${timeOf(d.at)}`;
+    if (option?.kind === 'approve') return `Approved ${who} · ${d.reason}`;
+    if (option?.kind === 'reject') return `Rejected ${who} · ${d.reason}`;
+    return `Decided ${who} · chose “${option === undefined ? d.option_id.replace(bidi, '') : optionText(option)}” · ${d.reason}`;
   });
+}
+
+// Capped shows the requester's long text in a box of fixed height that
+// scrolls, and says so in words while more is below, rather than leaving the
+// scrollbar alone to tell it.
+function Capped({ className, children }: { readonly className: string; readonly children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const el = box.current;
+    if (el === null) return;
+    const check = () => {
+      setMore(el.scrollHeight - el.scrollTop - el.clientHeight > 2);
+    };
+    check();
+    el.addEventListener('scroll', check);
+    const seen = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+    seen?.observe(el);
+    return () => {
+      el.removeEventListener('scroll', check);
+      seen?.disconnect();
+    };
+  }, [children]);
+  return (
+    <>
+      <div ref={box} className={`approval-capped ${className}`}>
+        {children}
+      </div>
+      {more ? (
+        <p className="approval-more" aria-hidden="true">
+          Scroll for more ↓
+        </p>
+      ) : null}
+    </>
+  );
 }
 
 const dataText = (data: unknown): string => (data === undefined || data === null ? 'none' : JSON.stringify(data, null, 2));
@@ -156,7 +200,9 @@ export function ApprovalRequestCard({
         <span className="approval-status" data-state={resolved?.outcome ?? record.kind}>
           {status}
         </span>
-        <span className="approval-title">{approval.title}</span>
+        <span className="approval-title" title={approval.title}>
+          {approval.title}
+        </span>
       </div>
       <dl>
         <dt>Requested by</dt>
@@ -172,7 +218,9 @@ export function ApprovalRequestCard({
         {approval.body === '' ? null : (
           <>
             <dt>What it asks</dt>
-            <dd className="approval-body">{approval.body}</dd>
+            <dd>
+              <Capped className="approval-body">{approval.body}</Capped>
+            </dd>
           </>
         )}
         {approval.payload === undefined ? null : (
@@ -182,13 +230,17 @@ export function ApprovalRequestCard({
               <code>{approval.payload.schema}</code>
               <details>
                 <summary>Details</summary>
-                <pre>{dataText(approval.payload.data)}</pre>
+                <Capped className="approval-data">
+                  <pre>{dataText(approval.payload.data)}</pre>
+                </Capped>
               </details>
             </dd>
           </>
         )}
         <dt>Options</dt>
-        <dd>{approval.options.map(optionText).join(' · ')}</dd>
+        <dd className="approval-options" title={approval.options.map(optionText).join(' · ')}>
+          {approval.options.map(optionText).join(' · ')}
+        </dd>
         <dt>Deadline</dt>
         <dd>{dateTimeOf(approval.deadline)}</dd>
         <dt>Who can decide</dt>
@@ -228,12 +280,13 @@ export function ApprovalRequestCard({
                 key={option.id}
                 type="button"
                 className={optionClass[option.kind]}
+                title={optionText(option)}
                 disabled={busy}
                 onClick={() => {
                   decide(option);
                 }}
               >
-                {optionText(option)}
+                <span className="approval-option-label">{optionText(option)}</span>
               </button>
             ))}
           </div>

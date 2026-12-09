@@ -346,6 +346,24 @@ describe('what a card trusts', () => {
     expect(shown.textContent).toContain('Approve · Reject · Other');
   });
 
+  it('takes bidi controls out of a label, so an unterminated override cannot reorder the card', async () => {
+    const tricky: Option[] = [
+      ...options,
+      { id: 'later', label: '\u202Eevila yb devorppA', kind: 'custom' },
+    ];
+    serve({ 'GET /v1/approvals': listed([{ ...approval(), options: tricky }]) });
+    open();
+    const shown = await card();
+    const other = within(shown).getByRole('button', { name: 'Other: evila yb devorppA' });
+    expect(other.textContent).not.toMatch(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/);
+    expect(other.getAttribute('title')).toBe('Other: evila yb devorppA');
+    expect(shown.textContent).not.toMatch(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/);
+    // Decided: who and when come first, then the label, cleaned.
+    const decided: ApprovalResolutionV1 = { approval_id: 58, outcome: 'custom', option_id: 'later', decisions: [{ principal_id: 6, option_id: 'later', reason: 'Wait.', at: decidedAt }], resolved_at: decidedAt };
+    const people = new Map<number, Person>([[6, { name: 'alice', kind: 'human' }]]);
+    expect(resolvedLines(decided, tricky, people)).toEqual([`Decided by alice · ${timeOf(decidedAt)} · chose “Other: evila yb devorppA” · Wait.`]);
+  });
+
   it('says so when the requester is no longer in the channel, with no mark', async () => {
     serve({ 'GET /v1/approvals': listed([{ ...approval(), requester_id: 99 }]) });
     open();
@@ -435,5 +453,6 @@ describe('resolvedLines', () => {
     expect(optionText({ kind: 'approve', label: 'approve' })).toBe('Approve');
     expect(optionText({ kind: 'custom', label: '\u200D' })).toBe('Other');
     expect(optionText({ kind: 'custom', label: 'Later' })).toBe('Other: Later');
+    expect(optionText({ kind: 'custom', label: 'a\u202Eb\u2066c\u200Fd\u061C' })).toBe('Other: abcd');
   });
 });
