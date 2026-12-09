@@ -28,6 +28,9 @@ class StubRoom implements Room {
   // LiveKit's joined_at for the local participant, in seconds (issue #2681).
   joinedSecond: number | undefined = 1_792_000_000;
   joinedAt = (): number | undefined => this.joinedSecond;
+  // Other connections' LiveKit identities in the room.
+  remotes = new Set<string>();
+  hasRemoteParticipant = (identity: string): boolean => this.remotes.has(identity);
   levelNow = 0;
   // What happened, in order, across the room and the reports (issue #495).
   log: string[] | null = null;
@@ -1600,21 +1603,60 @@ describe('leaving', () => {
   });
 
   // Issue #2681: the page knows which connection it left, so the roster can
-  // drop that one connection, and no other device's, while presence lags.
-  it('names the connection it left, and forgets it on the next join', async () => {
-    const t = await joined();
-    expect(t.client.snapshot().departed).toBeNull();
-    const channel = t.client.snapshot().channel;
-    await t.client.leave();
-    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: { channel, joinedAt: 1_792_000_000 } });
-    t.client.join(channel ?? 'general');
-    expect(t.client.snapshot().departed).toBeNull();
+  // drop that one listing, and no other device's, while presence lags.
+  const listed = (joinedAt: string): VoicePresenceV2 => ({
+    schema: 'conch.voice_presence.v2',
+    channel_id: 1,
+    configured: true,
+    available: true,
+    rooms: [{ participants: [7, 8].map((id) => ({ principal_id: id, can_publish: true, transmitting: false, joined_at: joinedAt })) }],
   });
-
-  it('names no departure for a connection LiveKit had not answered', async () => {
+  const at = '2026-10-16T00:00:00.400Z';
+  const second = Math.floor(Date.parse(at) / 1000);
+  async function listedRoom() {
     const t = await joined();
     const room = t.rooms[0];
     if (room === undefined) throw new Error('no room');
+    room.joinedSecond = second;
+    t.client.presence(listed(at), null);
+    return { t, room };
+  }
+
+  it('names the listing of the connection it left, to the millisecond, and forgets it on the next join', async () => {
+    const { t } = await listedRoom();
+    expect(t.client.snapshot().departed).toBeNull();
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: { channel: 1, joinedAt: at }, besideOnLeave: false });
+    t.client.join('general');
+    expect(t.client.snapshot()).toMatchObject({ departed: null, besideOnLeave: false });
+  });
+
+  it.each(['p7', 'p7.view'])('names none, and says another device stays, when the room holds %s beside it', async (identity) => {
+    const { t, room } = await listedRoom();
+    room.remotes.add(identity);
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null, besideOnLeave: true });
+  });
+
+  it('is not put off by the companion beside it, which presence never shows as the person', async () => {
+    const { t, room } = await listedRoom();
+    room.remotes.add('p7.screen');
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ departed: { channel: 1, joinedAt: at }, besideOnLeave: false });
+  });
+
+  it('names none when presence never listed this connection, or listed an earlier one (a reconnect)', async () => {
+    const t = await joined();
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+    const again = await listedRoom();
+    again.room.joinedSecond = second + 3;
+    await again.t.client.leave();
+    expect(again.t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+  });
+
+  it('names none for a connection LiveKit had not answered', async () => {
+    const { t, room } = await listedRoom();
     room.joinedSecond = undefined;
     await t.client.leave();
     expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
@@ -3999,8 +4041,11 @@ describe('the screen companion', () => {
     const t = companionSetup();
     t.client.startCompanionShare('general');
     await settle();
+    // Presence lists the person in the very second the companion joined.
+    const joinedAt = new Date(1_792_000_000 * 1000).toISOString();
+    t.client.presence({ ...presenceWith(null), rooms: [{ participants: [{ principal_id: 7, can_publish: true, transmitting: false, joined_at: joinedAt }] }] }, null);
     await t.client.leave();
-    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null, besideOnLeave: false });
   });
 
   it('restarts with a fresh picker, arming synchronously and keeping the companion joined between shares', async () => {

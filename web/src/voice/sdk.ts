@@ -1464,6 +1464,10 @@ class LiveKitAdapter implements Room {
     const at = local.sid ? local.joinedAt : undefined;
     return at === undefined ? undefined : Math.floor(at.getTime() / 1000);
   }
+
+  hasRemoteParticipant(identity: string): boolean {
+    return this.room.remoteParticipants.has(identity);
+  }
   // Set by close(); every step after an await checks it.
   private closed = false;
   private events: RoomEvents | null = null;

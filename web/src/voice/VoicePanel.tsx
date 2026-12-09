@@ -66,7 +66,7 @@ import type { Person } from '../useLiveChannel';
 import { openAudio, type Phase, type Processing } from './connection';
 import { clampTail, maxTail, releasePage, releaseStep } from './gate';
 import { keyLabel, talkKeyForMouseButton } from './keys';
-import { isConnection, useDepartedOccupancy, useVisibleOccupancy } from './departure';
+import { useDepartedOccupancy, useVisibleOccupancy } from './departure';
 import { occupants, qualityLabel, sharers, type Occupant } from './presence';
 import { endedNote, ownPageNote, resumedNote, resumingNote, sharedNote, shortShareNote, soundNote, type ShareFrameRate, type ShareResolution } from './share';
 import { ShareQualityMenu, autoNote, cautionFor, estimateWords, resolutionWords, shareFrameRates, shareResolutionChoices } from './ShareQualityMenu';
@@ -261,20 +261,17 @@ export function VoicePanel({
   } else if (lingers && !listed) {
     setLingers(false);
   }
-  // The connection this page left, by Leave voice (issue #2681). Presence
-  // for its channel still showing that very connection is this page's old
-  // place: it is left out of the roster, and out of the channel list's
-  // count, until the server catches up. Once the departure is known, the
-  // viewer listed with any other connection, or in another channel, is
-  // another device, whatever lingers guessed (a Watch only viewer leaving
-  // beside the device that talks, say).
+  // The connection this page left, by Leave voice (issue #2681): while the
+  // channel's presence on screen still shows exactly that listing, it is
+  // this page's old place, left out of the roster and out of the channel
+  // list's count until the server catches up. The client names one only when
+  // this page was the person's one connection, so nothing live is dropped.
+  // Once it is known, or when the room held another connection of theirs as
+  // this page left, whoever presence lists for the viewer is another device.
   const departure = inVoice ? null : state.departed;
-  const departedRoom = departure === null ? undefined : channels.find((c) => c.name === departure.channel)?.id;
-  const known = departure !== null && departedRoom !== undefined && presence !== null && presence.available;
-  const departedHere = known && presence.channel_id === departedRoom;
-  const ownLeft = departedHere && own !== undefined && isConnection(own, departure.joinedAt);
-  useDepartedOccupancy(departedHere && (own === undefined || ownLeft) ? departedRoom : null, viewer);
-  const elsewhere = !inVoice && listed && (known ? !ownLeft : !lingers);
+  const ownLeft = departure !== null && presence !== null && presence.available && presence.channel_id === departure.channel && own?.joinedAt === departure.joinedAt;
+  useDepartedOccupancy(ownLeft ? departure.channel : null, viewer);
+  const elsewhere = !inVoice && listed && !ownLeft && (departure !== null || state.besideOnLeave || !lingers);
   const shownRoster = ownLeft ? reportedRoster.filter((o) => o.principal !== viewer) : reportedRoster;
   // Every live share gets a tile; anyone else's may be watched on demand
   // (voice-multi-share.md §7.1, issue #1509).
@@ -613,7 +610,10 @@ export function VoicePanel({
     />
   );
   // "<name> stopped sharing." is shown where the stage was, for stoppedFor
-  // (issue #2198, UI-stream-5), not as small text after the help line.
+  // (issue #2198, UI-stream-5), not as small text after the help line. It is
+  // transient: no space is kept for it, and the controls below move back up
+  // when it goes, whether its time ran out or its sharer left voice first
+  // (issue #2681). Both end in the same layout.
   const stoppedNotice = stopped === null || !inVoice || !sharerStillInVoice ? null : <p role="status" className="stage-notice">{stopped.name} stopped sharing.</p>;
   // One fragment either way, so the call view keeps its place (and its
   // state) when the notice comes and goes.

@@ -600,15 +600,12 @@ describe('NativeVoicePanel', () => {
       expect(roster()).toEqual(['You (on another device)']);
     });
 
-    it('drops this app’s just-left session from the roster and shows a later join on another device', async () => {
+    it('does not say another device of this app’s own just-left session', async () => {
       const fake = new Fake(running());
       strip(fake, 'general', undefined, 'nick');
-      await frame(presence([1, '2026-01-01T00:00:00Z'], [2, '2026-01-01T00:00:00Z']));
+      await frame(presence([1, '2026-01-01T00:00:00Z']));
       fake.set(idle);
-      expect(screen.getByText('Not in voice')).toBeTruthy();
-      expect(roster()).toEqual(['Ada']);
-      await frame(presence([1, '2026-01-01T00:00:05Z'], [2, '2026-01-01T00:00:00Z']));
-      expect(roster()).toEqual(['nick (on another device)', 'Ada']);
+      expect(roster()).toEqual(['nick']);
     });
   });
 

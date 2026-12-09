@@ -20,7 +20,6 @@ import type { ChannelV0 } from '../../schema/channel';
 import type { VoicePresence } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
 import { useChannelJoin } from '../channelJoin';
-import { useDepartedOccupancy } from '../departure';
 import { occupants, sharers } from '../presence';
 import { nameOf, Options, Roster, useOptionsDisclosure } from '../VoicePanel';
 import { VoiceDiagnostics } from '../VoiceDiagnostics';
@@ -187,23 +186,15 @@ export function NativeVoicePanel({
 
   // Remember the roster join time for the duplicate-device hint (#558).
   // Presence can take a pass to drop this app's connection after a leave.
-  const own = useRef<{ readonly channel: string; readonly room: number; readonly joinedAt: string } | null>(null);
+  const own = useRef<{ readonly channel: string; readonly joinedAt: string } | null>(null);
   const room = occupants(presence);
   const streams = sharers(presence);
   const liveStreams = new Set(streams.map((s) => s.principal));
   const mine = room.find((o) => o.principal === viewer);
-  if (session && joined !== null && mine !== undefined && presence !== null) own.current = { channel: joined, room: presence.channel_id, joinedAt: mine.joinedAt };
+  if (session && joined !== null && mine !== undefined && presence !== null) own.current = { channel: joined, joinedAt: mine.joinedAt };
   const otherDevice = (occupant: typeof mine) =>
     occupant !== undefined && !(own.current !== null && own.current.channel === shown && own.current.joinedAt === occupant.joinedAt);
   const duplicate = !session && otherDevice(mine);
-  // Presence still showing this app's just-left connection: left out of the
-  // roster and the channel list's count until the server catches up (issue
-  // #2681). Keyed to that connection's join time, so another device of the
-  // viewer's, or a browser's Watch only viewer left behind, stays listed.
-  const ownRoom = own.current?.room ?? null;
-  const departedHere = !session && ownRoom !== null && presence !== null && presence.available && presence.channel_id === ownRoom;
-  const ownLeft = departedHere && mine !== undefined && !otherDevice(mine);
-  useDepartedOccupancy(departedHere && (mine === undefined || ownLeft) ? ownRoom : null, viewer);
 
   const [warned, setWarned] = useState<string | null>(null);
   useEffect(() => {
@@ -278,7 +269,7 @@ export function NativeVoicePanel({
 
   const available = presence !== null && presence.available && presence.configured;
   const cutOff = presence !== null && !presence.available;
-  const roster = cutOff ? [] : (ownLeft ? room.filter((o) => o.principal !== viewer) : room).sort((a, b) => a.principal - b.principal);
+  const roster = cutOff ? [] : room.sort((a, b) => a.principal - b.principal);
   const noSpeaking: ReadonlySet<number> = new Set();
   const noVolumes: ReadonlyMap<number, number> = new Map();
 

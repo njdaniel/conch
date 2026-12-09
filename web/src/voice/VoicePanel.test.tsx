@@ -1851,6 +1851,28 @@ describe('what the strip says is true', () => {
       expect(shown(voice)).toBeNull();
     });
 
+    it('ends in the same layout whether the notice times out or its sharer leaves voice (#2681)', () => {
+      vi.useFakeTimers();
+      try {
+        const timedOut = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
+        timedOut.redraw(joined(), nobodyShares);
+        expect(shown(timedOut.voice)).not.toBeNull();
+        act(() => { vi.advanceTimersByTime(stoppedFor); });
+        expect(shown(timedOut.voice)).toBeNull();
+        const afterTimeout = timedOut.voice.querySelector('.stage-notice');
+        cleanup();
+        const sharerLeft = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
+        sharerLeft.redraw(joined(), nobodyShares);
+        sharerLeft.redraw(joined(), room(one(7)));
+        expect(shown(sharerLeft.voice)).toBeNull();
+        // No placeholder either way: nothing holds the notice's space.
+        expect(afterTimeout).toBeNull();
+        expect(sharerLeft.voice.querySelector('.stage-notice')).toBeNull();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it('says nothing when the sharer leaves and the watch ends in the same frame', () => {
       const { voice, redraw } = panel(joined({ watched: new Set([3]) }), 'c', bobShares, bob);
       redraw(joined(), room(one(7)));
@@ -1924,9 +1946,9 @@ describe('what the strip says is true', () => {
       return { strip, sidebar, redraw };
     }
 
-    // LiveKit's joined_at for the connection this page left: the second of
-    // one(7)'s joined_at, as the SDK gives it.
-    const left = { ...initialVoice, departed: { channel: 'c', joinedAt: Date.parse('2026-10-18T00:00:00Z') / 1000 } };
+    // The connection this page left, as the client names it: one(7)'s
+    // listing, exactly as presence showed it while this page was in voice.
+    const left: VoiceState = { ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z' } };
 
     it.each(['presence', 'occupancy'] as const)('drops the local leaver before either feed catches up, with %s updating first', (first) => {
       const { strip, sidebar, redraw } = withSidebar(joined());
@@ -1940,44 +1962,50 @@ describe('what the strip says is true', () => {
       expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
       expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['bob', 'carol']);
 
-      // Either feed can update first, and neither brings alice back.
+      // Either feed can update first. Once presence has moved on, the
+      // correction is over: occupancy is the server's, stale for a moment.
       redraw(left, first === 'presence' ? fresh : stale, first === 'occupancy' ? remaining : all);
       expect(strip.getByRole('list', { name: '2 in voice' }).textContent).toBe('bobcarol');
-      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      expect(screen.getByRole('img', { name: first === 'presence' ? '3 in voice' : '2 in voice' })).toBeTruthy();
       redraw(left, fresh, remaining);
       expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
-      // A later join on another device is a new connection, and is listed.
+      // A join on another device that occupancy reports before presence is
+      // counted at once.
+      redraw(left, fresh, all);
+      expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
       const later = room(one(3), one(4), { ...one(7), joined_at: '2026-10-18T00:00:05Z' });
       redraw(left, later, all);
       expect(strip.getByText('alice (on another device)')).toBeTruthy();
-      expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
-      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
     });
 
-    it('lists another connection of the viewer at once: a rejoin elsewhere before the server saw the leave', () => {
+    it('lists a rejoin elsewhere in the same second at once: the listing is matched to the millisecond', () => {
       const { strip, sidebar, redraw } = withSidebar(joined());
       redraw(left, stale);
       expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
-      redraw(left, room(one(3), one(4), { ...one(7), joined_at: '2026-10-18T00:00:05Z' }));
+      redraw(left, room(one(3), one(4), { ...one(7), joined_at: '2026-10-18T00:00:00.900Z' }));
       expect(strip.getByText('alice (on another device)')).toBeTruthy();
       expect(strip.getByText(elsewhere)).toBeTruthy();
       expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
       expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
     });
 
-    it('keeps the device that talks listed when this page leaves its Watch only viewer beside it', () => {
-      // Presence shows the person by their microphone connection, which
-      // joined before the viewer this page left.
-      const viewerLeft = { ...initialVoice, departed: { channel: 'c', joinedAt: Date.parse('2026-10-18T00:00:09Z') / 1000 } };
-      const { strip, sidebar, redraw } = withSidebar(joined({ watchOnly: true, viewer: true }));
-      redraw(viewerLeft, stale);
-      expect(strip.getByText('alice (on another device)')).toBeTruthy();
-      expect(strip.getByText(elsewhere)).toBeTruthy();
-      expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
-      expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+    it('hides nothing when the room held another connection of the person as this page left', () => {
+      // The client names no departure then: presence's one listing for alice
+      // may be this page's old connection or the one that stays.
+      const beside: VoiceState = { ...initialVoice, besideOnLeave: true };
+      for (const state of [joined(), joined({ watchOnly: true, viewer: true })]) {
+        const { strip, sidebar, redraw } = withSidebar(state);
+        redraw(beside, stale);
+        expect(strip.getByText('alice (on another device)')).toBeTruthy();
+        expect(strip.getByText(elsewhere)).toBeTruthy();
+        expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+        expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+        cleanup();
+      }
     });
 
-    it('drops a Watch only viewer that was the only connection left, as presence shows it by its own join', () => {
+    it('drops a Watch only viewer that was the person’s only connection', () => {
       const { strip, sidebar, redraw } = withSidebar(joined({ watchOnly: true, viewer: true }));
       redraw(left, stale);
       expect(strip.getByText('Not in voice')).toBeTruthy();
@@ -1987,14 +2015,14 @@ describe('what the strip says is true', () => {
       expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
     });
 
-    it('leaves the count to the server where the departed channel’s presence is not on screen', () => {
+    it('shows the server’s count where the departed channel’s presence is not on screen', () => {
       const { strip, sidebar, redraw } = withSidebar(joined());
       redraw(joined(), stale, all, 'other');
       fireEvent.click(strip.getByRole('button', { name: 'Leave voice' }));
       redraw(left, { kind: 'presence', presence: { ...presence, channel_id: 2 } }, all, 'other');
       expect(strip.getByText('Not in voice')).toBeTruthy();
-      // Nothing on screen says whether the alice #c counts is this page's
-      // old connection or another device's: occupancy is shown as it is.
+      // Nothing on screen can tell this page's old connection from another
+      // device's: #c's count is the server's, stale until its next pass.
       expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
       expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
       redraw(left, { kind: 'presence', presence: { ...presence, channel_id: 2 } }, remaining, 'other');
