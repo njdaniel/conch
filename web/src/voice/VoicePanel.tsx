@@ -146,7 +146,9 @@ function Tag({ text }: { readonly text: string }) {
 // be a pill after the name, and a pill wider than the room left wrapped the
 // chip onto a second line and moved every control below it, Hold to talk under
 // a held finger among them (issue #2211). The dot is for the eye; Said is the
-// word read out, after the name as before.
+// word read out, after the name as before. The same mark drives the phone's
+// roster highlight, including while presence reports sending before LiveKit
+// reports speech (issue #2660).
 function Dot({ text }: { readonly text: 'sending' | 'speaking' }) {
   return <span className={`state ${text}`} aria-hidden="true" />;
 }
@@ -1138,7 +1140,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
-          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark === 'speaking' ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark ?? '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
             {sharing ? (
               <span className="live-occupant">
                 {face}

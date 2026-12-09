@@ -203,3 +203,130 @@ func isJSSpace(r rune) bool {
 	}
 	return r >= 0x2000 && r <= 0x200a
 }
+
+// PendingNotificationPosition is the internal position signed by the server
+// for the v2 feed. At an equal timestamp channel messages sort before DMs.
+// ConversationID is zero for a channel, whose message IDs are global.
+type PendingNotificationPosition struct {
+	At, ConversationID, MessageID int64
+}
+
+type pendingDirect struct {
+	position PendingNotificationPosition
+	author   int64
+	body     string
+	spoiler  bool
+}
+
+// ListPendingNotificationsV2 merges the same channel candidates as v1 with
+// unread DMs. Access, credential liveness, preferences and summaries come
+// from one read snapshot. Act-as credentials retain the channel-only feed.
+func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, credentialID int64, after PendingNotificationPosition, now time.Time) (page schema.ListPendingNotificationsResponseV2, position PendingNotificationPosition, err error) {
+	page.Summaries = []schema.NotificationSummaryV2{}
+	position = after
+	if !reader.Scoped || reader.PrincipalID <= 0 {
+		return page, position, errors.New("store: pending feed requires a scoped principal")
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return page, position, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var name string
+	var own bool
+	err = tx.QueryRowContext(ctx, `SELECT p.name, (`+dmSelfMadeCond+`)
+		FROM credentials c JOIN principals p ON p.id = c.principal_id
+		WHERE c.id = ? AND p.id = ? AND p.kind = 'human' AND p.disabled_at IS NULL
+		AND `+liveCredentialWhere(now), credentialID, reader.PrincipalID).Scan(&name, &own) // #nosec G202 -- constant predicates and the server clock
+	if errors.Is(err, sql.ErrNoRows) {
+		return page, position, ErrCredentialNotFound
+	}
+	if err != nil {
+		return page, position, err
+	}
+	prefs, err := notificationPreferencesOf(ctx, tx, credentialID)
+	if err != nil || prefs.Policy == schema.NotificationPolicyOff {
+		return page, position, err
+	}
+	const limit = PendingNotificationScanBound + 1
+	channel, err := pendingChannelCandidates(ctx, tx, reader, 0, &after, limit)
+	if err != nil {
+		return page, position, err
+	}
+	var direct []pendingDirect
+	if own {
+		direct, err = pendingDMCandidates(ctx, tx, reader.PrincipalID, after, limit)
+		if err != nil {
+			return page, position, err
+		}
+	}
+	muted := make(map[int64]struct{}, len(prefs.Muted))
+	for _, id := range prefs.Muted {
+		muted[id] = struct{}{}
+	}
+	blocked, err := blockedSetOf(ctx, tx, reader.PrincipalID)
+	if err != nil {
+		return page, position, err
+	}
+
+	var kept []pendingCandidate
+	for examined := 0; examined < PendingNotificationScanBound && len(page.Summaries) < schema.MaxPendingNotificationsPage && (len(channel) != 0 || len(direct) != 0); examined++ {
+		if len(direct) != 0 && (len(channel) == 0 || direct[0].position.At < channel[0].summary.PostedAt.Time().UnixMilli()) {
+			c := direct[0]
+			direct = direct[1:]
+			position = c.position
+			summary, err := pendingDirectSummary(ctx, tx, reader.PrincipalID, c, prefs.Preview)
+			if err != nil {
+				return page, position, err
+			}
+			page.Summaries = append(page.Summaries, summary)
+			continue
+		}
+		c := channel[0]
+		channel = channel[1:]
+		position = PendingNotificationPosition{At: c.summary.PostedAt.Time().UnixMilli(), MessageID: c.summary.MessageID}
+		admitted, err := qualifyPendingChannel(ctx, tx, &c, prefs, muted, blocked, name)
+		if err != nil {
+			return page, position, err
+		}
+		if admitted {
+			kept = append(kept, c)
+			page.Summaries = append(page.Summaries, schema.NotificationSummaryV2{
+				Schema:    schema.NotificationSummarySchemaV2,
+				Context:   schema.MessageContext{Kind: schema.MessageContextChannel, ChannelID: c.summary.ChannelID, ChannelName: c.summary.ChannelName},
+				MessageID: c.summary.MessageID, PostedAt: c.summary.PostedAt, Kind: c.summary.Kind,
+				AuthorID: c.summary.AuthorID, AuthorName: c.summary.AuthorName, Text: c.summary.Text,
+			})
+		}
+	}
+	page.More = len(channel) != 0 || len(direct) != 0
+	names, err := pendingChannelNames(ctx, tx, reader, kept)
+	if err != nil {
+		return page, position, err
+	}
+	for i := range page.Summaries {
+		summary := &page.Summaries[i]
+		if summary.Context.Kind == schema.MessageContextChannel && summary.AuthorName == "" {
+			summary.AuthorName = names[[2]int64{summary.Context.ChannelID, summary.AuthorID}]
+		}
+	}
+	return page, position, nil
+}
+
+func pendingDirectSummary(ctx context.Context, q execer, viewer int64, c pendingDirect, preview bool) (schema.NotificationSummaryV2, error) {
+	summary := schema.NotificationSummaryV2{
+		Schema:    schema.NotificationSummarySchemaV2,
+		Context:   schema.MessageContext{Kind: schema.MessageContextDirect, ConversationID: c.position.ConversationID},
+		MessageID: c.position.MessageID, PostedAt: schema.NewTimestamp(time.UnixMilli(c.position.At)),
+		Kind: schema.NotificationKindDirect, AuthorID: c.author,
+	}
+	peer := DMConversation{ID: c.position.ConversationID, PeerID: c.author, Revision: 1}
+	if err := dmFillPeerTx(ctx, q, viewer, &peer); err != nil {
+		return summary, err
+	}
+	summary.AuthorName = peer.PeerName
+	if preview && !c.spoiler && !strings.Contains(c.body, "||") {
+		summary.Text = notificationText(c.body)
+	}
+	return summary, nil
+}

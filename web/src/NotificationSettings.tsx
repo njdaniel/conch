@@ -2,6 +2,8 @@ import { useContext } from 'react';
 import { DesktopOS } from './platform/os';
 import { soundNames, sounds, useSoundPreferences, setSoundPreferences, type Sound } from './sounds';
 import { platform } from './platform';
+import { peerName } from './dm/model';
+import type { DMConversationV1 } from './schema/generated';
 import type { ChannelV0 } from './schema/channel';
 import type { BrowserPermission, NotificationPolicy } from './useNotifications';
 import type { PushFailure, PushState } from './usePush';
@@ -65,8 +67,13 @@ export interface PushSettings {
   readonly onDisable: () => void;
 }
 
-export function NotificationSettings({ policy, native, permission, supported, channels = [], muted = new Set<number>(), push, onPolicy, onEnable, onToggleMute }: {
+export function NotificationSettings({ policy, native, permission, supported, channels = [], muted = new Set<number>(), direct, push, onPolicy, onEnable, onToggleMute }: {
   readonly push?: PushSettings;
+  readonly direct?: {
+    readonly conversations: readonly DMConversationV1[];
+    readonly muted: ReadonlySet<number>;
+    readonly onToggleMute: (conversation: number) => void;
+  };
   readonly policy: NotificationPolicy;
   readonly native: boolean;
   readonly permission: BrowserPermission;
@@ -89,7 +96,7 @@ export function NotificationSettings({ policy, native, permission, supported, ch
           onPolicy(event.target.value as NotificationPolicy);
         }}>
           <option value="off">Off</option>
-          <option value="mentions">Mentions only</option>
+          <option value="mentions">{direct === undefined ? 'Mentions only' : 'Mentions and direct messages'}</option>
           <option value="all">All messages</option>
         </select>
       </label>
@@ -109,6 +116,24 @@ export function NotificationSettings({ policy, native, permission, supported, ch
                   }}
                 />
                 Mute notifications for #{channel.name}
+              </label>
+            ))}
+          </fieldset>
+        </details>
+      )}
+      {direct === undefined || direct.conversations.length === 0 ? null : (
+        <details>
+          <summary>Direct message mutes</summary>
+          <fieldset>
+            <legend className="hint">Mute alerts on this device</legend>
+            {direct.conversations.map((conversation) => (
+              <label key={conversation.id}>
+                <input
+                  type="checkbox"
+                  checked={direct.muted.has(conversation.id)}
+                  onChange={() => { direct.onToggleMute(conversation.id); }}
+                />
+                Mute notifications from {peerName(conversation)}
               </label>
             ))}
           </fieldset>

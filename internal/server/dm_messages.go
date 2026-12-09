@@ -106,7 +106,7 @@ func (s *Server) handlePostDMMessage(w http.ResponseWriter, r *http.Request) {
 	if replayed {
 		status = http.StatusOK
 	} else {
-		s.publishDMMessage(ctx, msg)
+		s.dmMessageCommitted(ctx, msg)
 	}
 	writeJSON(w, status, schema.PostDMMessageResponseV1{Message: dmMessageFromStore(msg), Replayed: replayed})
 }

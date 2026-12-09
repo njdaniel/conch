@@ -299,6 +299,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         case 'removed':
         case 'changed':
         case 'poll':
+        case 'access-lost':
         case 'lost':
           sync();
           return;

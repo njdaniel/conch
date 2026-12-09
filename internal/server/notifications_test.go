@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
@@ -23,6 +24,7 @@ var notificationRoutes = []struct{ method, path, body string }{
 	{"GET", "/v1/notifications/preferences", ""},
 	{"PUT", "/v1/notifications/preferences", `{"policy":"off","muted":[]}`},
 	{"GET", "/v1/notifications/pending", ""},
+	{"GET", "/v2/notifications/pending", ""},
 }
 
 func TestNotificationPreferencesRoutes(t *testing.T) {
@@ -376,4 +378,206 @@ func TestNotificationRateLimits(t *testing.T) {
 			t.Errorf("defaults = %+v, %+v; want writes 10 per 10 minutes, reads 30 per minute", d, r)
 		}
 	})
+}
+
+// notificationDevice issues a second self-made credential for the same
+// recipient. An operator-issued credential would be refused by /changes.
+func notificationDevice(t *testing.T, f *dmFixture, reader dmMember) (string, int64) {
+	t.Helper()
+	_, credential, err := f.srv.store.ResolveCredentialDetail(t.Context(), reader.tok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := f.srv.now()
+	if _, err := privateCallFixtureDB(t, f.authFixture).ExecContext(t.Context(),
+		"UPDATE credentials SET recent_auth_until = ? WHERE id = ?", now.Add(time.Minute).UnixMilli(), credential); err != nil {
+		t.Fatal(err)
+	}
+	link, err := f.srv.store.CreateDeviceLink(t.Context(), fmt.Sprintf("principal:%d", reader.p.ID), reader.p.ID, credential,
+		schema.CreateDeviceLinkRequestV1{}, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, err := f.srv.store.RedeemSignInLink(t.Context(), store.HashSignInLinkCode(link.Code), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, id, err := f.srv.store.ResolveCredentialDetail(t.Context(), device.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return device.Token, id
+}
+
+func TestPendingDirectNotifications(t *testing.T) {
+	for _, test := range []struct {
+		name, policy, body, text string
+		preview                  bool
+		change                   string
+		want                     int
+	}{
+		{"mentions includes DMs", "mentions", "private body", "", false, "", 1},
+		{"all includes a preview by opt-in", "all", "private body", "private body", true, "", 1},
+		{"spoiler stays generic", "all", "a ||secret||", "", true, "", 1},
+		{"disabled device", "off", "private body", "", true, "", 0},
+		{"recipient blocks sender", "mentions", "private body", "private body", true, "recipient blocks", 1},
+		{"sender blocks recipient", "mentions", "private body", "private body", true, "sender blocks", 1},
+		{"message removed", "all", "private body", "", true, "removed", 0},
+		{"already read", "all", "private body", "", true, "read", 0},
+		{"unrelated member", "all", "private body", "", true, "outsider", 0},
+		{"operator act-as", "all", "private body", "", true, "act-as", 0},
+		{"revoked", "all", "private body", "", true, "revoked", 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newDMFixture(t)
+			author, reader := f.join(t), f.join(t)
+			device, deviceID := notificationDevice(t, f, reader)
+			conv := f.mustOpen(t, author, reader.p.ID)
+			path := fmt.Sprintf("/v1/dms/%d", conv.ID)
+			var sent schema.PostDMMessageResponseV1
+			body := fmt.Sprintf(`{"body":%q,"client_nonce":"pending-dm"}`, test.body)
+			mustDMReply(t, f, author, http.MethodPost, path+"/messages", body, http.StatusCreated, &sent)
+			switch test.change {
+			case "recipient blocks", "sender blocks":
+				owner, peer := reader.p.ID, author.p.ID
+				if test.change == "sender blocks" {
+					owner, peer = peer, owner
+				}
+				if _, _, err := f.srv.store.PutBlock(t.Context(), owner, peer, false, f.srv.now()); err != nil {
+					t.Fatal(err)
+				}
+			case "removed":
+				if _, err := f.srv.store.RemoveDMMessage(t.Context(), author.p.ID, conv.ID, sent.Message.ID, f.srv.now()); err != nil {
+					t.Fatal(err)
+				}
+			case "read":
+				if _, err := f.srv.store.MarkDMRead(t.Context(), reader.p.ID, conv.ID, sent.Message.ID, f.srv.now()); err != nil {
+					t.Fatal(err)
+				}
+			case "outsider":
+				device = f.join(t).tok
+			case "act-as":
+				_, token, err := f.srv.store.CreateCredential(t.Context(), "system", reader.p.ID, "act-as", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				device = token
+			}
+			if rec := f.do(t, http.MethodPut, "/v1/notifications/preferences", device,
+				fmt.Sprintf(`{"policy":%q,"muted":[%d],"preview":%t}`, test.policy, conv.ID, test.preview)); rec.Code != http.StatusOK {
+				t.Fatalf("preferences: %d %s", rec.Code, rec.Body)
+			}
+			if test.change == "revoked" {
+				if err := f.srv.store.RevokeCredential(t.Context(), "system", deviceID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const pending = "/v2/notifications/pending"
+			rec := f.do(t, http.MethodGet, pending, device, "")
+			if test.change == "revoked" {
+				f.wantError(t, rec, http.StatusUnauthorized, "unauthenticated")
+				return
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("pending: %d %s", rec.Code, rec.Body)
+			}
+			page := decodeBody[schema.ListPendingNotificationsResponseV2](t, rec)
+			if err := page.Validate(); err != nil || len(page.Summaries) != test.want || page.More {
+				t.Fatalf("page = %+v (%v), want %d summary", page, err, test.want)
+			}
+			if test.want == 0 {
+				if page.Cursor != "" {
+					t.Errorf("unexpected cursor %q", page.Cursor)
+				}
+				return
+			}
+			got := page.Summaries[0]
+			if got.Context != (schema.MessageContext{Kind: schema.MessageContextDirect, ConversationID: conv.ID}) ||
+				got.Kind != schema.NotificationKindDirect || got.AuthorID != author.p.ID || got.AuthorName != author.p.Name ||
+				got.MessageID != sent.Message.ID || got.Text != test.text {
+				t.Errorf("summary = %+v", got)
+			}
+			next := f.do(t, http.MethodGet, pending+"?after="+page.Cursor, device, "")
+			end := decodeBody[schema.ListPendingNotificationsResponseV2](t, next)
+			if next.Code != http.StatusOK || len(end.Summaries) != 0 || end.More || end.Cursor != page.Cursor {
+				t.Errorf("resumed: %d %+v", next.Code, end)
+			}
+			other := f.do(t, http.MethodGet, pending, reader.tok, "")
+			if page := decodeBody[schema.ListPendingNotificationsResponseV2](t, other); len(page.Summaries) != 0 {
+				t.Errorf("first device still has defaults, got %+v", page)
+			}
+			for _, cursor := range []string{page.Cursor + "a", "guessed"} {
+				f.wantError(t, f.do(t, http.MethodGet, pending+"?after="+cursor, device, ""), http.StatusBadRequest, "invalid_request")
+			}
+			f.wantError(t, f.do(t, http.MethodGet, pending+"?after="+page.Cursor, reader.tok, ""), http.StatusBadRequest, "invalid_request")
+		})
+	}
+}
+
+func TestPendingCursorKeyIsIndependent(t *testing.T) {
+	s := newAuthFixture(t, AuthRequired).srv
+	const credentialID = 1
+	position := store.PendingNotificationPosition{At: 1, ConversationID: 2, MessageID: 3}
+	cursor := s.pendingCursor(credentialID, position)
+	s.addressMAC = newAddressMACKey()
+	if got, ok := s.parsePendingCursor(credentialID, cursor); !ok || got != position {
+		t.Fatalf("cursor after changing the address key = %+v, %t; want %+v, true", got, ok, position)
+	}
+	other := newAuthFixture(t, AuthRequired).srv
+	if _, ok := other.parsePendingCursor(credentialID, cursor); ok {
+		t.Fatal("a fresh server accepted a cursor from a previous instance")
+	}
+}
+
+func TestPendingNotificationsV2MergesEqualTimestamps(t *testing.T) {
+	f := newDMFixture(t)
+	author, reader := f.join(t), f.join(t)
+	conv := f.mustOpen(t, author, reader.p.ID)
+	ctx := t.Context()
+	channel, err := f.srv.store.ChannelByName(ctx, "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	post, err := f.srv.store.InsertMessage(ctx, channel.ID, author.p.ID, "channel message")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Insert across the page boundary at the same timestamp and interleave
+	// an older DM last. Neither the clock nor the DM's local ID alone is
+	// enough to resume the merged feed.
+	for i := 0; i < schema.MaxPendingNotificationsPage; i++ {
+		f.send(t, conv.ID, author.p.ID, post.CreatedAt.Add(time.Duration(i)*time.Nanosecond))
+	}
+	f.send(t, conv.ID, author.p.ID, post.CreatedAt.Add(-time.Second))
+	if rec := f.do(t, http.MethodPut, "/v1/notifications/preferences", reader.tok, `{"policy":"all","muted":[]}`); rec.Code != http.StatusOK {
+		t.Fatalf("preferences: %d %s", rec.Code, rec.Body)
+	}
+	const pending = "/v2/notifications/pending"
+	read := func(path string) schema.ListPendingNotificationsResponseV2 {
+		t.Helper()
+		rec := f.do(t, http.MethodGet, path, reader.tok, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("pending: %d %s", rec.Code, rec.Body)
+		}
+		page := decodeBody[schema.ListPendingNotificationsResponseV2](t, rec)
+		if err := page.Validate(); err != nil {
+			t.Fatal(err)
+		}
+		return page
+	}
+	first := read(pending)
+	if len(first.Summaries) != schema.MaxPendingNotificationsPage || !first.More {
+		t.Fatalf("page one: %+v", first)
+	}
+	oldest, tied := first.Summaries[0], first.Summaries[1]
+	if oldest.Kind != schema.NotificationKindDirect || oldest.MessageID != schema.MaxPendingNotificationsPage+1 ||
+		tied.Context.Kind != schema.MessageContextChannel || tied.MessageID != post.ID {
+		t.Fatalf("wrong chronological order: %+v then %+v", oldest, tied)
+	}
+	second := read(pending + "?after=" + first.Cursor)
+	if len(second.Summaries) != 2 || second.More || second.Cursor == first.Cursor ||
+		second.Summaries[0].MessageID != schema.MaxPendingNotificationsPage-1 ||
+		second.Summaries[1].MessageID != schema.MaxPendingNotificationsPage {
+		t.Fatalf("page two: %+v", second)
+	}
 }

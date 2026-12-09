@@ -2702,20 +2702,25 @@ export type NotificationPolicy = 'off' | 'mentions' | 'all';
 export interface NotificationPreferences {
   readonly policy: NotificationPolicy;
   readonly muted: readonly number[];
+  readonly mutedDms?: readonly number[];
   readonly native: boolean;
 }
 
-const emptyNotificationPreferences: NotificationPreferences = { policy: 'off', muted: [], native: false };
+const emptyNotificationPreferences: NotificationPreferences = { policy: 'off', muted: [], mutedDms: [], native: false };
 const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
 
 export function readNotificationPreferences(origin: string, account: number): NotificationPreferences {
   try {
     const raw: unknown = JSON.parse(platform.credentials.readPreference(notificationPreferencesKey(origin, account)) ?? 'null');
     if (typeof raw !== 'object' || raw === null) return emptyNotificationPreferences;
-    const value = raw as { policy?: unknown; muted?: unknown; native?: unknown };
+    const value = raw as { policy?: unknown; muted?: unknown; mutedDms?: unknown; native?: unknown };
+    const ids = (list: unknown): number[] => Array.isArray(list)
+      ? list.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
+      : [];
     return {
       policy: value.policy === 'mentions' || value.policy === 'all' ? value.policy : 'off',
-      muted: Array.isArray(value.muted) ? value.muted.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0) : [],
+      muted: ids(value.muted),
+      mutedDms: ids(value.mutedDms),
       native: value.native === true,
     };
   } catch {
@@ -2798,17 +2803,21 @@ export function serverNotificationPreferences(): Promise<ApiResult<NotificationP
   return authed(call('getNotificationPreferences'), notificationPreferencesV1);
 }
 
-// mirrorNotificationPreferences writes the browser's policy and mutes to the
-// server's copy for this credential. The preview and quiet switches are the
-// server's own and stay off: the worker shows no text, and the browser has no
-// such preference to copy. A refusal for the write budget carries the
-// server's Retry-After.
-export async function mirrorNotificationPreferences(policy: NotificationPolicy, muted: readonly number[]): Promise<ApiResult<null>> {
+// mirrorNotificationPreferences writes the browser's policy and channel mutes
+// to the server's copy for this credential. Preserve the existing preview
+// and quiet switches. The worker shows no text regardless of their values.
+// A refusal for the write budget carries the server's Retry-After.
+export async function mirrorNotificationPreferences(policy: NotificationPolicy, muted: readonly number[], current?: NotificationPreferencesV1): Promise<ApiResult<null>> {
+  if (current === undefined) {
+    const result = await serverNotificationPreferences();
+    if (!result.ok) return result;
+    current = result.value;
+  }
   const request: PutNotificationPreferencesRequestV1 = {
     policy,
     muted: serverMutes(muted),
-    preview: false,
-    quiet_when_unreachable: false,
+    preview: current.preview,
+    quiet_when_unreachable: current.quiet_when_unreachable,
   };
   const reply = await authedSend(call('putNotificationPreferences'), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
