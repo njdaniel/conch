@@ -1,5 +1,5 @@
-// Browser fixture for P2608. Draw the real call and player with the shipped
-// stylesheet, fixed incoming stats and track state instead of LiveKit.
+// Browser fixture for P2608 and P2683. Draw the real call and player with the
+// shipped stylesheet, fixed incoming stats and track state instead of LiveKit.
 import { useSyncExternalStore } from 'react';
 import { createRoot } from 'react-dom/client';
 import { CallView, type Tile } from '../src/voice/CallView';
@@ -10,6 +10,7 @@ import { FakeClock } from '../src/voice/fakes';
 
 const params = new URLSearchParams(location.search);
 const chat = params.get('layout') === 'chat';
+const desktopPreview = params.get('layout') === 'desktop-preview';
 const company = params.get('company') === '1';
 const name = params.get('publisher') ?? 'alice';
 const principal = 8;
@@ -59,7 +60,7 @@ function WatchingLayout() {
     render: (onFocus, compact) => watched ? (
       <ShareView client={playerClient} state={state} principal={principal} name={name} audio quality={quality} onFocus={onFocus} compact={compact} watching />
     ) : (
-      <StreamPreview client={client} principal={principal} name={name} quality={quality} preview={false} compact={compact} onWatch={() => { client.switchStream(principal); }} />
+      <StreamPreview client={client} principal={principal} name={name} quality={quality} preview={desktopPreview} compact={compact} onWatch={() => { client.switchStream(principal); }} />
     ),
   }];
   if (company) {
@@ -74,10 +75,34 @@ function WatchingLayout() {
   }
   const people = Number(params.get('people') ?? '0');
   for (let i = 0; i < people; i += 1) tiles.push({ principal: 20 + i, name: `Person ${String(i + 1)}`, me: false, camera: false });
+  const stage = <div className="stage"><CallView client={client} state={state} tiles={tiles} hidden={0} open={!chat} /></div>;
+  if (desktopPreview) return (
+    <div className="lobby desktop-preview-fixture">
+      <header className="topbar">Conch</header>
+      <div className="areas">
+        <div className="channels" />
+        <main className="centre">
+          {stage}
+          <section className="conversation" aria-label="Conversation">
+            <div className="conversation-body">
+              <header className="conv-head"><h2>voice-room</h2></header>
+              <div className="log-wrap">
+                <div className="log" role="log" aria-label="Messages">
+                  <p>The first channel message.</p>
+                </div>
+              </div>
+              <div className="composer"><textarea aria-label="Message #voice-room" /></div>
+            </div>
+          </section>
+        </main>
+        <div className="panel" />
+      </div>
+    </div>
+  );
   return (
     <div className={`lobby phone ${chat ? 'view-chat' : 'view-voice'}`}>
       <div className="areas"><div className="centre">
-        <div className="stage"><CallView client={client} state={state} tiles={tiles} hidden={0} open={!chat} /></div>
+        {stage}
         <div className="conversation" />
       </div></div>
     </div>

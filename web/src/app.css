@@ -4268,6 +4268,31 @@ label {
   border: 0;
 }
 
+/* A lone stream offered under the desktop app's strip (#2683): let the
+   preview shrink within the stage. The title and Watch stream keep their
+   natural heights, and the conversation keeps its room below the stage. */
+@media (min-height: 561px) {
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1:has(> .call-share > .stream-tile.previewing),
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share:has(> .stream-tile.previewing) {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 1;
+    min-height: 0;
+  }
+
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing .preview-frame video {
+    max-height: min(40vh, 100%);
+  }
+}
+
 /* A single watched share in the open call view fits inside the stage it is
    given (issue #2187), like a video player: the controls are icon buttons on
    the picture's bottom edge, on a dark gradient, in the grid cell the picture
