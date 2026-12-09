@@ -7,6 +7,9 @@ import { NotificationSettings } from './NotificationSettings';
 import * as api from './api';
 import { mentions, useNotifications, type NotificationAlert } from './useNotifications';
 import { platform } from './platform';
+import { conversation as dmConversation, fake as fakeDm, later, peerMessage as dmMessage, snapshot as dmSnapshot } from './dm/testkit';
+import type { DmResult } from './dm/api';
+import type { DMConversationV1, DMSnapshotV1 } from './schema/generated';
 import { SPOILER_FILE_PREFIX } from './schema/file';
 import { forgetFileNames, rememberFileName } from './spoilerFiles';
 import type { MessageV2 } from './schema/message';
@@ -14,7 +17,8 @@ import type { MessageV2 } from './schema/message';
 const at = '2026-10-26T00:00:00Z';
 const channels = [{ id: 7, name: 'general', created_at: at }];
 const message = (id: number, body = 'hello', author = 3): MessageV2 => ({ schema: 'conch.message.v2', id, channel_id: 7, author_id: author, created_at: at, body });
-const alert = (id = 'one'): NotificationAlert => ({ id, channel: 'general', message: message(1, 'hello @ada'), mention: true });
+const channelAlerts = (alerts: readonly NotificationAlert[]) => alerts.filter((alert) => 'message' in alert);
+const alert = (id = 'one'): Extract<NotificationAlert, { message: MessageV2 }> => ({ id, channel: 'general', message: message(1, 'hello @ada'), mention: true });
 
 class FakeNotification {
   static all: FakeNotification[] = [];
@@ -22,6 +26,7 @@ class FakeNotification {
   static answer: NotificationPermission = 'granted';
   static requestPermission = vi.fn(() => Promise.resolve(FakeNotification.answer));
   readonly closed = vi.fn();
+  onclick: (() => void) | null = null;
   constructor(readonly title: string, readonly options: NotificationOptions) {
     FakeNotification.all.push(this);
   }
@@ -98,7 +103,7 @@ describe('notification policies and preferences', () => {
     });
     for (let id = 2; id <= 13; id++) emit(message(id));
     expect(result.current.alerts).toHaveLength(10);
-    expect(result.current.alerts[0]?.message.id).toBe(4);
+    expect(channelAlerts(result.current.alerts)[0]?.message.id).toBe(4);
     act(() => {
       result.current.setPolicy('mentions');
     });
@@ -106,7 +111,7 @@ describe('notification policies and preferences', () => {
     expect(result.current.alerts).toHaveLength(10);
     emit(message(15, 'hello @ADA!'));
     expect(result.current.alerts).toHaveLength(10);
-    expect(result.current.alerts.at(-1)?.mention).toBe(true);
+    expect(channelAlerts(result.current.alerts).at(-1)?.mention).toBe(true);
     act(() => {
       result.current.toggleMute(7);
     });
@@ -196,7 +201,7 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: true, value: [message(3), message(4)] });
     rerender({ ...props(), eventsLive: true });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([3, 4]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([3, 4]);
     });
     expect(history).toHaveBeenLastCalledWith('general', 2);
     expect(FakeNotification.all).toHaveLength(3);
@@ -220,7 +225,7 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: true, value: [message(4, 'new')] });
     rerender({ ...props(), event: old, eventsLive: true });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([4]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
     expect(history).toHaveBeenLastCalledWith('general', 3);
   });
@@ -238,7 +243,7 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: true, value: [message(2), message(3)] });
     rerender({ ...props(), eventsLive: true, event: message(3) });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([3, 2]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([3, 2]);
     });
     expect(history).toHaveBeenLastCalledWith('general', 1);
   });
@@ -256,13 +261,13 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: false, value: [message(2), message(3)] });
     rerender({ ...props(), eventsLive: true });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([2, 3]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2, 3]);
     });
     rerender({ ...props(), eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(4)] });
     rerender({ ...props(), eventsLive: true });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([4]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
     expect(history).toHaveBeenLastCalledWith('general', 3);
   });
@@ -277,7 +282,7 @@ describe('browser permission and cleanup', () => {
     });
     return hook;
   };
-  const ids = (alerts: readonly NotificationAlert[]) => alerts.map((item) => item.message.id).sort((a, b) => a - b);
+  const ids = (alerts: readonly NotificationAlert[]) => channelAlerts(alerts).map((item) => item.message.id).sort((a, b) => a - b);
 
   it.each([false, true])('backfills once when channels finish loading with the reconnect: %s', async (loadedOnReconnect) => {
     const history = vi.spyOn(api, 'loadMessagesAscending').mockResolvedValue({ ok: true, complete: true, value: [message(1)] });
@@ -318,7 +323,7 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: true, value: [message(2), message(3), message(4)] });
     rerender({ ...props(), event: message(4), eventsLive: true });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([2, 3]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2, 3]);
     });
     expect(history).toHaveBeenLastCalledWith('general', 1);
   });
@@ -330,14 +335,14 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: false, value: [message(2), message(3)] });
     rerender({ ...props(), eventsLive: true });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([2, 3]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2, 3]);
     });
     rerender({ ...props(), event: message(9) });
     rerender({ ...props(), event: message(9), eventsLive: false });
     history.mockResolvedValue({ ok: true, complete: true, value: [message(4)] });
     rerender({ ...props(), event: message(9), eventsLive: true });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([4]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([4]);
     });
     expect(history).toHaveBeenLastCalledWith('general', 3);
   });
@@ -448,7 +453,7 @@ describe('browser permission and cleanup', () => {
     history.mockResolvedValue({ ok: true, complete: true, value: [message(2)] });
     rerender({ ...props(), channels: [{ id: 7, name: 'renamed', created_at: at }] });
     await vi.waitFor(() => {
-      expect(result.current.alerts.map((item) => item.message.id)).toEqual([2]);
+      expect(channelAlerts(result.current.alerts).map((item) => item.message.id)).toEqual([2]);
     });
     expect(history).toHaveBeenLastCalledWith('renamed', 1);
   });
@@ -780,11 +785,11 @@ describe('an edited message', () => {
     expect(FakeNotification.all).toHaveLength(1);
     rerender({ ...props(), event: message(1, 'helo'), editEvent: edited(1, 'hello', '2026-10-26T00:01:00Z') });
     expect(result.current.alerts).toHaveLength(1);
-    expect(result.current.alerts[0]?.message.body).toBe('hello');
+    expect(channelAlerts(result.current.alerts)[0]?.message.body).toBe('hello');
     expect(FakeNotification.all).toHaveLength(1);
     // A stale copy (an earlier edit, late) never replaces a later one.
     rerender({ ...props(), event: message(1, 'helo'), editEvent: edited(1, 'hel', '2026-10-26T00:00:30Z') });
-    expect(result.current.alerts[0]?.message.body).toBe('hello');
+    expect(channelAlerts(result.current.alerts)[0]?.message.body).toBe('hello');
   });
 
   it('adds nothing for a message it holds no alert of, even one that now names the viewer', () => {
@@ -846,4 +851,182 @@ describe('message sounds', () => {
     play.mockRestore();
     vi.restoreAllMocks();
   });
+});
+
+describe('direct message notifications', () => {
+  const row = (last = 0) => ({ ...dmConversation(), revision: last, last_message_id: last, last_read_id: 0, unread: last });
+  const snapshot = (last = 0): DMSnapshotV1 => ({ ...dmSnapshot(), conversations: [row(last)] });
+  const direct = (id: number) => ({ ...dmMessage(), id, revision: id, body: `private words ${String(id)}` });
+  const device = (origin: string, policy: 'off' | 'mentions' | 'all' = 'mentions') => {
+    const dm = fakeDm({ snapshot: () => Promise.resolve({ ok: true, value: snapshot() }) });
+    api.writeNotificationPreferences(origin, 3, { policy, muted: [], native: true });
+    const initial: Props = { ...props(), origin, principal: { id: 3, name: 'Ada' }, dmApi: dm.api, onOpenDm: vi.fn() };
+    return { dm, initial, ...renderHook((args: Props) => useNotifications(args), { initialProps: initial }) };
+  };
+  beforeEach(() => {
+    FakeNotification.permission = 'granted';
+    vi.spyOn(api, 'serverNotificationPreferences').mockResolvedValue({
+      ok: true, value: { policy: 'off', muted: [], preview: false, quiet_when_unreachable: false },
+    });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    { name: 'two enabled devices', second: 'mentions', denied: false, alerts: 1, native: 2 },
+    { name: 'the second device opts out', second: 'off', denied: false, alerts: 0, native: 1 },
+    { name: 'the second platform denies notification permission', second: 'all', denied: true, alerts: 1, native: 1 },
+  ] as const)('$name', async ({ second, denied, alerts, native }) => {
+    visibility('hidden');
+    const first = device('https://first.example');
+    if (denied) FakeNotification.permission = 'denied';
+    const other = device('https://second.example', second);
+    await act(() => Promise.resolve());
+    await act(() => {
+      FakeNotification.permission = 'granted';
+      first.dm.frames({ type: 'message', message: direct(1) });
+      first.dm.frames({ type: 'message', message: direct(1) });
+      if (denied) FakeNotification.permission = 'denied';
+      other.dm.frames({ type: 'message', message: direct(1) });
+      return Promise.resolve();
+    });
+    expect(first.result.current.alerts).toHaveLength(1);
+    expect(other.result.current.alerts).toHaveLength(alerts);
+    expect(FakeNotification.all).toHaveLength(native);
+    for (const notification of FakeNotification.all) {
+      expect(notification.title).toBe('New direct message from Grace');
+      expect(notification.options.body).toBe('');
+    }
+
+    render(<NotificationCenter alerts={first.result.current.alerts} onOpen={first.result.current.openAlert} onClear={() => {}} />);
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications (1)' }));
+    expect(screen.getByRole('button', { name: 'New direct message from Grace' })).toBeDefined();
+    expect(screen.queryByText(/private words/)).toBeNull();
+  });
+
+  it('previews text only with permission and applies a DM mute, own block, and focused view', async () => {
+    vi.mocked(api.serverNotificationPreferences).mockResolvedValue({
+      ok: true, value: { policy: 'off', muted: [], preview: true, quiet_when_unreachable: false },
+    });
+    visibility('hidden');
+    const first = device('https://first.example');
+    await act(() => Promise.resolve());
+    act(() => { first.dm.frames({ type: 'message', message: direct(1) }); });
+    expect(FakeNotification.all[0]?.options.body).toBe('private words 1');
+    act(() => { first.result.current.toggleDmMute(row().id); });
+    act(() => { first.dm.frames({ type: 'message', message: direct(2) }); });
+    expect(first.result.current.alerts).toHaveLength(0);
+    act(() => { first.result.current.toggleDmMute(row().id); });
+    first.rerender({ ...first.initial, blocked: new Set([row().peer_id]) });
+    act(() => { first.dm.frames({ type: 'message', message: direct(3) }); });
+    expect(first.result.current.alerts).toHaveLength(0);
+
+    visibility('visible');
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    first.rerender({ ...first.initial, openDm: row().id });
+    act(() => { first.dm.frames({ type: 'message', message: direct(4) }); });
+    expect(first.result.current.alerts).toHaveLength(0);
+    expect(FakeNotification.all).toHaveLength(1);
+  });
+
+  it('dismisses only the edited DM preview in the center and native notifications', async () => {
+    vi.mocked(api.serverNotificationPreferences).mockResolvedValue({
+      ok: true, value: { policy: 'all', muted: [], preview: true, quiet_when_unreachable: false },
+    });
+    visibility('hidden');
+    const first = device('https://first.example');
+    await act(() => Promise.resolve());
+    const original = direct(1);
+    act(() => {
+      first.dm.frames({ type: 'message', message: original });
+      first.dm.frames({ type: 'message', message: direct(2) });
+    });
+    const center = () => <NotificationCenter alerts={first.result.current.alerts} onOpen={first.result.current.openAlert} onClear={() => {}} />;
+    const view = render(center());
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications (2)' }));
+    expect(screen.getByText(original.body)).toBeDefined();
+    expect(FakeNotification.all[0]?.options.body).toBe(original.body);
+
+    act(() => {
+      first.dm.frames({ type: 'edited', frame: {
+        schema: 'conch.dm_message_edited.v1',
+        message: { ...original, body: 'public words', edited_at: at, revision: 3 },
+      } });
+      first.dm.frames({ type: 'message', message: original });
+    });
+    view.rerender(center());
+    expect(screen.queryByText(original.body)).toBeNull();
+    expect(screen.getByText('private words 2')).toBeDefined();
+    expect(FakeNotification.all).toHaveLength(2);
+    expect(FakeNotification.all[0]?.closed).toHaveBeenCalledTimes(1);
+    expect(FakeNotification.all[1]?.closed).not.toHaveBeenCalled();
+  });
+
+  it('recovers a gap after reconnect, including a new conversation, and deduplicates live replay', async () => {
+    visibility('hidden');
+    const first = device('https://first.example');
+    const other = device('https://second.example');
+    const newRow = { ...row(1), id: 13 };
+    const newMessage = { ...direct(1), conversation_id: newRow.id };
+    vi.mocked(first.dm.api.history).mockImplementation((conversation, { after }) => Promise.resolve({
+      ok: true,
+      value: { order: 'asc', messages: conversation === newRow.id ? [newMessage] : [direct(1), direct(2), direct(3)].filter((message) => message.id > (after ?? 0)) },
+    }));
+
+    await act(() => Promise.resolve());
+    act(() => {
+      first.dm.frames({ type: 'message', message: direct(1) });
+      other.dm.frames({ type: 'message', message: direct(1) });
+      first.dm.frames({ type: 'lost' });
+      other.dm.frames({ type: 'message', message: direct(2) });
+    });
+    expect(FakeNotification.all).toHaveLength(3);
+    await act(() => {
+      first.dm.frames({ type: 'snapshot', snapshot: { ...snapshot(3), conversations: [row(3), newRow] } });
+      first.dm.frames({ type: 'message', message: direct(3) });
+      return Promise.resolve();
+    });
+    expect(first.dm.api.history).toHaveBeenCalledWith(row().id, { order: 'asc', after: 1 });
+    expect(first.dm.api.history).toHaveBeenCalledWith(newRow.id, { order: 'asc', after: 0 });
+    expect(FakeNotification.all.map((found) => found.options.tag)).toEqual([
+      'dm:12:1', 'dm:12:1', 'dm:12:2', 'dm:12:3', 'dm:12:2', 'dm:13:1',
+    ]);
+    expect(first.result.current.alerts).toHaveLength(3);
+  });
+
+  it.each(['allowed', 'revoked', 'revoked during check', 'logout during check', 'logout before click'] as const)(
+    'confirms access on click with %s', async (outcome) => {
+      visibility('hidden');
+      vi.spyOn(window, 'focus').mockImplementation(() => undefined);
+      const first = device('https://first.example');
+      const other = device('https://second.example');
+      const response = later<DmResult<DMConversationV1>>();
+      vi.mocked(first.dm.api.get).mockReturnValue(response.promise);
+      await act(() => Promise.resolve());
+      act(() => {
+        first.dm.frames({ type: 'message', message: direct(1) });
+        other.dm.frames({ type: 'message', message: direct(1) });
+      });
+      expect(FakeNotification.all).toHaveLength(2);
+      const click = FakeNotification.all[0]?.onclick;
+      expect(click).toBeTypeOf('function');
+      const logout = () => {
+        first.rerender({ ...first.initial, signedIn: false, principal: null, dmApi: null });
+      };
+      if (outcome === 'logout before click') logout();
+      act(() => { click?.(); });
+      expect(first.initial.onOpenDm).not.toHaveBeenCalled();
+      if (outcome === 'logout during check') logout();
+      await act(() => {
+        if (outcome === 'revoked during check') first.dm.frames({ type: 'access-lost' });
+        response.resolve(outcome === 'revoked' ? { ok: false, failure: 'unauthorized' } : { ok: true, value: row() });
+        return Promise.resolve();
+      });
+      expect(first.dm.api.get).toHaveBeenCalledTimes(outcome === 'logout before click' ? 0 : 1);
+      if (outcome === 'allowed') expect(first.initial.onOpenDm).toHaveBeenCalledWith(row().id);
+      else expect(first.initial.onOpenDm).not.toHaveBeenCalled();
+      expect(other.result.current.alerts).toHaveLength(1);
+    },
+  );
 });

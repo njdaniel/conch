@@ -93,7 +93,7 @@ var principalReads = []principalRead{
 	// #2099 through listedPrincipalSQL, which a new-pair OpenDM shares.
 	{"store/blocks.go", "Store.PutBlock", 1, readPredicate},
 	{"store/bans.go", "managerBanTargetTx", 1, readOperatorOrMaker},
-	{"store/audience.go", "Store.ListChannelAuthors", 1, readGated},
+	{"store/audience.go", "listChannelAuthors", 1, readGated},
 	// #1828: recheck only the removing caller’s kind under the write lock.
 	{"store/audience.go", "Store.removeMessage", 1, readOwnOrInternal},
 	// #1282: the humans who hold a message of an author that ListChannelAuthors
@@ -102,6 +102,10 @@ var principalReads = []principalRead{
 	{"store/audience.go", "Store.AuthorReaders", 1, readGated},
 	// #1713: the reader's own current name, to match "@name" in the feed.
 	{"store/audience.go", "Store.ListPendingNotifications", 1, readOwnOrInternal},
+	{"store/notifications.go", "Store.ListPendingNotificationsV2", 1, readOwnOrInternal},
+	// The DM sender checks liveness and provenance and returns registration
+	// targets to the push worker, with no principal metadata in the wake.
+	{"store/dm_visibility.go", "Store.DMPushTargets", 1, readOwnOrInternal},
 	// #1715: the push sender's target query reads each candidate's name (for
 	// the mention rule), kind, disabled, hidden and generation, to decide whom
 	// to wake. It serves nothing: a wake carries only a registration id.

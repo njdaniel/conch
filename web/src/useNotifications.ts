@@ -1,7 +1,7 @@
 import { isCollapsedFor } from './blocks';
 import { sounds, setSoundAudience } from './sounds';
 import { messagePreview } from './spoilerFiles';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import * as api from './api';
 import type { NotificationPolicy } from './api';
 import { platform } from './platform';
@@ -10,16 +10,34 @@ import type { ChannelV0 } from './schema/channel';
 import type { MessageV2 } from './schema/message';
 import type { ReadStateV1 } from './schema/readstate';
 import { isLater } from './state/messages';
+import { useDmNotificationEvents } from './useDmNotificationEvents';
+import type { DmApi } from './dm/api';
+import { peerName } from './dm/model';
 
 export type { NotificationPolicy } from './api';
 export type BrowserPermission = 'default' | 'denied' | 'granted' | 'unsupported';
 
-export interface NotificationAlert {
+interface ChannelAlert {
   readonly id: string;
   readonly message: MessageV2;
   readonly channel: string;
   readonly mention: boolean;
 }
+
+interface DmSession {
+  readonly api: DmApi;
+}
+
+interface DirectAlert {
+  readonly session: DmSession;
+  readonly id: string;
+  readonly conversation: number;
+  readonly author: number;
+  readonly title: string;
+  readonly body: string;
+}
+
+export type NotificationAlert = ChannelAlert | DirectAlert;
 
 type Preferences = api.NotificationPreferences;
 
@@ -28,7 +46,7 @@ interface Account {
   readonly name: string;
 }
 
-const initial: Preferences = { policy: 'off', muted: [], native: false };
+const initial: Preferences = { policy: 'off', muted: [], mutedDms: [], native: false };
 
 export function mentions(body: string, name: string): boolean {
   if (name === '') return false;
@@ -36,8 +54,8 @@ export function mentions(body: string, name: string): boolean {
   return new RegExp(`(?:^|[\\s.,!?;:'"()[\\]{}<>])@${escaped}(?=$|[\\s.,!?;:'"()[\\]{}<>])`, 'iu').test(body);
 }
 
-function snippet(message: MessageV2): string {
-  const text = messagePreview(message).replace(/\s+/g, ' ').trim();
+function snippet(body: string): string {
+  const text = body.replace(/\s+/g, ' ').trim();
   return text.length <= 160 ? text : `${text.slice(0, 159)}…`;
 }
 
@@ -50,6 +68,8 @@ function permission(): BrowserPermission {
 }
 
 const noBlocks: ReadonlySet<number> = new Set();
+const noDmMutes: readonly number[] = [];
+const dmAlertId = (conversation: number, message: number) => `dm:${String(conversation)}:${String(message)}`;
 
 export function useNotifications({
   signedIn,
@@ -64,7 +84,13 @@ export function useNotifications({
   readStateEvent,
   onOpen,
   blocked = noBlocks,
+  dmApi = null,
+  openDm = null,
+  onOpenDm,
 }: {
+  readonly dmApi?: DmApi | null;
+  readonly openDm?: number | null;
+  readonly onOpenDm?: (conversation: number) => void;
   readonly openChannel?: number | null;
   readonly signedIn: boolean;
   readonly origin: string;
@@ -84,6 +110,16 @@ export function useNotifications({
   readonly blocked?: ReadonlySet<number>;
 }) {
   const account = principal?.id ?? 0;
+  const dmScope = JSON.stringify([origin, account]);
+  const dmSession = useRef<DmSession | null>(null);
+  const openDmRequest = useRef(0);
+  const activeDmApi = signedIn ? dmApi : null;
+  useLayoutEffect(() => {
+    dmSession.current = activeDmApi === null ? null : { api: activeDmApi };
+    return () => { dmSession.current = null; };
+  }, [activeDmApi, dmScope]);
+  const latestOpenDm = useRef(onOpenDm);
+  latestOpenDm.current = onOpenDm;
   useEffect(() => {
     const unlock = (event: Event) => { if (event.isTrusted) sounds.unlock(); };
     document.addEventListener('pointerdown', unlock);
@@ -97,11 +133,17 @@ export function useNotifications({
   }, []);
 
   const [preferences, setPreferences] = useState<Preferences>(initial);
+  const mutedDms = preferences.mutedDms ?? noDmMutes;
   useEffect(() => {
     setSoundAudience({ me: account, allows: (channel) => signedIn && eventsLive && account !== 0 && preferences.policy !== 'off' && !preferences.muted.includes(channel) && channels.some((c) => c.id === channel) });
     return () => { setSoundAudience(null); };
   }, [account, signedIn, eventsLive, preferences, channels]);
   const [alerts, setAlerts] = useState<readonly NotificationAlert[]>([]);
+  const latestAlerts = useRef(alerts);
+  const updateAlerts = useCallback((next: readonly NotificationAlert[]) => {
+    latestAlerts.current = next;
+    setAlerts(next);
+  }, []);
   const [browserPermission, setBrowserPermission] = useState<BrowserPermission>(permission);
   const natives = useRef(new Map<string, NativeNotification>());
   const consumed = useRef<MessageV2 | null>(null);
@@ -131,10 +173,27 @@ export function useNotifications({
     natives.current.delete(id);
   }, []);
   const clear = useCallback(() => {
+    openDmRequest.current++;
     for (const notification of natives.current.values()) notification.close();
     natives.current.clear();
-    setAlerts([]);
-  }, []);
+    updateAlerts([]);
+  }, [updateAlerts]);
+
+  const dismissWhere = useCallback((matches: (alert: NotificationAlert) => boolean) => {
+    const previous = latestAlerts.current;
+    if (!previous.some(matches)) return;
+    for (const alert of previous) if (matches(alert)) close(alert.id);
+    updateAlerts(previous.filter((alert) => !matches(alert)));
+  }, [close, updateAlerts]);
+
+  const clearDms = useCallback(() => {
+    openDmRequest.current++;
+    dismissWhere((alert) => 'conversation' in alert);
+  }, [dismissWhere]);
+
+  useEffect(() => {
+    if (activeDmApi === null) clearDms();
+  }, [activeDmApi, clearDms]);
 
   useEffect(() => () => {
     for (const notification of natives.current.values()) notification.close();
@@ -169,31 +228,97 @@ export function useNotifications({
   useEffect(() => {
     // Missed removals are not replayed below the cursor. Drop these copies
     // before backfill rather than retain stale bodies from the disconnected feed.
-    if (!signedIn || !eventsLive) clear();
-  }, [signedIn, eventsLive, clear]);
+    if (!signedIn) clear();
+    else if (!eventsLive) dismissWhere((alert) => 'message' in alert);
+  }, [signedIn, eventsLive, clear, dismissWhere]);
 
   useEffect(() => {
     if (!loaded) return;
     const visible = new Set(channels.map((channel) => channel.id));
-    for (const alert of alerts) if (!visible.has(alert.message.channel_id)) close(alert.id);
-    setAlerts((previous) => previous.some((alert) => !visible.has(alert.message.channel_id)) ? previous.filter((alert) => visible.has(alert.message.channel_id)) : previous);
-  }, [loaded, channels, alerts, close]);
+    dismissWhere((alert) => 'message' in alert && !visible.has(alert.message.channel_id));
+  }, [loaded, channels, dismissWhere]);
 
   useEffect(() => {
     if (readStateEvent === null || readStateEvent.unread !== 0) return;
     accessEpoch.current.set(readStateEvent.channel_id, (accessEpoch.current.get(readStateEvent.channel_id) ?? 0) + 1);
-    for (const alert of alerts) if (alert.message.channel_id === readStateEvent.channel_id) close(alert.id);
-    setAlerts((previous) => previous.some((alert) => alert.message.channel_id === readStateEvent.channel_id) ? previous.filter((alert) => alert.message.channel_id !== readStateEvent.channel_id) : previous);
-  }, [readStateEvent, alerts, close]);
+    dismissWhere((alert) => 'message' in alert && alert.message.channel_id === readStateEvent.channel_id);
+  }, [readStateEvent, dismissWhere]);
+
+  const navigate = useCallback((alert: NotificationAlert) => {
+    const attempt = ++openDmRequest.current;
+    if ('conversation' in alert) {
+      const session = dmSession.current;
+      if (session === null || session !== alert.session) return;
+      // A click only carries a conversation id. Check access under the
+      // current credential before opening it, including after sign-out.
+      void session.api.get(alert.conversation).then((result) => {
+        if (result.ok && result.value.id === alert.conversation && dmSession.current === session && openDmRequest.current === attempt) {
+          latestOpenDm.current?.(alert.conversation);
+        }
+      });
+    } else {
+      const channel = latestChannels.current.find((candidate) => candidate.id === alert.message.channel_id);
+      if (channel !== undefined) latestOpen.current(channel.name);
+    }
+  }, []);
+
+  const dismiss = useCallback((id: string) => {
+    close(id);
+    const previous = latestAlerts.current;
+    if (previous.some((candidate) => candidate.id === id)) updateAlerts(previous.filter((candidate) => candidate.id !== id));
+  }, [close, updateAlerts]);
 
   const openAlert = useCallback((id: string) => {
-    const alert = alerts.find((candidate) => candidate.id === id);
+    const alert = latestAlerts.current.find((candidate) => candidate.id === id);
     if (alert === undefined) return;
-    close(id);
-    setAlerts((previous) => previous.filter((candidate) => candidate.id !== id));
-    const channel = channels.find((candidate) => candidate.id === alert.message.channel_id);
-    if (channel !== undefined) latestOpen.current(channel.name);
-  }, [alerts, channels, close]);
+    dismiss(id);
+    navigate(alert);
+  }, [dismiss, navigate]);
+
+  const showAlert = useCallback((alert: NotificationAlert, title: string, body: string, channel: string) => {
+    const { id } = alert;
+    const next = [...latestAlerts.current.filter((candidate) => candidate.id !== id), alert];
+    for (const evicted of next.slice(0, Math.max(0, next.length - 10))) close(evicted.id);
+    updateAlerts(next.slice(-10));
+    const granted = 'conversation' in alert ? permission() === 'granted' : browserPermission === 'granted';
+    if (preferences.native && granted && document.visibilityState === 'hidden' && supported()) {
+      const notification = platform.services.notifications.show(title, body, id, channel);
+      natives.current.set(id, notification);
+      // Ignore a late click after the notification has closed. The channel
+      // name passed to show() is for the desktop bridge. Navigation resolves
+      // the id anew.
+      notification.onclick = () => {
+        if (natives.current.get(id) !== notification) return;
+        window.focus();
+        dismiss(id);
+        navigate(alert);
+      };
+    }
+  }, [browserPermission, close, dismiss, navigate, preferences.native, updateAlerts]);
+
+  // The inbox keeps its normal lifecycle when message alerts are off.
+  useDmNotificationEvents(preferences.policy === 'off' ? null : activeDmApi, dmScope, {
+    clear: clearDms,
+    remove: (conversation, message) => { dismiss(dmAlertId(conversation, message)); },
+    receive: (message, conversation, preview, live) => {
+      const session = dmSession.current;
+      if (session === null || preferences.policy === 'off' || message.author_id !== conversation.peer_id ||
+          blocked.has(message.author_id) || mutedDms.includes(conversation.id)) return;
+      if (openDm === conversation.id && document.visibilityState === 'visible' && document.hasFocus()) return;
+      const id = dmAlertId(conversation.id, message.id);
+      const title = `New direct message from ${peerName(conversation)}`;
+      // Keep native and in-app previews generic unless the credential opted
+      // in. Attachment text can contain a spoiler, so leave it in the DM.
+      const body = preview && (message.file_ids?.length ?? 0) === 0 && !message.body.includes('||') ? snippet(message.body) : '';
+      if (live) sounds.play('message');
+      showAlert({ id, session, conversation: conversation.id, author: message.author_id, title, body },
+        title.slice(0, 128), body, 'direct-messages');
+    },
+  });
+
+  useEffect(() => {
+    dismissWhere((alert) => 'conversation' in alert && (blocked.has(alert.author) || mutedDms.includes(alert.conversation)));
+  }, [blocked, mutedDms, dismissWhere]);
 
   // Whether a message would be announced now, and as what. Separate from the
   // announcing so a backfill can pick the newest few of those that qualify.
@@ -218,49 +343,31 @@ export function useNotifications({
     // Reconciliation keeps alerts, but missed history never starts audio.
     if (live && (openChannel !== channel.id || document.visibilityState !== 'visible' || !document.hasFocus())) sounds.play('message');
     const alert = { id, message, channel: channel.name, mention };
-    setAlerts((previous) => {
-      const next = [...previous.filter((candidate) => candidate.id !== id), alert];
-      for (const evicted of next.slice(0, Math.max(0, next.length - 10))) close(evicted.id);
-      return next.slice(-10);
-    });
-    if (preferences.native && browserPermission === 'granted' && document.visibilityState === 'hidden' && supported()) {
-      const title = mention ? `Mention in #${channel.name}` : `New message in #${channel.name}`;
-      const notification = platform.services.notifications.show(title, snippet(message), id, channel.name);
-      natives.current.set(id, notification);
-      // The name passed to show() is the one the desktop bridge needs when it
-      // raises the notification; the click itself opens by id (issue #1620).
-      const channelId = channel.id;
-      notification.onclick = () => {
-        // A notification already closed (access withdrawn, message removed)
-        // is stale: a late click opens nothing.
-        const live = natives.current.get(id) === notification;
-        window.focus();
-        close(id);
-        setAlerts((previous) => previous.filter((candidate) => candidate.id !== id));
-        if (!live) return;
-        const current = latestChannels.current.find((candidate) => candidate.id === channelId);
-        if (current !== undefined) latestOpen.current(current.name);
-      };
-    }
-  }, [eligible, browserPermission, close, openChannel]);
+    const title = mention ? `Mention in #${channel.name}` : `New message in #${channel.name}`;
+    showAlert(alert, title, snippet(messagePreview(message)), channel.name);
+  }, [eligible, openChannel, showAlert]);
   useEffect(() => {
     if (editEvent === null) return;
     if (editEvent.removed === true) removed.current.add(editEvent.id);
     if (consumed.current?.id === editEvent.id && editEvent.removed === true) consumed.current = null;
-    if (editEvent.removed === true) for (const alert of alerts) if (alert.message.id === editEvent.id) close(alert.id);
+    const previous = latestAlerts.current;
+    if (editEvent.removed === true) for (const alert of previous) if ('message' in alert && alert.message.id === editEvent.id) close(alert.id);
     // The alert of this message, under the client rule: an older copy never
     // replaces a newer one.
-    const stale = (alert: NotificationAlert) =>
-      alert.message !== editEvent && alert.message.id === editEvent.id && alert.message.channel_id === editEvent.channel_id && isLater(editEvent, alert.message);
-    setAlerts((previous) => (previous.some(stale) ? previous.map((alert) => (stale(alert) ? { ...alert, message: editEvent } : alert)) : previous));
-  }, [editEvent, alerts, close]);
+    const stale = (alert: NotificationAlert): alert is ChannelAlert =>
+      'message' in alert && alert.message !== editEvent && alert.message.id === editEvent.id && alert.message.channel_id === editEvent.channel_id && isLater(editEvent, alert.message);
+    if (previous.some(stale)) updateAlerts(previous.map((alert) => (stale(alert) ? { ...alert, message: editEvent } : alert)));
+  }, [editEvent, close, updateAlerts]);
 
   useEffect(() => api.watchRemovals((message) => {
     removed.current.add(message.id);
     if (consumed.current?.id === message.id) consumed.current = null;
     close(`${origin}:${String(account)}:${String(message.id)}`);
-    setAlerts((previous) => previous.map((alert) => alert.message.id === message.id ? { ...alert, message } : alert));
-  }), [origin, account, close]);
+    const previous = latestAlerts.current;
+    if (previous.some((alert) => 'message' in alert && alert.message.id === message.id)) {
+      updateAlerts(previous.map((alert) => 'message' in alert && alert.message.id === message.id ? { ...alert, message } : alert));
+    }
+  }), [origin, account, close, updateAlerts]);
 
   const latestDeliver = useRef(deliver);
   latestDeliver.current = deliver;
@@ -342,9 +449,15 @@ export function useNotifications({
       const muted = previous.muted.includes(channel) ? previous.muted.filter((id) => id !== channel) : [...previous.muted, channel];
       return { ...previous, muted };
     });
-    for (const alert of alerts) if (alert.message.channel_id === channel) close(alert.id);
-    setAlerts((previous) => previous.filter((alert) => alert.message.channel_id !== channel));
-  }, [alerts, close]);
+    dismissWhere((alert) => 'message' in alert && alert.message.channel_id === channel);
+  }, [dismissWhere]);
+
+  const toggleDmMute = useCallback((conversation: number) => {
+    setPreferences((previous) => {
+      const muted = previous.mutedDms ?? noDmMutes;
+      return { ...previous, mutedDms: muted.includes(conversation) ? muted.filter((id) => id !== conversation) : [...muted, conversation] };
+    });
+  }, []);
 
   const enableNative = useCallback(async () => {
     if (!supported()) {
@@ -362,11 +475,13 @@ export function useNotifications({
     alerts,
     policy: preferences.policy,
     muted: new Set(preferences.muted),
+    mutedDms: new Set(mutedDms),
     native: preferences.native,
     browserPermission,
     browserSupported: supported(),
     setPolicy,
     toggleMute,
+    toggleDmMute,
     enableNative,
     openAlert,
     clearAlerts: clear,

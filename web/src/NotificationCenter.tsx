@@ -27,16 +27,21 @@ export function NotificationCenter({ alerts, onOpen, onClear }: {
         </div>
         <p role="status" className="hint">{alerts.length === 0 ? 'No new notifications.' : `${String(alerts.length)} unread`}</p>
         <ul aria-label="Recent notifications">
-          {alerts.map((alert) => (
-            <li key={alert.id}>
-              <button type="button" aria-label={`${alert.mention ? 'Mention' : 'New message'} in #${alert.channel} ${messagePreview(alert.message)}`} onClick={() => {
-                onOpen(alert.id);
-              }}>
-                <strong>{alert.mention ? 'Mention' : 'New message'} in #{alert.channel}</strong>
-                <span>{messagePreview(alert.message)}</span>
-              </button>
-            </li>
-          ))}
+          {alerts.map((alert) => {
+            const direct = 'conversation' in alert;
+            const title = direct ? alert.title : `${alert.mention ? 'Mention' : 'New message'} in #${alert.channel}`;
+            const body = direct ? alert.body : messagePreview(alert.message);
+            return (
+              <li key={alert.id}>
+                <button type="button" aria-label={body === '' ? title : `${title} ${body}`} onClick={() => {
+                  onOpen(alert.id);
+                }}>
+                  <strong>{title}</strong>
+                  {body === '' ? null : <span>{body}</span>}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       </section>
     </div>

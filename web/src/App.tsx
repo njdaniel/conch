@@ -810,6 +810,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     onMissing,
     reload: reloadReadState,
   });
+  // One sign-out at a time: a second click while the first is with the server
+  // does nothing, and a notification click cannot open a DM during sign-out.
+  const signingOut = useRef(false);
   const notifications = useNotifications({
     openChannel: previewing || showingDm ? null : channelId,
     signedIn,
@@ -823,6 +826,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     readStateEvent,
     onOpen,
     blocked: blocks.blocked,
+    dmApi: dm?.api ?? null,
+    openDm: previewing ? null : dm?.inbox.state.selected ?? null,
+    onOpenDm: (conversation) => {
+      if (signingOut.current) return;
+      setSearchOpen(false);
+      selectDm(conversation);
+    },
   });
   // "Notify me when Conch is closed" (issue #1826). Only a person with a full
   // credential: the server refuses a guest and an agent.
@@ -1160,9 +1170,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     await leaveVoice();
     await releaseAgents();
   }, [releaseAgents]);
-  // One sign-out at a time: a second click while the first is with the server
-  // does nothing.
-  const signingOut = useRef(false);
   const signOut = useCallback(() => {
     if (signingOut.current) return;
     signingOut.current = true;
@@ -1945,6 +1952,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 channels={channels.channels}
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
+                direct={dm === null ? undefined : {
+                  conversations: dm.inbox.state.conversations,
+                  muted: notifications.mutedDms,
+                  onToggleMute: notifications.toggleDmMute,
+                }}
                 push={{
                   state: push.state,
                   failure: push.failure,

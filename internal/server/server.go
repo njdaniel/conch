@@ -369,6 +369,8 @@ type Server struct {
 	// addressMAC keys the HMAC a pending login keeps of its client address
 	// (pendingAddressKey): random per process, never stored or logged.
 	addressMAC []byte
+	// pendingCursorKey signs pending notification cursors and lives in memory.
+	pendingCursorKey []byte
 	// beforeLoginIssue, when a test sets it, runs between a sign-in's
 	// password verification and the transaction that issues what it earned,
 	// so a test can land a disable or a password change in that gap. Nil in
@@ -428,7 +430,8 @@ func New(cfg Config, st *store.Store) *Server {
 		dmRemoveLimits: newDMWriteLimiter(inviteLimit{"dm_removals_per_principal", 10, time.Minute}),
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
 		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
-		setupLimits: newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
+		pendingCursorKey: newPendingCursorKey(),
+		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
 	}

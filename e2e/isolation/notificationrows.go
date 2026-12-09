@@ -16,10 +16,9 @@ import (
 
 // Notification preferences and the pending feed (issue #1713, Mobile M11-A).
 // The routes act on the caller's own credential and read only the caller's
-// own channels, so B's member has no way to name anything of A's: the rows
-// are "own" rows (a success, and no marker of A in the body or the headers),
-// and the feed's own check asks for everything, with text, and requires that
-// every summary is in a channel of B's and that the body holds nothing of A's.
+// visible channels and, in v2, eligible DMs. These are "own" rows (a success
+// and no marker of A in the body or headers). The world seeds DMs only in A,
+// so every summary for B's member must come from one of B's channels.
 
 // allPreferences is the request that makes the feed as wide as it can be.
 var allPreferences = schema.PutNotificationPreferencesRequestV1{
@@ -91,6 +90,8 @@ func notificationMatrixRows() []row {
 			func(*world, subject) probe { return put("/v1/notifications/preferences", allPreferences) }),
 		{route: "GET /v1/notifications/pending", what: "reads her own pending notifications", own: true, after: checkPendingFeedOfB,
 			probe: func(*world, subject) probe { return get("/v1/notifications/pending") }},
+		{route: "GET /v2/notifications/pending", what: "reads her own pending notifications, including eligible DMs", own: true, after: checkPendingFeedV2OfB,
+			probe: func(*world, subject) probe { return get("/v2/notifications/pending") }},
 
 		// Push registrations (issue #1714). The config and the own list
 		// answer about the caller alone; a registration is created for her
@@ -197,6 +198,58 @@ func checkPendingFeedOfB(w *world, a api) error {
 				if s.AuthorID == p.id {
 					return fmt.Errorf("a pending notification (message %d) is by %d, a person of A's", s.MessageID, s.AuthorID)
 				}
+			}
+		}
+		if !page.More {
+			return nil
+		}
+		after = page.Cursor
+	}
+	return fmt.Errorf("the pending feed did not end in ten pages")
+}
+
+// checkPendingFeedV2OfB walks the mixed feed with previews enabled. Neither of
+// B's probers has received a DM, so only B's channel summaries may appear.
+func checkPendingFeedV2OfB(w *world, a api) error {
+	if err := a.call(http.MethodPut, "/v1/notifications/preferences", allPreferences, nil); err != nil {
+		return err
+	}
+	const pending = "/v2/notifications/pending"
+	var after string
+	for range 10 {
+		path := pending
+		if after != "" {
+			path += "?after=" + url.QueryEscape(after)
+		}
+		status, body, err := a.do(http.MethodGet, path, nil)
+		if err != nil {
+			return err
+		}
+		if status != http.StatusOK {
+			return fmt.Errorf("the pending feed answered %d %s", status, w.h.redact(string(body)))
+		}
+		if leaks := w.leaks(body, asked{}); len(leaks) > 0 {
+			return fmt.Errorf("the pending feed holds %s", leaks)
+		}
+		var page schema.ListPendingNotificationsResponseV2
+		if err := json.Unmarshal(body, &page); err != nil {
+			return fmt.Errorf("the pending feed is not a page: %w", err)
+		}
+		if err := page.Validate(); err != nil {
+			return err
+		}
+		if err := page.CheckProgress(after); err != nil {
+			return err
+		}
+		for _, s := range page.Summaries {
+			if s.Context.Kind == schema.MessageContextDirect {
+				return fmt.Errorf("the pending feed holds a direct notification (conversation %d, message %d)", s.Context.ConversationID, s.MessageID)
+			}
+			if !slices.Contains(w.b.chanIDs, s.Context.ChannelID) {
+				return fmt.Errorf("a pending notification (message %d) is in channel %d, which is outside B", s.MessageID, s.Context.ChannelID)
+			}
+			if s.AuthorID == w.a.agent.id || s.AuthorID == w.a.hidden.id || slices.ContainsFunc(w.a.people, func(p *member) bool { return s.AuthorID == p.id }) {
+				return fmt.Errorf("a pending notification (message %d) is by %d, a principal of A's", s.MessageID, s.AuthorID)
 			}
 		}
 		if !page.More {
