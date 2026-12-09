@@ -1557,6 +1557,53 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_desktops_x11_variables_are_read_from_the_process() {
+        const CHILD: &str = "CONCH_TEST_X11_ENV_CHILD";
+
+        if std::env::var_os(CHILD).is_some() {
+            let environment = Environment::from_process();
+            let target = environment.x11_target().expect("the private X11 display");
+            assert_eq!(target.display, ":1");
+            println!(
+                "X11 authority: {:?}, file: {:?}",
+                environment.xauthority, target.authority
+            );
+            return;
+        }
+
+        // Pass the desktop's literal variable names to a fresh process without changing
+        // the test runner's environment. An empty authority must also suppress HOME's file.
+        for authority in ["/run/user/1000/xauth", ""] {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "cli::tests::the_desktops_x11_variables_are_read_from_the_process",
+                    "--nocapture",
+                ])
+                .env_remove("DISPLAY")
+                .env_remove("XAUTHORITY")
+                .env("HOME", "/home/someone")
+                .env("CONCH_VOICE_X11_DISPLAY", ":1")
+                .env("CONCH_VOICE_X11_AUTHORITY", authority)
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let expected = format!(
+                "X11 authority: {:?}, file: {:?}",
+                Some(std::ffi::OsStr::new(authority)),
+                (!authority.is_empty()).then(|| Path::new(authority))
+            );
+            assert!(
+                output.status.success() && stdout.lines().any(|line| line == expected),
+                "X11 authority {authority:?}: {}\n{stdout}\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
     /// #2657 review: `XAUTHORITY` set and empty is no authority file, as x11rb and libXau
     /// read it; only an unset one falls back to the home directory's.
     #[test]

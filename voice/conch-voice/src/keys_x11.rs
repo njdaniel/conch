@@ -1030,6 +1030,7 @@ pub fn run<C: Connector>(
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
+    use std::sync::mpsc as sync_mpsc;
 
     use super::*;
 
@@ -1141,9 +1142,12 @@ mod tests {
         Gone(Vec<u16>),
         /// An event of nothing the source looks at.
         Other,
-        /// The connection stays open, with nothing more on it, until the test drops the
-        /// sender.
-        Hang(std::sync::mpsc::Receiver<()>),
+        /// Signals that all scripted events have been processed. The connection stays
+        /// open, with nothing more on it, until the test drops the sender for `open`.
+        Hang {
+            reached: sync_mpsc::Sender<()>,
+            open: sync_mpsc::Receiver<()>,
+        },
     }
 
     /// A connection that gives these steps, then ends.
@@ -1169,7 +1173,8 @@ mod tests {
                 Some(Step::Copy(event, device, source)) => raw(event, device, source),
                 Some(Step::Gone(devices)) => Ok(Next::Gone(devices)),
                 Some(Step::Other) => Ok(Next::Other),
-                Some(Step::Hang(open)) => {
+                Some(Step::Hang { reached, open }) => {
+                    let _ = reached.send(());
                     let _ = open.recv();
                     Err(Problem::Ended)
                 }
@@ -1462,29 +1467,28 @@ mod tests {
     }
 
     /// The key events a watcher passes on for `steps` while the connection is still open: the
-    /// fake stays connected after its steps until the inputs have been quiet for a while, so
-    /// that nothing the loss of the connection releases can be taken for one of them.
+    /// fake signals when it reaches `Hang` and stays connected while the test drains the inputs,
+    /// so that nothing the loss of the connection releases can be taken for one of them.
     fn connected_keys(steps: impl IntoIterator<Item = Step>) -> Vec<KeyEvent> {
-        let (keep_open, open) = std::sync::mpsc::channel::<()>();
-        let first = Fake::new(steps.into_iter().chain([Step::Hang(open)]));
+        let (keep_open, open) = sync_mpsc::channel();
+        let (reached, hang_reached) = sync_mpsc::channel();
+        let first = Fake::new(steps.into_iter().chain([Step::Hang { reached, open }]));
         let (inputs, mut received) = mpsc::unbounded_channel();
         let connector = Connections(VecDeque::new());
         std::thread::spawn(move || run(connector, first, bindings(), quick(), inputs));
+        hang_reached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the watcher reached Hang");
+
         let mut keys = Vec::new();
-        let give_up = Instant::now() + Duration::from_secs(10);
-        let mut quiet_since = Instant::now();
-        while quiet_since.elapsed() < Duration::from_millis(300) {
-            assert!(Instant::now() < give_up, "the watcher never went quiet");
-            match received.try_recv() {
-                Ok(Input::Key(key)) => {
-                    keys.push(key);
-                    quiet_since = Instant::now();
-                }
-                Ok(Input::KeyDevice(DeviceState::Ready)) => quiet_since = Instant::now(),
-                Ok(_) => panic!("only keys and ready while connected"),
-                Err(_) => std::thread::sleep(Duration::from_millis(5)),
+        while let Ok(input) = received.try_recv() {
+            match input {
+                Input::Key(key) => keys.push(key),
+                Input::KeyDevice(DeviceState::Ready) => {}
+                _ => panic!("only keys and ready while connected"),
             }
         }
+        drop(received);
         drop(keep_open);
         keys
     }
