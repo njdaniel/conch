@@ -195,7 +195,7 @@ export function ApprovalRequestCard({
   const status = resolved !== null ? outcomeWord[resolved.outcome] : record.kind === 'closing' ? 'No longer open' : approval.state === 'escalated' ? 'Waiting · escalated' : 'Waiting for a decision';
 
   return (
-    <article className={`approval-card approval-request${resolved === null ? '' : ` approval-${resolved.outcome}`}`} aria-label={`Approval #${String(approval.id)}`}>
+    <article className={`approval-card approval-request${resolved === null ? '' : ` approval-${resolved.outcome}`}`} aria-label={`Approval #${String(approval.id)}`} data-approval={approval.id} tabIndex={-1}>
       <div className="approval-head">
         <span className="approval-status" data-state={resolved?.outcome ?? record.kind}>
           {status}

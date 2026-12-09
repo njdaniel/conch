@@ -9,6 +9,7 @@ import { MoveToGroup, type ArrangementControls } from './ChannelGroups';
 import { emptyArrangement, expandGroup, layoutOf, moveToGroup, moveWithin, toggleCollapsed, toggleFavorite, type Group } from './arrangement';
 import type { ChannelV0 } from './schema/channel';
 import { badgeText } from './useReadState';
+import { decisionsText } from './useOpenApprovals';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
 import { LiveBadge, sharingLabel } from './voice/LiveBadge';
 
@@ -17,12 +18,14 @@ import { LiveBadge, sharingLabel } from './voice/LiveBadge';
 export const shownInVoice = 5;
 
 const noNames: ReadonlyMap<number, string> = new Map();
+const noDecisions: ReadonlyMap<number, number> = new Map();
 
 const badgeId = (channel: number) => `unread-${String(channel)}`;
 const voiceId = (channel: number) => `in-voice-${String(channel)}`;
 const privateId = (channel: number) => `private-${String(channel)}`;
 const topicId = (channel: number) => `topic-${String(channel)}`;
 const managesId = (channel: number) => `manages-${String(channel)}`;
+const decisionId = (channel: number) => `deciding-${String(channel)}`;
 
 // The count after a channel's name, with a name of its own ("3 unread") that the
 // channel's button is described by. It sits beside the button, not in it, so the
@@ -33,6 +36,18 @@ function UnreadBadge({ id, count }: { readonly id: number; readonly count: numbe
   return (
     <span id={badgeId(id)} className="unread" role="img" aria-label={`${text} unread`}>
       {text}
+    </span>
+  );
+}
+
+// How many approvals in a channel wait for the viewer's decision (issue
+// #2689): words, not a colour, named for what they are, beside the button and
+// describing it, as the unread count does.
+function DecisionBadge({ id, count }: { readonly id: number; readonly count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span id={decisionId(id)} className="decision-badge" role="img" aria-label={decisionsText(count)}>
+      {count} to decide
     </span>
   );
 }
@@ -160,6 +175,7 @@ function ChannelRow({
   selected,
   stop,
   unread,
+  deciding,
   voiced,
   voiceNames,
   viewer,
@@ -183,6 +199,7 @@ function ChannelRow({
   readonly selected: string | null;
   readonly stop: string | null;
   readonly unread: number;
+  readonly deciding: number;
   readonly voiced: Voices | undefined;
   readonly voiceNames: ReadonlyMap<number, string>;
   readonly viewer: number;
@@ -252,10 +269,11 @@ function ChannelRow({
     setChange(null);
     if (lost) main.current?.focus();
   }, [mayManage, change]);
-  // What describes the button: private, a manager grant, who is in its voice, then its unread.
+  // What describes the button: private, a manager grant, who is in its voice,
+  // then the approvals waiting for the viewer and its unread.
   const inVoice = voiced?.count ?? 0;
   const hasTopic = channel.topic !== undefined && channel.topic !== '';
-  const described = [hasTopic ? topicId(channel.id) : null, isPrivate ? privateId(channel.id) : null, channel.manages === true ? managesId(channel.id) : null, inVoice > 0 ? voiceId(channel.id) : null, unread > 0 ? badgeId(channel.id) : null].filter(
+  const described = [hasTopic ? topicId(channel.id) : null, isPrivate ? privateId(channel.id) : null, channel.manages === true ? managesId(channel.id) : null, inVoice > 0 ? voiceId(channel.id) : null, deciding > 0 ? decisionId(channel.id) : null, unread > 0 ? badgeId(channel.id) : null].filter(
     (x) => x !== null,
   );
 
@@ -490,6 +508,7 @@ function ChannelRow({
         </span>
       ) : null}
       <VoiceMark id={channel.id} count={inVoice} />
+      <DecisionBadge id={channel.id} count={deciding} />
       <UnreadBadge id={channel.id} count={unread} />
       {items.length === 0 ? null : (
         <ActionsMenu label={`Actions for ${channel.name}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
@@ -580,6 +599,7 @@ export function ChannelList({
   channels,
   selected,
   unread,
+  decisions = noDecisions,
   occupancy = nobody,
   voiceNames = noNames,
   viewer = 0,
@@ -601,6 +621,9 @@ export function ChannelList({
   readonly selected: string | null;
   // Each channel's unread count by name; a channel at 0 has no entry.
   readonly unread: ReadonlyMap<string, number>;
+  // How many approvals wait for the viewer's decision in each channel, by
+  // channel id (issue #2689); a channel with none has no entry.
+  readonly decisions?: ReadonlyMap<number, number>;
   // Who is in each channel's voice, by id; nobody, no entry.
   readonly occupancy?: InVoice;
   // The names the page has for people, by principal id (issue #1103): the
@@ -780,6 +803,7 @@ export function ChannelList({
       selected={selected}
       stop={stop}
       unread={unread.get(channel.name) ?? 0}
+      deciding={decisions.get(channel.id) ?? 0}
       voiced={occupancy.get(channel.id)}
       voiceNames={voiceNames}
       viewer={viewer}

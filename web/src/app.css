@@ -847,6 +847,42 @@ label {
   box-shadow: var(--shadow);
 }
 
+/* The count of approvals waiting for the viewer's decision, on the bell at
+   every size (issue #2689). The button's name says it in words. */
+.notification-center > .icon-button {
+  position: relative;
+}
+
+.decision-count {
+  position: absolute;
+  top: -0.4rem;
+  right: -0.4rem;
+  min-width: 1.1rem;
+  padding: 0 0.3rem;
+  box-sizing: border-box;
+  border: 1px solid var(--surface);
+  border-radius: 999px;
+  background: var(--warn);
+  color: var(--surface);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.needs-decision {
+  margin-bottom: var(--s3);
+}
+
+.needs-decision h3 {
+  margin: 0 0 var(--s2);
+  font-size: 0.9rem;
+}
+
+.needs-decision li button {
+  border-left: 3px solid var(--warn);
+}
+
 .notification-panel ul {
   display: grid;
   gap: var(--s2);
@@ -998,6 +1034,20 @@ label {
   border: 1px solid var(--accent);
   border-radius: 999px;
   color: var(--accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.6;
+  white-space: nowrap;
+}
+
+/* Approvals waiting for the viewer's decision (issue #2689): words in a
+   bordered pill, so the colour is never all that says it. */
+.channel-list .decision-badge {
+  flex: none;
+  padding: 0 0.45rem;
+  border: 1px solid var(--warn);
+  border-radius: 999px;
+  color: var(--warn);
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.6;

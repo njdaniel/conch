@@ -4,7 +4,8 @@
 // /v1/approvals, the caller's channels only) and draws every one for this
 // channel as a card above the log: an AI administrator's
 // conch.admin_action.v1 request as its own card, any other as an approval
-// card. It reads when the channel opens and every few seconds while it is open.
+// card. The list is the page's one poll of it (useOpenApprovals, issue
+// #2689): asked again when the channel opens, then every few seconds.
 //
 // A card stays once seen, so a decision's answer is not pulled from under the
 // person who made it. One the server no longer lists is read again by id (GET
@@ -20,8 +21,7 @@ import type { ApprovalV1 } from './schema/approval';
 import { adminActionV1, adminActionV1PayloadSchema, type AdminActionV1 } from './schema/admin';
 import { fromServer } from './schema/validate';
 import type { Person } from './useLiveChannel';
-
-const everyMs = 4000;
+import { currentOpenApprovals, holdOpenApprovals, listenOpenApprovals, takeApprovalToShow, type OpenApprovals } from './useOpenApprovals';
 
 function adminActionOf(approval: ApprovalV1): AdminActionV1 | null {
   const payload = approval.payload;
@@ -115,62 +115,73 @@ export function AdminApprovals({
     readOne.current = byId;
     forgetOne.current = drop;
 
-    const read = (first: boolean) => {
-      void api.openApprovals().then((result) => {
-        if (!live) return;
-        if (!result.ok) {
-          if (result.failure === 'unauthorized') unauthorized.current?.();
-          // A guest is refused every time: stop asking rather than add a
-          // refused, audited request every few seconds. Anything else (a
-          // server hiccup, a network failure) is tried again, so an approval
-          // is never hidden by one bad answer.
-          if (result.failure === 'invalid' && result.code === 'guest_not_allowed') {
-            live = false;
-            clearInterval(timer);
-          }
-          return;
-        }
-        const open = new Map<number, ApprovalV1>();
-        for (const a of result.value.approvals) if (a.channel_id === channelId) open.set(a.id, a);
-        setReadOnly(new Set(result.value.readOnly));
+    const read = (list: OpenApprovals, first: boolean) => {
+      const open = new Map<number, ApprovalV1>();
+      for (const a of list.approvals) if (a.channel_id === channelId) open.set(a.id, a);
+      setReadOnly(list.readOnly);
 
-        const fresh = [...open.values()].filter((a) => adminActionOf(a) === null && !kept.includes(a.id)).map((a) => a.id);
-        if (fresh.length > 0) {
-          kept = [...kept, ...fresh];
-          keepApprovals(viewer, channelId, kept);
-        }
+      const fresh = [...open.values()].filter((a) => adminActionOf(a) === null && !kept.includes(a.id)).map((a) => a.id);
+      if (fresh.length > 0) {
+        kept = [...kept, ...fresh];
+        keepApprovals(viewer, channelId, kept);
+      }
 
-        const closing: number[] = [];
-        const next = new Map<number, Held>();
-        for (const [id, h] of now.current) {
-          const a = open.get(id);
-          // A resolution is final: an answer read before it cannot undo it.
-          if (h.record.kind === 'resolved') next.set(id, h);
-          else if (a !== undefined) next.set(id, { approval: a, record: { kind: 'open' } });
-          else {
-            next.set(id, h.record.kind === 'open' ? { ...h, record: { kind: 'closing' } } : h);
-            closing.push(id);
-          }
+      const closing: number[] = [];
+      const next = new Map<number, Held>();
+      for (const [id, h] of now.current) {
+        const a = open.get(id);
+        // A resolution is final: an answer read before it cannot undo it.
+        if (h.record.kind === 'resolved') next.set(id, h);
+        else if (a !== undefined) next.set(id, { approval: a, record: { kind: 'open' } });
+        else {
+          next.set(id, h.record.kind === 'open' ? { ...h, record: { kind: 'closing' } } : h);
+          closing.push(id);
         }
-        for (const [id, a] of open) if (!next.has(id)) next.set(id, { approval: a, record: { kind: 'open' } });
-        commit(next);
-        // After a reload: the cards seen here before that are no longer open.
-        if (first) for (const id of kept) if (!open.has(id)) closing.push(id);
-        for (const id of new Set(closing)) byId(id);
-      });
+      }
+      for (const [id, a] of open) if (!next.has(id)) next.set(id, { approval: a, record: { kind: 'open' } });
+      commit(next);
+      // After a reload: the cards seen here before that are no longer open.
+      if (first) for (const id of kept) if (!open.has(id)) closing.push(id);
+      for (const id of new Set(closing)) byId(id);
     };
-    // The timer first, so a first answer that refuses can stop it.
-    const timer = setInterval(() => {
-      read(false);
-    }, everyMs);
-    read(true);
+    // The page's one poll (useOpenApprovals): what it has now is drawn at
+    // once, and every answer after it. Holding it asks again, so a channel
+    // just opened is drawn from the list as it is now.
+    let first = true;
+    const take = () => {
+      const list = currentOpenApprovals();
+      if (!live || list === null || list.viewer !== viewer) return;
+      read(list, first);
+      first = false;
+    };
+    const unlisten = listenOpenApprovals(take);
+    const release = holdOpenApprovals(viewer, () => {
+      unauthorized.current?.();
+    });
+    take();
     return () => {
       live = false;
       readOne.current = () => undefined;
       forgetOne.current = () => undefined;
-      clearInterval(timer);
+      unlisten();
+      release();
     };
   }, [channelId, viewer, commit]);
+
+  // "Needs your decision" opened this channel for one approval (issue
+  // #2689): focus its card once it is drawn, so the decision is where the
+  // person is. Once only.
+  const section = useRef<HTMLElement>(null);
+  useEffect(() => {
+    for (const id of held.keys()) {
+      if (!takeApprovalToShow(id)) continue;
+      const el = section.current?.querySelector<HTMLElement>(`[data-approval="${String(id)}"]`);
+      if (el === null || el === undefined) continue;
+      // jsdom has no scrollIntoView.
+      if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+      el.focus();
+    }
+  }, [held]);
 
   const dismiss = useCallback((id: number) => {
     forgetOne.current(id);
@@ -179,7 +190,7 @@ export function AdminApprovals({
   if (held.size === 0) return null;
   const waiting = [...held.values()].filter((h) => h.record.kind === 'open' && !readOnly.has(h.approval.id)).length;
   return (
-    <section aria-label="Approvals" className="admin-approvals">
+    <section ref={section} aria-label="Approvals" className="admin-approvals">
       <p role="status" className="vh">
         {waiting === 0 ? '' : waiting === 1 ? 'An approval waits for your decision.' : `${String(waiting)} approvals wait for your decision.`}
       </p>

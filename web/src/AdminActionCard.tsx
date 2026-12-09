@@ -62,7 +62,7 @@ export function AdminActionCard({
   }
 
   return (
-    <article className="approval-card admin-action-card" aria-label="AI administrator request">
+    <article className="approval-card admin-action-card" aria-label="AI administrator request" data-approval={approval.id} tabIndex={-1}>
       <strong>{approval.title}</strong>
       <dl>
         <dt>Requested by</dt>
