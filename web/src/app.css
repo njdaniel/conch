@@ -3055,14 +3055,9 @@ label {
   text-decoration-thickness: 2px;
 }
 
-/* Where Join voice and Watch only go. A long channel name ends in an
-   ellipsis rather than widening the strip. */
+/* Let long channel names wrap inside the buttons. */
 .voice-controls .dest {
-  min-width: 0;
-  max-width: 16rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .voice-sub {
@@ -3316,6 +3311,14 @@ label {
   gap: var(--s2);
   max-width: 100%;
   margin-left: auto;
+}
+
+.voice-watch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
 }
 
 /* Share screen with its quality menu beside it (issue #1659): one control to
@@ -5846,6 +5849,17 @@ button.link {
   .lobby.phone.view-voice .voice-controls button {
     flex: 1 1 calc(50% - var(--s2));
     min-width: 0;
+  }
+
+  /* Keep the two buttons level, with the hint in Watch only's column. */
+  .lobby.phone.view-voice .voice-controls:has(> .voice-watch) {
+    align-items: flex-start;
+  }
+
+  .lobby.phone.view-voice .voice-watch {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 calc(50% - var(--s2));
   }
 
   /* The round "i" stays a small button beside the others, not a half-width
