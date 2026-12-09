@@ -5520,6 +5520,8 @@ button.link {
    .phone class. */
 @media (max-width: 699px) {
   .lobby.phone {
+    --phone-nav-button-height: 3.25rem;
+    --phone-nav-border: 1px;
     position: relative;
     height: calc(100vh - var(--notice-h, 0px));
     height: calc(var(--app-height, 100dvh) - var(--notice-h, 0px));
@@ -5796,6 +5798,27 @@ button.link {
     overflow-y: auto;
   }
 
+  /* With a watched share, scroll the stage and dock together so a tall
+     dock can use the room above the navigation (issue #2696). The sticky
+     nav keeps its own row at the end, and focus scrolls clear of it. */
+  @media (min-height: 561px) {
+    .lobby.phone.view-voice:has(.stage .watched-share) {
+      grid-template-rows: auto minmax(min-content, auto) minmax(min-content, 1fr) auto;
+      overflow-y: auto;
+      scroll-padding-bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+    }
+
+    .lobby.phone.view-voice:has(.stage .watched-share) .dock {
+      overflow-y: visible;
+    }
+
+    .lobby.phone.view-voice:has(.stage .watched-share) .phone-nav {
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+    }
+  }
+
   /* The roster shows everyone, with names; the controls have their words. */
   .lobby.phone.view-voice .voice-roster.capped li.beyond {
     display: flex;
@@ -5866,7 +5889,7 @@ button.link {
     display: flex;
     padding-bottom: env(safe-area-inset-bottom);
     background: var(--surface);
-    border-top: 1px solid var(--border);
+    border-top: var(--phone-nav-border) solid var(--border);
   }
 
   .phone-nav button {
@@ -5878,7 +5901,7 @@ button.link {
     justify-content: center;
     gap: 0.1rem;
     min-width: 0;
-    min-height: 3.25rem;
+    min-height: var(--phone-nav-button-height);
     padding: var(--s1) var(--s2);
     color: var(--muted);
     font-size: var(--small);
