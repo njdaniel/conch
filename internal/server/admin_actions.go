@@ -85,6 +85,20 @@ func (e adminCatalogEntry) operatorPermission() schema.Permission {
 	return e.permission
 }
 
+// adminActionDecisionPermission is the permission a human must hold now to
+// decide an approval that gates action: the catalog entry's
+// operatorPermission, not its agent permission. The store's admin_actions
+// approval gate resolves through it (Store.OnAdminActionPermission; issues
+// #2287, #2672). An action not in the catalog answers false, which the store
+// refuses: fail closed.
+func adminActionDecisionPermission(action string) (schema.Permission, bool) {
+	e, ok := adminCatalogByAction[schema.AdminAction(action)]
+	if !ok {
+		return "", false
+	}
+	return e.operatorPermission(), true
+}
+
 // gateFor is the gate of one request, given its built body: gate, or
 // approval when gatedWhen says the body is the gated kind.
 func (e adminCatalogEntry) gateFor(body json.RawMessage) schema.AdminGate {
