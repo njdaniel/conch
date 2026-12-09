@@ -1454,8 +1454,8 @@ for (const [size, options] of [
 }
 
 // The unread notice floats over the top of the log; on a small phone the log
-// is short enough for it to reach the cue below. Neither covers the other:
-// both the cue and the notice's Dismiss take a tap.
+// is short enough for it to reach the cue below. The cue waits until the
+// notice is dismissed, so both take a tap.
 test('P2684 Jump to latest and the unread notice share a short feed on a small phone', async ({ meet, secrets, world }) => {
   const channel = `p2684-notice-${Date.now().toString(36)}`;
   await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
@@ -1489,33 +1489,27 @@ test('P2684 Jump to latest and the unread notice share a short feed on a small p
   await expect.poll(() => log.evaluate((element) => new Promise<number>((resolve) => {
     requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(element.clientHeight); }); });
   }))).toBeLessThanOrEqual(200);
-  const jump = page.getByRole('button', { name: /^Jump to latest \([1-9]\d* newer messages?\)$/ });
-  await expect(async () => {
-    await log.evaluate((element) => {
-      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
-    });
-    await expect(jump).toBeVisible({ timeout: 1000 });
-  }).toPass();
-  await expect(jump).toBeInViewport({ ratio: 1 });
+  const jump = page.getByRole('button', { name: /^Jump to latest/ });
+  await log.evaluate((element) => {
+    element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+  });
+  await expect.poll(() => log.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeGreaterThan(100);
+  // While the notice is up the cue is not drawn, so the two never meet.
   await expect(notice).toBeVisible();
-  const box = await boxOf(jump, 'Jump to latest beside the unread notice');
-  const noticeBox = await boxOf(notice, 'the unread notice');
-  expect(noticeBox.y + noticeBox.height, 'the notice ends above the cue').toBeLessThanOrEqual(box.y);
-  const centreOf = async (control: Locator) => {
-    const rect = await boxOf(control, 'a control');
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  await expect(jump).toBeHidden();
+  const onTop = async (control: Locator, selector: string) => {
+    const rect = await boxOf(control, selector);
+    return page.evaluate(({ x, y, at }) => document.elementFromPoint(x, y)?.closest(at) !== null,
+      { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, at: selector });
   };
   const dismiss = page.getByRole('button', { name: 'Dismiss unread notice' });
-  await dismiss.scrollIntoViewIfNeeded();
-  for (const [control, name] of [[jump, '.jump'], [dismiss, '.unread-problem button']] as const) {
-    const onTop = await page.evaluate(({ at, selector }) => document.elementFromPoint(at.x, at.y)?.closest(selector) !== null,
-      { at: await centreOf(control), selector: name });
-    expect(onTop, `${name} is covered`).toBe(true);
-    await control.click({ trial: true });
-  }
+  expect(await onTop(dismiss, '.unread-problem button'), 'Dismiss unread notice is covered').toBe(true);
   await dismiss.click();
   await expect(notice).toBeHidden();
-  await jump.click({ trial: true });
+  // Dismissed, the cue comes back for the newer messages below.
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await expect(jump).toHaveText(/^Jump to latest \([1-9]\d* newer messages?\)$/);
+  expect(await onTop(jump, '.jump'), 'Jump to latest is covered').toBe(true);
   await jump.click();
   await expect(jump).toBeHidden();
   await expect(log.getByRole('listitem').filter({ hasText: 'Notice check 130' })).toBeInViewport();

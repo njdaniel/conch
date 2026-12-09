@@ -1290,7 +1290,10 @@ export function Conversation({
     if (el === null || typeof ResizeObserver !== 'function') return;
     sized.current = null;
     const watch = new ResizeObserver(() => {
-      const { clientWidth: width, clientHeight: height } = el;
+      // The box's width, not the content's: a classic scrollbar coming as
+      // rows grow past the log's end (a thread opening) narrows clientWidth
+      // without the log being resized.
+      const { offsetWidth: width, clientHeight: height } = el;
       const size = sized.current;
       if (size?.width !== width || size.height !== height) {
         sized.current = { width, height };
@@ -1364,8 +1367,9 @@ export function Conversation({
     const el = log.current;
     // At the end of the log, unless a tall pending send after the newest
     // message would leave that message above the view: then its end is put
-    // on the bottom edge. It is on screen, so it is read; the log is not at
-    // its end, so the cue going (the log growing) does not move it again.
+    // on the bottom edge. The log is then not at its end: it does not
+    // follow (the cue going, the log growing, does not move it again), and
+    // nothing arriving below is taken as read.
     atBottom.current = true;
     if (el !== null) {
       el.scrollTop = el.scrollHeight;
@@ -1377,7 +1381,7 @@ export function Conversation({
       }
     }
     setNewer(0);
-    onBottom(true);
+    onBottom(atBottom.current);
   }
 
   return (
@@ -1411,9 +1415,6 @@ export function Conversation({
       ) : null}
       <AdminApprovals channelId={channelId} viewer={viewer} names={(id) => nameOf(members, id)} onUnauthorized={onUnauthorized} />
       <div className="log-wrap">
-      {/* The log and the unread notice over it; Jump to latest is below, so
-          the notice never covers it nor it the notice (issue #2684). */}
-      <div className="log-area">
       <div
         ref={log}
         className="log"
@@ -1431,7 +1432,7 @@ export function Conversation({
           // height transition every scroll would land at an unhandled size
           // and a reader's own scrolling would be ignored until it ends.
           const size = sized.current;
-          if (size === null || (el.clientWidth === size.width && el.clientHeight === size.height)) {
+          if (size === null || (el.offsetWidth === size.width && el.clientHeight === size.height)) {
             atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
             onBottom(atBottom.current);
             updateNewer(el);
@@ -1536,8 +1537,9 @@ export function Conversation({
           <button type="button" onClick={() => { setUnreadProblem(''); }}>Dismiss unread notice</button>
         </div>
       )}
-      </div>
-      {newer > 0 ? (
+      {/* Not while the unread notice is up: on a short log the two would
+          meet. Dismissing the notice brings the cue back (issue #2684). */}
+      {newer > 0 && unreadProblem === '' ? (
         <button type="button" className="jump primary" onClick={jump}>
           Jump to latest ({newer} newer {newer === 1 ? 'message' : 'messages'})
         </button>

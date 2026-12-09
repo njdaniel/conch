@@ -2321,6 +2321,37 @@ describe('scrolling', () => {
     expect(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' })).toBeDefined();
   });
 
+  // A thread opening at the bottom makes the log overflow, and a classic
+  // scrollbar then takes some of its width: that is not the log resized, so
+  // the reader is not moved to the end past the thread's start.
+  it('does not follow to the end when only a scrollbar narrows the log', async () => {
+    stubObserver();
+    server.history.general = [message(1, 'one')];
+    const socket = await openChat();
+    await connect(socket);
+    const log = screen.getByRole('log');
+    const geo = { height: 300, top: 0, client: 300 };
+    geometry(log, geo);
+    const size = { box: 400, content: 400 };
+    Object.defineProperty(log, 'offsetWidth', { configurable: true, get: () => size.box });
+    Object.defineProperty(log, 'clientWidth', { configurable: true, get: () => size.content });
+    resized(log);
+    geo.top = 0;
+    fireEvent.scroll(log);
+    geo.height = 900;
+    size.content = 385;
+    resized(log);
+    expect(geo.top).toBe(0);
+    // A real change of width still keeps a reader at the end there.
+    geo.top = 600;
+    fireEvent.scroll(log);
+    size.box = 300;
+    size.content = 285;
+    geo.height = 1000;
+    resized(log);
+    expect(geo.top).toBe(1000);
+  });
+
   // A tall send still pending after the newest message: jumping to the end of
   // the log would leave that message above the view. Its end goes on the
   // bottom edge instead, and stays there when the cue goes and the log grows.
@@ -2416,7 +2447,7 @@ describe('scrolling', () => {
     const log = screen.getByRole('log');
     const geo = { height: 1000, top: 700, client: 300, width: 320 };
     geometry(log, geo);
-    Object.defineProperty(log, 'clientWidth', { configurable: true, get: () => geo.width });
+    Object.defineProperty(log, 'offsetWidth', { configurable: true, get: () => geo.width });
     resized(log);
     geo.top = 700;
     fireEvent.scroll(log);

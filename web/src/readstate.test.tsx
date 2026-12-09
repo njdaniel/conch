@@ -353,6 +353,41 @@ describe('the mark', () => {
     });
   });
 
+  // Issue #2684: Jump to latest stops short of a tall pending send after the
+  // newest message, so the log is not at its end and does not follow. What
+  // arrives below it then is not on screen, and must not be marked read.
+  it('does not mark a message arriving below after Jump to latest stops short of the end', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    server.history = [message(1), message(2)];
+    const socket = await openChat();
+    await waitFor(() => {
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+    });
+    // 300 px of log, 1000 of content: messages 1 and 2 near the top, a tall
+    // pending send below them. The reader is at the top.
+    scrollTo(700);
+    const log = screen.getByRole('log');
+    const offsets = new Map([[1, 100], [2, 300]]);
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const offset = this.parentElement?.parentElement === log ? offsets.get(Number(this.dataset.messageId)) : undefined;
+      return offset === undefined ? new DOMRect() : new DOMRect(0, offset - log.scrollTop, 200, 40);
+    });
+    try {
+      fireEvent.scroll(log);
+      fireEvent.click(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' }));
+      // Message 2's end (340) on the bottom edge, short of the end (700).
+      expect(log.scrollTop).toBe(40);
+      socket.send(message(3));
+      await screen.findByText('m3');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(markInterval * 2);
+      });
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it('is sent at most once per interval per channel, the newest id winning', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     server.history = [message(1)];
