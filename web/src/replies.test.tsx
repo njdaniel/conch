@@ -65,6 +65,17 @@ function view(messages: readonly MessageV2[], pending: readonly PendingSend[] = 
   return render(conversation(messages, pending, onReplySend, live, channelId));
 }
 
+function phoneViewport(initial = true) {
+  const query = Object.assign(new EventTarget(), { matches: initial });
+  vi.stubGlobal('matchMedia', () => query);
+  return (matches: boolean) => {
+    act(() => {
+      query.matches = matches;
+      query.dispatchEvent(new Event('change'));
+    });
+  };
+}
+
 beforeEach(() => {
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
@@ -72,6 +83,7 @@ beforeEach(() => {
 afterEach(() => {
   window.sessionStorage.clear();
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -89,10 +101,12 @@ describe('one-level replies', () => {
     expect(within(thread).queryByRole('menuitem', { name: 'Reply' })).toBeNull();
     expect(within(thread).queryByText('To:')).toBeNull();
     const composer = within(thread).getByRole('textbox', { name: 'Reply to bea' });
-    expect(document.activeElement).toBe(composer);
+    const heading = within(thread).getByRole('heading', { name: 'Thread' });
+    expect(document.activeElement).toBe(heading);
     fireEvent.click(opener);
     fireEvent.click(messageRow(1).getByRole('menuitem', { name: /^Reply$/ }));
-    expect(document.activeElement).toBe(composer);
+    expect(document.activeElement).toBe(heading);
+    composer.focus();
     fireEvent.change(composer, { target: { value: 'answer' } });
     fireEvent.keyDown(composer, { key: 'Enter' });
     expect(onReplySend).toHaveBeenCalledWith('answer', 1, audience);
@@ -179,13 +193,14 @@ describe('one-level replies', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: openName }));
   });
 
-  it('returns focus to Open thread when it opened the thread', async () => {
+  it('closes on Escape and returns focus to Open thread', async () => {
     vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
     view([root(), reply(2)]);
     const opener = screen.getByRole('button', { name: openName });
     fireEvent.click(opener);
     const thread = await screen.findByRole('region', { name: threadName });
-    fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
+    fireEvent.keyDown(within(thread).getByRole('heading', { name: 'Thread' }), { key: 'Escape' });
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
     expect(document.activeElement).toBe(opener);
   });
 
@@ -202,6 +217,106 @@ describe('one-level replies', () => {
     rerender(conversation([root(), reply(2), other]));
     expect(within(thread).getByText('reply 3')).toBeTruthy();
     expect(within(thread).getByText('reply 2')).toBeTruthy();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps the phone feed out of read tracking during live arrivals and reconnect catch-up', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const onBottom = vi.fn();
+    const initial = [root(), reply(2)];
+    const { rerender } = render(cloneElement(conversation(initial), { onBottom }));
+    const log = screen.getByRole('log', { name: 'Messages' });
+    let height = 1000;
+    Object.defineProperties(log, {
+      clientHeight: { value: 400 },
+      scrollHeight: { get: () => height },
+    });
+    log.scrollTop = 600;
+    fireEvent.scroll(log);
+    expect(onBottom).toHaveBeenLastCalledWith(true);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const close = await screen.findByRole('button', { name: 'Close thread' });
+    expect(onBottom).toHaveBeenLastCalledWith(false);
+    onBottom.mockClear();
+
+    const arrived = [...initial, { ...root(), id: 3, body: 'live arrival' }];
+    height = 1200;
+    rerender(cloneElement(conversation(arrived), { onBottom }));
+    rerender(cloneElement(conversation(arrived, [], vi.fn(), 'reconnecting'), { onBottom }));
+    height = 1400;
+    rerender(cloneElement(conversation([...arrived, { ...root(), id: 4, body: 'caught up' }]), { onBottom }));
+    fireEvent.scroll(log);
+    expect(log.scrollTop).toBe(600);
+    expect(onBottom).not.toHaveBeenCalled();
+
+    fireEvent.click(close);
+    expect(log.scrollTop).toBe(600);
+    expect(onBottom).toHaveBeenLastCalledWith(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest' }));
+    expect(onBottom).toHaveBeenLastCalledWith(true);
+  });
+
+  it('reveals and focuses a linked top-level message when a phone thread is open', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const messages = [root(), reply(2), { ...root(), id: 3, body: 'link destination' }];
+    const { rerender } = view(messages);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const composer = await screen.findByRole('textbox', { name: 'Reply to bea' });
+    fireEvent.change(composer, { target: { value: 'keep this draft' } });
+
+    rerender(cloneElement(conversation(messages), { highlightedId: 3 }));
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    const destination = messageRow(3).getByText('link destination').closest('li');
+    expect(document.activeElement).toBe(destination);
+    expect(destination?.closest('[inert]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    expect(screen.getByRole('textbox', { name: 'Reply to bea' })).toHaveProperty('value', 'keep this draft');
+  });
+
+  it('keeps the thread and its loaded pages across the breakpoint while a feed message is highlighted', async () => {
+    const setPhone = phoneViewport(false);
+    const load = vi.spyOn(api, 'loadThread')
+      .mockResolvedValueOnce({ ok: true, value: { messages: [root(), reply(2)], next_after: 2 } })
+      .mockResolvedValue({ ok: true, value: { messages: [reply(3)] } });
+    render(cloneElement(conversation([root(), reply(2), { ...root(), id: 4, body: 'link destination' }]), { highlightedId: 4 }));
+    expect(document.activeElement).toBe(messageRow(4).getByText('link destination').closest('li'));
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    const thread = await screen.findByRole('region', { name: threadName });
+    fireEvent.click(await within(thread).findByRole('button', { name: 'Load more replies' }));
+    await within(thread).findByText('reply 3');
+    const heading = within(thread).getByRole('heading', { name: 'Thread' });
+    heading.focus();
+    const log = document.querySelector<HTMLElement>('.log');
+    if (log === null) throw new Error('Missing feed');
+
+    setPhone(true);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(document.activeElement).toBe(heading);
+    // Reply 3 sits 300 px down the phone's thread view, or 700 px down the
+    // feed; every other part of the thread is above both views.
+    const shown = within(thread).getByText('reply 3').closest('li');
+    if (shown === null) throw new Error('Missing reply');
+    vi.spyOn(shown, 'getBoundingClientRect').mockImplementation(() => (
+      thread.closest('.log') === null ? new DOMRect(0, 300 - thread.scrollTop, 100, 40) : new DOMRect(0, 700 - log.scrollTop, 100, 40)
+    ));
+    thread.scrollTop = 140;
+
+    setPhone(false);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(log.contains(thread)).toBe(true);
+    // The reply the reader was at stays 160 px below the top of the view.
+    expect(log.scrollTop).toBe(540);
+    expect(document.activeElement).toBe(heading);
+
+    setPhone(true);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(thread.closest('.log')).toBeNull();
+    expect(within(thread).getByText('reply 3')).toBeTruthy();
+    expect(thread.scrollTop).toBe(140);
+    expect(document.activeElement).toBe(heading);
     expect(load).toHaveBeenCalledTimes(2);
   });
 

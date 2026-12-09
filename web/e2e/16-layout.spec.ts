@@ -11,9 +11,10 @@ import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
+import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
 import { runV1 } from '../src/schema/run';
-import { attach, openSession, post } from './api';
+import { openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
+import { attach, makeMemberLink, openSession, post, reply } from './api';
 import { call, ok, type World } from './world';
 
 const sizes: readonly (readonly [string, BrowserContextOptions])[] = [
@@ -1479,4 +1480,136 @@ test('P2168 a private channel at the end of a long list adds no stray scroll', a
     expect.soft(overflow, `${size}: the document has no scroll of its own`).toBeLessThanOrEqual(1);
     await expect.soft(last, `${size}: the private row is still in view at the end of the column`).toBeInViewport({ ratio: 1 });
   }
+});
+
+// Issue #2685: a long thread opens at its header, where the root and first
+// reply can be read. Focusing the composer at the end would hide them.
+test('P2685 a thread opens at its start and keeps Close in reach on a phone', async ({ meet, secrets, world }) => {
+  const tag = `p2685-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const me = await member(world, tag, `${tag}-reader`);
+  secrets.push(me.token);
+
+  const longBody = Array.from({ length: 48 }, (_, i) => `Line ${String(i + 1)} of the transcript`).join('\n');
+  await post(world, me.token, tag, longBody);
+  const root = await post(world, me.token, tag, 'The release notes are ready for review.');
+  const first = await reply(world, me.token, tag, root.id, 'I checked the screenshots.');
+  await reply(world, me.token, tag, root.id, `Desktop notes\n${longBody}`);
+  await reply(world, me.token, tag, root.id, `Phone notes\n${longBody}`);
+
+  for (const [size, options, layout] of [
+    ['1440×900', { viewport: { width: 1440, height: 900 } }, 'browser'],
+    ['1215×900', { viewport: { width: 1215, height: 900 } }, 'desktop strip'],
+    [...phoneSizes[2], 'phone'],
+  ] as const) {
+    const { page } = await meet(options);
+    await signIn(page, world, me.token, me.name);
+    if (layout === 'desktop strip') await drawDesktopStrip(page);
+    await openChannel(page, tag);
+    const log = page.locator('.log');
+    const opener = log.locator(`:scope > .messages > [data-message-id="${String(root.id)}"]`).getByRole('button', { name: '3 replies' });
+    await opener.scrollIntoViewIfNeeded();
+    const feedTop = await log.evaluate((el) => el.scrollTop);
+    expect(feedTop, `${size}: the feed is scrolled before opening`).toBeGreaterThan(0);
+    await opener.click();
+
+    const thread = page.getByRole('region', { name: /^Thread around / });
+    const heading = thread.getByRole('heading', { name: 'Thread', exact: true });
+    const close = thread.getByRole('button', { name: 'Close thread' });
+    const clip = await boxOf(layout === 'phone' ? thread : log, `${size}: the scrolling view`);
+    for (const [label, item] of [
+      ['Thread title', heading],
+      ['Close thread', close],
+      ['root message', thread.getByText(root.body, { exact: true })],
+      ['first reply', thread.getByText(first.body, { exact: true })],
+    ] as const) {
+      await expect(item, `${size}: ${label}`).toBeInViewport({ ratio: 1 });
+      await expectInside(page, item, clip, `${size}: ${label}`);
+    }
+    await expect(heading).toBeFocused();
+
+    if (layout === 'phone') {
+      await expect(log).toBeHidden();
+      const chat = await boxOf(page.locator('.conversation-body'), 'the phone Chat pane');
+      expect(clip).toEqual(chat);
+      const headingAtOpen = await boxOf(heading, 'the phone thread title on open');
+      const scrolled = await thread.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop;
+      });
+      expect(scrolled, 'the phone thread scrolls inside Chat').toBeGreaterThan(100);
+      await expectInside(page, close, clip, 'Close thread after scrolling');
+      expect((await boxOf(heading, 'the phone thread title after scrolling')).y).toBeCloseTo(headingAtOpen.y, 0);
+      await close.tap();
+      await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
+      await expect(opener).toBeFocused();
+      await opener.tap();
+      await expect(heading).toBeFocused();
+
+      // Crossing the breakpoint keeps the reply the reader was at the same
+      // distance below the top of whichever view scrolls the thread.
+      // Rounded to whole pixels: layouts at fractional sizes differ by less.
+      const readingAt = (scroller: Locator) => scroller.evaluate((el) => {
+        const top = el.getBoundingClientRect().top + el.clientTop;
+        for (const row of Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li'))) {
+          const box = row.getBoundingClientRect();
+          if (box.bottom > top) return { id: row.dataset.messageId ?? '?', offset: box.top - top };
+        }
+        return null;
+      });
+      const sameReading = async (scroller: Locator, want: { readonly id: string; readonly offset: number }) => {
+        const got = await readingAt(scroller);
+        return got !== null && got.id === want.id && Math.abs(got.offset - want.offset) <= 1;
+      };
+      await thread.evaluate((el) => { el.scrollTop = 140; });
+      const reading = await readingAt(thread);
+      if (reading === null) throw new Error('no reply in the phone thread view');
+      await page.setViewportSize({ width: 900, height: 844 });
+      const inline = log.getByRole('region', { name: /^Thread around / });
+      await expect(inline).toBeVisible();
+      await expect.poll(() => sameReading(log, reading), 'the same reply in the same place inline').toBe(true);
+      await page.setViewportSize(options.viewport);
+      await expect(log).toBeHidden();
+      await expect.poll(() => sameReading(thread, reading), 'the same reply in the same place on the phone').toBe(true);
+      await expect(heading).toBeFocused();
+    }
+
+    await page.keyboard.press('Escape');
+    await expect(thread).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    if (layout === 'phone') await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
+  }
+});
+
+test('P2685 a hidden channel thread leaves the DM column scrollable on a short phone', async ({ meet, secrets, world }) => {
+  const tag = `p2685-dm-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [tag] });
+  secrets.push(code);
+  const readerName = `${tag}-reader`;
+  const peerName = `${tag}-peer`;
+  const reader = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: readerName, password: accountPassword });
+  const peer = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: peerName, password: accountPassword });
+  secrets.push(reader.token, peer.token);
+  const root = await post(world, peer.token, tag, 'Thread behind the DM');
+  await reply(world, peer.token, tag, root.id, 'A reply in the channel');
+  await ok(world, reader.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+
+  const { page } = await meet({ ...phoneSizes[2][1], viewport: { width: 667, height: 375 } });
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, readerName);
+  await expect(statusLine(page)).toContainText('Connected');
+  await openChannel(page, tag);
+  await page.locator('.log').getByRole('button', { name: '1 reply', exact: true }).tap();
+  const thread = page.getByRole('region', { name: /^Thread around / });
+  await expect(thread).toBeVisible();
+  const centre = page.getByRole('main');
+  await expect(centre).toHaveCSS('overflow-y', 'clip');
+  await showView(page, 'Channels');
+  await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: peerName, exact: true }).tap();
+  await expect(page.getByRole('region', { name: `Conversation with ${peerName}` })).toBeVisible();
+  await expect(centre).toHaveCSS('overflow-y', 'auto');
+  await page.getByRole('button', { name: 'Back', exact: true }).tap();
+  await showView(page, 'Chat');
+  await expect(thread).toBeVisible();
 });

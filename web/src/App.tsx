@@ -865,7 +865,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
 
   // Go to message: run detail closes, and once the conversation is on screen
-  // again it scrolls to the message the run answers and puts focus on it. A
+  // again it shows the message the run answers, with focus on it. A
   // message older than the history held is said so, since there is nothing to
   // scroll to.
   const [scrollTo, setScrollTo] = useState<number | null>(null);
@@ -886,10 +886,10 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   useEffect(() => {
     if (scrollTo === null || detailOpen || searchOpen) return;
     setScrollTo(null);
-    const el = document.querySelector<HTMLElement>(`.conversation-body [data-message-id="${String(scrollTo)}"]`);
-    if (el === null) return;
-    el.scrollIntoView({ block: 'center' });
-    el.focus({ preventScroll: true });
+    // As a message link does, so the conversation decides where the message
+    // is shown: a reply opens its thread, and on a phone a feed message closes
+    // the thread view that covers it (issue #2685).
+    setHighlightedId(scrollTo);
   }, [scrollTo, detailOpen, searchOpen]);
 
   // Only viewer-filtered history is examined. Missing, removed and inaccessible

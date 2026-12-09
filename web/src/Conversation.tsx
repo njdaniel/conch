@@ -2,7 +2,8 @@ import { BlockedRow, isCollapsedFor, useBlocksContext } from './blocks';
 import { platform } from './platform';
 import { hashForMessage } from './route';
 import { ModerationConfirm, useMayModerate, useMayRemoveOwn, useTombstones } from './Moderation';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import * as api from './api';
 import { archivedLine } from './archived';
 import { announcementLine } from './announcement';
@@ -12,6 +13,7 @@ import { guestName } from './guestName';
 import { Avatar, PrivateMark } from './Icons';
 import { IdentityMarks } from './Identity';
 import { ProfileCard } from './ProfileCard';
+import { usePhone } from './phone';
 import type { IdentityKey } from './identityMarks';
 import { Linkified, previewText } from './Linkified';
 import { displayBody, useKnownFileNames } from './spoilerFiles';
@@ -228,7 +230,7 @@ function ShownMessage({
   readonly stop?: boolean;
   readonly reactionNavigation?: boolean;
   readonly highlighted?: boolean;
-  // Told once the highlight has scrolled this row into view (issue #2158).
+  // When supplied, jump to the highlighted row and then report the scroll.
   readonly onJumped?: () => void;
 }) {
   const row = useRef<HTMLLIElement>(null);
@@ -269,10 +271,10 @@ function ShownMessage({
     if (manualCopy !== null) { copyField.current?.focus(); copyField.current?.select(); }
   }, [manualCopy]);
   useEffect(() => {
-    if (!highlighted) return;
+    if (!highlighted || jumpedNow.current === undefined) return;
     row.current?.scrollIntoView({ block: 'center', behavior: 'instant' });
     row.current?.focus({ preventScroll: true });
-    jumpedNow.current?.();
+    jumpedNow.current();
   }, [highlighted]);
   function copy(kind: 'link' | 'text') {
     if (message.removed === true) return;
@@ -298,8 +300,6 @@ function ShownMessage({
         const button = more.current;
         if (button === null) return;
         onReply(message.id, button);
-        const composer = row.current?.querySelector<HTMLTextAreaElement>(':scope > .thread-view .reply-composer textarea:enabled');
-        (composer ?? button).focus();
       },
     }]),
     ...(addReaction === undefined ? [] : [addReaction]),
@@ -478,6 +478,30 @@ function continues(before: MessageV2 | undefined, message: MessageV2): boolean {
   return Date.parse(message.created_at) - Date.parse(before.created_at) < sameRun;
 }
 
+function focusThreadStart(heading: HTMLHeadingElement) {
+  const header = heading.parentElement;
+  if (heading.closest('.thread-page') === null && typeof header?.scrollIntoView === 'function') {
+    header.scrollIntoView({ block: 'start', behavior: 'instant' });
+  }
+  heading.focus({ preventScroll: true });
+}
+
+function viewTop(scroller: HTMLElement): number {
+  return scroller.getBoundingClientRect().top + scroller.clientTop;
+}
+
+// The first part of a thread that reaches into its scroller's view, and how
+// far below the view's top it starts. The header is left out: on a phone it
+// sticks to the top.
+function threadInView(pane: HTMLElement, scroller: HTMLElement): { readonly part: HTMLElement; readonly offset: number } | null {
+  const top = viewTop(scroller);
+  for (const part of Array.from(pane.querySelectorAll<HTMLElement>(':scope > .messages > li, :scope > :not(.thread-head, .messages)'))) {
+    const box = part.getBoundingClientRect();
+    if (box.bottom > top) return { part, offset: box.top - top };
+  }
+  return null;
+}
+
 function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live, archived, announcementOnly, people: known, nets, viewer, draft, onDraft, onClose, onReplySend, onRetrySend, onDismissSend, onUnauthorized, onEditLast, editorFor, notices }: {
   readonly highlightedId: number | null;
   readonly onJumped?: () => void;
@@ -504,6 +528,12 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
   readonly onUnauthorized?: () => void;
 }) {
   const { removed, safe } = useTombstones();
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    // On entry, reveal the header and leave the reply box below the messages.
+    // A message link has its own scroll and focus target.
+    if (highlightedId === null && heading.current !== null) focusThreadStart(heading.current);
+  }, []);
   const composing = useRef(false);
   const previousLive = useRef(live);
   useEffect(() => {
@@ -566,10 +596,15 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
   const pending = chat.pending.filter((send) => send.threadRootId === rootId);
   return (
     <ReactionScope key={`${String(viewer)}/${channel}/${String(rootId)}`} channel={channel} channelId={messages[0]?.channel_id ?? 0} ids={messages.filter((m) => m.removed !== true).map((m) => m.id)} onUnauthorized={onUnauthorized}>
-    <section className="thread-view" aria-label={rootMessage === undefined ? 'Thread' : `Thread around ${messageName(rootMessage, people)}`}>
+    <section className="thread-view" aria-label={rootMessage === undefined ? 'Thread' : `Thread around ${messageName(rootMessage, people)}`} onKeyDown={(event) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.nativeEvent.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    }}>
       <div className="thread-head">
-        <h3>Thread</h3>
-        <button type="button" onClick={onClose}>Close thread</button>
+        <h3 ref={heading} tabIndex={-1}>Thread</h3>
+        <button type="button" onClick={() => { onClose(); }}>Close thread</button>
       </div>
       {status === 'loading' && fetched.length === 0 ? <p role="status">Loading thread…</p> : null}
       {status === 'error' ? (
@@ -608,7 +643,7 @@ function ThreadView({ highlightedId, onJumped, rootId, root, chat, channel, live
           <p className="hint">Replying to {rootMessage.audience === undefined ? `#${channel}` : audienceLabel(rootMessage.audience, viewer, nets)}; the audience cannot be changed.</p>
           <label htmlFor={`reply-${String(rootId)}`}>Reply to {authorOf(rootMessage, people)}</label>
           <div className="reply-box">
-            <textarea id={`reply-${String(rootId)}`} autoFocus={highlightedId === null} rows={2} value={draft} disabled={live !== 'open'} onChange={(event) => {
+            <textarea id={`reply-${String(rootId)}`} rows={2} value={draft} disabled={live !== 'open'} onChange={(event) => {
               onDraft(event.target.value);
             }} onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} onKeyDown={(event) => {
               if (event.key === 'ArrowUp' && draft === '' && !composing.current && !event.nativeEvent.isComposing && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey && onEditLast(messages, event.currentTarget)) {
@@ -642,7 +677,7 @@ const tabbable = 'button, a[href], textarea, input, select';
 // syncStops makes the log one tab stop (issue #1040). The message that is the
 // stop keeps its controls reachable by Tab; every other message's controls are
 // taken out of the order, and given back (only those taken) when it becomes the
-// stop. Controls React itself keeps at -1, such as menu items, are not touched.
+// stop. The expanded thread has its own tab order.
 function syncStops(list: HTMLElement, stop: number | null) {
   for (const item of Array.from(list.children)) {
     if (!(item instanceof HTMLElement) || item.dataset.messageId === undefined) continue;
@@ -654,7 +689,7 @@ function syncStops(list: HTMLElement, stop: number | null) {
       }
     } else {
       for (const el of Array.from(item.querySelectorAll<HTMLElement>(tabbable))) {
-        if (el.tabIndex < 0) continue;
+        if (el.tabIndex < 0 || el.closest('.thread-view') !== null) continue;
         el.setAttribute('tabindex', '-1');
         el.setAttribute('data-roved', '');
       }
@@ -789,32 +824,22 @@ export function Conversation({
   // has, or without one.
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
   const [unseen, setUnseen] = useState(false);
+  const phone = usePhone();
   const [openThread, setOpenThread] = useState<number | null>(null);
-  useEffect(() => {
-    const message = highlightedId === null ? undefined : chat.byId.get(highlightedId);
-    if (message?.thread_root_id !== undefined) setOpenThread(message.thread_root_id);
-  }, [highlightedId, chat.byId]);
-  // A message link scrolls its row into view (Message's highlight effect, in
-  // the log or in a thread shown inline in it), and says so here. Whether the
-  // reader is still at the newest message is read from where the jump left
-  // the log, as onScroll would: the scroll handler ignores a scroll at a
-  // size the resize observer has not handled yet, so a log resize in the
-  // same frame (the voice dock settling, say) would otherwise act on a stale
-  // "at the bottom" and scroll the linked row out of view (issue #2158). A
-  // link to a message already at the bottom keeps the log following.
-  const settleJump = useCallback(() => {
-    const el = log.current;
-    if (el === null) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
-    onBottom(atBottom.current);
-    if (atBottom.current) setUnseen(false);
-  }, [onBottom]);
+  const highlighted = highlightedId === null ? undefined : chat.byId.get(highlightedId);
+  const linkedId = highlighted?.id;
+  const linkedThread = highlighted?.thread_root_id;
+  const feedJump = useRef<number | null>(null);
   const opener = useRef<HTMLElement | null>(null);
+  const [threadHost] = useState(() => {
+    const host = document.createElement('div');
+    host.className = 'thread-host';
+    return host;
+  });
+  const inlineThreadSlot = useRef<HTMLDivElement>(null);
+  const pageThreadSlot = useRef<HTMLDivElement>(null);
+  const placedThread = useRef<number | null>(null);
   const threadReturn = useRef<{ readonly root: number; readonly anchor: number | null; readonly opener: HTMLElement | null } | null>(null);
-  const openFrom = useCallback((id: number, from: HTMLElement) => {
-    opener.current = from;
-    setOpenThread(id);
-  }, []);
   // The replies half-typed in this channel come back from the tab's kept
   // drafts (issue #1080): text by thread root, nothing else.
   const [replyDrafts, setReplyDrafts] = useState<ReadonlyMap<number, string>>(() => {
@@ -828,12 +853,19 @@ export function Conversation({
   const chatNow = useRef(chat);
   openNow.current = openThread;
   chatNow.current = chat;
-  const finishCloseThread = useCallback(() => {
+  const finishCloseThread = useCallback((destination?: number) => {
+    if (destination !== undefined) {
+      feedJump.current = destination;
+      opener.current = null;
+      setOpenThread(null);
+      return;
+    }
     const open = openNow.current;
     if (open !== null) {
       const loaded = ordered(chatNow.current);
       const anchor = loaded.some((message) => message.id === open) ? open : loaded.find((message) => message.thread_root_id === open)?.id ?? null;
       threadReturn.current = { root: open, anchor, opener: opener.current };
+      opener.current = null;
       setReplyDrafts((previous) => {
         const next = new Map(previous);
         next.delete(open);
@@ -851,8 +883,8 @@ export function Conversation({
       : list?.querySelector<HTMLElement>(`[data-message-id="${String(back.root)}"] > .message-menu > .more-actions`)
         ?? list?.querySelector<HTMLElement>(`[data-message-id="${String(back.root)}"]`)
         ?? list?.querySelector<HTMLElement>(`[data-message-id="${String(back.anchor)}"]`);
-    target?.focus();
-  }, [openThread]);
+    target?.focus({ preventScroll: phone });
+  }, [openThread, phone]);
 
   // Editing (issue #845, docs/design/message-editing.md §13.2): one editor at
   // a time, its text kept here; a line under a message an edit could not
@@ -861,7 +893,10 @@ export function Conversation({
   // used.
   type EditOrigin = { readonly composer: HTMLTextAreaElement; readonly thread: number | null };
   type EditRequest = { readonly id: number; readonly origin: EditOrigin | undefined };
-  const [edit, setEdit] = useState<{ readonly id: number; readonly text: string; readonly next: EditRequest | 'close-thread' | null } | null>(null);
+  // What a discard prompt lets go ahead: another edit, closing the thread,
+  // a link to a feed message, or (on a phone) opening a thread.
+  type EditNext = EditRequest | 'close-thread' | { readonly feed: number } | { readonly thread: number; readonly from: HTMLElement | null };
+  const [edit, setEdit] = useState<{ readonly id: number; readonly text: string; readonly next: EditNext | null } | null>(null);
   const [editFocus, setEditFocus] = useState(0);
   const [notices, setNotices] = useState<ReadonlyMap<number, string>>(new Map());
   const [now, setNow] = useState(() => Date.now());
@@ -946,18 +981,50 @@ export function Conversation({
     }
     acceptEdit(request);
   };
-  const closeThread = () => {
+  const closeThread = (destination?: number) => {
     if (edit !== null && editThread === openNow.current) {
       const was = heldForEdit(edit.id);
       if (was !== undefined && edit.text !== was.body) {
-        setEdit({ ...edit, next: 'close-thread' });
+        setEdit({ ...edit, next: destination === undefined ? 'close-thread' : { feed: destination } });
         return;
       }
       editOrigins.current.delete(edit.id);
       setEdit(null);
     }
-    finishCloseThread();
+    finishCloseThread(destination);
   };
+  // On a phone an open thread is a view of its own that covers the feed
+  // (issue #2685). The feed keeps nothing that needs the reader while it is
+  // covered: an edit left open there closes first (a changed one asks), and
+  // anything that goes to a feed message closes the thread first.
+  const showThread = (id: number, from: HTMLElement | null) => {
+    if (phone && edit !== null && editThread !== id) {
+      const was = heldForEdit(edit.id);
+      if (was !== undefined && edit.text !== was.body) {
+        setEdit({ ...edit, next: { thread: id, from } });
+        return;
+      }
+      editOrigins.current.delete(edit.id);
+      setEdit(null);
+    }
+    opener.current = from;
+    setOpenThread(id);
+  };
+  const openFrom = (id: number, from: HTMLElement) => {
+    if (openThread === id) {
+      const heading = threadHost.querySelector<HTMLHeadingElement>('.thread-head > h3');
+      if (heading !== null) focusThreadStart(heading);
+    }
+    showThread(id, from);
+  };
+  const followLink = useEffectEvent((id: number, thread: number | undefined) => {
+    if (thread !== undefined) showThread(thread, null);
+    else if (phone && openThread !== null) closeThread(id);
+    else feedJump.current = id;
+  });
+  useEffect(() => {
+    if (linkedId !== undefined) followLink(linkedId, linkedThread);
+  }, [linkedId, linkedThread]);
   const closeEdit = useCallback((id: number) => {
     focusBack.current = id;
     setEdit((current) => (current?.id === id ? null : current));
@@ -1007,11 +1074,17 @@ export function Conversation({
         discard={edit.next === null ? undefined : {
           onDiscard: () => {
             const next = edit.next;
-            if (next === 'close-thread') {
+            if (next === null) return;
+            if (next === 'close-thread' || 'feed' in next || 'thread' in next) {
               editOrigins.current.delete(edit.id);
               setEdit(null);
-              finishCloseThread();
-            } else if (next !== null) acceptEdit(next);
+              if (next === 'close-thread') finishCloseThread();
+              else if ('feed' in next) finishCloseThread(next.feed);
+              else {
+                opener.current = next.from;
+                setOpenThread(next.thread);
+              }
+            } else acceptEdit(next);
           },
           onKeep: () => {
             setEdit((current) => (current === null ? null : { ...current, next: null }));
@@ -1175,17 +1248,121 @@ export function Conversation({
     return counts;
   }, [chat.byId]);
   const threadAnchor = openThread === null ? null : shown.some((message) => message.id === openThread) ? openThread : shown.find((message) => message.thread_root_id === openThread)?.id ?? null;
+  // The phone's thread view, unless an edit in the feed needs the feed (a
+  // window narrowed while one was open): the thread then stays inline.
+  const threadPage = phone && threadAnchor !== null && (edit === null || editThread === openThread);
+  const onBottomNow = useRef(onBottom);
+  onBottomNow.current = onBottom;
+  // Recheck after a jump, before a resize observer can follow a stale bottom.
+  const settleJump = useCallback(() => {
+    const el = log.current;
+    if (el === null || threadPage) return;
+    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
+    onBottomNow.current(atBottom.current);
+    if (atBottom.current) setUnseen(false);
+  }, [threadPage]);
+  const thread = openThread === null || threadAnchor === null ? null : (
+    <ThreadView
+      highlightedId={highlightedId !== null && chat.byId.get(highlightedId)?.thread_root_id === openThread ? highlightedId : null}
+      onJumped={settleJump}
+      key={openThread}
+      rootId={openThread}
+      root={chat.byId.get(openThread)}
+      chat={chat}
+      channel={channel}
+      live={live}
+      archived={archived}
+      announcementOnly={announcementOnly}
+      people={people}
+      nets={nets}
+      viewer={viewer}
+      draft={replyDrafts.get(openThread) ?? ''}
+      onDraft={(text) => {
+        setReplyDrafts((previous) => new Map(previous).set(openThread, text));
+      }}
+      onEditLast={(messages, composer) => editLast(messages, composer, openThread)}
+      editorFor={(message, onSaved) => editThread === openThread ? editorFor(message, onSaved) : undefined}
+      notices={notices}
+      onClose={closeThread}
+      onReplySend={onReplySend}
+      onRetrySend={onRetrySend}
+      onDismissSend={onDismissSend}
+      onUnauthorized={onUnauthorized}
+    />
+  );
+  const feedTopBeforeThread = useRef<number | null>(null);
   const hasOlder = canLoadOlder(chat);
   const loadingOlder = chat.older === 'loading';
   const me = people.get(viewer) ?? { name: `#${String(viewer)}`, kind: null };
   const newest = `${String(lastId(chat))}/${String(chat.pending.length)}`;
+
+  useLayoutEffect(() => {
+    const el = log.current;
+    if (el === null) return;
+    if (threadPage) {
+      feedTopBeforeThread.current ??= el.scrollTop;
+      onBottomNow.current(false);
+      return;
+    }
+    // Closing the thread puts a phone's feed back where it was when the
+    // thread first covered it, through any inline spell in a wider window.
+    if (threadAnchor === null && feedTopBeforeThread.current !== null) {
+      if (phone) {
+        el.scrollTop = feedTopBeforeThread.current;
+        settleJump();
+      }
+      feedTopBeforeThread.current = null;
+    }
+  }, [phone, threadAnchor, threadPage, settleJump]);
+
+  // Keep the same portal, including its loaded pages and controls. Only
+  // move its host between the inline slot and the phone's scrolling view.
+  useLayoutEffect(() => {
+    const slot = threadPage ? pageThreadSlot.current : inlineThreadSlot.current;
+    if (slot === null) {
+      threadHost.remove();
+      placedThread.current = null;
+      return;
+    }
+    if (threadHost.parentElement === slot) {
+      placedThread.current = openThread;
+      return;
+    }
+    const el = log.current;
+    const pane = threadHost.querySelector<HTMLElement>('.thread-view');
+    if (el === null || pane === null || !threadHost.isConnected || placedThread.current !== openThread) {
+      slot.append(threadHost);
+    } else {
+      // Keep the part of the thread the reader was at the same distance
+      // below the top of whichever view now scrolls it.
+      const seen = threadInView(pane, threadPage ? el : pane);
+      const active = document.activeElement;
+      slot.append(threadHost);
+      if (active instanceof HTMLElement && pane.contains(active)) active.focus({ preventScroll: true });
+      else if (threadPage && active === document.body) pane.querySelector<HTMLElement>('.thread-head > h3')?.focus({ preventScroll: true });
+      const scroller = threadPage ? pane : el;
+      if (seen !== null) scroller.scrollTop += seen.part.getBoundingClientRect().top - viewTop(scroller) - seen.offset;
+      if (!threadPage) settleJump();
+    }
+    placedThread.current = openThread;
+  }, [openThread, threadAnchor, threadHost, threadPage, settleJump]);
+
+  useEffect(() => {
+    const id = feedJump.current;
+    if (threadPage || id === null) return;
+    feedJump.current = null;
+    const row = log.current?.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${String(id)}"]`);
+    row?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    row?.focus({ preventScroll: true });
+    settleJump();
+  });
 
   // Runs after every render, before it is painted: keep the reader where they
   // were when older messages came in, follow new ones when they were at the
   // bottom, and otherwise offer Jump to latest.
   useLayoutEffect(() => {
     const el = log.current;
-    if (el === null) return;
+    if (el === null || threadPage) return;
     const held = anchor.current;
     if (held !== null && chat.older === 'error') anchor.current = null;
     else if (held !== null && oldestId(chat) !== held.oldest) {
@@ -1203,7 +1380,7 @@ export function Conversation({
   // changing the newest one or the log: a reader at the bottom stays there,
   // and one who has scrolled up keeps the message they were reading in view.
   useLayoutEffect(() => {
-    if (shownDensity.current === density) return;
+    if (threadPage || shownDensity.current === density) return;
     shownDensity.current = density;
     const el = log.current;
     if (el === null) return;
@@ -1214,7 +1391,7 @@ export function Conversation({
     const held = view.current;
     const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
     if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [density]);
+  }, [density, threadPage]);
 
   // The New messages divider is usually placed after the log has settled at
   // the newest message: the opening read mark arrives after the history, or
@@ -1225,7 +1402,7 @@ export function Conversation({
   // where it was. Only Jump to first unread scrolls to the divider.
   const placedUnread = useRef<number | null>(null);
   useLayoutEffect(() => {
-    if (placedUnread.current === unreadId) return;
+    if (threadPage || placedUnread.current === unreadId) return;
     placedUnread.current = unreadId;
     const el = log.current;
     if (el === null) return;
@@ -1236,7 +1413,7 @@ export function Conversation({
     const held = view.current;
     const row = held === null ? null : el.querySelector<HTMLElement>(`:scope > .messages > li[data-message-id="${held.id}"]`);
     if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
-  }, [unreadId]);
+  }, [unreadId, threadPage]);
 
   // Changes to the log's height (the whisper picker, the voice strip, a
   // share's stage) or width (which can re-wrap messages) keep a reader at the
@@ -1245,7 +1422,7 @@ export function Conversation({
   // above alone.
   useEffect(() => {
     const el = log.current;
-    if (el === null || typeof ResizeObserver !== 'function') return;
+    if (el === null || threadPage || typeof ResizeObserver !== 'function') return;
     sized.current = null;
     const watch = new ResizeObserver(() => {
       const { clientWidth: width, clientHeight: height } = el;
@@ -1259,7 +1436,7 @@ export function Conversation({
       watch.disconnect();
       sized.current = null;
     };
-  }, []);
+  }, [threadPage]);
 
   function showOlder() {
     const el = log.current;
@@ -1282,7 +1459,7 @@ export function Conversation({
   }, [unreadId, unreadHeld]);
 
   useEffect(() => {
-    if (!jumpUnread || loadingOlder || chat.history !== 'ready') return;
+    if (threadPage || !jumpUnread || loadingOlder || chat.history !== 'ready') return;
     if (unreadId !== null && chat.byId.has(unreadId)) {
       const row = list.current?.querySelector<HTMLElement>(`:scope > [data-message-id="${String(unreadId)}"]`);
       if (row !== null && row !== undefined) {
@@ -1316,7 +1493,7 @@ export function Conversation({
 
   return (
     <ReactionScope key={`${String(viewer)}/${String(channelId ?? channel)}`} channel={channel} channelId={channelId ?? shown[0]?.channel_id ?? 0} ids={shown.filter((m) => m.removed !== true).map((m) => m.id)} onUnauthorized={onUnauthorized}>
-      <header className="conv-head">
+      <header className="conv-head" inert={threadPage}>
         {hasUnread && !unreadVisible ? (
           <button type="button" className="jump-unread primary" disabled={jumpUnread} onClick={() => { setUnreadProblem(''); setJumpUnread(true); }}>
             {jumpUnread ? 'Loading first unread…' : 'Jump to first unread'}
@@ -1334,6 +1511,7 @@ export function Conversation({
         </div>
         {onSearch === undefined ? null : <button id="channel-search-open" type="button" onClick={onSearch}>Search</button>}
       </header>
+      <div className="conversation-feed" inert={threadPage}>
       {live === 'reconnecting' ? <p className="stale banner">This conversation may be out of date</p> : null}
       {chat.history === 'error' ? (
         <div className="banner problem">
@@ -1352,6 +1530,7 @@ export function Conversation({
         aria-label="Messages"
         {...(shown.length === 0 ? { tabIndex: 0 } : {})}
         onScroll={(event) => {
+          if (threadPage) return;
           const el = event.currentTarget;
           // Chrome's scroll anchoring can move the log before the observer
           // handles its new size. When the log shrinks or its messages wrap
@@ -1405,8 +1584,7 @@ export function Conversation({
                 </li>
               ) : null}
               <Message
-                highlighted={message.id === highlightedId && message.thread_root_id === undefined}
-                onJumped={settleJump}
+                highlighted={!threadPage && message.id === linkedId && linkedThread === undefined}
                 stop={message.id === stop}
                 reactionNavigation
                 replies={replyCounts.get(message.id) ?? 0}
@@ -1424,35 +1602,7 @@ export function Conversation({
                 actions={onEdited !== undefined && editable(message) ? [{ key: 'edit', label: 'Edit', onSelect: () => { startEdit(message.id); } }] : []}
                 notice={notices.get(message.id) ?? null}
                 editor={editThread === null ? editorFor(message) : undefined}
-                thread={threadAnchor === null || message.id !== threadAnchor ? null : (
-                  <ThreadView
-                    highlightedId={highlightedId}
-                    onJumped={settleJump}
-                    key={openThread}
-                    rootId={openThread as number}
-                    root={chat.byId.get(openThread as number)}
-                    chat={chat}
-                    channel={channel}
-                    live={live}
-                    archived={archived}
-                    announcementOnly={announcementOnly}
-                    people={people}
-                    nets={nets}
-                    viewer={viewer}
-                    draft={replyDrafts.get(openThread as number) ?? ''}
-                    onDraft={(text) => {
-                      setReplyDrafts((previous) => new Map(previous).set(openThread as number, text));
-                    }}
-                    onEditLast={(messages, composer) => editLast(messages, composer, openThread)}
-                    editorFor={(message, onSaved) => editThread === openThread ? editorFor(message, onSaved) : undefined}
-                    notices={notices}
-                    onClose={closeThread}
-                    onReplySend={onReplySend}
-                    onRetrySend={onRetrySend}
-                    onDismissSend={onDismissSend}
-                    onUnauthorized={onUnauthorized}
-                  />
-                )}
+                thread={message.id === threadAnchor ? <div className="thread-slot" ref={inlineThreadSlot} /> : null}
               />
             </Fragment>;
           })}
@@ -1503,6 +1653,9 @@ export function Conversation({
         }}
       />
       )}
+      </div>
+      {thread === null ? null : <div className="thread-slot thread-page" ref={pageThreadSlot} />}
+      {thread === null ? null : createPortal(thread, threadHost)}
     </ReactionScope>
   );
 }

@@ -1556,6 +1556,17 @@ label {
   display: none;
 }
 
+.conversation-feed,
+.thread-slot,
+.thread-host {
+  display: contents;
+}
+
+.conversation-feed[inert],
+.conv-head[inert] {
+  visibility: hidden;
+}
+
 .conv-head {
   position: relative;
   display: flex;
@@ -1685,11 +1696,38 @@ label {
 
 .thread-head {
   justify-content: space-between;
+  scroll-margin-block-start: var(--s2);
 }
 
 .thread-head h3 {
   margin: 0;
   font-size: 1rem;
+}
+
+.conversation-body:has(> .thread-page:not(:empty)) {
+  position: relative;
+}
+
+/* The thread fills Chat while the hidden feed keeps its layout and scroll. */
+.thread-page .thread-view {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding-block-start: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-block-start: calc(2.75rem + 2 * var(--s2));
+  border: 0;
+  border-radius: 0;
+}
+
+.thread-page .thread-head {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  padding-block: var(--s2);
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
 }
 
 .reply-composer {
@@ -5915,6 +5953,15 @@ button.link {
     height: auto;
     min-height: calc(100vh - var(--notice-h, 0px));
     min-height: calc(var(--app-height, 100dvh) - var(--notice-h, 0px));
+  }
+
+  /* With a thread open the Chat pane is a viewport for its own scroller. */
+  .lobby.phone.view-chat:has(.keep-mounted:not([hidden]) > .conversation-body:not([hidden]) > .thread-page:not(:empty)) {
+    height: calc(var(--app-height, 100dvh) - var(--notice-h, 0px));
+  }
+
+  .lobby.phone.view-chat .centre:has(.keep-mounted:not([hidden]) > .conversation-body:not([hidden]) > .thread-page:not(:empty)) {
+    overflow-y: clip;
   }
 
   .lobby.phone .phone-nav {
