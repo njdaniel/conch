@@ -18,8 +18,8 @@
 // tile, the viewer's included, and is remembered in this browser. People keep
 // join order, with the viewer last, and streams keep claim-start order; nothing
 // reorders while someone speaks: the speaking person's tile gets a ring and the
-// word "speaking", and focus stays where it was. The local tile instead shows
-// a mute or deafen icon while its audio is blocked by either control. The
+// word "speaking", and focus stays where it was. Tiles show a mute or deafen
+// icon while either control is on, alongside activity the poller still sees. The
 // grid is gridOf's. Camera
 // video is muted, plays inline and starts by itself: a camera has no sound. The
 // person's own tile is mirrored, by a class, and "Hide self-view" hides that
@@ -84,6 +84,8 @@ export interface Tile {
   // themself, whether their own track is captured, which is what the page
   // shows them (S5).
   readonly camera: boolean;
+  readonly silence?: Silence;
+  readonly transmitting?: boolean;
   readonly kind?: 'person' | 'share';
   readonly watched?: boolean;
   readonly startedAt?: string;
@@ -103,7 +105,8 @@ export function callTiles(roster: readonly Occupant[], viewer: number, ownCamera
   });
   const all = ordered.map((o) => {
     const me = o.principal === viewer;
-    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera };
+    const silence = voiceSilence(o);
+    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera, transmitting: o.transmitting, ...(silence === undefined ? {} : { silence }) };
   });
   const eligible = hideNonVideo ? all.filter((t) => t.camera) : all;
   const limit = Math.max(0, maxTiles - streamCount);
@@ -406,8 +409,11 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
   const switchable = tiles.filter((t) => t.kind === 'share' && !t.me);
   const sharingNames = tiles.filter((t) => t.kind === 'share').map((t) => t.name);
   const ownSilence = state.viewer ? undefined : voiceSilence(state);
+  const tileSilence = (t: Tile) => t.me && !state.viewer ? ownSilence : t.silence;
+  const silenced = new Set(tiles.filter((t) => tileSilence(t) !== undefined && !t.transmitting).map((t) => t.principal));
+  if (ownSilence !== undefined && viewer !== undefined) silenced.add(viewer);
   const speakerNames = [...state.speaking]
-    .filter((principal) => ownSilence === undefined || principal !== viewer)
+    .filter((principal) => !silenced.has(principal))
     .map((principal) => nameOf?.(principal) ?? tiles.find((t) => t.principal === principal)?.name ?? `Member ${String(principal)}`);
   // The header's context is one line that may be cut short; its title holds
   // all of it.
@@ -479,8 +485,8 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
         {shown.map((t) => {
           const key = keyOf(t);
           const isMain = main !== null && keyOf(main) === key;
-          const silence = t.me ? ownSilence : undefined;
-          const speaking = silence === undefined && state.speaking.has(t.principal);
+          const silence = tileSilence(t);
+          const speaking = !silenced.has(t.principal) && state.speaking.has(t.principal);
           return (
             <li
               key={key}

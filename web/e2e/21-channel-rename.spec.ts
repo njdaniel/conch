@@ -49,12 +49,13 @@ function sockets(page: Page): string[] {
   return opened;
 }
 
-// requests lists every request a page makes to conchd, as method and path.
+// requests lists the page's API calls as method and path, with the query
+// preserved for presence updates that share the transmit report's route.
 function requests(page: Page): string[] {
   const seen: string[] = [];
   page.on('request', (req) => {
     const url = new URL(req.url());
-    if (url.pathname.startsWith('/v')) seen.push(`${req.method()} ${url.pathname}`);
+    if (url.pathname.startsWith('/v')) seen.push(`${req.method()} ${url.pathname}${url.searchParams.has('presence') ? url.search : ''}`);
   });
   return seen;
 }

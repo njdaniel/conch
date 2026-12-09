@@ -508,7 +508,7 @@ label {
   overflow-wrap: anywhere;
 }
 
-/* A person's initial in a circle; the letter is CSS, read from the element. */
+/* A person's picture or initial in a circle; CSS reads the letter. */
 .avatar {
   display: inline-grid;
   place-items: center;
@@ -522,8 +522,61 @@ label {
   line-height: 1;
 }
 
-.avatar::before {
+.avatar[data-initial]::before {
   content: attr(data-initial);
+}
+
+.avatar > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.avatar-settings,
+.avatar-crop {
+  display: grid;
+  min-width: 0;
+  gap: var(--s2);
+}
+
+.avatar-settings h3,
+.avatar-settings p {
+  margin: 0;
+}
+
+.avatar-settings input,
+.avatar-crop canvas {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.avatar-crop canvas {
+  width: min(100%, 14rem);
+  height: auto;
+}
+
+.avatar-crop input[type="range"] {
+  min-height: 44px;
+  margin: 0;
+}
+
+.avatar-settings button {
+  justify-self: start;
+}
+
+.avatar-remove {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.avatar-remove p {
+  flex-basis: 100%;
 }
 
 .hue-0 {
@@ -632,6 +685,49 @@ label {
   /* viewport-fit=cover draws the page under a notch and the home indicator:
      pad for them at every width (zero where there are none, issue #929). */
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
+.desktop-app-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  padding: var(--s1) var(--s4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--small);
+  line-height: 1.25;
+}
+
+.desktop-app-banner p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.desktop-app-download {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 2rem;
+  padding-inline: var(--s2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.desktop-app-download:hover {
+  background: var(--accent-hover);
+}
+
+.desktop-app-banner button {
+  flex: none;
+  width: 2.25rem;
+  padding: 0;
+  font-size: 1.25rem;
 }
 
 .topbar {
@@ -3207,6 +3303,11 @@ label {
   bottom: -0.2rem;
 }
 
+.voice-roster .face .state + .voice-silence {
+  top: -0.2rem;
+  bottom: auto;
+}
+
 .voice-controls {
   display: flex;
   flex: none;
@@ -3421,6 +3522,25 @@ label {
 .voice-notes .more:hover:not(:disabled) {
   background: none;
   text-decoration-thickness: 2px;
+}
+
+/* Push-to-talk that cannot work (issue #2632): its own full-width line in the
+   notes, in the warning colour, followed by the button that opens the key
+   setup. The line is a live region that stays in the page; empty, it takes
+   no room. */
+.voice-notes > .talk-key-status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text);
+}
+
+.voice-notes > .talk-key-status:not(:empty) {
+  padding: var(--s1) var(--s2);
+  border-left: 3px solid var(--warn);
+}
+
+.voice-notes > .talk-key-status:empty {
+  padding: 0;
 }
 
 /* The full share notes, under Voice options. */
@@ -5922,6 +6042,39 @@ button.link {
   min-height: 0;
 }
 
+@media (min-height: 561px) {
+  /* Give the lobby the space left by any notice or shell strip. Its first
+     grid row shares that space with the conversation and voice dock, so the
+     desktop app banner takes room within the viewport as it wraps. */
+  #root:has(> .lobby .desktop-app-banner) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > :is(.desktop-bar, .update-notice) {
+    flex: none;
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > .lobby {
+    flex: 1 0 0;
+    height: auto;
+    min-height: 0;
+  }
+
+  /* Keep the conversation and stage's content minimum. The dock scrolls
+     inside its own row when room runs short. If even its minimum cannot fit,
+     the grid can extend down the document, with the composer above the dock. */
+  #root > .lobby:not(.phone):has(.desktop-app-banner) {
+    grid-template-rows: max-content minmax(min-content, 1fr) auto;
+  }
+
+  #root > .lobby:not(.phone):has(.desktop-app-banner) > .dock:has(.voice-controls) {
+    min-height: 2.75rem;
+  }
+}
+
 /* While watching (not compact), the centre column is a flexed column in place
    of the grid above, so that what it needs counts the stage at no more than
    300 px. The stage starts at 300 px (or its own height, if less) and takes
@@ -7025,6 +7178,15 @@ button.link {
 .admin-approvals {
   display: grid;
   gap: var(--s2);
+}
+
+/* The commands that install a talk-key rule (issue #2632): one per line,
+   wrapping rather than scrolling off a narrow window. */
+.talk-rule-commands {
+  margin: 0;
+  padding: var(--s1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* The talk-key setup (issue #1382). */

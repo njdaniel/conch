@@ -44,6 +44,7 @@ The complete operational guide: setup, the CLI and TUI, MCP and adapters, nets, 
   - [Camera](#camera)
   - [Verify voice](#verify-voice)
 - [The desktop app on Windows (unsigned preview)](#the-desktop-app-on-windows-unsigned-preview)
+- [Releases](#releases)
 - [Diagnostics](#diagnostics)
 
 ## Why Conch?
@@ -1488,6 +1489,7 @@ The web page at `/app/` joins a channel's voice with the LiveKit JavaScript SDK,
 - **Join and leave** are in the Voice section beside the member list. Mute and deafen are shown. Deafen also mutes everything you hear and shuts your microphone.
 - **Two ways to open the microphone.** The page starts in **Open microphone**. It opens when you speak, using a level you set with a meter, and shuts after a short pause. **Open mic**, beside the talk control, switches between the two in one tap. On a phone it is on the voice strip. **Voice options** has the same choice. The choice is remembered per browser. **Push to talk** opens it while you hold the talk key (a backtick by default; the page lets you change it) or the **Hold to talk** button, which also works by touch, and shuts it a release delay after you let go (200 ms unless you set another under **Voice options**; issue #965). Echo cancellation, noise suppression and automatic gain are on in both.
 - **The talk key works only while this tab has focus**, and only when focus is not in a text box. Losing focus or switching tab shuts the microphone at once, without the release delay; hold the key again to talk. A key that works while a game has another window in front needs a desktop app; on Linux, `conch-voice` has a global talk key.
+- **Get the desktop app.** In the browser client, select **Settings → Help → Get the desktop app** at any window size, including while in voice. At 700 px and wider, the **Download** banner at the top of the page appears outside voice calls. Dismiss the banner with **×**. Your browser remembers the dismissal for this Conch site. Both links open a new tab at [Conch Voice](https://conchvoice.com). The desktop app offers push-to-talk while other apps are in focus and native screen sharing.
 - **On a phone, audio continues only while the page is open on screen.**
 - **Secure context.** A microphone needs `https://` or `http://localhost` (see [Clients and `https://`](#clients-and-https) above). On any other page the Join button is off and says why.
 - **The Content-Security-Policy changes only when voice is configured.** With LiveKit settings, `connect-src` also names the LiveKit address's origin: `wss://host[:port]` and the same host over `https://` (the SDK makes plain requests to it when a connection fails). With none, the policy is what it was. Because the address is written into the policy, `conchd` refuses to start if its host is anything but letters, digits, dots and hyphens (or an IPv4 address) or its port is not digits; an IPv6 literal is refused too, since a policy cannot name one, so give LiveKit a host name. Pages under `/app/` carry `Permissions-Policy: microphone=(self), camera=(self), display-capture=(self)`: the page's own origin may use a microphone and a camera and share a screen (webcam video, ADR-015). Every other answer, the API, files and the metrics listener included, carries `Permissions-Policy: camera=(), microphone=(), display-capture=()`. No `media-src` is needed: playback from a stream is not governed by it (checked in Chromium, where the browser suite saw no policy violation).
@@ -1607,6 +1609,20 @@ This proves both halves against real processes. The degraded half needs no LiveK
 - **Your data.** Saved servers and settings live in `%APPDATA%\conch-desktop`.
 - **Removing it.** Use *Apps* in Settings, or run `Uninstall Conch.exe` in the install folder. That removes the program, its shortcuts and the `conch://` handler. It keeps `%APPDATA%\conch-desktop`. Delete that folder yourself to forget your saved servers.
 - **What has been checked.** CI installs it silently, checks the files and the `conch://` key, uninstalls it and checks that a seeded profile is still there, all on a GitHub-hosted runner. It never starts the app there. Running the app on a real PC, with voice, is issue #903. Developers: [desktop/README.md](../desktop/README.md).
+
+## Releases
+
+Starting with `v0.1.0-alpha.29`, the release issue must record a fresh
+[real-device check](release/real-device-check.md) before the tag. Use the
+release candidate's packaged desktop `.deb`, built from the release PR's
+head with `make desktop-build`, on Nick's Pop!_OS COSMIC machine against staging. Nick runs the roughly
+10-minute check, or the principal runs it with Nick at the machine.
+
+Record a pass or fail and a note for every item on the release issue. The tag
+waits for the record and for every failed item to pass on a retest or receive
+a written waiver from Nick on the release issue. This is precondition 6 in the
+[release skill](../.claude/skills/release/SKILL.md#preconditions--all-six-verified-fresh-before-any-tag).
+Nick signed off `v0.1.0-alpha.28` before this requirement took effect.
 
 ## Diagnostics
 

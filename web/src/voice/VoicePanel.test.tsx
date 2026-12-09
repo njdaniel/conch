@@ -803,6 +803,28 @@ describe('what is sent, as the strip says it', () => {
   });
 
   it.each([
+    ['Muted', { muted: true }],
+    ['Deafened', { muted: true, deafened: true }],
+  ] as const)('shows remote %s alongside activity confirmed by presence', (label, controls) => {
+    const bob: ReadonlyMap<number, Person> = new Map([[3, { name: 'bob', kind: null }]]);
+    const participant = { principal_id: 3, can_publish: true, transmitting: true, joined_at: '2026-10-18T00:00:00Z' };
+    const snapshot = (transmitting: boolean, silenced = true): Snapshot => ({ kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...participant, transmitting, ...(silenced ? controls : {}) }] }] } });
+    const state = { ...inVoice('connected', 'c'), speaking: new Set([3]) };
+    const { voice, redraw } = panel(state, 'c', snapshot(false), bob);
+    const list = within(voice).getByRole('list', { name: '1 in voice' });
+    const chip = within(list).getByRole('listitem', { name: `bob, ${label.toLowerCase()}` });
+    expect(within(chip).getByRole('img', { name: label })).toBeTruthy();
+    expect(chip.classList.contains('speaking')).toBe(false);
+    expect(chip.querySelector('.state, .said')).toBeNull();
+    redraw(state, snapshot(true));
+    expect(within(chip).getByRole('img', { name: label })).toBeTruthy();
+    expect(chip.classList.contains('speaking')).toBe(true);
+    redraw(state, snapshot(true, false));
+    expect(within(chip).queryByRole('img', { name: label })).toBeNull();
+    expect(chip.classList.contains('speaking')).toBe(true);
+  });
+
+  it.each([
     ['speaking', false, false, false, null],
     ['muted', true, false, false, 'Muted'],
     ['deafened with explicit mute off', false, true, false, 'Deafened'],

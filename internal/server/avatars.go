@@ -35,7 +35,7 @@ const (
 	avatarSetsPerDay     = 10
 	avatarAttemptsPerDay = 30
 	// avatarDecodeSlots is how many uploads the server decodes at once,
-	// whoever sends them (§3.2 step 5). Inspect refuses any source whose
+	// whoever sends them (§3.2 step 6). Inspect refuses any source whose
 	// decode it estimates at over avatar.MaxDecodeBytes (160 MiB allocated,
 	// the RGBA, EXIF and resize copies included), so one slot bounds what
 	// avatar decodes allocate at once to that. It is an estimate of bytes
@@ -87,7 +87,8 @@ func (s *Server) avatarRoute(next http.Handler) http.Handler {
 // upload past them costs nothing and every other one is counted, whatever
 // becomes of it; the declared size; the body (at most 2 MiB, within
 // avatarReadTimeout); the format, dimensions and decode cost by content
-// (avatar.Inspect); the decode slot (waited for at most avatarSlotWait);
+// (avatar.Inspect); the decode slot (waited for at most avatarSlotWait or
+// until the client goes);
 // and the decode (avatar.Render, stopped at avatar.MaxDecodeTime or when the
 // client goes). Every refusal after the limits is audited as
 // avatar_set_refused with its reason.
@@ -105,7 +106,13 @@ func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	lim := store.AvatarLimits{Sets: avatarSetsPerDay, Attempts: avatarAttemptsPerDay}
 	if err := s.store.BeginAvatarAttempt(ctx, id, lim, s.now()); err != nil {
-		s.writeAvatarStoreError(w, r, id, err)
+		// The client can leave before the slot wait, while the attempt is
+		// being counted. A failed attempt transaction has no refusal to audit.
+		if ctx.Err() != nil {
+			writeAvatarBusy(w)
+		} else {
+			s.writeAvatarStoreError(w, r, id, err)
+		}
 		return
 	}
 	// From here the client may go at any point; the audit rows and the
@@ -158,10 +165,7 @@ func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 	release, ok := s.takeAvatarSlot(ctx)
 	if !ok {
 		refused(store.AvatarRefusedBusy)
-		w.Header().Set("Retry-After", strconv.Itoa(int(avatarBusyRetry/time.Second)))
-		writeJSON(w, http.StatusServiceUnavailable, schema.Error{Code: schema.ErrorCodeAvatarBusy,
-			Message:           "the server is processing as many pictures as it takes at once; retry shortly",
-			RetryAfterSeconds: int(avatarBusyRetry / time.Second)})
+		writeAvatarBusy(w)
 		return
 	}
 	rend, err := func() (avatar.Rendition, error) {
@@ -198,28 +202,43 @@ func (s *Server) handlePutAvatar(w http.ResponseWriter, r *http.Request) {
 		Width: a.Width, Height: a.Height, Size: a.Size, CreatedAt: schema.NewTimestamp(a.CreatedAt)})
 }
 
+func writeAvatarBusy(w http.ResponseWriter) {
+	seconds := int(avatarBusyRetry / time.Second)
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	writeJSON(w, http.StatusServiceUnavailable, schema.Error{Code: schema.ErrorCodeAvatarBusy,
+		Message:           "the server is processing as many pictures as it takes at once; retry shortly",
+		RetryAfterSeconds: seconds})
+}
+
 // takeAvatarSlot waits for the server's decode slot, at most
-// s.avatarSlotWait and as long as ctx lasts. It answers ok = false when
-// either ended first.
+// s.avatarSlotWait and as long as ctx lasts. It answers ok = false if
+// the wait times out or ctx is done when the slot is taken.
 func (s *Server) takeAvatarSlot(ctx context.Context) (release func(), ok bool) {
 	release = func() { <-s.avatarSlots }
-	// A free slot is taken at once, whatever ctx says: select would pick at
-	// random between it and a done context.
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	// A free slot is taken at once without starting a timer.
 	select {
 	case s.avatarSlots <- struct{}{}:
-		return release, true
 	default:
+		timer := time.NewTimer(s.avatarSlotWait)
+		defer timer.Stop()
+		select {
+		case s.avatarSlots <- struct{}{}:
+		case <-timer.C:
+			return nil, false
+		case <-ctx.Done():
+			return nil, false
+		}
 	}
-	timer := time.NewTimer(s.avatarSlotWait)
-	defer timer.Stop()
-	select {
-	case s.avatarSlots <- struct{}{}:
-		return release, true
-	case <-timer.C:
-		return nil, false
-	case <-ctx.Done():
+	// If the slot and ctx.Done() both become ready, select can take the
+	// slot. Recheck before handing it to the decoder.
+	if ctx.Err() != nil {
+		release()
 		return nil, false
 	}
+	return release, true
 }
 
 // readAvatarBody reads the body, bounded by MaxAvatarUploadBytes and a read

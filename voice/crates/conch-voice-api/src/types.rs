@@ -15,6 +15,8 @@
 //! - The transmit report rejects them at every depth, as `DecodeVoiceTransmitReportV1`
 //!   does. This client only ever writes a report; the strictness is here so the copy is
 //!   faithful.
+//! - The presence-state update also rejects unknown fields, as
+//!   `DecodeVoicePresenceStateV1` does.
 //! - A field the schema always writes must be present. `conchd` never leaves one out, and
 //!   reading a missing `can_publish` as false would be guessing.
 //! - Nothing is read more leniently than Go's `encoding/json` reads it. A document is a
@@ -145,6 +147,9 @@ pub const VOICE_PRESENCE_SCHEMA_V1: &str = "conch.voice_presence.v1";
 /// The value of `schema` in a v2 voice presence document: v1 without the one-share rule
 /// (`schema.VoicePresenceSchemaV2`, design `voice-multi-share.md` §2.2).
 pub const VOICE_PRESENCE_SCHEMA_V2: &str = "conch.voice_presence.v2";
+
+/// The value of `schema` in a v3 voice presence document with expanded share qualities.
+pub const VOICE_PRESENCE_SCHEMA_V3: &str = "conch.voice_presence.v3";
 
 /// The query parameter that names the presence version a caller reads
 /// (`schema.VoicePresenceSchemaParam`). Absent means v1.
@@ -902,7 +907,7 @@ impl VoiceShareQuality {
 /// One principal connected to a voice room as v2 presence shows it
 /// (`schema.VoiceParticipantV2`): the fields of [`VoiceParticipant`], and for a sharer when
 /// the share started and what quality was declared. A participant who is not sharing
-/// encodes to the same bytes as a v1 one.
+/// and has neither silence control set encodes to the same bytes as a v1 one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VoiceParticipantV2 {
     /// The connected principal.
@@ -930,6 +935,12 @@ pub struct VoiceParticipantV2 {
     /// Whether the participant holds a camera claim (ADR-015).
     #[serde(skip_serializing_if = "is_false")]
     pub camera: bool,
+    /// Whether the participant reported muting their microphone.
+    #[serde(skip_serializing_if = "is_false")]
+    pub muted: bool,
+    /// Whether the participant reported deafening their connection.
+    #[serde(skip_serializing_if = "is_false")]
+    pub deafened: bool,
 }
 
 wire_object!(VoiceParticipantV2, "a voice participant object", unknown = ignored, {
@@ -942,6 +953,8 @@ wire_object!(VoiceParticipantV2, "a voice participant object", unknown = ignored
     share_started_at: optional,
     share_quality: optional,
     camera: optional,
+    muted: optional,
+    deafened: optional,
 });
 
 impl VoiceParticipantV2 {
@@ -1006,25 +1019,36 @@ wire_object!(VoicePresenceRoomV2, "a voice presence room object", unknown = igno
     participants: required,
 });
 
+fn check_multishare_room(
+    audience: Option<&Audience>,
+    participants: impl Iterator<Item = (i64, Result<(), String>)>,
+) -> Result<(), String> {
+    if let Some(audience) = audience {
+        audience.check()?;
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (principal_id, result) in participants {
+        result?;
+        if !seen.insert(principal_id) {
+            return Err(format!(
+                "voice room lists principal {principal_id} more than once"
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl VoicePresenceRoomV2 {
     /// What `schema.VoicePresenceRoomV2.Validate` checks: the audience, every participant,
     /// and no principal twice. It does not count sharers: how many is the server's cap,
     /// not the schema's.
     fn check(&self) -> Result<(), String> {
-        if let Some(audience) = &self.audience {
-            audience.check()?;
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for participant in &self.participants {
-            participant.check()?;
-            if !seen.insert(participant.principal_id) {
-                return Err(format!(
-                    "voice room lists principal {} more than once",
-                    participant.principal_id
-                ));
-            }
-        }
-        Ok(())
+        check_multishare_room(
+            self.audience.as_ref(),
+            self.participants
+                .iter()
+                .map(|p| (p.principal_id, p.check())),
+        )
     }
 
     /// The sharers, in the order streams are shown: earliest `share_started_at` first,
@@ -1062,44 +1086,263 @@ wire_object!(VoicePresenceV2, "a voice presence object", unknown = ignored, {
     rooms: required,
 });
 
+fn check_multishare_presence<'a>(
+    schema: &str,
+    expected_schema: &str,
+    channel_id: i64,
+    configured: bool,
+    available: bool,
+    rooms: impl ExactSizeIterator<Item = (Option<&'a Audience>, Result<(), String>)>,
+) -> Result<(), String> {
+    if schema != expected_schema {
+        return Err(format!(
+            "voice presence schema must be \"{expected_schema}\""
+        ));
+    }
+    if channel_id <= 0 {
+        return Err(format!(
+            "voice presence channel_id must be positive, got {channel_id}"
+        ));
+    }
+    if !configured && available {
+        return Err("voice presence cannot be available when not configured".into());
+    }
+    if !available && rooms.len() != 0 {
+        return Err("voice presence must list no rooms when not available".into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for (audience, result) in rooms {
+        result?;
+        if !seen.insert(audience_key(audience)) {
+            return Err("voice presence lists more than one room for the same audience".into());
+        }
+    }
+    Ok(())
+}
+
 impl VoicePresenceV2 {
     /// Checks what `schema.VoicePresenceV2.Validate` checks: v1's document rules with
     /// the v2 schema name and v2 rooms.
     pub fn validate(&self) -> Result<(), Error> {
-        self.check().map_err(invalid("voice presence"))
-    }
-
-    fn check(&self) -> Result<(), String> {
-        if self.schema != VOICE_PRESENCE_SCHEMA_V2 {
-            return Err(format!(
-                "voice presence schema must be \"{VOICE_PRESENCE_SCHEMA_V2}\""
-            ));
-        }
-        if self.channel_id <= 0 {
-            return Err(format!(
-                "voice presence channel_id must be positive, got {}",
-                self.channel_id
-            ));
-        }
-        if !self.configured && self.available {
-            return Err("voice presence cannot be available when not configured".into());
-        }
-        if !self.available && !self.rooms.is_empty() {
-            return Err("voice presence must list no rooms when not available".into());
-        }
-        let mut seen = std::collections::BTreeSet::new();
-        for room in &self.rooms {
-            room.check()?;
-            if !seen.insert(audience_key(room.audience.as_ref())) {
-                return Err("voice presence lists more than one room for the same audience".into());
-            }
-        }
-        Ok(())
+        check_multishare_presence(
+            &self.schema,
+            VOICE_PRESENCE_SCHEMA_V2,
+            self.channel_id,
+            self.configured,
+            self.available,
+            self.rooms
+                .iter()
+                .map(|room| (room.audience.as_ref(), room.check())),
+        )
+        .map_err(invalid("voice presence"))
     }
 
     /// The channel-wide room: the one with no audience. A valid snapshot has at most one.
     pub fn channel_room(&self) -> Option<&VoicePresenceRoomV2> {
         self.rooms.iter().find(|room| room.audience.is_none())
+    }
+}
+
+/// The share resolutions available in v3 presence (`schema.VoiceShareResolutionV3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum VoiceShareResolutionV3 {
+    #[serde(rename = "480p")]
+    P480,
+    #[serde(rename = "720p")]
+    P720,
+    #[serde(rename = "1080p")]
+    P1080,
+    #[serde(rename = "1440p")]
+    P1440,
+    #[serde(rename = "source")]
+    Source,
+}
+
+wire_words!(VoiceShareResolutionV3, "a share resolution that is not 480p, 720p, 1080p, 1440p or source", {
+    "480p" => P480,
+    "720p" => P720,
+    "1080p" => P1080,
+    "1440p" => P1440,
+    "source" => Source,
+});
+
+/// The declared share resolution and frame rate (`schema.VoiceShareQualityV3`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct VoiceShareQualityV3 {
+    pub resolution: VoiceShareResolutionV3,
+    pub frame_rate: i64,
+}
+
+wire_object!(VoiceShareQualityV3, "a voice share quality object", unknown = ignored, {
+    resolution: required,
+    frame_rate: required,
+});
+
+/// A connected participant with a v3 share quality label (`schema.VoiceParticipantV3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VoiceParticipantV3 {
+    pub principal_id: i64,
+    pub can_publish: bool,
+    pub transmitting: bool,
+    pub joined_at: Timestamp,
+    #[serde(skip_serializing_if = "is_false")]
+    pub sharing: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub sharing_audio: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_started_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub share_quality: Option<VoiceShareQualityV3>,
+    #[serde(skip_serializing_if = "is_false")]
+    pub camera: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub muted: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub deafened: bool,
+}
+
+wire_object!(VoiceParticipantV3, "a voice participant object", unknown = ignored, {
+    principal_id: required,
+    can_publish: required,
+    transmitting: required,
+    joined_at: required,
+    sharing: optional,
+    sharing_audio: optional,
+    share_started_at: optional,
+    share_quality: optional,
+    camera: optional,
+    muted: optional,
+    deafened: optional,
+});
+
+impl VoiceParticipantV3 {
+    fn check(&self) -> Result<(), String> {
+        let legacy = self.legacy();
+        if let Some(quality) = &legacy.share_quality {
+            quality.check()?;
+        }
+        legacy.check()
+    }
+
+    fn legacy(&self) -> VoiceParticipantV2 {
+        VoiceParticipantV2 {
+            principal_id: self.principal_id,
+            can_publish: self.can_publish,
+            transmitting: self.transmitting,
+            joined_at: self.joined_at,
+            sharing: self.sharing,
+            sharing_audio: self.sharing_audio,
+            share_started_at: self.share_started_at,
+            share_quality: self.share_quality.map(|quality| VoiceShareQuality {
+                resolution: match quality.resolution {
+                    VoiceShareResolutionV3::P720 => VoiceShareResolution::P720,
+                    VoiceShareResolutionV3::P1080 => VoiceShareResolution::P1080,
+                    VoiceShareResolutionV3::P480
+                    | VoiceShareResolutionV3::P1440
+                    | VoiceShareResolutionV3::Source => VoiceShareResolution::Source,
+                },
+                frame_rate: quality.frame_rate,
+            }),
+            camera: self.camera,
+            muted: self.muted,
+            deafened: self.deafened,
+        }
+    }
+}
+
+/// A room's audience and participants in v3 presence (`schema.VoicePresenceRoomV3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VoicePresenceRoomV3 {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audience: Option<Audience>,
+    pub participants: Vec<VoiceParticipantV3>,
+}
+
+wire_object!(VoicePresenceRoomV3, "a voice presence room object", unknown = ignored, {
+    audience: optional,
+    participants: required,
+});
+
+impl VoicePresenceRoomV3 {
+    fn check(&self) -> Result<(), String> {
+        check_multishare_room(
+            self.audience.as_ref(),
+            self.participants
+                .iter()
+                .map(|p| (p.principal_id, p.check())),
+        )
+    }
+}
+
+/// The channel's voice snapshot with v3 share qualities (`schema.VoicePresenceV3`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VoicePresenceV3 {
+    pub schema: String,
+    pub channel_id: i64,
+    pub configured: bool,
+    pub available: bool,
+    pub rooms: Vec<VoicePresenceRoomV3>,
+}
+
+wire_object!(VoicePresenceV3, "a voice presence object", unknown = ignored, {
+    schema: required,
+    channel_id: required,
+    configured: required,
+    available: required,
+    rooms: required,
+});
+
+impl VoicePresenceV3 {
+    /// Checks the v3 schema name and the snapshot rules it shares with v2.
+    pub fn validate(&self) -> Result<(), Error> {
+        check_multishare_presence(
+            &self.schema,
+            VOICE_PRESENCE_SCHEMA_V3,
+            self.channel_id,
+            self.configured,
+            self.available,
+            self.rooms
+                .iter()
+                .map(|room| (room.audience.as_ref(), room.check())),
+        )
+        .map_err(invalid("voice presence"))
+    }
+}
+
+/// The body of `PUT /v1/channels/{channel}/voice/presence-state`
+/// (`schema.VoicePresenceStateV1`). Each update replaces both controls.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VoicePresenceStateV1 {
+    /// The LiveKit participant SID of the caller's own connection.
+    pub participant_sid: String,
+    /// The revision of this update, starting at one for a new connection.
+    pub revision: i64,
+    /// Whether the caller muted their microphone. Omitted when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub muted: bool,
+    /// Whether the caller deafened their connection. Omitted when false.
+    #[serde(skip_serializing_if = "is_false")]
+    pub deafened: bool,
+}
+
+wire_object!(VoicePresenceStateV1, "a voice presence state object", unknown = refused, {
+    participant_sid: required,
+    revision: required,
+    muted: optional,
+    deafened: optional,
+});
+
+impl VoicePresenceStateV1 {
+    /// Checks the participant SID and revision as `schema.VoicePresenceStateV1.Validate` does.
+    pub fn validate(&self) -> Result<(), Error> {
+        let invalid = invalid("voice presence state");
+        if self.participant_sid.trim().is_empty() {
+            return Err(invalid("participant_sid is required".into()));
+        }
+        if !(1..=(1_i64 << 53) - 1).contains(&self.revision) {
+            return Err(invalid("revision must be a positive safe integer".into()));
+        }
+        Ok(())
     }
 }
 
@@ -1310,6 +1553,20 @@ mod tests {
         assert_eq!(got, want, "{name} did not survive decoding and encoding");
     }
 
+    fn round_trip_bytes<T>(name: &str, validate: impl Fn(&T) -> Result<(), Error>)
+    where
+        T: DeserializeOwned + Serialize,
+    {
+        let want = std::fs::read_to_string(fixtures().join(name))
+            .unwrap_or_else(|e| panic!("read {name}: {e}"));
+        let typed: T =
+            serde_json::from_str(&want).unwrap_or_else(|e| panic!("{name} does not decode: {e}"));
+        validate(&typed).unwrap_or_else(|e| panic!("{name} does not validate: {e}"));
+        let mut got = serde_json::to_string_pretty(&typed).unwrap();
+        got.push('\n');
+        assert_eq!(got, want, "{name} did not survive decoding and encoding");
+    }
+
     /// A fixture's file name and the check of the type that claims it.
     type Claim = (&'static str, fn(&str));
 
@@ -1350,6 +1607,15 @@ mod tests {
         }
         fn presence_v2(name: &str) {
             round_trip::<VoicePresenceV2>(name, VoicePresenceV2::validate);
+        }
+        fn presence_v2_bytes(name: &str) {
+            round_trip_bytes::<VoicePresenceV2>(name, VoicePresenceV2::validate);
+        }
+        fn presence_v3(name: &str) {
+            round_trip_bytes::<VoicePresenceV3>(name, VoicePresenceV3::validate);
+        }
+        fn presence_state(name: &str) {
+            round_trip_bytes::<VoicePresenceStateV1>(name, VoicePresenceStateV1::validate);
         }
         // share_ended likewise, in a v2 document (issue #1511).
         fn presence_v2_of_a_sharer(name: &str) {
@@ -1402,6 +1668,12 @@ mod tests {
             ("voice-presence-v1-share-ended.json", presence_of_a_sharer),
             // Several sharers (issue #1483): the helper reads v2 (issue #1511).
             ("voice-presence-v2.json", presence_v2),
+            ("voice-presence-v2-silence.json", presence_v2_bytes),
+            // Expanded quality (issue #1661): the helper still negotiates v2 presence.
+            ("voice-presence-v3.json", presence_v3),
+            ("voice-presence-v3-silence.json", presence_v3),
+            ("voice-presence-state-v1.json", presence_state),
+            ("voice-presence-state-v1-clear.json", presence_state),
             (
                 "voice-presence-v2-share-ended.json",
                 presence_v2_of_a_sharer,
@@ -1473,6 +1745,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn presence_state_requires_a_sid_and_safe_revision_and_only_accepts_declared_fields() {
+        for body in [
+            json!({"revision": 1}),
+            json!({"participant_sid": "PA_mic"}),
+            json!(["PA_mic", 1]),
+            json!({"participant_sid": "PA_mic", "revision": 1, "principal_id": 3}),
+            json!({"participant_sid": "PA_mic", "revision": 1, "muted": null}),
+            json!({"participant_sid": "PA_mic", "revision": 1, "deafened": null}),
+        ] {
+            assert!(serde_json::from_value::<VoicePresenceStateV1>(body).is_err());
+        }
+
+        let mut state: VoicePresenceStateV1 = serde_json::from_value(json!({
+            "participant_sid": "PA_mic",
+            "revision": (1_i64 << 53) - 1,
+            "muted": false,
+            "deafened": false,
+        }))
+        .unwrap();
+        state.validate().unwrap();
+        assert_eq!(
+            serde_json::to_value(&state).unwrap(),
+            json!({"participant_sid": "PA_mic", "revision": (1_i64 << 53) - 1}),
+        );
+        for revision in [-1, 0, 1_i64 << 53] {
+            state.revision = revision;
+            assert!(state.validate().is_err());
+        }
+        state.revision = 1;
+        state.participant_sid = " \t".into();
+        assert!(state.validate().is_err());
+    }
+
     /// Voice fixtures of documents `conch-voice` never reads, each with the reason, so
     /// that a new one is still a decision: claim it with a type, or say here why not.
     const NOT_READ: &[(&str, &str)] = &[
@@ -1491,11 +1797,6 @@ mod tests {
         (
             "voice-share-v2.json",
             "the share claim's answer is the sharer's; conch-voice never shares a screen",
-        ),
-        // Expanded quality (issue #1661): the helper still negotiates v2 presence.
-        (
-            "voice-presence-v3.json",
-            "the helper requests v2 presence and receives a compatible quality label",
         ),
         (
             "voice-share-request-v2.json",
@@ -2036,6 +2337,8 @@ mod tests {
             share_started_at: None,
             share_quality: None,
             camera: false,
+            muted: false,
+            deafened: false,
         }
     }
 

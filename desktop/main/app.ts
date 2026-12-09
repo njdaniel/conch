@@ -17,7 +17,7 @@ import { app, BrowserWindow, desktopCapturer, dialog, ipcMain, Menu, Notificatio
 import { allowUnlisted, OVERRIDE_FLAG, parseCompat } from './compat.ts';
 import { activationFactory, healthReader, Live, prober, revoker, verifier } from './profiles/activation.ts';
 import { deliverInvite, Invites, registerInviteProtocol } from './invites.ts';
-import { createProfileFiles } from './profiles/files.ts';
+import { createProfileFiles, snapshotVoiceKeys } from './profiles/files.ts';
 import { TeardownHooks } from './profiles/hooks.ts';
 import { ProfilesService } from './profiles/service.ts';
 import { ProfileStore } from './profiles/store.ts';
@@ -29,10 +29,10 @@ import { deliverVoice } from './voice/events.ts';
 import { Companion, stillHeldBy } from './voice/companion.ts';
 import { watchMuteKey } from './voice/mute-key.ts';
 import { OneShot } from './voice/oneshot.ts';
-import { OWNER_VERSIONS_SHARE_AUDIO } from './voice/protocol.ts';
 import { linuxShareAudioEnabled, registeredApplicationName, ShareSound } from './voice/share-audio.ts';
 import { PrivateCalls } from './voice/private-calls.ts';
 import { VoiceService } from './voice/service.ts';
+import { createKeysAdoption } from './voice/computer-keys.ts';
 import { createVoiceIdentity } from './voice/identity.ts';
 import { Supervisor } from './voice/supervisor.ts';
 import { quitter } from './quit-action.ts';
@@ -501,8 +501,9 @@ export async function start(): Promise<void> {
   // The Linux screen share's sound (issue #1854): on by default on Linux
   // (issue #2554, Nick, 2026-12-05), read here once from main's own
   // environment. CONCH_LINUX_SHARE_AUDIO=0 is the opt-out: then channel voice
-  // negotiation omits v3 and v5, and share sound has no service, view or IPC
-  // handler. Neither the renderer nor a profile can change the switch. On is
+  // negotiation skips v3 and uses v5 for the microphone participant SID, and
+  // share sound has no service, view or IPC handler. Neither the renderer nor
+  // a profile can change the switch. On is
   // not the whole computer: a window share carries one selected application's
   // sound, and nothing until one is matched or chosen (issue #2557). With an
   // untitled portal pick the fallback (the only app playing, or the remembered
@@ -513,31 +514,45 @@ export async function start(): Promise<void> {
   let screenLocked: () => boolean = () => false;
   let unmuteBlocked: () => boolean = () => true;
   const hasMuteKey = process.platform === 'linux' || process.platform === 'win32';
+  const oneShot = new OneShot({ resources: process.resourcesPath, env: process.env, log });
+  // The computer's keys live in the data root's voice.toml (issue #2632).
+  const adoptKeys = createKeysAdoption((from, current) => oneShot.adoptKeys(root, from, current));
   const voice = new VoiceService({
     locked: () => screenLocked() || (hasMuteKey && unmuteBlocked()),
-    supervisor: new Supervisor({ resources: process.resourcesPath, env: process.env, log, ...(shareAudio ? { versions: OWNER_VERSIONS_SHARE_AUDIO } : {}) }),
+    supervisor: new Supervisor({ resources: process.resourcesPath, env: process.env, log, shareAudio }),
     ...(hasMuteKey ? {
       muteKey: {
         blocked: () => unmuteBlocked(),
+        snapshot: snapshotVoiceKeys,
         watch: (configDir: string, onPress: () => void) => watchMuteKey(process.resourcesPath, process.env, log, configDir, onPress),
       },
     } : {}),
     // The device list and the saves run the same trusted helper, with no token.
-    oneShot: new OneShot({ resources: process.resourcesPath, env: process.env, log }),
-    identity: async () => {
+    oneShot,
+    identity: async (current) => {
       const activation = profiles.active;
       const id = activation?.profileId ?? null;
       if (activation === null || id === null || !checked.ok) return null;
       const principal = store.get(id)?.principal ?? null;
       if (principal === null) return null;
+      const canStart = () => current() && profiles.active === activation && !installed.updated();
       try {
         await files.ensureProfileDir(id);
       } catch {
         return null;
       }
+      if (!canStart()) return null;
+      await installed.check();
+      if (!canStart()) return null;
+      // Before anything reads or writes the computer's keys (every use of
+      // them begins here): the active profile's first, then the others'.
+      await adoptKeys([id, ...store.list().map((p) => p.id).filter((other) => other !== id)].map((p) => profileConfigDir(root, p)), canStart);
+      if (!canStart()) return null;
       return createVoiceIdentity(activation, () => profiles.active === activation, {
         profileId: id,
         configDir: profileConfigDir(root, id),
+        // The data root itself: private (prepareRoot), and already there.
+        keysDir: root,
         principalId: principal.id,
       });
     },

@@ -222,12 +222,15 @@ export class Owner {
         devices: () => Promise.resolve({ ok: false, error: 'unsupported' } as const),
         save: () => Promise.resolve({ ok: false, error: 'unsupported' } as const),
         saveMuteBinding: () => Promise.resolve({ ok: false, error: 'unsupported' } as const),
+        saveTalkBinding: () => Promise.resolve({ ok: false, error: 'unsupported' } as const),
         cancel: () => Promise.resolve(),
       },
       identity: () =>
         Promise.resolve({
           profileId: this.profileId,
           configDir: this.s.config,
+          // The keys are in the same voice.toml here (issue #2632).
+          keysDir: this.s.config,
           principalId: o.who.id,
           credential: () => ({ origin: world.origin, token: o.who.token }),
           current: () => true,

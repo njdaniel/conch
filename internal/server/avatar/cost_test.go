@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/jpeg"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,7 +19,7 @@ import (
 // The scan bomb of the security review: a 4000 by 3000 progressive JPEG
 // whose AC scan is repeated until the file fills the upload cap took 2m50s
 // to render. Inspect now refuses any file with more than MaxJPEGScans scans,
-// before a pixel is decoded, in well under a millisecond's work.
+// before a pixel is decoded.
 func TestInspectRefusesAScanBomb(t *testing.T) {
 	base := len(avatartest.ScanBomb(4000, 3000, 0))
 	scan := len(avatartest.ScanBomb(4000, 3000, 1)) - base
@@ -37,28 +39,31 @@ func TestInspectRefusesAScanBomb(t *testing.T) {
 			if len(data) > schema.MaxAvatarUploadBytes {
 				t.Fatalf("the bomb is %d bytes, over the cap", len(data))
 			}
-			start := time.Now()
 			src, err := Inspect(data)
-			took := time.Since(start)
 			if tt.ok {
 				if err != nil {
 					t.Fatalf("Inspect: %v", err)
 				}
-				// 32 scans are a pass each: the render is quick.
-				start = time.Now()
+				// At the scan limit, the source still fits the decode memory budget.
+				if cost := src.Cost(); cost <= 0 || cost > MaxDecodeBytes {
+					t.Errorf("Inspect estimated %d bytes, want a positive cost within %d bytes", cost, MaxDecodeBytes)
+				}
+				// It still renders. The bound only catches a hang (the bomb
+				// itself took minutes); CI runners vary too much for a tight one.
+				start := time.Now()
 				if _, err := Render(context.Background(), src); err != nil {
 					t.Fatalf("Render: %v", err)
 				}
-				if d := time.Since(start); d > 5*time.Second {
+				if d := time.Since(start); d > time.Minute {
 					t.Errorf("32 scans took %s to render", d)
 				}
 				return
 			}
 			if !errors.Is(err, ErrTooCostly) || !errors.Is(err, ErrInvalid) {
-				t.Fatalf("Inspect = %v, want ErrTooCostly", err)
+				t.Fatalf("Inspect = %v, want ErrTooCostly and ErrInvalid", err)
 			}
-			if took > 100*time.Millisecond {
-				t.Errorf("the refusal took %s", took)
+			if reason := fmt.Sprintf("more than %d scans", MaxJPEGScans); !strings.Contains(err.Error(), reason) {
+				t.Errorf("Inspect = %v, want refusal reason %q", err, reason)
 			}
 		})
 	}

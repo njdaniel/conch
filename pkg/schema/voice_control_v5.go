@@ -182,6 +182,8 @@ type VoiceControlStateV5 struct {
 	Phase     VoiceControlPhase  `json:"phase"`
 	Reason    VoiceControlReason `json:"reason,omitempty"`
 	RetryInMS *int64             `json:"retry_in_ms,omitempty"`
+	// ParticipantSID is the helper's own LiveKit participant ID while connected.
+	ParticipantSID string `json:"participant_sid,omitempty"`
 	// Capture is the state of the microphone stream. Always written. It says
 	// nothing of a share's sound, which is ShareAudio.
 	Capture VoiceControlCapture `json:"capture"`
@@ -251,6 +253,9 @@ func (s VoiceControlStateV5) Validate() error {
 	}
 	if err := s.v4().Validate(); err != nil {
 		return err
+	}
+	if s.ParticipantSID != "" && s.Phase != VoiceControlPhaseConnected {
+		return errors.New("schema: voice control state carries participant_sid only while connected")
 	}
 	on := s.ShareAudio == VoiceControlShareAudioOn
 	if !on {
@@ -389,6 +394,7 @@ func ParseVoiceControlEventV5(line []byte) (VoiceControlEventV5, error) {
 		PTTProblem: old.PTTProblem, ShareAudio: old.ShareAudio, ShareAudioMuted: old.ShareAudioMuted,
 		ShareAudioProblem: old.ShareAudioProblem, ShareAudioSources: old.ShareAudioSources, Processing: old.Processing,
 	}
+	s.ParticipantSID = r.optWord("participant_sid")
 	s.ShareAudioSelection = VoiceControlShareAudioSelectionV5(r.optWord("share_audio_selection"))
 	s.ShareAudioApp = r.optWord("share_audio_app")
 	var apps []string

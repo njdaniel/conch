@@ -157,8 +157,10 @@ describe('rendering hygiene', () => {
   it('uses no HTML sink, eval, inline style or external resource', () => {
     expect(Object.keys(cssSources).length).toBeGreaterThan(0);
     const forbidden = /\binnerHTML\b|\bouterHTML\b|insertAdjacentHTML|dangerouslySetInnerHTML|\beval\s*\(|new\s+Function\b|\bimport\s*\(|\bstyle=\{|https?:\/\//;
+    // The desktop download destination is used by links the user opens.
+    const downloadLink = "export const desktopAppUrl = 'https://conchvoice.com';";
     const hits = Object.entries({ ...sources, ...cssSources })
-      .filter(([, code]) => forbidden.test(code))
+      .filter(([path, code]) => forbidden.test(path === './desktopApp.ts' ? code.replace(downloadLink, '') : code))
       .map(([path]) => path);
     expect(hits).toEqual([]);
   });
@@ -825,7 +827,7 @@ describe('the platform seam', () => {
     // are pure data; the latter imports only that same evdev table.
     const typeOnlyBridge = /^import (type )?[^;]*from\s+'[^']*desktop\/(bridge|evdev|windows-keys)';?$/gm;
     const importing = Object.entries(sources)
-      .filter(([path, code]) => !path.startsWith('./platform/desktop/') && /platform\/desktop|from\s+['"]\.\/desktop/.test(code.replace(typeOnlyBridge, '')))
+      .filter(([path, code]) => !path.startsWith('./platform/desktop/') && /platform\/desktop|from\s+['"]\.\/desktop(?:\/|['"])/.test(code.replace(typeOnlyBridge, '')))
       .map(([path]) => path);
     expect(importing).toEqual([]);
     expect(sources['./platform/index.ts']).toContain("from '#platform-selected'");

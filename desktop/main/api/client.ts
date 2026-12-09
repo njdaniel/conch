@@ -44,6 +44,8 @@ export type Exchange =
       readonly body?: unknown;
       // A download's bytes (Send.download), on a 2xx answer only.
       readonly bytes?: Uint8Array;
+      // A strong SHA-256 ETag on an avatar download.
+      readonly etag?: string;
       readonly retryAfter?: number;
       readonly requestId?: string;
     }
@@ -243,7 +245,14 @@ export class Client {
       return { kind: 'unauthorized' };
     }
 
-    if (ok && request.download !== undefined) return { kind: 'answer', status: response.status, ok, bytes, ...extras };
+    if (ok && request.download !== undefined) {
+      const etag = request.op === 'avatarBytes' ? response.headers.get('ETag') : null;
+      return {
+        ...withoutBody,
+        bytes,
+        ...(etag !== null && /^"[0-9a-f]{64}"$/u.test(etag) ? { etag } : {}),
+      };
+    }
     if (bytes.byteLength === 0) {
       // No document: fine for an answer that is its status alone, not for one
       // that promises a body.
