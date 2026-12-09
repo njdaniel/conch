@@ -559,10 +559,16 @@ export class ProfilesService {
         run.timer = null;
         void this.#restoreAgain(activation, generation).then((again) => {
           if (this.#retrying !== run) return;
-          if (again) schedule();
-          else this.#retrying = null;
+          if (again) {
+            schedule();
+            return;
+          }
+          this.#retrying = null;
+          this.#retryEnded(activation);
         }, () => {
-          if (this.#retrying === run) this.#retrying = null;
+          if (this.#retrying !== run) return;
+          this.#retrying = null;
+          this.#retryEnded(activation);
         });
       }, ms);
       run.timer.unref();
@@ -578,21 +584,35 @@ export class ProfilesService {
 
   // One background try. true: the server still did not answer, so try again
   // later.
+  //
+  // The server being silent at any point keeps it going: only a definite
+  // answer (the notice is no longer server-unreachable), a sign-in in the
+  // window, or the person leaving ends it. A try that applied nothing because
+  // the window's document was between loads (a restore with no credential
+  // reloads it) is not an answer either.
   async #restoreAgain(activation: Activation, generation: number): Promise<boolean> {
-    if (this.#switcher.current !== activation || !this.#switcher.isCurrent(generation)) return false;
+    if (!this.#stillWaiting(activation, generation)) return false;
     // A Check again is running: it does this try; ask again later.
     if (this.#restoring === activation) return true;
     const restore = activation.beginRestore?.() ?? null;
+    // Signed in meanwhile, or the window is gone.
     if (restore === null) return false;
-    this.#unreachable = null;
+    // The document is reloading: try at the next step.
+    if (!restore.stillSignedOut()) return true;
     await this.#retryRestore(activation, generation, restore);
-    return this.#switcher.current === activation && this.#switcher.isCurrent(generation) && restore.stillSignedOut() && this.#skippedUnreachable(generation);
+    return this.#stillWaiting(activation, generation);
   }
 
-  // Whether the last try for this generation found the server still silent
-  // (set by the try itself, so read after the await).
-  #skippedUnreachable(generation: number): boolean {
-    return this.#unreachable === generation;
+  // Whether the window is still the one in force, still signed out, and its
+  // notice still says Conch keeps trying.
+  #stillWaiting(activation: Activation, generation: number): boolean {
+    return this.#switcher.current === activation && this.#switcher.isCurrent(generation) && activation.token() === null && this.#notice === 'server-unreachable';
+  }
+
+  // The background restore ended without a definite answer about the server
+  // (the window was signed in or destroyed): the notice stops promising it.
+  #retryEnded(activation: Activation): void {
+    if (this.#switcher.current === activation && this.#notice === 'server-unreachable') this.#setNotice(null);
   }
 
   // Whether a background restore is waiting or running (tests).
@@ -984,17 +1004,17 @@ export class ProfilesService {
     const ending: { revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> | null } = { revoke: null };
     const report = await this.#switcher.switchTo(profile, {
       reason: 'switch',
-      ...(leaving === null ? {} : {
-        afterSockets: (old: Activation) => {
-          // Only the window that was confirmed, and only while it still holds
-          // a sign-in: signOut forgets it at once and tells the server.
-          if (old === leaving && old.token() !== null) ending.revoke = old.signOut();
-        },
-      }),
+      // Decided when the old window is torn down, not when the switch was
+      // asked: an operator's sign-in recorded as window-only meanwhile (the
+      // media hooks can take a while) is ended too, never left live at the
+      // server. signOut forgets it at once and tells the server.
+      afterSockets: (old: Activation) => {
+        if (this.#windowOnly === old && old.token() !== null) ending.revoke = old.signOut();
+        if (this.#windowOnly === old) this.#windowOnly = null;
+      },
     });
     this.#noteReport(report);
     await store.setActive(id).catch(() => undefined);
-    if (this.#windowOnly === leaving) this.#windowOnly = null;
     if (ending.revoke !== null) {
       const sent = await within(ending.revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
       const revoked: 'ended' | 'unconfirmed' | 'unsent' = sent.done ? sent.value : 'unconfirmed';
@@ -1131,11 +1151,17 @@ export class ProfilesService {
     }
     // A completed sign-in from a window already left must not change the
     // notice of the window now in force.
-    if (this.#switcher.current !== current) return true;
+    if (this.#switcher.current !== current) {
+      this.#endLeftOperator(account, current, signedInWith);
+      return true;
+    }
     const token = current.token();
     // The window may have moved on while the store was written, or another
     // credential been put in force in it.
-    if (token === null || token !== signedInWith || this.#switcher.current !== current) return true;
+    if (token === null || token !== signedInWith || this.#switcher.current !== current) {
+      this.#endLeftOperator(account, current, signedInWith);
+      return true;
+    }
     if (!account.lasting) {
       const profile = store.get(id);
       return profile === undefined ? false : this.#saveOperator(current, profile, token, account, operatorKeep);
@@ -1174,6 +1200,18 @@ export class ProfilesService {
       this.#deps.log(`conch-desktop: a sign-in is kept until the app closes (${why})`, { ring: true });
     }
     return true;
+  }
+
+  // endLeftOperator: an operator's sign-in whose window was left (or whose
+  // credential was forgotten by a switch) before main could record it is
+  // kept nowhere, so it is ended at the server rather than left live until
+  // its idle bound (issue #2724). Best effort and bounded; never logged.
+  #endLeftOperator(account: Account, current: Activation, token: string | null): void {
+    if (account.lasting || account.guest || token === null) return;
+    if (this.#switcher.current === current && current.token() !== null) return;
+    const origin = current.profileId === null ? undefined : this.#deps.store.get(current.profileId)?.origin;
+    if (origin === undefined) return;
+    void within(this.#deps.revokeStored(origin, token).catch(() => 'unsent' as const), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
   }
 
   async #saveOperator(current: Activation, profile: Profile, token: string, account: Account, keep: OperatorKeep | undefined): Promise<SignedInResult> {

@@ -33,9 +33,11 @@ const FAST = [5, 5, 5, 5];
 
 async function setup(options: { classification?: Classification; backoff?: readonly number[]; revokeBoundMs?: number } = {}) {
   const log: string[] = [];
-  const store = new ProfileStore(memoryFiles());
+  const files = memoryFiles();
+  const store = new ProfileStore(files);
   const vault = fakeVault(options.classification ?? { kind: 'protected' });
   const factory = fakeFactory(log);
+  const hooks = new TeardownHooks();
   const servers = new Map<string, Server>();
   const server = (origin: string): Server => {
     let s = servers.get(origin);
@@ -50,7 +52,7 @@ async function setup(options: { classification?: Classification; backoff?: reado
   const service = new ProfilesService({
     store,
     vault,
-    hooks: new TeardownHooks(),
+    hooks,
     createActivation: factory.create,
     probe: () => Promise.resolve('ok'),
     platform: 'linux',
@@ -92,7 +94,7 @@ async function setup(options: { classification?: Classification; backoff?: reado
     if (!added.ok) throw new Error('add failed');
     return added.id;
   };
-  return { service, store, vault, factory, log, server, revoked, verified, active, add };
+  return { service, store, files, vault, factory, hooks, log, server, revoked, verified, active, add };
 }
 
 type Setup = Awaited<ReturnType<typeof setup>>;
@@ -222,6 +224,78 @@ describe('leaving an operator’s window-only sign-in', () => {
     expect(await s.service.switchTo(b, { endOperatorSignIn: true })).toBe(true);
     expect(s.active().profileId).toBe(b);
     expect(s.log.filter((line) => line.includes('ended by a switch'))).toEqual([`log: conch-desktop: a window-only operator sign-in was ended by a switch: ${said}`]);
+  });
+
+  // Security review of #2724 (S1): a switch asked while the operator's
+  // sign-in was still being recorded. The decision is made at teardown.
+  it('a switch asked while the sign-in is still being recorded still ends it at the server', async () => {
+    const s = await setup();
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const window = s.active();
+    window.held = 'tok-op';
+    s.hooks.media('voice', () => settle(10));
+    const recording = s.service.signedIn(WINDOW_OPERATOR);
+    expect(await s.service.switchTo(b)).toBe(true);
+    await recording;
+    expect(window.signedOut).toBe(true);
+    expect(s.log).toContain('log: conch-desktop: a window-only operator sign-in was ended by a switch: ended');
+    expect(s.active().profileId).toBe(b);
+  });
+
+  it('a sign-in recorded only after its window was left is revoked, not left live', async () => {
+    const s = await setup();
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    const window = s.active();
+    window.held = 'tok-op';
+    // The binding is written slowly; the switch finishes first.
+    let release = (): void => undefined;
+    const slow = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const files = s.files;
+    const write = (text: string): Promise<void> => files.write(text);
+    const original = Object.getOwnPropertyDescriptor(files, 'write');
+    let first = true;
+    Object.defineProperty(files, 'write', {
+      configurable: true,
+      value: async (text: string): Promise<void> => {
+        if (!first) return write(text);
+        first = false;
+        if (original !== undefined) Object.defineProperty(files, 'write', original);
+        await slow;
+        return write(text);
+      },
+    });
+    const recording = s.service.signedIn(WINDOW_OPERATOR);
+    const switching = s.service.switchTo(b);
+    await vi.waitFor(() => {
+      expect(s.active().profileId).toBe(b);
+    });
+    expect(window.signedOut).toBe(false);
+    release();
+    expect(await recording).toBe(true);
+    expect(await switching).toBe(true);
+    await vi.waitFor(() => {
+      expect(s.revoked).toEqual([[ORIGIN_A, 'tok-op']]);
+    });
+    noSecret(s, 'tok-op');
+  });
+
+  it('a member’s sign-in recorded after its window was left is not revoked', async () => {
+    const s = await setup();
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    s.active().held = 'tok-a';
+    const recording = s.service.signedIn(MEMBER);
+    await s.service.switchTo(b);
+    await recording;
+    await settle();
+    expect(s.revoked).toEqual([]);
   });
 
   it('is never held across the switch (ADR-012): coming back starts signed out and reads nothing kept', async () => {
@@ -466,6 +540,56 @@ describe('restoring a kept sign-in when the server did not answer at the switch'
     await s.service.switchTo(a);
     expect(s.service.view().notice).toBeNull();
     expect(s.service.restoreRetrying).toBe(false);
+  });
+
+  // Security review of #2724 (S3): the real restore target ends the document
+  // when it applies, even with no credential; the retry must outlive that.
+  it('whoami silent, then /healthz silent too: it keeps trying through the reload, and restores once both answer', async () => {
+    const { s, a } = await kept({ backoff: [10, 10, 10, 10] });
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    const window = s.active();
+    s.server(ORIGIN_A).health = 'down';
+    await vi.waitFor(() => {
+      expect(window.document).toBeGreaterThan(0);
+    });
+    await settle(50);
+    expect(s.service.restoreRetrying).toBe(true);
+    expect(s.service.view().notice).toBe('server-unreachable');
+    s.server(ORIGIN_A).health = 'up';
+    s.server(ORIGIN_A).whoami = 'up';
+    await vi.waitFor(() => {
+      expect(window.token()).toBe('tok-a');
+    });
+    expect(s.service.view().notice).toBeNull();
+    expect(s.service.restoreRetrying).toBe(false);
+  });
+
+  it('a document that has not committed yet is not an answer: it tries again once it has', async () => {
+    const { s, a } = await kept({ backoff: [10, 10, 10, 10] });
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    const window = s.active();
+    window.committed = false;
+    s.server(ORIGIN_A).whoami = 'up';
+    await settle(60);
+    expect(window.token()).toBeNull();
+    expect(s.service.restoreRetrying).toBe(true);
+    window.committed = true;
+    await vi.waitFor(() => {
+      expect(window.token()).toBe('tok-a');
+    });
+  });
+
+  it('if it ends without an answer, the notice stops promising it', async () => {
+    const { s, a } = await kept({ backoff: [10, 10] });
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    s.active().beginRestore = () => null;
+    await vi.waitFor(() => {
+      expect(s.service.restoreRetrying).toBe(false);
+    });
+    expect(s.service.view().notice).toBeNull();
   });
 
   it('waits 5 s, 15 s, 30 s, then every 60 s', async () => {
