@@ -168,12 +168,13 @@ describe('profile pictures', () => {
     const { container } = render(<App origin={origin} />);
     signIn();
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
-    fireEvent.change(screen.getByLabelText('Choose a PNG or JPEG'), { target: { files: [new File([bytes], 'picture.png')] } });
+    fireEvent.change(screen.getByLabelText('Choose picture...'), { target: { files: [new File([bytes], 'picture.png')] } });
     fireEvent.click(await screen.findByRole('button', { name: 'Save picture' }));
     await screen.findByText('Profile picture saved.');
     await waitFor(() => {
       expect(container.querySelector('.status .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
       expect(container.querySelector('.drawer .who .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
+      expect(screen.getByRole('img', { name: 'Current profile picture' }).querySelector('img')?.getAttribute('src')).toBe('blob:avatar-1');
     });
     expect(reads).toEqual([{ auth: `Bearer ${secret}`, cache: 'default' }]);
     expect(writes).toEqual([{ method: 'PUT', auth: `Bearer ${secret}`, body: bytes }]);
