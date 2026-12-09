@@ -788,18 +788,27 @@ describe('what is sent, as the strip says it', () => {
     stage.remove();
   });
 
-  it('shows one badge in the roster for sending audio: speaking, else sending', () => {
+  it('highlights the roster chip while sending or speaking and clears it on release', () => {
     const sending = { principal_id: 3, can_publish: true, transmitting: true, joined_at: '2026-10-18T00:00:00Z' };
     const bob: ReadonlyMap<number, Person> = new Map([[3, { name: 'bob', kind: null }]]);
-    const snap: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [sending] }] } };
-    const { voice, redraw } = panel(inVoice('connected', 'c'), 'c', snap, bob);
-    const chip = () => voice.querySelector('.voice-roster li:not(.me)')?.textContent ?? '';
-    expect(chip()).toContain('(sending)');
-    expect(chip()).not.toContain('speaking');
-    redraw({ ...inVoice('connected', 'c'), speaking: new Set([3]) }, snap);
-    expect(chip()).toContain('speaking');
-    expect(chip()).not.toContain('sending');
-    expect(voice.querySelector('.voice-roster li.speaking')).not.toBeNull();
+    const snapshot = (transmitting: boolean): Snapshot => ({ kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...sending, transmitting }] }] } });
+    const state = inVoice('connected', 'c');
+    const { voice, redraw } = panel(state, 'c', snapshot(true), bob);
+    const chip = within(voice).getByRole('listitem');
+    expect(chip.classList.contains('sending')).toBe(true);
+    expect(chip.querySelectorAll('.state')).toHaveLength(1);
+    expect(chip.querySelector('.state.sending')).not.toBeNull();
+    expect(chip.textContent).toContain('(sending)');
+
+    redraw({ ...state, speaking: new Set([3]) });
+    expect(chip.classList.contains('speaking')).toBe(true);
+    expect(chip.querySelectorAll('.state')).toHaveLength(1);
+    expect(chip.querySelector('.state.speaking')).not.toBeNull();
+    expect(chip.textContent).toContain('(speaking)');
+
+    redraw(state, snapshot(false));
+    expect(chip.matches('.sending, .speaking')).toBe(false);
+    expect(chip.querySelector('.state, .said')).toBeNull();
   });
 
   it.each([
