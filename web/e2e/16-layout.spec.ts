@@ -1370,6 +1370,85 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
   }
 });
 
+for (const [size, options] of [
+  ['1440×900 browser', { viewport: { width: 1440, height: 900 } }],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
+  phoneSizes[2],
+] as const) {
+  test(`P2684 Jump to latest fits without covering either composer at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p2684-${String(options.viewport.width)}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const reader = await member(world, channel, `${channel}-reader`);
+    const author = await member(world, channel, `${channel}-author`);
+    secrets.push(reader.token, author.token);
+    const body = (i: number) => `Checklist update ${String(i)}\nThe browser, desktop and phone views are ready for another review.`;
+    for (let i = 1; i <= 30; i++) await post(world, author.token, channel, body(i));
+
+    const { page } = await meet(options);
+    await signIn(page, world, reader.token, reader.name);
+    await openChannel(page, channel);
+    if (options.viewport.width === 1215) await drawDesktopStrip(page);
+
+    const log = messages(page);
+    const newest = log.getByRole('listitem').filter({ hasText: 'Checklist update 30' });
+    const jump = page.getByRole('button', { name: /^Jump to latest \([1-9]\d* newer messages?\)$/ });
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    const composer = page.locator('.composer');
+    const before = await boxOf(composer, 'the composer before scrolling');
+    const scrollBack = () => log.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    await scrollBack();
+    await expect(newest).not.toBeInViewport();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+
+    const button = await boxOf(jump, 'Jump to latest');
+    const feed = await boxOf(log.locator('..'), 'the feed');
+    const after = await boxOf(composer, 'the composer while scrolled back');
+    expect(button.x).toBeGreaterThanOrEqual(feed.x);
+    expect(button.x + button.width).toBeLessThanOrEqual(feed.x + feed.width);
+    expect(button.y).toBeGreaterThanOrEqual(feed.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(feed.y + feed.height);
+    expect(button.y + button.height).toBeLessThanOrEqual(after.y);
+    expect(after.y).toBeCloseTo(before.y, 0);
+
+    await jump.click();
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    await scrollBack();
+    await expect(jump).toBeVisible();
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(jump).toBeHidden();
+
+    const root = log.getByRole('listitem').filter({ hasText: 'Checklist update 15' });
+    await root.getByRole('button', { name: /^More actions for / }).click();
+    await root.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+    const thread = log.getByRole('region', { name: /^Thread around / });
+    await expect(thread.getByText('Loading thread…')).toBeHidden();
+    const replyBox = thread.getByRole('textbox', { name: /^Reply to / });
+    const sendReply = thread.getByRole('button', { name: 'Send reply' });
+    await replyBox.fill('An inline reply');
+    await expect(sendReply).toBeEnabled();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    // Put the reply form at the bottom of the log after the cue takes its space.
+    await sendReply.evaluate((button) => {
+      const viewport = button.closest('.log');
+      const form = button.closest('.reply-box');
+      if (viewport === null || form === null) throw new Error('Missing reply form or message viewport');
+      viewport.scrollTop += form.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom + 4;
+    });
+    await expect(newest).not.toBeInViewport();
+    const threadCue = await boxOf(jump, 'Jump to latest with an open thread');
+    for (const control of [replyBox, sendReply]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const rect = await boxOf(control, 'the inline reply control');
+      expect(rect.y + rect.height).toBeLessThanOrEqual(threadCue.y);
+      await control.click({ trial: true });
+    }
+  });
+}
+
 // Issue #2133 at a normal desktop size. A row without menu actions is not
 // positioned: a send still pending (as one is while its images upload), or a
 // message its author removed (a tombstone has no menu, and stays). Its

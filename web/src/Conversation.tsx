@@ -664,12 +664,13 @@ function syncStops(list: HTMLElement, stop: number | null) {
 
 // How close to the bottom still counts as being at it, in pixels.
 const nearBottom = 24;
+const feedRows = ':scope > .messages > li[data-message-id]';
 
 // The message at the top of the log's view and its offset below the log's
 // top. Only the log's own rows count: an expanded thread repeats ids inside
 // its root's row. Rows are in document order, so a binary search finds it.
 function topOfView(log: HTMLElement): { readonly id: string; readonly offset: number } | null {
-  const rows = log.querySelectorAll<HTMLElement>(':scope > .messages > li[data-message-id]');
+  const rows = log.querySelectorAll<HTMLElement>(feedRows);
   const top = log.getBoundingClientRect().top;
   let lo = 0;
   let hi = rows.length - 1;
@@ -681,6 +682,28 @@ function topOfView(log: HTMLElement): { readonly id: string; readonly offset: nu
   const row = rows[lo];
   if (row === undefined) return null;
   return { id: row.dataset.messageId ?? '', offset: row.getBoundingClientRect().top - top };
+}
+
+// Find the first message starting below the viewport. Day labels, pending
+// sends and copies of replies in an expanded thread are not additional rows.
+function messagesBelow(log: HTMLElement): number {
+  const rows = log.querySelectorAll<HTMLElement>(feedRows);
+  const bottom = log.getBoundingClientRect().top + log.clientTop + log.clientHeight;
+  let lo = 0;
+  let hi = rows.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if ((rows[mid]?.getBoundingClientRect().top ?? 0) < bottom) lo = mid + 1;
+    else hi = mid;
+  }
+  const below = rows.length - lo;
+  if (below > 0) return below;
+  // The newest message can start on screen but extend well below it. An
+  // expanded thread after that message is separate from its channel row.
+  const newest = rows[rows.length - 1];
+  const thread = newest?.querySelector<HTMLElement>(':scope > .thread-view');
+  const end = thread?.getBoundingClientRect().top ?? newest?.getBoundingClientRect().bottom ?? bottom;
+  return end > bottom ? 1 : 0;
 }
 
 // The open channel: its messages in id order, and the box to write in.
@@ -788,7 +811,10 @@ export function Conversation({
   // The log's size as the observer below last handled it; null before it
   // has, or without one.
   const sized = useRef<{ readonly width: number; readonly height: number } | null>(null);
-  const [unseen, setUnseen] = useState(false);
+  const [newer, setNewer] = useState(0);
+  const updateNewer = useCallback((el: HTMLDivElement) => {
+    setNewer(atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el));
+  }, []);
   const [openThread, setOpenThread] = useState<number | null>(null);
   useEffect(() => {
     const message = highlightedId === null ? undefined : chat.byId.get(highlightedId);
@@ -807,8 +833,8 @@ export function Conversation({
     if (el === null) return;
     atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
     onBottom(atBottom.current);
-    if (atBottom.current) setUnseen(false);
-  }, [onBottom]);
+    updateNewer(el);
+  }, [onBottom, updateNewer]);
   const opener = useRef<HTMLElement | null>(null);
   const threadReturn = useRef<{ readonly root: number; readonly anchor: number | null; readonly opener: HTMLElement | null } | null>(null);
   const openFrom = useCallback((id: number, from: HTMLElement) => {
@@ -1178,25 +1204,24 @@ export function Conversation({
   const hasOlder = canLoadOlder(chat);
   const loadingOlder = chat.older === 'loading';
   const me = people.get(viewer) ?? { name: `#${String(viewer)}`, kind: null };
-  const newest = `${String(lastId(chat))}/${String(chat.pending.length)}`;
+  const oldest = oldestId(chat);
+  const extent = `${String(oldest)}/${String(lastId(chat))}/${String(chat.pending.length)}`;
 
   // Runs after every render, before it is painted: keep the reader where they
   // were when older messages came in, follow new ones when they were at the
-  // bottom, and otherwise offer Jump to latest.
+  // bottom. Jump to latest is updated after these scroll adjustments below.
   useLayoutEffect(() => {
     const el = log.current;
     if (el === null) return;
     const held = anchor.current;
     if (held !== null && chat.older === 'error') anchor.current = null;
-    else if (held !== null && oldestId(chat) !== held.oldest) {
+    else if (held !== null && oldest !== held.oldest) {
       anchor.current = null;
       el.scrollTop = held.top + (el.scrollHeight - held.height);
-      return;
     }
-    if (newest === seen.current) return;
-    seen.current = newest;
+    if (extent === seen.current) return;
+    seen.current = extent;
     if (atBottom.current) el.scrollTop = el.scrollHeight;
-    else setUnseen(true);
   });
 
   // A change of chat density makes every message taller or shorter without
@@ -1238,6 +1263,11 @@ export function Conversation({
     if (held !== null && row !== null) el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - held.offset;
   }, [unreadId]);
 
+  // Measure after history, live arrivals and other renders have settled the scroll.
+  useLayoutEffect(() => {
+    if (log.current !== null) updateNewer(log.current);
+  });
+
   // Changes to the log's height (the whisper picker, the voice strip, a
   // share's stage) or width (which can re-wrap messages) keep a reader at the
   // newest message there. A reader who has scrolled up is left where they
@@ -1250,20 +1280,24 @@ export function Conversation({
     const watch = new ResizeObserver(() => {
       const { clientWidth: width, clientHeight: height } = el;
       const size = sized.current;
-      if (size !== null && width === size.width && height === size.height) return;
-      sized.current = { width, height };
-      if (atBottom.current) el.scrollTop = el.scrollHeight;
+      if (size?.width !== width || size.height !== height) {
+        sized.current = { width, height };
+        if (atBottom.current) el.scrollTop = el.scrollHeight;
+      }
+      updateNewer(el);
     });
     watch.observe(el);
+    // An attachment can resize the rows without changing the log's own box.
+    if (list.current !== null) watch.observe(list.current);
     return () => {
       watch.disconnect();
       sized.current = null;
     };
-  }, []);
+  }, [updateNewer]);
 
   function showOlder() {
     const el = log.current;
-    if (el !== null) anchor.current = { height: el.scrollHeight, top: el.scrollTop, oldest: oldestId(chat) };
+    if (el !== null) anchor.current = { height: el.scrollHeight, top: el.scrollTop, oldest };
     onLoadOlder();
   }
 
@@ -1307,10 +1341,12 @@ export function Conversation({
   });
 
   function jump() {
+    anchor.current = null;
+    setJumpUnread(false);
     const el = log.current;
     if (el !== null) el.scrollTop = el.scrollHeight;
     atBottom.current = true;
-    setUnseen(false);
+    setNewer(0);
     onBottom(true);
   }
 
@@ -1365,7 +1401,7 @@ export function Conversation({
           if (size === null || (el.clientWidth === size.width && el.clientHeight === size.height)) {
             atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= nearBottom;
             onBottom(atBottom.current);
-            if (atBottom.current) setUnseen(false);
+            updateNewer(el);
           }
           view.current = topOfView(el);
           if (el.scrollTop === 0 && hasOlder && !loadingOlder && chat.older !== 'error') showOlder();
@@ -1467,9 +1503,9 @@ export function Conversation({
           <button type="button" onClick={() => { setUnreadProblem(''); }}>Dismiss unread notice</button>
         </div>
       )}
-      {unseen ? (
+      {newer > 0 ? (
         <button type="button" className="jump primary" onClick={jump}>
-          Jump to latest
+          Jump to latest ({newer} newer {newer === 1 ? 'message' : 'messages'})
         </button>
       ) : null}
       </div>
