@@ -115,19 +115,39 @@ func (l approvalLink) String() string { return l.Table + "." + l.Column }
 // which the decision-time check follows back to the approval.
 //
 // Columns are read with pragma_table_xinfo, not pragma_table_info, which
-// omits generated columns.
-const approvalLinksSQL = `SELECT m.name, f."from", lower(f."table"), coalesce(f."to", '') FROM sqlite_master m, pragma_foreign_key_list(m.name) f
+// omits generated columns. The referenced tables are approvals and every
+// table on the allowlist, derived from it, so an allowlisted table cannot be
+// a back door to an approval.
+var approvalLinksSQL = `SELECT m.name, f."from", lower(f."table"), coalesce(f."to", '') FROM sqlite_master m, pragma_foreign_key_list(m.name) f
  WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite\_%' ESCAPE '\'
-   AND lower(f."table") IN ('approvals', 'approval_decisions', 'approval_resolutions')
+   AND lower(f."table") IN (` + approvalReferencedTables() + `)
 UNION
 SELECT m.name, c.name, '', '' FROM sqlite_master m, pragma_table_xinfo(m.name) c
  WHERE m.type = 'table' AND m.name NOT LIKE 'sqlite\_%' ESCAPE '\'
    AND (lower(c.name) = 'approval_id' OR lower(c.name) LIKE '%\_approval\_id' ESCAPE '\')
 ORDER BY 1, 2, 3, 4`
 
-// linkRef is what an approval link refers to: a table among approvals,
-// approval_decisions and approval_resolutions, and the referenced column
-// ("" for its primary key). A link found by its name alone has none.
+// approvalReferencedTables is the SQL list of the tables a foreign key into
+// which is an approval link: approvals and the allowlisted tables, as
+// lower-case string literals in a fixed order.
+func approvalReferencedTables() string {
+	tables := []string{"approvals"}
+	for l := range nonGatingApprovalLinks {
+		if t := strings.ToLower(l.Table); !slices.Contains(tables, t) {
+			tables = append(tables, t)
+		}
+	}
+	sort.Strings(tables[1:])
+	quoted := make([]string, len(tables))
+	for i, t := range tables {
+		quoted[i] = "'" + strings.ReplaceAll(t, "'", "''") + "'"
+	}
+	return strings.Join(quoted, ", ")
+}
+
+// linkRef is how an approval link was found: a foreign key into a table
+// among approvals and the allowlisted tables, with the referenced column
+// ("" for the primary key), or, with table "", by the column's name.
 type linkRef struct {
 	table  string
 	column string
@@ -140,8 +160,8 @@ func approvalLinksTx(ctx context.Context, q execer) ([]approvalLink, error) {
 	return links, err
 }
 
-// scanApprovalLinksTx is approvalLinksTx, also giving each link's foreign
-// key references.
+// scanApprovalLinksTx is approvalLinksTx, also giving how each link was
+// found (every foreign key, and the name match if there is one).
 func scanApprovalLinksTx(ctx context.Context, q execer) ([]approvalLink, map[approvalLink][]linkRef, error) {
 	rows, err := q.QueryContext(ctx, approvalLinksSQL)
 	if err != nil {
@@ -158,11 +178,8 @@ func scanApprovalLinksTx(ctx context.Context, q execer) ([]approvalLink, map[app
 		}
 		if _, seen := refs[l]; !seen {
 			links = append(links, l)
-			refs[l] = nil
 		}
-		if r.table != "" {
-			refs[l] = append(refs[l], r)
-		}
+		refs[l] = append(refs[l], r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, nil, fmt.Errorf("store: list approval links: %w", err)
@@ -347,21 +364,24 @@ func (s *Store) resolveApprovalGateTx(ctx context.Context, tx execer, gates []ap
 	}
 }
 
-// approvalLinkedFromTx reports whether link l holds approvalID. A link
-// with no reference, or one into approvals, holds the approval's id itself.
-// One into approval_decisions or approval_resolutions holds the key of a
-// row there (refColumn, or the rowid for the primary key, which both tables
-// alias), and is followed to that row's approval_id. The names come from the
-// registry or the schema catalogue, never from a client, and are quoted as
-// identifiers; every one has been checked against the scanned schema.
+// approvalLinkedFromTx reports whether link l holds approvalID, given how
+// it was found (refs; none for a registered gate's own column). The column
+// is compared with the approval's id directly when it was found by name,
+// by a foreign key into approvals, or by one into approval_resolutions,
+// whose key is the approval id: so an open approval, which has no
+// resolution row yet, is still found. Only a foreign key into
+// approval_decisions holds another key (the referenced column, or the
+// rowid its INTEGER PRIMARY KEY aliases), and it is followed to that row's
+// approval_id. A link found more than one way is checked every way. The
+// names come from the registry or the schema catalogue, never from a
+// client, and are quoted as identifiers; every one has been checked against
+// the scanned schema.
 func approvalLinkedFromTx(ctx context.Context, tx execer, l approvalLink, refs []linkRef, approvalID int64) (bool, error) {
-	queries := []string{"SELECT 1 FROM " + quoteIdent(l.Table) + " WHERE " + quoteIdent(l.Column) + " = ? LIMIT 1"}
-	if len(refs) > 0 {
-		queries = queries[:0]
-	}
+	var queries []string
+	direct := len(refs) == 0
 	for _, r := range refs {
-		if r.table == "approvals" {
-			queries = append(queries, "SELECT 1 FROM "+quoteIdent(l.Table)+" WHERE "+quoteIdent(l.Column)+" = ? LIMIT 1")
+		if r.table != "approval_decisions" {
+			direct = true
 			continue
 		}
 		key := "rowid"
@@ -370,6 +390,9 @@ func approvalLinkedFromTx(ctx context.Context, tx execer, l approvalLink, refs [
 		}
 		queries = append(queries, "SELECT 1 FROM "+quoteIdent(l.Table)+" x JOIN "+quoteIdent(r.table)+" r ON r."+key+" = x."+quoteIdent(l.Column)+
 			" WHERE r.approval_id = ? LIMIT 1")
+	}
+	if direct {
+		queries = append([]string{"SELECT 1 FROM " + quoteIdent(l.Table) + " WHERE " + quoteIdent(l.Column) + " = ? LIMIT 1"}, queries...)
 	}
 	for _, q := range queries {
 		var one int

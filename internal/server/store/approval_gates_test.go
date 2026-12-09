@@ -367,14 +367,26 @@ func TestApprovalGateDecisionTimeFallback(t *testing.T) {
 			link:   `INSERT INTO gen_links (raw) VALUES (?)`,
 			detail: "table=gen_links column=approval_id",
 		},
+		// A foreign key into approval_resolutions holds the approval's id:
+		// an open approval has no resolution row, so the effect row is
+		// written with foreign keys off, and must still be found.
 		{
-			// A resolution row on a still-pending approval is written by
-			// hand: it stands in for a consequence keyed on a resolution.
-			name: "a foreign key into approval_resolutions",
-			ddl:  `CREATE TABLE resolution_effects (id INTEGER PRIMARY KEY, resolution INTEGER REFERENCES approval_resolutions (approval_id))`,
-			link: `INSERT INTO approval_resolutions (approval_id, outcome, resolution_json, resolved_at) VALUES (?1, 'approved', '{}', 0);
-				INSERT INTO resolution_effects (resolution) VALUES (?1)`,
+			name:   "a foreign key into approval_resolutions, no resolution row",
+			ddl:    `CREATE TABLE resolution_effects (id INTEGER PRIMARY KEY, resolution INTEGER REFERENCES approval_resolutions (approval_id))`,
+			link:   `PRAGMA foreign_keys = OFF; INSERT INTO resolution_effects (resolution) VALUES (?1); PRAGMA foreign_keys = ON`,
 			detail: "table=resolution_effects column=resolution",
+		},
+		{
+			name:   "an approval_id foreign key into approval_resolutions, no resolution row",
+			ddl:    `CREATE TABLE resolution_effects (id INTEGER PRIMARY KEY, approval_id INTEGER REFERENCES approval_resolutions (approval_id))`,
+			link:   `PRAGMA foreign_keys = OFF; INSERT INTO resolution_effects (approval_id) VALUES (?1); PRAGMA foreign_keys = ON`,
+			detail: "table=resolution_effects column=approval_id",
+		},
+		{
+			name:   "a foo_approval_id foreign key into approval_resolutions, no resolution row",
+			ddl:    `CREATE TABLE resolution_effects (id INTEGER PRIMARY KEY, foo_approval_id INTEGER REFERENCES approval_resolutions (approval_id))`,
+			link:   `PRAGMA foreign_keys = OFF; INSERT INTO resolution_effects (foo_approval_id) VALUES (?1); PRAGMA foreign_keys = ON`,
+			detail: "table=resolution_effects column=foo_approval_id",
 		},
 		{
 			name: "a foreign key into approval_decisions",
