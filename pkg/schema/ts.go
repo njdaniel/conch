@@ -221,6 +221,12 @@ var TSTypes = []TSType{
 	// The open approvals, which the conversation reads to draw an AI
 	// administrator's request as a card (issue #1334).
 	{Value: ListApprovalsResponseV1{}, Family: "list-approvals-response-v1"},
+	// One approval by id with its resolution once terminal, which the
+	// conversation reads to draw a decided card from the server's record
+	// (issue #2688). No wire change: the Go types and fixtures already exist.
+	{Value: Decision{}, Family: "approval-decision-v1"},
+	{Value: ApprovalResolutionV1{}, Family: "approval-resolution-v1"},
+	{Value: GetApprovalResponseV1{}, Family: "get-approval-response-v1"},
 
 	// Files (issue #23): the metadata the upload and metadata routes answer,
 	// and the payload a message attaches them with (issue #762).

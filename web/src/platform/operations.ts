@@ -81,6 +81,7 @@ import {
   getAgentManifestResponseV1,
   putAgentManifestRequestV1,
   castDecisionRequestV1,
+  getApprovalResponseV1,
   listApprovalsResponseV1,
   createHookResponse,
   createSignInLinkRequestV1,
@@ -424,6 +425,9 @@ export const operations = {
   putManifest: op('PUT', '/v1/principals/{id}/manifest', 'bearer', { request: check(putAgentManifestRequestV1) }),
   // A decision on an approval, cast from an admin-action card.
   listApprovals: op('GET', '/v1/approvals', 'bearer', { response: reply(listApprovalsResponseV1) }),
+  // One approval in any state, with the server's resolution once it is
+  // terminal: a card's decided line is drawn from it (issue #2688).
+  getApproval: op('GET', '/v1/approvals/{id}', 'bearer', { response: reply(getApprovalResponseV1) }),
   castDecision: op('POST', '/v1/approvals/{id}/decisions', 'bearer', { request: check(castDecisionRequestV1) }),
   createPrincipalSignInLink: op('POST', '/v1/principals/{id}/sign-in-links', 'bearer', {
     request: check(createSignInLinkRequestV1),

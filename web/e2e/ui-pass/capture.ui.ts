@@ -509,15 +509,15 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         });
         const id = approvalId;
         if (id !== undefined) {
-          failures.push({
-            step: 'agent approval in the browser',
-            error: "an agent's ordinary approval request has no decision controls in the browser; it is only decidable through the CLI/TUI or API",
-          });
+          // The approval's own card (issue #2688), drawn from the server's
+          // approval object, beside the agent's words about it.
+          const approvalCard = (page: Page) => page.getByRole('article', { name: `Approval #${String(id)}` });
           const pending = `Waiting for approval #${String(id)} to publish the release notes.`;
           if (await step('agent posts the pending approval status', async () => {
             await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: pending });
           })) await capture('agent-pending', 'The agent reports its pending approval in the channel.', async ({ page }) => {
             await expect(messages(page).getByText(pending, { exact: true })).toBeVisible();
+            await expect(approvalCard(page)).toBeVisible({ timeout: 15_000 });
           });
           if (await step('alice approves and the agent observes the resolution', async () => {
             const allowed = await call(local, vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(approver.id)}`, { can_decide: true });
@@ -538,6 +538,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
               await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: status });
             })) await capture('agent-resolved', 'The agent reports the real approval outcome in the channel.', async ({ page }) => {
               await expect(messages(page).getByText(status, { exact: true })).toBeVisible();
+              await expect(approvalCard(page).getByRole('list', { name: 'Decision' })).toBeVisible({ timeout: 15_000 });
             });
           }
         }

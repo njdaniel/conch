@@ -833,6 +833,62 @@ export const listApprovalsResponseV1 = object<ListApprovalsResponseV1>({
   read_only: optional(array(int)),
 });
 
+// schema.Decision
+export interface Decision {
+  principal_id: number;
+  option_id: string;
+  reason: string;
+  at: string;
+}
+
+export const decision = object<Decision>({
+  principal_id: int,
+  option_id: str,
+  reason: str,
+  at: timestamp,
+});
+
+// schema.Outcome
+export type Outcome = 'approved' | 'rejected' | 'custom' | 'expired';
+
+export const outcome = vocab<Outcome>({
+  approved: true,
+  rejected: true,
+  custom: true,
+  expired: true,
+});
+
+// schema.ApprovalResolutionV1
+// A message payload of schema approvalResolutionV1PayloadSchema carries one as its data.
+export const approvalResolutionV1PayloadSchema = 'approval.resolution.v1';
+
+export interface ApprovalResolutionV1 {
+  approval_id: number;
+  outcome: Outcome;
+  option_id?: string;
+  decisions: Decision[];
+  resolved_at: string;
+}
+
+export const approvalResolutionV1 = object<ApprovalResolutionV1>({
+  approval_id: int,
+  outcome: outcome,
+  option_id: optional(str),
+  decisions: array(decision),
+  resolved_at: timestamp,
+});
+
+// schema.GetApprovalResponseV1
+export interface GetApprovalResponseV1 {
+  approval: ApprovalV1;
+  resolution?: ApprovalResolutionV1;
+}
+
+export const getApprovalResponseV1 = object<GetApprovalResponseV1>({
+  approval: approvalV1,
+  resolution: optional(approvalResolutionV1),
+});
+
 // schema.FileV1
 export const fileV1Schema = 'conch.file.v1';
 

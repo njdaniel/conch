@@ -1343,7 +1343,7 @@ export function Conversation({
           </button>
         </div>
       ) : null}
-      <AdminApprovals channelId={channelId} viewer={viewer} names={(id) => nameOf(members, id)} onUnauthorized={onUnauthorized} />
+      <AdminApprovals channelId={channelId} viewer={viewer} people={members} onUnauthorized={onUnauthorized} />
       <div className="log-wrap">
       <div
         ref={log}

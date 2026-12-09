@@ -7195,6 +7195,97 @@ button.link {
   gap: var(--s2);
 }
 
+/* An approval card (issue #2688): the facts as a list, the decision below,
+   and once decided the server's record in place of the controls. The border
+   says the state with the words beside it, never alone. */
+.approval-request .approval-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.approval-request .approval-status {
+  color: var(--muted);
+  font-size: 0.9em;
+}
+
+.approval-request dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.15rem var(--s2);
+  margin: var(--s1) 0 0;
+}
+
+.approval-request dt {
+  color: var(--muted);
+}
+
+.approval-request dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.approval-request pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.approval-request .approval-body {
+  white-space: pre-wrap;
+}
+
+.approval-request.approval-approved {
+  border-left-color: var(--accent);
+}
+
+.approval-request.approval-rejected,
+.approval-request.approval-expired {
+  border-left-color: var(--danger);
+}
+
+.approval-resolution {
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.approval-decide {
+  display: grid;
+  gap: var(--s1);
+  margin-top: var(--s1);
+}
+
+.approval-decide textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.approval-request .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+@media (max-width: 600px) {
+  .approval-request dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .approval-request dd {
+    margin-bottom: var(--s1);
+  }
+
+  .approval-request .actions button {
+    min-height: 44px;
+  }
+}
+
 /* The commands that install a talk-key rule (issue #2632): one per line,
    wrapping rather than scrolling off a narrow window. */
 .talk-rule-commands {

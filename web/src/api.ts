@@ -50,7 +50,7 @@ import {
 } from './schema/admin';
 import { createCredentialResponseV1, createPrincipalResponse, listOwnCredentialsResponseV1, revokeAllCredentialsResponseV1, type CreateCredentialRequestV1, type CreatePrincipalRequest, type OwnCredentialV1 } from './schema/credential';
 import { getAgentManifestResponseV1, type AgentManifestV1, type PutAgentManifestRequestV1 } from './schema/admin';
-import { listApprovalsResponseV1, type ApprovalV1, type CastDecisionRequestV1 } from './schema/approval';
+import { getApprovalResponseV1, listApprovalsResponseV1, type ApprovalV1, type CastDecisionRequestV1, type GetApprovalResponseV1 } from './schema/approval';
 import { errorV0, type ErrorV0 } from './schema/error';
 import {
   loginResponseV1,
@@ -1446,6 +1446,13 @@ export async function agentManifest(id: number): Promise<ApiResult<AgentManifest
 export async function openApprovals(): Promise<ApiResult<{ readonly approvals: ApprovalV1[]; readonly readOnly: readonly number[] }>> {
   const result = await authed(call('listApprovals'), listApprovalsResponseV1);
   return result.ok ? { ok: true, value: { approvals: result.value.approvals, readOnly: result.value.read_only ?? [] } } : result;
+}
+
+// approvalById reads one approval in any state (GET /v1/approvals/{id}), with
+// the server's resolution once it is terminal: who decided, when, and why. An
+// approval outside the caller's channels answers not found.
+export async function approvalById(id: number): Promise<ApiResult<GetApprovalResponseV1>> {
+  return authed(call('getApproval', { id }), getApprovalResponseV1, true);
 }
 
 // castDecision records the viewer's decision on an approval (POST
@@ -2927,6 +2934,45 @@ export async function forgetPush(account?: number): Promise<void> {
   // another tab (or enable) made in the gap is not this call's to clear.
   const now = readPushRegistration();
   if (now?.id === record.id && now.account === record.account) keepPushRegistration(null);
+}
+
+// The approval cards seen in each channel (issue #2688): approval ids only,
+// kept in this browser for one account on one server, so that after a reload
+// the decided ones are read again by id (GET /v1/approvals/{id}). What a card
+// says always comes from the server. This hands back the ids for one channel,
+// the most recent last; an unreadable value is none.
+const approvalCardsKey = (origin: string, account: number) => `conch.web.approval-cards.v1.${origin}.${String(account)}`;
+const approvalCardsMost = 20;
+
+function readApprovalCardsAll(account: number): Record<string, number[]> {
+  try {
+    const raw: unknown = JSON.parse(platform.credentials.readPreference(approvalCardsKey(platform.services.origin(), account)) ?? 'null');
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+    const all: Record<string, number[]> = {};
+    for (const [channel, ids] of Object.entries(raw)) {
+      if (!Array.isArray(ids)) continue;
+      const kept = ids.filter((v): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v > 0).slice(-approvalCardsMost);
+      if (kept.length > 0) all[channel] = kept;
+    }
+    return all;
+  } catch {
+    return {};
+  }
+}
+
+export function readApprovalCards(account: number, channelId: number): number[] {
+  return readApprovalCardsAll(account)[String(channelId)] ?? [];
+}
+
+export function writeApprovalCards(account: number, channelId: number, ids: readonly number[]): void {
+  const kept = [...new Set(ids)].slice(-approvalCardsMost);
+  const all = Object.fromEntries(Object.entries(readApprovalCardsAll(account)).filter(([channel]) => channel !== String(channelId)));
+  if (kept.length > 0) all[String(channelId)] = kept;
+  try {
+    platform.credentials.writePreference(approvalCardsKey(platform.services.origin(), account), JSON.stringify(all));
+  } catch {
+    // Storage can be unavailable; the cards last until the page closes.
+  }
 }
 
 // How a person arranges the channel list (issue #1493): favorites, groups and
