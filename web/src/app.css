@@ -5192,6 +5192,12 @@ button.link {
     padding: var(--s2) var(--s3);
   }
 
+  /* Match the Aa toggle to the icon buttons in the phone composer's row. */
+  .composer-box > button {
+    min-width: 2.75rem;
+    padding-inline: var(--s2);
+  }
+
   .stage {
     padding: var(--s2) var(--s2) 0;
   }
