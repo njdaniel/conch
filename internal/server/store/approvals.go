@@ -34,7 +34,11 @@ var (
 	// action) and the decider does not hold, now, the permission that action
 	// needs (issue #2287): approving must never let someone do indirectly what
 	// they could not do directly. It is also returned when the action's
-	// permission is unknown, so an unregistered action fails closed.
+	// permission is unknown, so an unregistered action fails closed, and for
+	// every other gate the registry cannot resolve to exactly one permission
+	// (approval_gates.go, issue #2672): an approval linked from more than one
+	// gate table, or from a table that is neither a registered gate nor on
+	// the non-gating allowlist.
 	ErrDecisionNeedsPermission = errors.New("store: decider does not hold the permission the approved action needs")
 	// ErrSelfDecision is returned by CastMemberDecision when the decider is
 	// the requester of an approval that gates an administrative action and
@@ -72,28 +76,6 @@ func WithDecidingCredential(ctx context.Context, credentialID int64, now func() 
 // approval that gates an action is refused: fail closed.
 func (s *Store) OnAdminActionPermission(fn func(action string) (schema.Permission, bool)) {
 	s.adminActionPermission = fn
-}
-
-// requiredDecisionPermissionTx returns the permission a decider must hold to
-// decide approvalID, if it gates an administrative action, and whether it
-// does. An action the store cannot map answers ErrDecisionNeedsPermission.
-func (s *Store) requiredDecisionPermissionTx(ctx context.Context, tx execer, approvalID int64) (schema.Permission, bool, error) {
-	var action string
-	err := tx.QueryRowContext(ctx, "SELECT action FROM admin_actions WHERE approval_id = ?", approvalID).Scan(&action)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", false, nil
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("store: read gated action of approval %d: %w", approvalID, err)
-	}
-	if s.adminActionPermission == nil {
-		return "", true, fmt.Errorf("store: approval %d gates %q, whose permission is not registered: %w", approvalID, action, ErrDecisionNeedsPermission)
-	}
-	perm, ok := s.adminActionPermission(action)
-	if !ok || !perm.Valid() {
-		return "", true, fmt.Errorf("store: approval %d gates unknown action %q: %w", approvalID, action, ErrDecisionNeedsPermission)
-	}
-	return perm, true, nil
 }
 
 // Audit actions for the approval lifecycle (approval-object.md §6). notify_sent
@@ -595,7 +577,9 @@ func (s *Store) castDecision(ctx context.Context, approvalID, principalID int64,
 		return nil
 	})
 	if err != nil {
-		return schema.Decision{}, nil, err
+		// A refusal for an unregistered approval gate (issue #2672) is
+		// audited here, after the rollback, so the trace survives it.
+		return schema.Decision{}, nil, s.auditUnregisteredGate(ctx, principalID, err)
 	}
 	return d, resolution, nil
 }

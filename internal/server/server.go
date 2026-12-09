@@ -459,11 +459,9 @@ func New(cfg Config, st *store.Store) *Server {
 	// #705), and what follows is the same whichever it was.
 	st.OnGuestsEnded(s.guestsEnded)
 	// Decision-time authority (issue #2287): a decision on an approval that
-	// gates a catalog action needs that action's permission.
-	st.OnAdminActionPermission(func(action string) (schema.Permission, bool) {
-		e, ok := adminCatalogByAction[schema.AdminAction(action)]
-		return e.operatorPermission(), ok
-	})
+	// gates a catalog action needs that action's permission. The store's
+	// admin_actions gate resolves through it (issue #2672).
+	st.OnAdminActionPermission(adminActionDecisionPermission)
 	// A restore run on a store this server holds moves every principal's
 	// authentication generation on (issue #716); what they have open closes
 	// as after any other bump.
