@@ -107,12 +107,13 @@ func allChannelNotificationsOf(ctx context.Context, q execer, credentialID int64
 
 // ListChannelNotifications returns the settings credentialID holds that are
 // not the defaults at now, for the channels principalID is a member of now,
-// ascending by channel id, never nil. A channel the principal has left is not
-// listed, though its row stays until the credential ends.
+// ascending by channel id, never nil. Membership is liveMembers, as for every
+// read, so a channel the principal has left or is banned from is not listed,
+// though its row stays until the credential ends.
 func (s *Store) ListChannelNotifications(ctx context.Context, credentialID, principalID int64, now time.Time) ([]schema.ChannelNotificationsV1, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT s.channel_id, s.level, s.muted, s.muted_until FROM channel_notification_settings s
-		 JOIN channel_members m ON m.channel_id = s.channel_id AND m.principal_id = ?
+		 JOIN `+liveMembers+` m ON m.channel_id = s.channel_id AND m.principal_id = ?
 		 WHERE s.credential_id = ? ORDER BY s.channel_id`, principalID, credentialID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list channel notification settings of credential %d: %w", credentialID, err)

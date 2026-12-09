@@ -310,14 +310,9 @@ func (s *Server) notificationChannel(w http.ResponseWriter, r *http.Request, cal
 	if !ok {
 		return 0, false
 	}
-	if _, err := s.store.ChannelByID(ctx, channelID); errors.Is(err, store.ErrNotFound) {
-		writeChannelNotFound(w)
-		return 0, false
-	} else if err != nil {
-		logStoreErr(ctx, "notifications: find channel failed", err)
-		writeInternalError(w)
-		return 0, false
-	}
+	// One lookup answers an unknown channel and one the caller is not in (or
+	// is banned from) alike, so neither the answer nor its timing tells them
+	// apart.
 	member, err := s.store.IsChannelMember(ctx, channelID, caller.ID)
 	if err != nil {
 		slog.ErrorContext(ctx, "notifications: check membership failed", "error", err)

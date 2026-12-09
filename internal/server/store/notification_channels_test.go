@@ -117,6 +117,36 @@ func TestChannelNotificationSettings(t *testing.T) {
 		}
 	})
 
+	// The list reads membership as GET and PATCH do (liveMembers): a
+	// membership row that outlived a ban grants nothing.
+	t.Run("a channel the person is banned from is not listed", func(t *testing.T) {
+		later := now.Add(20 * time.Minute)
+		if _, err := f.s.db.Exec("INSERT INTO channel_bans (channel_id, principal_id, created_by, created_at) VALUES (?, ?, NULL, 1)", ch, f.dave.ID); err != nil {
+			t.Fatal(err)
+		}
+		member, err := f.s.IsChannelMember(ctx, ch, f.dave.ID)
+		if err != nil || member {
+			t.Fatalf("IsChannelMember while banned = %v, %v; want false", member, err)
+		}
+		list, err := f.s.ListChannelNotifications(ctx, f.cred, f.dave.ID, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 0 {
+			t.Errorf("list while banned = %s, want none", wire(list))
+		}
+		if _, err := f.s.db.Exec("DELETE FROM channel_bans WHERE channel_id = ? AND principal_id = ?", ch, f.dave.ID); err != nil {
+			t.Fatal(err)
+		}
+		list, err = f.s.ListChannelNotifications(ctx, f.cred, f.dave.ID, later)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 || list[0].ChannelID != ch {
+			t.Errorf("list with the ban lifted = %s, want the channel again", wire(list))
+		}
+	})
+
 	t.Run("another credential of the same person holds its own", func(t *testing.T) {
 		desk := credentialOf(t, f.s, f.dave, "desk")
 		list, err := f.s.ListChannelNotifications(ctx, desk, f.dave.ID, now)
