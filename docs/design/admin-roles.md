@@ -311,6 +311,7 @@ accessPermission
 | `accessOperatorOrSelf` | unchanged class; the handler's operator branch reads `can(manage_members)` | rename, manifest GET, revoke-all |
 | new | `accessOperator` | `GET /v1/permissions` |
 | new | `accessPermission` + `change_server_settings`; the handler also requires an owner for any operator-column change | `PUT /v1/permissions` |
+| new (Permissions V2 B1b) | `accessOwner`; the store re-reads the owner mark inside the write | `PUT /v1/permissions/setup` |
 
 Today's 35 operator routes split 21 + 4 + 5 + 5. Under the defaults every operator holds rows 7–9 and only owners hold rows 10–11, so every route above answers exactly as it does today.
 
@@ -319,6 +320,7 @@ An operator without `manage_channels`, on the manager class, is treated as a mem
 **Re-authentication** follows the route, not the class, with two additions:
 
 - `PUT /v1/permissions` is `reauthAlways`, since it grants rights.
+- `PUT /v1/permissions/setup` is `reauthAlways` too: it writes every cell of the document.
 - `GET /v1/audit` gets a new rule value, `reauthNonOwners`. An operator holding `read_audit_log` needs a recent proof; an owner does not, as today. The trail names every member and every private channel.
 
 `TestRecentAuthClass` gains both.
@@ -631,6 +633,19 @@ The patch shape is deliberate. If a PUT carried whole columns, a client from bef
 | 409 | `permissions_conflict` | precedence or dependency (§4.4) would break; the message names the permission |
 | 403 | `forbidden` "owner required" | an operator sends an operator-column change |
 
+**The setup choice** (Permissions V2 B1b, issue #2675; `permissions-v2/03-design.md` §4.1). `setup_choice` is one stored row (migration 69): `pending` on a new database, `existing` on one frozen by the migration, `open` or `restricted` once an owner chooses, with `chosen_by` and `chosen_at`. No authorization check reads it; the cells stay authoritative, and changing a cell later does not change it. `GET /v1/permissions` reports it as `setup_choice`, so a client knows whether to ask the owner.
+
+`PUT /v1/permissions/setup` takes `PermissionsSetupRequestV1` (`{"choice":"open"|"restricted","revision":N}`) and answers `PermissionsResponseV1`. It is `accessOwner` and `reauthAlways` (browser sessions only, as for every route in the class), and the admin door does not dispatch it. Open applies the `group` preset (today's defaults); restricted applies `personal`, which hides the member directory from members. The handler refuses a missing caller (401, so `--auth off` cannot choose) and anyone who is not a human owner (403 `forbidden` "owner required"); then `store.ChooseSetup`, in one `BEGIN IMMEDIATE` transaction:
+
+1. re-reads the caller's owner mark (an owner demoted after the guard, an agent, or a request the admin door dispatched gets 403 `forbidden` "owner required"). It does not rely on `putPermissionsTx`'s authorization, which admits any holder of `change_server_settings`;
+2. compares and sets the stored choice from `pending` (`recordSetupChoiceTx`, the only writer of the row): anything else is 409 `setup_already_chosen`. The revision cannot serialize two calls, since open on a default server changes no cell;
+3. checks the revision (409 `permissions_stale`);
+4. writes an explicit `role_permissions` row for every configurable cell: the preset's member value, clamped to the operator cell (members never exceed operators: open on a server whose operator `use_camera` is stored off keeps the member cell off rather than answering `permissions_conflict`), and the operator column as it stands.
+
+It always appends `setup_chosen` (actor the owner; detail `choice=<c>;chosen_by=principal:<id>;chosen_at=<unix ms>;off=<member cells turned off>;clamped=<member cells clamped>`, each list `member.<permission>` joined by `,`). Only when a cell's value changed does it move the revision on, append `permissions_changed` (with `preset=<name>;setup=<choice>`) and the link suspension rows, and run `PUT /v1/permissions`'s live effects (§7.5): so open on a default server writes `setup_chosen` alone. The answer shows a clamped cell off in its row; `setup_chosen` names it.
+
+The host's bootstraps make the same choice offline: `conchd bootstrap-operator --members open|restricted` and `conchd operator bootstrap --members open|restricted` call the same store write inside the bootstrap's transaction, so on a database whose choice is not `pending` the flag is refused and nothing is written, the operator included. Without the flag a terminal is asked, after both descriptions; a script leaves the choice `pending` and prints one line saying so.
+
 ### 8.3 Whoami
 
 `WhoAmIResponseV1` gains two optional fields:
@@ -663,6 +678,7 @@ This is an additive optional field. MCP tool errors never carry it, since agents
 | Action | Actor | Subject | Detail |
 | --- | --- | --- | --- |
 | `permissions_changed` | the caller | `server` | `revision=<n>;preset=<name>` (when a preset), then each changed cell `member.make_member_links=true->false`. A PUT that changes nothing writes no row and keeps the revision. |
+| `setup_chosen` | the owner | `server` | Written by `PUT /v1/permissions/setup` and the bootstrap flag (§8.2, "The setup choice"): `choice=<c>;chosen_by=principal:<id>;chosen_at=<unix ms>;off=<cells>;clamped=<cells>` |
 | `permissions_initialized` | `system` | `server` | Written once by the migration (§9): `revision=1;source=defaults`, or `…;hide_members=true->member.see_member_directory=false` if the hide-members row exists |
 | `access_denied` (existing) | the caller | the route | gains `permission=<name>` in its detail for a permission refusal |
 | `invite_suspended`, `invite_resumed` | `system` | the invite | Written when a role change suspends or resumes a maker's links (§7.5), with `reason=permission`. One row per link. |
@@ -818,6 +834,7 @@ Every console control is a REST route first. The CLI and TUI call the same route
 | Roles and permissions: view | `conch admin permissions show` (table: permission, members, operators, fixed; the matched preset; warnings) |
 | Change cells | `conch admin permissions set <permission> [--members on\|off] [--operators on\|off]` |
 | Apply a preset | `conch admin permissions preset personal\|group [--yes]` (shows the diff and asks unless `--yes`) |
+| The setup choice (first owner card) | `conch admin permissions setup open\|restricted [--yes]` (prints what the choice says and turns off, restricted's hidden directory included, and asks unless `--yes`; `--help` lists both) |
 | What I may do | `conch whoami` prints `permissions` |
 | Server section | `conch admin join status\|set` (existing, on ADR-013 Option B), `conch admin invite …` (#994) |
 | Members section | `conch admin principal list\|role\|voice\|invite-permission\|disable\|enable\|hide\|sign-in-link`, `conch admin credential revoke …`, `revoke-all` (existing, plus #994's `voice`) |

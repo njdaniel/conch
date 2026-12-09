@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/njdaniel/conch/pkg/schema"
@@ -104,4 +106,221 @@ func recordSetupChoiceTx(ctx context.Context, tx execer, choice schema.SetupChoi
 		return ErrSetupAlreadyChosen
 	}
 	return nil
+}
+
+// The setup write (Permissions V2 B1b, issue #2675, design §4.1): the one
+// exported way to make the setup choice, for PUT /v1/permissions/setup and
+// the bootstrap commands' --members flag. chooseSetupTx is the only caller of
+// recordSetupChoiceTx, which is the only writer of the setup_choice row
+// (TestSetupChoiceHasOneWriter pins both).
+
+// ErrSetupOwnerRequired: the caller of a setup choice is not an owner as the
+// write transaction reads it (an operator, a member, an agent, a guest, a
+// disabled or hidden owner, a principal that no longer exists, or a request
+// the admin door dispatched). Nothing was written. HTTP 403 forbidden.
+var ErrSetupOwnerRequired = errors.New("store: only an owner makes the setup choice")
+
+// SetupChoiceWrite is the outcome of a setup choice.
+type SetupChoiceWrite struct {
+	// Document is the permissions document after the choice.
+	Document PermissionsDocument
+	// Changes are the cells whose value the choice changed, in catalog
+	// order, member before operator; empty when it changed none (open on a
+	// default server), which kept the revision and wrote no
+	// permissions_changed row.
+	Changes []PermissionCellChange
+	// TurnedOff are the member cells that were on and that the choice
+	// turned off, in catalog order.
+	TurnedOff []schema.Permission
+	// Clamped are the member cells the choice's preset turns on but that it
+	// left off because the operator cell is off (members never exceed
+	// operators), in catalog order. Never nil.
+	Clamped []schema.Permission
+}
+
+// setupPreset is the preset each choice applies to the member column
+// (design §4.1): open is group, today's defaults; restricted is personal.
+func setupPreset(choice schema.SetupChoice) (schema.PermissionPreset, bool) {
+	switch choice {
+	case schema.SetupChoiceOpen:
+		return schema.PresetGroup, true
+	case schema.SetupChoiceRestricted:
+		return schema.PresetPersonal, true
+	default:
+		return "", false
+	}
+}
+
+// ChooseSetup makes the setup choice req.Choice for the principal actorID
+// (PUT /v1/permissions/setup). It runs in one IMMEDIATE transaction
+// (chooseSetupTx), which re-reads actorID's owner mark and the stored choice
+// under the write lock, so a caller demoted after the route guard read it, or
+// a second call racing the first, is refused there with nothing written.
+// The revision is req.Revision's compare-and-set, as for PUT /v1/permissions.
+func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.PermissionsSetupRequestV1, now time.Time) (SetupChoiceWrite, error) {
+	if err := req.Validate(); err != nil {
+		return SetupChoiceWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: strings.TrimPrefix(err.Error(), "schema: ")}
+	}
+	now = now.Truncate(time.Millisecond)
+	revision := req.Revision
+	var out SetupChoiceWrite
+	err := s.withPrivateCallTx(ctx, func(tx execer) error {
+		var err error
+		out, err = chooseSetupTx(ctx, tx, actorID, req.Choice, &revision, now)
+		if err != nil {
+			return err
+		}
+		for _, change := range out.Changes {
+			if change.Permission == schema.PermUseVoice && !change.Granted {
+				return reconcilePrivateCalls(ctx, tx, now)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	return out, nil
+}
+
+// chooseSetupTx makes the setup choice in tx, for the principal actorID, in
+// this order (design §4.1, the security review of 2026-12-08):
+//
+//  1. the caller, re-read here: an enabled, visible human who is not a guest
+//     and is an owner now, in a context the admin door did not dispatch;
+//     else ErrSetupOwnerRequired. It does not ask change_server_settings,
+//     which an operator or an AI administrator may hold: only an owner
+//     chooses;
+//  2. the stored choice, pending, compared and set in one statement
+//     (recordSetupChoiceTx); else ErrSetupAlreadyChosen;
+//  3. the revision, when wantRevision is given: ErrPermissionsStale unless
+//     it is the current one. The bootstrap commands pass nil: they run
+//     offline, before anyone has read a revision;
+//  4. every configurable cell gets an explicit row: the member column the
+//     choice's preset, each cell clamped to the operator cell as it stands
+//     (members never exceed operators), and the operator column as it
+//     stands. A later change of a default then cannot move a server whose
+//     owner answered.
+//
+// It always appends setup_chosen (actor the owner; detail the choice,
+// chosen_by, chosen_at, the member cells turned off and those clamped), and,
+// only when a cell's value changed, moves the revision on by one and
+// appends permissions_changed and the link suspension rows, as
+// putPermissionsTx does. Any refusal returns before anything is kept: the
+// caller's transaction rolls back.
+func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.SetupChoice, wantRevision *int64, now time.Time) (SetupChoiceWrite, error) {
+	preset, ok := setupPreset(choice)
+	if !ok {
+		return SetupChoiceWrite{}, &PermissionError{Err: ErrPermissionsInvalid, Reason: fmt.Sprintf("%q is not a setup choice an owner can make", choice)}
+	}
+	// 1. The owner mark, as this transaction reads it.
+	if adminDispatched(ctx) {
+		return SetupChoiceWrite{}, ErrSetupOwnerRequired
+	}
+	p, found, err := queryPrincipal(ctx, tx, actorID)
+	if err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	if !found || p.Kind != PrincipalHuman || p.guestTarget() || p.DisabledAt != nil || p.HiddenAt != nil || !p.IsOwner() {
+		return SetupChoiceWrite{}, ErrSetupOwnerRequired
+	}
+	// 2. Pending, compared and set.
+	if err := recordSetupChoiceTx(ctx, tx, choice, actorID, now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	// 3. The revision.
+	rev, _, err := readPermissionsRevisionTx(ctx, tx)
+	if err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	if wantRevision != nil && *wantRevision != rev {
+		return SetupChoiceWrite{}, &PermissionError{Err: ErrPermissionsStale,
+			Reason: fmt.Sprintf("the document is at revision %d, not %d", rev, *wantRevision)}
+	}
+	// 4. Every configurable cell.
+	before, err := readPermissionDocTx(ctx, tx)
+	if err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	member, _ := presetCells(preset)
+	out := SetupChoiceWrite{Changes: []PermissionCellChange{}, TurnedOff: []schema.Permission{}, Clamped: []schema.Permission{}}
+	var write []PermissionCellChange
+	for _, perm := range schema.Permissions {
+		for _, r := range permissionColumns {
+			if fixed, _ := perm.Fixed(r); fixed {
+				continue
+			}
+			v := before.cell(r, perm)
+			if r == schema.PermissionRoleMember {
+				v = member[perm]
+				if v && !before.cell(schema.PermissionRoleOperator, perm) {
+					v = false
+					out.Clamped = append(out.Clamped, perm)
+				}
+				if before.cell(r, perm) && !v {
+					out.TurnedOff = append(out.TurnedOff, perm)
+				}
+			}
+			write = append(write, PermissionCellChange{Role: r, Permission: perm, Granted: v})
+			if before.cell(r, perm) != v {
+				out.Changes = append(out.Changes, PermissionCellChange{Role: r, Permission: perm, Granted: v})
+			}
+		}
+	}
+	after := before.with(write)
+	if err := checkPermissionDoc(after); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	for _, c := range write {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES (?, ?, ?, ?)
+			 ON CONFLICT (role, permission) DO UPDATE SET granted = excluded.granted, updated_at = excluded.updated_at`,
+			string(c.Role), string(c.Permission), boolInt(c.Granted), now.UnixMilli()); err != nil {
+			return SetupChoiceWrite{}, fmt.Errorf("store: write permission %s.%s: %w", c.Role, c.Permission, err)
+		}
+	}
+	actor := principalActor(actorID)
+	if err := appendAuditEventTx(ctx, tx, actor, schema.AuditActionSetupChosen, "server",
+		setupChosenDetail(choice, actor, now, out.TurnedOff, out.Clamped), now); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	if len(out.Changes) > 0 {
+		detail := []string{"revision=" + strconv.FormatInt(rev+1, 10), "preset=" + string(preset), "setup=" + string(choice)}
+		for _, c := range out.Changes {
+			detail = append(detail, fmt.Sprintf("%s.%s=%t->%t", c.Role, c.Permission, !c.Granted, c.Granted))
+		}
+		if err := writePermissionsRevisionTx(ctx, tx, rev+1, now); err != nil {
+			return SetupChoiceWrite{}, err
+		}
+		if err := appendAuditEventTx(ctx, tx, actor, AuditPermissionsChanged, "server", strings.Join(detail, ";"), now); err != nil {
+			return SetupChoiceWrite{}, err
+		}
+		if err := auditLinkSuspensionsTx(ctx, tx, before, after, now); err != nil {
+			return SetupChoiceWrite{}, err
+		}
+	}
+	if out.Document, err = permissionsDocumentTx(ctx, tx); err != nil {
+		return SetupChoiceWrite{}, err
+	}
+	return out, nil
+}
+
+// setupChosenDetail is the setup_chosen audit detail:
+// choice=<c>;chosen_by=<actor>;chosen_at=<unix ms>;off=<cells>;clamped=<cells>,
+// each list member.<permission> joined by "," and empty when there is none.
+func setupChosenDetail(choice schema.SetupChoice, actor string, at time.Time, off, clamped []schema.Permission) string {
+	cells := func(perms []schema.Permission) string {
+		out := make([]string, 0, len(perms))
+		for _, p := range perms {
+			out = append(out, string(schema.PermissionRoleMember)+"."+string(p))
+		}
+		return strings.Join(out, ",")
+	}
+	return strings.Join([]string{
+		"choice=" + string(choice),
+		"chosen_by=" + actor,
+		"chosen_at=" + strconv.FormatInt(at.UnixMilli(), 10),
+		"off=" + cells(off),
+		"clamped=" + cells(clamped),
+	}, ";")
 }
