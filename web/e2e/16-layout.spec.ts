@@ -11,7 +11,7 @@ import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
+import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
 import { runV1 } from '../src/schema/run';
 import { attach, openSession, post } from './api';
 import { call, ok, type World } from './world';
@@ -1287,6 +1287,42 @@ test('P1980 under the desktop app\'s strip the "Checking your sign-in" card is a
   const form = await boxOf(card, 'the sign-in form');
   expect(Math.abs(checking.width - form.width), `the checking card is ${String(checking.width)} px wide, the form ${String(form.width)} px`).toBeLessThanOrEqual(1);
 });
+
+// The password refusal belongs with the form, with room between it and the
+// invite-only line, at all three sizes from the sign-in UI audit (#2714).
+for (const [size, options] of [
+  ['1440×900 browser', { viewport: { width: 1440, height: 900 } }],
+  phoneSizes[2],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
+] as const) {
+  test(`P2714 a password refusal is spaced from the invite-only line at ${size}`, async ({ meet, world }) => {
+    const { page } = await meet(options);
+    await page.goto(world.appUrl);
+    const inviteOnly = page.getByText('This server is invite-only.');
+    await expect(inviteOnly).toBeVisible();
+    if (size === '1215×900 desktop layout') await drawDesktopStrip(page);
+    const signInForm = page.getByRole('region', { name: 'Sign in' });
+    const nameLabel = signInForm.getByText('Name', { exact: true });
+    const operator = page.getByText('Operator or script?');
+    const operatorOffset = async () => (await boxOf(operator, 'the operator disclosure')).y - (await boxOf(inviteOnly, 'the invite-only line')).y;
+    const initialOperatorOffset = await operatorOffset();
+
+    await signInWithPassword(page, `nobody-p2714-${String(options.viewport.width)}`, 'not the password of anyone at all');
+    const error = signInForm.getByRole('alert');
+    await expect(error).toHaveText('The name or password is not right.');
+
+    const invitation = await boxOf(inviteOnly, 'the invite-only line');
+    const refusal = await boxOf(error, 'the password refusal');
+    const name = await boxOf(nameLabel, 'the name label');
+    expect(refusal.y - (invitation.y + invitation.height), 'gap above the password refusal').toBeGreaterThanOrEqual(8);
+    expect(name.y - (refusal.y + refusal.height), 'gap below the password refusal').toBeGreaterThanOrEqual(8);
+    expect(Math.abs(await operatorOffset() - initialOperatorOffset), 'disclosure movement after the refusal').toBeLessThanOrEqual(1);
+
+    await operator.click();
+    await expect(error).toHaveCount(0);
+    expect(Math.abs(await operatorOffset() - initialOperatorOffset), 'disclosure movement after opening it').toBeLessThanOrEqual(1);
+  });
+}
 
 // A tall solid PNG, drawn in the page: an image attachment as the image-heavy
 // chats of issue #2133 have them.

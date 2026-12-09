@@ -4897,6 +4897,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 
 /* The front door and the sign-in page's three ways in (issue #713): each its
    own part of the card, the advanced credential last. */
+.signin > .notice:empty {
+  min-height: 0;
+}
+
 .signin section {
   margin-top: var(--s5);
 }
@@ -4904,6 +4908,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .signin h2 {
   margin: 0 0 var(--s2);
   font-size: 1.1rem;
+}
+
+.signin .password-error {
+  margin-bottom: var(--s3);
 }
 
 .signin .operator-signin {

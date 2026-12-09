@@ -746,6 +746,76 @@ describe('sign-in', () => {
     expect(document.activeElement).toBe(password);
   });
 
+  it('keeps credential focus when a password refusal arrives after opening the operator disclosure', async () => {
+    let finishCheck: () => void = () => {
+      throw new Error('sign-in request did not start');
+    };
+    const pending = new Promise<void>((resolve) => {
+      finishCheck = resolve;
+    });
+    serve({ ...asMember, '/v1/login': async () => {
+      await pending;
+      return json({ code: 'auth_failed', message: 'refused' }, 401);
+    } });
+    render(<App origin={origin} />);
+    const signIn = within(screen.getByRole('region', { name: 'Sign in' }));
+    const password = signIn.getByLabelText<HTMLInputElement>('Password');
+    const refusal = 'The name or password is not right.';
+
+    fireEvent.change(signIn.getByLabelText('Name'), { target: { value: member.name } });
+    fireEvent.change(password, { target: { value: 'wrong-password' } });
+    fireEvent.click(signIn.getByRole('button', { name: 'Sign in' }));
+    expect(signIn.getByRole('button', { name: 'Checking…' })).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Operator or script?'));
+    const credential = screen.getByLabelText('Credential');
+    credential.focus();
+    expect(document.activeElement).toBe(credential);
+    finishCheck();
+    await signIn.findByRole('button', { name: 'Sign in' });
+
+    expect(document.activeElement).toBe(credential);
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(password.hasAttribute('aria-describedby')).toBe(false);
+    expect(password.value).toBe('');
+
+    fireEvent.change(password, { target: { value: 'still-wrong' } });
+    fireEvent.click(signIn.getByRole('button', { name: 'Sign in' }));
+    expect((await signIn.findByRole('alert')).textContent).toBe(refusal);
+    expect(document.activeElement).toBe(password);
+  });
+
+  it('shows the retry wait without moving focus when password sign-in is rate-limited after opening the operator disclosure', async () => {
+    let answer: (response: Response) => void = () => {
+      throw new Error('sign-in request did not start');
+    };
+    const login = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    serve({ ...asMember, '/v1/login': () => login });
+    render(<App origin={origin} />);
+    const signIn = within(screen.getByRole('region', { name: 'Sign in' }));
+    const password = signIn.getByLabelText<HTMLInputElement>('Password');
+
+    fireEvent.change(signIn.getByLabelText('Name'), { target: { value: member.name } });
+    fireEvent.change(password, { target: { value: 'password-canary' } });
+    fireEvent.click(signIn.getByRole('button', { name: 'Sign in' }));
+    expect(signIn.getByRole('button', { name: 'Checking…' })).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Operator or script?'));
+    const credential = screen.getByLabelText('Credential');
+    credential.focus();
+    expect(document.activeElement).toBe(credential);
+    answer(Response.json({ code: 'rate_limited', message: 'slow down' }, { status: 429, headers: { 'Retry-After': '30' } }));
+    await signIn.findByRole('button', { name: 'Sign in' });
+
+    const alert = signIn.getByRole('alert');
+    expect(alert.textContent).toBe('Too many tries. Try again in 30 seconds.');
+    expect(password.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(password.value).toBe('');
+    expect(document.activeElement).toBe(credential);
+  });
+
   it('signs a member in to the lobby, stores the token to last (issue #439) and keeps it out of the DOM', async () => {
     serve(asMember);
     const { container } = render(<App origin={origin} />);
