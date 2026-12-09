@@ -720,15 +720,40 @@ describe('browser permission and cleanup', () => {
   });
 
   it('shows denied and unsupported fallbacks in settings', () => {
-    const view = render(<NotificationSettings policy="mentions" native={false} permission="denied" supported={true} onPolicy={() => undefined} onEnable={() => undefined} />);
+    FakeNotification.permission = 'denied';
+    const view = render(<NotificationSettings policy="mentions" native={false} permission={Notification.permission} supported={true} onPolicy={() => undefined} onEnable={() => undefined} />);
     expect(screen.getByLabelText('Message notifications')).toHaveProperty('value', 'mentions');
     expect(screen.getByRole('group', { name: 'Sounds' })).toBeDefined();
     expect(screen.getByLabelText('Message sound')).toBeDefined();
     expect(screen.getByLabelText('Sound volume')).toBeDefined();
     expect(screen.getByText(/Browser permission is denied/).textContent).toContain('Alerts stay here');
+    expect(screen.getByText(/you can allow it in your browser settings/)).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Enable browser notifications' })).toBeNull();
     view.unmount();
     render(<NotificationSettings policy="off" native={false} permission="unsupported" supported={false} onPolicy={() => undefined} onEnable={() => undefined} />);
     expect(screen.getByText(/Browser notifications are not supported/).textContent).toContain('Alerts stay here');
+  });
+
+  it('offers to enable browser notifications and removes the button after permission is granted', async () => {
+    function Settings() {
+      const notifications = useNotifications({ ...props(), loaded: false });
+      return (
+        <NotificationSettings
+          policy={notifications.policy}
+          native={notifications.native}
+          permission={notifications.browserPermission}
+          supported={notifications.browserSupported}
+          onPolicy={notifications.setPolicy}
+          onEnable={() => { void notifications.enableNative(); }}
+        />
+      );
+    }
+
+    render(<Settings />);
+    fireEvent.click(screen.getByRole('button', { name: 'Enable browser notifications' }));
+    expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1);
+    expect(await screen.findByText(/Browser notifications are on/)).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Enable browser notifications' })).toBeNull();
   });
 
   it('calls them desktop notifications in the desktop build', () => {
