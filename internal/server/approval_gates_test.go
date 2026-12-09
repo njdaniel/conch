@@ -1,0 +1,319 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/njdaniel/conch/internal/server/store"
+	"github.com/njdaniel/conch/pkg/schema"
+)
+
+// TestAdminActionDecisionPermission pins the admin_actions gate's resolver
+// (issue #2672): every catalog action resolves to its entry's
+// operatorPermission, which for the account-recovery actions is
+// act_as_members and not the manage_members the agent holds; an action
+// outside the catalog resolves to nothing, which the store refuses.
+func TestAdminActionDecisionPermission(t *testing.T) {
+	for _, e := range adminCatalog {
+		t.Run(string(e.action), func(t *testing.T) {
+			got, ok := adminActionDecisionPermission(string(e.action))
+			if !ok || got != e.operatorPermission() || !got.Valid() {
+				t.Errorf("resolves to %q, %v; want %q, true", got, ok, e.operatorPermission())
+			}
+		})
+	}
+	for _, a := range []schema.AdminAction{schema.AdminActionListRecoveryRequests, schema.AdminActionIssueRecoveryResetLink} {
+		if got, _ := adminActionDecisionPermission(string(a)); got != schema.PermActAsMembers {
+			t.Errorf("%s resolves to %q, want %q (its decision permission, not the agent's)", a, got, schema.PermActAsMembers)
+		}
+	}
+	if got, ok := adminActionDecisionPermission("no_such_action"); ok || got != "" {
+		t.Errorf("an unknown action resolves to %q, %v; want nothing", got, ok)
+	}
+}
+
+// gateRow is one row of TestGatedApprovalSelfDecisionRefused: a kind of
+// gated approval, the gate table that links it, the permission its decider
+// needs, the permissions that take that one from operators (dependents
+// first), and how to raise one.
+type gateRow struct {
+	name  string
+	table string
+	perm  schema.Permission
+	cut   []schema.Permission
+	raise func(t *testing.T, d *doorFixture) int64
+}
+
+var gateRows = []gateRow{
+	{
+		name: "admin_actions disable_member", table: "admin_actions", perm: schema.PermManageMembers,
+		cut: []schema.Permission{schema.PermActAsMembers, schema.PermManageMembers},
+		raise: func(t *testing.T, d *doorFixture) int64 {
+			return d.submitGated(t, submitBody(schema.AdminActionDisableMember, principalTarget(d.alice.ID), "", "off-boarding"))
+		},
+	},
+	{
+		// The account-recovery row (§3.9): its decision permission differs
+		// from the agent's, so a resolver returning a fixed permission, or
+		// the agent's, fails here. The decider without it still holds
+		// manage_members.
+		name: "admin_actions list_recovery_requests", table: "admin_actions", perm: schema.PermActAsMembers,
+		cut: []schema.Permission{schema.PermActAsMembers},
+		raise: func(t *testing.T, d *doorFixture) int64 {
+			return d.submitGated(t, submitBody(schema.AdminActionListRecoveryRequests, nil, "", "check the queue"))
+		},
+	},
+}
+
+// TestGatedApprovalSelfDecisionRefused is the behavioural test of §3.9,
+// table-driven over every registered gate: the requester as decider gets
+// ErrSelfDecision, a decider without the gate's permission gets
+// ErrDecisionNeedsPermission, an act-as credential from a lesser issuer gets
+// ErrActAsDecision, and an owner succeeds (as requester too: an owner is
+// exempt). A gate in the registry without a row here fails the test.
+//
+// Today the door only lets its agent request a gated action, and agents
+// never decide, so the requester arm rewrites the stored requester to a
+// human: the rule must hold for the human-requested kinds v2 adds.
+func TestGatedApprovalSelfDecisionRefused(t *testing.T) {
+	for _, table := range store.ApprovalGateTables() {
+		if !slices.ContainsFunc(gateRows, func(r gateRow) bool { return r.table == table }) {
+			t.Errorf("registered approval gate %s has no row in TestGatedApprovalSelfDecisionRefused", table)
+		}
+	}
+	ctx := context.Background()
+	type arm struct {
+		name string
+		run  func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error
+		want error // nil: resolves
+	}
+	arms := []arm{
+		{name: "the requester", want: store.ErrSelfDecision, run: func(t *testing.T, d *doorFixture, _ gateRow, rita store.Principal, id int64) error {
+			d.setRequester(t, id, rita.ID)
+			_, _, err := d.srv.store.CastMemberDecision(ctx, id, rita.ID, "run", "mine")
+			return err
+		}},
+		{name: "a decider without the permission", want: store.ErrDecisionNeedsPermission, run: func(t *testing.T, d *doorFixture, row gateRow, rita store.Principal, id int64) error {
+			d.cutFromOperators(t, row.cut...)
+			if held, err := d.srv.store.Permitted(ctx, rita.ID, row.perm); err != nil || held {
+				t.Fatalf("rita holds %s = %v, %v after the cut; want not", row.perm, held, err)
+			}
+			_, _, err := d.srv.store.CastMemberDecision(ctx, id, rita.ID, "run", "x")
+			return err
+		}},
+		{name: "an act-as credential from a lesser issuer", want: store.ErrActAsDecision, run: func(t *testing.T, d *doorFixture, _ gateRow, rita store.Principal, id int64) error {
+			quinn := d.operator(t, "quinn")
+			cred, _, err := d.srv.store.CreateCredential(ctx, fmt.Sprintf("principal:%d", quinn.ID), rita.ID, "made by quinn", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := d.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", d.root.ID), d.root.ID, quinn.ID, store.RoleMember, nil); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = d.srv.store.CastMemberDecision(store.WithDecidingCredential(ctx, cred.ID, time.Now), id, rita.ID, "run", "x")
+			return err
+		}},
+		{name: "an owner", run: func(t *testing.T, d *doorFixture, _ gateRow, _ store.Principal, id int64) error {
+			_, res, err := d.srv.store.CastMemberDecision(ctx, id, d.root.ID, "run", "x")
+			if err == nil && res == nil {
+				t.Fatal("the owner's decision did not resolve")
+			}
+			return err
+		}},
+		{name: "an owner who is the requester", run: func(t *testing.T, d *doorFixture, _ gateRow, _ store.Principal, id int64) error {
+			d.setRequester(t, id, d.root.ID)
+			_, res, err := d.srv.store.CastMemberDecision(ctx, id, d.root.ID, "run", "x")
+			if err == nil && res == nil {
+				t.Fatal("the owner's decision did not resolve")
+			}
+			return err
+		}},
+	}
+	for _, row := range gateRows {
+		for _, a := range arms {
+			t.Run(row.name+"/"+a.name, func(t *testing.T) {
+				d := newDoorFixture(t, schema.PermManageMembers)
+				rita := d.operator(t, "rita")
+				yes := true
+				if _, err := d.srv.store.PutChannelMember(ctx, "system", d.approvalCh.ID, rita.ID, 0, &yes); err != nil {
+					t.Fatal(err)
+				}
+				id := row.raise(t, d)
+				err := a.run(t, d, row, rita, id)
+				if a.want == nil {
+					if err != nil {
+						t.Fatalf("err = %v, want resolved", err)
+					}
+					return
+				}
+				if !errors.Is(err, a.want) {
+					t.Fatalf("err = %v, want %v", err, a.want)
+				}
+				if got, err := d.srv.store.ApprovalByID(ctx, id); err != nil || got.State != schema.ApprovalStatePending {
+					t.Errorf("after the refusal, approval = %+v, %v; want pending", got, err)
+				}
+			})
+		}
+	}
+}
+
+// operator creates an operator named name.
+func (d *doorFixture) operator(t *testing.T, name string) store.Principal {
+	t.Helper()
+	ctx := context.Background()
+	p, err := d.srv.store.CreatePrincipal(ctx, store.PrincipalHuman, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.srv.store.SetRole(ctx, fmt.Sprintf("principal:%d", d.root.ID), d.root.ID, p.ID, store.RoleOperator, nil); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// setRequester rewrites approval id's stored requester.
+func (d *doorFixture) setRequester(t *testing.T, id, requester int64) {
+	t.Helper()
+	if _, err := d.db.ExecContext(context.Background(), "UPDATE approvals SET requester_id = ? WHERE id = ?", requester, id); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// cutFromOperators takes perms from the operator role, as the owner.
+func (d *doorFixture) cutFromOperators(t *testing.T, perms ...schema.Permission) {
+	t.Helper()
+	ctx := context.Background()
+	doc, err := d.srv.store.Permissions(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := schema.PutPermissionsRequestV1{Revision: doc.Revision}
+	for _, p := range perms {
+		req.Changes = append(req.Changes, schema.PermissionChangeV1{Permission: p, Role: schema.PermissionRoleOperator, Granted: false})
+	}
+	if _, err := d.srv.store.PutPermissions(ctx, fmt.Sprintf("principal:%d", d.root.ID), d.root.ID, req, time.Now()); err != nil {
+		t.Fatalf("cut %v from operators: %v", perms, err)
+	}
+}
+
+// TestGatedApprovalRegistryFullChain is the rule 3 chain for issue #2672:
+// request -> notify -> resolve -> audit, with the decision permission found
+// through the gate registry's admin_actions entry.
+//
+// The agent submits the account-recovery action list_recovery_requests, an
+// approval is raised and notified. Operators keep manage_members (the
+// agent's permission) but lose act_as_members (the action's decision
+// permission, operatorPermission), so operator rita is refused: the registry
+// resolved the gate to the catalog's decision permission. The requester arm
+// is refused as a self-decision, and the requesting agent cannot decide at
+// all. The owner resolves it, the agent runs it once, and the trail shows
+// only the owner's counted decision. Then the second line: a table created
+// on the live database after start links a second approval, and the owner's
+// decision on it is refused and audited as approval_gate_unregistered.
+func TestGatedApprovalRegistryFullChain(t *testing.T) {
+	ctx := context.Background()
+	d := newDoorFixture(t, schema.PermManageMembers)
+	rita := d.operator(t, "rita")
+	_, ritaTok := mustCredential(t, d.authFixture, rita.ID, nil)
+	yes := true
+	if _, err := d.srv.store.PutChannelMember(ctx, "system", d.approvalCh.ID, rita.ID, 0, &yes); err != nil {
+		t.Fatal(err)
+	}
+	d.cutFromOperators(t, schema.PermActAsMembers)
+	if held, err := d.srv.store.Permitted(ctx, rita.ID, schema.PermManageMembers); err != nil || !held {
+		t.Fatalf("rita holds manage_members = %v, %v; want held", held, err)
+	}
+	if result, err := d.srv.store.RecordRecoveryRequest(ctx, d.alice.Name, "192.0.2.8", d.srv.now()); err != nil || result != store.RecoveryRequestQueued {
+		t.Fatalf("seed recovery request = %v, %v", result, err)
+	}
+
+	// Request and notify.
+	id := d.submitGated(t, submitBody(schema.AdminActionListRecoveryRequests, nil, "", "check the queue"))
+	d.waitNtfy(t, 1, "approval request")
+	decide := fmt.Sprintf("/v1/approvals/%d/decisions", id)
+	approve := `{"option_id":"run","reason":"ok"}`
+
+	// rita holds the agent's manage_members but not the action's decision
+	// permission act_as_members: refused.
+	rec := d.do(t, "POST", decide, ritaTok, approve)
+	assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
+	if !strings.Contains(rec.Body.String(), "holds its permission") {
+		t.Errorf("rita's refusal = %s; want the missing-permission refusal", rec.Body)
+	}
+	// The requester arm: with rita as the stored requester she is refused as
+	// a self-decision, before her permission is read.
+	d.setRequester(t, id, rita.ID)
+	rec = d.do(t, "POST", decide, ritaTok, approve)
+	assertErrorBody(t, rec, http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
+	if !strings.Contains(rec.Body.String(), "you requested this approval") {
+		t.Errorf("rita's decision as requester = %s; want the self-decision refusal", rec.Body)
+	}
+	d.setRequester(t, id, d.agent.ID)
+	// The requesting agent decides nothing.
+	if rec := d.do(t, "POST", decide, d.agentTok, approve); rec.Code != http.StatusForbidden {
+		t.Fatalf("the agent's decision = %d %s; want 403", rec.Code, rec.Body)
+	}
+	if a, err := d.srv.store.ApprovalByID(ctx, id); err != nil || a.State != schema.ApprovalStatePending {
+		t.Fatalf("after the refused decisions, approval = %+v, %v; want pending", a, err)
+	}
+
+	// Resolve: the owner decides; quorum 1 resolves.
+	d.decide(t, id, "run")
+	d.waitNtfy(t, 2, "approval resolution")
+	if rec := d.run(t, id, d.agentTok); rec.Code != http.StatusOK {
+		t.Fatalf("run = %d %s", rec.Code, rec.Body)
+	}
+
+	// Audit: created -> the owner's counted decision -> resolved; the
+	// refused attempts wrote no decision and no unregistered-gate row.
+	var chain []string
+	for _, e := range d.audit(t) {
+		if e.Subject != fmt.Sprintf("approval:%d", id) {
+			continue
+		}
+		switch e.Action {
+		case store.AuditApprovalCreated, store.AuditDecisionCast, store.AuditApprovalResolved, store.AuditApprovalGateUnregistered:
+			chain = append(chain, e.Action+" "+e.Actor)
+		}
+	}
+	want := []string{
+		store.AuditApprovalCreated + " " + fmt.Sprintf("principal:%d", d.agent.ID),
+		store.AuditDecisionCast + " " + fmt.Sprintf("principal:%d", d.root.ID),
+		store.AuditApprovalResolved + " system",
+	}
+	if strings.Join(chain, "|") != strings.Join(want, "|") {
+		t.Errorf("audit chain = %q, want %q", chain, want)
+	}
+
+	// The second line: a table created after start (the startup check never
+	// saw it) links a second approval; the owner's decision is refused and
+	// audited once, naming the table.
+	second := d.submitGated(t, submitBody(schema.AdminActionListRecoveryRequests, nil, "", "again"))
+	d.waitNtfy(t, 3, "second approval request")
+	if _, err := d.db.ExecContext(ctx, `CREATE TABLE rogue_requests (id INTEGER PRIMARY KEY, request INTEGER REFERENCES approvals (id))`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.db.ExecContext(ctx, `INSERT INTO rogue_requests (request) VALUES (?)`, second); err != nil {
+		t.Fatal(err)
+	}
+	assertErrorBody(t, d.do(t, "POST", fmt.Sprintf("/v1/approvals/%d/decisions", second), d.rootTok, approve), http.StatusForbidden, schema.ErrorCodeDecisionNotPermitted)
+	if a, err := d.srv.store.ApprovalByID(ctx, second); err != nil || a.State != schema.ApprovalStatePending {
+		t.Fatalf("after the unregistered-gate refusal, approval = %+v, %v; want pending", a, err)
+	}
+	var rows []string
+	for _, e := range d.audit(t) {
+		if e.Action == store.AuditApprovalGateUnregistered {
+			rows = append(rows, e.Actor+" "+e.Subject+" "+e.Detail)
+		}
+	}
+	wantRows := []string{fmt.Sprintf("principal:%d approval:%d table=rogue_requests column=request", d.root.ID, second)}
+	if !slices.Equal(rows, wantRows) {
+		t.Errorf("%s rows = %q, want %q", store.AuditApprovalGateUnregistered, rows, wantRows)
+	}
+}
