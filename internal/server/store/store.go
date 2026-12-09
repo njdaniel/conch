@@ -1454,6 +1454,11 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 )`,
 		`CREATE INDEX messages_by_author ON messages (author_id, channel_id)`,
 	}},
+	// 69 (setupChoiceMigration): the setup choice and the freeze of existing
+	// servers (Permissions V2 B1, issue #2674, docs/design/permissions-v2/
+	// 03-design.md §4.2). The table, the literal snapshot and the Go step
+	// (freezePermissions) are in setup_choice_migration.go.
+	{name: "setup_choice", stmts: setupChoiceTableStatements, step: freezePermissions},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1556,7 +1561,9 @@ func (s *Store) announceRunsEnded(runs []EndedRun) {
 // Open opens (creating if necessary) the database at path, enables WAL mode
 // and foreign-key enforcement on every connection, and applies any pending
 // migrations. Migrations are idempotent: reopening an up-to-date database is
-// a no-op. Then it turns off any joining setting that admits guests
+// a no-op. It refuses a schema in which a table refers to approvals outside
+// the approval gate registry (CheckApprovalGateCoverage, issue #2672). Then
+// it turns off any joining setting that admits guests
 // (NormalizeGuestSettings, issue #1005).
 func Open(ctx context.Context, path string) (*Store, error) {
 	// The database holds the hashes of every bearer credential and hook
@@ -1585,6 +1592,12 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
 	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	// The approval gate self-check (issue #2672): refuse to start while any
+	// table refers to approvals outside the gate registry and its allowlist.
+	if err := s.CheckApprovalGateCoverage(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

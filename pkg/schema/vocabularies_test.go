@@ -237,6 +237,7 @@ var validators = map[string]func(string) bool{
 	"PermissionRole":     validOf[PermissionRole](),
 	"PermissionPreset":   validOf[PermissionPreset](),
 	"PermissionsWarning": validOf[PermissionsWarning](),
+	"SetupChoice":        validOf[SetupChoice](),
 	"IssuedKind":         validOf[IssuedKind](),
 
 	// Preview as member (issue #1007).

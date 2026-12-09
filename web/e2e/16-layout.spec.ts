@@ -68,6 +68,18 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
   }
 });
 
+async function buildPlayerFixture(): Promise<string> {
+  const web = resolve(import.meta.dirname, '..');
+  const bundle = await build({
+    root: web,
+    logLevel: 'silent',
+    build: { write: false, rolldownOptions: { input: resolve(web, 'e2e/watching-layout.tsx') } },
+  });
+  if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one layout fixture bundle');
+  if (bundle.output.length !== 1) throw new Error('Expected one layout fixture script');
+  return bundle.output[0].code;
+}
+
 // Issue #2608: the real call and player, with fixed incoming stats and track
 // state, use the shipped stylesheet without LiveKit or a system PiP window.
 // Linux resolves system-ui differently across hosts, so exercise both the
@@ -77,15 +89,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
 
   test.beforeAll(async () => {
-    const web = resolve(import.meta.dirname, '..');
-    const bundle = await build({
-      root: web,
-      logLevel: 'silent',
-      build: { write: false, rolldownOptions: { input: resolve(web, 'e2e/watching-layout.tsx') } },
-    });
-    if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one layout fixture bundle');
-    if (bundle.output.length !== 1) throw new Error('Expected one layout fixture script');
-    playerScript = bundle.output[0].code;
+    playerScript = await buildPlayerFixture();
   });
 
   const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false, people = 0) => {
@@ -364,6 +368,50 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       await expect(readout).toHaveText('3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost');
     });
   }
+});
+
+test('P2683 under the desktop app’s strip a stream preview leaves Watch and chat fully visible', async ({ meet, world }) => {
+  const { page } = await meet({ viewport: { width: 1215, height: 900 } });
+  const playerScript = await buildPlayerFixture();
+  await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
+  await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
+    const response = await route.fetch();
+    const css = await response.text();
+    // Give the stage and conversation the limited room left by a tall voice dock.
+    await route.fulfill({ response, body: `${css}\n.desktop-preview-fixture > .areas { height: 400px; }` });
+  });
+  const url = new URL(world.appUrl);
+  url.searchParams.set('layout', 'desktop-preview');
+  await page.goto(url.toString());
+  const stage = page.locator('.stage');
+  const call = stage.getByRole('region', { name: 'Video call' });
+  const watch = call.getByRole('button', { name: 'Watch stream', exact: true });
+  await expect(call.getByLabel("Preview of alice's screen")).toBeVisible();
+  await drawDesktopStrip(page);
+
+  // Check before clicking, which could scroll a clipped control into view.
+  await expect(watch).toBeInViewport({ ratio: 1 });
+  const button = await boxOf(watch, 'Watch stream');
+  const stageBox = await boxOf(stage, 'the stage');
+  expect(button.height).toBeGreaterThanOrEqual(44);
+  expect(button.x).toBeGreaterThanOrEqual(stageBox.x);
+  expect(button.y).toBeGreaterThanOrEqual(stageBox.y);
+  expect(button.x + button.width).toBeLessThanOrEqual(stageBox.x + stageBox.width);
+  expect(button.y + button.height).toBeLessThanOrEqual(stageBox.y + stageBox.height);
+  for (const [name, area] of [['stage', stage], ['call view', call]] as const) {
+    const overflow = await area.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(overflow, `the ${name} has no vertical overflow`).toBe(0);
+  }
+
+  const first = messages(page).getByText('The first channel message.');
+  await expect(first).toBeInViewport({ ratio: 1 });
+  const firstBox = await boxOf(first, 'the first channel message');
+  const header = await boxOf(page.locator('.conv-head'), 'the channel header');
+  expect(header.y).toBeGreaterThanOrEqual(stageBox.y + stageBox.height);
+  expect(firstBox.y).toBeGreaterThanOrEqual(header.y + header.height);
+
+  await watch.click();
+  await expect(stage.getByRole('region', { name: 'Shared screen' })).toBeVisible();
 });
 
 async function must(world: World, token: string, method: 'POST' | 'PUT', path: string, body?: unknown): Promise<unknown> {
