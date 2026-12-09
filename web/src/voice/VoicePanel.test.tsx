@@ -14,7 +14,7 @@ import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from '.
 import { ShareQualityMenu, autoNote, sourceSixtyNote } from './ShareQualityMenu';
 import { resetSharePreview, SelfShareView } from './ShareView';
 import { useState } from 'react';
-import { MicTestShown, VoiceLive, VoiceSheet, VoiceStrip } from '../phone';
+import { MicTestShown, VoicePhase, VoiceSheet, VoiceStrip } from '../phone';
 import { StageHost } from '../stage';
 import type { Snapshot, VoiceControl } from './useVoice';
 import { followsNote, hearLabel, meterNote, meterStripNote, missingNote, noOtherOutputs, noOutputChoice, processingLabel, processingOffNote, processingUseNote, reportedNote, stoppedFor, thresholdHint, Roster, VoicePanel } from './VoicePanel';
@@ -2525,30 +2525,25 @@ describe('the strip while joined and voice is unreachable', () => {
 
 describe('what the strip reports to the phone layout (issue #929)', () => {
   const mount = (phase: Phase, shown = true) => {
-    const seen: boolean[] = [];
-    render(
-      <VoiceLive.Provider
-        value={(live) => {
-          seen.push(live);
-        }}
-      >
+    const report = vi.fn<(phase: Phase) => void>();
+    const tree = (current: Phase) => (
+      <VoicePhase.Provider value={report}>
         <MicTestShown.Provider value={shown}>
-          <VoicePanel voice={control(inVoice(phase, 'general'), [], { kind: 'presence', presence })} viewer={7} people={new Map()} viewed="general" onOpen={() => undefined} />
+          <VoicePanel voice={control(inVoice(current, 'general'), [], { kind: 'presence', presence })} viewer={7} people={new Map()} viewed="general" onOpen={() => undefined} />
         </MicTestShown.Provider>
-      </VoiceLive.Provider>,
+      </VoicePhase.Provider>
     );
-    return seen;
+    const view = render(tree(phase));
+    return { report, redraw: (current: Phase) => { view.rerender(tree(current)); }, unmount: view.unmount };
   };
 
-  it.each([
-    ['connecting', true],
-    ['connected', true],
-    ['reconnecting', true],
-    ['unavailable', true],
-    ['idle', false],
-    ['stopped', false],
-  ] as const)('%s is reported as in voice: %s', (phase, live) => {
-    expect(mount(phase).at(-1)).toBe(live);
+  it('reports each phase through a retry and clears the report on unmount (issue #2704)', () => {
+    const { report, redraw, unmount } = mount('connecting');
+    for (const phase of ['connected', 'reconnecting', 'unavailable', 'connected', 'stopped'] as const) {
+      redraw(phase);
+    }
+    unmount();
+    expect(report.mock.calls.flat()).toEqual(['connecting', 'connected', 'reconnecting', 'unavailable', 'connected', 'stopped', 'idle']);
   });
 
   it('draws the microphone test only where the layout shows it: the phone layout hides it outside the Voice view, which ends a running test', () => {

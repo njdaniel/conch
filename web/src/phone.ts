@@ -1,11 +1,46 @@
 import { createContext, useEffect, useState } from 'react';
+import type { NativeVoiceView } from './platform/desktop/bridge';
+import type { Phase } from './voice/connection';
 
-// How the voice section tells the lobby whether this page is in voice (joined,
-// connecting or reconnecting): the lobby marks its Voice button with it and,
-// on a phone, shows the compact strip under Chat and Channels only then. Only
-// a report of what the section already knows; the lobby never starts or stops
-// anything with it.
-export const VoiceLive = createContext<(live: boolean) => void>(() => undefined);
+// The browser voice section reports its phase so the lobby can label voice
+// and decide when to show the compact strip under Chat and Channels.
+export const VoicePhase = createContext<(phase: Phase) => void>(() => undefined);
+
+export const voicePhaseLabel: Readonly<Record<Phase, string>> = {
+  idle: 'Not in voice',
+  connecting: 'Connecting',
+  connected: 'Connected',
+  reconnecting: 'Reconnecting',
+  unavailable: 'Voice unavailable',
+  stopped: 'Voice stopped',
+};
+
+export function voiceStripLabel(phase: Phase): string {
+  return phase === 'connected' ? 'In voice' : voicePhaseLabel[phase];
+}
+
+export function phoneVoiceLabel(phase: Phase): string {
+  if (phase === 'connecting') return 'Voice connecting';
+  if (phase === 'reconnecting') return 'Voice reconnecting';
+  return voiceStripLabel(phase);
+}
+
+export function nativePhoneVoiceLabel(view: NativeVoiceView): string {
+  const phase = view.status === 'running' ? view.helper?.phase ?? 'starting' : view.status;
+  switch (phase) {
+    case 'starting':
+      return phoneVoiceLabel('connecting');
+    case 'stopping':
+      return 'Leaving voice';
+    case 'failed':
+    case 'lost':
+      return phoneVoiceLabel('unavailable');
+    case 'ended':
+      return phoneVoiceLabel('stopped');
+    default:
+      return phoneVoiceLabel(phase);
+  }
+}
 
 // Whether the voice section draws the private microphone test. On a phone the
 // section is hidden outside the Voice view (and the strip only while in voice),

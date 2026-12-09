@@ -6,7 +6,7 @@ import * as api from '../api';
 import { BlocksProvider } from '../blocks';
 import { windowOf } from '../fakewindow';
 import { Lobby } from '../Lobby';
-import { VoiceLive, VoiceSheet } from '../phone';
+import { VoicePhase, VoiceSheet } from '../phone';
 import type { DMPreferencesV1, DMReadStateV1, ListDMMessagesResponseV1 } from '../schema/generated';
 import { ProfileCard } from '../ProfileCard';
 import { initialChannels } from '../state/channels';
@@ -545,8 +545,8 @@ describe('in the lobby', () => {
     return <p>{name}</p>;
   }
   function ActiveVoice() {
-    const report = useContext(VoiceLive);
-    useEffect(() => { report(true); }, [report]);
+    const report = useContext(VoicePhase);
+    useEffect(() => { report('connected'); }, [report]);
     return <Probe name="voice" />;
   }
   function lobby(api: DmApi, panel: React.ReactNode = <p>Nobody</p>, voice: React.ReactNode = <ActiveVoice />) {
@@ -633,9 +633,10 @@ describe('in the lobby', () => {
     const onUnauthorized = vi.fn();
     function Voice() {
       const voice = useVoice({ channel: 'general', signedIn: true, voiceAllowed: true, reachable: true, onUnauthorized });
-      const report = useContext(VoiceLive);
-      const joining = voice.state.phase === 'connecting';
-      useEffect(() => { report(joining); }, [joining, report]);
+      const report = useContext(VoicePhase);
+      const phase = voice.state.phase;
+      const joining = phase === 'connecting';
+      useEffect(() => { report(phase); }, [phase, report]);
       return (
         <section aria-label="Voice call">
           <Probe name="voice" />

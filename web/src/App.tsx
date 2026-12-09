@@ -83,6 +83,7 @@ import { VoiceStatus } from './VoiceStatus';
 import { useOccupancy } from './voice/useOccupancy';
 import { leaveVoice, useInVoice } from './voice/useVoice';
 import { useNativeVoice } from './voice/native/useNativeVoice';
+import { nativePhoneVoiceLabel } from './phone';
 import { useOccupantNames } from './voice/useOccupantNames';
 import { connectPrivateCall } from './voice/sdk';
 import { BrowserCallControls, browserCallStart } from './calls/BrowserCallControls';
@@ -617,7 +618,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // helper keeps capturing while a preview hides the strip, so its starting,
   // running and stopping states count as voice too.
   const browserInVoice = useInVoice();
-  const nativeStatus = useNativeVoice().view.status;
+  const nativeVoice = useNativeVoice();
+  const nativeStatus = nativeVoice.view.status;
   const inVoice = browserInVoice || nativeStatus === 'starting' || nativeStatus === 'running' || nativeStatus === 'stopping';
   const preview = usePreview({ signedIn, mayPreview, inVoice, onUnauthorized });
   const previewing = preview.state.phase === 'on';
@@ -1850,6 +1852,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           name={shownName}
           me={auth.principal.id}
           avatar={auth.principal.avatar_sha256}
+          nativeVoiceLabel={nativeVoice.present ? nativePhoneVoiceLabel(nativeVoice.view) : undefined}
           privateCalls={dm === null ? undefined : { api: privateCallAPI, ...(platform.privateCallMedia ?? { media: browserCallMedia, MediaControls: BrowserCallControls }) }}
           temporary={auth.principal.server_mode === 'temporary'}
           passwordSet={auth.principal.auth?.password_set === true}

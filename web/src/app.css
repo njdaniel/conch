@@ -5134,10 +5134,9 @@ button.link {
     grid-template-rows: minmax(0, 1fr);
   }
 
-  /* The connection state is the only sign of an outage on a phone, so it gets
-     a row of its own under the brand and the buttons (issue #1030): at 320 px
-     four buttons leave no room beside it. The word comes first and is never
-     cut; the name shrinks after it. */
+  /* The connection state goes below the brand and buttons (issue #1030).
+     Keep both state labels whole on one line. Reserve room for the name
+     and cap the host, whose full address is available in Settings (#2704). */
   .topbar {
     flex-wrap: wrap;
     gap: 0 var(--s2);
@@ -5148,6 +5147,21 @@ button.link {
     line-height: 1;
     order: 3;
     flex: 1 1 100%;
+    gap: var(--s1);
+  }
+
+  .topbar .status-who {
+    flex: 1 0 4ch;
+  }
+
+  .topbar .status-server {
+    max-width: 40%;
+  }
+
+  .topbar .status-voice {
+    flex: none;
+    color: var(--muted);
+    font-size: var(--small);
   }
 
   /* Everyone is offered Invite someone (issue #990), so four buttons of 44 px
@@ -5168,7 +5182,6 @@ button.link {
 
   /* Hidden on screen, still read out (as .vh). */
   .status .avatar,
-  .status-server,
   .topbar .label,
   .send .label,
   .attach-image .label,
