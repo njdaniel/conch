@@ -35,14 +35,14 @@ func TestCommunityAdditiveFieldsDecodeStrictly(t *testing.T) {
 	}
 }
 
-// JoinWarning grows by exactly no_default_channel (ADR-013 consequences):
-// the vocabulary is closed and client-tolerant, so the addition is recorded,
-// not a bump.
+// JoinWarning grows by exactly no_default_channel (ADR-013 consequences),
+// and later by members_can_invite (Permissions V2 B1, #2674): the vocabulary
+// is closed and client-tolerant, so each addition is recorded, not a bump.
 func TestJoinWarningGainsNoDefaultChannel(t *testing.T) {
 	if !JoinWarning("no_default_channel").Valid() {
 		t.Error(`JoinWarning("no_default_channel").Valid() = false, want true`)
 	}
-	want := []string{"live_guests_remain", "trusted_proxy_unset", "one_address", "reserved_names_in_use", "server_name_in_use", "no_default_channel"}
+	want := []string{"live_guests_remain", "trusted_proxy_unset", "one_address", "reserved_names_in_use", "server_name_in_use", "no_default_channel", "members_can_invite"}
 	if got := Vocabularies["JoinWarning"]; strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("JoinWarning = %q, want %q", got, want)
 	}

@@ -625,6 +625,10 @@ type PermissionsDocument struct {
 	// UpdatedAt is when the document last changed: when a cell last
 	// changed, or when it was initialized. Zero where neither is recorded.
 	UpdatedAt time.Time
+	// SetupChoice is the stored setup choice (setup_choice.go), read in the
+	// same transaction, for the answer to say whether to ask the owner. It
+	// is reported, never decided on: no check in the store reads it.
+	SetupChoice schema.SetupChoice
 }
 
 func permissionsDocumentTx(ctx context.Context, tx execer) (PermissionsDocument, error) {
@@ -636,7 +640,11 @@ func permissionsDocumentTx(ctx context.Context, tx execer) (PermissionsDocument,
 	if err != nil {
 		return PermissionsDocument{}, err
 	}
-	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), UpdatedAt: at}, nil
+	choice, err := setupChoiceTx(ctx, tx)
+	if err != nil {
+		return PermissionsDocument{}, err
+	}
+	return PermissionsDocument{Revision: rev, Rows: d.rows(), Preset: d.matchedPreset(), UpdatedAt: at, SetupChoice: choice.Choice}, nil
 }
 
 // rows builds the document's rows in catalog order.

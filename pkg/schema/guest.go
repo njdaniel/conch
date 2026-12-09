@@ -260,13 +260,20 @@ const (
 	// (ADR-013, issue #978). An addition to the closed, client-tolerant
 	// vocabulary; it refuses nothing.
 	JoinWarningNoDefaultChannel JoinWarning = "no_default_channel"
+	// JoinWarningMembersCanInvite: open sign-up is off, but the member cell
+	// of make_member_links is on, so members can still make member links
+	// (Permissions V2 B1, docs/design/permissions-v2/03-design.md §4.3). In
+	// the authenticated join-settings answer only, never in GET /v1/join.
+	// An addition to the closed, client-tolerant vocabulary; it refuses
+	// nothing.
+	JoinWarningMembersCanInvite JoinWarning = "members_can_invite"
 )
 
 // Valid reports whether w is a recognized warning.
 func (w JoinWarning) Valid() bool {
 	switch w {
 	case JoinWarningLiveGuestsRemain, JoinWarningTrustedProxyUnset, JoinWarningOneAddress, JoinWarningReservedNamesInUse,
-		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel:
+		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel, JoinWarningMembersCanInvite:
 		return true
 	default:
 		return false
