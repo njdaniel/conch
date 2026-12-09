@@ -1786,8 +1786,10 @@ export class VoiceClient {
     this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me));
     // Presence shows one connection per person. It is this room's when its
     // join falls in the second LiveKit gives this room; checked again at the
-    // leave, with the room's other connections (issue #2681).
-    const own = this.state.companion || this.me === null ? undefined : roster.find((o) => o.principal === this.me);
+    // leave, with the room's other connections (issue #2681). Only while
+    // connected: during a reconnect the room's list of other connections is
+    // empty, and its join second may be the previous connection's.
+    const own = this.state.companion || this.me === null || this.state.phase !== 'connected' ? undefined : roster.find((o) => o.principal === this.me);
     const second = this.room?.joinedAt?.();
     this.ownListing = own !== undefined && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
   }
@@ -1920,7 +1922,7 @@ export class VoiceClient {
     const joinedAt = room?.joinedAt?.();
     // The listing is this connection's only if it still has the second
     // LiveKit gives this room: a reconnect since then is another connection.
-    const departed: Departure | null = companion || besideOnLeave || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
+    const departed: Departure | null = companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
     this.ownListing = null;
     this.room = null;
     this.channel = null;
@@ -2383,6 +2385,9 @@ export class VoiceClient {
         if (mine !== this.attempt) return;
         // Nobody is heard while reconnecting; the resumed room reports afresh.
         this.forgetSpeakers();
+        // The listing recorded before is not trusted across a reconnect: the
+        // next frame while connected records it afresh (issue #2681).
+        this.ownListing = null;
         this.set({ phase: 'reconnecting', participantSid: undefined, speaking: new Set() });
         this.applyBlock();
         // A signal-only resume that escalates to a full restart reports

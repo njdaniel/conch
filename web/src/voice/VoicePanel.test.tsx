@@ -8,7 +8,9 @@ import { ChannelList } from '../ChannelList';
 import type { ChannelV0 } from '../schema/channel';
 import type { VoicePresenceV2 } from '../schema/voice';
 import type { Person } from '../useLiveChannel';
+import { departureBound } from './departure';
 import type { Occupant } from './presence';
+import type { InVoice } from './useOccupancy';
 import { initialVoice, VoiceClient, type Phase, type Processing, type VoiceState } from './connection';
 import { FakeClock } from './fakes';
 import { ownPageNote, soundNote, type ShareFeatures, type ShareQuality } from './share';
@@ -1930,8 +1932,13 @@ describe('what the strip says is true', () => {
       const people = new Map([...bob, [4, { name: 'carol', kind: null }]]);
       const voiceNames = new Map([[3, 'bob'], [4, 'carol'], [7, 'alice']]);
       const voice = control(state, [], stale);
+      // As useOccupancy keeps them: a frame that changes nothing is the same
+      // document, and any change is a new one.
+      const documents = new Map<string, InVoice>();
       const draw = (state: VoiceState, snapshot: Snapshot, ids: readonly number[], viewed: string) => {
-        const occupancy = new Map([[1, { count: ids.length, people: ids }]]);
+        const key = ids.join(',');
+        const occupancy = documents.get(key) ?? new Map([[1, { count: ids.length, people: ids }]]);
+        documents.set(key, occupancy);
         return <>
           <ChannelList channels={channels} selected={viewed} unread={new Map()} occupancy={occupancy} voiceNames={voiceNames} viewer={7} onOpen={() => undefined} />
           <VoicePanel voice={{ ...voice, state, snapshot }} viewer={7} viewerName="alice" people={people} viewed={viewed} channels={channels} occupancy={occupancy} onOpen={() => undefined} />
@@ -2013,6 +2020,43 @@ describe('what the strip says is true', () => {
       expect(strip.queryByText(elsewhere)).toBeNull();
       expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
       expect(sidebar.queryByRole('button', { name: 'alice' })).toBeNull();
+    });
+
+    it(`brings everything back ${String(departureBound)} ms after the leave, whatever the feeds still say`, () => {
+      vi.useFakeTimers();
+      try {
+        const { strip, sidebar, redraw } = withSidebar(joined());
+        redraw(left, stale);
+        expect(strip.getByRole('list', { name: '2 in voice' })).toBeTruthy();
+        expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+        act(() => { vi.advanceTimersByTime(departureBound - 1); });
+        expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+        // Neither feed has moved: a live connection misread as this page's
+        // would be hidden no longer than this.
+        act(() => { vi.advanceTimersByTime(1); });
+        expect(strip.getByText('alice (on another device)')).toBeTruthy();
+        expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+        expect(sidebar.getByRole('button', { name: 'alice' })).toBeTruthy();
+        redraw(left, stale);
+        expect(screen.getByRole('img', { name: '3 in voice' })).toBeTruthy();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('trusts the first occupancy document after the leave: a rejoin and another leave in one pass', () => {
+      // The review's case: alice rejoins elsewhere and bob leaves in the same
+      // pass. Occupancy says carol and alice before presence drops alice's
+      // old listing, and is right as it stands.
+      const { strip, sidebar, redraw } = withSidebar(joined());
+      redraw(left, stale);
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      redraw(left, stale, [4, 7]);
+      expect(screen.getByRole('img', { name: '2 in voice' })).toBeTruthy();
+      expect(sidebar.getAllByRole('button').map((button) => button.textContent)).toEqual(['carol', 'alice']);
+      // Presence still shows the old listing: the strip leaves it out until
+      // it moves on, or for departureBound at most.
+      expect(strip.getByText('Not in voice')).toBeTruthy();
     });
 
     it('shows the server’s count where the departed channel’s presence is not on screen', () => {

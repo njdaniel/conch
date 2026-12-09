@@ -1655,6 +1655,33 @@ describe('leaving', () => {
     expect(again.t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
   });
 
+  // The review's case: Talk and Watch only joined in the same second, and a
+  // full reconnect empties this room's list of other connections. Nothing
+  // cached before it, or read during it, is named as departed.
+  it('names none when it leaves during a reconnect, even with presence read then', async () => {
+    const { t, room } = await listedRoom();
+    room.remotes.add('p7');
+    room.events?.onReconnecting();
+    room.remotes.clear();
+    t.client.presence(listed(at), null);
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+  });
+
+  it('forgets the listing at a reconnect until presence lists this connection again', async () => {
+    const { t, room } = await listedRoom();
+    room.events?.onReconnecting();
+    room.events?.onReconnected();
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+    const again = await listedRoom();
+    again.room.events?.onReconnecting();
+    again.room.events?.onReconnected();
+    again.t.client.presence(listed(at), null);
+    await again.t.client.leave();
+    expect(again.t.client.snapshot()).toMatchObject({ phase: 'idle', departed: { channel: 1, joinedAt: at } });
+  });
+
   it('names none for a connection LiveKit had not answered', async () => {
     const { t, room } = await listedRoom();
     room.joinedSecond = undefined;
