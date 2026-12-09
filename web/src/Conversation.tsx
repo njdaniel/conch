@@ -172,6 +172,7 @@ export function Message(props: Parameters<typeof ShownMessage>[0]) {
     return (
       <li className="message blocked" data-message-id={props.message.id} tabIndex={props.stop === true ? 0 : -1}>
         <BlockedRow onShow={() => { setRevealed(true); }} />
+        {props.thread}
       </li>
     );
   }
@@ -200,6 +201,7 @@ function ShownMessage({
   reactionNavigation = false,
   highlighted = false,
   onJumped,
+  onConfirming,
 }: {
   readonly message: MessageV2;
   readonly people: ReadonlyMap<number, Person>;
@@ -232,6 +234,9 @@ function ShownMessage({
   readonly highlighted?: boolean;
   // When supplied, jump to the highlighted row and then report the scroll.
   readonly onJumped?: () => void;
+  // Told while this row asks a question (Remove's confirmation), so the
+  // phone's thread view does not cover it (issue #2685).
+  readonly onConfirming?: (id: number, open: boolean) => void;
 }) {
   const row = useRef<HTMLLIElement>(null);
   const jumpedNow = useRef(onJumped);
@@ -245,6 +250,12 @@ function ShownMessage({
   const mayRemove = mayModerate || mayRemoveOwn;
   const [removing, setRemoving] = useState(false);
   useEffect(() => { if (message.removed === true || !mayRemove) setRemoving(false); }, [message.removed, mayRemove]);
+  const confirming = removing && mayRemove;
+  useEffect(() => {
+    if (!confirming || onConfirming === undefined) return;
+    onConfirming(message.id, true);
+    return () => { onConfirming(message.id, false); };
+  }, [confirming, onConfirming, message.id]);
   const more = useRef<HTMLButtonElement>(null);
   const { addReaction, picker, hasReactionControls } = useReactionPicker(message.id, message.removed !== true, more);
   const who = messageName(message, people);
@@ -486,8 +497,12 @@ function focusThreadStart(heading: HTMLHeadingElement) {
   heading.focus({ preventScroll: true });
 }
 
+// Where a thread's scroller starts showing content: below the phone view's
+// sticky header, which covers what scrolls under it.
 function viewTop(scroller: HTMLElement): number {
-  return scroller.getBoundingClientRect().top + scroller.clientTop;
+  const top = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const head = scroller.closest('.thread-page') === null ? null : scroller.querySelector<HTMLElement>(':scope > .thread-head');
+  return head === null ? top : Math.max(top, head.getBoundingClientRect().bottom);
 }
 
 // The first part of a thread that reaches into its scroller's view, and how
@@ -721,6 +736,7 @@ function topOfView(log: HTMLElement): { readonly id: string; readonly offset: nu
 // The open channel: its messages in id order, and the box to write in.
 export function Conversation({
   highlightedId = null,
+  highlightRequest = 0,
   channelId,
   channel,
   topic,
@@ -753,6 +769,8 @@ export function Conversation({
   openingMark = null,
 }: {
   readonly highlightedId?: number | null;
+  // Counts requests to show highlightedId: a repeat goes to it again.
+  readonly highlightRequest?: number;
   // The read mark captured when this channel opened, held for this visit.
   readonly openingMark?: number | null;
   // The channel is archived (issue #844): it opens read-only. History, search
@@ -826,6 +844,17 @@ export function Conversation({
   const [unseen, setUnseen] = useState(false);
   const phone = usePhone();
   const [openThread, setOpenThread] = useState<number | null>(null);
+  // Feed rows asking a question just now (Remove's confirmation).
+  const [confirming, setConfirming] = useState<ReadonlySet<number>>(() => new Set());
+  const onConfirming = useCallback((id: number, open: boolean) => {
+    setConfirming((previous) => {
+      if (previous.has(id) === open) return previous;
+      const next = new Set(previous);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
   const highlighted = highlightedId === null ? undefined : chat.byId.get(highlightedId);
   const linkedId = highlighted?.id;
   const linkedThread = highlighted?.thread_root_id;
@@ -995,9 +1024,16 @@ export function Conversation({
   };
   // On a phone an open thread is a view of its own that covers the feed
   // (issue #2685). The feed keeps nothing that needs the reader while it is
-  // covered: an edit left open there closes first (a changed one asks), and
-  // anything that goes to a feed message closes the thread first.
+  // covered: a question asked there (Remove's confirmation) is answered
+  // first, an edit left open there closes first (a changed one asks), a
+  // pending Jump to first unread gives way, and anything that goes to a feed
+  // message closes the thread first.
   const showThread = (id: number, from: HTMLElement | null) => {
+    const asking = phone ? confirming.values().next().value : undefined;
+    if (asking !== undefined) {
+      log.current?.querySelector<HTMLElement>(`:scope > .messages > [data-message-id="${String(asking)}"] .member-confirm .actions > button:last-child`)?.focus();
+      return;
+    }
     if (phone && edit !== null && editThread !== id) {
       const was = heldForEdit(edit.id);
       if (was !== undefined && edit.text !== was.body) {
@@ -1007,6 +1043,7 @@ export function Conversation({
       editOrigins.current.delete(edit.id);
       setEdit(null);
     }
+    if (phone) setJumpUnread(false);
     opener.current = from;
     setOpenThread(id);
   };
@@ -1018,13 +1055,22 @@ export function Conversation({
     showThread(id, from);
   };
   const followLink = useEffectEvent((id: number, thread: number | undefined) => {
-    if (thread !== undefined) showThread(thread, null);
-    else if (phone && openThread !== null) closeThread(id);
-    else feedJump.current = id;
+    if (thread === undefined) {
+      if (phone && openThread !== null) closeThread(id);
+      else feedJump.current = id;
+      return;
+    }
+    if (thread === openThread) {
+      // Asked again for a reply already shown: go to it again.
+      const row = threadHost.querySelector<HTMLElement>(`.thread-view > .messages > [data-message-id="${String(id)}"]`);
+      row?.scrollIntoView({ block: 'center', behavior: 'instant' });
+      row?.focus({ preventScroll: true });
+    }
+    showThread(thread, null);
   });
   useEffect(() => {
     if (linkedId !== undefined) followLink(linkedId, linkedThread);
-  }, [linkedId, linkedThread]);
+  }, [linkedId, linkedThread, highlightRequest]);
   const closeEdit = useCallback((id: number) => {
     focusBack.current = id;
     setEdit((current) => (current?.id === id ? null : current));
@@ -1136,17 +1182,24 @@ export function Conversation({
   // Once the history is here, a kept reply whose root is not held (or is not
   // a root) is dropped without a word, and the thread of the newest root that
   // still holds one reopens, as an open edit does. Nothing is written before.
+  // A kept reply reopens its thread as a person would open it, after any
+  // kept edit is back; on a phone an edit in the feed keeps the feed, and
+  // the reply waits in its draft.
+  const restoreThread = useEffectEvent((id: number) => {
+    if (phone && edit !== null && editThread !== id) return;
+    showThread(id, null);
+  });
   useEffect(() => {
-    if (repliesSettled || chat.history !== 'ready') return;
+    if (repliesSettled || !editSettled || chat.history !== 'ready') return;
     const kept = new Map<number, string>();
     for (const [root, text] of replyDrafts) {
       const held = chat.byId.get(root);
       if (held !== undefined && held.thread_root_id === undefined && text !== '') kept.set(root, text);
     }
     setReplyDrafts(kept);
-    if (kept.size > 0 && openNow.current === null) setOpenThread(Math.max(...kept.keys()));
+    if (kept.size > 0 && openNow.current === null) restoreThread(Math.max(...kept.keys()));
     setRepliesSettled(true);
-  }, [repliesSettled, chat.history, chat.byId, replyDrafts]);
+  }, [repliesSettled, editSettled, chat.history, chat.byId, replyDrafts]);
   useEffect(() => {
     if (!repliesSettled || channelId === undefined) return;
     saveReplies(viewer, channelId, replyDrafts);
@@ -1248,9 +1301,10 @@ export function Conversation({
     return counts;
   }, [chat.byId]);
   const threadAnchor = openThread === null ? null : shown.some((message) => message.id === openThread) ? openThread : shown.find((message) => message.thread_root_id === openThread)?.id ?? null;
-  // The phone's thread view, unless an edit in the feed needs the feed (a
-  // window narrowed while one was open): the thread then stays inline.
-  const threadPage = phone && threadAnchor !== null && (edit === null || editThread === openThread);
+  // The phone's thread view, unless an edit or a question in the feed needs
+  // the feed (a window narrowed while one was open): the thread then stays
+  // inline.
+  const threadPage = phone && threadAnchor !== null && (edit === null || editThread === openThread) && confirming.size === 0;
   const onBottomNow = useRef(onBottom);
   onBottomNow.current = onBottom;
   // Recheck after a jump, before a resize observer can follow a stale bottom.
@@ -1586,6 +1640,7 @@ export function Conversation({
               <Message
                 highlighted={!threadPage && message.id === linkedId && linkedThread === undefined}
                 stop={message.id === stop}
+                onConfirming={onConfirming}
                 reactionNavigation
                 replies={replyCounts.get(message.id) ?? 0}
                 {...(message.thread_root_id === undefined ? {} : { context: replyContext(chat.byId.get(message.thread_root_id), people) })}

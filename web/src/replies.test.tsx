@@ -2,7 +2,9 @@ import { cloneElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
+import { BlocksProvider } from './blocks';
 import { clock, Conversation } from './Conversation';
+import { ModerationScope } from './Moderation';
 import { forgetFileNames, rememberFileName } from './spoilerFiles';
 import type { Audience, MessageV2 } from './schema/message';
 import type { ChannelChat, PendingSend } from './state/messages';
@@ -276,6 +278,81 @@ describe('one-level replies', () => {
     expect(screen.getByRole('textbox', { name: 'Reply to bea' })).toHaveProperty('value', 'keep this draft');
   });
 
+  it('goes to the same feed message again when asked again with a phone thread open', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const messages = [root(), reply(2), { ...root(), id: 3, body: 'link destination' }];
+    const { rerender } = view(messages);
+    rerender(cloneElement(conversation(messages), { highlightedId: 3, highlightRequest: 1 }));
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    await screen.findByRole('region', { name: threadName });
+
+    // The same message, still highlighted, asked for a second time.
+    rerender(cloneElement(conversation(messages), { highlightedId: 3, highlightRequest: 2 }));
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    const destination = messageRow(3).getByText('link destination').closest('li');
+    expect(document.activeElement).toBe(destination);
+    expect(destination?.closest('[inert]')).toBeNull();
+  });
+
+  it('answers a Remove question in the feed before a phone thread covers it', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const mine: MessageV2 = { ...root(), id: 5, author_id: 2, body: 'mine' };
+    render(<ModerationScope who={{ id: 2, kind: 'human', name: 'ada', role: 'member', permissions: [] }} members={[]} guest={false}>{conversation([root(), reply(2), mine])}</ModerationScope>);
+    const row = messageRow(5);
+    fireEvent.click(row.getByRole('button', { name: `More actions for ada's message, ${clock(at)}` }));
+    fireEvent.click(row.getByRole('menuitem', { name: 'Remove' }));
+    const cancel = row.getByRole('button', { name: 'Cancel' });
+    const open = screen.getByRole('button', { name: openName });
+    open.focus();
+
+    fireEvent.click(open);
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    expect(document.activeElement).toBe(cancel);
+    expect(cancel.closest('[inert]')).toBeNull();
+
+    fireEvent.click(cancel);
+    fireEvent.click(screen.getByRole('button', { name: openName }));
+    expect(await screen.findByRole('region', { name: threadName })).toBeTruthy();
+  });
+
+  it('gives way to a pending Jump to first unread when a phone thread opens', async () => {
+    phoneViewport();
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2)] } });
+    const messages = [root(), reply(2), { ...root(), id: 3, body: 'later' }];
+    const { rerender } = render(cloneElement(conversation(messages), { chat: { ...chat(messages), older: 'loading' }, openingMark: 1 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Jump to first unread' }));
+    expect(screen.getByRole('button', { name: 'Loading first unread…' })).toBeTruthy();
+    const open = screen.getByRole('button', { name: openName });
+    fireEvent.click(open);
+    await screen.findByRole('region', { name: threadName });
+
+    // The older page arrives while the thread covers the feed.
+    rerender(cloneElement(conversation(messages), { openingMark: 1 }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close thread' }));
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+    expect(document.activeElement).toBe(open);
+    expect(screen.getByRole('button', { name: 'Jump to first unread' })).toBeTruthy();
+  });
+
+  it('keeps a thread under a blocked root shown when the window widens', async () => {
+    const setPhone = phoneViewport();
+    const mine = { ...reply(2, 'my answer'), author_id: 2 };
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), mine] } });
+    const blocks = { blocked: new Set([3]), list: [], loaded: true, block: vi.fn(() => Promise.resolve(true)), unblock: vi.fn(() => Promise.resolve(true)), signal: vi.fn() };
+    render(<BlocksProvider value={blocks}>{conversation([root(), mine])}</BlocksProvider>);
+    expect(messageRow(1).getByText('Blocked message')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: `Open thread for ada's message, ${clock(at)}` }));
+    const thread = await screen.findByRole('region', { name: threadName });
+    expect(thread.closest('.log')).toBeNull();
+
+    setPhone(false);
+    expect(screen.getByRole('region', { name: threadName })).toBe(thread);
+    expect(thread.isConnected).toBe(true);
+    expect(thread.closest('.log > .messages > li.blocked')).not.toBeNull();
+  });
+
   it('keeps the thread and its loaded pages across the breakpoint while a feed message is highlighted', async () => {
     const setPhone = phoneViewport(false);
     const load = vi.spyOn(api, 'loadThread')
@@ -477,6 +554,21 @@ describe('a half-typed reply kept across a reload (issue #1080)', () => {
       expect(stored.edits).toEqual({ '7': { message: 3, text: 'my edited words' } });
       expect(stored.replies).toEqual({ '7': { '1': 'half typed' } });
     });
+  });
+
+  it('on a phone, a kept edit in the feed keeps the feed, and the kept reply waits for its thread', async () => {
+    phoneViewport();
+    const mine: MessageV2 = { schema: 'conch.message.v2', id: 3, channel_id: 7, author_id: 2, created_at: new Date().toISOString(), body: 'my words' };
+    window.sessionStorage.setItem('conch.web.drafts', JSON.stringify({ principal: 2, drafts: {}, targets: {}, edits: { '7': { message: 3, text: 'my edited words' } }, replies: { '7': { '1': 'half typed' } } }));
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root()] } });
+    render(cloneElement(conversation([root(), mine], [], vi.fn(), 'open', 7), { onEdited: vi.fn() }));
+    const editor = await screen.findByDisplayValue('my edited words');
+    expect(editor.closest('[inert]')).toBeNull();
+    expect(screen.queryByRole('region', { name: threadName })).toBeNull();
+
+    fireEvent.click(within(editor.closest('li') ?? document.body).getByRole('button', { name: 'Cancel' }));
+    openReply();
+    expect(await screen.findByRole('textbox', { name: 'Reply to bea' })).toHaveProperty('value', 'half typed');
   });
 
   it('closing a thread with text still in it forgets that draft across a remount, keeping the other', async () => {

@@ -6036,6 +6036,14 @@ button.link {
     min-height: 12rem;
   }
 
+  /* An open thread covers the feed (issue #2685). The hidden log keeps its
+     scroll but gives up its height, so the conversation's track, and the
+     thread's own scroller with it, ends inside the window under a stage. */
+  .lobby.phone .conversation-body:has(> .thread-page:not(:empty)) .log-wrap {
+    height: 0;
+    min-height: 0;
+  }
+
   /* The dock keeps its half of the window, scrolling inside itself, except on
      a phone. Voice options is a panel over the page, not part of the dock. */
   .lobby.phone .dock {

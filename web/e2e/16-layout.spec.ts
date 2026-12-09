@@ -1546,20 +1546,22 @@ test('P2685 a thread opens at its start and keeps Close in reach on a phone', as
       await opener.tap();
       await expect(heading).toBeFocused();
 
-      // Crossing the breakpoint keeps the reply the reader was at the same
-      // distance below the top of whichever view scrolls the thread.
-      // Rounded to whole pixels: layouts at fractional sizes differ by less.
+      // Crossing the breakpoint keeps the reply the reader was at first in
+      // whichever view scrolls the thread. Where in it depends on how the
+      // reply re-wraps at the new width, except for a reply that starts at
+      // the top: that one stays at the top, below the phone view's header.
       const readingAt = (scroller: Locator) => scroller.evaluate((el) => {
-        const top = el.getBoundingClientRect().top + el.clientTop;
+        const head = el.matches('.thread-page .thread-view') ? el.querySelector(':scope > .thread-head') : null;
+        const top = head === null ? el.getBoundingClientRect().top + el.clientTop : head.getBoundingClientRect().bottom;
         for (const row of Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li'))) {
           const box = row.getBoundingClientRect();
           if (box.bottom > top) return { id: row.dataset.messageId ?? '?', offset: box.top - top };
         }
         return null;
       });
-      const sameReading = async (scroller: Locator, want: { readonly id: string; readonly offset: number }) => {
+      const sameReading = async (scroller: Locator, want: { readonly id: string; readonly offset: number }, exact = false) => {
         const got = await readingAt(scroller);
-        return got !== null && got.id === want.id && Math.abs(got.offset - want.offset) <= 1;
+        return got !== null && got.id === want.id && (!exact || Math.abs(got.offset - want.offset) <= 1);
       };
       await thread.evaluate((el) => { el.scrollTop = 140; });
       const reading = await readingAt(thread);
@@ -1571,6 +1573,22 @@ test('P2685 a thread opens at its start and keeps Close in reach on a phone', as
       await page.setViewportSize(options.viewport);
       await expect(log).toBeHidden();
       await expect.poll(() => sameReading(thread, reading), 'the same reply in the same place on the phone').toBe(true);
+      // A reply at the top of the wide log is not left under the phone
+      // view's header when the window narrows.
+      await page.setViewportSize({ width: 900, height: 844 });
+      await expect(inline).toBeVisible();
+      const top = await log.evaluate((el) => {
+        const row = el.querySelector<HTMLElement>('.thread-view > .messages > li:nth-child(3)');
+        if (row === null) return null;
+        // One pixel into it, so the browser keeps this reply in place as the
+        // log re-wraps, and nothing of the reply above is in view.
+        el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + 1;
+        return { id: row.dataset.messageId ?? '?', offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop };
+      });
+      if (top === null) throw new Error('no third row in the inline thread');
+      await page.setViewportSize(options.viewport);
+      await expect(log).toBeHidden();
+      await expect.poll(() => sameReading(thread, top, true), 'the reply starts below the header').toBe(true);
       await expect(heading).toBeFocused();
     }
 
@@ -1612,4 +1630,44 @@ test('P2685 a hidden channel thread leaves the DM column scrollable on a short p
   await page.getByRole('button', { name: 'Back', exact: true }).tap();
   await showView(page, 'Chat');
   await expect(thread).toBeVisible();
+});
+
+// A watched share puts a stage above Chat; the thread's own scroller must
+// still end inside the window, with its reply box reachable.
+test('P2685 with a share watched, a thread on a short phone scrolls to its reply box', async ({ meet, secrets, world }) => {
+  const tag = `p2685-stage-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const me = await member(world, tag, `${tag}-reader`);
+  secrets.push(me.token);
+  const longBody = Array.from({ length: 24 }, (_, i) => `Line ${String(i + 1)} of the notes`).join('\n');
+  await post(world, me.token, tag, longBody);
+  const root = await post(world, me.token, tag, 'Thread under a watched share');
+  await post(world, me.token, tag, longBody);
+  for (const n of [1, 2, 3]) await reply(world, me.token, tag, root.id, `Reply ${String(n)}\n${longBody}`);
+
+  const { page } = await meet({ ...phoneSizes[2][1], viewport: { width: 667, height: 375 } });
+  await signIn(page, world, me.token, me.name);
+  await openChannel(page, tag);
+  // Stands in for the watched share the stage holds (a portal target).
+  await page.locator('.stage').evaluate((el) => {
+    const share = document.createElement('div');
+    share.style.height = '160px';
+    el.append(share);
+  });
+  const log = page.locator('.log');
+  const opener = log.getByRole('button', { name: '3 replies', exact: true });
+  await opener.scrollIntoViewIfNeeded();
+  const feedTop = await log.evaluate((el) => el.scrollTop);
+  expect(feedTop, 'the feed is scrolled before opening').toBeGreaterThan(0);
+  await opener.tap();
+  const thread = page.getByRole('region', { name: /^Thread around / });
+  await expect(thread).toBeVisible();
+  await expect(thread.getByRole('button', { name: 'Close thread' })).toBeInViewport({ ratio: 1 });
+  await thread.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(thread.getByRole('textbox', { name: /^Reply to / })).toBeInViewport({ ratio: 1 });
+  await expect(thread.getByRole('button', { name: 'Close thread' })).toBeInViewport({ ratio: 1 });
+  // The feed gave up its height, not its place.
+  await thread.getByRole('button', { name: 'Close thread' }).tap();
+  await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
+  await expect(opener).toBeFocused();
 });
