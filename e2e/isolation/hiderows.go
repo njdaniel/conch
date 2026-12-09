@@ -385,6 +385,7 @@ func (hw *hideWorld) reads(p1 string, linkID, authorID int64) []hideRead {
 		{"GET /v1/read-state", "/v1/read-state"},
 		{"GET /v1/notifications/preferences", "/v1/notifications/preferences"},
 		{"GET /v1/notifications/pending", "/v1/notifications/pending"},
+		{"GET /v2/notifications/pending", "/v2/notifications/pending"},
 		{"GET /v1/approvals", "/v1/approvals"},
 		{"GET /v1/invites", "/v1/invites"},
 		{"GET /v2/invites", "/v2/invites"},

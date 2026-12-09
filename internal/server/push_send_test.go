@@ -3,10 +3,12 @@ package server
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -49,6 +51,7 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 		"grantedChannel.insertMessage": true, "Server.postReplyMCP": true,
 	}
 	callers := map[string]int{}
+	dmCallers := 0
 	checked := 0
 	for _, path := range files {
 		if strings.HasSuffix(path, "_test.go") {
@@ -90,6 +93,15 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 				case "messageCommitted":
 					committed = true
 					callers[name]++
+				case "dmMessageCommitted":
+					dmCallers++
+					if name != "Server.handlePostDMMessage" {
+						t.Errorf("%s: %s commits a DM outside the post path", path, name)
+					}
+				case "publishDMMessage":
+					if name != "Server.dmMessageCommitted" && name != "Server.handleEditDMMessage" && name != "Server.handleRemoveDMMessage" {
+						t.Errorf("%s: %s publishes a new DM outside the commit helper", path, name)
+					}
 				case "notifyMessageEdited", "notifyMessageRemoved", "notifyReactions":
 					other = true
 				}
@@ -116,6 +128,9 @@ func TestNewMessagesReachPushThroughOneHelper(t *testing.T) {
 	}
 	if len(callers) != len(postPaths) {
 		t.Errorf("messageCommitted is called from %v, want exactly %d post paths", callers, len(postPaths))
+	}
+	if dmCallers != 1 {
+		t.Errorf("dmMessageCommitted has %d call sites, want 1", dmCallers)
 	}
 }
 
@@ -962,6 +977,142 @@ func TestPushRetryDroppedWhenTheRegistrationEnds(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 			if n := f.prov.Count(); n != 1 {
 				t.Errorf("the provider got %d requests, want 1: a retry was sent for an ended registration", n)
+			}
+		})
+	}
+}
+
+// The provider decrypts a real wake in-process, so this also exercises the
+// sender and its checks in environments that cannot bind a loopback socket.
+type dmWakeProvider func(*http.Request) (*http.Response, error)
+
+func (p dmWakeProvider) RoundTrip(r *http.Request) (*http.Response, error) { return p(r) }
+
+type dmWakeSource struct {
+	push.Source
+	afterSelect func()
+}
+
+func (s dmWakeSource) Targets(ctx context.Context, post push.Post, now time.Time) ([]push.Target, error) {
+	targets, err := s.Source.Targets(ctx, post, now)
+	s.afterSelect()
+	return targets, err
+}
+
+func TestDMPushDeferredDelivery(t *testing.T) {
+	for _, test := range []struct {
+		name, policy, change string
+		want, dropped        int
+	}{
+		{"enabled device, with duplicate post", "mentions", "", 1, 0},
+		{"disabled device", "off", "", 0, 0},
+		{"act-as registration", "all", "act-as", 0, 0},
+		{"revoked after target selection", "all", "revoke", 0, 1},
+		{"message removed after target selection", "all", "remove", 0, 1},
+		{"person block preserves the content-free wake", "all", "block", 1, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			sub := pushtest.NewSubscriber(t)
+			var wakes [][]byte
+			var decryptErr error
+			var wakeMu sync.Mutex
+			provider := dmWakeProvider(func(r *http.Request) (*http.Response, error) {
+				raw, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				plain, err := sub.Decrypt(raw)
+				wakeMu.Lock()
+				decryptErr = errors.Join(decryptErr, err)
+				wakes = append(wakes, plain)
+				wakeMu.Unlock()
+				return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
+			})
+			selected := make(chan struct{})
+			resume := make(chan struct{})
+			var first sync.Once
+			fix := newPushFixture(t, PushConfig{
+				WebPush: true, Resolver: sendHosts(), client: &http.Client{Transport: provider},
+				wrapSource: func(source push.Source) push.Source {
+					return dmWakeSource{Source: source, afterSelect: func() {
+						first.Do(func() {
+							close(selected)
+							<-resume
+						})
+					}}
+				},
+			})
+			f := &dmFixture{authFixture: fix.authFixture}
+			author, reader := f.join(t), f.join(t)
+			device, deviceID := notificationDevice(t, f, reader)
+			conv := f.mustOpen(t, author, reader.p.ID)
+			if test.change == "act-as" {
+				_, token, err := f.srv.store.CreateCredential(t.Context(), "system", reader.p.ID, "act-as", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				device = token
+			}
+			// Only the first device is selected by the preference in this
+			// table. The other device has a live registration but stays off.
+			second := pushtest.NewSubscriber(t)
+			register := func(token, path string, keys *pushtest.Subscriber) schema.PushRegistrationV1 {
+				t.Helper()
+				body := fmt.Sprintf(`{"transport":"webpush","platform":"web","app":"https://app.example","endpoint":"https://example.com/%s","p256dh":%q,"auth":%q}`, path, keys.P256DH(), keys.Auth())
+				rec := f.do(t, http.MethodPost, "/v1/push/registrations", token, body)
+				if rec.Code != http.StatusCreated {
+					t.Fatalf("register: %d %s", rec.Code, rec.Body)
+				}
+				return decodeBody[schema.PushRegistrationV1](t, rec)
+			}
+			reg := register(device, "one", sub)
+			register(reader.tok, "two", second)
+			if rec := f.do(t, http.MethodPut, "/v1/notifications/preferences", device,
+				fmt.Sprintf(`{"policy":%q,"muted":[],"preview":true}`, test.policy)); rec.Code != http.StatusOK {
+				t.Fatalf("preferences: %d %s", rec.Code, rec.Body)
+			}
+			f.srv.pushSender.Start(t.Context())
+			t.Cleanup(f.srv.pushSender.Stop)
+			release := sync.OnceFunc(func() { close(resume) })
+			defer release()
+			const body = `{"body":"secret direct message","client_nonce":"wake-once"}`
+			path := fmt.Sprintf("/v1/dms/%d/messages", conv.ID)
+			var sent schema.PostDMMessageResponseV1
+			mustDMReply(t, f, author, http.MethodPost, path, body, http.StatusCreated, &sent)
+			var replayed schema.PostDMMessageResponseV1
+			mustDMReply(t, f, author, http.MethodPost, path, body, http.StatusOK, &replayed)
+			if !replayed.Replayed || replayed.Message.ID != sent.Message.ID {
+				t.Fatalf("nonce replay = %+v", replayed)
+			}
+			waitOr(t, selected, "the DM's initial target check")
+			switch test.change {
+			case "revoke":
+				if err := f.srv.store.RevokeCredential(t.Context(), "system", deviceID); err != nil {
+					t.Fatal(err)
+				}
+			case "remove":
+				if _, err := f.srv.store.RemoveDMMessage(t.Context(), author.p.ID, conv.ID, sent.Message.ID, f.srv.now()); err != nil {
+					t.Fatal(err)
+				}
+			case "block":
+				if _, _, err := f.srv.store.PutBlock(t.Context(), author.p.ID, reader.p.ID, false, f.srv.now()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			release()
+			waitFor(t, "the DM sender to finish", f.srv.pushSender.Idle)
+			f.srv.pushSender.Stop()
+			if decryptErr != nil || len(wakes) != test.want {
+				t.Fatalf("got %d wakes (decrypt: %v), want %d", len(wakes), decryptErr, test.want)
+			}
+			if got := metricValue(t, f.srv, "conch_push_wakes_total", "transport", push.TransportWebPush, "outcome", push.OutcomeDMRecheckDropped); got != float64(test.dropped) {
+				t.Errorf("DM recheck drops = %v, want %d", got, test.dropped)
+			}
+			for _, wake := range wakes {
+				want := fmt.Sprintf(`{"schema":"conch.push_wake.v1","registration":%q}`, reg.ID)
+				if string(wake) != want {
+					t.Errorf("wake = %q, want %s", wake, want)
+				}
 			}
 		})
 	}

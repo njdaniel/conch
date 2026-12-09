@@ -74,7 +74,7 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 	for _, reader := range []string{
 		"DMConversationFor", "ListDMConversations", "DMMessageFor", "ListDMMessagesPage",
 		"ListDMChanges", "SearchDMMessages", "DMReadMarkFor", "DMFileVisibleTo",
-		"DMSnapshotFor", "DMFrameAllowed", "DMMessageFrameRecipients",
+		"DMSnapshotFor", "DMFrameAllowed", "DMMessageFrameRecipients", "DMPushTargets",
 	} {
 		i := strings.Index(src, "func (s *Store) "+reader+"(")
 		if i < 0 {
@@ -85,7 +85,7 @@ func TestOnlyDMVisibilityGoReadsDMRows(t *testing.T) {
 		if end >= 0 {
 			body = src[i : i+1+end]
 		}
-		if !strings.Contains(body, "dmViewTx(") && !strings.Contains(body, "dmVisibleCond") &&
+		if !strings.Contains(body, "dmViewTx(") && !strings.Contains(body, "dmVisibleCond") && !strings.Contains(body, "dmVisibleSQL(") &&
 			!strings.Contains(body, "dmConversationTx(") && !strings.Contains(body, "dmFileTx(") &&
 			!strings.Contains(body, "dmListConversationsTx(") {
 			t.Errorf("%s reads without the visibility function", reader)

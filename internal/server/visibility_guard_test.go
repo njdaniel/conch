@@ -120,9 +120,9 @@ func checkMessageReads(t *testing.T, fset *token.FileSet, path string, file *ast
 			// the reader rule on its own: the reader, its second argument,
 			// is the request's readerFor(r, version), as for every other
 			// message read, and never ChannelWideOnly or a hand-built value.
-			if recv := types.ExprString(sel.X); name == "ListPendingNotifications" && (recv == "store" || strings.HasSuffix(recv, ".store")) {
+			if recv := types.ExprString(sel.X); (name == "ListPendingNotifications" || name == "ListPendingNotificationsV2") && (recv == "store" || strings.HasSuffix(recv, ".store")) {
 				if len(x.Args) < 2 || !strings.HasPrefix(types.ExprString(x.Args[1]), "readerFor(") {
-					t.Errorf("%s: %s calls ListPendingNotifications with a reader that is not readerFor(r, version)", path, fset.Position(x.Pos()))
+					t.Errorf("%s: %s calls %s with a reader that is not readerFor(r, version)", path, fset.Position(x.Pos()), name)
 				}
 				return true
 			}
@@ -133,7 +133,7 @@ func checkMessageReads(t *testing.T, fset *token.FileSet, path string, file *ast
 			// is therefore held to the one caller that may use it: the push
 			// sender's source, which hands the answer to the sender and to
 			// nothing else.
-			if name == "PushTargets" {
+			if name == "PushTargets" || name == "DMPushTargets" {
 				if filepath.Base(path) != "push_send.go" {
 					t.Errorf("%s: %s calls PushTargets; only the push sender's source (push_send.go) may", path, fset.Position(x.Pos()))
 				}

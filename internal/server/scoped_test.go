@@ -130,6 +130,7 @@ var scopedReadPaths = []string{
 	// The pending-notification feed (issue #1713) reads messages across
 	// channels, for a person, as a v2 reader; its column is below.
 	"GET /v1/notifications/pending",
+	"GET /v2/notifications/pending",
 	"GET /v0/ws",
 	"GET /v1/ws",
 	"GET /v2/ws",
@@ -313,48 +314,67 @@ func TestScopedMessagesExactSets(t *testing.T) {
 		// set; an agent is refused; a person outside the channel has no
 		// channel to read and gets an empty feed; the disabled and the
 		// unauthenticated get 401.
-		t.Run(r.name+"/GET pending notifications", func(t *testing.T) {
-			got := f.callREST(t, "GET", "/v1/notifications/pending", tok, "")
-			wantStatus := http.StatusOK
-			switch {
-			case r.agent && r.access != readUnauth:
-				wantStatus = http.StatusForbidden
-			case r.access == readUnauth:
-				wantStatus = http.StatusUnauthorized
-			}
-			if got.status != wantStatus {
-				t.Fatalf("status = %d, want %d; body %s", got.status, wantStatus, got.body)
-			}
-			if wantStatus != http.StatusOK {
-				noSecrets(t, "pending", got.body, nil)
-				return
-			}
-			var page schema.ListPendingNotificationsResponseV1
-			decodeStrict(t, got.body, &page)
-			if err := page.Validate(); err != nil {
-				t.Errorf("the page is not valid: %v", err)
-			}
-			want := []int64{}
-			for _, id := range wantFor(ri, true) {
-				if scopedAuthors[labelOf(ids, id)] != r.who {
-					want = append(want, id)
+		for _, path := range []string{"/v1/notifications/pending", "/v2/notifications/pending"} {
+			t.Run(r.name+"/GET "+path, func(t *testing.T) {
+				got := f.callREST(t, "GET", path, tok, "")
+				wantStatus := http.StatusOK
+				switch {
+				case r.agent && r.access != readUnauth:
+					wantStatus = http.StatusForbidden
+				case r.access == readUnauth:
+					wantStatus = http.StatusUnauthorized
 				}
-			}
-			gotIDs := []int64{}
-			for _, s := range page.Summaries {
-				gotIDs = append(gotIDs, s.MessageID)
-			}
-			if !reflect.DeepEqual(gotIDs, want) {
-				t.Errorf("ids = %v, want %v", gotIDs, want)
-			}
-			noSecrets(t, "pending", got.body, want)
-			if strings.Contains(got.body, "recipient") {
-				t.Errorf("pending mentions recipients: %s", got.body)
-			}
-			if page.More {
-				t.Errorf("more is set on a feed of %d", len(page.Summaries))
-			}
-		})
+				if got.status != wantStatus {
+					t.Fatalf("status = %d, want %d; body %s", got.status, wantStatus, got.body)
+				}
+				if wantStatus != http.StatusOK {
+					noSecrets(t, "pending", got.body, nil)
+					return
+				}
+				gotIDs := []int64{}
+				var more bool
+				if path == "/v1/notifications/pending" {
+					var page schema.ListPendingNotificationsResponseV1
+					decodeStrict(t, got.body, &page)
+					if err := page.Validate(); err != nil {
+						t.Errorf("the page is not valid: %v", err)
+					}
+					for _, summary := range page.Summaries {
+						gotIDs = append(gotIDs, summary.MessageID)
+					}
+					more = page.More
+				} else {
+					var page schema.ListPendingNotificationsResponseV2
+					decodeStrict(t, got.body, &page)
+					if err := page.Validate(); err != nil {
+						t.Errorf("the page is not valid: %v", err)
+					}
+					for _, summary := range page.Summaries {
+						if summary.Context.Kind != schema.MessageContextChannel {
+							t.Errorf("unexpected context %+v", summary.Context)
+						}
+						gotIDs = append(gotIDs, summary.MessageID)
+					}
+					more = page.More
+				}
+				want := []int64{}
+				for _, id := range wantFor(ri, true) {
+					if scopedAuthors[labelOf(ids, id)] != r.who {
+						want = append(want, id)
+					}
+				}
+				if !reflect.DeepEqual(gotIDs, want) {
+					t.Errorf("ids = %v, want %v", gotIDs, want)
+				}
+				noSecrets(t, "pending", got.body, want)
+				if strings.Contains(got.body, "recipient") {
+					t.Errorf("pending mentions recipients: %s", got.body)
+				}
+				if more {
+					t.Errorf("more is set on a feed of %d", len(gotIDs))
+				}
+			})
+		}
 		t.Run(r.name+"/mcp read_channel", func(t *testing.T) {
 			status, code, got, raw := f.mcpReadChannel(t, tok, map[string]any{"channel": "ops", "limit": 100})
 			// MCP is the agent front end: humans, the disabled and the
@@ -390,7 +410,7 @@ func TestScopedMessagesExactSets(t *testing.T) {
 // by TestScopedMessagesExactSets. Adding one without extending that test
 // fails here.
 func TestEveryMessageReadPathIsInTheLeakTest(t *testing.T) {
-	f := newScopedFixture(t)
+	f := newAuthFixture(t, AuthRequired)
 	covered := map[string]bool{}
 	for _, p := range scopedReadPaths {
 		covered[p] = true

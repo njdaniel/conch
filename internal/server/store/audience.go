@@ -228,6 +228,10 @@ type ChannelAuthor struct {
 // ended guests: the message stays attributed. At most MaxChannelAuthorIDs
 // distinct positive ids are asked; more is an error.
 func (s *Store) ListChannelAuthors(ctx context.Context, channelID int64, reader Reader, ids []int64) ([]ChannelAuthor, error) {
+	return listChannelAuthors(ctx, s.db, channelID, reader, ids)
+}
+
+func listChannelAuthors(ctx context.Context, q execer, channelID int64, reader Reader, ids []int64) ([]ChannelAuthor, error) {
 	distinct := make(map[int64]struct{}, len(ids))
 	for _, id := range ids {
 		if id > 0 {
@@ -248,7 +252,7 @@ func (s *Store) ListChannelAuthors(ctx context.Context, channelID int64, reader 
 		args = append(args, id)
 	}
 	args = append(append(args, channelID), predArgs...)
-	rows, err := s.db.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT p.id, p.name, p.kind, `+avatarHashSQL+` FROM principals p
 		 WHERE p.id IN (`+strings.Join(marks, ",")+`)
 		   AND EXISTS (SELECT 1 FROM messages m
@@ -2823,22 +2827,27 @@ const (
 	pendingMaxBatch   = 256
 )
 
-// pendingHeap is the merge's min-heap of channels with a buffered candidate,
-// ordered by the id of the head of each buffer (ids are unique, so no ties).
-type pendingHeap []*pendingChannel
-
-func (h pendingHeap) Len() int { return len(h) }
-func (h pendingHeap) Less(i, j int) bool {
-	return h[i].buf[0].summary.MessageID < h[j].buf[0].summary.MessageID
+// pendingHeap orders channel heads by id in v1 and by (time, id) in v2.
+type pendingHeap struct {
+	channels []*pendingChannel
+	byTime   bool
 }
-func (h pendingHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *pendingHeap) Push(x any)   { *h = append(*h, x.(*pendingChannel)) }
+
+func (h pendingHeap) Len() int { return len(h.channels) }
+func (h pendingHeap) Less(i, j int) bool {
+	a, b := h.channels[i].buf[0].summary, h.channels[j].buf[0].summary
+	if h.byTime && !a.PostedAt.Time().Equal(b.PostedAt.Time()) {
+		return a.PostedAt.Time().Before(b.PostedAt.Time())
+	}
+	return a.MessageID < b.MessageID
+}
+func (h pendingHeap) Swap(i, j int) { h.channels[i], h.channels[j] = h.channels[j], h.channels[i] }
+func (h *pendingHeap) Push(x any)   { h.channels = append(h.channels, x.(*pendingChannel)) }
 func (h *pendingHeap) Pop() any {
-	old := *h
-	n := len(old)
-	x := old[n-1]
-	old[n-1] = nil
-	*h = old[:n-1]
+	n := len(h.channels) - 1
+	x := h.channels[n]
+	h.channels[n] = nil
+	h.channels = h.channels[:n]
 	return x
 }
 
@@ -2853,20 +2862,25 @@ type pendingCandidate struct {
 }
 
 // pendingChannel is the merge's state for one channel: the candidates read
-// and not yet taken (in id order), the id to read above next, and whether
-// the channel has no more.
+// and not yet taken, the bounds of its next read, and whether the channel
+// has no more. V2 keeps the read/history floor in above and pages by position.
 type pendingChannel struct {
-	id    int64
-	above int64
-	batch int
-	buf   []pendingCandidate
-	done  bool
+	id       int64
+	above    int64
+	position *PendingNotificationPosition
+	batch    int
+	buf      []pendingCandidate
+	done     bool
 }
 
 // fill reads the channel's next batch of candidates above its last read id.
 func (c *pendingChannel) fill(ctx context.Context, stmt *sql.Stmt, predArgs []any, reader int64) error {
 	args := []any{len(schema.SpoilerFilePrefix), schema.SpoilerFilePrefix, c.id, c.above, reader, reader}
-	args = append(append(args, predArgs...), c.batch)
+	args = append(args, predArgs...)
+	if c.position != nil {
+		args = append(args, c.position.At, c.position.MessageID)
+	}
+	args = append(args, c.batch)
 	rows, err := stmt.QueryContext(ctx, args...)
 	if err != nil {
 		return err
@@ -2888,7 +2902,11 @@ func (c *pendingChannel) fill(ctx context.Context, stmt *sql.Stmt, predArgs []an
 			cand.guestName = schema.GuestDisplayName(guestLabel.String, guestHandle.String)
 		}
 		c.buf = append(c.buf, cand)
-		c.above = cand.summary.MessageID
+		if c.position == nil {
+			c.above = cand.summary.MessageID
+		} else {
+			c.position.At, c.position.MessageID = created, cand.summary.MessageID
+		}
 		n++
 	}
 	if err := rows.Err(); err != nil {
@@ -2920,7 +2938,10 @@ func (s *Store) pendingCandidates(ctx context.Context, reader Reader, after int6
 		return nil, err
 	}
 	defer func() { _ = tx.Rollback() }()
+	return pendingChannelCandidates(ctx, tx, reader, after, nil, limit)
+}
 
+func pendingChannelCandidates(ctx context.Context, tx *sql.Tx, reader Reader, after int64, position *PendingNotificationPosition, limit int) ([]pendingCandidate, error) {
 	rows, err := tx.QueryContext(ctx, pendingChannelsSQL, reader.PrincipalID, reader.PrincipalID)
 	if err != nil {
 		return nil, err
@@ -2934,6 +2955,14 @@ func (s *Store) pendingCandidates(ctx context.Context, reader Reader, after int6
 			return nil, err
 		}
 		c.above = max(after, mark, bound)
+		if position != nil {
+			start := *position
+			if start.ConversationID != 0 {
+				// Channel messages at the same time sort before DMs.
+				start.MessageID = math.MaxInt64
+			}
+			c.position = &start
+		}
 		chans = append(chans, c)
 	}
 	if err := rows.Err(); err != nil {
@@ -2946,7 +2975,13 @@ func (s *Store) pendingCandidates(ctx context.Context, reader Reader, after int6
 
 	// Prepared once: the statement is long, and parsing it per channel would
 	// cost more than reading a channel with nothing new.
-	stmt, err := tx.PrepareContext(ctx, pendingNotificationsSQL())
+	query := pendingNotificationsSQL()
+	if position != nil {
+		query = pendingNotificationsHead + messageVisible(true) + `
+		  AND (m.created_at, m.id) > (?, ?)
+		  ORDER BY m.created_at, m.id LIMIT ?`
+	}
+	stmt, err := tx.PrepareContext(ctx, query)
 	if err != nil {
 		return nil, err
 	}
@@ -2958,20 +2993,20 @@ func (s *Store) pendingCandidates(ctx context.Context, reader Reader, after int6
 		}
 	}
 	// Merge: a min-heap of the channels that have a candidate, by their
-	// head's message id. Take the lowest head, and read more of its channel
+	// head's position. Take the lowest head, and read more of its channel
 	// when the buffer is empty and the channel may have more, before the
 	// next comparison, so every unfinished channel always shows its true
 	// next candidate.
-	h := make(pendingHeap, 0, len(chans))
+	h := pendingHeap{channels: make([]*pendingChannel, 0, len(chans)), byTime: position != nil}
 	for _, c := range chans {
 		if len(c.buf) > 0 {
-			h = append(h, c)
+			h.channels = append(h.channels, c)
 		}
 	}
 	heap.Init(&h)
 	out := make([]pendingCandidate, 0, min(limit, 64))
-	for len(out) < limit && len(h) > 0 {
-		next := h[0]
+	for len(out) < limit && h.Len() > 0 {
+		next := h.channels[0]
 		out = append(out, next.buf[0])
 		next.buf = next.buf[1:]
 		if len(next.buf) == 0 && !next.done {
@@ -3053,34 +3088,12 @@ func (s *Store) ListPendingNotifications(ctx context.Context, reader Reader, cre
 	pageFull := false
 	for i, c := range examine {
 		resp.Cursor = c.summary.MessageID
-		kind := schema.NotificationKindMessage
-		switch {
-		case c.whisper:
-			kind = schema.NotificationKindWhisper
-		case schema.Mentions(c.body, readerName):
-			kind = schema.NotificationKindMention
+		admitted, err := qualifyPendingChannel(ctx, s.db, &c, prefs, muted, blocked, readerName)
+		if err != nil {
+			return schema.ListPendingNotificationsResponseV1{}, err
 		}
-		if _, isMuted := muted[c.summary.ChannelID]; isMuted {
+		if !admitted {
 			continue
-		}
-		if _, isBlocked := blocked[c.summary.AuthorID]; isBlocked {
-			exempt, err := blockExemptMessage(ctx, s.db, c.summary.MessageID)
-			if err != nil {
-				return schema.ListPendingNotificationsResponseV1{}, fmt.Errorf("store: list pending notifications: %w", err)
-			}
-			if !exempt {
-				continue
-			}
-		}
-		if prefs.Policy == schema.NotificationPolicyMentions && kind == schema.NotificationKindMessage {
-			continue
-		}
-		c.summary.Kind = kind
-		if prefs.Preview && !c.spoiler && !strings.Contains(c.body, "||") {
-			c.summary.Text = notificationText(c.body)
-		}
-		if c.guestName != "" {
-			c.summary.AuthorName = c.guestName
 		}
 		kept = append(kept, c)
 		if len(kept) == schema.MaxPendingNotificationsPage {
@@ -3096,6 +3109,48 @@ func (s *Store) ListPendingNotifications(ctx context.Context, reader Reader, cre
 		resp.More = truncated
 	}
 
+	names, err := pendingChannelNames(ctx, s.db, reader, kept)
+	if err != nil {
+		return schema.ListPendingNotificationsResponseV1{}, err
+	}
+	for _, c := range kept {
+		if c.guestName == "" {
+			c.summary.AuthorName = names[[2]int64{c.summary.ChannelID, c.summary.AuthorID}]
+		}
+		resp.Summaries = append(resp.Summaries, c.summary)
+	}
+	return resp, nil
+}
+
+func qualifyPendingChannel(ctx context.Context, q execer, c *pendingCandidate, prefs schema.NotificationPreferencesV1, muted, blocked map[int64]struct{}, readerName string) (bool, error) {
+	kind := schema.NotificationKindMessage
+	switch {
+	case c.whisper:
+		kind = schema.NotificationKindWhisper
+	case schema.Mentions(c.body, readerName):
+		kind = schema.NotificationKindMention
+	}
+	if _, isMuted := muted[c.summary.ChannelID]; isMuted {
+		return false, nil
+	}
+	if _, isBlocked := blocked[c.summary.AuthorID]; isBlocked {
+		exempt, err := blockExemptMessage(ctx, q, c.summary.MessageID)
+		if err != nil || !exempt {
+			return false, err
+		}
+	}
+	if prefs.Policy == schema.NotificationPolicyMentions && kind == schema.NotificationKindMessage {
+		return false, nil
+	}
+	c.summary.Kind = kind
+	if prefs.Preview && !c.spoiler && !strings.Contains(c.body, "||") {
+		c.summary.Text = notificationText(c.body)
+	}
+	c.summary.AuthorName = c.guestName
+	return true, nil
+}
+
+func pendingChannelNames(ctx context.Context, q execer, reader Reader, kept []pendingCandidate) (map[[2]int64]string, error) {
 	// Names, once per channel and only for the page, through the authors
 	// rule. A guest's post carries its own attribution, set above.
 	byChannel := map[int64][]int64{}
@@ -3106,21 +3161,15 @@ func (s *Store) ListPendingNotifications(ctx context.Context, reader Reader, cre
 	}
 	names := map[[2]int64]string{}
 	for channelID, ids := range byChannel {
-		authors, err := s.ListChannelAuthors(ctx, channelID, reader, ids)
+		authors, err := listChannelAuthors(ctx, q, channelID, reader, ids)
 		if err != nil {
-			return schema.ListPendingNotificationsResponseV1{}, fmt.Errorf("store: list pending notifications: %w", err)
+			return nil, fmt.Errorf("store: list pending notifications: %w", err)
 		}
 		for _, a := range authors {
 			names[[2]int64{channelID, a.PrincipalID}] = a.Name
 		}
 	}
-	for _, c := range kept {
-		if c.guestName == "" {
-			c.summary.AuthorName = names[[2]int64{c.summary.ChannelID, c.summary.AuthorID}]
-		}
-		resp.Summaries = append(resp.Summaries, c.summary)
-	}
-	return resp, nil
+	return names, nil
 }
 
 // PushWakeTarget is one registration a post should wake: what the sender needs
