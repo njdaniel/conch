@@ -2265,6 +2265,9 @@ label {
   max-width: calc(100% - 2 * var(--s2));
   margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
+  /* Above the unread notice, which floats over a short log. */
+  position: relative;
+  z-index: 2;
 }
 
 .image-file-input {

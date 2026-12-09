@@ -698,12 +698,19 @@ function messagesBelow(log: HTMLElement): number {
   }
   const below = rows.length - lo;
   if (below > 0) return below;
-  // The newest message can start on screen but extend well below it. An
-  // expanded thread after that message is separate from its channel row.
+  // The newest message can start on screen but extend well below it.
+  const end = newestEnd(log);
+  return end !== null && end > bottom + 1 ? 1 : 0;
+}
+
+// Where the newest message's own text ends, on screen: an expanded thread
+// under it is separate from its channel row. Null with no message.
+function newestEnd(log: HTMLElement): number | null {
+  const rows = log.querySelectorAll<HTMLElement>(feedRows);
   const newest = rows[rows.length - 1];
-  const thread = newest?.querySelector<HTMLElement>(':scope > .thread-view');
-  const end = thread?.getBoundingClientRect().top ?? newest?.getBoundingClientRect().bottom ?? bottom;
-  return end > bottom ? 1 : 0;
+  if (newest === undefined) return null;
+  const thread = newest.querySelector<HTMLElement>(':scope > .thread-view');
+  return thread?.getBoundingClientRect().top ?? newest.getBoundingClientRect().bottom;
 }
 
 // The open channel: its messages in id order, and the box to write in.
@@ -1280,10 +1287,10 @@ export function Conversation({
     const watch = new ResizeObserver(() => {
       const { clientWidth: width, clientHeight: height } = el;
       const size = sized.current;
-      if (size?.width !== width || size.height !== height) {
-        sized.current = { width, height };
-        if (atBottom.current) el.scrollTop = el.scrollHeight;
-      }
+      if (size?.width !== width || size.height !== height) sized.current = { width, height };
+      // The log, or a row in it (an image loading late), changed size: a
+      // reader at the newest message stays there.
+      if (atBottom.current) el.scrollTop = el.scrollHeight;
       updateNewer(el);
     });
     watch.observe(el);
@@ -1344,7 +1351,14 @@ export function Conversation({
     anchor.current = null;
     setJumpUnread(false);
     const el = log.current;
-    if (el !== null) el.scrollTop = el.scrollHeight;
+    if (el !== null) {
+      el.scrollTop = el.scrollHeight;
+      // A tall pending send after the newest message could leave that
+      // message above the view: bring its end back to the bottom edge.
+      const end = newestEnd(el);
+      const top = el.getBoundingClientRect().top + el.clientTop;
+      if (end !== null && end < top) el.scrollTop -= top + el.clientHeight - end;
+    }
     atBottom.current = true;
     setNewer(0);
     onBottom(true);

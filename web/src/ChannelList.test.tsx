@@ -151,6 +151,13 @@ describe('an unread count', () => {
     expect(screen.queryByRole('img', { name: '5 unread' })).toBeNull();
     expect(screen.getByRole('button', { name: 'general' }).getAttribute('aria-describedby')).toBeNull();
   });
+
+  // Issue #2684: with no feed on screen (its history not loaded, or covered),
+  // the selected channel's row keeps its count.
+  it('stays on the selected channel while its feed is not shown', async () => {
+    render(<ChannelList channels={channels} selected="general" unread={new Map([['general', 5]])} onOpen={() => undefined} />);
+    expect(await screen.findByRole('img', { name: '5 unread' })).toBeDefined();
+  });
 });
 
 // Issue #596: how many are in a channel's voice, as text beside its button,

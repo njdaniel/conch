@@ -1897,7 +1897,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               })}
           channels={channels}
           unread={unread}
-          feedCovered={searchOpen || agents.state.detail !== null}
+          feedShown={!searchOpen && agents.state.detail === null && held?.history === 'ready' && held.byId.size > 0}
           directoryTick={directory.tick + permissionsTick}
           {...(auth.principal.kind === 'human' && visit === null
             ? {
