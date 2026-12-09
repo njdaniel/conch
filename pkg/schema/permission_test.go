@@ -212,8 +212,9 @@ func TestPermissionsCatalog(t *testing.T) {
 	for name, want := range map[string][]string{
 		"PermissionRole":     {"member", "operator"},
 		"PermissionPreset":   {"personal", "group"},
-		"PermissionsWarning": {"default_channel_exposes_members", "open_signup_on"},
+		"PermissionsWarning": {"default_channel_exposes_members", "open_signup_on", "member_links_while_invite_only"},
 		"IssuedKind":         {"credential", "hook"},
+		"SetupChoice":        {"pending", "open", "restricted", "existing"},
 	} {
 		if got := Vocabularies[name]; !reflect.DeepEqual(got, want) {
 			t.Errorf("Vocabularies[%s] = %q, want %q", name, got, want)

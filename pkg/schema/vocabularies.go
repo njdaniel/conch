@@ -55,7 +55,7 @@ var Vocabularies = map[string][]string{
 	),
 	"JoinWarning": values(
 		JoinWarningLiveGuestsRemain, JoinWarningTrustedProxyUnset, JoinWarningOneAddress, JoinWarningReservedNamesInUse,
-		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel,
+		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel, JoinWarningMembersCanInvite,
 	),
 	"LoginNext":       values(LoginNextSignedIn, LoginNextTOTP),
 	"NetRole":         values(NetRoleMember, NetRoleMonitor),
@@ -209,10 +209,15 @@ var Vocabularies = map[string][]string{
 		PermUseVoice, PermShareScreen, PermManageMembers, PermActAsMembers, PermManageChannels,
 		PermChangeServerSettings, PermReadAuditLog, PermUseCamera,
 	),
-	"PermissionRole":     values(PermissionRoleMember, PermissionRoleOperator),
-	"PermissionPreset":   values(PresetPersonal, PresetGroup),
-	"PermissionsWarning": values(PermissionsWarningDefaultChannelExposesMembers, PermissionsWarningOpenSignupOn),
-	"IssuedKind":         values(IssuedCredential, IssuedHook),
+	"PermissionRole":   values(PermissionRoleMember, PermissionRoleOperator),
+	"PermissionPreset": values(PresetPersonal, PresetGroup),
+	"PermissionsWarning": values(
+		PermissionsWarningDefaultChannelExposesMembers, PermissionsWarningOpenSignupOn,
+		PermissionsWarningMemberLinksWhileInviteOnly,
+	),
+	"IssuedKind": values(IssuedCredential, IssuedHook),
+	// The setup choice (Permissions V2 B1, design §4.1).
+	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.
