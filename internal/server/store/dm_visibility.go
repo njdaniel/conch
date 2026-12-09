@@ -52,23 +52,27 @@ import (
 // answer never says which.
 var ErrDMNotFound = errors.New("store: direct message conversation not found")
 
-// dmStandingCond holds when principal ?N is a human, enabled, and not a
+// dmStandingCond holds when the viewer is a human, enabled, and not a
 // guest with an active or ended visit. A guest who converted to a member
-// stands. It is a format with one verb, the parameter number.
-const dmStandingCond = `EXISTS (SELECT 1 FROM principals sp WHERE sp.id = ?%[1]d
+// stands. The format takes a fixed SQL expression for the viewer.
+const dmStandingCond = `EXISTS (SELECT 1 FROM principals sp WHERE sp.id = %[1]s
 	AND sp.kind = 'human' AND sp.disabled_at IS NULL
 	AND NOT EXISTS (SELECT 1 FROM guest_visits sg WHERE sg.principal_id = sp.id AND sg.state <> 'converted'))`
 
 // dmVisibleCond is the whole rule, over a dm_conversations row aliased c and
 // the viewer as parameter ?1.
-var dmVisibleCond = `(c.lo = ?1 OR c.hi = ?1) AND ` + fmt.Sprintf(dmStandingCond, 1) + `
-	AND (EXISTS (SELECT 1 FROM dm_viewer_state vs0 WHERE vs0.conversation_id = c.id AND vs0.principal_id = ?1)
-	  OR EXISTS (SELECT 1 FROM direct_messages vm0 WHERE vm0.conversation_id = c.id))`
+var dmVisibleCond = dmVisibleSQL("c", "?1")
+
+func dmVisibleSQL(conversation, viewer string) string {
+	return fmt.Sprintf(`(%[1]s.lo = %[2]s OR %[1]s.hi = %[2]s) AND %[3]s
+	AND (EXISTS (SELECT 1 FROM dm_viewer_state vs0 WHERE vs0.conversation_id = %[1]s.id AND vs0.principal_id = %[2]s)
+	  OR EXISTS (SELECT 1 FROM direct_messages vm0 WHERE vm0.conversation_id = %[1]s.id))`, conversation, viewer, fmt.Sprintf(dmStandingCond, viewer))
+}
 
 // dmViewerStandsTx reports whether principalID stands (dmStandingCond).
 func dmViewerStandsTx(ctx context.Context, q execer, principalID int64) (bool, error) {
 	var ok bool
-	if err := q.QueryRowContext(ctx, `SELECT `+fmt.Sprintf(dmStandingCond, 1), principalID).Scan(&ok); err != nil {
+	if err := q.QueryRowContext(ctx, `SELECT `+fmt.Sprintf(dmStandingCond, "?1"), principalID).Scan(&ok); err != nil {
 		return false, fmt.Errorf("store: read standing of principal %d: %w", principalID, err)
 	}
 	return ok, nil
@@ -1047,4 +1051,76 @@ func dmBlobReferencedTx(ctx context.Context, q execer, sum string) (bool, error)
 		return false, fmt.Errorf("store: check DM blob references: %w", err)
 	}
 	return used, nil
+}
+
+// dmSelfMadeCond is the stored provenance and scope required by DM reads.
+// Both deferred delivery paths also check expiry and revocation at read time.
+const dmSelfMadeCond = `c.self_made = 1 AND c.setup_totp_only = 0`
+
+// pendingDMCandidates selects unread messages with the same conversation
+// predicate as /changes. No block or DM contact setting changes this result.
+func pendingDMCandidates(ctx context.Context, q execer, viewer int64, after PendingNotificationPosition, limit int) ([]pendingDirect, error) {
+	rows, err := q.QueryContext(ctx, `SELECT m.conversation_id, m.sequence, m.author_id, m.created_at, m.body,
+		EXISTS (SELECT 1 FROM dm_files attachment WHERE attachment.message_id = m.id AND substr(attachment.filename, 1, ?2) = ?3)
+		FROM dm_conversations c JOIN direct_messages m ON m.conversation_id = c.id
+		LEFT JOIN dm_read_marks rm ON rm.conversation_id = c.id AND rm.principal_id = ?1
+		WHERE `+dmVisibleCond+`
+		AND m.sequence > COALESCE(rm.last_read_id, 0) AND m.author_id <> ?1
+		AND NOT EXISTS (SELECT 1 FROM direct_message_removals r WHERE r.message_id = m.id)
+		AND (m.created_at, m.conversation_id, m.sequence) > (?4, ?5, ?6)
+		ORDER BY m.created_at, m.conversation_id, m.sequence LIMIT ?7`,
+		viewer, len(schema.SpoilerFilePrefix), schema.SpoilerFilePrefix, after.At, after.ConversationID, after.MessageID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []pendingDirect
+	for rows.Next() {
+		c := pendingDirect{}
+		if err := rows.Scan(&c.position.ConversationID, &c.position.MessageID, &c.author, &c.position.At, &c.body, &c.spoiler); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// DMPushTargets uses the same read rule as the feed, for the recipient's own
+// active registrations. The sender calls it again immediately before every
+// attempt, including retries. Only registration data leaves the store.
+func (s *Store) DMPushTargets(ctx context.Context, conversation, message int64, now time.Time) ([]PushWakeTarget, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT r.id, r.credential_id, r.principal_id, r.endpoint, r.p256dh, r.auth,
+		r.last_wake_at, r.last_fetch_at
+		FROM dm_conversations d
+		JOIN direct_messages m ON m.conversation_id = d.id AND m.sequence = ?
+		JOIN push_registrations r ON r.principal_id = CASE WHEN d.lo = m.author_id THEN d.hi ELSE d.lo END
+		JOIN credentials c ON c.id = r.credential_id AND c.principal_id = r.principal_id
+		JOIN principals p ON p.id = c.principal_id
+		JOIN notification_preferences np ON np.credential_id = c.id
+		WHERE d.id = ? AND r.state = 'active' AND r.transport = 'webpush'
+		AND `+liveCredentialWhere(now)+` AND `+dmSelfMadeCond+`
+		AND np.policy IN ('mentions', 'all') AND `+dmVisibleSQL("d", "p.id")+`
+		AND NOT EXISTS (SELECT 1 FROM direct_message_removals removed WHERE removed.message_id = m.id)
+		ORDER BY r.id LIMIT ?`, message, conversation, pushTargetScanBound) // #nosec G202 -- only constant predicates and the server clock
+	if err != nil {
+		return nil, fmt.Errorf("store: DM push targets: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var targets []PushWakeTarget
+	for rows.Next() {
+		var target PushWakeTarget
+		var wake, fetch sql.NullInt64
+		if err := rows.Scan(&target.RegistrationID, &target.CredentialID, &target.PrincipalID,
+			&target.Endpoint, &target.P256DH, &target.Auth, &wake, &fetch); err != nil {
+			return nil, fmt.Errorf("store: DM push targets: %w", err)
+		}
+		if wake.Valid {
+			target.LastWakeAt = time.UnixMilli(wake.Int64)
+		}
+		if fetch.Valid {
+			target.LastFetchAt = time.UnixMilli(fetch.Int64)
+		}
+		targets = append(targets, target)
+	}
+	return targets, rows.Err()
 }

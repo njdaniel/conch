@@ -1437,6 +1437,23 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 		`CREATE UNIQUE INDEX principals_external_ref_unique
 			ON principals(external_ref) WHERE external_ref IS NOT NULL`,
 	}},
+	// 68: avatars (#2596, docs/design/avatars.md §3.1, §6): one re-encoded
+	// PNG per principal, its bytes in the row, nothing to back-fill. The
+	// index serves the authored clause of the avatar read (§3.6, §10):
+	// whether a principal wrote anything in a channel.
+	{name: "principal_avatars", stmts: []string{
+		`CREATE TABLE principal_avatars (
+	principal_id INTEGER PRIMARY KEY REFERENCES principals (id),
+	sha256       TEXT    NOT NULL CHECK (length(sha256) = 64),
+	media_type   TEXT    NOT NULL,
+	width        INTEGER NOT NULL CHECK (width > 0),
+	height       INTEGER NOT NULL CHECK (height > 0),
+	size         INTEGER NOT NULL CHECK (size > 0),
+	bytes        BLOB    NOT NULL,
+	created_at   INTEGER NOT NULL
+)`,
+		`CREATE INDEX messages_by_author ON messages (author_id, channel_id)`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of
@@ -1480,6 +1497,9 @@ func MigrationNames() []string {
 // Store is the embedded SQLite database. It is safe for concurrent use.
 type Store struct {
 	db *sql.DB
+	// avatarAttemptSlot serializes avatar attempt counts and refusal audits
+	// before they acquire a database connection.
+	avatarAttemptSlot chan struct{}
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1563,7 +1583,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
 
-	s := &Store{db: db}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
 	if err := s.migrate(ctx); err != nil {
 		_ = db.Close()
 		return nil, err

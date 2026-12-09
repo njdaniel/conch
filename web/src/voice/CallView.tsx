@@ -18,7 +18,9 @@
 // tile, the viewer's included, and is remembered in this browser. People keep
 // join order, with the viewer last, and streams keep claim-start order; nothing
 // reorders while someone speaks: the speaking person's tile gets a ring and the
-// word "speaking", and focus stays where it was. The grid is gridOf's. Camera
+// word "speaking", and focus stays where it was. Tiles show a mute or deafen
+// icon while either control is on, alongside activity the poller still sees. The
+// grid is gridOf's. Camera
 // video is muted, plays inline and starts by itself: a camera has no sound. The
 // person's own tile is mirrored, by a class, and "Hide self-view" hides that
 // tile alone.
@@ -63,6 +65,7 @@ import { fullscreenVideo } from './fullscreen';
 import { LiveBadge, sharingLabel } from './LiveBadge';
 import { usePictureInPicture } from './pictureInPicture';
 import type { Occupant } from './presence';
+import { VoiceSilence, voiceSilence, type Silence } from './VoiceSilence';
 import { VoiceStatus } from './VoiceStatus';
 
 // How many tiles this view draws: camera and stream tiles share the grid cap,
@@ -81,6 +84,8 @@ export interface Tile {
   // themself, whether their own track is captured, which is what the page
   // shows them (S5).
   readonly camera: boolean;
+  readonly silence?: Silence;
+  readonly transmitting?: boolean;
   readonly kind?: 'person' | 'share';
   readonly watched?: boolean;
   readonly startedAt?: string;
@@ -100,7 +105,8 @@ export function callTiles(roster: readonly Occupant[], viewer: number, ownCamera
   });
   const all = ordered.map((o) => {
     const me = o.principal === viewer;
-    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera };
+    const silence = voiceSilence(o);
+    return { principal: o.principal, name: me ? (viewerName === '' ? 'You' : viewerName) : nameOf(o.principal), me, camera: me ? ownCamera : o.camera, transmitting: o.transmitting, ...(silence === undefined ? {} : { silence }) };
   });
   const eligible = hideNonVideo ? all.filter((t) => t.camera) : all;
   const limit = Math.max(0, maxTiles - streamCount);
@@ -157,10 +163,12 @@ function changed(before: Cameras, now: Cameras): string {
 // main area and strip (design §7.4, §7.7). Its
 // docked compact layout is an in-memory choice, changed only by its button;
 // neither navigation nor a camera or speaker changes it (issue #1498, O8).
-export function CallView({ client, state, tiles, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
+export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me)?.principal, liveStreams, hidden, open, viewed = state.channel, onOpen, nameOf, hideNonVideo = false, onHideNonVideo = () => undefined, keepSaid = false }: {
   readonly client: VoiceClient;
   readonly state: VoiceState;
   readonly tiles: readonly Tile[];
+  // The local principal, even if their tile is filtered out.
+  readonly viewer?: number;
   readonly liveStreams?: ReadonlySet<number>;
   readonly hidden: number;
   // Whether the call view is shown. While it is not, only a watched stream is drawn.
@@ -400,7 +408,13 @@ export function CallView({ client, state, tiles, liveStreams, hidden, open, view
   const hasSelf = tiles.some((t) => t.kind !== 'share' && t.me);
   const switchable = tiles.filter((t) => t.kind === 'share' && !t.me);
   const sharingNames = tiles.filter((t) => t.kind === 'share').map((t) => t.name);
-  const speakerNames = [...state.speaking].map((principal) => nameOf?.(principal) ?? tiles.find((t) => t.principal === principal)?.name ?? `Member ${String(principal)}`);
+  const ownSilence = state.viewer ? undefined : voiceSilence(state);
+  const tileSilence = (t: Tile) => t.me && !state.viewer ? ownSilence : t.silence;
+  const silenced = new Set(tiles.filter((t) => tileSilence(t) !== undefined && !t.transmitting).map((t) => t.principal));
+  if (ownSilence !== undefined && viewer !== undefined) silenced.add(viewer);
+  const speakerNames = [...state.speaking]
+    .filter((principal) => !silenced.has(principal))
+    .map((principal) => nameOf?.(principal) ?? tiles.find((t) => t.principal === principal)?.name ?? `Member ${String(principal)}`);
   // The header's context is one line that may be cut short; its title holds
   // all of it.
   const context = [`#${state.channel ?? 'voice'}`, ...(sharingNames.length === 0 ? [] : [`Sharing: ${sharingNames.join(', ')}`]), ...(speakerNames.length === 0 ? [] : [`Speaking: ${speakerNames.join(', ')}`])].join(' · ');
@@ -471,6 +485,8 @@ export function CallView({ client, state, tiles, liveStreams, hidden, open, view
         {shown.map((t) => {
           const key = keyOf(t);
           const isMain = main !== null && keyOf(main) === key;
+          const silence = tileSilence(t);
+          const speaking = !silenced.has(t.principal) && state.speaking.has(t.principal);
           return (
             <li
               key={key}
@@ -478,7 +494,7 @@ export function CallView({ client, state, tiles, liveStreams, hidden, open, view
               tabIndex={isMain ? -1 : undefined}
               onFocus={(e) => { focusedTile.current = { key, element: e.target }; }}
               ref={(el) => { if (el === null) items.current.delete(key); else items.current.set(key, el); }}
-              className={[t.kind === 'share' ? 'call-share' : 'call-tile', main === null ? (focus ? 'in-strip' : '') : isMain ? 'main' : 'in-strip', t.kind !== 'share' && state.speaking.has(t.principal) ? 'speaking' : ''].filter((c) => c !== '').join(' ')}
+              className={[t.kind === 'share' ? 'call-share' : 'call-tile', main === null ? (focus ? 'in-strip' : '') : isMain ? 'main' : 'in-strip', t.kind !== 'share' && speaking ? 'speaking' : ''].filter((c) => c !== '').join(' ')}
             >
               {/* Focus belongs to the open call view. In Chat the share is
                   already the stage's only picture. */}
@@ -488,7 +504,8 @@ export function CallView({ client, state, tiles, liveStreams, hidden, open, view
                   tile={t}
                   sharing={liveStreams?.has(t.principal) === true}
                   arrived={t.me || state.cameraTracks.has(t.principal)}
-                  speaking={state.speaking.has(t.principal)}
+                  silence={silence}
+                  speaking={speaking}
                   main={isMain}
                   compact={compact}
                   frameRef={isMain ? mainFrame : null}
@@ -511,11 +528,12 @@ export function CallView({ client, state, tiles, liveStreams, hidden, open, view
 // this view is open), or their initial and "Camera off". The same element
 // whether the tile is in the grid, enlarged or in the strip, so its video is
 // never started again by a change of place, nor taken out of picture-in-picture.
-function TileView({ client, tile, sharing, arrived, speaking, main, compact, frameRef, onEnlarge, buttonRef }: {
+function TileView({ client, tile, sharing, arrived, silence, speaking, main, compact, frameRef, onEnlarge, buttonRef }: {
   readonly client: VoiceClient;
   readonly tile: Tile;
   readonly sharing: boolean;
   readonly arrived: boolean;
+  readonly silence: Silence | undefined;
   readonly speaking: boolean;
   readonly main: boolean;
   readonly compact: boolean;
@@ -597,6 +615,7 @@ function TileView({ client, tile, sharing, arrived, speaking, main, compact, fra
           {sharing ? <LiveBadge named /> : null}
         </figcaption>
         {speaking ? <span className="call-speaking">speaking</span> : null}
+        {silence === undefined ? null : <VoiceSilence silence={silence} />}
         {on && !main ? <button ref={buttonRef} type="button" className="call-enlarge" aria-label={enlargeName(tile)} onClick={onEnlarge} /> : null}
         {/* After the enlarge button, which covers the tile, so it is drawn
             over it and comes after it by Tab. */}

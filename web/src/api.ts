@@ -88,7 +88,7 @@ import {
   type JoinSettingsResponseV1,
   type PutJoinSettingsRequestV1,
 } from './schema/guest';
-import { health } from './schema/health';
+import { health, type Health } from './schema/health';
 import {
   inviteJoinersResponseV1,
   listInvitesResponseV2,
@@ -188,9 +188,13 @@ import {
 import { reactionSummaryV1, reactionSummariesResponseV1, listReactorsResponseV1, DEFAULT_REACTOR_LIMIT, MAX_REACTION_BATCH_MESSAGES, type ReactionSummaryV1, type ReactionSummariesResponseV1, type ListReactorsResponseV1 } from './schema/reaction';
 import { listReadStateResponseV1, readStateV1, type MarkReadRequestV1, type ReadStateV1 } from './schema/readstate';
 import {
+  AVATAR_MEDIA_TYPE,
+  MAX_AVATAR_UPLOAD_BYTES,
+  principalAvatarV1,
   renamePrincipalResponseV1,
   serverMembersResponseV1,
   whoAmIResponseV1,
+  type PrincipalAvatarV1,
   type PrincipalV0,
   type ServerMemberV1,
   type ServerMembersResponseV1,
@@ -222,6 +226,7 @@ import {
   type VoiceShareV2,
   type VoiceShareV3,
   type VoiceTransmitReportV1,
+  type VoicePresenceStateV1,
   type VoiceTransmitState,
 } from './schema/voice';
 import {
@@ -497,9 +502,13 @@ function forget(held: Held): void {
 
 // refusalCode is the code of the error document a refusal carries, or none.
 async function refusalCode(res: Response): Promise<string | undefined> {
+  return (await refusal(res))?.code;
+}
+
+async function refusal(res: Response): Promise<ErrorV0 | undefined> {
   try {
     const body: unknown = await res.json();
-    if (fromServer(errorV0)(body).length === 0) return (body as { code: string }).code;
+    if (fromServer(errorV0)(body).length === 0) return body as ErrorV0;
   } catch {
     // No document, or not one.
   }
@@ -754,11 +763,12 @@ export async function serverVersion(): Promise<string | null> {
   return (await serverHealth())?.version ?? null;
 }
 
-// What /healthz says that the page shows: the version, and whether this is a
-// temporary server (ADR-011). Only a temporary server carries server_mode.
+// What the page uses from /healthz: the version, whether this is a temporary
+// server (ADR-011), and whether it advertises a download page.
 export interface ServerHealth {
   readonly version: string;
   readonly temporary: boolean;
+  readonly downloadPage: boolean;
 }
 
 // serverHealth reads GET /healthz; null when the server cannot be reached or
@@ -768,9 +778,9 @@ export async function serverHealth(): Promise<ServerHealth | null> {
     const res = await platform.http.health(call('health'));
     const body: unknown = await res.json();
     if (fromServer(health)(body).length > 0) return null;
-    const { version, server_mode: mode } = body as { version: string; server_mode?: string };
+    const { version, server_mode: mode, download_page: downloadPage } = body as Health;
     pageVersion ??= version;
-    return { version, temporary: mode === 'temporary' };
+    return { version, temporary: mode === 'temporary', downloadPage: downloadPage === true };
   } catch {
     return null;
   }
@@ -2598,6 +2608,66 @@ export async function fetchFileBytes(id: number): Promise<FileResult<Blob>> {
   }
 }
 
+// Avatar bytes have a versioned, private HTTP cache. The server may return
+// a newer picture for an old ?v=, so only keep bytes under the matching ETag.
+export async function fetchAvatar(id: number, sha256: string, signal: AbortSignal): Promise<FileResult<Blob>> {
+  const request = call('avatarBytes', { id }, queryOf({ v: sha256 }));
+  const reply = await authedFile((token) => platform.http.download(request, token, signal), signal);
+  if (reply.kind === 'unauthorized') return { ok: false, failure: 'unauthorized' };
+  if (reply.kind === 'none') return { ok: false, failure: 'network' };
+  const { res } = reply;
+  if (!res.ok) {
+    await discard(res);
+    const unavailable = res.status === 404 || (platform.name === 'desktop' && res.status === 501);
+    return { ok: false, failure: unavailable ? 'unavailable' : 'network' };
+  }
+  // A weak ETag from a proxy does not identify the exact bytes for this hash.
+  if (res.headers.get('ETag') !== `"${sha256}"`) {
+    await discard(res);
+    return { ok: false, failure: 'invalid' };
+  }
+  try {
+    return { ok: true, value: await res.blob() };
+  } catch {
+    return { ok: false, failure: 'network' };
+  }
+}
+
+export type AvatarWriteResult<T> =
+  | { readonly ok: true; readonly value: T }
+  | Extract<UploadResult, { readonly ok: false }>;
+
+async function avatarWrite<T>(reply: PostReply, signal: AbortSignal, read: (res: Response) => Promise<T>): Promise<AvatarWriteResult<T>> {
+  if (signal.aborted) return { ok: false, outcome: 'cancelled' };
+  if (reply.kind === 'unauthorized') return { ok: false, outcome: 'unauthorized' };
+  if (reply.kind === 'none') return { ok: false, outcome: 'network' };
+  if (!reply.res.ok) return { ok: false, outcome: 'refused', ...(await requestRefusal(reply.res, 'The server refused the picture change')) };
+  try {
+    return { ok: true, value: await read(reply.res) };
+  } catch {
+    return { ok: false, outcome: 'refused', reason: 'The server’s answer was not readable' };
+  }
+}
+
+export async function putAvatar(id: number, bytes: Blob, signal: AbortSignal): Promise<AvatarWriteResult<PrincipalAvatarV1>> {
+  if (bytes.size > MAX_AVATAR_UPLOAD_BYTES) return { ok: false, outcome: 'refused', reason: 'The picture is too large', code: 'file_too_large' };
+  const request = call('putAvatar', { id });
+  const reply = await authedFile((token) => platform.http.upload(request, token, AVATAR_MEDIA_TYPE, bytes, signal), signal);
+  return avatarWrite(reply, signal, async (res) => {
+    const avatar = await readBody(res, principalAvatarV1);
+    if (!avatar.ok || avatar.value.principal_id !== id) throw new Error('Invalid avatar response');
+    return avatar.value;
+  });
+}
+
+export async function deleteAvatar(id: number, signal: AbortSignal): Promise<AvatarWriteResult<null>> {
+  const reply = await authedSend(call('deleteAvatar', { id }), undefined, false, signal);
+  return avatarWrite(reply, signal, async (res) => {
+    await discard(res);
+    return null;
+  });
+}
+
 // Read state (UX-02). Both calls are for people: an agent credential, or
 // conchd with authentication off, is refused with one of the codes below and
 // the caller then asks for nothing more.
@@ -2632,20 +2702,25 @@ export type NotificationPolicy = 'off' | 'mentions' | 'all';
 export interface NotificationPreferences {
   readonly policy: NotificationPolicy;
   readonly muted: readonly number[];
+  readonly mutedDms?: readonly number[];
   readonly native: boolean;
 }
 
-const emptyNotificationPreferences: NotificationPreferences = { policy: 'off', muted: [], native: false };
+const emptyNotificationPreferences: NotificationPreferences = { policy: 'off', muted: [], mutedDms: [], native: false };
 const notificationPreferencesKey = (origin: string, account: number) => `conch.web.notifications.v1.${origin}.${String(account)}`;
 
 export function readNotificationPreferences(origin: string, account: number): NotificationPreferences {
   try {
     const raw: unknown = JSON.parse(platform.credentials.readPreference(notificationPreferencesKey(origin, account)) ?? 'null');
     if (typeof raw !== 'object' || raw === null) return emptyNotificationPreferences;
-    const value = raw as { policy?: unknown; muted?: unknown; native?: unknown };
+    const value = raw as { policy?: unknown; muted?: unknown; mutedDms?: unknown; native?: unknown };
+    const ids = (list: unknown): number[] => Array.isArray(list)
+      ? list.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0)
+      : [];
     return {
       policy: value.policy === 'mentions' || value.policy === 'all' ? value.policy : 'off',
-      muted: Array.isArray(value.muted) ? value.muted.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0) : [],
+      muted: ids(value.muted),
+      mutedDms: ids(value.mutedDms),
       native: value.native === true,
     };
   } catch {
@@ -2728,17 +2803,21 @@ export function serverNotificationPreferences(): Promise<ApiResult<NotificationP
   return authed(call('getNotificationPreferences'), notificationPreferencesV1);
 }
 
-// mirrorNotificationPreferences writes the browser's policy and mutes to the
-// server's copy for this credential. The preview and quiet switches are the
-// server's own and stay off: the worker shows no text, and the browser has no
-// such preference to copy. A refusal for the write budget carries the
-// server's Retry-After.
-export async function mirrorNotificationPreferences(policy: NotificationPolicy, muted: readonly number[]): Promise<ApiResult<null>> {
+// mirrorNotificationPreferences writes the browser's policy and channel mutes
+// to the server's copy for this credential. Preserve the existing preview
+// and quiet switches. The worker shows no text regardless of their values.
+// A refusal for the write budget carries the server's Retry-After.
+export async function mirrorNotificationPreferences(policy: NotificationPolicy, muted: readonly number[], current?: NotificationPreferencesV1): Promise<ApiResult<null>> {
+  if (current === undefined) {
+    const result = await serverNotificationPreferences();
+    if (!result.ok) return result;
+    current = result.value;
+  }
   const request: PutNotificationPreferencesRequestV1 = {
     policy,
     muted: serverMutes(muted),
-    preview: false,
-    quiet_when_unreachable: false,
+    preview: current.preview,
+    quiet_when_unreachable: current.quiet_when_unreachable,
   };
   const reply = await authedSend(call('putNotificationPreferences'), request);
   if (reply.kind === 'none') return { ok: false, failure: 'network' };
@@ -3387,6 +3466,38 @@ export async function reportVoiceTransmit(channel: string, state: VoiceTransmitS
   if (status === 429) return 'rate_limited';
   if (status >= 500) return 'failed';
   return 'no_session';
+}
+
+export type VoicePresenceStateAnswer = 'done' | 'retry' | { readonly currentRevision: number };
+
+// Publish the two controls for this connection. Older servers lack this
+// endpoint and the controls continue to work locally.
+export async function reportVoicePresenceState(channel: string, state: VoicePresenceStateV1): Promise<VoicePresenceStateAnswer> {
+  const held = current();
+  if (held === null) return 'done';
+  const request = call('voicePresenceState', { channel });
+  // A report already sent can finish during navigation. Any resend goes
+  // through the voice hook, which checks that this connection is still live.
+  const reply = await sendAs(held, request, state, true, AbortSignal.timeout(5000));
+  if (reply.kind === 'none') return 'retry';
+  if (reply.kind !== 'reply') return 'done';
+  const { status } = reply.res;
+  // 204 was drained by sendAs; the conflict branch reads its error document.
+  if (status !== 204 && status !== 409) await discard(reply.res);
+  // LiveKit confirmed the connection and the presence poller still needs to see it.
+  if (status === 202) return 'retry';
+  if (status === 409) {
+    const error = await refusal(reply.res);
+    // The SDK can finish joining before the poller has observed its local SID.
+    // Older presence-state servers use voice_no_session while waiting.
+    if (error?.code === 'voice_no_session') return 'retry';
+    const current = error?.current_revision;
+    if (error?.code === 'voice_presence_state_stale' && current !== undefined &&
+        Number.isSafeInteger(current) && current >= state.revision && current < Number.MAX_SAFE_INTEGER) {
+      return { currentRevision: current };
+    }
+  }
+  return status === 429 || status >= 500 ? 'retry' : 'done';
 }
 
 // Probe on HTTP first so an older server never receives a WebSocket upgrade

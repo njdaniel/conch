@@ -266,15 +266,11 @@ func runDownload(ctx context.Context, args []string, stdout, stderr io.Writer) e
 func createDownload(output, storedName string) (*os.File, string, func(failed bool), error) {
 	const flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
 	if output != "" {
-		f, err := os.OpenFile(output, flags, 0o600) // #nosec G304 -- the user's own -o path
+		f, done, err := createExclusiveOutput(output)
 		if err != nil {
 			return nil, "", nil, downloadCreateError(err, output)
 		}
-		return f, output, func(failed bool) {
-			if failed {
-				_ = os.Remove(output) // #nosec G122 -- the file just created
-			}
-		}, nil
+		return f, output, done, nil
 	}
 	name, err := safeDownloadName(storedName)
 	if err != nil {
@@ -294,6 +290,21 @@ func createDownload(output, storedName string) (*os.File, string, func(failed bo
 			_ = root.Remove(name)
 		}
 		_ = root.Close()
+	}, nil
+}
+
+// createExclusiveOutput creates a caller-named file without following a
+// symbolic link, and returns the cleanup that removes it after a failed write.
+func createExclusiveOutput(output string) (*os.File, func(failed bool), error) {
+	const flags = os.O_WRONLY | os.O_CREATE | os.O_EXCL
+	f, err := os.OpenFile(output, flags, 0o600) // #nosec G304 -- the user's own -o path
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, func(failed bool) {
+		if failed {
+			_ = os.Remove(output) // #nosec G122 -- the file just created
+		}
 	}, nil
 }
 

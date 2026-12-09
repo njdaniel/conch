@@ -105,6 +105,9 @@ type ChannelMember struct {
 	// Guest is how the member is rendered while it is a guest; nil for
 	// everyone else.
 	Guest *schema.GuestAttributionV1
+	// AvatarSHA256 is the member's avatar hash (avatarHashSQL): "" for none,
+	// and for an agent, a guest, a disabled or a hidden principal.
+	AvatarSHA256 string
 }
 
 func channelSubject(id int64) string { return fmt.Sprintf("channel:%d", id) }
@@ -1142,12 +1145,13 @@ func addGuestMemberTx(ctx context.Context, tx execer, actor string, channelID, p
 func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 	var m ChannelMember
 	var addedBy, historyAfter sql.NullInt64
-	var handle, label sql.NullString
+	var handle, label, avatar sql.NullString
 	var createdAt int64
 	var canDecide, manages int
-	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label); err != nil {
+	if err := scan(&m.PrincipalID, &addedBy, &createdAt, &m.Name, &m.Kind, &m.Role, &canDecide, &manages, &historyAfter, &handle, &label, &avatar); err != nil {
 		return ChannelMember{}, err
 	}
+	m.AvatarSHA256 = avatar.String
 	m.AddedBy = addedBy.Int64
 	m.HistoryAfter = historyAfter.Int64
 	if handle.Valid {
@@ -1162,7 +1166,7 @@ func scanChannelMember(scan func(dest ...any) error) (ChannelMember, error) {
 
 func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int64) (ChannelMember, error) {
 	row := tx.QueryRowContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'
@@ -1180,7 +1184,7 @@ func channelMemberTx(ctx context.Context, tx execer, channelID, principalID int6
 // foreign key, and principals are never deleted.
 func (s *Store) ListChannelMembers(ctx context.Context, channelID int64) ([]ChannelMember, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label
+		`SELECT m.principal_id, m.added_by, m.created_at, p.name, p.kind, p.role, m.can_decide, (m.manages AND `+listedManagerSQL+`), m.history_after, v.handle, v.label, `+avatarHashSQL+`
 		 FROM `+liveMembers+` m
 		 JOIN principals p ON p.id = m.principal_id
 		 LEFT JOIN guest_visits v ON v.principal_id = m.principal_id AND v.state = 'active'

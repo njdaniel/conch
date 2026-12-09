@@ -21,7 +21,7 @@ import { windowsKey } from '../../web/src/platform/desktop/windows-keys.ts';
 import type { IpcMain } from 'electron';
 
 import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
-import { VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type LoginRequestV1, type TOTPLoginRequestV1, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
+import { MAX_AVATAR_UPLOAD_BYTES, VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type LoginRequestV1, type TOTPLoginRequestV1, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
 import type { PrivateCalls } from './voice/private-calls.ts';
 import type { PrivateCallIntent } from '../../web/src/platform/desktop/bridge.ts';
@@ -39,7 +39,7 @@ import { parseFeedRequest, type Feeds } from './api/feeds.ts';
 import { targetOf, isOperationId, paramOk } from './api/target.ts';
 import { previewable } from './api/target.ts';
 import { invocable, type DisplayStep, type ReplaceStep, type Service, type SignInStep } from './api/service.ts';
-import { parseFileTarget, parseUpload, MAX_UPLOAD_BYTES, type Files } from './files.ts';
+import { decodeBase64, isFileId, parseFileTarget, parseUpload, MAX_UPLOAD_BYTES, type Files } from './files.ts';
 import { LINK_GESTURE_MS, type Gestures } from './gestures.ts';
 import type { DocumentGate } from './document.ts';
 import type { Notifications } from './notifications.ts';
@@ -78,7 +78,7 @@ export interface IpcDeps {
   readonly gate: DocumentGate;
   readonly service: Service;
   readonly feeds: Pick<Feeds, 'subscribe' | 'ack' | 'unsubscribe'>;
-  readonly files: Pick<Files, 'upload' | 'download' | 'save'>;
+  readonly files: Pick<Files, 'upload' | 'download' | 'save' | 'avatarBytes' | 'putAvatar' | 'deleteAvatar'>;
   // The person's own input to the owned web contents (main/gestures.ts).
   readonly gestures: Pick<Gestures, 'take'>;
   // The saved server profiles (issue #945).
@@ -794,6 +794,33 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     parse: fileTarget,
     run: ({ files }, [file]) => files.save(file as Parameters<IpcDeps['files']['save']>[0]),
     gesture: true,
+  },
+  // Avatar bytes and writes have dedicated calls with a fixed target and type.
+  avatarBytes: {
+    limit: 300,
+    maxBytes: 96,
+    parse: (args) => {
+      const [id, v] = args;
+      return args.length === 2 && isFileId(id) && typeof v === 'string' && /^[0-9a-f]{64}$/u.test(v) ? args : null;
+    },
+    run: ({ files }, [id, v]) => files.avatarBytes(id as number, v as string),
+  },
+  putAvatar: {
+    limit: 30,
+    maxBytes: Math.ceil(MAX_AVATAR_UPLOAD_BYTES / 3) * 4 + 32,
+    parse: (args) => {
+      const [id, data] = args;
+      if (args.length !== 2 || !isFileId(id)) return null;
+      const bytes = decodeBase64(data, MAX_AVATAR_UPLOAD_BYTES);
+      return bytes === null || bytes.byteLength === 0 ? null : [id, bytes];
+    },
+    run: ({ files }, [id, bytes]) => files.putAvatar(id as number, bytes as Uint8Array),
+  },
+  deleteAvatar: {
+    limit: 30,
+    maxBytes: 32,
+    parse: (args) => args.length === 1 && isFileId(args[0]) ? args : null,
+    run: ({ files }, [id]) => files.deleteAvatar(id as number),
   },
   // Notifications are activation-owned and carry no action or activation data.
   // The byte bounds fit the largest request parseNotify accepts, every

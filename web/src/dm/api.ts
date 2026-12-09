@@ -85,7 +85,8 @@ export type DmFrame =
   | { readonly type: 'removed'; readonly frame: DMMessageRemovedV1 }
   | { readonly type: 'changed'; readonly conversation: number }
   | { readonly type: 'lost' } // the socket closed; a snapshot follows the reconnect
-  | { readonly type: 'poll' };
+  | { readonly type: 'poll' }
+  | { readonly type: 'access-lost' };
 
 export interface HistoryQuery {
   readonly order: 'asc' | 'desc';
@@ -313,7 +314,8 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
           }
           // connecting, disconnected and access lost: not connected until the
           // socket opens again, so the poll below covers the gap.
-          if (connected) listener({ type: 'lost' });
+          if ('accessLost' in event) listener({ type: 'access-lost' });
+          else if (connected) listener({ type: 'lost' });
           connected = false;
         },
       });

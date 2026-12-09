@@ -14,6 +14,7 @@ import { CallView, callTiles, saidFor, type Tile } from './CallView';
 import { CameraTest, previewNote } from './CameraTest';
 import { initialVoice, VoiceClient, type VoiceState } from './connection';
 import { FakeClock } from './fakes';
+import { occupants } from './presence';
 import type { ShareFeatures } from './share';
 import type { Snapshot, VoiceControl } from './useVoice';
 import { VoicePanel } from './VoicePanel';
@@ -382,6 +383,45 @@ describe('the call view in a small group', () => {
     expect(within(itemOf('member-2')).queryByText('speaking')).toBeNull();
     expect(captions()).toEqual(['member-1', 'member-2', 'You']);
     expect(document.activeElement).toBe(enlarge);
+  });
+
+  it.each([
+    ['Muted', { muted: true }],
+    ['Deafened', { muted: true, deafened: true }],
+  ] as const)('shows the %s icon on your tile and omits you from the speakers', (label, patch) => {
+    callOf(threeTiles, { ...patch, speaking: new Set([7, 8]) });
+    const mine = itemOf('You');
+    expect(within(mine).getByRole('img', { name: label })).toBeTruthy();
+    expect(mine.classList.contains('speaking')).toBe(false);
+    expect(within(mine).queryByText('speaking')).toBeNull();
+    expect(within(itemOf('member-1')).getByText('speaking')).toBeTruthy();
+    expect(callRegion().querySelector('.call-context')?.textContent).toContain('Speaking: member-1');
+    expect(callRegion().querySelector('.call-context')?.textContent).not.toContain('You');
+  });
+
+  it.each([
+    ['Muted', { muted: true }],
+    ['Deafened', { deafened: true }],
+  ] as const)('shows the remote %s icon and preserves confirmed activity', (label, controls) => {
+    const presence = roomWith([8]);
+    const withControls = (transmitting: boolean) => occupants({ ...presence, rooms: [{ participants:
+      (presence.rooms[0]?.participants ?? []).map((p) => p.principal_id === 8 ? { ...p, transmitting, ...controls } : p),
+    }] });
+    const names = (id: number) => people.get(id)?.name ?? 'You';
+    const { tiles } = callTiles(withControls(false), 7, false, names);
+    const patch = { speaking: new Set([8, 9]) };
+    const { redraw } = callOf(tiles, patch);
+    const remote = itemOf('member-1');
+    expect(within(remote).getByRole('img', { name: label })).toBeTruthy();
+    expect(remote.classList.contains('speaking')).toBe(false);
+    expect(within(remote).queryByText('speaking')).toBeNull();
+    expect(callRegion().querySelector('.call-context')?.textContent).toContain('Speaking: member-2');
+    redraw(callTiles(withControls(true), 7, false, names).tiles, patch);
+    expect(within(remote).getByRole('img', { name: label })).toBeTruthy();
+    expect(remote.classList.contains('speaking')).toBe(true);
+    redraw(callTiles(occupants(presence), 7, false, names).tiles, patch);
+    expect(within(remote).queryByRole('img', { name: label })).toBeNull();
+    expect(remote.classList.contains('speaking')).toBe(true);
   });
 
   it('only a tile with a camera is a button, the self-view included: a "Camera off" tile enlarges nothing', () => {

@@ -298,6 +298,12 @@ func (w *world) restrictedPhase() (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// The member's picture, for the removal row (issue #2596).
+	if status, body, err := rmember.api.send(http.MethodPut, avatarPathOf(rmember.id), "image/png", avatarPNG(7)); err != nil {
+		return 0, fmt.Errorf("the member sets a picture: %w", err)
+	} else if status != http.StatusOK {
+		return 0, fmt.Errorf("the member sets a picture: %d %s", status, body)
+	}
 	// R lists a public channel of its own making in the bare address's
 	// default channels while it holds manage_channels and
 	// change_server_settings: it stands behind that channel until it loses
@@ -383,6 +389,18 @@ func (w *world) restrictedPhase() (int, error) {
 		return rows, fmt.Errorf("the restricted operator's refused revoke-all still ended the member's credential: %w", err)
 	}
 	rows += 2
+	// Removing someone else's picture needs manage_members in the handler
+	// too (issue #2596): refused naming it, and the picture still there.
+	status, resp, err = r.api.do(http.MethodDelete, avatarPathOf(rmember.id), nil)
+	if err := refusedNaming("the restricted operator removes a member's picture", status, resp, err, schema.ErrorCodePermissionDenied, schema.PermManageMembers); err != nil {
+		return rows, err
+	}
+	if status, _, err := rmember.api.do(http.MethodGet, avatarPathOf(rmember.id), nil); err != nil {
+		return rows, fmt.Errorf("the member reads her picture: %w", err)
+	} else if status != http.StatusOK {
+		return rows, fmt.Errorf("the restricted operator's refused removal took the member's picture: %d", status)
+	}
+	rows++
 
 	// The channel's settings: the handler refuses before it reads the id, so
 	// R's own channel, A's and one that never existed are one answer.
@@ -944,6 +962,9 @@ func (w *world) restrictedPhase() (int, error) {
 	var renamedTo schema.RenamePrincipalResponseV1
 	if err := r.api.call(http.MethodPut, "/v1/principals/"+itoa(rmember.id)+"/name", schema.RenamePrincipalRequestV1{Name: renamed}, &renamedTo); err != nil {
 		return rows, fmt.Errorf("the control: with manage_members back the restricted operator renames a member: %w", err)
+	}
+	if err := r.api.call(http.MethodDelete, avatarPathOf(rmember.id), nil, nil); err != nil {
+		return rows, fmt.Errorf("the control: with manage_members back the restricted operator removes a member's picture: %w", err)
 	}
 
 	// The restricted member: the voice and share routes.

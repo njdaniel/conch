@@ -148,6 +148,11 @@ func (w *world) buildHideWorld(name func(string) string, mtag, atag string) (*hi
 		hw.marksBob.str(m.name+"'s name", m.name)
 		hw.marksBob.id("principal", m.name+"'s id", m.id)
 	}
+	// Pictures for alice, dep, carol, bob and zed (issue #2596), set while
+	// the cell is on and before the sockets open.
+	if err := hw.setHideAvatars(); err != nil {
+		return nil, err
+	}
 	// Alice and bob ask for every notification with its text, so that the
 	// feed is one more read that names authors (issue #1713).
 	for _, m := range []*member{hw.alice, hw.bob} {
@@ -380,6 +385,7 @@ func (hw *hideWorld) reads(p1 string, linkID, authorID int64) []hideRead {
 		{"GET /v1/read-state", "/v1/read-state"},
 		{"GET /v1/notifications/preferences", "/v1/notifications/preferences"},
 		{"GET /v1/notifications/pending", "/v1/notifications/pending"},
+		{"GET /v2/notifications/pending", "/v2/notifications/pending"},
 		{"GET /v1/approvals", "/v1/approvals"},
 		{"GET /v1/invites", "/v1/invites"},
 		{"GET /v2/invites", "/v2/invites"},
@@ -444,6 +450,13 @@ func (w *world) hidePersonalRows(hw *hideWorld) (int, error) {
 	const dirRow = "the directory of a member without see_member_directory"
 	rows := 0
 	owner := &member{id: hw.owner}
+	// The pictures of §3.6 (issue #2596), before bob joins the public
+	// channel alice is in below.
+	n, err := w.checkAvatars(hw, "personal", false)
+	rows += n
+	if err != nil {
+		return rows, err
+	}
 	// The directory, per viewer.
 	listed, scope, _, bodies, err := directoryOf(hw.alice.api, 100)
 	if err != nil {
@@ -524,7 +537,7 @@ func (w *world) hidePersonalRows(hw *hideWorld) (int, error) {
 	rows++
 
 	// Every route alice reads names neither bob nor zed.
-	n, err := w.checkReads(hw, "personal", hw.alice, hw.marks, hw.aliceF, hw.p1, hw.aliceLink.Invite.ID, hw.dep.id)
+	n, err = w.checkReads(hw, "personal", hw.alice, hw.marks, hw.aliceF, hw.p1, hw.aliceLink.Invite.ID, hw.dep.id)
 	if err != nil {
 		return rows, err
 	}
@@ -846,6 +859,11 @@ func (w *world) hideGroupRows(hw *hideWorld) (int, error) {
 		return rows, err
 	}
 	rows++
+	n, err := w.checkAvatars(hw, "group", true)
+	rows += n
+	if err != nil {
+		return rows, err
+	}
 	// R5, accepted and pinned: alice's link, valid again with the column
 	// back (under personal its maker no longer holds make_member_links, so
 	// it is judged invalid), tells a newcomer that bob's name is taken.

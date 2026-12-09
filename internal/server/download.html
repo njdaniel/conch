@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Get Conch</title>
+    <link rel="stylesheet" href="/get-conch/style.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        {{if .AppURL}}<a class="back" href="{{.AppURL}}">Go to Conch on the web</a>{{end}}
+        <h1>Get Conch</h1>
+        {{if .Tag}}
+          <p>Downloads for this server’s release <strong>{{.Tag}}</strong>.</p>
+        {{else}}
+          <p>This server runs a development build. Check with your operator for a compatible release.</p>
+        {{end}}
+        {{if not .AppURL}}<p>This server has its web client turned off.</p>{{end}}
+      </header>
+      <div class="platforms">
+        {{range .Cards}}
+          <article aria-labelledby="{{.Platform}}-title"{{if eq .Platform $.Device}} class="current"{{end}}>
+            <h2 id="{{.Platform}}-title">{{.Name}}</h2>
+            <p class="detail">{{.Detail}}</p>
+            {{if .URL}}<a class="action" href="{{.URL}}">{{.Action}}</a>{{end}}
+            <ol>
+              {{range .Steps}}<li>{{.}}</li>{{end}}
+            </ol>
+            <a class="guide" href="{{.Guide}}">{{.Name}} guide</a>
+          </article>
+        {{end}}
+      </div>
+    </main>
+  </body>
+</html>

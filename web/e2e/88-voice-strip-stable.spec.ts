@@ -46,7 +46,7 @@ let crowds = 0;
 
 const controls = ['Share quality', 'Voice options', 'Leave voice'] as const;
 const viewerControls = ['Hold to talk', 'Open mic', 'Mute', 'Deafen', 'Voice options', 'Leave voice'] as const;
-type JoinSample = { t: number; mark: boolean; boxes: Boxes };
+type JoinSample = { t: number; mark: boolean; boxes: Boxes; above?: string };
 
 test.describe('the voice strip', { tag: '@voice' }, () => {
   let vw: VoiceWorld | undefined;
@@ -119,7 +119,14 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
             if (started === undefined && boxes['Leave voice'] == null) return;
             const now = performance.now();
             started ??= now;
-            w.__strip.push({ t: now - started, mark: document.querySelector('.voice-roster .state') !== null, boxes });
+            const first = w.__strip[0];
+            const changed = first !== undefined && labels.some((label) => {
+              const want = first.boxes[label];
+              const got = boxes[label];
+              return want == null || got == null || got.some((v, i) => Math.abs(v - (want[i] ?? Number.NaN)) > 0.5);
+            });
+            const above = changed && !w.__strip.some((s) => s.above !== undefined) ? document.querySelector('.voice-bar')?.outerHTML ?? 'no voice bar' : undefined;
+            w.__strip.push({ t: now - started, mark: document.querySelector('.voice-roster .state') !== null, boxes, ...(above === undefined ? {} : { above }) });
           };
           new MutationObserver(note).observe(document.body, { subtree: true, childList: true, attributes: true, characterData: true });
           setInterval(note, 50);
@@ -142,9 +149,10 @@ test.describe('the voice strip', { tag: '@voice' }, () => {
           if (want === null || want === undefined) throw new Error(`${label} was not there in the first frame`);
           for (const s of samples) {
             const got = s.boxes[label];
-            if (got === null || got === undefined) throw new Error(`${label} vanished at ${String(Math.round(s.t))} ms`);
+            const above = s.above === undefined ? '' : `\n${s.above}`;
+            if (got === null || got === undefined) throw new Error(`${label} vanished at ${String(Math.round(s.t))} ms${above}`);
             for (const [i, v] of got.entries()) {
-              expect(Math.abs(v - (want[i] ?? Number.NaN)), `${label} box[${String(i)}] at ${String(Math.round(s.t))} ms (${JSON.stringify(first.boxes[label])} to ${JSON.stringify(got)})`).toBeLessThanOrEqual(0.5);
+              expect(Math.abs(v - (want[i] ?? Number.NaN)), `${label} box[${String(i)}] at ${String(Math.round(s.t))} ms (${JSON.stringify(first.boxes[label])} to ${JSON.stringify(got)})${above}`).toBeLessThanOrEqual(0.5);
             }
           }
         }
@@ -170,16 +178,28 @@ async function boxesOf(page: Page, labels: readonly string[]): Promise<Boxes> {
 }
 
 // sampleEvery reads the boxes every 50 ms until stop is called, and says each
-// box that moved from the first reading by more than half a pixel.
+// box that moved from the first reading by more than half a pixel. The first
+// moved sample also keeps the DOM above the controls: a later reading can miss
+// the row that appeared and went again (issue #2512).
 function sampleEvery(page: Page, labels: readonly string[]) {
-  const samples: { t: number; boxes: Boxes }[] = [];
+  const samples: { t: number; boxes: Boxes; above?: string }[] = [];
   const state = { running: true };
   const t0 = Date.now();
   const loop = (async () => {
     while (state.running) {
       // A page closed under it ends the watching, not the test's own verdict.
       try {
-        samples.push({ t: Date.now() - t0, boxes: await boxesOf(page, labels) });
+        const boxes = await boxesOf(page, labels);
+        const first = samples[0];
+        const changed = first !== undefined && labels.some((label) => {
+          const want = first.boxes[label];
+          const got = boxes[label];
+          return want == null || got == null || got.some((v, i) => Math.abs(v - (want[i] ?? Number.NaN)) > 0.5);
+        });
+        const above = changed && !samples.some((s) => s.above !== undefined)
+          ? await page.evaluate(() => document.querySelector('.voice-bar')?.outerHTML ?? 'no voice bar')
+          : undefined;
+        samples.push({ t: Date.now() - t0, boxes, ...(above === undefined ? {} : { above }) });
         await page.waitForTimeout(50);
       } catch { break; }
     }
@@ -196,8 +216,9 @@ function sampleEvery(page: Page, labels: readonly string[]) {
         if (want === null || want === undefined) throw new Error(`${label} was not there at the start`);
         for (const s of samples) {
           const got = s.boxes[label];
-          if (got === null || got === undefined) { moved.push(`${label} vanished at ${String(s.t)} ms`); break; }
-          if (got.some((v, i) => Math.abs(v - (want[i] ?? Number.NaN)) > 0.5)) { moved.push(`${label} at ${String(s.t)} ms: ${JSON.stringify(want)} to ${JSON.stringify(got)}`); break; }
+          const above = s.above === undefined ? '' : `\n${s.above}`;
+          if (got === null || got === undefined) { moved.push(`${label} vanished at ${String(s.t)} ms${above}`); break; }
+          if (got.some((v, i) => Math.abs(v - (want[i] ?? Number.NaN)) > 0.5)) { moved.push(`${label} at ${String(s.t)} ms: ${JSON.stringify(want)} to ${JSON.stringify(got)}${above}`); break; }
         }
       }
       return moved;

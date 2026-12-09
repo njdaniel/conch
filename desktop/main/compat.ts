@@ -25,7 +25,9 @@ export interface CompatPolicy {
 
 // What /healthz said: an answer (with the version it named, or none), or no
 // usable answer.
-export type HealthResult = { readonly kind: 'answered'; readonly version: string | null } | { readonly kind: 'unreachable' };
+export type HealthResult =
+  | { readonly kind: 'answered'; readonly version: string | null }
+  | { readonly kind: 'unreachable' };
 
 export interface Verdict {
   readonly state: Exclude<CompatState, 'none'>;

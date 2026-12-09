@@ -1,2 +1,6 @@
 # Git Bash runs this script in the Windows desktop workflow.
 scripts/quarantine.sh text eol=lf
+
+# The Rust voice API compares serialized presence fixtures byte for byte.
+pkg/schema/testdata/voice-presence-*.json text eol=lf
+pkg/schema/testdata/error-voice-presence-state-stale.json text eol=lf

@@ -1,7 +1,7 @@
 // Departed authors (design §13.5, O14d): the author of a message who is not in
 // the member list is named by the channel's authors route, and reads #<id>
 // only where the route did not name them.
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { Conversation, Message } from './Conversation';
@@ -9,6 +9,7 @@ import { longPressMs } from './MessageMenu';
 import type { MessageV2 } from './schema/message';
 import type { ChannelChat } from './state/messages';
 import type { Person } from './useLiveChannel';
+import { useAuthorNames } from './useAuthorNames';
 
 const at = '2026-10-26T00:00:00Z';
 const by = (id: number, author: number, extra: Partial<MessageV2> = {}): MessageV2 => ({ schema: 'conch.message.v2', id, channel_id: 7, author_id: author, created_at: at, body: `from ${String(author)}`, ...extra });
@@ -98,6 +99,21 @@ describe('naming authors who are not in the member list', () => {
     render(view([by(1, 2)]));
     await screen.findByText('from 2');
     expect(authorNames()).toEqual(['ada']);
+  });
+
+  it('replaces a departed author’s picture when the directory is read again', async () => {
+    vi.spyOn(api, 'channelAuthors')
+      .mockResolvedValueOnce({ ok: true, value: [{ principal_id: 9, name: 'dee', kind: 'human', avatar_sha256: 'first' }] })
+      .mockResolvedValueOnce({ ok: true, value: [{ principal_id: 9, name: 'dee', kind: 'human', avatar_sha256: 'second' }] })
+      .mockResolvedValueOnce({ ok: true, value: [{ principal_id: 9, name: 'dee', kind: 'human' }] });
+    const { result, rerender } = renderHook(({ people }) => useAuthorNames('general', [9], people), { initialProps: { people: members } });
+    await waitFor(() => { expect(result.current.get(9)?.avatar).toBe('first'); });
+    rerender({ people: new Map(members) });
+    await waitFor(() => { expect(result.current.get(9)?.avatar).toBe('second'); });
+    rerender({ people: new Map(members) });
+    await waitFor(() => { expect(result.current.get(9)?.avatar).toBeNull(); });
+    rerender({ people: new Map([...members, [9, { name: 'dee', kind: 'human', avatar: 'member-version' }]]) });
+    expect(result.current.get(9)?.avatar).toBe('member-version');
   });
 });
 

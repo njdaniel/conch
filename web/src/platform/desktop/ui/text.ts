@@ -183,9 +183,20 @@ export const testBuildNextStep = (server: string | null): string =>
     ? 'This is a test build. Check the server version and the tested list in desktop/build/compat.json.'
     : 'This is a test build. Its desktop/build/compat.json is missing this server version. Use a compatible build.';
 
-// This link uses the desktop's external-link handler when clicked. The page
-// loads no resources from the release site.
-export const releasesPage = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
+// This link uses the desktop's external-link handler when clicked. It stays
+// on GitHub even when the server has a /get-conch page (#2594 security
+// review): the row is shown precisely when the server's version is one this
+// app does not know, so a hostile server could claim any version and lead
+// the person to its own page offering a fake installer. A clean release tag
+// deep-links that release; anything else opens the releases list.
+// Mirror downloadTag and the development build exclusions in
+// internal/server/download.go. v0.0.0-dev is buildinfo.Unknown.
+const releaseTag = /^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$/u;
+const releasesRoot = ['https:', 'github.com/njdaniel/conch/releases'].join('//');
+export const releasesPage = (server: string | null): string =>
+  server !== null && server !== 'v0.0.0-dev' && !server.endsWith('-dirty') && releaseTag.test(server)
+    ? `${releasesRoot}/tag/${server}`
+    : releasesRoot;
 
 export const unreadable = (desktop: string): string =>
   `This server’s version could not be read because it did not answer, so it cannot be checked against this app (${desktop}).`;

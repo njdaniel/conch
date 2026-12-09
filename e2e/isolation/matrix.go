@@ -232,7 +232,7 @@ func id(n int64) string   { return itoa(n) }
 
 // matrixRows is the matrix.
 func matrixRows() []row {
-	return slices.Concat(coreMatrixRows(), reactionMatrixRows(), editMatrixRows(), notificationMatrixRows(), personMatrixRows(), dmMatrixRows(), callMatrixRows(),
+	return slices.Concat(coreMatrixRows(), reactionMatrixRows(), editMatrixRows(), notificationMatrixRows(), personMatrixRows(), avatarMatrixRows(), dmMatrixRows(), callMatrixRows(),
 		recoveryPublicRows(aMemberName), recoveryQueueRows(operatorOnly))
 }
 
@@ -248,6 +248,7 @@ func coreMatrixRows() []row {
 	}
 	bChannel := func(w *world) string { return w.b.main() }
 	transmit := schema.VoiceTransmitReportV1{State: schema.VoiceTransmitStateStarted}
+	presenceState := schema.VoicePresenceStateV1{ParticipantSID: "PA_mic", Revision: 1, Muted: true}
 	companion := schema.VoiceCompanionRequestV1{Publish: schema.VoiceCompanionPublishScreen, Subscribe: true}
 	companionAudio := schema.VoiceCompanionAudioRequestV1{Scope: schema.VoiceShareAudioScopeApplication}
 	companionAudioPerson := schema.VoiceCompanionAudioRequestV1{Scope: schema.VoiceShareAudioScopeApplication, Publisher: schema.VoiceShareAudioPublisherPerson}
@@ -569,6 +570,9 @@ func coreMatrixRows() []row {
 		// Voice and the share.
 		byChannel("POST /v1/channels/{channel}/voice/session", "asks for a voice session in A's channel", func(_ *world, s subject) probe { return post(ch(s)+"/voice/session", nil) }),
 		byChannel("POST /v1/channels/{channel}/voice/transmit", "reports transmitting in A's channel", func(_ *world, s subject) probe { return post(ch(s)+"/voice/transmit", transmit) }),
+		byChannel("PUT /v1/channels/{channel}/voice/presence-state", "reports mute state in A's channel", func(_ *world, s subject) probe {
+			return put(ch(s)+"/voice/presence-state", presenceState)
+		}),
 		byChannel("POST /v1/channels/{channel}/voice/share", "claims A's room's share", func(_ *world, s subject) probe { return post(ch(s)+"/voice/share", nil) }),
 		byChannel("DELETE /v1/channels/{channel}/voice/share", "stops A's room's share", func(_ *world, s subject) probe { return del(ch(s) + "/voice/share") }),
 		// Several shares at once (issue #1483, design §9.4): the claim's body
@@ -995,6 +999,8 @@ func coreMatrixRows() []row {
 // address and shared one redemption allowance; they are the newcomers' rows
 // now, each from an address of its own: entryRows, guestrows.go.)
 var exempt = map[string]string{
+	"GET /get-conch":           "takes no credential and answers the same to everyone: the public download page, built from the server's own release tag and naming no member, channel or server data",
+	"GET /get-conch/style.css": "takes no credential and answers the same to everyone: the download page's fixed stylesheet",
 	"GET /healthz": "takes no credential and answers the same to everyone: the server's health and version " +
 		"(internal/server/server_test.go TestHealthzOK; auth_test.go TestRouteTable holds it exempt)",
 	"/mcp": "the agents' surface, with its own bearer authentication and the manifest and membership gates; no B member is an agent, " +

@@ -508,7 +508,7 @@ label {
   overflow-wrap: anywhere;
 }
 
-/* A person's initial in a circle; the letter is CSS, read from the element. */
+/* A person's picture or initial in a circle; CSS reads the letter. */
 .avatar {
   display: inline-grid;
   place-items: center;
@@ -522,8 +522,61 @@ label {
   line-height: 1;
 }
 
-.avatar::before {
+.avatar[data-initial]::before {
   content: attr(data-initial);
+}
+
+.avatar > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.avatar-settings,
+.avatar-crop {
+  display: grid;
+  min-width: 0;
+  gap: var(--s2);
+}
+
+.avatar-settings h3,
+.avatar-settings p {
+  margin: 0;
+}
+
+.avatar-settings input,
+.avatar-crop canvas {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.avatar-crop canvas {
+  width: min(100%, 14rem);
+  height: auto;
+}
+
+.avatar-crop input[type="range"] {
+  min-height: 44px;
+  margin: 0;
+}
+
+.avatar-settings button {
+  justify-self: start;
+}
+
+.avatar-remove {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.avatar-remove p {
+  flex-basis: 100%;
 }
 
 .hue-0 {
@@ -607,7 +660,8 @@ label {
   margin: var(--s3) 0;
 }
 
-.forgot-password-link {
+.forgot-password-link,
+.get-app-link {
   display: inline-flex;
   align-items: center;
   min-height: 2.75rem;
@@ -631,6 +685,49 @@ label {
   /* viewport-fit=cover draws the page under a notch and the home indicator:
      pad for them at every width (zero where there are none, issue #929). */
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
+.desktop-app-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  padding: var(--s1) var(--s4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--small);
+  line-height: 1.25;
+}
+
+.desktop-app-banner p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.desktop-app-download {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 2rem;
+  padding-inline: var(--s2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.desktop-app-download:hover {
+  background: var(--accent-hover);
+}
+
+.desktop-app-banner button {
+  flex: none;
+  width: 2.25rem;
+  padding: 0;
+  font-size: 1.25rem;
 }
 
 .topbar {
@@ -3107,11 +3204,11 @@ label {
   font-size: 0.75rem;
 }
 
-.voice-roster .speaking {
+.voice-roster li.speaking {
   border-color: var(--accent);
 }
 
-.voice-roster .speaking .avatar {
+.voice-roster li.speaking .avatar {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
@@ -3158,9 +3255,9 @@ label {
   color: var(--danger);
 }
 
-/* A chip's sending or speaking mark: a dot on the corner of its avatar's own box, out of
-   the chip's flow, so the chip is the same size with it and without it (#2211).
-   Open for sending, filled for speaking; the word is its visually hidden text. */
+/* State marks sit on the avatar's own box, out of the chip's flow, so the
+   chip stays the same size (#2211). The green dot is open for sending and
+   filled for speaking. Mute and deafen use distinct icons. */
 .voice-roster .face {
   position: relative;
   display: inline-grid;
@@ -3182,6 +3279,33 @@ label {
 
 .voice-roster .state.speaking {
   background: var(--accent);
+}
+
+.voice-silence {
+  display: inline-grid;
+  place-items: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  background: var(--danger-bg);
+  border: 1px solid var(--danger);
+  border-radius: 50%;
+  color: var(--danger);
+}
+
+.voice-silence .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.voice-roster .face .voice-silence {
+  position: absolute;
+  right: -0.3rem;
+  bottom: -0.2rem;
+}
+
+.voice-roster .face .state + .voice-silence {
+  top: -0.2rem;
+  bottom: auto;
 }
 
 .voice-controls {
@@ -3215,10 +3339,6 @@ label {
   border-bottom-left-radius: 0;
   margin-left: -1px;
   padding-inline: 0.5rem;
-}
-
-.share-caution[aria-hidden='true'] {
-  visibility: hidden;
 }
 
 .share-chooser-menu:not([hidden]) {
@@ -3402,6 +3522,25 @@ label {
 .voice-notes .more:hover:not(:disabled) {
   background: none;
   text-decoration-thickness: 2px;
+}
+
+/* Push-to-talk that cannot work (issue #2632): its own full-width line in the
+   notes, in the warning colour, followed by the button that opens the key
+   setup. The line is a live region that stays in the page; empty, it takes
+   no room. */
+.voice-notes > .talk-key-status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text);
+}
+
+.voice-notes > .talk-key-status:not(:empty) {
+  padding: var(--s1) var(--s2);
+  border-left: 3px solid var(--warn);
+}
+
+.voice-notes > .talk-key-status:empty {
+  padding: 0;
 }
 
 /* The full share notes, under Voice options. */
@@ -4182,9 +4321,12 @@ label {
 
 /* The title's readout is one line in the open call view, cut with an ellipsis
    (the whole text is still read out): its length, and so its wrapping, depends
-   on the font, and a three-line title took the picture's floor from a phone
-   on wider fonts (the stage then scrolled). It takes only what the title's
-   own text leaves, so that text stays on one line. */
+   on the font, and a three-line title took the picture's floor from a phone on
+   wider fonts (the stage then scrolled). It takes only what the title's own
+   text leaves. A lone phone player omits the readout, and the four-class
+   .share-words rule above still wins there, so each item's text stays
+   unwrapped while the phone rules' flex-wrap still moves whole items to a new
+   line; elsewhere the phone wrapping rules apply in full. */
 .call-view.call-single-share .share-title .share-readout {
   flex: 1 1 0%;
   min-width: 4rem;
@@ -4600,6 +4742,11 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
   color: var(--on-accent);
   font-size: 0.875rem;
   font-weight: 600;
+}
+
+.call-frame .voice-silence {
+  position: absolute;
+  inset: var(--s1) var(--s1) auto auto;
 }
 
 /* "Enlarge {name}'s video": the whole tile, over the picture, which keeps
@@ -5106,6 +5253,18 @@ button.link {
     overflow: hidden;
   }
 
+  /* Both activity dots light the chip on a phone. Draw the ring inside the
+     avatar so the capped chip's overflow cannot clip it (#2660). */
+  .voice-roster li.sending {
+    border-color: var(--accent);
+  }
+
+  .voice-roster li:is(.sending, .speaking) .avatar {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
   /* In a capped roster the viewer's chip reads "You" and the others are
      their avatars: a name cut to a letter or two says nothing (issue #641).
      The names, and the tags, stay for a screen reader, and "+N more" shows
@@ -5214,6 +5373,107 @@ button.link {
   .share-title {
     padding-bottom: var(--s1);
     font-size: 0.875rem;
+  }
+
+  /* In a watched player on a phone, including a grid tile or the main tile
+     with company, the publisher gives up room first; the identity then wraps so
+     a short name, LIVE and Watching stay whole. Details can wrap, and a narrow
+     tile stacks quality and sound. The measured readout is in Voice diagnostics
+     instead. Compact keeps its layout. */
+  .watched-share:has(> .share-title) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .watched-share > .share-title {
+    container-type: inline-size;
+    gap: var(--s1);
+    overflow-wrap: normal;
+    padding-inline: 0;
+  }
+
+  .watched-share > .share-title > .share-words {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--s1);
+    min-width: 0;
+  }
+
+  .watched-share .share-identity {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--s1);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .watched-share .live-name,
+  .watched-share .share-publisher {
+    flex: 1 1 7.5rem;
+    min-width: 0;
+    max-width: max-content;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .watched-share .watching-badge,
+  .watched-share .share-reconnecting {
+    flex: none;
+  }
+
+  .watched-share .share-reconnecting {
+    white-space: nowrap;
+  }
+
+  .watched-share .share-details {
+    display: flex;
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 var(--s1);
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .watched-share .share-details > span {
+    white-space: nowrap;
+  }
+
+  .watched-share .share-details:empty {
+    display: none;
+  }
+
+  @container (max-width: 12rem) {
+    .watched-share > .share-title > svg {
+      display: none;
+    }
+
+    .watched-share .share-details {
+      flex-basis: 100%;
+      flex-direction: column;
+      align-items: flex-start;
+      font-size: 0.75rem;
+    }
+
+    /* DejaVu Sans makes the whole quality wider than a 320 px three-column
+       tile. Wrap at its spaces instead of overflowing the title. */
+    .watched-share .share-details > .share-declared-quality {
+      max-width: 100%;
+      white-space: normal;
+    }
+
+    .watched-share .share-detail-separator {
+      display: none;
+    }
+  }
+
+  /* Focusing a tile must not scroll its title under the sticky call head. */
+  .call-grid > li {
+    scroll-margin-top: 6rem;
   }
 
   .share-controls {
@@ -5666,6 +5926,31 @@ button.link {
   .lobby.phone.view-voice .dock {
     overflow-y: visible;
   }
+
+  /* A lone landscape tile has room for the identity on one row and details on
+     the next, rather than wrapping their badges and separators into four. The
+     decorative icon gives its width to the details, which must not put sound
+     on a third row when the system font is DejaVu Sans. */
+  .call-grid.cols-1.rows-1 .watched-share .share-identity,
+  .call-grid.cols-1.rows-1 .watched-share .share-details {
+    flex-basis: 100%;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share .share-identity {
+    flex-wrap: nowrap;
+  }
+
+  .call-grid.cols-1.rows-1 .watched-share > .share-title > svg {
+    display: none;
+  }
+}
+
+/* A short landscape phone has a one-row call head, so the portrait two-row
+   offset would leave the focused tile too low. */
+@media (max-width: 699px) and (max-height: 560px) and (orientation: landscape) {
+  .call-grid > li {
+    scroll-margin-top: 3.5rem;
+  }
 }
 
 /* A short window (200% zoom of a laptop's screen is about 720×450, issue
@@ -5678,12 +5963,6 @@ button.link {
    row fills the window and the log takes what is left, never less than 12rem,
    so it still scrolls and loads older messages as before. */
 @media (max-height: 560px) {
-  /* Keep the 4K60 caution in Share screen's description without adding
-     a row to the dock in a short window. */
-  .voice .share-caution {
-    display: none;
-  }
-
   .lobby {
     height: auto;
     min-height: calc(100vh - var(--notice-h, 0px));
@@ -5775,6 +6054,39 @@ button.link {
   min-height: 0;
 }
 
+@media (min-height: 561px) {
+  /* Give the lobby the space left by any notice or shell strip. Its first
+     grid row shares that space with the conversation and voice dock, so the
+     desktop app banner takes room within the viewport as it wraps. */
+  #root:has(> .lobby .desktop-app-banner) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > :is(.desktop-bar, .update-notice) {
+    flex: none;
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > .lobby {
+    flex: 1 0 0;
+    height: auto;
+    min-height: 0;
+  }
+
+  /* Keep the conversation and stage's content minimum. The dock scrolls
+     inside its own row when room runs short. If even its minimum cannot fit,
+     the grid can extend down the document, with the composer above the dock. */
+  #root > .lobby:not(.phone):has(.desktop-app-banner) {
+    grid-template-rows: max-content minmax(min-content, 1fr) auto;
+  }
+
+  #root > .lobby:not(.phone):has(.desktop-app-banner) > .dock:has(.voice-controls) {
+    min-height: 2.75rem;
+  }
+}
+
 /* While watching (not compact), the centre column is a flexed column in place
    of the grid above, so that what it needs counts the stage at no more than
    300 px. The stage starts at 300 px (or its own height, if less) and takes
@@ -5827,8 +6139,11 @@ button.link {
   .drawer:not([hidden]) {
     animation: slide-in 160ms ease-out;
   }
+}
 
-  .voice-roster .speaking .avatar {
+/* The desktop's outer speaking ring pulses where there is room for it. */
+@media (min-width: 700px) and (prefers-reduced-motion: no-preference) {
+  .voice-roster li.speaking .avatar {
     animation: speaking 1.2s ease-in-out infinite;
   }
 }
@@ -6880,6 +7195,15 @@ button.link {
   gap: var(--s2);
 }
 
+/* The commands that install a talk-key rule (issue #2632): one per line,
+   wrapping rather than scrolling off a narrow window. */
+.talk-rule-commands {
+  margin: 0;
+  padding: var(--s1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* The talk-key setup (issue #1382). */
 .talk-setup {
   display: grid;
@@ -7199,6 +7523,33 @@ button.link {
   display: inline-flex;
   align-items: center;
   gap: var(--s2);
+}
+
+/* Keep the caution outside the dock's scroll clip. ShareQualityCaution
+   follows the controls as the dock scrolls and keeps the overlay in view.
+   The description is available with the tooltip closed (#2604). */
+.share-quality-caution {
+  display: none;
+  position: fixed;
+  inset: var(--share-caution-top, var(--s2)) auto auto var(--share-caution-left, var(--s2));
+  z-index: 21;
+  box-sizing: border-box;
+  inline-size: max-content;
+  block-size: max-content;
+  max-inline-size: min(26rem, calc(100% - 2 * var(--s2)));
+  max-block-size: calc(100% - 2 * var(--s2));
+  padding: var(--s2) var(--s3);
+  background: var(--bg);
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+  font-size: var(--small);
+  pointer-events: none;
+}
+
+.share-quality:is(:hover, :has(> select:focus-visible)) ~ .share-quality-caution {
+  display: block;
 }
 
 /* The share sound's chooser (issue #2557): the whole computer first, set apart

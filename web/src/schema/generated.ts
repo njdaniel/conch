@@ -1446,6 +1446,8 @@ export interface VoiceParticipantV2 {
   share_started_at?: string;
   share_quality?: VoiceShareQuality;
   camera?: boolean;
+  muted?: boolean;
+  deafened?: boolean;
 }
 
 export const voiceParticipantV2 = object<VoiceParticipantV2>({
@@ -1458,6 +1460,8 @@ export const voiceParticipantV2 = object<VoiceParticipantV2>({
   share_started_at: optional(timestamp),
   share_quality: optional(voiceShareQuality),
   camera: optional(bool),
+  muted: optional(bool),
+  deafened: optional(bool),
 });
 
 // schema.VoicePresenceRoomV2
@@ -1527,6 +1531,8 @@ export interface VoiceParticipantV3 {
   share_started_at?: string;
   share_quality?: VoiceShareQualityV3;
   camera?: boolean;
+  muted?: boolean;
+  deafened?: boolean;
 }
 
 export const voiceParticipantV3 = object<VoiceParticipantV3>({
@@ -1539,6 +1545,8 @@ export const voiceParticipantV3 = object<VoiceParticipantV3>({
   share_started_at: optional(timestamp),
   share_quality: optional(voiceShareQualityV3),
   camera: optional(bool),
+  muted: optional(bool),
+  deafened: optional(bool),
 });
 
 // schema.VoicePresenceRoomV3
@@ -1589,6 +1597,21 @@ export interface VoiceTransmitReportV1 {
 export const voiceTransmitReportV1 = object<VoiceTransmitReportV1>({
   state: voiceTransmitState,
   audience: optional(audience),
+});
+
+// schema.VoicePresenceStateV1
+export interface VoicePresenceStateV1 {
+  participant_sid: string;
+  revision: number;
+  muted?: boolean;
+  deafened?: boolean;
+}
+
+export const voicePresenceStateV1 = object<VoicePresenceStateV1>({
+  participant_sid: str,
+  revision: intBetween(1),
+  muted: optional(bool),
+  deafened: optional(bool),
 });
 
 // schema.VoiceCompanionPublish
@@ -3216,6 +3239,7 @@ export interface VoiceControlStateV5 {
   phase: VoiceControlPhase;
   reason?: VoiceControlReason;
   retry_in_ms?: number;
+  participant_sid?: string;
   capture: VoiceControlCapture;
   playback: VoiceControlPlayback;
   transmitting: boolean;
@@ -3242,6 +3266,7 @@ export const voiceControlStateV5 = object<VoiceControlStateV5>({
   phase: voiceControlPhase,
   reason: optional(voiceControlReason),
   retry_in_ms: optional(int),
+  participant_sid: optional(str),
   capture: voiceControlCapture,
   playback: voiceControlPlayback,
   transmitting: bool,
@@ -4732,6 +4757,7 @@ export interface Health {
   db: string;
   voice: HealthVoice;
   server_mode?: ServerMode;
+  download_page?: boolean;
 }
 
 export const health = object<Health>({
@@ -4740,6 +4766,7 @@ export const health = object<Health>({
   db: str,
   voice: healthVoice,
   server_mode: optional(serverMode),
+  download_page: optional(bool),
 });
 
 // schema.ProblemReportClientV1
@@ -6882,6 +6909,7 @@ export interface ErrorV0 {
   message: string;
   retry_after_seconds?: number;
   permission?: Permission;
+  current_revision?: number;
 }
 
 export const errorV0 = object<ErrorV0>({
@@ -6889,6 +6917,7 @@ export const errorV0 = object<ErrorV0>({
   message: str,
   retry_after_seconds: optional(int),
   permission: optional(permission),
+  current_revision: optional(int),
 });
 
 // schema.LoginNext

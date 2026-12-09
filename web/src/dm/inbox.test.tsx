@@ -75,6 +75,7 @@ describe('the inbox', () => {
     const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(3);
     expect(rows[0]?.textContent).toContain('Grace');
+    expect(rows[0]?.querySelector('.avatar')?.getAttribute('data-initial')).toBe('G');
     expect(rows[0]?.textContent).toContain('1 unread');
     expect(rows[1]?.textContent).toContain('Former member');
     expect(rows[2]?.textContent).toContain('Linus');

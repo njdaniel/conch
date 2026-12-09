@@ -208,6 +208,10 @@ var routePreviewable = map[string]bool{
 // routeExpectations must name every pattern in the route table. {id} is the
 // operator's principal id (1) so operator-or-self is exercised from a member.
 var routeExpectations = map[string]routeExpectation{
+	// The download page is available before sign-in and on headless servers.
+	"GET /get-conch":           {classExempt, "/get-conch", "", 200},
+	"GET /get-conch/style.css": {classExempt, "/get-conch/style.css", "", 200},
+
 	"GET /healthz":   {classExempt, "/healthz", "", 200},
 	"GET /v0/ws":     {classAuth, "/v0/ws", "", 400},
 	"GET /v1/ws":     {classAuth, "/v1/ws", "", 400},
@@ -290,6 +294,8 @@ var routeExpectations = map[string]routeExpectation{
 	// the same code: 503 for a member here, 400 under AuthOff, 403 for an
 	// agent. The body is not read before those answers.
 	"POST /v1/channels/{channel}/voice/transmit": {classAuth, "/v1/channels/general/voice/transmit", `{"state":"started"}`, 503},
+	// Presence state uses the same caller checks as transmit.
+	"PUT /v1/channels/{channel}/voice/presence-state": {classAuth, "/v1/channels/general/voice/presence-state", `{"participant_sid":"PA_mic","revision":1}`, 503},
 	// Screen share (issue #443): checked as the routes above, so 503 for a
 	// member here, 400 under AuthOff, 403 for an agent. Stopping lets an
 	// operator through member or not, and the fixture's operator gets the same
@@ -392,6 +398,7 @@ var routeExpectations = map[string]routeExpectation{
 	"GET /v1/notifications/preferences": {classAuth, "/v1/notifications/preferences", "", 200},
 	"PUT /v1/notifications/preferences": {classAuth, "/v1/notifications/preferences", `{"policy":"off","muted":[]}`, 200},
 	"GET /v1/notifications/pending":     {classAuth, "/v1/notifications/pending", "", 200},
+	"GET /v2/notifications/pending":     {classAuth, "/v2/notifications/pending", "", 200},
 	// Personal blocks (issue #1832): principal 3 is the fixture's bot.
 	"GET /v1/blocks":                   {classAuth, "/v1/blocks", "", 200},
 	"PUT /v1/blocks/{principal_id}":    {classAuth, "/v1/blocks/3", "", 200},
@@ -423,11 +430,17 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/principals/{id}/manifest":                                                     {classPerm, "/v1/principals/1/manifest", `{}`, 400},
 	"GET /v1/principals/{id}/manifest":                                                     {classSelf, "/v1/principals/1/manifest", "", 404},
 	"PUT /v1/principals/{id}/name":                                                         {classSelf, "/v1/principals/1/name", `{}`, 400},
-	"POST /v1/principals/{id}/credentials":                                                 {classPerm, "/v1/principals/1/credentials", `{}`, 400},
-	"GET /v1/principals/{id}/credentials":                                                  {classPerm, "/v1/principals/1/credentials", "", 200},
-	"POST /v1/credentials/{credential_id}/rotate":                                          {classPerm, "/v1/credentials/9999/rotate", "", 404},
-	"POST /v1/credentials/{credential_id}/renew":                                           {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
-	"DELETE /v1/credentials/{credential_id}":                                               {classPerm, "/v1/credentials/9999", "", 404},
+	// Avatars (issue #2596): the operator (principal 1) asks about its own,
+	// which it has none of: an empty body is not a picture, removing nothing
+	// is a 204, and reading nothing is the one 404.
+	"PUT /v1/principals/{id}/avatar":              {classSelf, "/v1/principals/1/avatar", "", 400},
+	"DELETE /v1/principals/{id}/avatar":           {classSelf, "/v1/principals/1/avatar", "", 204},
+	"GET /v1/principals/{id}/avatar":              {classAuth, "/v1/principals/1/avatar", "", 404},
+	"POST /v1/principals/{id}/credentials":        {classPerm, "/v1/principals/1/credentials", `{}`, 400},
+	"GET /v1/principals/{id}/credentials":         {classPerm, "/v1/principals/1/credentials", "", 200},
+	"POST /v1/credentials/{credential_id}/rotate": {classPerm, "/v1/credentials/9999/rotate", "", 404},
+	"POST /v1/credentials/{credential_id}/renew":  {classPerm, "/v1/credentials/9999/renew", `{"expires_at":"2100-01-01T00:00:00.000Z"}`, 404},
+	"DELETE /v1/credentials/{credential_id}":      {classPerm, "/v1/credentials/9999", "", 404},
 	// Signing out (issue #439) revokes the caller's own credential, so the
 	// role matrix sends it from a fixture of its own (special-cased below).
 	// The fixture's operator holds the only operator credential: 409. AuthOff
@@ -717,6 +730,7 @@ func TestRouteTable(t *testing.T) {
 func TestRoutesRequireAuth(t *testing.T) {
 	f := newAuthFixture(t, AuthRequired)
 	exemptList := map[string]bool{"GET /healthz": true, "POST /v1/hooks/{token}": true, "/mcp": true,
+		"GET /get-conch": true, "GET /get-conch/style.css": true,
 		"POST /v1/invites/preview": true, "POST /v1/invites/redeem": true, "POST /v2/invites/redeem": true,
 		"POST /v2/invites/preview": true,
 		"GET /v1/join":             true, "POST /v1/join/guest": true, "POST /v1/invites/redeem-guest": true, "POST /v1/join/account": true,
@@ -789,7 +803,11 @@ func TestRoleMatrix(t *testing.T) {
 			if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" {
 				agentWant = http.StatusForbidden // kind is refused before channel lookup
 			}
-			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || isFileRoute(rt.pattern) {
+			// Agents have no avatar (issue #2596): refused before anything.
+			if isAvatarRoute(rt.pattern) {
+				agentWant = http.StatusForbidden
+			}
+			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/presence-state") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || isFileRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
 			// Runs are started by agents only (issue #266): the humans get the
@@ -803,9 +821,9 @@ func TestRoleMatrix(t *testing.T) {
 			if rt.pattern == "POST /v1/runs/{id}/interventions" {
 				agentWant = http.StatusForbidden
 			}
-			// Read state is for people (issue #351): an agent is refused before
-			// any channel is looked at.
-			if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
+			// These routes are for people. Agents are refused before any lookup.
+			if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") ||
+				strings.Contains(rt.pattern, "/v2/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
 			if isPrivateCallRoute(rt.pattern) {
@@ -884,6 +902,12 @@ func TestRoleMatrix(t *testing.T) {
 	}
 }
 
+// isAvatarRoute reports whether pattern is one of the three avatar routes
+// (issue #2596).
+func isAvatarRoute(pattern string) bool {
+	return strings.HasSuffix(pattern, " /v1/principals/{id}/avatar")
+}
+
 // isReactionRoute reports whether pattern is one of the seven reaction routes
 // (issue #765).
 func isReactionRoute(pattern string) bool {
@@ -915,7 +939,7 @@ func TestAuthOffUnchanged(t *testing.T) {
 					rt.pattern == "GET /v1/credentials/mine" || rt.pattern == "DELETE /v1/credentials/mine/{id}" {
 					want = http.StatusUnauthorized // no caller to report, nor a credential of its own to list or revoke
 				}
-				if strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") {
+				if strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/presence-state") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") {
 					want = http.StatusBadRequest // voice_requires_auth: voice is never anonymous
 				}
 				if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" {
@@ -927,8 +951,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				if strings.Contains(rt.pattern, "/v1/sessions") || strings.Contains(rt.pattern, "/v1/runs") || strings.Contains(rt.pattern, "/v1/interventions") {
 					want = http.StatusBadRequest // sessions_require_auth: a session, and so a run, is bound to a credential
 				}
-				if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
-					want = http.StatusBadRequest // read_state_require_auth: a mark, and notification preferences, belong to a principal
+				if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") ||
+					strings.Contains(rt.pattern, "/v2/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
+					want = http.StatusBadRequest // read_state_require_auth: these routes require a signed-in person
 				}
 				if isReactionRoute(rt.pattern) {
 					want = http.StatusBadRequest // reactions_require_auth: a reaction belongs to a principal
@@ -950,6 +975,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				}
 				if rt.pattern == "POST /v1/reports" {
 					want = http.StatusUnauthorized // like whoami: no one to say who reported
+				}
+				if isAvatarRoute(rt.pattern) {
+					want = http.StatusUnauthorized // like whoami: no one whose picture it is
 				}
 				if rt.pattern == "POST /v1/principals/hide" {
 					want = http.StatusUnauthorized // like the bulk disables: no caller to leave out

@@ -8,6 +8,7 @@ import * as api from './api';
 import { privateCallAPI, type PrivateCallMedia } from './calls/api';
 import { platform } from './platform';
 import { uploadRefusalLine } from './fileSize';
+import { AvatarSettings } from './AvatarSettings';
 import { ChangeName } from './ChangeName';
 import { ChannelDirectory } from './ChannelDirectory';
 import { CreateChannel } from './CreateChannel';
@@ -63,6 +64,7 @@ import {
 } from './state/attachments';
 import { canLoadOlder, chatFor, chatReducer, initialChat, lastId, oldestId, ordered, sameSend, type ChatAction, type PendingSend } from './state/messages';
 import { useLiveChannel } from './useLiveChannel';
+import { AvatarUnauthorized, clearAvatars } from './useAvatar';
 import { useNotifications } from './useNotifications';
 import { usePush } from './usePush';
 import { NotificationCenter } from './NotificationCenter';
@@ -210,6 +212,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
 
   const signedIn = auth.phase === 'signedIn';
   const principal = auth.phase === 'signedIn' ? auth.principal : null;
+  const whoReads = useRef(0);
+  // The pictures belong to this server and account. Revoke their URLs before
+  // the next session paints, including when this one unmounts on restart.
+  useLayoutEffect(() => () => {
+    whoReads.current++;
+    clearAvatars();
+  }, [origin, signedIn, principal?.id]);
+  const seesDirectory = principal !== null && canDo(principal, 'see_member_directory');
+  useLayoutEffect(() => seesDirectory ? clearAvatars : undefined, [seesDirectory]);
   // A temporary guest's live visit (issue #713), and how the page names the
   // person: a guest by its attribution, never by the text of its handle.
   const visit = principal === null ? null : visitOf(principal);
@@ -461,6 +472,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // name starts empty (issue #1027).
   const dropChannel = useCallback((id: number, name: string) => {
     invalidateChannel(id);
+    // Any cached picture may have been visible only through this channel.
+    clearAvatars();
     for (const scope of Object.keys(attachmentsNow.current.channels[name] ?? {})) {
       dispatchAttachments({ type: 'clear', channel: name, audience: audienceForScope(scope) });
     }
@@ -673,7 +686,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // whoami read again, newest request wins: an answer to an earlier read that
   // arrives after a later one's is dropped, so it cannot restore older
   // permissions.
-  const whoReads = useRef(0);
   const readWho = useCallback(() => {
     const mine = ++whoReads.current;
     void api.whoAmI().then((result) => {
@@ -729,9 +741,23 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (previewingNow.current) previewSignal();
   }, [membersNow, previewSignal]);
   const refreshMembers = agents.refreshMembers;
+  const directoryMemberRead = useRef<{ tick: number; before: typeof membersNow | null }>({ tick: 0, before: null });
   useEffect(() => {
-    if (directory.tick > 0) refreshMembers();
-  }, [directory.tick, refreshMembers]);
+    if (principal === null || directory.tick === 0) return;
+    const { tick, before } = directoryMemberRead.current;
+    const newSignal = tick !== directory.tick;
+    if (newSignal) {
+      directoryMemberRead.current = { tick: directory.tick, before: membersNow };
+      refreshMembers();
+    } else if (before === null || before === membersNow) return;
+    if (agents.membersFor !== channelId) return;
+    // Another browser can change this account's picture too. A members frame
+    // may have arrived before the signal. Otherwise check the refreshed list.
+    const own = membersNow.find((member) => member.principal_id === principal.id);
+    const changed = own !== undefined && own.avatar_sha256 !== principal.avatar_sha256;
+    if (changed || !newSignal) directoryMemberRead.current.before = null;
+    if (changed) readWho();
+  }, [directory.tick, refreshMembers, readWho, principal, membersNow, agents.membersFor, channelId]);
   // The people the page knows by name, for Settings → Reports (issue #1029):
   // the open channel's members. A sender it does not know is "person #id".
   const memberNames = useMemo(() => {
@@ -784,6 +810,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     onMissing,
     reload: reloadReadState,
   });
+  // One sign-out at a time: a second click while the first is with the server
+  // does nothing, and a notification click cannot open a DM during sign-out.
+  const signingOut = useRef(false);
   const notifications = useNotifications({
     openChannel: previewing || showingDm ? null : channelId,
     signedIn,
@@ -797,6 +826,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     readStateEvent,
     onOpen,
     blocked: blocks.blocked,
+    dmApi: dm?.api ?? null,
+    openDm: previewing ? null : dm?.inbox.state.selected ?? null,
+    onOpenDm: (conversation) => {
+      if (signingOut.current) return;
+      setSearchOpen(false);
+      selectDm(conversation);
+    },
   });
   // "Notify me when Conch is closed" (issue #1826). Only a person with a full
   // credential: the server refuses a guest and an agent.
@@ -1134,9 +1170,6 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     await leaveVoice();
     await releaseAgents();
   }, [releaseAgents]);
-  // One sign-out at a time: a second click while the first is with the server
-  // does nothing.
-  const signingOut = useRef(false);
   const signOut = useCallback(() => {
     if (signingOut.current) return;
     signingOut.current = true;
@@ -1790,7 +1823,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             connection={connection}
             band={<PreviewBanner store={store} problem={problem} onExit={preview.exit} onRefresh={preview.refresh} />}
             conversation={<PreviewConversation store={store} channel={shown} />}
-            panel={<PreviewPanel store={store} channel={shown} />}
+            panel={<AvatarUnauthorized.Provider value={onUnauthorized}><PreviewPanel store={store} channel={shown} /></AvatarUnauthorized.Provider>}
             newChannel={<PreviewControls store={store} />}
             voice={<PreviewVoice store={store} channel={shown} />}
             invites={null}
@@ -1805,6 +1838,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         );
       }
       return (
+        <AvatarUnauthorized.Provider value={onUnauthorized}>
         <ManifestReads.Provider value={manifestReads}>
         <PreviewEntry.Provider value={previewEntry}>
         <ComposerAttachmentProvider value={composerAttachments}>
@@ -1815,6 +1849,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           origin={origin}
           name={shownName}
           me={auth.principal.id}
+          avatar={auth.principal.avatar_sha256}
           privateCalls={dm === null ? undefined : { api: privateCallAPI, ...(platform.privateCallMedia ?? { media: browserCallMedia, MediaControls: BrowserCallControls }) }}
           temporary={auth.principal.server_mode === 'temporary'}
           passwordSet={auth.principal.auth?.password_set === true}
@@ -1917,6 +1952,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 channels={channels.channels}
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
+                direct={dm === null ? undefined : {
+                  conversations: dm.inbox.state.conversations,
+                  muted: notifications.mutedDms,
+                  onToggleMute: notifications.toggleDmMute,
+                }}
                 push={{
                   state: push.state,
                   failure: push.failure,
@@ -1943,6 +1983,17 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                     name={auth.principal.name}
                     onRenamed={(p) => {
                       dispatchAuth({ type: 'renamed', name: p.name });
+                    }}
+                    onUnauthorized={onUnauthorized}
+                  />
+                  <AvatarSettings
+                    key={scopeKey(origin, auth.principal.id)}
+                    id={auth.principal.id}
+                    avatar={auth.principal.avatar_sha256}
+                    onChanged={(sha256) => {
+                      // A whoami already in flight predates this write.
+                      whoReads.current++;
+                      dispatchAuth({ type: 'refreshed', principal: { ...auth.principal, avatar_sha256: sha256 ?? undefined } });
                     }}
                     onUnauthorized={onUnauthorized}
                   />
@@ -2231,6 +2282,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         </ComposerAttachmentProvider>
         </PreviewEntry.Provider>
         </ManifestReads.Provider>
+        </AvatarUnauthorized.Provider>
       );
   }
 }

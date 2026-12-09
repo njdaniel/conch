@@ -3,11 +3,13 @@
 // sizes the design is held to; no amber microphone chip; the stopped-sharing
 // notice where the stage was, and gone after a few seconds; and a phone's
 // watch header that says "Watching NAME's screen" once, beside the channel.
+// Explicit mute and deafen mark the local roster chip (issue #2607) and
+// observers' chips and call tiles (issue #2614).
 // Against the pinned LiveKit of voice-world.ts: without Docker it fails when
 // CI is set and is skipped otherwise.
 import type { Locator, Page } from '@playwright/test';
 import { chooseMicrophone, drawDesktopStrip, expect, showView, test } from './fixtures';
-import { enter, joinVoice, type Someone } from './people';
+import { enter, joinVoice, leaveVoice, type Someone } from './people';
 import { syntheticMicrophone } from './synthetic-mic';
 import { dockerAvailable, startVoiceWorld, type VoiceWorld } from './voice-world';
 
@@ -47,6 +49,60 @@ test.describe('the voice strip status', () => {
     stopWorld?.();
   });
 
+  test('@voice Bob and Carol see Alice mute, unmute, deafen and undeafen', async ({ browser }) => {
+    test.setTimeout(120_000);
+    const joined: Someone[] = [];
+    try {
+      for (const member of [vw.alice, vw.bob, vw.carol]) {
+        const person = await enter(browser, vw, member, { context: { viewport: { width: 1440, height: 900 } } });
+        joined.push(person);
+        await joinVoice(person, 'Join voice');
+      }
+      const [alice, bob, carol] = joined;
+      if (alice === undefined || bob === undefined || carol === undefined) throw new Error('all three members must join voice');
+      const strip = voice(alice.page);
+      const chips = [bob, carol].map((observer) => voice(observer.page).getByRole('list', { name: '3 in voice' }).getByRole('listitem').filter({ has: observer.page.getByText('alice', { exact: true }) }));
+      await Promise.all(chips.map((chip) => expect(chip).toBeVisible()));
+      await voice(bob.page).getByRole('button', { name: 'Camera', exact: true }).click();
+      await voice(carol.page).getByRole('button', { name: 'Show video (1)', exact: true }).click();
+      const tiles = [bob, carol].map((observer) => observer.page.getByRole('region', { name: 'Video call' })
+        .locator('.call-tile').filter({ has: observer.page.locator('.call-person-name').filter({ hasText: /^alice$/ }) }));
+      await Promise.all(tiles.map((tile) => expect(tile).toBeVisible()));
+      await chooseMicrophone(strip, 'open', 'click');
+      await Promise.all(chips.map((chip) => expect(chip.locator('.state')).toBeVisible({ timeout: 15_000 })));
+
+      const badges = [...chips, ...tiles];
+      const see = (label: string) => Promise.all(badges.map((place) => expect(place.getByRole('img', { name: label })).toBeVisible({ timeout: 1000 })));
+      for (const [on, off, label] of [['Mute', 'Unmute', 'Muted'], ['Deafen', 'Undeafen', 'Deafened']] as const) {
+        await strip.getByRole('button', { name: on, exact: true }).click();
+        await see(label);
+        await Promise.all(chips.map(async (chip) => {
+          await expect(chip.locator('.state')).toHaveCount(0);
+          await expect(chip).not.toHaveClass(/\bspeaking\b/);
+        }));
+        await Promise.all(tiles.map((tile) => expect(tile).not.toHaveClass(/\bspeaking\b/)));
+        await strip.getByRole('button', { name: off, exact: true }).click();
+        await Promise.all(badges.map((place) => expect(place.getByRole('img', { name: label })).toHaveCount(0, { timeout: 1000 })));
+      }
+
+      await strip.getByRole('button', { name: 'Mute', exact: true }).click();
+      await see('Muted');
+      await leaveVoice(alice);
+      await Promise.all(tiles.map((tile) => expect(tile).toHaveCount(0)));
+      // A new SID can take a poll to appear. Wait for Alice's republication,
+      // then hold both observers to the same deadline for rendering it.
+      await Promise.all([
+        alice.page.waitForResponse((res) => res.request().method() === 'PUT' &&
+          new URL(res.url()).pathname.endsWith('/voice/presence-state') && res.status() === 204, { timeout: 30_000 }),
+        joinVoice(alice, 'Join voice'),
+      ]);
+      await expect(strip.getByRole('button', { name: 'Unmute', exact: true })).toBeVisible();
+      await see('Muted');
+    } finally {
+      await Promise.all(joined.map((person) => person.close()));
+    }
+  });
+
   for (const [name, width, height, desktop] of sizes) {
     test(`P2198 ${name}: the status is one phrase on one line, with no microphone chip`, async ({ browser }) => {
       let p: Someone | undefined;
@@ -63,6 +119,10 @@ test.describe('the voice strip status', () => {
         const phrase = strip.locator('.voice-tx');
         await expect(phrase).toHaveText('Push to talk: not sending');
         await expect(strip.getByText('Microphone in use')).toHaveCount(0);
+        const chip = strip.getByRole('list', { name: '1 in voice' }).getByRole('listitem');
+        await expect(chip).toBeVisible();
+        const chipBox = await chip.boundingBox();
+        if (chipBox === null) throw new Error('the roster chip has no box');
         const idle = await oneLine(phrase);
         expect(idle.height, `${name}: the idle phrase is ${String(idle.height)} px high, one line is ${String(idle.line)} px`).toBeLessThanOrEqual(idle.line + 1);
         // Muted, the longest of the phrases, is one line too.
@@ -71,11 +131,25 @@ test.describe('the voice strip status', () => {
         if (desktop) await mute.click();
         else await mute.tap();
         await expect(phrase).toHaveText('Muted: not sending');
+        await expect(chip).toHaveAccessibleName('alice, muted');
+        await expect(chip.getByRole('img', { name: 'Muted' })).toBeVisible();
+        await expect(chip.locator('.state')).toHaveCount(0);
+        expect(await chip.boundingBox()).toMatchObject({ width: chipBox.width, height: chipBox.height });
         const muted = await oneLine(phrase);
         expect(muted.height, `${name}: the muted phrase is ${String(muted.height)} px high, one line is ${String(muted.line)} px`).toBeLessThanOrEqual(muted.line + 1);
-        // The open microphone says its own mode.
         if (desktop) await mute.click();
         else await mute.tap();
+        const deafen = strip.getByRole('button', { name: /^(Deafen|Undeafen)$/ });
+        if (desktop) await deafen.click();
+        else await deafen.tap();
+        await expect(chip).toHaveAccessibleName('alice, deafened');
+        await expect(chip.getByRole('img', { name: 'Deafened' })).toBeVisible();
+        await expect(chip.locator('.state')).toHaveCount(0);
+        expect(await chip.boundingBox()).toMatchObject({ width: chipBox.width, height: chipBox.height });
+        if (desktop) await deafen.click();
+        else await deafen.tap();
+        await expect(chip.getByRole('img')).toHaveCount(0);
+        // The open microphone says its own mode.
         await chooseMicrophone(strip, 'open', desktop ? 'click' : 'tap');
         await expect(phrase).toHaveText('Open mic: not sending');
         // The talk key and sharing notes are behind the info button, which

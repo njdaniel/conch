@@ -145,6 +145,11 @@ func (s *Store) HidePrincipal(ctx context.Context, actor string, id int64, opts 
 		if _, err := revokePrincipalHooksTx(ctx, tx, actor, id, "principal hidden", now); err != nil {
 			return err
 		}
+		// The picture goes with the name (avatars.md §3.1): a disable keeps
+		// it for a re-enable, a hide does not.
+		if err := deleteAvatarTx(ctx, tx, id); err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			"UPDATE principals SET hidden_at = ? WHERE id = ? AND hidden_at IS NULL", now.UnixMilli(), id); err != nil {
 			return fmt.Errorf("store: hide principal %d: %w", id, err)

@@ -84,11 +84,14 @@ describe('the desktop bridge type', () => {
       uploadFile: true,
       downloadFile: true,
       saveFile: true,
+      avatarBytes: true,
+      putAvatar: true,
+      deleteAvatar: true,
       notify: true,
       notifyClose: true,
       notificationSupported: true,
       onNotification: true,
     };
-    expect(Object.keys(named)).toHaveLength(42);
+    expect(Object.keys(named)).toHaveLength(45);
   });
 });

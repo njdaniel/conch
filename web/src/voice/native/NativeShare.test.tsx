@@ -1,13 +1,17 @@
 // Share and watch in the desktop strip (issue #1582, D4-05), driven by a fake
 // companion client: each state, each refusal, the notes, the quality choices
-// and the tiles. No room, no portal, no network.
+// and the tiles. The preview teardown test uses the real client with an
+// offline room. No portal or network.
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { CompanionGrantError, ShareSoundReason } from '../../platform/desktop/bridge';
 import type { VoicePresenceV2 } from '../../schema/voice';
 import type { Person } from '../../useLiveChannel';
-import { companionDefaultQuality, companionQualities, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
-import { askedText } from '../sdk';
+import { VoiceClient, companionDefaultQuality, companionQualities, companionQualityChoices, companionRefusals, initialVoice, shareQualityRefusedNote, type VoiceState } from '../connection';
+import { FakeClock, settle } from '../fakes';
+import { stillEveryMs, stillForMs } from '../previews';
+import { askedText, newLiveKitRoom } from '../sdk';
 import { qualityLaterNote, type SettledQuality, type ShareDirection, type ShareQuality, type ShareSample, type ShareState } from '../share';
 import { estimateWords, sourceSixtyNote } from '../ShareQualityMenu';
 import { NativeStreams, ShareButton, ShareNotes, ShareSoundMute, shareDisabledReason } from './NativeShare';
@@ -32,9 +36,11 @@ import {
 
 afterEach(cleanup);
 
-function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null): { readonly companion: Companion; readonly calls: string[]; readonly reads: [ShareDirection, number | undefined][] } {
+function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null) {
   const calls: string[] = [];
   const reads: [ShareDirection, number | undefined][] = [];
+  const previewStream = vi.fn<CompanionClient['previewStream']>((_principal, on) => on);
+  const attachPreview = vi.fn<CompanionClient['attachPreview']>();
   const client: CompanionClient = {
     subscribe: () => () => undefined,
     snapshot: () => state,
@@ -47,13 +53,15 @@ function fake(over: Partial<VoiceState> = {}, stats: ShareSample | null = null):
     setShareQuality: (q) => { calls.push(`quality ${q.resolution}${String(q.frameRate)}`); return Promise.resolve(); },
     presence: () => undefined,
     attachStream: () => undefined,
+    previewStream,
+    attachPreview,
     readShareStats: (direction, principal) => { reads.push([direction, principal]); return Promise.resolve(stats); },
     diagnosticsSources: () => [],
     outOfVoice: () => undefined,
   };
   // The real client starts at the desktop's default, Source at 60 fps.
   const state: VoiceState = { ...initialVoice, shareQuality: companionDefaultQuality, ...over };
-  return { companion: { client, state }, calls, reads };
+  return { companion: { client, state }, calls, reads, previewStream, attachPreview };
 }
 
 const idleShare = (over: Partial<Extract<ShareState, { kind: 'idle' }>> = {}): ShareState => ({ kind: 'idle', ended: null, ...over });
@@ -244,7 +252,7 @@ describe('the refusals, each in its own words', () => {
 });
 
 describe('the desktop quality choices', () => {
-  it('defaults to Source at 60 fps and shows the 4K60 caution beside the controls', () => {
+  it('defaults to Source at 60 fps with the 4K60 caution in the quality controls', () => {
     const t = fake();
     strip(t.companion);
     const resolution = screen.getByLabelText<HTMLSelectElement>('Resolution');
@@ -254,7 +262,7 @@ describe('the desktop quality choices', () => {
     expect(Array.from(frameRate.options).map((o) => o.value)).toEqual(['15', '30', '60']);
     expect(resolution.value).toBe('source');
     expect(frameRate.value).toBe('60');
-    expect(screen.getByRole('note').textContent).toBe(sourceSixtyNote);
+    expect(screen.getByRole('tooltip', { hidden: true }).textContent).toBe(sourceSixtyNote);
   });
 
   it.each([
@@ -327,21 +335,70 @@ describe('the desktop quality choices', () => {
     }
   });
 
-  it('shows the 4K60 caution for Source at 60 fps and for no other choice', () => {
-    for (const q of companionQualities) {
-      const view = strip(fake({ shareQuality: q }).companion);
-      const caution = screen.queryByRole('note');
-      const share = screen.getByRole('button', { name: 'Share screen' });
-      if (q.resolution === 'source' && q.frameRate === 60) {
-        expect(caution?.textContent).toBe(sourceSixtyNote);
-        expect(screen.getByRole('button', { name: 'Share screen', description: sourceSixtyNote })).toBe(share);
-        expect(screen.getByLabelText('Resolution').getAttribute('aria-describedby')).toBe(caution?.id);
-        expect(screen.getByLabelText('Frame rate').getAttribute('aria-describedby')).toBe(caution?.id);
-      } else {
-        expect(caution).toBeNull();
-        expect(share.hasAttribute('aria-describedby')).toBe(false);
+  it.each(companionQualityChoices(true))('describes Share screen and the quality controls at $resolution $frameRate only when needed', (shareQuality) => {
+    strip(fake({ shareQuality, shareQualityV3: true }).companion);
+    const warns = shareQuality.resolution === 'source' && shareQuality.frameRate === 60;
+    const description = warns ? sourceSixtyNote : /^$/;
+    const share = screen.getByRole('button', { name: 'Share screen', description });
+    const resolution = screen.getByRole('combobox', { name: 'Resolution', description });
+    const frameRate = screen.getByRole('combobox', { name: 'Frame rate', description });
+
+    if (warns) {
+      const caution = screen.getByRole('tooltip', { hidden: true });
+      expect(caution.textContent).toBe(sourceSixtyNote);
+      for (const control of [share, resolution, frameRate]) {
+        expect(control.getAttribute('aria-describedby')).toBe(caution.id);
       }
-      view.unmount();
+    } else {
+      expect(screen.queryByRole('tooltip', { hidden: true })).toBeNull();
+    }
+  });
+
+  it('keeps the Source 60 caution in a 360×480 viewport as the dock scrolls', () => {
+    const { companion } = fake();
+    const { container } = render(
+      <div className="dock">
+        <section className="voice">
+          <div className="voice-controls"><ShareButton companion={companion} joined="general" reason={null} /></div>
+          <div className="voice-notes">
+            <ShareNotes companion={companion} joined="general" reason={null} />
+            <section aria-label="Voice diagnostics" />
+          </div>
+        </section>
+      </div>,
+    );
+    const dock = container.querySelector('.dock');
+    const controls = container.querySelector('.voice-controls');
+    const [resolution, frameRate] = container.querySelectorAll('.share-quality');
+    if (!dock || !controls || !resolution || !frameRate) throw new Error('Missing share controls');
+    const caution = screen.getByRole('tooltip', { hidden: true });
+    const height = vi.spyOn(document.documentElement, 'clientHeight', 'get').mockReturnValue(480);
+    const width = vi.spyOn(document.documentElement, 'clientWidth', 'get').mockReturnValue(360);
+    const visibleDock = vi.spyOn(dock, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 360, 440));
+    const controlBox = vi.spyOn(controls, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 8, 360, 36));
+    const firstQuality = vi.spyOn(resolution, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 90, 170, 36));
+    const lastQuality = vi.spyOn(frameRate, 'getBoundingClientRect').mockReturnValue(new DOMRect(12, 126, 170, 36));
+    const tipBox = vi.spyOn(caution, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 344, 96));
+    const top = () => caution.style.getPropertyValue('--share-caution-top');
+    try {
+      fireEvent.scroll(dock);
+      // Share screen is near the top and the diagnostics below the quality
+      // controls can scroll offscreen. The caution fits just below the selects.
+      expect(top()).toBe('170px');
+      expect(caution.style.getPropertyValue('--share-caution-left')).toBe('8px');
+
+      controlBox.mockReturnValue(new DOMRect(0, 330, 360, 36));
+      firstQuality.mockReturnValue(new DOMRect(12, 368, 170, 36));
+      lastQuality.mockReturnValue(new DOMRect(12, 404, 170, 36));
+      fireEvent.scroll(dock);
+      expect(top()).toBe('226px');
+
+      // With space on neither outside edge, keep the caution above the selects.
+      controlBox.mockReturnValue(new DOMRect(0, 8, 360, 36));
+      fireEvent.scroll(dock);
+      expect(top()).toBe('264px');
+    } finally {
+      for (const spy of [height, width, visibleDock, controlBox, firstQuality, lastQuality, tipBox]) spy.mockRestore();
     }
   });
 
@@ -424,7 +481,12 @@ describe('the others’ streams', () => {
             can_publish: true,
             transmitting: false,
             joined_at: '2026-01-01T00:00:00Z',
-            ...(id === 1 && !sharers.includes(1) ? {} : { sharing: true, share_started_at: '2026-01-01T00:00:01Z', share_quality: { resolution: '720p', frame_rate: 30 } }),
+            ...(id === 1 && !sharers.includes(1) ? {} : {
+              sharing: true,
+              sharing_audio: id === 2,
+              share_started_at: '2026-01-01T00:00:01Z',
+              share_quality: { resolution: '720p', frame_rate: 30 },
+            }),
           })),
         },
       ],
@@ -432,14 +494,185 @@ describe('the others’ streams', () => {
   }
   const tiles = (c: Companion, p: VoicePresenceV2 | null, over: { joined?: string | null; live?: boolean } = {}) =>
     render(<NativeStreams companion={c} presence={p} viewer={1} people={people} joined={over.joined === undefined ? 'general' : over.joined} live={over.live ?? true} />);
+  const connected = (over: Partial<VoiceState> = {}) => fake({
+    phase: 'connected', channel: 'general', companion: true, share: { kind: 'sharing', audio: false }, ...over,
+  });
 
-  it('offers Watch on a tile for each of the others, which starts the companion', () => {
+  it('offers Watch stream before the companion connects, and starts it on click', () => {
     const t = fake();
     tiles(t.companion, presenceWith(2));
     const tile = screen.getByRole('region', { name: "Ada's stream" });
-    expect(tile.textContent).toContain('Ada · LIVE · 720p · 30 fps');
-    fireEvent.click(within(tile).getByRole('button', { name: 'Watch' }));
+    expect(tile.textContent).toContain('Ada · LIVE · 720p · 30 fps · with sound');
+    expect(tile.querySelector('video')).toBeNull();
+    expect(t.previewStream).not.toHaveBeenCalled();
+    fireEvent.click(within(tile).getByRole('button', { name: 'Watch stream' }));
     expect(t.calls).toEqual(['watch general 2']);
+  });
+
+  it('shows at most four muted previews and skips streams without a preview layer', () => {
+    const t = connected({ previewUnavailable: new Set([3]) });
+    const { container } = tiles(t.companion, presenceWith(2, 3, 4, 5, 6, 7));
+    const previews = screen.getAllByLabelText<HTMLVideoElement>(/^Preview of /);
+    expect(previews).toHaveLength(4);
+    expect(previews.every((video) => video.muted)).toBe(true);
+    expect(container.querySelector('audio')).toBeNull();
+    expect(t.previewStream.mock.calls).toEqual([[2, true], [4, true], [5, true], [6, true]]);
+    expect(t.attachPreview.mock.calls).toEqual([[2, previews[0]], [4, previews[1]], [5, previews[2]], [6, previews[3]]]);
+    expect(screen.getAllByRole('button', { name: 'Watch stream' })).toHaveLength(6);
+  });
+
+  it('pauses the companion preview when the panel is hidden and resumes it on return', () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get');
+    try {
+      visibility.mockReturnValue('visible');
+      const t = connected();
+      tiles(t.companion, presenceWith(2));
+      const video = screen.getByLabelText("Preview of Ada's screen");
+      visibility.mockReturnValue('hidden');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(t.previewStream.mock.calls).toEqual([[2, true], [2, false]]);
+      expect(t.attachPreview).toHaveBeenLastCalledWith(2, null);
+      visibility.mockReturnValue('visible');
+      act(() => { document.dispatchEvent(new Event('visibilitychange')); });
+      expect(t.previewStream).toHaveBeenLastCalledWith(2, true);
+      expect(t.attachPreview).toHaveBeenLastCalledWith(2, video);
+    } finally {
+      visibility.mockRestore();
+    }
+  });
+
+  it('removes previews when data saver is on and leaves Watch stream available', () => {
+    const connection = Object.assign(new EventTarget(), { saveData: true });
+    vi.stubGlobal('navigator', Object.assign(Object.create(navigator) as Navigator, { connection }));
+    try {
+      const t = connected();
+      tiles(t.companion, presenceWith(2));
+      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(t.previewStream).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Watch stream' })).toBeTruthy();
+
+      connection.saveData = false;
+      act(() => { connection.dispatchEvent(new Event('change')); });
+      expect(t.previewStream).toHaveBeenLastCalledWith(2, true);
+      connection.saveData = true;
+      act(() => { connection.dispatchEvent(new Event('change')); });
+      expect(t.previewStream).toHaveBeenLastCalledWith(2, false);
+      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('refreshes a still on a narrow panel and pauses previews while watching there', () => {
+    vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+    vi.useFakeTimers();
+    try {
+      const t = connected();
+      const presence = presenceWith(2, 3);
+      const { rerender } = tiles(t.companion, presence);
+      expect(t.previewStream).toHaveBeenCalledWith(2, true);
+      act(() => { vi.advanceTimersByTime(stillForMs); });
+      expect(t.previewStream).toHaveBeenCalledWith(2, false);
+      act(() => { vi.advanceTimersByTime(stillEveryMs - stillForMs); });
+      expect(t.previewStream).toHaveBeenCalledTimes(6);
+      expect(t.previewStream).toHaveBeenLastCalledWith(3, true);
+      const watching = { ...t.companion, state: { ...t.companion.state, watched: new Set([2]) } };
+      rerender(<NativeStreams companion={watching} presence={presence} viewer={1} people={people} joined="general" live />);
+      expect(screen.queryByLabelText(/^Preview of /)).toBeNull();
+      expect(t.previewStream).toHaveBeenLastCalledWith(3, false);
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('opens the watched stream in place of its preview', () => {
+    const t = connected();
+    const presence = presenceWith(2, 3);
+    const { rerender } = tiles(t.companion, presence);
+    const tile = screen.getByRole('region', { name: "Ada's stream" });
+    fireEvent.click(within(tile).getByRole('button', { name: 'Watch stream' }));
+    expect(t.calls).toEqual(['watch general 2']);
+    const watching = { ...t.companion, state: { ...t.companion.state, watched: new Set([2]) } };
+    rerender(<NativeStreams companion={watching} presence={presence} viewer={1} people={people} joined="general" live />);
+    expect(screen.getByRole('region', { name: 'Shared screen' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Stop watching' })).toBeTruthy();
+    expect(screen.queryByLabelText("Preview of Ada's screen")).toBeNull();
+    expect(screen.getAllByLabelText(/^Preview of /)).toHaveLength(1);
+    expect(t.previewStream.mock.calls).toEqual([[2, true], [3, true], [2, false]]);
+  });
+
+  it('does not preview during the last watch’s leave and previews on the next connection', async () => {
+    let finishClose: (() => void) | undefined;
+    const closing = new Promise<void>((resolve) => { finishClose = resolve; });
+    const room = newLiveKitRoom();
+    const nextRoom = newLiveKitRoom();
+    for (const offline of [room, nextRoom]) {
+      vi.spyOn(offline, 'connect').mockResolvedValue(undefined);
+      vi.spyOn(offline, 'microphones').mockResolvedValue(null);
+    }
+    const close = vi.spyOn(room, 'close').mockReturnValue(closing);
+    const previews = vi.spyOn(room, 'setPreviews');
+    const attach = vi.spyOn(room, 'attachPreview');
+    const nextPreviews = vi.spyOn(nextRoom, 'setPreviews');
+    const nextAttach = vi.spyOn(nextRoom, 'attachPreview');
+    const end = vi.fn(() => Promise.resolve());
+    const client = new VoiceClient({
+      clock: new FakeClock(),
+      random: () => 0,
+      createSession: () => Promise.resolve({ ok: false, failure: 'invalid' }),
+      companion: {
+        grant: () => Promise.resolve({ ok: true, grant: { livekitUrl: 'wss://lk.example', token: 'test', identity: 'p1.screen', expiresAt: '2026-12-07T00:00:00Z' } }),
+        end,
+        arm: () => Promise.resolve(),
+        onEnd: () => () => undefined,
+        onStopCapture: () => () => undefined,
+        deafened: () => false,
+        onDeafened: () => () => undefined,
+      },
+      report: () => Promise.resolve('ok'),
+      newRoom: vi.fn(() => nextRoom).mockReturnValueOnce(room),
+      claimShare: () => Promise.resolve({ ok: false, failure: 'invalid' }),
+      stopShare: () => Promise.resolve(),
+    });
+    const presence = presenceWith(2, 3);
+    function Panel() {
+      const state = useSyncExternalStore(client.subscribe, client.snapshot);
+      return <NativeStreams companion={{ client, state }} presence={presence} viewer={1} people={people} joined="general" live />;
+    }
+    const view = render(<Panel />);
+    fireEvent.click(within(screen.getByRole('region', { name: "Ada's stream" })).getByRole('button', { name: 'Watch stream' }));
+    await act(settle);
+    expect(previews).toHaveBeenLastCalledWith(new Set([3]));
+    previews.mockClear();
+    attach.mockClear();
+
+    // The last watch is cleared before the connection's snapshot goes idle.
+    fireEvent.click(screen.getByRole('button', { name: 'Stop watching' }));
+    expect(client.snapshot()).toMatchObject({ phase: 'connected', watched: new Set() });
+    expect(previews.mock.calls).toEqual([[new Set()]]);
+    expect(attach.mock.calls).toEqual([[3, null]]);
+    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+
+    await act(settle);
+    expect(close).toHaveBeenCalledOnce();
+    expect(end).not.toHaveBeenCalled();
+    expect(screen.queryAllByLabelText(/^Preview of /)).toHaveLength(0);
+    expect(previews).toHaveBeenCalledOnce();
+    expect(attach).toHaveBeenCalledOnce();
+    await act(() => {
+      finishClose?.();
+      return settle();
+    });
+    expect(end).toHaveBeenCalledOnce();
+
+    const other = screen.getByRole('region', { name: "Member 3's stream" });
+    fireEvent.click(within(other).getByRole('button', { name: 'Watch stream' }));
+    await act(settle);
+    expect(nextPreviews).toHaveBeenLastCalledWith(new Set([2]));
+    expect(nextAttach).toHaveBeenLastCalledWith(2, screen.getByLabelText("Preview of Ada's screen"));
+    view.unmount();
+    await client.leave();
   });
 
   it('draws no tile for the person’s own stream, nor out of voice', () => {
@@ -449,9 +682,11 @@ describe('the others’ streams', () => {
     expect(tiles(fake().companion, presenceWith(2), { joined: null }).container.textContent).toBe('');
   });
 
-  it('Watch is off while the helper is not connected', () => {
-    tiles(fake().companion, presenceWith(2), { live: false });
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Watch' }).disabled).toBe(true);
+  it('Watch stream and previews are off while the helper is not connected', () => {
+    const t = connected();
+    tiles(t.companion, presenceWith(2), { live: false });
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Watch stream' }).disabled).toBe(true);
+    expect(t.previewStream).not.toHaveBeenCalled();
   });
 
   it('a watched stream has focus, volume, full screen and Stop watching, and stopping keeps voice', () => {
@@ -468,7 +703,7 @@ describe('the others’ streams', () => {
   // Issue #1512 (voice-multi-share.md §7.4): the companion is the one playback
   // owner of every watched stream's sound, so each watched tile has the sound
   // controls of its own, and one tile's mute leaves the other's alone.
-  it('several watched streams each have their own mute and volume, and the unwatched one only Watch', () => {
+  it('several watched streams each have their own mute and volume, and the unwatched one has Watch stream', () => {
     const many: ReadonlyMap<number, Person> = new Map([[2, { name: 'Ada' } as Person], [3, { name: 'Bo' } as Person], [4, { name: 'Cy' } as Person]]);
     const t = fake({ phase: 'connected', companion: true, watched: new Set([2, 3]), focusedShare: 2 });
     render(<NativeStreams companion={t.companion} presence={presenceWith(2, 3, 4)} viewer={1} people={many} joined="general" live />);
@@ -480,7 +715,7 @@ describe('the others’ streams', () => {
     expect(screen.getAllByRole('button', { name: 'Unmute share' })).toHaveLength(1);
     expect(screen.getAllByRole('button', { name: 'Mute share' })).toHaveLength(1);
     const cy = screen.getByRole('region', { name: "Cy's stream" });
-    expect(within(cy).getByRole('button', { name: 'Watch' })).toBeTruthy();
+    expect(within(cy).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
     expect(within(cy).queryByLabelText('Share volume')).toBeNull();
   });
 

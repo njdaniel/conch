@@ -1,0 +1,124 @@
+/* Match the browser sign-in's palette without loading the app bundle. */
+:root {
+  color-scheme: dark light;
+  --background: #111416;
+  --surface: #171b1e;
+  --text: #eef2f0;
+  --muted: #bac6bf;
+  --border: #48574e;
+  --accent: #6fd69b;
+  --current: #192820;
+  --action-text: #122118;
+  font-family: system-ui, sans-serif;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --background: #f5f7f6;
+    --surface: #fff;
+    --text: #18231d;
+    --muted: #43564a;
+    --border: #a0b1a6;
+    --accent: #146c3a;
+    --current: #edf6ef;
+    --action-text: #fff;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--background);
+  color: var(--text);
+  line-height: 1.5;
+}
+
+main {
+  max-width: 76rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 4vw, 3rem);
+  overflow-wrap: anywhere;
+}
+
+header { margin-bottom: 1.75rem; }
+
+h1 {
+  margin: 0.15em 0 0;
+  font-size: clamp(2rem, 5vw, 3rem);
+  line-height: 1.15;
+}
+
+header p { margin: 0.55rem 0 0; }
+
+.platforms {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+}
+
+article {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  align-items: flex-start;
+  padding: 1.25rem;
+  border: 1px solid var(--border);
+  border-radius: 0.8rem;
+  background: var(--surface);
+}
+
+article.current {
+  border-color: var(--accent);
+  background: var(--current);
+}
+
+h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.detail {
+  margin: 0.2rem 0 0.65rem;
+  color: var(--muted);
+  font-size: 0.925rem;
+}
+
+a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--accent);
+  text-underline-offset: 0.18em;
+}
+
+a:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.action {
+  padding: 0.4rem 0.8rem;
+  border: 1px solid var(--accent);
+  border-radius: 0.4rem;
+  font-weight: 650;
+}
+
+.current .action {
+  background: var(--accent);
+  color: var(--action-text);
+}
+
+ol {
+  margin: 0.65rem 0 0.4rem;
+  padding-inline-start: 1.5rem;
+}
+
+li { padding-inline-start: 0.25rem; }
+li + li { margin-top: 0.4rem; }
+.guide { margin-top: auto; }
+
+@media (forced-colors: active) {
+  article.current, .action, a:focus-visible { border-color: LinkText; }
+  a:focus-visible { outline-color: LinkText; }
+}

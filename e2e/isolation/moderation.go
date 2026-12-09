@@ -353,12 +353,16 @@ var fileNotFound = answer{http.StatusNotFound, "file_not_found"}
 func outRefusals(term string) []refusal {
 	chp := func(ch string) string { return "/v2/channels/" + ch }
 	transmit := schema.VoiceTransmitReportV1{State: schema.VoiceTransmitStateStarted}
+	presenceState := schema.VoicePresenceStateV1{ParticipantSID: "PA_mic", Revision: 1, Muted: true}
 	companion := schema.VoiceCompanionRequestV1{Publish: schema.VoiceCompanionPublishScreen, Subscribe: true}
 	companionAudio := schema.VoiceCompanionAudioRequestV1{Scope: schema.VoiceShareAudioScopeApplication}
 	companionAudioPerson := schema.VoiceCompanionAudioRequestV1{Scope: schema.VoiceShareAudioScopeApplication, Publisher: schema.VoiceShareAudioPublisherPerson}
 	extra := []refusal{
 		{route: "POST /v1/channels/{channel}/leave", build: func(ch string, _, _ int64) probe { return post("/v1/channels/"+ch+"/leave", nil) }},
 		{route: "POST /v1/channels/{channel}/voice/transmit", build: func(ch string, _, _ int64) probe { return post("/v1/channels/"+ch+"/voice/transmit", transmit) }},
+		{route: "PUT /v1/channels/{channel}/voice/presence-state", build: func(ch string, _, _ int64) probe {
+			return put("/v1/channels/"+ch+"/voice/presence-state", presenceState)
+		}},
 		{route: "POST /v1/channels/{channel}/voice/share", build: func(ch string, _, _ int64) probe { return post("/v1/channels/"+ch+"/voice/share", nil) }},
 		{route: "POST /v1/channels/{channel}/voice/camera", build: func(ch string, _, _ int64) probe { return post("/v1/channels/"+ch+"/voice/camera", nil) }},
 		{route: "POST /v1/channels/{channel}/voice/companion", build: func(ch string, _, _ int64) probe { return post("/v1/channels/"+ch+"/voice/companion", companion) }},

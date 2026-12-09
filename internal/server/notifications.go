@@ -1,10 +1,18 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -19,12 +27,13 @@ import (
 //	GET /v1/notifications/preferences
 //	PUT /v1/notifications/preferences
 //	GET /v1/notifications/pending?after=<message id>
+//	GET /v2/notifications/pending?after=<opaque cursor>
 //
 // The preferences are the calling credential's own: no id is in the path, so
 // no caller can name another's. The feed reads messages only through
-// store.ListPendingNotifications, which embeds the visibility predicate and
-// the reader's live membership in its one statement; this file reads no
-// message row (TestMessageReadsStayInTheVisibilityFunction holds it to
+// the store's pending-feed methods, which apply the visibility predicate and
+// the reader's live membership, and for DMs check credential provenance.
+// This file reads no message row (TestMessageReadsStayInTheVisibilityFunction holds it to
 // that), and so a member learns nothing of what is said where they are not.
 //
 // The routes are for people with a full credential: an agent is refused with
@@ -138,12 +147,7 @@ func (s *Server) handleListPendingNotifications(w http.ResponseWriter, r *http.R
 	if !s.takeNotificationReadToken(w, credentialID) {
 		return
 	}
-	// This credential has just read its feed: its registrations are not
-	// stale (design §5.8). The update is best effort: a failure is logged,
-	// with no target in it, and the feed is answered all the same.
-	if err := s.store.TouchPushFetch(ctx, credentialID, s.now()); err != nil {
-		slog.WarnContext(ctx, "notifications: could not record the fetch", "credential", credentialID, "error", err)
-	}
+	s.touchPendingFetch(r, credentialID)
 	// The reader is built here, in the call, as the guard test requires.
 	page, err := s.store.ListPendingNotifications(ctx, readerFor(r, apiV2), credentialID, after)
 	if err != nil {
@@ -152,6 +156,104 @@ func (s *Server) handleListPendingNotifications(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// handleListPendingNotificationsV2 shares the v1 feed's rate limit and
+// registration freshness. It gives DMs their own context and cursor position.
+func (s *Server) handleListPendingNotificationsV2(w http.ResponseWriter, r *http.Request) {
+	_, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values := query["after"]
+	var cursor string
+	if len(values) == 1 {
+		cursor = values[0]
+	}
+	after, valid := s.parsePendingCursor(credentialID, cursor)
+	if err != nil || len(query) > 1 || len(values) > 1 || (len(query) == 1 && len(values) == 0) || !valid {
+		writeError(w, http.StatusBadRequest, "invalid_request", "after must be a pending-notification cursor")
+		return
+	}
+	if !s.takeNotificationReadToken(w, credentialID) {
+		return
+	}
+	page, position, err := s.store.ListPendingNotificationsV2(r.Context(), readerFor(r, apiV2), credentialID, after, s.now())
+	if errors.Is(err, store.ErrCredentialNotFound) {
+		writeUnauthenticated(w)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "notifications: pending feed failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	s.touchPendingFetch(r, credentialID)
+	page.Cursor = cursor
+	if position != after {
+		page.Cursor = s.pendingCursor(credentialID, position)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) touchPendingFetch(r *http.Request, credentialID int64) {
+	ctx := r.Context()
+	// This credential has just read its feed: its registrations are not
+	// stale (design §5.8). The update is best effort: a failure is logged,
+	// with no target in it, and the feed is answered all the same.
+	if err := s.store.TouchPushFetch(ctx, credentialID, s.now()); err != nil {
+		slog.WarnContext(ctx, "notifications: could not record the fetch", "credential", credentialID, "error", err)
+	}
+}
+
+// newPendingCursorKey generates a process-local key for notification cursors.
+func newPendingCursorKey() []byte {
+	key := make([]byte, sha256.Size)
+	if _, err := rand.Read(key); err != nil {
+		panic(fmt.Sprintf("notifications: cursor key: %v", err))
+	}
+	return key
+}
+
+// The cursor key signs positions for a single credential. Like a cursor
+// from another sign-in, one issued before a server restart is refused and
+// the client can start a fresh walk.
+func (s *Server) pendingCursorMAC(credentialID int64, position []byte) []byte {
+	mac := hmac.New(sha256.New, s.pendingCursorKey)
+	mac.Write([]byte("pending-notifications-v2\x00"))
+	mac.Write(append(strconv.AppendInt(nil, credentialID, 10), ':'))
+	mac.Write(position)
+	return mac.Sum(nil)
+}
+
+func (s *Server) pendingCursor(credentialID int64, position store.PendingNotificationPosition) string {
+	raw := []byte(strconv.FormatInt(position.At, 10) + ":" + strconv.FormatInt(position.ConversationID, 10) + ":" + strconv.FormatInt(position.MessageID, 10))
+	return base64.RawURLEncoding.EncodeToString(append(raw, s.pendingCursorMAC(credentialID, raw)...))
+}
+
+func (s *Server) parsePendingCursor(credentialID int64, cursor string) (store.PendingNotificationPosition, bool) {
+	if cursor == "" {
+		return store.PendingNotificationPosition{At: math.MinInt64}, true
+	}
+	if !schemaCursorOK(cursor) {
+		return store.PendingNotificationPosition{}, false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
+	end := len(raw) - sha256.Size
+	if err != nil || end <= 0 || !hmac.Equal(raw[end:], s.pendingCursorMAC(credentialID, raw[:end])) {
+		return store.PendingNotificationPosition{}, false
+	}
+	parts := strings.Split(string(raw[:end]), ":")
+	if len(parts) != 3 {
+		return store.PendingNotificationPosition{}, false
+	}
+	at, errAt := strconv.ParseInt(parts[0], 10, 64)
+	conversation, errConversation := strconv.ParseInt(parts[1], 10, 64)
+	message, errMessage := strconv.ParseInt(parts[2], 10, 64)
+	return store.PendingNotificationPosition{At: at, ConversationID: conversation, MessageID: message},
+		errAt == nil && errConversation == nil && errMessage == nil
 }
 
 // pendingAfter reads the feed's one parameter: after, optional, a

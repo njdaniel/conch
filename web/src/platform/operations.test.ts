@@ -68,6 +68,21 @@ describe('the operation table', () => {
     expect(new Set(seen).size).toBe(seen.length);
   });
 
+  it('validates the two dedicated voice operations strictly', () => {
+    const request = operations.voicePresenceState.request;
+    const transmit = operations.voiceTransmit.request;
+    const controls = { participant_sid: 'PA_mic', revision: 1, muted: true, deafened: true };
+    expect(transmit?.({ state: 'started' })).toEqual([]);
+    expect(transmit?.(controls)).not.toEqual([]);
+    expect(transmit?.({ state: 'started', muted: true })).not.toEqual([]);
+    expect(request?.(controls)).toEqual([]);
+    expect(request?.({ ...controls, principal_id: 3 })).not.toEqual([]);
+    expect(request?.({ ...controls, state: 'started' })).not.toEqual([]);
+    expect(request?.({ ...controls, muted: null })).not.toEqual([]);
+    expect(request?.({ ...controls, deafened: null })).not.toEqual([]);
+    expect(request?.({ ...controls, revision: 0 })).not.toEqual([]);
+  });
+
   it('names only absolute paths, and a credential field only where the answer holds one', () => {
     for (const [id, entry] of entries) {
       expect(entry.path.startsWith('/'), id).toBe(true);
@@ -78,11 +93,13 @@ describe('the operation table', () => {
 
   // The desktop renderer may not invoke these (an answer that holds a
   // credential, a socket ticket, or the person's own voice grant). The browser
-  // holds them itself and is unaffected. A change to this list is a decision.
+  // holds them itself and is unaffected. Avatar operations wait for desktop
+  // support for avatar upload and download. A change to this list is a decision.
   it('pins what the desktop renderer cannot invoke', () => {
     const blocked = entries.filter(([, entry]) => !entry.renderer).map(([id]) => id).sort();
     expect(blocked).toEqual(
       [
+        'avatarBytes',
         'changePassword',
         'convertGuest',
         'createHook',
@@ -90,12 +107,14 @@ describe('the operation table', () => {
         'createPrincipalCredential',
         'createPrincipalSignInLink',
         'createSignInLink',
+        'deleteAvatar',
         'issueRecoveryResetLink',
         'joinAccount',
         'joinGuest',
         'login',
         'loginTotp',
         'privateCallSession',
+        'putAvatar',
         'reauth',
         'redeemInvite',
         'redeemInviteGuest',

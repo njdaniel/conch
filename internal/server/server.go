@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/approvals"
+	"github.com/njdaniel/conch/internal/server/avatar"
 	"github.com/njdaniel/conch/internal/server/hub"
 	"github.com/njdaniel/conch/internal/server/livekit"
 	"github.com/njdaniel/conch/internal/server/push"
@@ -340,6 +341,13 @@ type Server struct {
 	// schema.MaxPostRequestBytes being handled (mcp_auth.go); its capacity is
 	// how many the server takes at once. Tests replace it before serving.
 	mcpLargeSlots chan struct{}
+	// avatarSlots holds one token for each avatar upload being decoded
+	// (avatars.go, issue #2596); its capacity is how many the server decodes
+	// at once. avatarSlotWait is how long an upload waits for one, and
+	// renderAvatar is avatar.Render; tests replace them before serving.
+	avatarSlots    chan struct{}
+	avatarSlotWait time.Duration
+	renderAvatar   func(context.Context, avatar.Source) (avatar.Rendition, error)
 	// messageEditLimits is the people's message edit limit (message_edit.go),
 	// in memory only; its clock is now. Tests replace it with
 	// setMessageEditLimit before serving.
@@ -361,6 +369,8 @@ type Server struct {
 	// addressMAC keys the HMAC a pending login keeps of its client address
 	// (pendingAddressKey): random per process, never stored or logged.
 	addressMAC []byte
+	// pendingCursorKey signs pending notification cursors and lives in memory.
+	pendingCursorKey []byte
 	// beforeLoginIssue, when a test sets it, runs between a sign-in's
 	// password verification and the transaction that issues what it earned,
 	// so a test can land a disable or a password change in that gap. Nil in
@@ -412,7 +422,7 @@ func New(cfg Config, st *store.Store) *Server {
 				"missing", strings.Join(missing, ", "), "not_sent", ntfyNotSent(missing))
 		}
 	}
-	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots),
+	s := &Server{cfg: cfg, store: st, hub: hub.New(), approvals: approvals.New(st, notifier), broadcaster: broadcaster, credRecheckInterval: defaultCredentialRecheckInterval, sessionSweepInterval: defaultSessionSweepInterval, now: time.Now, renameFile: os.Rename, inviteLimits: newInviteLimiter(inviteLimitsFor(cfg)), reportLimits: newReportLimiter(defaultReportLimit()), reactionLimits: newReactionLimiter(defaultReactionLimit()), channelWriteLimits: newChannelWriteLimiter(defaultChannelWriteLimit()), notificationLimits: newNotificationLimiter(defaultNotificationWriteLimit(), defaultNotificationReadLimit()), agentUploadLimits: newAgentUploadLimiter(cfg.AgentUploadsPerHour), mcpLargeSlots: make(chan struct{}, mcpLargeRequestSlots), avatarSlots: make(chan struct{}, avatarDecodeSlots), avatarSlotWait: avatarSlotWait, renderAvatar: avatar.Render,
 		dmNewLimits:    newDMWriteLimiter(defaultDMNewLimit()),
 		dmSendLimits:   newDMWriteLimiter(inviteLimit{"dm_sends_per_principal", 20, 40 * time.Second}),
 		dmUploadLimits: newDMWriteLimiter(inviteLimit{"dm_uploads_per_principal", 20, 40 * time.Second}),
@@ -420,7 +430,8 @@ func New(cfg Config, st *store.Store) *Server {
 		dmRemoveLimits: newDMWriteLimiter(inviteLimit{"dm_removals_per_principal", 10, time.Minute}),
 		dmReadLimits:   newDMWriteLimiter(inviteLimit{"dm_read_marks_per_principal", 20, 40 * time.Second}),
 		passwords:      newPasswords(), logins: newLoginLimiter(loginLimitsFor(cfg)), addressMAC: newAddressMACKey(),
-		setupLimits: newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
+		pendingCursorKey: newPendingCursorKey(),
+		setupLimits:      newSetupLimiter(cfg), messageEditLimits: newMessageEditLimiter(defaultMessageEditLimit())}
 	if ntfy != nil && strings.TrimSpace(cfg.Ntfy.ApprovalsTopic) != "" {
 		s.recoveryNtfy = ntfy
 	}
@@ -700,10 +711,11 @@ func (s *Server) Serve(ctx context.Context) error {
 // without it (ADR-002).
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	h := schema.Health{
-		Status:  schema.HealthOK,
-		Version: s.cfg.Version,
-		DB:      schema.HealthOK,
-		Voice:   s.voice.health(),
+		Status:       schema.HealthOK,
+		Version:      s.cfg.Version,
+		DB:           schema.HealthOK,
+		Voice:        s.voice.health(),
+		DownloadPage: true,
 	}
 	// Public on purpose (ADR-011 item 2.3): the sign-in page shows the
 	// banner before anyone signs in. Normal mode says nothing.

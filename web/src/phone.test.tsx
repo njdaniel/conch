@@ -162,11 +162,11 @@ afterEach(() => {
 });
 
 describe('the bottom navigation', () => {
-  it('is not there at 700 px and wider, where the lobby is as it was', () => {
+  it('omits the navigation and phone layout at 700 px and wider', () => {
     windowOf(false);
     const { container } = lobby();
     expect(screen.queryByRole('navigation', { name: 'Main navigation' })).toBeNull();
-    expect(root(container)?.className).toBe('lobby');
+    expect(root(container)?.classList.contains('phone')).toBe(false);
   });
 
   it('is three labelled buttons below 700 px, the current view marked with aria-current', () => {
