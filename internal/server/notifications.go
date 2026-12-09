@@ -280,3 +280,162 @@ func pendingAfter(r *http.Request) (int64, error) {
 		return 0, errors.New("after must be given once")
 	}
 }
+
+// Channel notification settings (issue #1831; pkg/schema
+// notification_channel.go): a level per channel and a mute that ends on its
+// own, for the calling credential, on routes of their own so that PUT
+// /v1/notifications/preferences keeps its replace rule and a client that
+// knows only that route never erases them.
+//
+//	GET    /v1/notifications/channels
+//	GET    /v1/notifications/channels/{channel_id}
+//	PATCH  /v1/notifications/channels/{channel_id}
+//	DELETE /v1/notifications/channels/{channel_id}
+//
+// The caller rule is notificationCaller's. A channel the caller is not a
+// member of now, and one that does not exist, are the same channel_not_found
+// for GET and PATCH (writeChannelNotFound), so the routes tell nothing about
+// a channel the caller cannot read. DELETE is 204 for any channel id: it can
+// only return the caller's own settings to the defaults, and its answer does
+// not depend on the channel. Reads spend the notification read bucket;
+// writes the channel settings' own (notification_limits.go).
+
+// notificationChannel resolves the path's channel_id to a channel the caller
+// is a member of now, or writes the response and reports false: 400 for an id
+// that is not a positive integer, the uniform channel_not_found for an
+// unknown channel or one the caller is not in, 500 for a store failure.
+func (s *Server) notificationChannel(w http.ResponseWriter, r *http.Request, caller store.Principal) (int64, bool) {
+	ctx := r.Context()
+	channelID, ok := pathID(w, r, "channel_id", "channel")
+	if !ok {
+		return 0, false
+	}
+	if _, err := s.store.ChannelByID(ctx, channelID); errors.Is(err, store.ErrNotFound) {
+		writeChannelNotFound(w)
+		return 0, false
+	} else if err != nil {
+		logStoreErr(ctx, "notifications: find channel failed", err)
+		writeInternalError(w)
+		return 0, false
+	}
+	member, err := s.store.IsChannelMember(ctx, channelID, caller.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "notifications: check membership failed", "error", err)
+		writeInternalError(w)
+		return 0, false
+	}
+	if !member {
+		writeChannelNotFound(w)
+		return 0, false
+	}
+	return channelID, true
+}
+
+// handleListChannelNotifications serves GET /v1/notifications/channels: the
+// settings of the caller's credential that are not the defaults now, for the
+// channels the caller is a member of now.
+func (s *Server) handleListChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok || !s.takeNotificationReadToken(w, credentialID) {
+		return
+	}
+	channels, err := s.store.ListChannelNotifications(r.Context(), credentialID, caller.ID, s.now())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "notifications: list channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, schema.ListChannelNotificationsResponseV1{Channels: channels, Limit: schema.MaxChannelNotificationSettings})
+}
+
+// handleGetChannelNotifications serves GET
+// /v1/notifications/channels/{channel_id}: the caller's credential's settings
+// for a channel the caller is in, the defaults when it has none.
+func (s *Server) handleGetChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	channelID, ok := s.notificationChannel(w, r, caller)
+	if !ok || !s.takeNotificationReadToken(w, credentialID) {
+		return
+	}
+	got, err := s.store.GetChannelNotifications(r.Context(), credentialID, channelID, s.now())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "notifications: read channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, got)
+}
+
+// handlePatchChannelNotifications serves PATCH
+// /v1/notifications/channels/{channel_id}: the fields sent change, the rest
+// are kept, and a mute's length runs from the server's clock now. The answer
+// is the settings as stored. A body that is not valid is 400 with nothing
+// stored, and does not repeat the value refused.
+func (s *Server) handlePatchChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	channelID, ok := s.notificationChannel(w, r, caller)
+	if !ok {
+		return
+	}
+	var req schema.PatchChannelNotificationsRequestV1
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum size")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !s.takeChannelSettingsWriteToken(w, caller.ID) {
+		return
+	}
+	got, err := s.store.PatchChannelNotifications(ctx, credentialID, channelID, req, s.now())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// The credential was revoked between authentication and the write.
+		writeUnauthenticated(w)
+		return
+	case errors.Is(err, store.ErrChannelNotificationsLimit):
+		writeError(w, http.StatusConflict, schema.ErrorCodeChannelNotificationsLimitReached,
+			"this sign-in already holds notification settings for 1000 channels; clear some first")
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "notifications: write channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, got)
+}
+
+// handleDeleteChannelNotifications serves DELETE
+// /v1/notifications/channels/{channel_id}: the caller's credential's settings
+// for that channel return to the defaults. 204 whether or not there were any,
+// and for a channel the caller cannot read: the answer tells nothing.
+func (s *Server) handleDeleteChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	channelID, ok := pathID(w, r, "channel_id", "channel")
+	if !ok || !s.takeChannelSettingsWriteToken(w, caller.ID) {
+		return
+	}
+	if err := s.store.DeleteChannelNotifications(r.Context(), credentialID, channelID); err != nil {
+		slog.ErrorContext(r.Context(), "notifications: clear channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

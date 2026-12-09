@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { PrivateCallBanner, PrivateCallProvider, type PrivateCallOptions } from './calls/PrivateCallControls';
-import { ChannelList } from './ChannelList';
+import { ChannelList, type ChannelNotificationControls } from './ChannelList';
 import { ChannelNav } from './ChannelNav';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
@@ -98,6 +98,7 @@ export function Lobby({
   renderSettings,
   onInviteTo,
   onLeft,
+  channelNotifications,
   onUnauthorized,
   onAddPerson,
   account,
@@ -165,6 +166,8 @@ export function Lobby({
   readonly renderSettings?: (channel: ChannelV0, change: SettingsChange, close: () => void) => ReactNode;
   readonly onInviteTo?: (channel: ChannelV0) => void;
   readonly onLeft?: (name: string) => void;
+  // Each channel's notifications, in its ⋯ menu (issue #1831); absent, none.
+  readonly channelNotifications?: ChannelNotificationControls;
   readonly onUnauthorized?: () => void;
   // The console's Members section asks for the member-link panel (issue
   // #1020, "Add a person"): Settings closes, then the page opens it.
@@ -767,6 +770,7 @@ export function Lobby({
                   {...(renderSettings === undefined ? {} : { renderSettings })}
                   {...(onInviteTo === undefined ? {} : { onInvite: onInviteTo })}
                   {...(onLeft === undefined ? {} : { onLeft })}
+                  {...(channelNotifications === undefined ? {} : { notifications: channelNotifications })}
                   {...(onUnauthorized === undefined ? {} : { onUnauthorized })}
                   onJoinVoice={(channel) => {
                     joinVoice.current?.(channel);

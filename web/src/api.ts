@@ -1,4 +1,4 @@
-import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
+import { disablePrincipalResponseV1, listChannelBansResponseV1, listBlocksResponseV1, blockV1, channelNotificationsV1, listChannelNotificationsResponseV1, type PatchChannelNotificationsRequestV1, messageV2, revokeIssuedResponseV1, type DisablePrincipalResponseV1, type RevokeIssuedResponseV1, messageRemovedV1, type MessageRemovedV1 } from './schema/generated';
 import { listOwnPushRegistrationsResponseV1, notificationPreferencesV1, pushConfigV1, pushRegistrationV1, type CreatePushRegistrationRequestV1, type NotificationPreferencesV1, type PushConfigV1, type PushRegistrationV1, type PutNotificationPreferencesRequestV1 } from './schema/generated';
 import {
   listRecoveryRequestsResponseV1,
@@ -3699,6 +3699,19 @@ export async function listChannelBans(channel: string) {
 // every device and quiets push; it is never shown to the person blocked.
 export async function listBlocks() {
   return readSent(await authedSend(call('listBlocks')), listBlocksResponseV1);
+}
+// Channel notification settings (issue #1831): a level per channel and a
+// mute that ends on its own, held by the server for this sign-in, apart from
+// the preferences (whose PUT replaces the whole object). The server decides a
+// mute's end by its clock.
+export async function listChannelNotifications() {
+  return readSent(await authedSend(call('listChannelNotifications')), listChannelNotificationsResponseV1);
+}
+export async function patchChannelNotifications(channel: number, request: PatchChannelNotificationsRequestV1) {
+  return readSent(await authedSend(call('patchChannelNotifications', { channel }), request), channelNotificationsV1);
+}
+export async function clearChannelNotifications(channel: number): Promise<InviteResult<null>> {
+  return readDone(await authedSend(call('clearChannelNotifications', { channel })));
 }
 export async function blockPrincipal(id: number) {
   return readSent(await authedSend(call('putBlock', { principal: id })), blockV1);

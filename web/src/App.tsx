@@ -826,6 +826,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     readStateEvent,
     onOpen,
     blocked: blocks.blocked,
+    channelSettingsAllowed: principal !== null && principal.kind === 'human' && visit === null,
     dmApi: dm?.api ?? null,
     openDm: previewing ? null : dm?.inbox.state.selected ?? null,
     onOpenDm: (conversation) => {
@@ -1952,6 +1953,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 channels={channels.channels}
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
+                {...(principal !== null && principal.kind === 'human' && visit === null ? {
+                  overrides: { settings: notifications.channelSettings, onClear: notifications.clearChannelSettings },
+                } : {})}
                 direct={dm === null ? undefined : {
                   conversations: dm.inbox.state.conversations,
                   muted: notifications.mutedDms,
@@ -2112,6 +2116,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             />
           )}
           {...(auth.principal.kind === 'human' && visit === null ? { onLeft: leftChannel } : {})}
+          {...(auth.principal.kind === 'human' && visit === null ? {
+            channelNotifications: {
+              policy: notifications.policy,
+              legacyMuted: notifications.muted,
+              settings: notifications.channelSettings,
+              onLevel: notifications.setChannelLevel,
+              onMute: notifications.muteChannel,
+            },
+          } : {})}
           onUnauthorized={onUnauthorized}
           {...(auth.principal.may_invite === true && channels.channels.length > 0
             ? {

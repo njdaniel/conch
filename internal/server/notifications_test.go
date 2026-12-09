@@ -20,11 +20,20 @@ import (
 
 const defaultPrefsJSON = `{"policy":"off","muted":[],"preview":false,"quiet_when_unreachable":false}` + "\n"
 
-var notificationRoutes = []struct{ method, path, body string }{
-	{"GET", "/v1/notifications/preferences", ""},
-	{"PUT", "/v1/notifications/preferences", `{"policy":"off","muted":[]}`},
-	{"GET", "/v1/notifications/pending", ""},
-	{"GET", "/v2/notifications/pending", ""},
+// notificationRoutes are the people-only notification routes; ok is a
+// success's status when it is not 200. Channel 1 is the fixture's general.
+var notificationRoutes = []struct {
+	method, path, body string
+	ok                 int
+}{
+	{"GET", "/v1/notifications/preferences", "", 0},
+	{"PUT", "/v1/notifications/preferences", `{"policy":"off","muted":[]}`, 0},
+	{"GET", "/v1/notifications/pending", "", 0},
+	{"GET", "/v2/notifications/pending", "", 0},
+	{"GET", "/v1/notifications/channels", "", 0},
+	{"GET", "/v1/notifications/channels/1", "", 0},
+	{"PATCH", "/v1/notifications/channels/1", `{"level":"all"}`, 0},
+	{"DELETE", "/v1/notifications/channels/1", "", http.StatusNoContent},
 }
 
 func TestNotificationPreferencesRoutes(t *testing.T) {
@@ -146,6 +155,10 @@ func joinIDs(from, to int) string {
 // refused by the authentication layer, a dead or absent one is 401.
 func TestNotificationRoutesAccess(t *testing.T) {
 	f := newDirectoryFixture(t)
+	// op2 is in general too, so that every person below may use channel 1.
+	if _, err := f.srv.store.AddChannelMember(context.Background(), "system", f.general.ID, f.op2.ID, 0); err != nil {
+		t.Fatal(err)
+	}
 	disabled := newDirectoryFixture(t)
 	dis, err := disabled.srv.store.DisablePrincipal(context.Background(), "system", disabled.alice.ID)
 	if err != nil || !dis {
@@ -173,6 +186,9 @@ func TestNotificationRoutesAccess(t *testing.T) {
 			t.Run(tt.who+"/"+r.method+" "+r.path, func(t *testing.T) {
 				rec := tt.fix.do(t, r.method, r.path, tt.token, r.body)
 				if tt.code == "" {
+					if tt.status == http.StatusOK && r.ok != 0 {
+						tt.status = r.ok
+					}
 					if rec.Code != tt.status {
 						t.Fatalf("status = %d, want %d; body %s", rec.Code, tt.status, rec.Body)
 					}

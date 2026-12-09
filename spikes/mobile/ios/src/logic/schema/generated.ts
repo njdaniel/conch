@@ -6716,6 +6716,66 @@ export const blocksChangedV1 = object<BlocksChangedV1>({
   schema: vocab<typeof blocksChangedV1Schema>({ [blocksChangedV1Schema]: true }),
 });
 
+// schema.NotificationLevel
+export type NotificationLevel = 'default' | 'off' | 'mentions' | 'all';
+
+export const notificationLevel = vocab<NotificationLevel>({
+  default: true,
+  off: true,
+  mentions: true,
+  all: true,
+});
+
+// schema.ChannelNotificationsV1
+export interface ChannelNotificationsV1 {
+  channel_id: number;
+  level: NotificationLevel;
+  muted: boolean;
+  muted_until?: string;
+}
+
+export const channelNotificationsV1 = object<ChannelNotificationsV1>({
+  channel_id: int,
+  level: notificationLevel,
+  muted: bool,
+  muted_until: optional(timestamp),
+});
+
+// schema.NotificationMute
+export type NotificationMute = 'off' | '15m' | '1h' | '3h' | '8h' | '24h' | 'indefinite';
+
+export const notificationMute = vocab<NotificationMute>({
+  off: true,
+  '15m': true,
+  '1h': true,
+  '3h': true,
+  '8h': true,
+  '24h': true,
+  indefinite: true,
+});
+
+// schema.PatchChannelNotificationsRequestV1
+export interface PatchChannelNotificationsRequestV1 {
+  level?: NotificationLevel;
+  mute?: NotificationMute;
+}
+
+export const patchChannelNotificationsRequestV1 = object<PatchChannelNotificationsRequestV1>({
+  level: optional(notificationLevel),
+  mute: optional(notificationMute),
+});
+
+// schema.ListChannelNotificationsResponseV1
+export interface ListChannelNotificationsResponseV1 {
+  channels: ChannelNotificationsV1[];
+  limit: number;
+}
+
+export const listChannelNotificationsResponseV1 = object<ListChannelNotificationsResponseV1>({
+  channels: array(channelNotificationsV1),
+  limit: int,
+});
+
 // schema.PrivateCallRole
 export type PrivateCallRole = 'caller' | 'callee';
 
