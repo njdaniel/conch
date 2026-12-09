@@ -1666,13 +1666,15 @@ describe('what the strip says is true', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Compact' }));
       const call = within(screen.getByRole('region', { name: 'Video call' }));
       expect(call.getByRole('button', { name: 'Expand', pressed: true })).toBeTruthy();
-      const checkBadge = (stream: HTMLElement) => {
+      const checkBadge = (stream: HTMLElement, parent: HTMLElement | null = stream) => {
         const badge = within(stream).getByRole('img', { name: 'sharing their screen' });
         expect(badge.textContent).toBe('LIVE');
-        // Compact lays out the badge directly in the tile's thumbnail row.
-        expect(badge.parentElement).toBe(stream);
+        // Compact keeps the badge in the thumbnail row. A watched tile
+        // groups it with Stop watching in the header.
+        expect(badge.parentElement).toBe(parent);
       };
-      checkBadge(call.getByRole('region', { name: 'Shared screen' }));
+      const watched = call.getByRole('region', { name: 'Shared screen' });
+      checkBadge(watched, watched.querySelector('header'));
       checkBadge(call.getByRole('region', { name: "Ada's stream" }));
       const own = call.getByRole('region', { name: 'Your stream' });
       checkBadge(own);

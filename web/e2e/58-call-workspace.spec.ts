@@ -218,17 +218,24 @@ test.describe('the persistent call workspace', () => {
   // Read the layout, not pixels. The stage keeps the size it always had. In
   // the open call view the share's controls are icon buttons on the picture's
   // bottom edge, like a video player's, so the frame takes what the view
-  // leaves under the title (6rem at the least) and the video is contained in
+  // leaves under the header (6rem at the least) and the video is contained in
   // it. In the closed phone Chat stage the controls stay in a row below.
+  // Stop watching stays in the header in both layouts (#2694).
   const checkShare = async (page: Page, where: string, opts: { log?: boolean; open?: boolean } = {}) => {
     const open = opts.open ?? true;
-    const g = await shareView(page).evaluate((share) => {
+    const share = shareView(page);
+    const stop = share.getByRole('button', { name: 'Stop watching', exact: true });
+    await expect(stop).toHaveText('Stop watching');
+    await expect(stop.locator('svg')).toHaveCount(0);
+    await expect(share.locator('.share-controls').getByRole('button', { name: 'Full screen' })).toBeVisible();
+    const g = await share.evaluate((share) => {
       const stage = share.closest('.stage');
       const frame = share.querySelector('.share-frame');
       const video = frame?.querySelector('video');
       const controls = share.querySelector('.share-controls');
-      const title = share.querySelector('.share-title');
-      if (stage === null || frame === null || video == null || controls === null || title === null) throw new Error('no share layout boxes');
+      const header = share.querySelector('.share-head');
+      const stop = header?.querySelector('button');
+      if (stage === null || frame === null || video == null || controls === null || header === null || stop == null) throw new Error('no share layout boxes');
       const view = share.closest('.call-view') ?? stage;
       const rect = (element: Element) => element.getBoundingClientRect().toJSON() as DOMRectInit;
       const within = (element: Element, outer: Element) => {
@@ -240,6 +247,8 @@ test.describe('the persistent call workspace', () => {
       const style = getComputedStyle(view);
       const content = view.getBoundingClientRect().bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth);
       const box = controls.getBoundingClientRect();
+      const action = stop.getBoundingClientRect();
+      const hit = document.elementFromPoint(action.left + action.width / 2, action.top + action.height / 2);
       // One line: every drawn control starts at the same height.
       const tops = [...controls.querySelectorAll('button, input')].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => Math.round(r.top));
       return {
@@ -251,13 +260,15 @@ test.describe('the persistent call workspace', () => {
         controlsInFrame: within(controls, frame),
         controlsInStage: within(controls, stage) && within(controls, view),
         controlsInWindow: box.left >= -1 && box.top >= -1 && box.right <= window.innerWidth + 1 && box.bottom <= window.innerHeight + 1,
+        stopAbovePicture: within(stop, header) && within(stop, stage) && action.bottom <= frame.getBoundingClientRect().top,
+        stopIsHitTarget: stop.contains(hit),
         oneLine: tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 2,
         visibleLabels: [...controls.querySelectorAll('.label')].filter((e) => e.getBoundingClientRect().width > 2).length,
         // Under the frame: what the view's content leaves unused.
         slack: content - frame.getBoundingClientRect().bottom,
-        // What the view has under the title (the call head is above it, so is
+        // What the view has under the share header (the call head is above it, so is
         // not taken off again).
-        room: content - title.getBoundingClientRect().bottom,
+        room: content - header.getBoundingClientRect().bottom,
         log: document.querySelector('[role="log"]')?.getBoundingClientRect().height ?? 0,
       };
     });
@@ -267,6 +278,8 @@ test.describe('the persistent call workspace', () => {
     expect.soft(g.frame.height, `${where}: the frame keeps its floor\n${details}`).toBeGreaterThanOrEqual(g.floor - 1);
     expect.soft(g.videoInStage, `${where}: the video is inside the stage\n${details}`).toBe(true);
     expect.soft(g.controlsInWindow, `${where}: the controls are inside the window\n${details}`).toBe(true);
+    expect.soft(g.stopAbovePicture, `${where}: Stop watching fits in the header above the picture\n${details}`).toBe(true);
+    expect.soft(g.stopIsHitTarget, `${where}: the button's centre is pressable\n${details}`).toBe(true);
     if (open) {
       expect.soft(g.scrolls, `${where}: the call view needs no scrolling\n${details}`).toBe(false);
       expect.soft(g.controlsInFrame, `${where}: the controls are inside the frame\n${details}`).toBe(true);
@@ -276,7 +289,7 @@ test.describe('the persistent call workspace', () => {
       // At its floor the frame may use the view's bottom padding (8 px);
       // above it, it takes exactly what the view leaves.
       const atFloor = (g.frame.height ?? 0) <= g.floor + 1;
-      expect.soft(g.slack <= 3 && g.slack >= (atFloor ? -9 : -3), `${where}: the frame fills the stage below the title\n${details}`).toBe(true);
+      expect.soft(g.slack <= 3 && g.slack >= (atFloor ? -9 : -3), `${where}: the frame fills the stage below the header\n${details}`).toBe(true);
     } else {
       expect.soft(g.controlsInStage, `${where}: the controls are inside the stage\n${details}`).toBe(true);
     }
@@ -301,7 +314,7 @@ test.describe('the persistent call workspace', () => {
     await view.getByRole('button', { name: /^Focus .*screen$/ }).click({ trial: true, position: { x: 8, y: 8 }, timeout: 5000 });
   };
 
-  test('P2187 a watched share fills its stage, with its controls over the picture', async ({ browser }) => {
+  test('P2187 P2694 a watched share fills its stage with Stop watching in its header', async ({ browser }) => {
     const people: Person[] = [];
     try {
       const a = await person(browser, vw.alice);
@@ -318,7 +331,7 @@ test.describe('the persistent call workspace', () => {
 
       await watching(b);
       const strip = await checkShare(b.page, '1215×900 under the desktop strip', { log: true });
-      // The picture takes at least 85% of what the stage has under the title.
+      // The picture takes at least 85% of what the stage has under the header.
       expect.soft(strip.frame.height, `the picture under the strip, of ${String(strip.room)} px\n${JSON.stringify(strip)}`).toBeGreaterThanOrEqual(0.85 * strip.room);
       await clickable(b.page);
       await b.page.evaluate(() => { document.querySelector('.desktop-bar')?.remove(); });
@@ -332,8 +345,11 @@ test.describe('the persistent call workspace', () => {
       // The open view's picture has its focus button; the closed Chat stage's
       // has none (the empty box drawn over the video on main).
       await expect.soft(shareView(c.page).locator('.call-enlarge')).toHaveCount(1);
-      for (const [width, height] of [[390, 844], [360, 740], [360, 640]] as const) {
+      for (const [width, height] of [[390, 844], [360, 740], [360, 640], [320, 640]] as const) {
         await c.page.setViewportSize({ width, height });
+        const title = shareView(c.page).locator('.share-title');
+        await expect(title.locator('.share-declared-quality')).toBeVisible();
+        await expect(title.getByText('with sound', { exact: true })).toBeVisible();
         await checkShare(c.page, `${String(width)}×${String(height)} Voice`);
         await clickable(c.page);
       }
@@ -342,6 +358,35 @@ test.describe('the persistent call workspace', () => {
       await expect(c.page.locator('.call-stage')).toHaveCount(1);
       await checkShare(c.page, '390×844 Chat', { open: false });
       await expect.soft(shareView(c.page).locator('.call-enlarge')).toHaveCount(0);
+
+      await showView(c.page, 'Voice');
+      await call(c.page).getByRole('button', { name: 'Compact', exact: true }).click();
+      await showView(c.page, 'Chat');
+      await c.page.setViewportSize({ width: 320, height: 640 });
+      const compact = c.page.locator('.call-stage.compact');
+      const player = compact.getByRole('region', { name: 'Shared screen' });
+      const playback = player.locator('.share-controls');
+      await expect(compact.getByRole('button', { name: 'Expand', exact: true })).toBeVisible();
+      for (const [name, row] of [['Stop watching', player.locator('header')], ['Mute share', playback], ['Pop out', playback]] as const) {
+        const button = row.getByRole('button', { name, exact: true });
+        await expect(button).toBeVisible();
+        const target = await button.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const row = el.closest('.share-controls, .share-head');
+          if (row === null) throw new Error('no compact control row');
+          const bounds = row.getBoundingClientRect();
+          return {
+            width: box.width,
+            height: box.height,
+            whole: box.left >= bounds.left && box.right <= Math.min(bounds.right, window.innerWidth),
+            hit: el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)),
+          };
+        });
+        expect.soft(target.width, `${name}: 320×640 compact Chat target width`).toBeGreaterThanOrEqual(44);
+        expect.soft(target.height, `${name}: 320×640 compact Chat target height`).toBeGreaterThanOrEqual(44);
+        expect.soft(target.whole, `${name}: 320×640 compact Chat target fits without scrolling`).toBe(true);
+        expect.soft(target.hit, `${name}: 320×640 compact Chat target receives a tap`).toBe(true);
+      }
     } finally {
       for (const p of people) await leave(p);
     }
@@ -498,7 +543,7 @@ test.describe('the persistent call workspace', () => {
           const r = v?.querySelector<HTMLInputElement>('.share-controls input[type="range"]')?.value ?? '';
           return `${m}|${r}|${String(document.fullscreenElement !== null)}|${String(v !== null)}`;
         });
-        for (const [name, control] of [['Mute', mute], ['volume', slider], ['Full screen', full], ['Stop watching', stop]] as const) {
+        for (const [name, control] of [['Mute', mute], ['volume', slider], ['Full screen', full]] as const) {
           await faded(page).toBe('0');
           const before = await state();
           const [x, y] = await centre(control);
@@ -508,13 +553,18 @@ test.describe('the persistent call workspace', () => {
           await expect.poll(() => controlsOpacity(page), { message: `${where}: and brings the row back` }).toBe('1');
           await page.touchscreen.tap(x, y);
           await page.waitForTimeout(700);
-          if (name === 'Stop watching') await expect(view, `${where}: the second tap stops watching`).toHaveCount(0);
-          else if (name === 'Full screen') {
+          if (name === 'Full screen') {
             // Headless may refuse the request; the tap must still reach the button.
             await page.evaluate(() => { void document.exitFullscreen().catch(() => undefined); });
           } else expect(await state(), `${where}: the second tap presses ${name}`).not.toBe(before);
           await page.waitForTimeout(300);
         }
+        // The header action stays pressable even while the overlay is faded.
+        await faded(page).toBe('0');
+        const [x, y] = await centre(stop);
+        await page.touchscreen.tap(x, y);
+        await expect(view, `${where}: one tap on the header stops watching`).toHaveCount(0);
+        await expect(tile(page, 'alice').getByRole('button', { name: 'Watch stream' })).toBeVisible();
       }
     } finally {
       for (const p of people) await leave(p);
@@ -545,7 +595,7 @@ test.describe('the persistent call workspace', () => {
       };
 
       // Touch: a tap on the picture while faded wakes the row and does no more;
-      // a quick second tap on a faded Stop watching does not stop watching.
+      // a quick second tap on a faded Mute share does not mute the share.
       const tp = touch.page;
       await faded(tp).toBe('0');
       const frame = await shareView(tp).locator('.share-frame').boundingBox();
@@ -555,24 +605,25 @@ test.describe('the persistent call workspace', () => {
       await expect.poll(() => controlsOpacity(tp)).toBe('1');
       await expect(back(tp), 'a wake tap on the picture enlarges nothing').toHaveCount(0);
       await faded(tp).toBe('0');
-      const [sx, sy] = await centreOf(shareView(tp).getByRole('button', { name: 'Stop watching' }));
+      const touchMute = shareView(tp).getByRole('button', { name: /^(Mute|Unmute) share$/ });
+      const [sx, sy] = await centreOf(touchMute);
       await tp.touchscreen.tap(sx, sy);
       await tp.waitForTimeout(80);
       await tp.touchscreen.tap(sx, sy);
       await tp.waitForTimeout(600);
-      await expect(shareView(tp), 'a quick double tap on the faded Stop watching does not stop').toHaveCount(1);
+      await expect(touchMute, 'a quick double tap on the faded control does not mute').toHaveAttribute('aria-pressed', 'false');
       await expect(back(tp)).toHaveCount(0);
 
-      // A touch held 1.6 s on the faded Stop watching is one press that wakes
+      // A touch held 1.6 s on the faded Mute share is one press that wakes
       // and does no more, however long it is held.
       await faded(tp).toBe('0');
-      const [hx, hy] = await centreOf(shareView(tp).getByRole('button', { name: 'Stop watching' }));
+      const [hx, hy] = await centreOf(touchMute);
       const cdp = await tp.context().newCDPSession(tp);
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: hx, y: hy }] });
       await tp.waitForTimeout(1600);
       await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
       await tp.waitForTimeout(600);
-      await expect(shareView(tp), 'a long hold on the faded Stop watching stops nothing').toHaveCount(1);
+      await expect(touchMute, 'a long hold on the faded control does not mute').toHaveAttribute('aria-pressed', 'false');
 
       // Mouse resting on a faded control: its first press only wakes the row.
       const mp = mouse.page;
@@ -676,11 +727,19 @@ test.describe('the persistent call workspace', () => {
       // #2556): back to the grid of two, for the press to focus.
       await b.page.getByRole('button', { name: 'Back to grid' }).click();
       await expect(b.page.locator('.call-enlarge')).toHaveCount(2, { timeout: 30_000 });
-      await b.page.waitForTimeout(1500);
-      const box = await b.page.locator('.call-enlarge').first().boundingBox();
+      const picture = b.page.getByRole('button', { name: "Focus alice's screen", exact: true });
+      const player = shareView(b.page).filter({ has: picture });
+      await expect.poll(() => player.locator('video').evaluate((video) => (video as HTMLVideoElement).videoWidth), { timeout: 30_000 }).toBeGreaterThan(0);
+      await picture.scrollIntoViewIfNeeded();
+      const box = await picture.boundingBox();
       if (box === null) throw new Error('no picture');
-      await b.page.mouse.move(box.x + 8, box.y + 8);
-      await b.page.waitForTimeout(4500);
+      // Live stats can reflow the title during the pause. Aim well inside
+      // the picture so that the pointer can stay put until the click.
+      const point = { x: box.x + 8, y: box.y + box.height / 3 };
+      await b.page.mouse.move(point.x, point.y);
+      await expect(player).toHaveClass(/\bidle\b/);
+      const hit = await picture.evaluate((el, { x, y }) => el.contains(document.elementFromPoint(x, y)), point);
+      expect(hit, 'the resting pointer still hits the picture').toBe(true);
       await b.page.mouse.down();
       await b.page.mouse.up();
       await expect(b.page.locator('ul.call-grid.focus'), 'the click after a pause focuses the picture').toHaveCount(1);
@@ -762,7 +821,7 @@ test.describe('the persistent call workspace', () => {
   };
   const reblock = async (page: Page, name: string): Promise<void> => {
     await page.evaluate(() => { (window as unknown as { __blockShareSound?: boolean }).__blockShareSound = true; });
-    await page.evaluate(() => { document.querySelector<HTMLElement>('.share-controls .stop')?.click(); });
+    await shareView(page).getByRole('button', { name: 'Stop watching' }).click();
     await tile(page, name).getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
   };
 
@@ -830,28 +889,15 @@ test.describe('the persistent call workspace', () => {
         await page.setViewportSize({ width: w, height: h });
         await tapGeometry(page, `phone Voice ${String(w)}×${String(h)}`);
       }
-      const stopWidth = () => shareView(page).locator('.share-controls .stop .label').evaluate((el) => el.getBoundingClientRect().width);
-      // Icons only on the picture; the words back where the row is below it.
-      expect(await stopWidth(), 'phone Voice: Stop watching is an icon, its name read out').toBeLessThanOrEqual(2);
       await page.setViewportSize({ width: 390, height: 844 });
       await showView(page, 'Chat');
-      expect(await stopWidth(), 'phone Chat: Stop watching says so').toBeGreaterThan(40);
-      // The words take the room the icon would: Stop watching is as wide as
-      // main's (119.6 px; with its icon 146 px, which wrapped the row onto a
-      // second line and took the picture's height: 105.5 px to 53.5 at 360×640),
-      // and the row stays one line. The picture's own height depends on what
-      // else the Chat view holds, so it is not compared here.
+      // Keep the Chat controls on one line, with Stop watching in the header.
+      // The picture's own height depends on what else the Chat view holds.
       for (const [w, h] of [[360, 740], [360, 640]] as const) {
         await page.setViewportSize({ width: w, height: h });
-        const row = await shareView(page).evaluate((share) => {
-          const tops = [...share.querySelectorAll('.share-controls button, .share-controls input')].map((e) => e.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => Math.round(r.top + r.height / 2));
-          const stop = share.querySelector('.stop');
-          const icon = stop?.querySelector('svg');
-          return { spread: Math.max(...tops) - Math.min(...tops), stop: Math.round(stop?.getBoundingClientRect().width ?? 0), icon: icon != null && getComputedStyle(icon).display !== 'none' };
-        });
-        expect(row.spread, `phone Chat ${String(w)}×${String(h)}: the controls are one line ${JSON.stringify(row)}`).toBeLessThanOrEqual(2);
-        expect(row.stop, `phone Chat ${String(w)}×${String(h)}: Stop watching is words alone in width (main's 119.6 px, 126 on wider fonts; with the icon 26 px more) ${JSON.stringify(row)}`).toBeLessThanOrEqual(135);
-        expect(row.icon, `phone Chat ${String(w)}×${String(h)}: Stop watching is words alone`).toBe(false);
+        const tops = await shareView(page).locator('.share-controls button, .share-controls input').evaluateAll((elements) => elements
+          .map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0).map((r) => Math.round(r.top + r.height / 2)));
+        expect(Math.max(...tops) - Math.min(...tops), `phone Chat ${String(w)}×${String(h)}: the controls are one line`).toBeLessThanOrEqual(2);
       }
       for (const [w, h] of [[390, 844], [360, 740], [360, 640]] as const) {
         await page.setViewportSize({ width: w, height: h });
