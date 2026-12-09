@@ -870,6 +870,21 @@ label {
   text-align: center;
 }
 
+/* A phone: the panel spans the top bar, not the width left of the bell, so
+   nothing in it is cut at the screen's left edge (issue #2689). */
+@media (max-width: 699px) {
+  .notification-center {
+    position: static;
+  }
+
+  .notification-panel {
+    left: var(--s2);
+    right: var(--s2);
+    width: auto;
+    box-sizing: border-box;
+  }
+}
+
 .needs-decision {
   margin-bottom: var(--s3);
 }
@@ -1040,11 +1055,16 @@ label {
   white-space: nowrap;
 }
 
-/* Approvals waiting for the viewer's decision (issue #2689): words in a
-   bordered pill, so the colour is never all that says it. */
+/* Approvals waiting for the viewer's decision (issue #2689): a bell and the
+   number in an outlined pill, as small as the unread count so the row's ⋯
+   stays on its line in the narrow column; its name says it in words, and the
+   shape, not the colour alone, sets it apart from the unread count. */
 .channel-list .decision-badge {
+  display: inline-flex;
   flex: none;
-  padding: 0 0.45rem;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0 0.35rem 0 0.25rem;
   border: 1px solid var(--warn);
   border-radius: 999px;
   color: var(--warn);
@@ -1052,6 +1072,11 @@ label {
   font-weight: 600;
   line-height: 1.6;
   white-space: nowrap;
+}
+
+.channel-list .decision-badge .icon {
+  width: 0.8rem;
+  height: 0.8rem;
 }
 
 .channel-list .in-voice .icon {

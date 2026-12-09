@@ -21,7 +21,7 @@ import type { ApprovalV1 } from './schema/approval';
 import { adminActionV1, adminActionV1PayloadSchema, type AdminActionV1 } from './schema/admin';
 import { fromServer } from './schema/validate';
 import type { Person } from './useLiveChannel';
-import { currentOpenApprovals, holdOpenApprovals, listenOpenApprovals, takeApprovalToShow, type OpenApprovals } from './useOpenApprovals';
+import { currentOpenApprovals, holdOpenApprovals, listenOpenApprovals, approvalShown, approvalToShow, type OpenApprovals } from './useOpenApprovals';
 
 function adminActionOf(approval: ApprovalV1): AdminActionV1 | null {
   const payload = approval.payload;
@@ -169,18 +169,19 @@ export function AdminApprovals({
   }, [channelId, viewer, commit]);
 
   // "Needs your decision" opened this channel for one approval (issue
-  // #2689): focus its card once it is drawn, so the decision is where the
-  // person is. Once only.
+  // #2689): focus its card once it is drawn and can take focus (nothing over
+  // it hides or disables it), so the decision is where the person is. The ask
+  // is done only once focus is there; otherwise the next draw tries again.
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
-    for (const id of held.keys()) {
-      if (!takeApprovalToShow(id)) continue;
-      const el = section.current?.querySelector<HTMLElement>(`[data-approval="${String(id)}"]`);
-      if (el === null || el === undefined) continue;
-      // jsdom has no scrollIntoView.
-      if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
-      el.focus();
-    }
+    const id = approvalToShow();
+    if (id === null || !held.has(id)) return;
+    const el = section.current?.querySelector<HTMLElement>(`[data-approval="${String(id)}"]`);
+    if (el === null || el === undefined || el.closest('[hidden], [inert]') !== null) return;
+    // jsdom has no scrollIntoView.
+    if (typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest' });
+    el.focus();
+    if (document.activeElement === el) approvalShown(id);
   }, [held]);
 
   const dismiss = useCallback((id: number) => {

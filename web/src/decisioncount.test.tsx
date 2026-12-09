@@ -6,11 +6,16 @@
 // never counted, nor an approval in a channel the viewer does not have.
 // Against a fake conchd (fetch) and a fake WebSocket. No network, no browser.
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { AdminApprovals } from './AdminApprovals';
+import * as api from './api';
+import { NotificationCenter, type WaitingDecision } from './NotificationCenter';
+import type { ApprovalV1 } from './schema/approval';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import type { Option } from './schema/approval';
 import type { WhoAmIResponseV1 } from './schema/principal';
-import { waitingByChannel, waitingForDecision, type OpenApprovals } from './useOpenApprovals';
+import { approvalToShow, askToShowApproval, holdOpenApprovals, waitingByChannel, waitingForDecision, type OpenApprovals } from './useOpenApprovals';
+import type { Person } from './useLiveChannel';
 
 const origin = 'http://127.0.0.1:8080';
 const key = 'conch.web.token';
@@ -43,7 +48,7 @@ class FakeSocket {
 }
 
 // Two channels: the approval is in channel-a (7); the page opens channel-b (9).
-function serve(approvals: () => Response): Call[] {
+function serve(approvals: () => Response, routes: Record<string, () => Response> = {}): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal('WebSocket', FakeSocket);
   vi.stubGlobal(
@@ -54,6 +59,8 @@ function serve(approvals: () => Response): Call[] {
       const method = init?.method ?? 'GET';
       const path = url.pathname;
       calls.push({ method, path });
+      const route = routes[`${method} ${path}`];
+      if (route !== undefined) return Promise.resolve(route());
       if (path === '/v1/approvals' && method === 'GET') return Promise.resolve(approvals());
       if (path === '/v1/whoami') return Promise.resolve(json(owner));
       if (path === '/v1/channels' && method === 'GET')
@@ -123,12 +130,19 @@ describe('waitingForDecision', () => {
     viewer: 1,
     approvals: [approval(58, 7), approval(59, 7), approval(60, 9)] as OpenApprovals['approvals'],
     readOnly: new Set(readOnly),
+    settled: new Set(),
   });
 
   it('leaves out the read_only ids', () => {
     expect(waitingForDecision(list([59])).map((a) => a.id)).toEqual([58, 60]);
     expect(waitingForDecision(list([58, 59, 60]))).toEqual([]);
     expect(waitingForDecision(null)).toEqual([]);
+  });
+
+  it('leaves out what the viewer asked for, and what the server has answered their decision on', () => {
+    const mine = { ...approval(62, 7), requester_id: 1 };
+    const open: OpenApprovals = { viewer: 1, approvals: [approval(58, 7), approval(59, 7), mine] as OpenApprovals['approvals'], readOnly: new Set(), settled: new Set([59]) };
+    expect(waitingForDecision(open).map((a) => a.id)).toEqual([58]);
   });
 
   it('counts by channel, and a channel with none has no entry', () => {
@@ -150,7 +164,8 @@ describe('the waiting-decision count', () => {
     expect(button.querySelector('.decision-count')?.getAttribute('aria-hidden')).toBe('true');
     const row = screen.getByRole('button', { name: 'channel-a' });
     const badge = await screen.findByRole('img', { name: '1 approval waits for your decision' });
-    expect(badge.textContent).toBe('1 to decide');
+    expect(badge.textContent).toBe('1');
+    expect(badge.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     expect(row.getAttribute('aria-describedby')?.split(' ')).toContain(badge.id);
   });
 
@@ -218,5 +233,162 @@ describe('the waiting-decision count', () => {
       await vi.advanceTimersByTimeAsync(4_000 * 3);
     });
     expect(reads(calls) - before).toBe(3);
+  });
+});
+
+describe('the waiting count after the viewer decides', () => {
+  const card = () => screen.findByRole('article', { name: 'Approval #58' }, { timeout: 5_000 });
+  async function decide() {
+    const shown = await card();
+    fireEvent.change(within(shown).getByLabelText('Reason'), { target: { value: 'Checked.' } });
+    fireEvent.click(within(shown).getAllByRole('button', { name: /Approve/ })[0] as HTMLElement);
+  }
+
+  it('leaves the count at once when the server accepts the decision, before any poll (quorum above one)', async () => {
+    serve(listed([{ ...approval(), quorum: 2 }]), { 'POST /v1/approvals/58/decisions': () => json({ decision: {}, state: 'pending' }, 201), 'GET /v1/approvals/58': () => json({ approval: { ...approval(), quorum: 2 } }) });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    open('channel-a');
+    await counted(1);
+    await decide();
+    await waitFor(() => {
+      expect(bell().querySelector('.decision-count')).toBeNull();
+    });
+    expect(rowBadge()).toBeNull();
+  });
+
+  it('leaves the count when the server says the viewer already decided or may not', async () => {
+    for (const code of ['duplicate_decision', 'decision_not_permitted']) {
+      serve(listed([approval()]), { 'POST /v1/approvals/58/decisions': () => json({ code, message: 'SERVER-MESSAGE' }, code === 'duplicate_decision' ? 409 : 403) });
+      vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+      open('channel-a');
+      await counted(1);
+      await decide();
+      await waitFor(() => {
+        expect(bell().querySelector('.decision-count')).toBeNull();
+      });
+      cleanup();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('the shared poll', () => {
+  function deferred() {
+    let resolve: (v: Awaited<ReturnType<typeof api.openApprovals>>) => void = () => undefined;
+    const promise = new Promise<Awaited<ReturnType<typeof api.openApprovals>>>((r) => {
+      resolve = r;
+    });
+    return { promise, resolve };
+  }
+  const answer = { ok: true as const, value: { approvals: [] as ApprovalV1[], readOnly: [] as number[] } };
+
+  it('asks once per interval, timed from each answer, and a later hold asks nothing more', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    let pending = deferred();
+    const spy = vi.spyOn(api, 'openApprovals').mockImplementation(() => pending.promise);
+    const first = holdOpenApprovals(41);
+    expect(spy).toHaveBeenCalledTimes(1);
+    // A channel opened while the read is out: no second request.
+    const second = holdOpenApprovals(41);
+    expect(spy).toHaveBeenCalledTimes(1);
+    // A slow answer: no tick is skipped or doubled while it is out.
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(spy).toHaveBeenCalledTimes(1);
+    const slow = pending;
+    pending = deferred();
+    slow.resolve(answer);
+    await vi.advanceTimersByTimeAsync(3_999);
+    expect(spy).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(spy).toHaveBeenCalledTimes(2);
+    // Another channel opened with the list in hand: still nothing more.
+    const third = holdOpenApprovals(41);
+    expect(spy).toHaveBeenCalledTimes(2);
+    const now = pending;
+    pending = deferred();
+    now.resolve(answer);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(spy).toHaveBeenCalledTimes(3);
+    third();
+    second();
+    first();
+    // Released: nothing more.
+    pending.resolve(answer);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(spy).toHaveBeenCalledTimes(3);
+  });
+});
+
+describe('the card asked for', () => {
+  const people = new Map<number, Person>([[4, { name: 'builder', kind: 'agent' }]]);
+
+  it('is focused only once nothing hides it, and the ask waits until then', async () => {
+    vi.spyOn(api, 'openApprovals').mockResolvedValue({ ok: true, value: { approvals: [approval() as ApprovalV1], readOnly: [] } });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { rerender } = render(
+      <div hidden>
+        <AdminApprovals channelId={7} viewer={1} people={people} />
+      </div>,
+    );
+    const shown = await screen.findByRole('article', { name: 'Approval #58', hidden: true }, { timeout: 5_000 });
+    act(() => {
+      askToShowApproval(58);
+    });
+    expect(document.activeElement).not.toBe(shown);
+    expect(approvalToShow()).toBe(58);
+    rerender(
+      <div>
+        <AdminApprovals channelId={7} viewer={1} people={people} />
+      </div>,
+    );
+    // The next draw (the next answer) tries again.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_100);
+    });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByRole('article', { name: 'Approval #58' }));
+    });
+    expect(approvalToShow()).toBeNull();
+  });
+});
+
+describe('a Needs your decision entry that goes', () => {
+  const entries: WaitingDecision[] = [
+    { id: 58, title: 'First', channel: 'channel-a' },
+    { id: 59, title: 'Second', channel: 'channel-a' },
+  ];
+  const center = (decisions: readonly WaitingDecision[]) => <NotificationCenter alerts={[]} onOpen={() => undefined} onClear={() => undefined} decisions={decisions} />;
+
+  it('hands focus to the entry left in its place, then to the bell', () => {
+    const { rerender } = render(center(entries));
+    fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }));
+    const second = screen.getByRole('button', { name: 'Second, in #channel-a' });
+    second.focus();
+    expect(document.activeElement).toBe(second);
+    rerender(center([entries[0] as WaitingDecision]));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'First, in #channel-a' }));
+    rerender(center([]));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Notifications/ }));
+  });
+
+  it('leaves focus alone when it is elsewhere', () => {
+    const { rerender } = render(
+      <>
+        {center(entries)}
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: /^Notifications/ }));
+    screen.getByRole('button', { name: 'Second, in #channel-a' }).focus();
+    const elsewhere = screen.getByRole('button', { name: 'Elsewhere' });
+    elsewhere.focus();
+    rerender(
+      <>
+        {center([entries[0] as WaitingDecision])}
+        <button type="button">Elsewhere</button>
+      </>,
+    );
+    expect(document.activeElement).toBe(elsewhere);
   });
 });

@@ -847,12 +847,16 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     const listed: WaitingDecision[] = mine.map((a) => ({ id: a.id, title: a.title, channel: names.get(a.channel_id) ?? '' }));
     return { decisions: listed, decisionCounts: waitingByChannel(openApprovals === null ? null : { ...openApprovals, approvals: mine }) };
   }, [openApprovals, channels.channels]);
+  const closeRunDetail = agents.closeRun;
   const openDecision = useCallback(
     (decision: WaitingDecision) => {
       askToShowApproval(decision.id);
+      // Run detail and search are drawn in place of the conversation, so the
+      // card would be hidden under them: leave them (onOpen closes search).
+      if (agents.state.detail !== null) closeRunDetail();
       onOpen(decision.channel);
     },
-    [onOpen],
+    [onOpen, agents.state.detail, closeRunDetail],
   );
   // "Notify me when Conch is closed" (issue #1826). Only a person with a full
   // credential: the server refuses a guest and an agent.

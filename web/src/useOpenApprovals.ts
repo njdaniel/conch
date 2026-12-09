@@ -7,9 +7,21 @@
 // decide; nothing here widens that.
 //
 // The poll runs while anything holds it (holdOpenApprovals): the first hold
-// starts it and asks at once, the last release stops it and forgets what it
-// read. A hold also asks at once (a channel just opened wants the list as it
-// is now), but never while a read is already out: one request at a time.
+// asks at once, and each answer schedules the next read one interval after
+// it lands, so there is exactly one request per interval however slow the
+// server is, and never two at once. A later hold (a channel just opened)
+// takes the list already read, or the read already out, and asks nothing
+// more. The last release stops the poll and forgets what it read.
+//
+// What the list cannot say: it marks an approval read_only by channel (the
+// right to decide there), not by this viewer's standing on that approval.
+// The server answers only at the decision itself whether the viewer has
+// already voted (quorum above one) or lacks the permission a gated action
+// needs. So the count leaves out what the page knows for certain: an approval
+// the viewer requested (the server never lets them decide it), and one the
+// server has answered this viewer's decision on, accepted or refused as
+// already decided or not theirs to decide (noteDecided). After a reload that
+// last part is lost until the server lists it per viewer.
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import * as api from './api';
 import type { ApprovalV1 } from './schema/approval';
@@ -22,13 +34,16 @@ export interface OpenApprovals {
   readonly approvals: readonly ApprovalV1[];
   // The ids the viewer may see but not decide.
   readonly readOnly: ReadonlySet<number>;
+  // The ids the server has answered this viewer's decision on, in this page.
+  readonly settled: ReadonlySet<number>;
 }
 
 // The approvals that wait for the viewer's decision: the open ones, less
-// those the server lists as read_only for them.
+// those the server lists as read_only for them, those they requested, and
+// those the server has already answered their decision on.
 export function waitingForDecision(open: OpenApprovals | null): ApprovalV1[] {
   if (open === null) return [];
-  return open.approvals.filter((a) => !open.readOnly.has(a.id));
+  return open.approvals.filter((a) => !open.readOnly.has(a.id) && a.requester_id !== open.viewer && !open.settled.has(a.id));
 }
 
 // The words for a count of them, wherever it is shown: never a colour alone.
@@ -50,6 +65,8 @@ interface Hold {
 
 let viewerNow: number | null = null;
 let holds = new Set<Hold>();
+// The next read, one interval after the last answer. An interval cleared at
+// its first tick, so it is a one-shot (and the tests' fake interval drives it).
 let timer: ReturnType<typeof setInterval> | undefined;
 let snapshot: OpenApprovals | null = null;
 let reading = false;
@@ -58,6 +75,7 @@ let reading = false;
 let refused = false;
 // Bumped on every reset, so an answer for an earlier viewer is dropped.
 let generation = 0;
+let settled = new Set<number>();
 const listeners = new Set<() => void>();
 
 function emit() {
@@ -69,6 +87,15 @@ function stop() {
   timer = undefined;
 }
 
+function schedule() {
+  stop();
+  if (refused || holds.size === 0) return;
+  timer = setInterval(() => {
+    stop();
+    read();
+  }, openApprovalsEveryMs);
+}
+
 function reset(viewer: number | null) {
   stop();
   generation++;
@@ -76,6 +103,7 @@ function reset(viewer: number | null) {
   holds = new Set();
   reading = false;
   refused = false;
+  settled = new Set();
   if (snapshot !== null) {
     snapshot = null;
     emit();
@@ -98,27 +126,47 @@ function read() {
       if (result.failure === 'invalid' && result.code === 'guest_not_allowed') {
         refused = true;
         stop();
+        return;
       }
+      schedule();
       return;
     }
-    snapshot = { viewer, approvals: result.value.approvals, readOnly: new Set(result.value.readOnly) };
+    // An id no longer open needs no remembering.
+    const open = new Set(result.value.approvals.map((a) => a.id));
+    settled = new Set([...settled].filter((id) => open.has(id)));
+    snapshot = { viewer, approvals: result.value.approvals, readOnly: new Set(result.value.readOnly), settled };
+    schedule();
     emit();
   });
 }
 
 // holdOpenApprovals keeps the poll running for this viewer until the returned
-// release is called, and asks at once. A hold for another viewer starts over.
+// release is called. The first hold asks at once; a later one takes what was
+// read, or the read already out. A hold for another viewer starts over.
 export function holdOpenApprovals(viewer: number, onUnauthorized?: () => void): () => void {
   if (viewerNow !== viewer) reset(viewer);
   const hold: Hold = { onUnauthorized };
   holds.add(hold);
-  // The timer first, so a first answer that refuses can stop it.
-  if (timer === undefined && !refused) timer = setInterval(read, openApprovalsEveryMs);
-  read();
+  if (snapshot === null && !reading && timer === undefined) read();
   return () => {
     if (!holds.delete(hold)) return;
     if (holds.size === 0) reset(null);
   };
+}
+
+// noteDecided records that the server has answered this viewer's decision on
+// an approval: accepted, or refused as already decided or not theirs to
+// decide. It leaves the count at once.
+export function noteDecided(id: number): void {
+  if (settled.has(id)) return;
+  settled = new Set(settled).add(id);
+  if (snapshot !== null) snapshot = { ...snapshot, settled };
+  emit();
+}
+
+// The refusal codes that mean this viewer cannot act on that approval now.
+export function decisionSettles(code: string | undefined): boolean {
+  return code === 'duplicate_decision' || code === 'decision_not_permitted' || code === 'approval_terminal';
 }
 
 // listenOpenApprovals calls back after every good read.
@@ -139,17 +187,19 @@ export function openApprovalsRefused(): boolean {
 }
 
 // The approval the viewer asked to be shown (from "Needs your decision"): the
-// channel's cards focus it once it is drawn.
+// channel's cards focus it once it is drawn and can take focus, and only then
+// is the ask done (approvalShown); until then it waits for the next draw.
 let shown: number | null = null;
 export function askToShowApproval(id: number): void {
   shown = id;
   // The channel may be open already: its cards look again.
   emit();
 }
-export function takeApprovalToShow(id: number): boolean {
-  if (shown !== id) return false;
-  shown = null;
-  return true;
+export function approvalToShow(): number | null {
+  return shown;
+}
+export function approvalShown(id: number): void {
+  if (shown === id) shown = null;
 }
 
 // useOpenApprovals holds the poll while the viewer is signed in (null: not)

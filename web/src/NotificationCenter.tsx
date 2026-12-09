@@ -1,5 +1,5 @@
 import { messagePreview, useKnownFileNames } from './spoilerFiles';
-import { createContext, useContext, useId, useState } from 'react';
+import { createContext, useContext, useId, useLayoutEffect, useRef, useState } from 'react';
 import { Glyph } from './Icons';
 import type { NotificationAlert } from './useNotifications';
 import { decisionsText } from './useOpenApprovals';
@@ -32,9 +32,25 @@ export function NotificationCenter({ alerts, onOpen, onClear, decisions = noDeci
   const showConversation = useContext(ShowConversation);
   const [open, setOpen] = useState(false);
   const deciding = decisions.length;
+  const bell = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLUListElement>(null);
+  // The entry that has focus, and where it was. A poll can take it away (the
+  // approval was decided elsewhere): focus then goes to the entry now in its
+  // place, the one before it, or the bell, never to the page's top.
+  const focused = useRef<{ readonly id: number; readonly index: number } | null>(null);
+  useLayoutEffect(() => {
+    const was = focused.current;
+    if (was === null || decisions.some((d) => d.id === was.id)) return;
+    focused.current = null;
+    const at = document.activeElement;
+    if (at !== null && at !== document.body) return;
+    const left = list.current?.querySelectorAll<HTMLButtonElement>('button') ?? [];
+    const next = left.length === 0 ? bell.current : left[Math.min(was.index, left.length - 1)];
+    next?.focus();
+  }, [decisions]);
   return (
     <div className="notification-center">
-      <button type="button" className="icon-button" aria-expanded={open} aria-controls={`${id}-panel`} onClick={() => {
+      <button ref={bell} type="button" className="icon-button" aria-expanded={open} aria-controls={`${id}-panel`} onClick={() => {
         setOpen(!open);
       }}>
         <Glyph name="bell" />
@@ -57,10 +73,16 @@ export function NotificationCenter({ alerts, onOpen, onClear, decisions = noDeci
         {deciding === 0 ? null : (
           <section aria-labelledby={`${id}-deciding`} className="needs-decision">
             <h3 id={`${id}-deciding`}>Needs your decision</h3>
-            <ul aria-label="Needs your decision">
-              {decisions.map((decision) => (
+            <ul ref={list} aria-label="Needs your decision">
+              {decisions.map((decision, index) => (
                 <li key={decision.id}>
-                  <button type="button" aria-label={`${decision.title}, in #${decision.channel}`} onClick={() => {
+                  <button type="button" aria-label={`${decision.title}, in #${decision.channel}`} onFocus={() => {
+                    focused.current = { id: decision.id, index };
+                  }} onBlur={(event) => {
+                    // Moved on to something else; a removal has no next target.
+                    if (event.relatedTarget !== null) focused.current = null;
+                  }} onClick={() => {
+                    focused.current = null;
                     setOpen(false);
                     onOpenDecision?.(decision);
                     showConversation();

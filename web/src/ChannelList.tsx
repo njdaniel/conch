@@ -41,13 +41,14 @@ function UnreadBadge({ id, count }: { readonly id: number; readonly count: numbe
 }
 
 // How many approvals in a channel wait for the viewer's decision (issue
-// #2689): words, not a colour, named for what they are, beside the button and
-// describing it, as the unread count does.
+// #2689): a bell and the number, named in words, beside the button and
+// describing it, as the unread count does. Small, so the row stays one line.
 function DecisionBadge({ id, count }: { readonly id: number; readonly count: number }) {
   if (count <= 0) return null;
   return (
     <span id={decisionId(id)} className="decision-badge" role="img" aria-label={decisionsText(count)}>
-      {count} to decide
+      <Glyph name="bell" />
+      {count}
     </span>
   );
 }

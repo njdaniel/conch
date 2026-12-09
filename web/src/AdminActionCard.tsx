@@ -9,6 +9,7 @@
 import { useState } from 'react';
 import { personRefusal } from './admin/PersonActions';
 import * as api from './api';
+import { decisionSettles, noteDecided } from './useOpenApprovals';
 import type { AdminActionV1 } from './schema/admin';
 import type { ApprovalV1 } from './schema/approval';
 
@@ -51,12 +52,15 @@ export function AdminActionCard({
       setBusy(false);
       if (result.ok) {
         setDone(`You chose: ${option.label}.`);
+        // Out of the waiting count at once (issue #2689).
+        noteDecided(approval.id);
         return;
       }
       if (result.failure === 'unauthorized') {
         onUnauthorized?.();
         return;
       }
+      if (decisionSettles(result.code)) noteDecided(approval.id);
       setLine(personRefusal(result, 'Nothing was decided.'));
     });
   }

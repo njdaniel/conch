@@ -69,7 +69,8 @@ test('A2689 the waiting-decision count: an agent asks, the approvers are told, o
       [carol, true],
       [bob, false],
     ] as const) {
-      must(`${who.name} joins`, await call(world, owner, 'PUT', `/v1/channels/${channel}/members/${String(who.id)}`, { can_decide: decides }));
+      // alice manages the channel too: her row carries the most marks.
+      must(`${who.name} joins`, await call(world, owner, 'PUT', `/v1/channels/${channel}/members/${String(who.id)}`, { can_decide: decides, ...(who === alice ? { manages: true } : {}) }));
       must(`${who.name} joins the other`, await call(world, owner, 'PUT', `/v1/channels/${elsewhere}/members/${String(who.id)}`, { can_decide: false }));
     }
     must(
@@ -94,6 +95,9 @@ test('A2689 the waiting-decision count: an agent asks, the approvers are told, o
     await openChannel(b.page, channel);
     await expect(bellCount(a.page)).toHaveCount(0);
 
+    // The agent says something first, so alice's row also has an unread count.
+    await callAgent(world, agent.token, 'post_message', { channel, body: `Build 42 is ready ${stamp}.` });
+
     // 1 Request: the agent opens an approval over MCP.
     const title = `Deploy the staging build ${stamp}`;
     const raised = (await callAgent(world, agent.token, 'request_approval', {
@@ -116,7 +120,24 @@ test('A2689 the waiting-decision count: an agent asks, the approvers are told, o
     await expect(bellCount(a.page)).toHaveText('1');
     const badge = a.page.getByRole('navigation', { name: 'Channels' }).getByRole('img', { name: one });
     await expect(badge).toBeVisible();
-    await expect(badge).toHaveText('1 to decide');
+    await expect(badge).toHaveText('1');
+    // The row stays one line in the 15rem column: the manager mark, the
+    // waiting count, the unread count and the ⋯ beside the name, none wrapped.
+    const row = a.page.getByRole('navigation', { name: 'Channels' }).getByRole('listitem').filter({ has: a.page.getByRole('button', { name: channel, exact: true }) });
+    await expect(row.getByText('manages', { exact: true })).toBeVisible();
+    await expect(row.getByRole('img', { name: /unread$/ })).toBeVisible(poll);
+    const middleOf = (what: string, box: { readonly y: number; readonly height: number } | null) => {
+      if (box === null) throw new Error(`${what} has no box`);
+      return box.y + box.height / 2;
+    };
+    const middle = middleOf('the channel button', await channelButton(a.page, channel).boundingBox());
+    for (const [what, el] of [
+      ['the waiting count', badge],
+      ['the unread count', row.getByRole('img', { name: /unread$/ })],
+      ['the actions menu', row.getByRole('button', { name: `Actions for ${channel}` })],
+    ] as const) {
+      expect(Math.abs((middleOf(what, await el.boundingBox())) - middle), `${what} on the channel's line`).toBeLessThan(4);
+    }
     await expect(channelButton(a.page, channel)).toHaveAttribute('aria-describedby', new RegExp(`(^| )${(await badge.getAttribute('id')) ?? 'none'}( |$)`));
 
     // carol's phone bell shows the count, and its entry opens the card in Chat.
@@ -125,6 +146,19 @@ test('A2689 the waiting-decision count: an agent asks, the approvers are told, o
     await expect(bell(c.page)).toHaveAccessibleName(new RegExp(one));
     await expectFits(c.page, '390×844: the bell with a waiting decision');
     await bell(c.page).click();
+    // The open panel fits the phone: no entry is cut at either edge.
+    const phoneEntry = c.page.getByRole('list', { name: 'Needs your decision' }).getByRole('button', { name: `${title}, in #${channel}` });
+    await expect(phoneEntry).toBeVisible();
+    for (const [what, el] of [
+      ['the panel', c.page.getByRole('region', { name: 'Notifications' })],
+      ['the entry', phoneEntry],
+    ] as const) {
+      const box = await el.boundingBox();
+      if (box === null) throw new Error(`${what} has no box`);
+      expect(box.x, `${what}'s left edge on screen`).toBeGreaterThanOrEqual(0);
+      expect(box.x + box.width, `${what}'s right edge on screen`).toBeLessThanOrEqual(390);
+    }
+    await expectFits(c.page, '390×844: the open Notifications panel');
     await c.page.getByRole('list', { name: 'Needs your decision' }).getByRole('button', { name: `${title}, in #${channel}` }).click();
     const carolCard = c.page.getByRole('article', { name: `Approval #${String(id)}` });
     await expect(carolCard).toBeVisible(poll);

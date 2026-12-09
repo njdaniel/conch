@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { personRefusal } from './admin/PersonActions';
 import * as api from './api';
+import { decisionSettles, noteDecided } from './useOpenApprovals';
 import { IdentityMarks } from './Identity';
 import type { ApprovalResolutionV1, ApprovalV1, Option } from './schema/approval';
 import { dateTimeOf, timeOf } from './time';
@@ -181,6 +182,8 @@ export function ApprovalRequestCard({
       setBusy(false);
       if (result.ok) {
         setSent(`You chose: ${optionText(option)}. Waiting for the server's record.`);
+        // Out of the waiting count at once (issue #2689).
+        noteDecided(approval.id);
         onSent(approval.id);
         return;
       }
@@ -188,6 +191,7 @@ export function ApprovalRequestCard({
         onUnauthorized?.();
         return;
       }
+      if (decisionSettles(result.code)) noteDecided(approval.id);
       setLine(personRefusal(result, 'Nothing was decided.'));
     });
   }
