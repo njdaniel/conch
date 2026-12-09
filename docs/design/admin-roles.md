@@ -575,6 +575,11 @@ type PermissionsResponseV1 struct {
 	// operators issued to principals other than themselves, from the audit
 	// trail (design §7.5, O13). Never null when present.
 	IssuedToOthers []IssuedByOperatorV1 `json:"issued_to_others,omitempty"`
+	// SetupChoice is how the server's permissions began: pending, open,
+	// restricted or existing (Permissions V2 B1, permissions-v2/03-design.md
+	// §4.1). It is reported so a client knows whether to ask the owner, and
+	// no check reads it. Omitted by a server from before B1.
+	SetupChoice SetupChoice `json:"setup_choice,omitempty"`
 }
 
 // IssuedByOperatorV1 is one live credential or hook an operator issued to
@@ -700,6 +705,7 @@ A client without an events socket (the CLI) reads `whoami` the next time it need
 | `permission_denied`, `permissions_stale`, `permissions_conflict` | additive codes | no |
 | `IssuedByOperatorV1`, `IssuedKind`, `PermissionsResponseV1.issued_to_others` | new type, vocabulary and optional field | no |
 | `InviteV1.other_channels`, `ListHooksResponseV1.other_hooks`, `JoinSettingsV1.other_open_channels` | additive optional counts on published shapes | no |
+| Permissions V2 B1 (#2674): `SetupChoice`, `PermissionsResponseV1.setup_choice`, `PermissionsSetupRequestV1`, `PermissionsWarning` `member_links_while_invite_only`, `JoinWarning` `members_can_invite`, `setup_already_chosen`, audit actions `setup_chosen` and `permissions_frozen` | new client-tolerant vocabulary, additive optional field, new type, vocabulary values, code and audit actions | no (permissions-v2/03-design.md §10) |
 | Invites, hooks and `open_channels` filtered to the caller's channels without `manage_channels`; reports returned already redacted, `redact` only for `manage_channels` | behaviour on published routes, only after an owner removes `manage_channels` from operators | yes, ADR-014 |
 | `JoinAsAccount` drops a listed channel whose `added_by` lacks `manage_channels` | behaviour on a published route, only after a lister is demoted or restricted | yes, ADR-014 |
 | `PUT /v1/join/settings` and `GET /v1/audit` move from `accessOwner` to permission classes | behaviour on a published route. Unchanged under the defaults: only owners pass | **yes, as part of ADR-014** (it amends ADR-010 D2) |

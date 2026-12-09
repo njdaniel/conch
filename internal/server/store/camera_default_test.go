@@ -51,8 +51,21 @@ func TestCameraDefaultMigration(t *testing.T) {
 				if err != nil || doc.Revision != 1 {
 					t.Errorf("pass %d: document revision = %d, %v; want 1", pass, doc.Revision, err)
 				}
-				if n := countRows(t, s, "role_permissions"); n != 2 {
-					t.Errorf("pass %d: %d role_permissions rows, want the two camera cells", pass, n)
+				// The two camera cells are stored as this migration left
+				// them. Migration 69 (the freeze, issue #2674) then stores
+				// every other configurable cell too, at the value it read.
+				for _, role := range []string{"member", "operator"} {
+					want := tt.member
+					if role == "operator" {
+						want = tt.operator
+					}
+					var granted int
+					if err := s.db.QueryRow(`SELECT granted FROM role_permissions WHERE role = ? AND permission = 'use_camera'`, role).Scan(&granted); err != nil || (granted == 1) != want {
+						t.Errorf("pass %d: stored %s.use_camera = %d, %v; want %v", pass, role, granted, err, want)
+					}
+				}
+				if n := countRows(t, s, "role_permissions"); n != len(freezeB1Snapshot) {
+					t.Errorf("pass %d: %d role_permissions rows, want every configurable cell (%d)", pass, n, len(freezeB1Snapshot))
 				}
 			}
 			check(1)

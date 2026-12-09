@@ -89,6 +89,9 @@ func (s *Server) permissionsResponse(ctx context.Context, doc store.PermissionsD
 		Presets:   permissionPresets(),
 		Editable:  []schema.PermissionRole{},
 		UpdatedAt: schema.NewTimestamp(doc.UpdatedAt),
+		// Reported so a client knows whether to ask the owner (Permissions
+		// V2 B1); nothing here or in any check decides on it.
+		SetupChoice: doc.SetupChoice,
 	}
 	if caller, ok := callerFrom(ctx); ok {
 		switch {
