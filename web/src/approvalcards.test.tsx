@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 import * as api from './api';
-import { resolvedLines } from './ApprovalRequestCard';
+import { optionText, resolvedLines } from './ApprovalRequestCard';
 import type { ApprovalResolutionV1, Option } from './schema/approval';
 import type { WhoAmIResponseV1 } from './schema/principal';
 import { timeOf } from './time';
@@ -142,7 +142,7 @@ describe('an approval card', () => {
     expect(shown.textContent).toContain('builder');
     expect(within(shown).getByText('Agent')).toBeTruthy();
     expect(shown.textContent).toContain('acme.publish.v1');
-    expect(shown.textContent).toContain('Approve · Deny');
+    expect(shown.textContent).toContain('Approve · Reject: Deny');
     expect(shown.textContent).toContain('Deadline');
     await waitFor(() => {
       expect(shown.textContent).toContain('owner (you), alice');
@@ -153,7 +153,7 @@ describe('an approval card', () => {
     expect(shown.querySelector('b')).toBeNull();
     expect(within(shown).getByLabelText('Reason')).toBeTruthy();
     expect(within(shown).getByRole('button', { name: 'Approve' })).toBeTruthy();
-    expect(within(shown).getByRole('button', { name: 'Deny' })).toBeTruthy();
+    expect(within(shown).getByRole('button', { name: 'Reject: Deny' })).toBeTruthy();
     expect(within(shown).getByText('Approver')).toBeTruthy();
     expect(await screen.findByText('An approval waits for your decision.')).toBeTruthy();
   });
@@ -211,7 +211,7 @@ describe('an approval card', () => {
       expect(reads(calls, '/v1/approvals/58')).toBe(1);
     });
     expect(shown.textContent).not.toContain('Approved by');
-    expect(within(shown).queryAllByRole('button', { name: /Approve|Deny/ })).toHaveLength(0);
+    expect(within(shown).queryAllByRole('button', { name: /Approve|Reject/ })).toHaveLength(0);
 
     // The next poll no longer lists it; the server's record says who and why.
     await act(async () => {
@@ -243,7 +243,7 @@ describe('an approval card', () => {
     });
     await within(shown).findByText(`Rejected by alice · ${timeOf(decidedAt)} · Not before the freeze ends.`);
     expect(shown.textContent).not.toContain('Alice approved');
-    expect(within(shown).queryAllByRole('button', { name: /Approve|Deny/ })).toHaveLength(0);
+    expect(within(shown).queryAllByRole('button', { name: /Approve|Reject/ })).toHaveLength(0);
   });
 
   it('reads a decided card again after a reload, from the server', async () => {
@@ -304,11 +304,136 @@ describe('an approval card', () => {
   });
 });
 
+describe('what a card trusts', () => {
+  it('draws each option by its kind in its own words, so an inverted label cannot pass as the other choice', async () => {
+    const inverted: Option[] = [
+      { id: 'yes', label: 'Deny', kind: 'approve' },
+      { id: 'no', label: 'Approve', kind: 'reject' },
+    ];
+    const calls = serve({
+      'GET /v1/approvals': listed([{ ...approval(), options: inverted }]),
+      'POST /v1/approvals/58/decisions': () => json({ decision: {}, state: 'resolved' }, 201),
+      'GET /v1/approvals/58': () => json({ approval: { ...approval(), options: inverted } }),
+    });
+    open();
+    const shown = await card();
+    expect(shown.textContent).toContain('Approve: Deny · Reject: Approve');
+    const approving = within(shown).getByRole('button', { name: 'Approve: Deny' });
+    const rejecting = within(shown).getByRole('button', { name: 'Reject: Approve' });
+    // The emphasis follows the kind, never the label.
+    expect(approving.className).toBe('primary');
+    expect(rejecting.className).toBe('danger');
+    expect(within(shown).queryByRole('button', { name: 'Deny' })).toBeNull();
+    expect(within(shown).queryByRole('button', { name: 'Approve' })).toBeNull();
+    fireEvent.change(within(shown).getByLabelText('Reason'), { target: { value: 'No.' } });
+    fireEvent.click(rejecting);
+    await within(shown).findByText(/You chose: Reject: Approve\./);
+    expect(calls.find((c) => c.method === 'POST' && c.path === '/v1/approvals/58/decisions')?.body).toMatchObject({ option_id: 'no' });
+  });
+
+  it('leaves out a label with nothing visible in it', async () => {
+    const blank: Option[] = [
+      { id: 'a', label: '   ', kind: 'approve' },
+      { id: 'r', label: '\u200B\u2060\uFEFF', kind: 'reject' },
+      { id: 'c', label: '\u202E\u00AD', kind: 'custom' },
+    ];
+    serve({ 'GET /v1/approvals': listed([{ ...approval(), options: blank }]) });
+    open();
+    const shown = await card();
+    expect(within(shown).getByRole('button', { name: 'Approve' })).toBeTruthy();
+    expect(within(shown).getByRole('button', { name: 'Reject' })).toBeTruthy();
+    expect(within(shown).getByRole('button', { name: 'Other' })).toBeTruthy();
+    expect(shown.textContent).toContain('Approve · Reject · Other');
+  });
+
+  it('says so when the requester is no longer in the channel, with no mark', async () => {
+    serve({ 'GET /v1/approvals': listed([{ ...approval(), requester_id: 99 }]) });
+    open();
+    const shown = await card();
+    expect(shown.textContent).toContain('#99 · no longer in this channel');
+    expect(within(shown).queryByText('Agent')).toBeNull();
+  });
+
+  it('forgets an id the server refuses to show', async () => {
+    api.writeApprovalCards(1, 7, [58]);
+    const calls = serve({ 'GET /v1/approvals': listed([]), 'GET /v1/approvals/58': () => refusal(403, 'forbidden') });
+    open();
+    await waitFor(() => {
+      expect(reads(calls, '/v1/approvals/58')).toBe(1);
+    });
+    await waitFor(() => {
+      expect(api.readApprovalCards(1, 7)).toEqual([]);
+    });
+    expect(screen.queryByRole('article', { name: 'Approval #58' })).toBeNull();
+  });
+
+  it('forgets an id the server says is in another channel', async () => {
+    api.writeApprovalCards(1, 7, [58]);
+    const calls = serve({ 'GET /v1/approvals': listed([]), 'GET /v1/approvals/58': () => json({ approval: { ...approval('resolved'), channel_id: 99 }, resolution: resolution('approved') }) });
+    open();
+    await waitFor(() => {
+      expect(reads(calls, '/v1/approvals/58')).toBe(1);
+    });
+    await waitFor(() => {
+      expect(api.readApprovalCards(1, 7)).toEqual([]);
+    });
+    expect(screen.queryByRole('article', { name: 'Approval #58' })).toBeNull();
+  });
+
+  it('keeps a dismissed card dismissed when a later poll keeps a new id', async () => {
+    api.writeApprovalCards(1, 7, [58]);
+    let later = false;
+    serve({
+      'GET /v1/approvals': () => json({ approvals: later ? [{ ...approval(), id: 59, title: 'Another' }] : [] }),
+      'GET /v1/approvals/58': () => json({ approval: approval('resolved'), resolution: resolution('approved') }),
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    open();
+    const shown = await card();
+    fireEvent.click(await within(shown).findByRole('button', { name: 'Dismiss' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('article', { name: 'Approval #58' })).toBeNull();
+    });
+    later = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_100);
+    });
+    await screen.findByRole('article', { name: 'Approval #59' }, { timeout: 5_000 });
+    expect(api.readApprovalCards(1, 7)).toEqual([59]);
+  });
+
+  it('draws an AI administrator\'s request that left the list without buttons, and not as resolved before the record comes', async () => {
+    const action = { action: 'disable_member', route: 'POST /v1/principals/7/disable', target: { kind: 'principal', id: 7 }, agent_id: 4, reason: 'asked', requested_at: at };
+    const admin = { ...approval(), options: [{ id: 'run', label: 'Run it', kind: 'approve' }, { id: 'refuse', label: 'Do not run', kind: 'reject' }], payload: { schema: 'conch.admin_action.v1', data: action } };
+    let listedNow = true;
+    serve({ 'GET /v1/approvals': () => json({ approvals: listedNow ? [admin] : [] }), 'GET /v1/approvals/58': () => refusal(500, 'internal_error') });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    open();
+    const shown = await screen.findByRole('article', { name: 'AI administrator request' }, { timeout: 5_000 });
+    expect(within(shown).getByRole('button', { name: 'Run it' })).toBeTruthy();
+    listedNow = false;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4_100);
+    });
+    await within(shown).findByText(/no longer open; reading the outcome/);
+    expect(within(shown).queryAllByRole('button')).toHaveLength(0);
+    expect(shown.textContent).not.toContain('State: resolved');
+  });
+});
+
 describe('resolvedLines', () => {
   const people = new Map<number, Person>([[6, { name: 'alice', kind: 'human' }]]);
   it('names each decision from the record, and the expiry when there is none', () => {
     expect(resolvedLines(resolution('approved'), options, people)).toEqual([`Approved by alice · ${timeOf(decidedAt)} · Looks right.`]);
     expect(resolvedLines({ ...resolution('rejected', 9, 'No.') }, options, people)).toEqual([`Rejected by #9 · ${timeOf(decidedAt)} · No.`]);
     expect(resolvedLines({ approval_id: 58, outcome: 'expired', decisions: [], resolved_at: decidedAt }, options, people)).toEqual([`Expired · ${timeOf(decidedAt)}`]);
+  });
+
+  it('optionText puts the kind first in fixed words', () => {
+    expect(optionText({ kind: 'approve', label: 'Deny' })).toBe('Approve: Deny');
+    expect(optionText({ kind: 'reject', label: ' Ship it ' })).toBe('Reject: Ship it');
+    expect(optionText({ kind: 'approve', label: 'approve' })).toBe('Approve');
+    expect(optionText({ kind: 'custom', label: '\u200D' })).toBe('Other');
+    expect(optionText({ kind: 'custom', label: 'Later' })).toBe('Other: Later');
   });
 });

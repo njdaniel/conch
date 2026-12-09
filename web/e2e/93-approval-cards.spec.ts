@@ -100,14 +100,14 @@ test('A2688 an agent approval, end to end: request, card and notice, decide in t
     await expect(card.getByText('Agent', { exact: true })).toBeVisible();
     await expect(card).toContainText('Publish <b>v1.2</b> notes to the blog.');
     expect(await card.locator('b').count()).toBe(0);
-    await expect(card).toContainText('Approve · Deny');
+    await expect(card).toContainText('Approve · Reject: Deny');
     await expect(card).toContainText('Deadline');
     // alice does not manage the channel, so the server tells her only that
     // she decides, not who else does (issue #450).
     await expect(card).toContainText('You, and anyone else who decides approvals in this channel');
     await expect(card.getByText('Approver', { exact: true })).toBeVisible();
     await expect(card.getByRole('button', { name: 'Approve' })).toBeVisible();
-    await expect(card.getByRole('button', { name: 'Deny' })).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Reject: Deny' })).toBeVisible();
 
     // bob may see it, not decide it: no controls, and the terminal command.
     const bobCard = b.page.getByRole('article', { name: `Approval #${String(id)}` });
@@ -125,7 +125,7 @@ test('A2688 an agent approval, end to end: request, card and notice, decide in t
     // 4 Resolve: the card's decided line is the server's record.
     const line = new RegExp(`^Approved by ${alice.name} · \\d{2}:\\d{2} · ${reason.replace('.', '\\.')}$`);
     await expect(card.getByRole('list', { name: 'Decision' }).getByText(line)).toBeVisible(poll);
-    await expect(card.getByRole('button', { name: /Approve|Deny/ })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: /Approve|Reject/ })).toHaveCount(0);
     const record = await ok(world, owner, 'GET', `/v1/approvals/${String(id)}`, getApprovalResponseV1);
     expect(record.approval.state).toBe('resolved');
     expect(record.resolution?.outcome).toBe('approved');

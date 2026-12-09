@@ -30,6 +30,35 @@ export type ApprovalRecord =
 
 const nameOf = (people: ReadonlyMap<number, Person>, id: number): string => people.get(id)?.name ?? `#${String(id)}`;
 
+// The server decides an outcome by an option's kind, not its label, and the
+// label is the requester's own words: an agent could label an approving
+// option "Deny". So every option is drawn as the kind, in this client's own
+// fixed words, then the label; a label with nothing visible in it, or one
+// that only repeats the word, is left out.
+const kindWord: Readonly<Record<Option['kind'], string>> = {
+  approve: 'Approve',
+  reject: 'Reject',
+  custom: 'Other',
+};
+
+// Whitespace, and the characters that draw nothing: zero-width spaces and
+// joiners, the word joiner, the byte-order mark, the soft hyphen and the
+// bidirectional controls.
+const invisible = /[\s\u00AD\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g;
+
+export function optionText(option: Pick<Option, 'kind' | 'label'>): string {
+  const word = kindWord[option.kind];
+  const seen = option.label.replace(invisible, '');
+  // Nothing visible, or the kind's own word again: the word alone.
+  return seen === '' || seen.toLowerCase() === word.toLowerCase() ? word : `${word}: ${option.label.trim()}`;
+}
+
+const optionClass: Readonly<Record<Option['kind'], string | undefined>> = {
+  approve: 'primary',
+  reject: 'danger',
+  custom: undefined,
+};
+
 const outcomeWord: Readonly<Record<ApprovalResolutionV1['outcome'], string>> = {
   approved: 'Approved',
   rejected: 'Rejected',
@@ -45,7 +74,7 @@ export function resolvedLines(resolution: ApprovalResolutionV1, options: readonl
   }
   return resolution.decisions.map((d) => {
     const option = options.find((o) => o.id === d.option_id);
-    const verb = option?.kind === 'approve' ? 'Approved' : option?.kind === 'reject' ? 'Rejected' : `Chose “${option?.label ?? d.option_id}”`;
+    const verb = option?.kind === 'approve' ? 'Approved' : option?.kind === 'reject' ? 'Rejected' : `Chose “${option === undefined ? d.option_id : optionText(option)}”`;
     return `${verb} by ${nameOf(people, d.principal_id)} · ${timeOf(d.at)} · ${d.reason}`;
   });
 }
@@ -107,7 +136,7 @@ export function ApprovalRequestCard({
     void api.castDecision(approval.id, viewer, option.id, why).then((result) => {
       setBusy(false);
       if (result.ok) {
-        setSent(`You chose: ${option.label}. Waiting for the server's record.`);
+        setSent(`You chose: ${optionText(option)}. Waiting for the server's record.`);
         onSent(approval.id);
         return;
       }
@@ -124,15 +153,21 @@ export function ApprovalRequestCard({
   return (
     <article className={`approval-card approval-request${resolved === null ? '' : ` approval-${resolved.outcome}`}`} aria-label={`Approval #${String(approval.id)}`}>
       <div className="approval-head">
-        <strong>{approval.title}</strong>
         <span className="approval-status" data-state={resolved?.outcome ?? record.kind}>
           {status}
         </span>
+        <span className="approval-title">{approval.title}</span>
       </div>
       <dl>
         <dt>Requested by</dt>
         <dd>
-          {nameOf(people, approval.requester_id)} <IdentityMarks kind={requester?.kind} only={['agent']} />
+          {requester === undefined ? (
+            `#${String(approval.requester_id)} · no longer in this channel`
+          ) : (
+            <>
+              {requester.name} <IdentityMarks kind={requester.kind} only={['agent']} />
+            </>
+          )}
         </dd>
         {approval.body === '' ? null : (
           <>
@@ -153,7 +188,7 @@ export function ApprovalRequestCard({
           </>
         )}
         <dt>Options</dt>
-        <dd>{approval.options.map((o) => o.label).join(' · ')}</dd>
+        <dd>{approval.options.map(optionText).join(' · ')}</dd>
         <dt>Deadline</dt>
         <dd>{dateTimeOf(approval.deadline)}</dd>
         <dt>Who can decide</dt>
@@ -192,13 +227,13 @@ export function ApprovalRequestCard({
               <button
                 key={option.id}
                 type="button"
-                className={option.kind === 'approve' ? 'primary' : undefined}
+                className={optionClass[option.kind]}
                 disabled={busy}
                 onClick={() => {
                   decide(option);
                 }}
               >
-                {option.label}
+                {optionText(option)}
               </button>
             ))}
           </div>

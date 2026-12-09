@@ -7200,15 +7200,31 @@ button.link {
    says the state with the words beside it, never alone. */
 .approval-request .approval-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--s1) var(--s2);
-  align-items: baseline;
-  justify-content: space-between;
+  flex-direction: column;
+  gap: 0.15rem;
+  align-items: flex-start;
 }
 
+/* The server's state leads the card, above the requester's title and
+   stronger than it: the title is their words, the state is the record. */
 .approval-request .approval-status {
-  color: var(--muted);
-  font-size: 0.9em;
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.approval-request.approval-approved .approval-status {
+  color: var(--accent);
+}
+
+.approval-request.approval-rejected .approval-status,
+.approval-request.approval-expired .approval-status {
+  color: var(--danger);
+}
+
+.approval-request .approval-title {
+  font-weight: 400;
+  overflow-wrap: anywhere;
 }
 
 .approval-request dl {
@@ -7231,6 +7247,14 @@ button.link {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* The requester's text is capped, so a long one cannot push the card's
+   state and controls off the screen. */
+.approval-request .approval-body,
+.approval-request pre {
+  max-height: 10rem;
+  overflow: auto;
 }
 
 .approval-request .approval-body {

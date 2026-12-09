@@ -61,8 +61,10 @@ export function AdminApprovals({
   // What is drawn, kept beside the state so a poll's answer is compared with
   // it at once rather than inside a deferred updater.
   const now = useRef<ReadonlyMap<number, Held>>(new Map());
-  // Read one approval by id; set by the effect for the channel open now.
+  // Read one approval by id, and forget one; set by the effect for the
+  // channel open now, so a dismissed id leaves the effect's own list too.
   const readOne = useRef<(id: number) => void>(() => undefined);
+  const forgetOne = useRef<(id: number) => void>(() => undefined);
 
   const commit = useCallback((next: ReadonlyMap<number, Held>) => {
     now.current = next;
@@ -95,8 +97,9 @@ export function AdminApprovals({
         if (!live) return;
         if (!result.ok) {
           if (result.failure === 'unauthorized') unauthorized.current?.();
-          // Gone, or no longer in one of the viewer's channels: forget it.
-          if (result.failure === 'invalid' && result.status === 404) drop(id);
+          // Gone, or no longer the viewer's to see (not found, or refused):
+          // forget it.
+          if (result.failure === 'invalid' && (result.status === 404 || result.status === 403)) drop(id);
           return;
         }
         const { approval, resolution } = result.value;
@@ -110,6 +113,7 @@ export function AdminApprovals({
       });
     };
     readOne.current = byId;
+    forgetOne.current = drop;
 
     const read = (first: boolean) => {
       void api.openApprovals().then((result) => {
@@ -163,19 +167,14 @@ export function AdminApprovals({
     return () => {
       live = false;
       readOne.current = () => undefined;
+      forgetOne.current = () => undefined;
       clearInterval(timer);
     };
   }, [channelId, viewer, commit]);
 
-  const dismiss = useCallback(
-    (id: number) => {
-      if (channelId !== undefined) keepApprovals(viewer, channelId, keptApprovals(viewer, channelId).filter((k) => k !== id));
-      const next = new Map(now.current);
-      next.delete(id);
-      commit(next);
-    },
-    [channelId, viewer, commit],
-  );
+  const dismiss = useCallback((id: number) => {
+    forgetOne.current(id);
+  }, []);
 
   if (held.size === 0) return null;
   const waiting = [...held.values()].filter((h) => h.record.kind === 'open' && !readOnly.has(h.approval.id)).length;
@@ -191,7 +190,8 @@ export function AdminApprovals({
           return (
             <AdminActionCard
               key={approval.id}
-              approval={record.kind === 'closing' ? { ...approval, state: 'resolved' } : approval}
+              approval={approval}
+              closing={record.kind === 'closing'}
               action={action}
               requester={people.get(approval.requester_id)?.name ?? `#${String(approval.requester_id)}`}
               viewer={viewer}
