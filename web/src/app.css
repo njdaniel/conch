@@ -3204,11 +3204,11 @@ label {
   font-size: 0.75rem;
 }
 
-.voice-roster .speaking {
+.voice-roster li.speaking {
   border-color: var(--accent);
 }
 
-.voice-roster .speaking .avatar {
+.voice-roster li.speaking .avatar {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
@@ -5253,6 +5253,18 @@ button.link {
     overflow: hidden;
   }
 
+  /* Both activity dots light the chip on a phone. Draw the ring inside the
+     avatar so the capped chip's overflow cannot clip it (#2660). */
+  .voice-roster li.sending {
+    border-color: var(--accent);
+  }
+
+  .voice-roster li:is(.sending, .speaking) .avatar {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
   /* In a capped roster the viewer's chip reads "You" and the others are
      their avatars: a name cut to a letter or two says nothing (issue #641).
      The names, and the tags, stay for a screen reader, and "+N more" shows
@@ -6127,8 +6139,11 @@ button.link {
   .drawer:not([hidden]) {
     animation: slide-in 160ms ease-out;
   }
+}
 
-  .voice-roster .speaking .avatar {
+/* The desktop's outer speaking ring pulses where there is room for it. */
+@media (min-width: 700px) and (prefers-reduced-motion: no-preference) {
+  .voice-roster li.speaking .avatar {
     animation: speaking 1.2s ease-in-out infinite;
   }
 }

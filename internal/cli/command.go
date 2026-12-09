@@ -99,6 +99,8 @@ func RunWithStdin(ctx context.Context, args []string, stdin io.Reader, stdout, s
 		return runDeviceLink(ctx, args[1:], stdin, stdout, stderr)
 	case "whoami":
 		return runWhoAmI(ctx, args[1:], stdout, stderr)
+	case "avatar":
+		return runAvatar(ctx, args[1:], stdout, stderr)
 	case "notices":
 		return runNotices(ctx, args[1:], stdout)
 	case "rename":
@@ -150,6 +152,7 @@ Usage:
   conch admin principal create [--server <url>] [--json] --kind human|agent <name>
   conch admin principal disable|enable [--server <url>] [--json] <id>
   conch admin principal rename [--server <url>] [--json] <id> <name>
+  conch admin principal avatar-remove [--server <url>] [--json] [--yes] <id>
   conch admin principal role [--server <url>] [--json] [--owner|--no-owner] <id> operator|member
   conch admin principal list [--server <url>] [--json] [--state active|disabled|hidden] [--prefix <name-prefix>] [--invite <id>] [--kind human|agent]
   conch admin principal hide [--server <url>] [--json] <id>
@@ -206,6 +209,9 @@ Usage:
   conch login --link [--server <url>] [--yes]
   conch logout [--server <url>]
   conch whoami [--server <url>]
+  conch avatar set [--server <url>] [--json] <file>
+  conch avatar remove [--server <url>]
+  conch avatar show [--server <url>] --out <file>
   conch join info [--server <url>] [--json]
   conch join account [--server <url>] [--invite] <name>
   conch account create [--server <url>] [--permit] <name>
@@ -361,6 +367,16 @@ Scope:
   taken counts as a try); an operator's rename of someone else counts toward
   neither. An agent's name is set by an operator. Each prints "renamed
   principal <id> to <name>", or with --json the response document.
+
+  avatar set uploads your own PNG or JPEG, refusing files over 2 MiB before
+  sending, and prints the stored PrincipalAvatarV1 (--json prints the document).
+  avatar remove says "removed (or none was set)"; the 204 is idempotent.
+  avatar show --out creates a new file only after their SHA-256 matches the
+  ETag; an existing file or symbolic link is refused. admin principal
+  avatar-remove removes someone else's picture for
+  everyone; interactive use confirms the named principal, and non-interactive
+  use requires --yes. A refusal prints the server's code and, when given, the
+  permission or retry wait on one line.
 
   report sends a problem report to the server's operator, in the bug
   template's words: what you did, what you expected, what happened instead,
