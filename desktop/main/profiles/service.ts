@@ -32,7 +32,7 @@
 // The profile shows a notice when a sign-in covered by this cleanup cannot
 // be confirmed ended at the server. Each outcome is one fixed log line.
 import type { MainLog } from '../diagnostics.ts';
-import type { CompatView, ProfileAddResult, ProfileNotice, ProfilesView, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
+import type { CompatView, ProfileAddResult, ProfileNotice, ProfilesView, ProfileSwitchOptions, ProfileSwitchRefusal, ProfileView, ShareSoundChoice, SignOutOutcome, StorageStatus } from '../../../web/src/platform/desktop/bridge.ts';
 import type { OperationId } from '../../../web/src/platform/operations.ts';
 import { parseServerAddress } from '../api/origin.ts';
 import { judge, permits, REQUIRED_FAMILIES, type CompatPolicy, type HealthResult, type Verdict } from '../compat.ts';
@@ -48,6 +48,12 @@ export const REVOKE_BOUND_MS = 6_000;
 export const VERIFY_BOUND_MS = 10_000;
 
 export const HEALTH_BOUND_MS = 8_000;
+
+// How long main waits before each background try to restore a sign-in that was
+// skipped because its server did not answer (issue #2724): 5 s, 15 s, 30 s,
+// then every 60 s (the last repeats) while that profile stays active. Each try
+// keeps the health and whoami bounds above.
+export const RESTORE_BACKOFF_MS: readonly number[] = [5_000, 15_000, 30_000, 60_000];
 
 // What the sweep of #2217 did with one entry, or with the whole sweep: the
 // closed vocabulary of its log lines. ended: revoked at the server and
@@ -127,6 +133,7 @@ export interface ProfilesDeps {
   readonly revokeBoundMs?: number;
   readonly verifyBoundMs?: number;
   readonly healthBoundMs?: number;
+  readonly restoreBackoffMs?: readonly number[];
 }
 
 export const MISMATCH = 'profile_account_mismatch';
@@ -206,6 +213,20 @@ export class ProfilesService {
   // a read that later deletes its file (one the sweep could not) needs no
   // notice.
   readonly #endedLegacy = new Set<string>();
+  // Profiles main knows hold no kept sign-in this run (nothing in the vault
+  // and nothing in memory): a window-only operator's, one signed out or
+  // ended. An unreachable server's notice does not say "your sign-in is kept"
+  // for these. A sign-in put in the vault or held takes the profile off.
+  readonly #noneKept = new Set<string>();
+  // The activation whose sign-in is an operator's for that window only
+  // (ADR-012): a switch away from it needs the person's confirmation, and
+  // then ends it at the server (issue #2724).
+  #windowOnly: Activation | null = null;
+  // The activation generation whose kept or held sign-in was skipped because
+  // its server (/healthz or whoami) did not answer in time, and the
+  // background restore that retries it.
+  #unreachable: number | null = null;
+  #retrying: { readonly activation: Activation; readonly generation: number; attempt: number; timer: ReturnType<typeof setTimeout> | null } | null = null;
 
   constructor(deps: ProfilesDeps) {
     this.#deps = deps;
@@ -220,7 +241,7 @@ export class ProfilesService {
         // Fix the default when opening the window. A storage check elsewhere
         // in the window must not turn an unchecked sign-in choice on.
         this.#defaultKeep = token !== null || this.#storage.kind === 'protected';
-        return deps.createActivation({
+        const activation = await deps.createActivation({
           ...spec,
           token,
           onInvalid: (op) => {
@@ -230,6 +251,10 @@ export class ProfilesService {
             onRevokeAll: (principal: number) => this.#purgeRevoked(profile.id, principal, generation),
           }),
         });
+        // A kept or held sign-in skipped only because the server did not
+        // answer is tried again in the background, in this window.
+        if (this.#unreachable === generation && this.#switcher.isCurrent(generation)) this.#startRestoreRetry(activation, generation);
+        return activation;
       },
     });
   }
@@ -392,6 +417,7 @@ export class ProfilesService {
     this.#requestedKeep = null;
     this.#verdict = null;
     this.#invalid = null;
+    this.#unreachable = null;
     if (profile === null) return null;
     // The server's release first. A server that is not on the allowlist (or
     // did not say) gets no automatic sign-in: its stored credential is not
@@ -400,7 +426,12 @@ export class ProfilesService {
     const verdict = await this.#compatible(profile);
     if (!this.#switcher.isCurrent(generation)) return null;
     this.#verdict = verdict;
-    if (!permits(verdict.state)) return null;
+    if (!permits(verdict.state)) {
+      // Unreachable, not refused: a sign-in that may be kept stays kept, and
+      // the server is asked again in the background (issue #2724).
+      if (verdict.state === 'unreachable') this.#noteUnreachable(profile);
+      return null;
+    }
     const kept = this.#held.get(profile.id);
     if (kept !== undefined) return kept;
     if (this.#signedOut.has(profile.id)) {
@@ -456,6 +487,7 @@ export class ProfilesService {
         this.#storage = { kind: 'protected' };
         return this.#verified(profile, got.secret, stillCurrent);
       case 'absent':
+        if (this.#held.get(profile.id) === undefined) this.#noneKept.add(profile.id);
         // A sign-out's notice about a revocation it could not send stays.
         if (this.#notice !== 'revocation-unsent' && this.#notice !== 'revocation-unconfirmed') this.#setNotice(null);
         this.#deps.log('conch-desktop: no saved sign-in for this server', { ring: true });
@@ -487,6 +519,85 @@ export class ProfilesService {
         this.#deps.log('conch-desktop: the keyring did not answer, so no saved sign-in was read', { ring: true });
         return null;
     }
+  }
+
+  // Whether the profile may have a kept or held sign-in: one held in memory,
+  // or a bound account whose saved sign-in main has not seen end this run.
+  #mayHaveKept(profile: Profile): boolean {
+    if (this.#held.has(profile.id)) return true;
+    return profile.principal !== null && !this.#signedOut.has(profile.id) && !this.#noneKept.has(profile.id);
+  }
+
+  // noteUnreachable: /healthz did not answer for a profile that may have a
+  // kept sign-in. Nothing is read or sent; the notice says the sign-in is
+  // kept, and the background restore asks again.
+  #noteUnreachable(profile: Profile): void {
+    if (!this.#mayHaveKept(profile)) return;
+    this.#unreachable = this.#activationGeneration;
+    this.#setNotice('server-unreachable');
+    this.#deps.log('conch-desktop: the server did not answer, so a kept sign-in waits for it', { ring: true });
+  }
+
+  // startRestoreRetry tries the skipped restore again in the background,
+  // in the window it was skipped for (issue #2724): after 5 s, 15 s, 30 s,
+  // then every 60 s, each try with the usual health and whoami bounds. It
+  // stops when the restore lands, when the server answers something other
+  // than "no answer" (a refused or ended sign-in, an unsupported release,
+  // nothing saved), and on a switch, sign-out, removal or quit. A try that
+  // finishes after the window was left applies nothing: the generation fence
+  // and the restore target's own fence both hold.
+  #startRestoreRetry(activation: Activation, generation: number): void {
+    this.#stopRestoreRetry();
+    const run = { activation, generation, attempt: 0, timer: null as ReturnType<typeof setTimeout> | null };
+    this.#retrying = run;
+    const delays = this.#deps.restoreBackoffMs ?? RESTORE_BACKOFF_MS;
+    const schedule = (): void => {
+      if (this.#retrying !== run) return;
+      const ms = delays[Math.min(run.attempt, delays.length - 1)] ?? 60_000;
+      run.attempt++;
+      run.timer = setTimeout(() => {
+        run.timer = null;
+        void this.#restoreAgain(activation, generation).then((again) => {
+          if (this.#retrying !== run) return;
+          if (again) schedule();
+          else this.#retrying = null;
+        }, () => {
+          if (this.#retrying === run) this.#retrying = null;
+        });
+      }, ms);
+      run.timer.unref();
+    };
+    schedule();
+  }
+
+  #stopRestoreRetry(): void {
+    const run = this.#retrying;
+    this.#retrying = null;
+    if (run?.timer != null) clearTimeout(run.timer);
+  }
+
+  // One background try. true: the server still did not answer, so try again
+  // later.
+  async #restoreAgain(activation: Activation, generation: number): Promise<boolean> {
+    if (this.#switcher.current !== activation || !this.#switcher.isCurrent(generation)) return false;
+    // A Check again is running: it does this try; ask again later.
+    if (this.#restoring === activation) return true;
+    const restore = activation.beginRestore?.() ?? null;
+    if (restore === null) return false;
+    this.#unreachable = null;
+    await this.#retryRestore(activation, generation, restore);
+    return this.#switcher.current === activation && this.#switcher.isCurrent(generation) && restore.stillSignedOut() && this.#skippedUnreachable(generation);
+  }
+
+  // Whether the last try for this generation found the server still silent
+  // (set by the try itself, so read after the await).
+  #skippedUnreachable(generation: number): boolean {
+    return this.#unreachable === generation;
+  }
+
+  // Whether a background restore is waiting or running (tests).
+  get restoreRetrying(): boolean {
+    return this.#retrying !== null;
   }
 
   async #compatible(profile: Profile): Promise<Verdict> {
@@ -540,8 +651,11 @@ export class ProfilesService {
     const checked = await within(this.#deps.verifyStored(profile.origin, token), this.#deps.verifyBoundMs ?? VERIFY_BOUND_MS);
     if (!stillCurrent()) return null;
     if (!checked.done || checked.value.kind === 'unreachable') {
-      this.#setNotice('could-not-verify');
-      this.#deps.log('conch-desktop: a saved sign-in could not be checked with the server, so it was not used', { ring: true });
+      // Not used, not deleted: the server is asked again in the background
+      // while this profile stays active (issue #2724).
+      this.#unreachable = this.#activationGeneration;
+      this.#setNotice('server-unreachable');
+      this.#deps.log('conch-desktop: a saved sign-in could not be checked with the server, so it was not used yet', { ring: true });
       return null;
     }
     const account = checked.value.kind === 'account' ? checked.value.account : null;
@@ -552,6 +666,7 @@ export class ProfilesService {
       // last word, and the person is told so in plain words.
       this.#setNotice('sign-in-ended');
       this.#deps.log('conch-desktop: the server ended a saved sign-in; it was deleted', { ring: true });
+      this.#noneKept.add(profile.id);
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
       return null;
@@ -559,6 +674,7 @@ export class ProfilesService {
     if (matches && account.operator !== undefined && account.operator !== 'kept') {
       // A promoted member's bearer can still work at the server. End it
       // before treating this profile as signed out.
+      this.#noneKept.add(profile.id);
       this.#signedOut.add(profile.id);
       void this.#purge(profile.id);
       const revoked = await within(this.#deps.revokeStored(profile.origin, token), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
@@ -576,6 +692,7 @@ export class ProfilesService {
     this.#deps.log('conch-desktop: a stored sign-in did not match the account it is bound to; refused', { ring: true });
     this.#deps.log(`conch-desktop: the stored sign-in of profile ${profile.id} is not the account it is bound to; refused`);
     this.#setNotice('account-mismatch');
+    this.#noneKept.add(profile.id);
     this.#signedOut.add(profile.id);
     void within(this.#deps.revokeStored(profile.origin, token), this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
     void this.#purge(profile.id);
@@ -606,6 +723,7 @@ export class ProfilesService {
     if (!this.#switcher.isCurrent(generation) || this.#deps.store.get(id)?.principal?.id !== principal) return;
     this.#held.delete(id);
     this.#unkept.delete(id);
+    this.#noneKept.add(id);
     this.#signedOut.add(id);
     await this.#purge(id);
   }
@@ -655,7 +773,7 @@ export class ProfilesService {
   #noticeFor(active: string | null): ProfileNotice | null {
     // The sweep's notice follows its own profile. If a timed-out read later
     // reports an exposed or legacy credential, show that specific outcome.
-    if (active !== null && this.#unended.has(active) && (this.#notice === null || this.#notice === 'could-not-verify')) {
+    if (active !== null && this.#unended.has(active) && (this.#notice === null || this.#notice === 'could-not-verify' || this.#notice === 'server-unreachable')) {
       return 'legacy-not-ended';
     }
     return this.#notice;
@@ -675,6 +793,8 @@ export class ProfilesService {
       case 'restart-for-keyring':
       case 'account-mismatch':
         return 'Saved sign-in could not be restored';
+      case 'server-unreachable':
+        return 'Server unreachable; sign-in kept';
       case 'sign-in-ended':
         return 'Saved sign-in ended';
       case 'legacy-not-ended':
@@ -793,6 +913,7 @@ export class ProfilesService {
     if (sweeping !== undefined) await within(sweeping, this.#legacyBound());
     const run = { ended: false };
     if (target !== null) {
+      this.#stopRestoreRetry();
       this.#setNotice(null);
       await this.#switcher.switchTo(null, {
         reason: 'switch',
@@ -837,15 +958,49 @@ export class ProfilesService {
     return store.remove(id).catch(() => false);
   }
 
-  async switchTo(id: string | null): Promise<boolean> {
+  // windowOnlyOperator: whether the sign-in in force is an operator's for this
+  // window only (ADR-012), which a switch ends.
+  windowOnlyOperator(): boolean {
+    const current = this.#switcher.current;
+    return current !== null && this.#windowOnly === current && current.token() !== null;
+  }
+
+  // switchTo makes a profile (or the server list) the active one. A switch
+  // away from an operator's window-only sign-in is refused unless the person
+  // confirmed it (endOperatorSignIn, which the IPC layer accepts only with the
+  // person's act): it ends that sign-in, and then main revokes it at the
+  // server, after the sockets close and before the requests are aborted (as
+  // sign-out does), best effort and bounded (issue #2724). It is not held
+  // across the switch: that would change ADR-012.
+  async switchTo(id: string | null, options: Partial<ProfileSwitchOptions> = {}): Promise<boolean | ProfileSwitchRefusal> {
     const { store } = this.#deps;
     if (store.corrupt) return false;
     const profile = id === null ? null : store.get(id);
     if (profile === undefined) return false;
+    const leaving = this.windowOnlyOperator() ? this.#switcher.current : null;
+    if (leaving !== null && options.endOperatorSignIn !== true) return 'operator-window-only';
+    this.#stopRestoreRetry();
     this.#setNotice(null);
-    const report = await this.#switcher.switchTo(profile, { reason: 'switch' });
+    const ending: { revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> | null } = { revoke: null };
+    const report = await this.#switcher.switchTo(profile, {
+      reason: 'switch',
+      ...(leaving === null ? {} : {
+        afterSockets: (old: Activation) => {
+          // Only the window that was confirmed, and only while it still holds
+          // a sign-in: signOut forgets it at once and tells the server.
+          if (old === leaving && old.token() !== null) ending.revoke = old.signOut();
+        },
+      }),
+    });
     this.#noteReport(report);
     await store.setActive(id).catch(() => undefined);
+    if (this.#windowOnly === leaving) this.#windowOnly = null;
+    if (ending.revoke !== null) {
+      const sent = await within(ending.revoke, this.#deps.revokeBoundMs ?? REVOKE_BOUND_MS);
+      const revoked: 'ended' | 'unconfirmed' | 'unsent' = sent.done ? sent.value : 'unconfirmed';
+      // One fixed line, from the closed revocation vocabulary.
+      this.#deps.log(`conch-desktop: a window-only operator sign-in was ended by a switch: ${revoked}`, { ring: true });
+    }
     return true;
   }
 
@@ -863,6 +1018,7 @@ export class ProfilesService {
     if (current === null || current.profileId === null) return 'ended';
     const id = current.profileId;
     const profile = store.get(id) ?? null;
+    this.#stopRestoreRetry();
     let revoke: Promise<'ended' | 'unconfirmed' | 'unsent'> = Promise.resolve('unsent');
     // An earlier sign-out's notice about a revocation it could not send stays
     // while another is running.
@@ -896,6 +1052,7 @@ export class ProfilesService {
         this.#held.delete(id);
         this.#unkept.delete(id);
         this.#unended.delete(id);
+        this.#noneKept.add(id);
         // Until the entry is really gone, this profile does not start from it.
         this.#signedOut.add(id);
         void this.#purge(id);
@@ -953,6 +1110,10 @@ export class ProfilesService {
     if (current === null || current.profileId === null) return false;
     const id = current.profileId;
     const signedInWith = expected === undefined ? current.token() : expected;
+    // A sign-in in this window replaces whatever was in force: what it is
+    // decides below. A background restore has nothing left to do.
+    if (this.#windowOnly === current) this.#windowOnly = null;
+    if (this.#retrying?.activation === current) this.#stopRestoreRetry();
     // A guest is not an account of the server's people: nothing binds to it,
     // and nothing is kept.
     if (account.guest) return true;
@@ -999,10 +1160,12 @@ export class ProfilesService {
       this.#storage = { kind: 'protected' };
       this.#held.delete(id);
       this.#signedOut.delete(id);
+      this.#noneKept.delete(id);
       this.#deps.log('conch-desktop: a sign-in was kept in the keyring', { ring: true });
     } else {
       // Not kept: this run only, in memory, and said so.
       this.#held.set(id, token);
+      this.#noneKept.delete(id);
       if (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable') this.#storage = put;
       // The storage classification alone cannot report whether this
       // particular sign-in was saved, including when a write times out.
@@ -1029,6 +1192,7 @@ export class ProfilesService {
       } else {
         const put = this.#storage.kind === 'protected' ? await this.#put(id, token) : this.#storage;
         if (put.kind === 'stored') {
+          this.#noneKept.delete(id);
           if (this.#switcher.current === current && current.token() === token) {
             this.#signedOut.delete(id);
             this.#setNotice(null);
@@ -1047,6 +1211,7 @@ export class ProfilesService {
     const active = this.#switcher.current;
     const activeToken = active?.token() ?? null;
     if (active?.profileId !== id || activeToken === null || activeToken === token) {
+      this.#noneKept.add(id);
       this.#signedOut.add(id);
       void this.#purge(id);
     }
@@ -1058,6 +1223,8 @@ export class ProfilesService {
       return { keepFailure: revoked.done ? revoked.value : 'unconfirmed' };
     }
     if (active !== current || activeToken !== token) return true;
+    // A switch away from this window asks first, then ends it (issue #2724).
+    this.#windowOnly = current;
     this.#setNotice(notice);
     this.#deps.log('conch-desktop: an operator sign-in is kept for this window only', { ring: true });
     return true;
@@ -1068,6 +1235,7 @@ export class ProfilesService {
   // the next start does not bring back what was not chosen.
   #keepInMemory(id: string, token: string): void {
     this.#held.set(id, token);
+    this.#noneKept.delete(id);
     this.#unkept.add(id);
     this.#signedOut.add(id);
     void this.#purge(id);
@@ -1110,6 +1278,7 @@ export class ProfilesService {
           if (put.kind === 'stored' && this.#held.get(id) === token) {
             this.#held.delete(id);
             this.#signedOut.delete(id);
+            this.#noneKept.delete(id);
             this.#storage = { kind: 'protected' };
             if (this.#notice === 'not-kept') this.#setNotice(null);
           } else if (this.#held.get(id) === token) {
@@ -1128,6 +1297,7 @@ export class ProfilesService {
     // deleted too, because a write reported failed at the bound may still
     // land, and the vault runs this delete after it.
     if (current.token() !== null && !this.#held.has(id)) {
+      this.#noneKept.add(id);
       this.#signedOut.add(id);
       await this.#purge(id);
     } else if (this.#held.has(id)) {
@@ -1178,6 +1348,7 @@ export class ProfilesService {
           // Only if nothing has changed it meanwhile; a sign-out in the
           // meantime has queued its delete behind this write.
           this.#held.delete(id);
+          this.#noneKept.delete(id);
           if (active && this.#notice === 'not-kept') this.#setNotice(null);
         } else {
           if (put.kind === 'sessionOnly' || put.kind === 'temporarilyUnavailable') this.#storage = put;
@@ -1198,7 +1369,7 @@ export class ProfilesService {
   async #retryRestore(current: Activation, generation: number, restore: RestoreTarget): Promise<void> {
     if (this.#restoring === current || !restore.stillSignedOut()) return;
     const blocked = this.#verdict !== null && !permits(this.#verdict.state);
-    const skipped = this.#notice === 'could-not-verify' || this.#notice === 'sign-in-again' || this.#notice === 'restart-for-keyring';
+    const skipped = this.#notice === 'could-not-verify' || this.#notice === 'sign-in-again' || this.#notice === 'restart-for-keyring' || this.#notice === 'server-unreachable';
     const noKeyring = this.#storage.kind === 'sessionOnly' && this.#storage.reason === 'no-keyring';
     if (!blocked && (!skipped || (this.#storage.kind !== 'protected' && !noKeyring))) return;
     const id = current.profileId;
@@ -1216,6 +1387,8 @@ export class ProfilesService {
       if (stateChanged) this.#deps.onNoticeChange?.();
       if (!permits(verdict.state)) {
         this.#setNotice(null);
+        // Still no answer: a kept sign-in stays kept, and is asked for again.
+        if (verdict.state === 'unreachable') this.#noteUnreachable(profile);
         if (!blocked) restore.apply(null);
         return;
       }
@@ -1244,6 +1417,7 @@ export class ProfilesService {
 
   // close runs the teardown for the app's end.
   async close(): Promise<void> {
+    this.#stopRestoreRetry();
     await this.#switcher.close({ reason: 'quit' });
   }
 }

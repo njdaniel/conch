@@ -9,11 +9,16 @@
 // the server, never the link or the code. It asks main for it when it mounts
 // and when main says one arrived (or, when ProfileBar holds the asking, is
 // handed the answer). Nothing happens until the person's click.
+//
+// Opening it on another server while the sign-in here is an operator's for
+// this window only is refused by main, which keeps the handle; the person is
+// asked first, as the server list asks (issue #2724).
 import { useEffect, useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { inviteBridge } from '../access';
-import type { InviteCheck } from '../bridge';
+import type { InviteCheck, InviteTarget } from '../bridge';
 import { takeInvite } from '../invite';
+import { OperatorLeave } from './OperatorLeave';
 import { inviteAcceptLines, inviteRefusalLines } from './text';
 
 type Checked = Extract<InviteCheck, { ok: true }>;
@@ -39,10 +44,16 @@ interface Props {
   // release" page it is not: an invite for the active profile would be handed
   // to the address with nothing to read it, and the code would stay there.
   readonly clientMounted: boolean;
+  // What the operator confirmation names: the active server and main's help
+  // page for staying signed in.
+  readonly leaving?: { readonly server: string; readonly help: string | null };
 }
 
-export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArrived }: Props) {
+export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArrived, leaving }: Props) {
   const [checked, setChecked] = useState<Checked | null>(null);
+  // The choice main refused because it would end an operator's window-only
+  // sign-in: the confirmation is shown for it.
+  const [confirming, setConfirming] = useState<InviteTarget | null>(null);
   const [line, setLine] = useState('');
   const [busy, setBusy] = useState(false);
   // True for SWAP_GUARD_MS after a different link replaced the one on show.
@@ -63,6 +74,7 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArr
     shown.current = next.handle;
     if (old !== null && old !== next.handle && b?.inviteCancel !== undefined) void b.inviteCancel(old).catch(() => undefined);
     setLine('');
+    setConfirming(null);
     setChecked(next);
     if (swapTimer.current !== null) clearTimeout(swapTimer.current);
     swapTimer.current = null;
@@ -81,6 +93,7 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArr
 
   function clearChoice(): void {
     shown.current = null;
+    setConfirming(null);
     setChecked(null);
     if (swapTimer.current !== null) clearTimeout(swapTimer.current);
     swapTimer.current = null;
@@ -172,13 +185,19 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArr
     }
   }
 
-  async function open(target: { readonly profile: string } | { readonly add: true }): Promise<void> {
+  async function open(target: InviteTarget, confirmed = false): Promise<void> {
     const b = inviteBridge();
     if (b?.inviteAccept === undefined || checked === null || busy) return;
     setBusy(true);
     setLine('');
     try {
-      const answer = await b.inviteAccept(checked.handle, target);
+      const answer = confirmed ? await b.inviteAccept(checked.handle, target, { endOperatorSignIn: true }) : await b.inviteAccept(checked.handle, target);
+      if (!answer.ok && answer.refusal === 'operator-window-only') {
+        // Main kept the handle and switched nothing: the person is asked.
+        setConfirming(target);
+        return;
+      }
+      setConfirming(null);
       if (!answer.ok && answer.refusal === 'just-arrived') {
         // Main did not spend the handle: the choice stays, and the person
         // chooses again once they have read the server.
@@ -274,6 +293,19 @@ export function InviteLink({ clientMounted, arrival, onArrivalTaken, onInviteArr
           <button type="button" onClick={cancel}>
             Cancel
           </button>
+          {confirming === null ? null : (
+            <OperatorLeave
+              server={leaving?.server ?? 'this server'}
+              help={leaving?.help ?? null}
+              busy={busy || swapped}
+              onConfirm={() => {
+                void open(confirming, true);
+              }}
+              onStay={() => {
+                setConfirming(null);
+              }}
+            />
+          )}
         </div>
       )}
       {/* Only while there is something to say: an empty alert would be a second one on the address page. */}

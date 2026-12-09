@@ -44,6 +44,7 @@ export const inviteAcceptLines: Readonly<Record<Extract<InviteAccept, { ok: fals
   unreachable: addRefusalLines.unreachable,
   certificate: addRefusalLines.certificate,
   'not-conch': addRefusalLines['not-conch'],
+  'operator-window-only': 'Opening this invite on another server signs you out of your operator sign-in here. Choose again to confirm.',
 };
 
 export function storageLine(storage: StorageStatus, platform: string): string {
@@ -121,12 +122,12 @@ export function keepLine(storage: StorageStatus, platform: string, keep: boolean
 }
 
 export function canRetryRestore(notice: ProfileNotice | null): boolean {
-  return notice === 'could-not-verify' || notice === 'sign-in-again';
+  return notice === 'could-not-verify' || notice === 'sign-in-again' || notice === 'server-unreachable';
 }
 
-// The fixed notices. legacy-not-ended names its server, so it is made by
-// noticeLine below.
-export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-ended'>, string>> = {
+// The fixed notices. legacy-not-ended and server-unreachable name their
+// server, so they are made by noticeLine below.
+export const noticeLines: Readonly<Record<Exclude<ProfileNotice, 'legacy-not-ended' | 'server-unreachable'>, string>> = {
   'operator-window-only':
     'This operator sign-in lasts only in this window. The server ends it after 12 hours or an hour idle.',
   'operator-keep-needs-totp': 'This sign-in lasts only in this window. To stay signed in as an operator, set up an authenticator app first.',
@@ -155,10 +156,26 @@ export function operatorKeepCompletion(notice: ProfileNotice | null): string | u
 export const legacyNotEnded = (server: string): string =>
   `A saved sign-in for ${server} may still be active. Sign in to that server with the same account and open Settings → Your sign-ins. If you recognize the sign-in by its label and the date next to “since”, choose End this sign-in. You can also choose Sign out everywhere in Settings or ask an operator to revoke the sign-in.`;
 
+// The server did not answer when its profile opened (issue #2724): the kept
+// sign-in waits, and main tries again by itself. Never "sign in again".
+export const serverUnreachable = (server: string): string => `Can’t reach ${server}. Your sign-in is kept; Conch will keep trying.`;
+
 // noticeLine is what a notice says, for the active profile's server.
 export function noticeLine(notice: ProfileNotice, server: string | null): string {
-  return notice === 'legacy-not-ended' ? legacyNotEnded(server ?? 'this server') : noticeLines[notice];
+  if (notice === 'legacy-not-ended') return legacyNotEnded(server ?? 'this server');
+  if (notice === 'server-unreachable') return serverUnreachable(server ?? 'the server');
+  return noticeLines[notice];
 }
+
+// The confirmation before a switch ends an operator's window-only sign-in
+// (issue #2724; ADR-012 keeps such a sign-in to its window).
+export const operatorLeave = {
+  line: (server: string): string =>
+    `You’re signed in to ${server} as an operator for this window only. Switching signs you out; coming back needs your password and code.`,
+  confirm: 'Switch and sign out',
+  stay: 'Stay',
+  help: keepText.help,
+} as const;
 
 // The warning when the development override lets an untested release through
 // (issue #946). The server's version comes from /healthz, when available.

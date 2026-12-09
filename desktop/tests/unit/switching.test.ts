@@ -1,0 +1,486 @@
+// Switching servers never asks for a sign-in again when one is kept (issue
+// #2724): the switch matrix over the sign-in kinds, the background restore
+// for a server that did not answer, and the confirmation (then revocation)
+// before a switch ends an operator's window-only sign-in.
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { HealthResult } from '../../main/compat.ts';
+import { Invites } from '../../main/invites.ts';
+import { TeardownHooks } from '../../main/profiles/hooks.ts';
+import { ProfilesService, RESTORE_BACKOFF_MS, type StoredCheck } from '../../main/profiles/service.ts';
+import { ProfileStore } from '../../main/profiles/store.ts';
+import type { Account } from '../../main/profiles/switch.ts';
+import type { Classification } from '../../main/vault/vault.ts';
+import { fakeFactory, fakeVault, memoryFiles, ORIGIN_A, ORIGIN_B, type FakeActivation } from './profiles-support.ts';
+
+type Revoked = 'ended' | 'unconfirmed' | 'unsent';
+
+// What each server says: whether /healthz and whoami answer, and who a
+// credential is. Tests change it between switches.
+interface Server {
+  health: 'up' | 'down' | 'unsupported' | (() => Promise<HealthResult>);
+  whoami: 'up' | 'down' | 'rejected' | (() => Promise<StoredCheck>);
+  account: Account | null;
+}
+
+const MEMBER: Account = { id: 7, name: 'ada', lasting: true, guest: false };
+const KEPT_OPERATOR: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'kept' };
+const WINDOW_OPERATOR: Account = { id: 1, name: 'op', lasting: false, guest: false, operator: 'password' };
+const GUEST: Account = { id: 99, name: 'guest', lasting: false, guest: true };
+
+// Short enough for real timers; the schedule itself is checked with fake ones.
+const FAST = [5, 5, 5, 5];
+
+async function setup(options: { classification?: Classification; backoff?: readonly number[]; revokeBoundMs?: number } = {}) {
+  const log: string[] = [];
+  const store = new ProfileStore(memoryFiles());
+  const vault = fakeVault(options.classification ?? { kind: 'protected' });
+  const factory = fakeFactory(log);
+  const servers = new Map<string, Server>();
+  const server = (origin: string): Server => {
+    let s = servers.get(origin);
+    if (s === undefined) {
+      s = { health: 'up', whoami: 'up', account: null };
+      servers.set(origin, s);
+    }
+    return s;
+  };
+  const revoked: [string, string][] = [];
+  const verified: string[] = [];
+  const service = new ProfilesService({
+    store,
+    vault,
+    hooks: new TeardownHooks(),
+    createActivation: factory.create,
+    probe: () => Promise.resolve('ok'),
+    platform: 'linux',
+    now: () => 0,
+    log: (line) => log.push(`log: ${line}`),
+    compat: { servers: ['v1.0.0'], override: false },
+    desktopVersion: '0.0.0',
+    readHealth: (origin) => {
+      const h = server(origin).health;
+      if (typeof h === 'function') return h();
+      if (h === 'down') return Promise.resolve({ kind: 'unreachable' });
+      return Promise.resolve({ kind: 'answered', version: h === 'up' ? 'v1.0.0' : 'v9.9.9' });
+    },
+    readSweepHealth: () => Promise.resolve({ kind: 'unreachable' }),
+    verifyStored: (origin) => {
+      verified.push(origin);
+      const s = server(origin);
+      if (typeof s.whoami === 'function') return s.whoami();
+      if (s.whoami === 'down') return Promise.resolve({ kind: 'unreachable' });
+      if (s.whoami === 'rejected' || s.account === null) return Promise.resolve({ kind: 'rejected' });
+      return Promise.resolve({ kind: 'account', account: s.account });
+    },
+    revokeStored: (origin, token) => {
+      revoked.push([origin, token]);
+      return Promise.resolve('ended');
+    },
+    restoreBackoffMs: options.backoff ?? FAST,
+    ...(options.revokeBoundMs === undefined ? {} : { revokeBoundMs: options.revokeBoundMs }),
+  });
+  await service.start();
+  await service.swept;
+  const active = (): FakeActivation => {
+    const last = factory.made.at(-1);
+    if (last === undefined) throw new Error('no activation');
+    return last;
+  };
+  const add = async (origin: string): Promise<string> => {
+    const added = await service.add(origin);
+    if (!added.ok) throw new Error('add failed');
+    return added.id;
+  };
+  return { service, store, vault, factory, log, server, revoked, verified, active, add };
+}
+
+type Setup = Awaited<ReturnType<typeof setup>>;
+
+const settle = (ms = 40): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+// No credential is ever in a log line, a view or a notice.
+function noSecret(s: Setup, ...tokens: string[]): void {
+  const said = [...s.log, JSON.stringify(s.service.view()), s.service.traySignInStatus() ?? ''].join('\n');
+  for (const token of tokens) expect(said).not.toContain(token);
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('the switch matrix: A→B→A by sign-in kind', () => {
+  // kind, how A signs in, whether the switch away asks first, and whether A
+  // starts signed in again with no sign-in.
+  type Kind = 'member kept' | 'member held (no protected storage)' | 'member unkept (Keep unticked)' | 'operator kept' | 'operator window-only' | 'guest';
+  const rows: readonly (readonly [Kind, boolean, boolean])[] = [
+    ['member kept', false, true],
+    ['member held (no protected storage)', false, true],
+    ['member unkept (Keep unticked)', false, true],
+    ['operator kept', false, true],
+    ['operator window-only', true, false],
+    ['guest', false, false],
+  ];
+
+  async function signIn(s: Setup, kind: Kind, a: string): Promise<void> {
+    await s.service.switchTo(a);
+    s.active().held = 'tok-a';
+    switch (kind) {
+      case 'member kept':
+      case 'member held (no protected storage)':
+        s.server(ORIGIN_A).account = MEMBER;
+        expect(await s.service.signedIn(MEMBER)).toBe(true);
+        return;
+      case 'member unkept (Keep unticked)':
+        s.server(ORIGIN_A).account = MEMBER;
+        await s.service.setKeep(false);
+        expect(await s.service.signedIn(MEMBER)).toBe(true);
+        return;
+      case 'operator kept':
+        s.server(ORIGIN_A).account = KEPT_OPERATOR;
+        expect(await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested')).toBe(true);
+        return;
+      case 'operator window-only':
+        s.server(ORIGIN_A).account = WINDOW_OPERATOR;
+        expect(await s.service.signedIn(WINDOW_OPERATOR)).toBe(true);
+        return;
+      case 'guest':
+        expect(await s.service.signedIn(GUEST)).toBe(true);
+        return;
+    }
+  }
+
+  it.each(rows)('%s: asks first %s, signed in again with no sign-in %s', async (kind, asks, restored) => {
+    const s = await setup(kind === 'member held (no protected storage)' ? { classification: { kind: 'sessionOnly', reason: 'insecure-backend' } } : {});
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await signIn(s, kind, a);
+    const first = s.active();
+
+    if (asks) {
+      expect(await s.service.switchTo(b)).toBe('operator-window-only');
+      // Nothing was switched, ended or revoked.
+      expect(s.active()).toBe(first);
+      expect(first.token()).toBe('tok-a');
+      expect(s.revoked).toEqual([]);
+      expect(await s.service.switchTo(b, { endOperatorSignIn: true })).toBe(true);
+    } else {
+      expect(await s.service.switchTo(b)).toBe(true);
+    }
+    expect(s.active().profileId).toBe(b);
+    expect(await s.service.switchTo(a)).toBe(true);
+    const again = s.active();
+    expect(again).not.toBe(first);
+    expect(again.spec.token).toBe(restored ? 'tok-a' : null);
+    // Never a sign-in prompt's notice for a kept sign-in.
+    if (restored) expect(s.service.view().notice).toBeNull();
+    noSecret(s, 'tok-a');
+  });
+});
+
+describe('leaving an operator’s window-only sign-in', () => {
+  async function operator(options: Parameters<typeof setup>[0] = {}) {
+    const s = await setup(options);
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    s.active().held = 'tok-op';
+    expect(await s.service.signedIn(WINDOW_OPERATOR)).toBe(true);
+    expect(s.service.view().notice).toBe('operator-window-only');
+    expect(s.service.windowOnlyOperator()).toBe(true);
+    return { s, a, b };
+  }
+
+  it('is refused without the confirmation, to another server and to the server list alike', async () => {
+    const { s, b } = await operator();
+    const made = s.factory.made.length;
+    expect(await s.service.switchTo(b)).toBe('operator-window-only');
+    expect(await s.service.switchTo(null)).toBe('operator-window-only');
+    expect(s.factory.made).toHaveLength(made);
+    expect(s.active().done).toEqual([]);
+    expect(s.active().signedOut).toBe(false);
+  });
+
+  it('with it, ends the sign-in after the sockets close and before the requests are aborted, and logs one fixed line', async () => {
+    const { s, b } = await operator();
+    const n = String(s.factory.made.length - 1);
+    expect(await s.service.switchTo(b, { endOperatorSignIn: true })).toBe(true);
+    const order = s.log.filter((line) => line.startsWith(`${n}:`) && !line.includes(":open"));
+    expect(order).toEqual([`${n}:sockets`, `${n}:sign-out`, `${n}:requests`, `${n}:renderer`]);
+    expect(s.log).toContain('log: conch-desktop: a window-only operator sign-in was ended by a switch: ended');
+    expect(s.service.windowOnlyOperator()).toBe(false);
+    noSecret(s, 'tok-op');
+  });
+
+  it.each<[string, () => Promise<Revoked>, Revoked]>([
+    ['unconfirmed', () => Promise.resolve('unconfirmed'), 'unconfirmed'],
+    ['unsent', () => Promise.resolve('unsent'), 'unsent'],
+    ['never answered (bounded)', () => new Promise<Revoked>(() => undefined), 'unconfirmed'],
+  ])('a revocation %s still switches, and says so in one fixed line', async (_name, signOut, said) => {
+    const { s, b } = await operator({ revokeBoundMs: 20 });
+    s.active().signOut = signOut;
+    expect(await s.service.switchTo(b, { endOperatorSignIn: true })).toBe(true);
+    expect(s.active().profileId).toBe(b);
+    expect(s.log.filter((line) => line.includes('ended by a switch'))).toEqual([`log: conch-desktop: a window-only operator sign-in was ended by a switch: ${said}`]);
+  });
+
+  it('is never held across the switch (ADR-012): coming back starts signed out and reads nothing kept', async () => {
+    const { s, a, b } = await operator();
+    await s.service.switchTo(b, { endOperatorSignIn: true });
+    await s.service.switchTo(a);
+    expect(s.active().spec.token).toBeNull();
+    expect(s.vault.secrets.size).toBe(0);
+  });
+
+  it('asks nothing once that sign-in has gone from the window (signed out, or a 401)', async () => {
+    const { s, b } = await operator();
+    s.active().held = null;
+    expect(await s.service.switchTo(b)).toBe(true);
+  });
+
+  it('asks nothing after a sign-out, which ends it anyway', async () => {
+    const { s, b } = await operator();
+    await s.service.signOut();
+    expect(s.service.windowOnlyOperator()).toBe(false);
+    expect(await s.service.switchTo(b)).toBe(true);
+  });
+
+  it('an invite that would switch is refused with the handle kept, and opens once confirmed', async () => {
+    const { s, b } = await operator();
+    let now = 10_000;
+    const invites = new Invites({ profiles: s.service, voiceRunning: () => false, now: () => now, log: () => undefined });
+    const checked = invites.check(`${ORIGIN_B}/app/#/invite/abcdefgh`);
+    if (!checked.ok) throw new Error('refused');
+    now += 5_000;
+    const made = s.factory.made.length;
+    expect(await invites.accept(checked.handle, { profile: b })).toEqual({ ok: false, refusal: 'operator-window-only' });
+    expect(s.factory.made).toHaveLength(made);
+    expect(s.active().token()).toBe('tok-op');
+    // The handle was kept: the confirmed choice uses it.
+    expect(await invites.accept(checked.handle, { profile: b }, { endOperatorSignIn: true })).toEqual({ ok: true, switched: true });
+    expect(s.active().profileId).toBe(b);
+    expect(s.log).toContain('log: conch-desktop: a window-only operator sign-in was ended by a switch: ended');
+    expect(invites.take()).toBe('abcdefgh');
+  });
+
+  it('an invite for a new server entry is refused before anything is added', async () => {
+    const { s } = await operator();
+    let now = 10_000;
+    const invites = new Invites({ profiles: s.service, voiceRunning: () => false, now: () => now, log: () => undefined });
+    const checked = invites.check('https://c.example/app/#/invite/abcdefgh');
+    if (!checked.ok) throw new Error('refused');
+    now += 5_000;
+    const count = s.store.list().length;
+    expect(await invites.accept(checked.handle, { add: true })).toEqual({ ok: false, refusal: 'operator-window-only' });
+    expect(s.store.list()).toHaveLength(count);
+  });
+
+  it('an invite for the profile in force needs no confirmation: nothing switches', async () => {
+    const { s, a } = await operator();
+    let now = 10_000;
+    const invites = new Invites({ profiles: s.service, voiceRunning: () => false, now: () => now, log: () => undefined });
+    const checked = invites.check(`${ORIGIN_A}/app/#/invite/abcdefgh`);
+    if (!checked.ok) throw new Error('refused');
+    now += 5_000;
+    expect(await invites.accept(checked.handle, { profile: a })).toEqual({ ok: true, switched: false });
+    expect(s.active().token()).toBe('tok-op');
+  });
+});
+
+describe('restoring a kept sign-in when the server did not answer at the switch', () => {
+  // A kept member on A, then a switch to B, so that A's next activation reads
+  // the vault.
+  async function kept(options: Parameters<typeof setup>[0] = {}) {
+    const s = await setup(options);
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    s.active().held = 'tok-a';
+    s.server(ORIGIN_A).account = MEMBER;
+    await s.service.signedIn(MEMBER);
+    await s.service.switchTo(b);
+    return { s, a, b };
+  }
+
+  it.each(['whoami', '/healthz'] as const)('%s did not answer, then does: restored in the same window with no click', async (which) => {
+    const { s, a } = await kept();
+    if (which === 'whoami') s.server(ORIGIN_A).whoami = 'down';
+    else s.server(ORIGIN_A).health = 'down';
+    await s.service.switchTo(a);
+    const window = s.active();
+    expect(window.token()).toBeNull();
+    expect(s.service.view().notice).toBe('server-unreachable');
+    expect(s.service.traySignInStatus()).not.toMatch(/sign in again/i);
+    expect(s.service.restoreRetrying).toBe(true);
+    // Still down at the first try: it keeps trying.
+    await settle();
+    expect(window.token()).toBeNull();
+    expect(s.service.restoreRetrying).toBe(true);
+
+    s.server(ORIGIN_A).whoami = 'up';
+    s.server(ORIGIN_A).health = 'up';
+    await vi.waitFor(() => {
+      expect(window.token()).toBe('tok-a');
+    });
+    expect(s.active()).toBe(window);
+    expect(s.service.view().notice).toBeNull();
+    expect(s.service.view().compat.state).toBe('supported');
+    expect(s.service.restoreRetrying).toBe(false);
+    expect(s.vault.secrets.get(a)).toBe('tok-a');
+    noSecret(s, 'tok-a');
+  });
+
+  it('a held (this run only) sign-in is restored the same way once /healthz answers', async () => {
+    const s = await setup({ classification: { kind: 'sessionOnly', reason: 'insecure-backend' } });
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    s.active().held = 'tok-held';
+    await s.service.signedIn(MEMBER);
+    await s.service.switchTo(b);
+    s.server(ORIGIN_A).health = 'down';
+    await s.service.switchTo(a);
+    const window = s.active();
+    expect(s.service.view().notice).toBe('server-unreachable');
+    s.server(ORIGIN_A).health = 'up';
+    await vi.waitFor(() => {
+      expect(window.token()).toBe('tok-held');
+    });
+  });
+
+  it('a switch during the backoff stops it: nothing is applied to the profile that was left', async () => {
+    const { s, a, b } = await kept({ backoff: [30, 30] });
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    const left = s.active();
+    const asked = s.verified.length;
+    await s.service.switchTo(b);
+    expect(s.service.restoreRetrying).toBe(false);
+    s.server(ORIGIN_A).whoami = 'up';
+    await settle(100);
+    expect(s.verified.length).toBe(asked);
+    expect(left.held).toBeNull();
+    expect(s.active().profileId).toBe(b);
+  });
+
+  it('a try still in flight when the person switches lands nowhere (the generation fence)', async () => {
+    const { s, a, b } = await kept();
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    const left = s.active();
+    let answer: (check: StoredCheck) => void = () => undefined;
+    s.server(ORIGIN_A).whoami = () => new Promise<StoredCheck>((resolve) => {
+      answer = resolve;
+    });
+    const asked = s.verified.length;
+    await vi.waitFor(() => {
+      expect(s.verified.length).toBe(asked + 1);
+    });
+    await s.service.switchTo(b);
+    const now = s.active();
+    answer({ kind: 'account', account: MEMBER });
+    await settle();
+    expect(left.held).toBeNull();
+    expect(now.held).toBeNull();
+    expect(now.profileId).toBe(b);
+    expect(s.service.view().notice).toBeNull();
+  });
+
+  it.each<[string, Partial<Server>, string]>([
+    ['a 401 (the sign-in ended)', { whoami: 'rejected' }, 'sign-in-ended'],
+    ['another account', { account: { ...MEMBER, id: 8 } }, 'account-mismatch'],
+  ])('does not retry %s: today’s notice, and nothing more is asked', async (_name, answer, notice) => {
+    const { s, a } = await kept();
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    Object.assign(s.server(ORIGIN_A), { whoami: 'up' }, answer);
+    await vi.waitFor(() => {
+      expect(s.service.view().notice).toBe(notice);
+    });
+    expect(s.service.restoreRetrying).toBe(false);
+    const asked = s.verified.length;
+    await settle();
+    expect(s.verified.length).toBe(asked);
+    expect(s.active().token()).toBeNull();
+  });
+
+  it('does not start for a 401 or for a release that is not supported', async () => {
+    for (const change of [{ whoami: 'rejected' }, { health: 'unsupported' }] as const) {
+      const { s, a } = await kept();
+      Object.assign(s.server(ORIGIN_A), change);
+      await s.service.switchTo(a);
+      expect(s.service.restoreRetrying).toBe(false);
+      expect(s.service.view().notice).not.toBe('server-unreachable');
+    }
+  });
+
+  it('a server that comes back running a release that is not supported stops it, and shows that', async () => {
+    const { s, a } = await kept();
+    s.server(ORIGIN_A).health = 'down';
+    await s.service.switchTo(a);
+    s.server(ORIGIN_A).health = 'unsupported';
+    await vi.waitFor(() => {
+      expect(s.service.restoreRetrying).toBe(false);
+    });
+    expect(s.service.view().compat.state).toBe('unsupported');
+    expect(s.active().token()).toBeNull();
+    expect(s.verified.filter((o) => o === ORIGIN_A)).toHaveLength(0);
+  });
+
+  it('stops on sign-out and on quit', async () => {
+    for (const end of ['sign-out', 'quit'] as const) {
+      const { s, a } = await kept({ backoff: [30, 30] });
+      s.server(ORIGIN_A).whoami = 'down';
+      await s.service.switchTo(a);
+      expect(s.service.restoreRetrying).toBe(true);
+      if (end === 'sign-out') await s.service.signOut();
+      else await s.service.close();
+      expect(s.service.restoreRetrying).toBe(false);
+      const asked = s.verified.length;
+      s.server(ORIGIN_A).whoami = 'up';
+      await settle(100);
+      expect(s.verified.length).toBe(asked);
+    }
+  });
+
+  it('Check again still works while it waits', async () => {
+    const { s, a } = await kept({ backoff: [60_000] });
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    const window = s.active();
+    s.server(ORIGIN_A).whoami = 'up';
+    expect((await s.service.retry()).notice).toBeNull();
+    expect(window.token()).toBe('tok-a');
+    await s.service.close();
+  });
+
+  it('says nothing is kept, and does not retry, for a profile whose sign-in was a window-only operator’s', async () => {
+    const s = await setup();
+    const a = await s.add(ORIGIN_A);
+    const b = await s.add(ORIGIN_B);
+    await s.service.switchTo(a);
+    s.active().held = 'tok-op';
+    await s.service.signedIn(WINDOW_OPERATOR);
+    await s.service.switchTo(b, { endOperatorSignIn: true });
+    s.server(ORIGIN_A).health = 'down';
+    await s.service.switchTo(a);
+    expect(s.service.view().notice).toBeNull();
+    expect(s.service.restoreRetrying).toBe(false);
+  });
+
+  it('waits 5 s, 15 s, 30 s, then every 60 s', async () => {
+    expect(RESTORE_BACKOFF_MS).toEqual([5_000, 15_000, 30_000, 60_000]);
+    const { s, a } = await kept({ backoff: RESTORE_BACKOFF_MS });
+    vi.useFakeTimers();
+    s.server(ORIGIN_A).whoami = 'down';
+    await s.service.switchTo(a);
+    const tries = (): number => s.verified.filter((o) => o === ORIGIN_A).length;
+    const start = tries();
+    const steps: [number, number][] = [[4_999, 0], [1, 1], [14_999, 1], [1, 2], [29_999, 2], [1, 3], [59_999, 3], [1, 4], [60_000, 5], [60_000, 6]];
+    for (const [ms, expected] of steps) {
+      await vi.advanceTimersByTimeAsync(ms);
+      expect(tries() - start).toBe(expected);
+    }
+    await s.service.close();
+  });
+});
