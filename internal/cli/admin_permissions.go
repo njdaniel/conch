@@ -268,7 +268,15 @@ func adminPermissionsSetup(ctx context.Context, r *adminRun) error {
 	if err != nil {
 		return err
 	}
-	preview := fmt.Sprintf("%s: %s\nIt %s.\n", choice, setupchoice.Description(choice), setupchoice.TurnsOff(choice))
+	diff, err := setupDiff(doc, choice)
+	if err != nil {
+		return fmt.Errorf("cli: %s: %w", cmd, err)
+	}
+	change := "On this server it changes no cell."
+	if len(diff) > 0 {
+		change = "On this server it changes the member column:\n" + strings.Join(diff, "\n")
+	}
+	preview := fmt.Sprintf("%s: %s\nIt %s.\n%s\n", choice, setupchoice.Description(choice), setupchoice.TurnsOff(choice), change)
 	if r.opts.asJSON {
 		// Standard output carries the response document alone; the person
 		// still sees what they are asked to approve.
@@ -303,6 +311,36 @@ func adminPermissionsSetup(ctx context.Context, r *adminRun) error {
 		return err
 	}
 	return r.sayPermissionsAftermath(out)
+}
+
+// setupDiff is what choice would change in doc's member column, by the
+// server's rule (store.chooseSetupTx): the preset's member value, never above
+// the operator cell, and for restricted never above the member cell as it
+// stands (restricted never turns a member cell on). The operator column does
+// not change.
+func setupDiff(doc schema.PermissionsResponseV1, choice schema.SetupChoice) ([]string, error) {
+	preset := schema.PresetGroup
+	if choice == schema.SetupChoiceRestricted {
+		preset = schema.PresetPersonal
+	}
+	idx := slices.IndexFunc(doc.Presets, func(p schema.PermissionPresetV1) bool { return p.Preset == preset })
+	if idx < 0 {
+		return nil, fmt.Errorf("the server does not define the %s preset", safeLine(string(preset)))
+	}
+	var diff []string
+	for _, row := range doc.Rows {
+		if row.MemberFixed {
+			continue
+		}
+		want := slices.Contains(doc.Presets[idx].Member, row.Permission) && row.Operator
+		if choice == schema.SetupChoiceRestricted {
+			want = want && row.Member
+		}
+		if want != row.Member {
+			diff = append(diff, fmt.Sprintf("  %s: members %s -> %s", safeLine(string(row.Permission)), onOffText(row.Member), onOffText(want)))
+		}
+	}
+	return diff, nil
 }
 
 // putPermissions sends the change. A stale revision is not retried: the

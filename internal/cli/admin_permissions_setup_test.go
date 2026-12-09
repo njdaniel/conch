@@ -56,8 +56,10 @@ func TestAdminPermissionsSetup(t *testing.T) {
 		{name: "an operator who is not an owner is refused", who: "operator-1", args: []string{"permissions", "setup", "--yes", "restricted"},
 			wantErr: "owner required", wantChoice: schema.SetupChoicePending},
 		{name: "declined after the description", who: "owner", stdin: "n\n", args: []string{"permissions", "setup", "restricted"},
-			wantOutHas: []string{restricted, setupchoice.DirectorySentence}, wantOutNot: []string{"chose"},
-			wantErr: "not chosen", wantChoice: schema.SetupChoicePending},
+			wantOutHas: []string{restricted, setupchoice.DirectorySentence, "it changes the member column:\n",
+				"  see_member_directory: members on -> off", "  make_member_links: members on -> off"},
+			wantOutNot: []string{"chose", "use_voice"},
+			wantErr:    "not chosen", wantChoice: schema.SetupChoicePending},
 		{name: "confirmed", who: "owner", stdin: "y\n", args: []string{"permissions", "setup", "restricted"},
 			wantOutHas: []string{restricted, "chose restricted (revision 2)\n"}, wantChoice: schema.SetupChoiceRestricted},
 		{name: "a second choice is refused", who: "owner", args: []string{"permissions", "setup", "--yes", "open"},
@@ -108,7 +110,51 @@ func TestAdminPermissionsSetupJSON(t *testing.T) {
 	if doc.SetupChoice != schema.SetupChoiceOpen || doc.Revision != 1 || doc.Preset != schema.PresetGroup {
 		t.Errorf("document = choice %q revision %d preset %q; want open, 1, group", doc.SetupChoice, doc.Revision, doc.Preset)
 	}
-	if !strings.Contains(stderr, setupchoice.Description(schema.SetupChoiceOpen)) {
-		t.Errorf("stderr = %q, want the description", stderr)
+	if !strings.Contains(stderr, setupchoice.Description(schema.SetupChoiceOpen)) || !strings.Contains(stderr, "it changes no cell") {
+		t.Errorf("stderr = %q, want the description and that open changes no cell here", stderr)
+	}
+}
+
+// TestAdminPermissionsSetupShowsTheRealDiff: the preview is this server's
+// member column against the choice, by the server's rule (the security
+// review of 3585447d): with member voice, screen share and camera turned
+// off while pending, restricted keeps them off and does not list them, and
+// open lists turning them back on. Nothing is chosen.
+func TestAdminPermissionsSetupShowsTheRealDiff(t *testing.T) {
+	e := newPermsEnv(t)
+	// The reviewer's scenario: voice, screen share and camera off for
+	// members (the dependents first).
+	for _, perm := range []string{"share_screen", "use_camera", "use_voice"} {
+		if _, _, err := e.admin(t, e.operatorToken, "", "permissions", "set", "--members", "off", perm); err != nil {
+			t.Fatalf("turn member %s off: %v", perm, err)
+		}
+	}
+	for _, tt := range []struct {
+		choice      string
+		has, hasNot []string
+	}{
+		{"restricted", []string{"  see_member_directory: members on -> off"}, []string{"use_voice", "share_screen", "use_camera"}},
+		{"open", []string{"  use_voice: members off -> on", "  share_screen: members off -> on", "  use_camera: members off -> on"},
+			[]string{"see_member_directory: members"}},
+	} {
+		t.Run(tt.choice, func(t *testing.T) {
+			stdout, _, err := e.admin(t, e.operatorToken, "n\n", "permissions", "setup", tt.choice)
+			if err == nil || !strings.Contains(ErrorLine(err), "not chosen") {
+				t.Fatalf("error = %v, want not chosen", err)
+			}
+			for _, frag := range tt.has {
+				if !strings.Contains(stdout, frag) {
+					t.Errorf("stdout = %q, want it to contain %q", stdout, frag)
+				}
+			}
+			for _, frag := range tt.hasNot {
+				if strings.Contains(stdout, frag) {
+					t.Errorf("stdout = %q, must not contain %q", stdout, frag)
+				}
+			}
+		})
+	}
+	if got := setupChoiceOf(t, e); got != schema.SetupChoicePending {
+		t.Errorf("setup choice = %q, want pending", got)
 	}
 }

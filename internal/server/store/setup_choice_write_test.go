@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -143,16 +144,17 @@ func TestChooseSetup(t *testing.T) {
 		wantRev     int64
 		wantChanged bool
 		wantOff     []schema.Permission
+		wantOn      []schema.Permission
 		wantClamped []schema.Permission
 		wantDetail  string
 	}{
 		{name: "open on a default server", choice: schema.SetupChoiceOpen, wantRev: 1,
 			wantOff: []schema.Permission{}, wantClamped: []schema.Permission{},
-			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;clamped="},
+			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;on=;clamped="},
 		{name: "restricted on a default server", choice: schema.SetupChoiceRestricted, wantRev: 2, wantChanged: true,
 			wantOff: personalOff, wantClamped: []schema.Permission{},
 			wantDetail: "choice=restricted;chosen_by=principal:1;chosen_at=" + ms +
-				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;clamped="},
+				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped="},
 		// The operator camera cell stored off (as migration 44 stores it on
 		// an old server, here set by the owner while pending): open clamps
 		// the member cell rather than refuse with permissions_conflict.
@@ -161,18 +163,29 @@ func TestChooseSetup(t *testing.T) {
 				('member', 'use_camera', 0, 5), ('operator', 'use_camera', 0, 5)`,
 				`INSERT INTO server_settings (key, value, updated_at) VALUES ('permissions_revision', '2', 5)`},
 			wantRev: 2, wantOff: []schema.Permission{}, wantClamped: []schema.Permission{schema.PermUseCamera},
-			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;clamped=member.use_camera"},
+			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;on=;clamped=member.use_camera"},
 		// Members already cut to personal while pending: open turns the
 		// cells back on, a change.
 		{name: "open over personal", choice: schema.SetupChoiceOpen, seed: []string{personalCells}, wantRev: 2, wantChanged: true,
-			wantOff: []schema.Permission{}, wantClamped: []schema.Permission{},
-			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;clamped="},
+			wantOff: []schema.Permission{}, wantOn: personalOff, wantClamped: []schema.Permission{},
+			wantDetail: "choice=open;chosen_by=principal:1;chosen_at=" + ms + ";off=;on=member.create_public_channels," +
+				"member.create_private_channels,member.make_member_links,member.see_member_directory;clamped="},
+		// The security review of 3585447d: an owner turned member voice,
+		// screen share and camera off while pending (operators keep them).
+		// Restricted never turns a member cell on, so they stay off.
+		{name: "restricted keeps member cells an owner turned off", choice: schema.SetupChoiceRestricted,
+			seed: []string{`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES
+				('member', 'use_voice', 0, 5), ('member', 'share_screen', 0, 5), ('member', 'use_camera', 0, 5)`,
+				`INSERT INTO server_settings (key, value, updated_at) VALUES ('permissions_revision', '2', 5)`},
+			wantRev: 3, wantChanged: true, wantOff: personalOff, wantClamped: []schema.Permission{},
+			wantDetail: "choice=restricted;chosen_by=principal:1;chosen_at=" + ms +
+				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped="},
 		{name: "restricted with the operator camera off", choice: schema.SetupChoiceRestricted,
 			seed: []string{`INSERT INTO role_permissions (role, permission, granted, updated_at) VALUES
 				('member', 'use_camera', 0, 5), ('operator', 'use_camera', 0, 5)`},
 			wantRev: 2, wantChanged: true, wantOff: personalOff, wantClamped: []schema.Permission{schema.PermUseCamera},
 			wantDetail: "choice=restricted;chosen_by=principal:1;chosen_at=" + ms +
-				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;clamped=member.use_camera"},
+				";off=member.create_public_channels,member.create_private_channels,member.make_member_links,member.see_member_directory;on=;clamped=member.use_camera"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := setupStore(t)
@@ -196,8 +209,11 @@ func TestChooseSetup(t *testing.T) {
 			if (len(out.Changes) > 0) != tt.wantChanged {
 				t.Errorf("changes = %+v, want changed %v", out.Changes, tt.wantChanged)
 			}
-			if !equalPerms(out.TurnedOff, tt.wantOff) || !equalPerms(out.Clamped, tt.wantClamped) {
-				t.Errorf("turned off %v clamped %v, want %v %v", out.TurnedOff, out.Clamped, tt.wantOff, tt.wantClamped)
+			if tt.wantOn == nil {
+				tt.wantOn = []schema.Permission{}
+			}
+			if !equalPerms(out.TurnedOff, tt.wantOff) || !equalPerms(out.TurnedOn, tt.wantOn) || !equalPerms(out.Clamped, tt.wantClamped) {
+				t.Errorf("turned off %v on %v clamped %v, want %v %v %v", out.TurnedOff, out.TurnedOn, out.Clamped, tt.wantOff, tt.wantOn, tt.wantClamped)
 			}
 			// Every configurable cell has a row: the preset's member value,
 			// clamped, and the operator cell as it stood.
@@ -213,6 +229,9 @@ func TestChooseSetup(t *testing.T) {
 				want := beforeCell(before, cell)
 				if cell.role == schema.PermissionRoleMember {
 					want = member[cell.perm] && beforeCell(before, permissionCell{schema.PermissionRoleOperator, cell.perm})
+					if tt.choice == schema.SetupChoiceRestricted {
+						want = want && beforeCell(before, cell)
+					}
 				}
 				if v != want {
 					t.Errorf("%s.%s = %v, want %v", cell.role, cell.perm, v, want)
@@ -491,5 +510,83 @@ func TestSetupChoiceHasOneWriter(t *testing.T) {
 	}
 	if len(callers) != 1 || callers["chooseSetupTx"] != 1 {
 		t.Errorf("recordSetupChoiceTx is called from %v, want chooseSetupTx alone, once", callers)
+	}
+}
+
+// TestChooseSetupNeverRaisesMembersOverOperators is the security review's
+// clamp probe of 3585447d, kept: for each of the 64 settings of the operator
+// cells that have a member cell beside them, made with the real
+// PutPermissions while the choice is pending (a member cell goes off with its
+// operator cell, as precedence requires), and for both choices, the choice
+// leaves no member cell above its operator cell and no operator cell changed.
+// Restricted also leaves no member cell on that was off.
+func TestChooseSetupNeverRaisesMembersOverOperators(t *testing.T) {
+	paired := []schema.Permission{schema.PermCreatePublicChannels, schema.PermCreatePrivateChannels,
+		schema.PermMakeMemberLinks, schema.PermUseVoice, schema.PermShareScreen, schema.PermUseCamera}
+	type probe struct {
+		mask   int
+		choice schema.SetupChoice
+	}
+	var probes []probe
+	for mask := 0; mask < 1<<len(paired); mask++ {
+		for _, choice := range []schema.SetupChoice{schema.SetupChoiceOpen, schema.SetupChoiceRestricted} {
+			probes = append(probes, probe{mask, choice})
+		}
+	}
+	refused := 0
+	for _, tt := range probes {
+		t.Run(fmt.Sprintf("%s/operators=%06b", tt.choice, tt.mask), func(t *testing.T) {
+			s := setupStore(t)
+			ctx := context.Background()
+			var changes []schema.PermissionChangeV1
+			for i, p := range paired {
+				on := tt.mask&(1<<i) != 0
+				changes = append(changes, schema.PermissionChangeV1{Permission: p, Role: schema.PermissionRoleOperator, Granted: on})
+				if !on {
+					changes = append(changes, schema.PermissionChangeV1{Permission: p, Role: schema.PermissionRoleMember, Granted: false})
+				}
+			}
+			doc, err := s.Permissions(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.PutPermissions(ctx, "principal:1", 1, schema.PutPermissionsRequestV1{Revision: doc.Revision, Changes: changes}, time.Now()); err != nil {
+				// A setting the dependencies refuse is not one a server can
+				// be in: there is nothing to choose over.
+				if !errors.Is(err, ErrPermissionsConflict) {
+					t.Fatalf("PutPermissions: %v", err)
+				}
+				refused++
+				return
+			}
+			before, err := s.Permissions(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := s.ChooseSetup(ctx, 1, schema.PermissionsSetupRequestV1{Choice: tt.choice, Revision: before.Revision}, time.Now()); err != nil {
+				t.Fatalf("ChooseSetup: %v", err)
+			}
+			after, err := s.Permissions(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range schema.Permissions {
+				op := permissionCell{schema.PermissionRoleOperator, p}
+				mem := permissionCell{schema.PermissionRoleMember, p}
+				if beforeCell(after, op) != beforeCell(before, op) {
+					t.Errorf("operator %s %v -> %v: a setup choice changed an operator cell", p, beforeCell(before, op), beforeCell(after, op))
+				}
+				if beforeCell(after, mem) && !beforeCell(after, op) {
+					t.Errorf("member %s on over an operator cell that is off", p)
+				}
+				if tt.choice == schema.SetupChoiceRestricted && beforeCell(after, mem) && !beforeCell(before, mem) {
+					t.Errorf("restricted turned member %s on", p)
+				}
+			}
+		})
+	}
+	t.Logf("%d of %d probes were settings the dependencies refuse", refused, len(probes))
+	if refused == len(probes) {
+		t.Fatal("every probe was refused: the probe checked nothing")
 	}
 }

@@ -426,3 +426,53 @@ func TestPermissionsSetupPostWriteEffects(t *testing.T) {
 		t.Errorf("after: bob's directory %v still lists people bob does not share a channel with", ids)
 	}
 }
+
+// TestPermissionsWriteOutlivesTheRequest: a client that drops the connection
+// once the write committed (the request's context cancelled between the
+// commit and the answer) still gets the write's effects: everyone human is
+// owed permissions_changed and bob's directory narrows. Both routes that
+// write the document answer through answerPermissionsWrite.
+func TestPermissionsWriteOutlivesTheRequest(t *testing.T) {
+	for _, tt := range []struct {
+		name, path string
+		body       any
+	}{
+		{"setup restricted", "/v1/permissions/setup", schema.PermissionsSetupRequestV1{Choice: schema.SetupChoiceRestricted, Revision: 1}},
+		{"preset personal", "/v1/permissions", schema.PutPermissionsRequestV1{Revision: 1, Preset: schema.PresetPersonal}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newHideFixture(t)
+			viewers := f.subscribe(map[string]store.Principal{"root": f.root, "bob": f.bob})
+			for _, sub := range viewers {
+				sub.takePermissions()
+				sub.takeDirectory()
+			}
+			body, err := json.Marshal(tt.body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.srv.afterPermissionsCommit = cancel
+			req := httptest.NewRequestWithContext(ctx, http.MethodPut, tt.path, strings.NewReader(string(body)))
+			req.Header.Set("Authorization", "Bearer "+f.rootTok)
+			rec := httptest.NewRecorder()
+			f.srv.Handler().ServeHTTP(rec, req)
+			f.srv.afterPermissionsCommit = nil
+			if ctx.Err() == nil {
+				t.Fatal("the hook did not run: the write was not committed")
+			}
+			if rec.Code != http.StatusOK {
+				t.Errorf("answer = %d %s, want 200 built after the cancel", rec.Code, rec.Body)
+			}
+			for name, sub := range viewers {
+				if !sub.takePermissions() {
+					t.Errorf("%s was not owed permissions_changed", name)
+				}
+			}
+			if got := viewers.owed(); !slices.Contains(got, "bob") {
+				t.Errorf("directory signal owed to %v, want bob among them", got)
+			}
+		})
+	}
+}

@@ -236,13 +236,30 @@ func (s *Server) handlePutPermissions(w http.ResponseWriter, r *http.Request) {
 		s.writePermissionsRefusal(w, r, caller, err)
 		return
 	}
-	resp, err := s.permissionsResponse(ctx, out.Document)
+	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
+}
+
+// answerPermissionsWrite answers a committed write of the permissions
+// document (PUT /v1/permissions and PUT /v1/permissions/setup). The write is
+// kept whatever happens next, so its effects (permissionsWritten) and the
+// answer run detached from the request's cancellation: a client that drops
+// the connection after the commit cannot leave the notices unsent or voice,
+// shares and cameras unwithdrawn. When building the answer fails, the
+// effects still run and the answer is a 500.
+func (s *Server) answerPermissionsWrite(ctx context.Context, w http.ResponseWriter, doc store.PermissionsDocument, changes []store.PermissionCellChange) {
+	ctx = context.WithoutCancel(ctx)
+	if s.afterPermissionsCommit != nil {
+		s.afterPermissionsCommit()
+	}
+	resp, err := s.permissionsResponse(ctx, doc)
 	if err != nil {
 		slog.ErrorContext(ctx, "permissions: build the answer failed", "error", err)
+		var unsent schema.PermissionsResponseV1
+		s.permissionsWritten(ctx, changes, &unsent)
 		writeInternalError(w)
 		return
 	}
-	s.permissionsWritten(ctx, out.Changes, &resp)
+	s.permissionsWritten(ctx, changes, &resp)
 	writeJSON(w, http.StatusOK, resp)
 }
 

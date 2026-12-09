@@ -2,7 +2,6 @@ package server
 
 import (
 	"errors"
-	"log/slog"
 	"net/http"
 
 	"github.com/njdaniel/conch/internal/server/store"
@@ -78,12 +77,5 @@ func (s *Server) handlePutPermissionsSetup(w http.ResponseWriter, r *http.Reques
 		s.writePermissionsRefusal(w, r, caller, err)
 		return
 	}
-	resp, err := s.permissionsResponse(ctx, out.Document)
-	if err != nil {
-		slog.ErrorContext(ctx, "permissions: build the setup answer failed", "error", err)
-		writeInternalError(w)
-		return
-	}
-	s.permissionsWritten(ctx, out.Changes, &resp)
-	writeJSON(w, http.StatusOK, resp)
+	s.answerPermissionsWrite(ctx, w, out.Document, out.Changes)
 }

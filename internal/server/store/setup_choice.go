@@ -132,6 +132,10 @@ type SetupChoiceWrite struct {
 	// TurnedOff are the member cells that were on and that the choice
 	// turned off, in catalog order.
 	TurnedOff []schema.Permission
+	// TurnedOn are the member cells that were off and that the choice
+	// turned on, in catalog order. Only open turns a member cell on:
+	// restricted never does (design §4.1). Never nil.
+	TurnedOn []schema.Permission
 	// Clamped are the member cells the choice's preset turns on but that it
 	// left off because the operator cell is off (members never exceed
 	// operators), in catalog order. Never nil.
@@ -199,11 +203,15 @@ func (s *Store) ChooseSetup(ctx context.Context, actorID int64, req schema.Permi
 //  4. every configurable cell gets an explicit row: the member column the
 //     choice's preset, each cell clamped to the operator cell as it stands
 //     (members never exceed operators), and the operator column as it
-//     stands. A later change of a default then cannot move a server whose
+//     stands. Restricted never turns a member cell on: its member value is
+//     the preset's AND the cell as it stands AND the operator cell, so a
+//     cell an owner turned off before choosing stays off. Open may turn a
+//     member cell on (to today's defaults) and lists those in on=. A later change of a default then cannot move a server whose
 //     owner answered.
 //
 // It always appends setup_chosen (actor the owner; detail the choice,
-// chosen_by, chosen_at, the member cells turned off and those clamped), and,
+// chosen_by, chosen_at, the member cells turned off, those turned on and
+// those clamped), and,
 // only when a cell's value changed, moves the revision on by one and
 // appends permissions_changed and the link suspension rows, as
 // putPermissionsTx does. Any refusal returns before anything is kept: the
@@ -243,7 +251,7 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 		return SetupChoiceWrite{}, err
 	}
 	member, _ := presetCells(preset)
-	out := SetupChoiceWrite{Changes: []PermissionCellChange{}, TurnedOff: []schema.Permission{}, Clamped: []schema.Permission{}}
+	out := SetupChoiceWrite{Changes: []PermissionCellChange{}, TurnedOff: []schema.Permission{}, TurnedOn: []schema.Permission{}, Clamped: []schema.Permission{}}
 	var write []PermissionCellChange
 	for _, perm := range schema.Permissions {
 		for _, r := range permissionColumns {
@@ -257,8 +265,15 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 					v = false
 					out.Clamped = append(out.Clamped, perm)
 				}
+				if choice == schema.SetupChoiceRestricted && !before.cell(r, perm) {
+					// Restricted never raises a member cell.
+					v = false
+				}
 				if before.cell(r, perm) && !v {
 					out.TurnedOff = append(out.TurnedOff, perm)
+				}
+				if !before.cell(r, perm) && v {
+					out.TurnedOn = append(out.TurnedOn, perm)
 				}
 			}
 			write = append(write, PermissionCellChange{Role: r, Permission: perm, Granted: v})
@@ -281,7 +296,7 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 	}
 	actor := principalActor(actorID)
 	if err := appendAuditEventTx(ctx, tx, actor, schema.AuditActionSetupChosen, "server",
-		setupChosenDetail(choice, actor, now, out.TurnedOff, out.Clamped), now); err != nil {
+		setupChosenDetail(choice, actor, now, out.TurnedOff, out.TurnedOn, out.Clamped), now); err != nil {
 		return SetupChoiceWrite{}, err
 	}
 	if len(out.Changes) > 0 {
@@ -306,9 +321,9 @@ func chooseSetupTx(ctx context.Context, tx execer, actorID int64, choice schema.
 }
 
 // setupChosenDetail is the setup_chosen audit detail:
-// choice=<c>;chosen_by=<actor>;chosen_at=<unix ms>;off=<cells>;clamped=<cells>,
+// choice=<c>;chosen_by=<actor>;chosen_at=<unix ms>;off=<cells>;on=<cells>;clamped=<cells>,
 // each list member.<permission> joined by "," and empty when there is none.
-func setupChosenDetail(choice schema.SetupChoice, actor string, at time.Time, off, clamped []schema.Permission) string {
+func setupChosenDetail(choice schema.SetupChoice, actor string, at time.Time, off, on, clamped []schema.Permission) string {
 	cells := func(perms []schema.Permission) string {
 		out := make([]string, 0, len(perms))
 		for _, p := range perms {
@@ -321,6 +336,7 @@ func setupChosenDetail(choice schema.SetupChoice, actor string, at time.Time, of
 		"chosen_by=" + actor,
 		"chosen_at=" + strconv.FormatInt(at.UnixMilli(), 10),
 		"off=" + cells(off),
+		"on=" + cells(on),
 		"clamped=" + cells(clamped),
 	}, ";")
 }
