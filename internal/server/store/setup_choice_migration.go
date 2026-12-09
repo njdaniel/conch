@@ -105,8 +105,9 @@ var freezeB1Snapshot = []freezeCell{
 // changes. A database without history records pending and writes no cell:
 // its cells read the defaults, the open choice, until the owner answers.
 //
-// An older binary that opens the database afterwards ignores the table, and
-// the rows equal what it computes (design §9, rollback).
+// An older binary refuses the migrated database (migrate, store.go), so a
+// rollback restores the pre-upgrade backup (docs/deploy.md). The rows it
+// writes equal what that older binary computed.
 func freezePermissions(ctx context.Context, tx *sql.Tx) error {
 	var history bool
 	if err := tx.QueryRowContext(ctx,
