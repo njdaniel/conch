@@ -29,6 +29,7 @@ import { timeWithSeconds } from './time';
 // Said when a join went through but this browser would not keep its sign-in.
 const keepLine = 'You joined, but this browser will not let the page keep your sign-in. Allow this site to keep data, then try again.';
 const passwordFormWaitMs = 15_000;
+const pendingPasswordRefusal = Symbol('pending password refusal');
 
 type Info = { readonly state: 'loading' } | { readonly state: 'ready'; readonly info: JoinInfoV1 } | { readonly state: 'unknown' };
 
@@ -49,6 +50,7 @@ export function SignIn({
   origin,
   notice,
   line,
+  rateLimited = false,
   checking,
   code,
   onSubmit,
@@ -63,6 +65,7 @@ export function SignIn({
   readonly notice: AuthNotice | null;
   // The page's own words for a refused password sign-in, in place of a notice.
   readonly line?: string;
+  readonly rateLimited?: boolean;
   readonly checking: boolean;
   // The code's step, when an operator's password was right.
   readonly code?: CodeStep;
@@ -96,6 +99,10 @@ export function SignIn({
   const [credentialLine, setCredentialLine] = useState<string | null>(null);
   // The disclosure for operators and scripts (F24), folded until opened.
   const [operatorOpen, setOperatorOpen] = useState(false);
+  const [dismissedPasswordLine, setDismissedPasswordLine] = useState<string | typeof pendingPasswordRefusal>();
+  const focusLine = dismissedPasswordLine === pendingPasswordRefusal || line === dismissedPasswordLine ? undefined : line;
+  // Keep retry guidance visible even when opening the disclosure suppresses password focus.
+  const passwordLine = rateLimited ? line : focusLine;
   const insecure = needsHttps(origin);
 
   useEffect(() => {
@@ -121,15 +128,19 @@ export function SignIn({
     };
   }, []);
 
+  useLayoutEffect(() => {
+    if (!checking && dismissedPasswordLine === pendingPasswordRefusal) setDismissedPasswordLine(line);
+  }, [checking, dismissedPasswordLine, line]);
+
   // After a refusal focus goes back where the next try is typed, so it needs
   // no mouse: the credential field for a refused credential, the password
   // for a refused password. A layout effect, so that it lands in the same
   // commit as the refusal's words, never after them (#2077).
   useLayoutEffect(() => {
     if (notice === 'rejected' || notice === 'held') field.current?.focus();
-    else if (line !== undefined) passwordField.current?.focus();
+    else if (focusLine !== undefined) passwordField.current?.focus();
     else if (notice !== null) (nameField.current ?? field.current)?.focus();
-  }, [notice, line]);
+  }, [notice, focusLine]);
 
   // The submitted password leaves the form once the answer is known, in the
   // same commit that shows a refusal (a layout effect: nobody, a test
@@ -191,6 +202,8 @@ export function SignIn({
     // The browser's password manager can observe the filled form submission.
     // Electron uses the desktop's protected session storage instead.
     if (platform.name === 'desktop') password.value = '';
+    // A new attempt can come back with the same refusal.
+    setDismissedPasswordLine(undefined);
     passwordSubmitted.current = true;
     onPassword(name, typed);
   }
@@ -225,7 +238,9 @@ export function SignIn({
   const join = ready?.join;
   const passwordLogin = ready === null || ready.password_login;
   const showRecovery = recovering && passwordLogin && !insecure && code === undefined;
-  const shown = line ?? (notice === null ? '' : noticeText(notice));
+  const showPasswordForm = passwordLogin && !insecure;
+  const passwordError = showPasswordForm ? passwordLine : undefined;
+  const shown = passwordError === undefined ? passwordLine ?? (notice === null ? '' : noticeText(notice)) : '';
   // The disclosure stays open where the credential field is the one way in,
   // or an answer about the credential has to be read and acted on.
   const operatorForced = !passwordLogin || notice === 'rejected' || notice === 'held' || credentialLine !== null;
@@ -263,7 +278,7 @@ export function SignIn({
         Server: <code>{origin}</code>
         {ready !== null && ready.server_name !== '' ? <span className="server-name"> ({ready.server_name})</span> : null}
       </p>
-      <p role="alert" className="notice">
+      <p role={passwordError === undefined ? 'alert' : undefined} className="notice">
         {shown}
       </p>
       {insecure ? (
@@ -308,9 +323,12 @@ export function SignIn({
           )}
         </section>
       )}
-      {insecure || !passwordLogin ? null : (
+      {showPasswordForm ? (
         <section aria-labelledby="password-heading">
           <h2 id="password-heading">Sign in</h2>
+          <p id="signin-password-error" role={passwordError === undefined ? undefined : 'alert'} className="notice password-error">
+            {passwordError}
+          </p>
           <form id="password-sign-in" method="post" onSubmit={signIn}>
             <label htmlFor="signin-name">Name</label>
             <input
@@ -325,7 +343,14 @@ export function SignIn({
               spellCheck={false}
             />
             <label htmlFor="signin-password">Password</label>
-            <input id="signin-password" name="password" ref={passwordField} type="password" autoComplete="current-password" />
+            <input
+              id="signin-password"
+              name="password"
+              ref={passwordField}
+              type="password"
+              autoComplete="current-password"
+              aria-describedby={passwordError === undefined ? undefined : 'signin-password-error'}
+            />
             {/* The desktop shell's keep choice and storage status (#2077); the browser has none. */}
             {platform.SignInKeep === undefined ? null : <platform.SignInKeep />}
             <button type="submit" aria-busy={checking}>
@@ -347,7 +372,7 @@ export function SignIn({
           </a>
           <p className="hint">Without a password yet, ask an operator for a sign-in link.</p>
         </section>
-      )}
+      ) : null}
       <details
         className="operator-signin"
         open={operatorForced || operatorOpen}
@@ -357,7 +382,14 @@ export function SignIn({
           else setOperatorOpen(details.open);
         }}
       >
-        <summary>Operator or script?</summary>
+        <summary onClick={(event) => {
+          if (operatorForced || event.currentTarget.parentElement?.hasAttribute('open')) return;
+          // Record the opening before the browser dispatches the queued toggle.
+          if (checking && passwordSubmitted.current) setDismissedPasswordLine(pendingPasswordRefusal);
+          else if (passwordError !== undefined) setDismissedPasswordLine(passwordError);
+        }}>
+          Operator or script?
+        </summary>
         <section aria-labelledby="credential-heading" className="credential-signin">
           <h2 id="credential-heading">Operators and scripts</h2>
           <p className="hint">
