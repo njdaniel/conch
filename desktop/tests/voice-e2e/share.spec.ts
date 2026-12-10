@@ -191,11 +191,15 @@ async function recordVoiceStates(desktop: Page): Promise<(info: TestInfo) => Pro
     }
     const w = window as Window & {
       conchDesktop?: { voiceState?: () => Promise<View>; onVoiceState?: (listener: (view: View) => void) => unknown };
-      voiceTestStates?: unknown[];
+      voiceTestStates?: () => string;
     };
-    const states: unknown[] = [];
-    w.voiceTestStates = states;
+    const maxEntries = 256;
+    const maxBytes = 64 * 1024;
+    const encoder = new TextEncoder();
+    const states: { readonly json: string; readonly bytes: number }[] = [];
+    w.voiceTestStates = () => states.length === 0 ? '[]' : `[\n${states.map(({ json }) => json).join(',\n')}\n]`;
     const start = performance.now();
+    let bytes = 2; // The array brackets.
     let last = '';
     const keep = (view: View) => {
       const h = view.helper;
@@ -206,8 +210,16 @@ async function recordVoiceStates(desktop: Page): Promise<(info: TestInfo) => Pro
       };
       const text = JSON.stringify(state);
       if (text === last) return;
+      const json = `  ${JSON.stringify({ ms: Math.round(performance.now() - start), ...state })}`;
+      // The separators and surrounding newlines add two bytes per entry.
+      const entryBytes = encoder.encode(json).byteLength + 2;
+      if (entryBytes + 2 > maxBytes) return;
+      while (states.length >= maxEntries || bytes + entryBytes > maxBytes) {
+        bytes -= states.shift()?.bytes ?? 0;
+      }
       last = text;
-      states.push({ ms: Math.round(performance.now() - start), ...state });
+      states.push({ json, bytes: entryBytes });
+      bytes += entryBytes;
     };
     w.conchDesktop?.onVoiceState?.(keep);
     // A refused read leaves the pushed changes; diagnostics never fail the test.
@@ -215,8 +227,8 @@ async function recordVoiceStates(desktop: Page): Promise<(info: TestInfo) => Pro
     if (now !== undefined) keep(now);
   });
   return async (info) => {
-    const states = desktop.isClosed() ? null : await desktop.evaluate(() => (window as Window & { voiceTestStates?: unknown[] }).voiceTestStates ?? null).catch(() => null);
-    await writeFile(info.outputPath('sharer-voice-states.json'), JSON.stringify(states, null, 2));
+    const states = desktop.isClosed() ? null : await desktop.evaluate(() => (window as Window & { voiceTestStates?: () => string }).voiceTestStates?.() ?? null).catch(() => null);
+    await writeFile(info.outputPath('sharer-voice-states.json'), states ?? 'null');
   };
 }
 
@@ -292,7 +304,7 @@ for (const preset of [
         }
       }
     } finally {
-      await publisher.stop(info, watcher);
+      await publisher.stop(info, watcher).catch(() => undefined);
     }
   });
 }
@@ -408,7 +420,7 @@ test.describe('share audio', () => {
       microphone.stop();
       await patternTone.stop();
       await watcher.keyboard.up('Space');
-      await writeStates(info);
+      await writeStates(info).catch(() => undefined);
     }
   });
 });

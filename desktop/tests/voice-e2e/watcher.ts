@@ -80,7 +80,7 @@ export async function screenPublisher(page: Page) {
 }
 
 export interface PublisherLayer {
-  readonly rid: string;
+  readonly rid: 'q' | 'h' | 'f' | 'other';
   readonly active: boolean | null;
   readonly width: number;
   readonly height: number;
@@ -91,7 +91,7 @@ export interface PublisherLayer {
   readonly qualityLimitationResolutionChanges: number;
 }
 
-// The sharer's screen sender, one entry per simulcast encoding, for failure
+// The sharer's screen sender, one entry per layer label, for failure
 // artifacts only: it shows which layer a watcher's stall followed (#2752).
 // Nothing here is asserted on, and a missing sender is an empty list.
 export async function publisherLayers(page: Page): Promise<PublisherLayer[]> {
@@ -108,8 +108,10 @@ export async function publisherLayers(page: Page): Promise<PublisherLayer[]> {
     for (const r of (await sender.getStats()).values() as Iterable<Outbound>) {
       if (r.type !== 'outbound-rtp' || r.kind !== 'video') continue;
       const rid = r.rid ?? '';
+      const layer = rid === 'q' || rid === 'h' || rid === 'f' ? rid : 'other';
+      if (layers.some((entry) => entry.rid === layer)) continue;
       layers.push({
-        rid,
+        rid: layer,
         active: encodings.find((e) => (e.rid ?? '') === rid)?.active ?? null,
         width: r.frameWidth ?? 0,
         height: r.frameHeight ?? 0,
