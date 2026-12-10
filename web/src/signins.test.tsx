@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dateTimeOf } from './time';
 import { App } from './App';
@@ -186,6 +186,29 @@ describe('your sign-ins', () => {
       shown: ['Other sign-in (2)', 'Other sign-in (1)', 'Other sign-in (3)', 'Other sign-in'],
       ended: 'Other sign-in (2)',
     },
+    {
+      // The page draws a run of spaces as one: the server label reads
+      // "Other sign-in", so the made-up one is numbered.
+      name: 'a made-up label against a server label that differs only in spaces',
+      list: [
+        { id: 8, label: member.name, created_at: '2026-10-17T08:00:00.000Z' },
+        { id: 5, label: ' Other   sign-in ', created_at: '2026-10-17T08:00:30.000Z' },
+      ],
+      shown: ['Other sign-in (1)', 'Other sign-in'],
+      ended: 'Other sign-in (1)',
+    },
+    {
+      // Two server labels alike in one minute are numbered; a made-up label
+      // in another minute skips the numbers they took.
+      name: 'a made-up label against numbered server labels from another minute',
+      list: [
+        { id: 8, label: member.name, created_at: '2026-10-08T12:00:00.000Z' },
+        { id: 7, label: 'Other sign-in', created_at: '2026-10-17T08:00:00.000Z' },
+        { id: 6, label: 'Other sign-in', created_at: '2026-10-17T08:00:30.000Z' },
+      ],
+      shown: ['Other sign-in (3)', 'Other sign-in (1)', 'Other sign-in (2)'],
+      ended: 'Other sign-in (3)',
+    },
   ])('names $name apart from every server label', async ({ list, shown, ended }: { list: object[]; shown: readonly string[]; ended: string }) => {
     const calls = serve({ ...listed(list), '/v1/credentials/mine/8': () => new Response(null, { status: 204 }) });
     const region = await signInAndOpen();
@@ -338,6 +361,71 @@ describe('your sign-ins', () => {
     fireEvent.click(within(again).getByRole('button', { name: 'Yes, sign out' }));
     await screen.findByLabelText('Credential');
     expect(sent.filter((c) => c.method === 'DELETE')).toEqual([{ method: 'DELETE', path: '/v1/credentials/current', auth: `Bearer ${rotatedToken}` }]);
+  });
+
+  // Yes for the current sign-in acts only on the credential its question
+  // named (issue #2706): answered while a password change is on its way, it
+  // waits for the change, and a credential that took the named one's place is
+  // left alone, and the person told.
+  it('revokes nothing when the credential the question named is replaced before the sign-out is sent', async () => {
+    const rotatedToken = 'conch_rotated_token_value';
+    const next = 'a brand new passphrase for ada';
+    const who = { ...member, identity_class: 'member', auth: { scope: 'full', password_set: true, setup_complete: true } };
+    const before = { id: 9, label: member.name, device_name: 'Study laptop', created_at: '2026-10-17T09:30:00.000Z', current: true };
+    const after = { id: 40, label: 'Kitchen tablet', created_at: '2026-10-23T12:00:00.000Z', current: true };
+    let answerPassword: (response: Response) => void = () => undefined;
+    const sent: { readonly method: string; readonly path: string; readonly auth: string | null }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        const method = init?.method ?? 'GET';
+        const auth = new Headers(init?.headers).get('Authorization');
+        sent.push({ method, path, auth });
+        const token = auth?.replace(/^Bearer /, '');
+        if (token !== secret && token !== rotatedToken) return Promise.resolve(json({}, 401));
+        if (path === '/v1/whoami') return Promise.resolve(json(who));
+        if (path === '/v1/channels') return Promise.resolve(json({ channels: [] }));
+        if (path === '/v1/credentials/mine') return Promise.resolve(json({ credentials: [token === secret ? before : after] }));
+        if (path === '/v1/password/mine' && method === 'PUT') {
+          return new Promise<Response>((resolve) => {
+            answerPassword = resolve;
+          });
+        }
+        if (path === '/v1/credentials/current' && method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
+        return Promise.resolve(json({}, 404));
+      }),
+    );
+    const region = await signInAndOpen();
+    const here = await item(region, 'On Study laptop');
+
+    // The password change is sent, and not yet answered.
+    fireEvent.click(screen.getByRole('button', { name: 'Password' }));
+    const password = screen.getByRole('region', { name: 'Password' });
+    fireEvent.change(within(password).getByLabelText('Current password'), { target: { value: 'ada’s own long passphrase' } });
+    fireEvent.change(within(password).getByLabelText('New password'), { target: { value: next } });
+    fireEvent.change(within(password).getByLabelText('Type it again'), { target: { value: next } });
+    fireEvent.click(within(password).getByRole('button', { name: 'Change password' }));
+    await waitFor(() => {
+      expect(sent.some((c) => c.method === 'PUT' && c.path === '/v1/password/mine')).toBe(true);
+    });
+
+    // Meanwhile the person asks to end this sign-in, and says yes.
+    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+    fireEvent.click(within(question).getByRole('button', { name: 'Yes, sign out' }));
+
+    // The change is answered with a new credential for this page.
+    await act(async () => {
+      answerPassword(json({ credential: { ...after, principal_id: 2, renews: true }, token: rotatedToken, revoked: 1 }));
+      await Promise.resolve();
+    });
+    expect((await screen.findByText(/^This sign-in was replaced after you were asked/)).getAttribute('role')).toBe('alert');
+    expect(sent.filter((c) => c.method === 'DELETE')).toEqual([]);
+    expect(window.localStorage.getItem('conch.web.token') ?? window.sessionStorage.getItem('conch.web.token')).toBe(rotatedToken);
+    expect(screen.queryByLabelText('Credential')).toBeNull();
+    // The list is read again, and names the credential held now.
+    await item(region, 'Kitchen tablet');
   });
 
   it.each([

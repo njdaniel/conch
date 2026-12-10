@@ -5,7 +5,7 @@ import { ChannelNav } from './ChannelNav';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { useArrangement } from './useArrangement';
-import { onCredentialReplacing } from './api';
+import { onCredentialReplacing, type CredentialMark } from './api';
 import type { SettingsChange } from './ChannelSettingsAsk';
 import { channelVoiceBusy, leaveVoiceForCall } from './voice/useVoice';
 import type { InVoice } from './voice/useOccupancy';
@@ -62,7 +62,10 @@ function useWide(): boolean {
 // a password signs in again with it (issue #713).
 export const signOutWarning = 'To come back into this account, you will need a new link from an operator.';
 export const passwordSignOutWarning = 'To come back into this account, sign in again with your name and password.';
-type SignOutConfirmation = { readonly kind: 'here'; readonly label?: string } | { readonly kind: 'everywhere' };
+// A question with a label names one credential, by its mark (issue #2706).
+type SignOutConfirmation =
+  | { readonly kind: 'here'; readonly label?: string; readonly mark?: CredentialMark | null }
+  | { readonly kind: 'everywhere' };
 
 function signOutQuestion(confirmation: SignOutConfirmation, passwordSet: boolean, desktop: boolean): string {
   const warning = passwordSet ? passwordSignOutWarning : signOutWarning;
@@ -184,7 +187,7 @@ export function Lobby({
   // "Your sign-ins" (issue #496), in Settings. Ending this browser's own
   // sign-in is signing out, so the section is handed endThis, which asks the
   // sign-out's question.
-  readonly signIns?: (endThis: (label: string) => void) => ReactNode;
+  readonly signIns?: (endThis: (label: string, mark: CredentialMark | null) => void) => ReactNode;
   // "Report a problem" (issue #446): in Settings beside the sign-outs, and
   // again where the page says it cannot reach the server.
   readonly report?: ReactNode;
@@ -195,7 +198,9 @@ export function Lobby({
   // Changes when the directory or the viewer's permissions did (issue #1492).
   readonly directoryTick?: number;
   readonly onRetry: () => void;
-  readonly onSignOut: () => void;
+  // expected: the credential a labelled question named; the sign-out acts
+  // only while it is still the one held.
+  readonly onSignOut: (expected?: CredentialMark | null) => void;
   // Sign out everywhere (issue #439), and why it last failed, if it did.
   readonly onSignOutEverywhere: () => void;
   readonly signOutProblem: string | null;
@@ -944,8 +949,8 @@ export function Lobby({
               </span>
             </p>
             {account}
-            {signIns?.((label) => {
-              setConfirming({ kind: 'here', label });
+            {signIns?.((label, mark) => {
+              setConfirming({ kind: 'here', label, mark });
             })}
           </section>
           {appearance}
@@ -995,7 +1000,7 @@ export function Lobby({
                     className="danger"
                     onClick={() => {
                       setConfirming(null);
-                      if (confirming.kind === 'here') onSignOut();
+                      if (confirming.kind === 'here') onSignOut(confirming.label === undefined ? undefined : confirming.mark ?? null);
                       else onSignOutEverywhere();
                     }}
                   >

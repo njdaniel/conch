@@ -903,6 +903,42 @@ export function whoAmI(): Promise<ApiResult<WhoAmIResponseV1>> {
   return authed(call('whoami'), whoAmIResponseV1);
 }
 
+// A CredentialMark stands for the credential this page holds at one moment,
+// without its secret: a question that names that credential keeps the mark,
+// and the answer acts only while the page still holds the same one (issue
+// #2706). A rotation pins a new credential, which has a mark of its own.
+export type CredentialMark = { readonly credential: 'mark' };
+const marks = new WeakMap<Held, CredentialMark>();
+
+// credentialMark is the mark of the credential held now, or null for none.
+export function credentialMark(): CredentialMark | null {
+  const held = current();
+  if (held === null) return null;
+  let mark = marks.get(held);
+  if (mark === undefined) {
+    mark = Object.freeze({ credential: 'mark' as const });
+    marks.set(held, mark);
+  }
+  return mark;
+}
+
+// signOutIfStill signs out as signOut does, but only while the credential
+// held is the one marked: a replacement on its way (a password change) is
+// waited for first, and one that took its place answers 'replaced', with
+// nothing revoked. The check and signOut's own read of the credential happen
+// with nothing awaited between them.
+export async function signOutIfStill(expected: CredentialMark, account?: number): Promise<boolean | 'replaced'> {
+  for (;;) {
+    const held = current();
+    if (held === null) break;
+    if (marks.get(held) !== expected) return 'replaced';
+    const answer = replacing.get(held.token);
+    if (answer === undefined) break;
+    await answer;
+  }
+  return signOut(account);
+}
+
 // signOut revokes the credential this tab uses (DELETE /v1/credentials/current)
 // and then forgets it here, whatever the answer. It resolves to whether the
 // server was told: true when it revoked the credential, when the credential

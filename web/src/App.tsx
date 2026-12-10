@@ -1170,15 +1170,31 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     await leaveVoice();
     await releaseAgents();
   }, [releaseAgents]);
-  const signOut = useCallback(() => {
+  // expected is the credential a question from Your sign-ins named (issue
+  // #2706): the sign-out goes ahead only while it is still the one held, as
+  // checked after the session is released, since a password change may have
+  // replaced it meanwhile. Then nothing is revoked and the person is told.
+  // A labelled question with no mark is never answered with a revoke.
+  const signOut = useCallback((expected?: api.CredentialMark | null) => {
     if (signingOut.current) return;
     signingOut.current = true;
+    setEverywhereFailed(null);
     // The session is ended first, and waited for: the request needs the
     // credential that signing out revokes, and the revoke ends the session.
     void releaseSession()
-      .then(() => api.signOut(principalId ?? undefined))
+      .then(() =>
+        expected === undefined
+          ? api.signOut(principalId ?? undefined)
+          : expected === null
+            ? ('replaced' as const)
+            : api.signOutIfStill(expected, principalId ?? undefined),
+      )
       .then((told) => {
         signingOut.current = false;
+        if (told === 'replaced') {
+          setEverywhereFailed(signInReplaced);
+          return;
+        }
         forgetChannel();
         dispatchAuth({ type: 'signOut', notice: told ? null : 'untold' });
       });
@@ -1804,7 +1820,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             if (api.continueAsOperator()) dispatchAuth({ type: 'continue' });
             else dispatchAuth({ type: 'failed', failure: 'invalid' });
           }}
-          onSignOut={signOut}
+          onSignOut={() => {
+            signOut();
+          }}
         />
       );
     case 'signedIn':
@@ -2016,7 +2034,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           }
           {...(visit === null
             ? {
-                signIns: (endThis: (label: string) => void) => (
+                signIns: (endThis: (label: string, mark: api.CredentialMark | null) => void) => (
                   <YourSignIns
                     accountName={auth.principal.name}
                     onEndThis={endThis}
@@ -2336,6 +2354,11 @@ function administrationLine(who: WhoAmIResponseV1, channels: readonly { readonly
   if (managed.length > 0) return `You manage ${channelWords(managed)}.`;
   return 'You are a member.';
 }
+
+// signInReplaced says why ending this browser's sign-in from Your sign-ins
+// did nothing: the credential the question named was replaced after it was
+// asked (issue #2706).
+const signInReplaced = 'This sign-in was replaced after you were asked, as a password change does. Nothing was ended: open Your sign-ins and try again.';
 
 // passwordRefusal is the line shown for a refused password sign-in. Every
 // wrong name or password is the server's one answer, and the page's too.

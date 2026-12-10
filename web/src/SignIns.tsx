@@ -15,7 +15,9 @@ type SignInRow = { readonly credential: OwnCredentialV1; readonly label: string;
 
 type Loaded =
   | { readonly kind: 'loading' }
-  | { readonly kind: 'ready'; readonly rows: readonly SignInRow[] }
+  // mark: the credential this page held when the list was asked for, which
+  // the row marked current is; ending it acts only while it still is.
+  | { readonly kind: 'ready'; readonly rows: readonly SignInRow[]; readonly mark: api.CredentialMark | null }
   | { readonly kind: 'failed'; readonly line: string };
 
 // endLine says why another sign-in was not ended.
@@ -29,7 +31,7 @@ function endLine(result: { readonly failure: api.ApiFailure; readonly code?: str
 // up: a label that is empty or only an account name says nothing, so the
 // device or kind stands in for it.
 function signInLabel(signIn: OwnCredentialV1, accountNames: ReadonlySet<string>, currentLabel: string): { readonly label: string; readonly generated: boolean } {
-  const label = signIn.label.trim();
+  const label = shownAs(signIn.label);
   if (label && !accountNames.has(label)) return { label: signIn.label, generated: false };
   const device = signIn.device_name?.trim();
   if (signIn.kept === true) return { label: device ? `Kept on ${device}` : 'Kept sign-in', generated: true };
@@ -40,34 +42,54 @@ function signInLabel(signIn: OwnCredentialV1, accountNames: ReadonlySet<string>,
   return { label: signIn.current === true ? currentLabel : 'Other sign-in', generated: true };
 }
 
+// shownAs is a label as the page draws it: a run of spaces, tabs or line
+// breaks is one space, and none leads or trails. Two labels are alike when
+// these are (issue #2706).
+const shownAs = (label: string) => label.replace(/\s+/g, ' ').trim();
+
 // signInRows names each sign-in so that two rows never read alike (issue
-// #2706). A server label is shown as it is, unless another row shows the
-// same label, start minute and place. A label the page made up never reads
-// as any server label, and is numbered when it would: "Other sign-in (2)"
-// skips any number a server label already uses.
+// #2706). Server labels are named first: each as it is, unless another
+// server label reads the same with the same start minute and place, when
+// they are numbered. Then the labels the page made up, which never read as
+// any server label, given or numbered: "Other sign-in (2)" skips any number
+// a server label has. Made-up labels alike in minute and place are numbered
+// too. Labels are compared as the page draws them (shownAs).
 function signInRows(list: readonly OwnCredentialV1[], accountNames: ReadonlySet<string>, currentLabel: string): SignInRow[] {
-  const named = list.map((credential) => ({ credential, start: dateTimeOf(credential.created_at), ...signInLabel(credential, accountNames, currentLabel) }));
-  const keyOf = (label: string, row: (typeof named)[number]) => JSON.stringify([label, row.start, row.credential.current === true]);
-  const counts = new Map<string, number>();
-  for (const row of named) counts.set(keyOf(row.label, row), (counts.get(keyOf(row.label, row)) ?? 0) + 1);
-  const serverLabels = new Set(named.filter((row) => !row.generated).map((row) => row.label));
-  const numbered = (row: (typeof named)[number]) =>
-    (counts.get(keyOf(row.label, row)) ?? 0) > 1 || (row.generated && serverLabels.has(row.label));
-  const shown = new Set(named.filter((row) => !numbered(row)).map((row) => keyOf(row.label, row)));
-  const next = new Map<string, number>();
-  return named.map((row) => {
-    if (!numbered(row)) return { credential: row.credential, label: row.label, start: row.start };
-    const base = keyOf(row.label, row);
-    let n = next.get(base) ?? 1;
-    let label = `${row.label} (${String(n)})`;
-    while (serverLabels.has(label) || shown.has(keyOf(label, row))) {
-      n += 1;
-      label = `${row.label} (${String(n)})`;
+  type Named = { readonly credential: OwnCredentialV1; readonly start: string; readonly label: string; readonly generated: boolean };
+  const named: Named[] = list.map((credential) => ({ credential, start: dateTimeOf(credential.created_at), ...signInLabel(credential, accountNames, currentLabel) }));
+  const keyOf = (label: string, row: Named) => JSON.stringify([shownAs(label), row.start, row.credential.current === true]);
+  const final = new Map<Named, string>();
+  // Every label a row shows, by label, minute and place.
+  const shown = new Set<string>();
+  // Every label a server row has or shows, by label alone.
+  const server = new Set(named.filter((row) => !row.generated).map((row) => shownAs(row.label)));
+  for (const generated of [false, true]) {
+    const rows = named.filter((row) => row.generated === generated);
+    const counts = new Map<string, number>();
+    for (const row of rows) counts.set(keyOf(row.label, row), (counts.get(keyOf(row.label, row)) ?? 0) + 1);
+    const numbered = (row: Named) => (counts.get(keyOf(row.label, row)) ?? 0) > 1 || (generated && server.has(shownAs(row.label)));
+    for (const row of rows) {
+      if (numbered(row)) continue;
+      final.set(row, row.label);
+      shown.add(keyOf(row.label, row));
     }
-    next.set(base, n + 1);
-    shown.add(keyOf(label, row));
-    return { credential: row.credential, label, start: row.start };
-  });
+    const next = new Map<string, number>();
+    for (const row of rows) {
+      if (!numbered(row)) continue;
+      const base = keyOf(row.label, row);
+      let n = next.get(base) ?? 1;
+      let label = `${row.label} (${String(n)})`;
+      while (server.has(shownAs(label)) || shown.has(keyOf(label, row))) {
+        n += 1;
+        label = `${row.label} (${String(n)})`;
+      }
+      next.set(base, n + 1);
+      final.set(row, label);
+      shown.add(keyOf(label, row));
+      if (!generated) server.add(shownAs(label));
+    }
+  }
+  return named.map((row) => ({ credential: row.credential, label: final.get(row) ?? row.label, start: row.start }));
 }
 
 // Add a device (issue #714) sits in the section, for a member: addDevice is
@@ -80,7 +102,7 @@ export function YourSignIns({
   addDevice = null,
 }: {
   readonly accountName: string;
-  readonly onEndThis: (label: string) => void;
+  readonly onEndThis: (label: string, mark: api.CredentialMark | null) => void;
   readonly onUnauthorized: () => void;
   readonly addDevice?: ReactNode;
 }) {
@@ -99,8 +121,8 @@ export function YourSignIns({
   if (!accountNames.has(accountName)) setAccountNames(new Set([...accountNames, accountName]));
 
   // Keep the displayed labels and ordinals stable until the next list read.
-  const acceptList = useEffectEvent((list: readonly OwnCredentialV1[]) => {
-    setLoaded({ kind: 'ready', rows: signInRows(list, accountNames, currentLabel) });
+  const acceptList = useEffectEvent((list: readonly OwnCredentialV1[], mark: api.CredentialMark | null) => {
+    setLoaded({ kind: 'ready', rows: signInRows(list, accountNames, currentLabel), mark });
   });
 
   // A password change replaces this page's credential (issue #2706): the list
@@ -123,9 +145,10 @@ export function YourSignIns({
     if (!open) return;
     let live = true;
     setLoaded({ kind: 'loading' });
+    const mark = api.credentialMark();
     void api.listSignIns().then((result) => {
       if (!live) return;
-      if (result.ok) acceptList(result.value);
+      if (result.ok) acceptList(result.value, mark);
       else if (result.failure === 'unauthorized') onUnauthorized();
       else setLoaded({ kind: 'failed', line: result.failure === 'network' ? 'Cannot reach the server.' : 'Could not read your sign-ins.' });
     });
@@ -148,7 +171,7 @@ export function YourSignIns({
       setConfirming(null);
       if (result.ok || result.code === 'credential_not_found') {
         // Gone either way: ended now, or no longer one of the caller's.
-        setLoaded((was) => (was.kind === 'ready' ? { kind: 'ready', rows: was.rows.filter(({ credential }) => credential.id !== signInId) } : was));
+        setLoaded((was) => (was.kind === 'ready' ? { ...was, rows: was.rows.filter(({ credential }) => credential.id !== signInId) } : was));
         setLine({ text: result.ok ? `Ended the sign-in “${label}”.` : `The sign-in “${label}” had already ended.`, refused: false });
         return;
       }
@@ -237,7 +260,7 @@ export function YourSignIns({
                         setLine(null);
                         if (c.current === true) {
                           setConfirming(null);
-                          onEndThis(showLabel ? `${label} (${currentLabel})` : label);
+                          onEndThis(showLabel ? `${label} (${currentLabel})` : label, loaded.mark);
                         } else setConfirming(c.id);
                       }}
                     >
