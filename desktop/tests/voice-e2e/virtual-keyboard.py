@@ -3,7 +3,7 @@
 Usage: virtual-keyboard.py NAME CODE...
 
 It creates a kernel input device called NAME that can send only the evdev key
-codes given (97 is KEY_RIGHTCTRL, 183 is KEY_F13), and prints one JSON line
+codes given (97 is KEY_RIGHTCTRL, 119 is KEY_PAUSE), and prints one JSON line
 when it is there:
 
     {"ready": true, "node": "/dev/input/event7"}

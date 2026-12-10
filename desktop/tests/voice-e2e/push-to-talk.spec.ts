@@ -92,7 +92,7 @@ async function leave(): Promise<void> {
 }
 
 // Choose the key in the setup by pressing it in the window, as a person does.
-async function chooseKey(code: 'ControlRight' | 'F13', label: string): Promise<void> {
+async function chooseKey(code: 'ControlRight' | 'Pause', label: string): Promise<void> {
   const ask = setup().getByText(prompt, { exact: true });
   await expect(ask).toBeVisible({ timeout: 15_000 });
   await ask.press(code);
@@ -318,7 +318,7 @@ test('saving a mute key on another keyboard leaves push-to-talk working', async 
   await activateDesktopControl(voice(desktop).getByRole('button', { name: 'Voice options' }));
   await activateDesktopControl(desktop.getByRole('button', { name: 'Set up mute key' }));
   await expect(setup().getByRole('heading', { name: 'Mute key' })).toBeVisible();
-  await chooseKey('F13', 'F13');
+  await chooseKey('Pause', 'Pause');
   // Keyboard B cannot be read yet: grant it with its own shown commands.
   const grant = await shownGrant(keyboardB.byId);
   runShownCommands(grant.commands);

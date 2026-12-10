@@ -17,7 +17,9 @@ import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
 export const RIGHT_CTRL = 97;
-export const F13 = 183;
+// KEY_PAUSE: the mute key. Playwright can press Pause in the window (it has
+// no F13), and evdev.ts maps it to 119 with the label "Pause".
+export const PAUSE = 119;
 
 export const BY_ID = '/dev/input/by-id';
 const TEST_RULES = '/etc/udev/rules.d/65-conch-ptt-e2e.rules';
@@ -32,8 +34,8 @@ export interface KeyboardSpec {
   readonly codes: readonly number[];
 }
 
-export const keyboardA: KeyboardSpec = { name: 'Conch PTT e2e keyboard A', byId: 'conch-ptt-e2e-a-event-kbd', codes: [RIGHT_CTRL, F13] };
-export const keyboardB: KeyboardSpec = { name: 'Conch PTT e2e keyboard B', byId: 'conch-ptt-e2e-b-event-kbd', codes: [RIGHT_CTRL, F13] };
+export const keyboardA: KeyboardSpec = { name: 'Conch PTT e2e keyboard A', byId: 'conch-ptt-e2e-a-event-kbd', codes: [RIGHT_CTRL, PAUSE] };
+export const keyboardB: KeyboardSpec = { name: 'Conch PTT e2e keyboard B', byId: 'conch-ptt-e2e-b-event-kbd', codes: [RIGHT_CTRL, PAUSE] };
 
 function sudo(args: readonly string[], input?: string): void {
   const run = spawnSync('sudo', ['-n', ...args], { input, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'] });
