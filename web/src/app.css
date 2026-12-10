@@ -1199,6 +1199,74 @@ label {
   margin-top: 0;
 }
 
+/* A muted channel (issue #1831): a quiet crossed bell beside the name, named
+   by when the mute ends. */
+.channel-list .channel-muted {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--muted);
+}
+
+.channel-list .channel-muted .icon {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+/* A channel's notifications panel, in place under its row, as the other row
+   forms are: the level, the mute lengths, and Done. */
+.channel-list .channel-notifications {
+  flex: 1 0 100%;
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.channel-notifications fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.channel-notifications legend {
+  margin-bottom: var(--s1);
+  font-weight: 600;
+}
+
+.channel-notifications label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.channel-notifications .channel-muted-line {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
+/* The channel settings listed in Settings, each with its Clear. */
+.notification-settings .channel-overrides {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-settings .channel-overrides li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+
 .centre {
   /* On a phone with the stage open, the conversation heading is visually
      hidden and must scroll with the column. */
