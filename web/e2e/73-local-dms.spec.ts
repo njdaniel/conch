@@ -59,19 +59,23 @@ async function expectHistory(page: Page, peer: string, bodies: readonly string[]
   }
 }
 
-test('#2702 the Message button fits in both member lists at the audit sizes', async ({ meet, secrets, world }) => {
+test('#2702 the Message button fits in both member lists at the audit sizes, as tall as rows on main', async ({ meet, secrets, world }) => {
   const room = `member-dm-${Date.now().toString(36)}`;
   const name = `${room}-viewer`;
   const peer = `${room}-${'w'.repeat(60)}`;
+  // A short name, as the audit's bob: on a desktop its row is one line,
+  // Message or not, as on main, whose rows keep the same space for it.
+  const short = `s${Date.now().toString(36).slice(-3)}`;
   await ok(world, world.tokens.operator, 'POST', '/v0/channels', createChannelResponse, { name: room });
-  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [room] });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 3, landing_channels: [room] });
   secrets.push(code);
   const redeem = (person: string) =>
     ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1,
       { code, name: person, password: accountPassword } satisfies RedeemInviteRequestV2);
   const viewer = await redeem(name);
   const target = await redeem(peer);
-  secrets.push(viewer.token, target.token);
+  const brief = await redeem(short);
+  secrets.push(viewer.token, target.token, brief.token);
   const managed = await call(world, world.tokens.operator, 'PUT', `/v1/channels/${room}/members/${String(target.principal.id)}`, { manages: true });
   expect(managed.status, `making ${peer} a channel manager`).toBe(204);
 
@@ -81,14 +85,20 @@ test('#2702 the Message button fits in both member lists at the audit sizes', as
     [...phones[0], false],
   ] as const) {
     const { page } = await meet({ ...options, serviceWorkers: 'block' });
-    // Hold inbox readiness until the presence and badge positions are measured.
-    // The live stream also supplies a snapshot, so keep this on the HTTP path.
-    await page.routeWebSocket('**/v1/events/person/ws**', (ws) => ws.close());
+    // Hold inbox readiness until the presence and badge positions are measured,
+    // then fail the inbox's reads until recovered: it tries again after a
+    // while. The live stream also supplies a snapshot, so keep this on the
+    // HTTP path: the stream is held open and silent. Closing it would have it
+    // reconnect, each time with a ticket from the address bucket every page
+    // of this test shares.
+    await page.routeWebSocket('**/v1/events/person/ws**', () => undefined);
     let releaseSnapshot = (): void => undefined;
     const heldSnapshot = new Promise<void>((resolve) => { releaseSnapshot = resolve; });
+    let failing = true;
     await page.route('**/v1/dms/snapshot', async (route) => {
       await heldSnapshot;
-      await route.continue();
+      if (failing) await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ code: 'unavailable', message: 'failed for the test' }) });
+      else await route.continue();
     });
     await signIn(page, world, viewer.token, name);
     if (desktop) await drawDesktopStrip(page);
@@ -136,23 +146,49 @@ test('#2702 the Message button fits in both member lists at the audit sizes', as
     });
     await row.getByRole('button', { name: peer, exact: true }).click();
     await expect(card).toBeVisible();
+    // The short-named row's presence and badges share its name's line.
+    const shortRow = channelPeople.getByRole('listitem').filter({ has: page.getByRole('button', { name: short, exact: true }) });
+    const oneLine = () => shortRow.evaluate((element) => {
+      const name = element.querySelector(':scope > .profile-card-disclosure');
+      const details = [...element.querySelectorAll(':scope > .member-details > *')];
+      if (name === null || details.length === 0) throw new Error('the short-named row has no name or details');
+      const { top, bottom } = name.getBoundingClientRect();
+      return details.every((item) => {
+        const box = item.getBoundingClientRect();
+        return box.top < bottom && box.bottom > top;
+      });
+    });
     const before = await detailPositions();
     const verticalBefore = await vertical();
     expect(verticalBefore.card, `${size}: the profile card is open`).not.toBeNull();
+    if (!('isMobile' in options)) expect(await oneLine(), `${size}: a short-named row is one line while the inbox loads`).toBe(true);
+    const failed = page.waitForResponse((response) => response.url().includes('/v1/dms/snapshot') && response.status() === 503);
     releaseSnapshot();
-    await expect(row.getByRole('button', { name: `Message ${peer}`, exact: true }).first()).toBeVisible();
+    await failed;
+    await expect(message).toHaveCount(0);
+    expect(await vertical(), `${size}: rows, presence, badges and the open card keep their place when the inbox read fails`).toEqual(verticalBefore);
+    failing = false;
+    // The inbox tries again after five seconds.
+    await expect(row.getByRole('button', { name: `Message ${peer}`, exact: true }).first()).toBeVisible({ timeout: 15_000 });
     await expect(communityPeople.getByRole('button', { name: `Message ${peer}`, exact: true })).toBeVisible();
     expect(await vertical(), `${size}: rows, presence, badges and the open card keep their place when the inbox is ready`).toEqual(verticalBefore);
     await card.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(card).toHaveCount(0);
     for (const list of [channelPeople, communityPeople]) {
       const button = list.getByRole('button', { name: `Message ${peer}`, exact: true });
-      await expect(button).toHaveText('Message');
+      await expect(button).toHaveAttribute('title', `Message ${peer}`);
       await button.scrollIntoViewIfNeeded();
-      await expect(button).toBeInViewport({ ratio: 1 });
+      // Within a pixel's fraction: a scrolled panel can leave one.
+      await expect(button).toBeInViewport({ ratio: 0.99 });
       await button.click({ trial: true });
     }
     expect(await detailPositions(), `${size}: presence and badges keep their position within the row`).toEqual(before);
+    if (!('isMobile' in options)) expect(await oneLine(), `${size}: a short-named row is still one line with Message`).toBe(true);
+    // Message's fixed width holds its icon in either font.
+    for (const button of await channelPeople.getByRole('button', { name: /^Message / }).all()) {
+      const clipped = await button.evaluate((element) => element.scrollWidth - element.clientWidth);
+      expect(clipped, `${size}: the Message icon fits its button`).toBeLessThanOrEqual(0);
+    }
     if ('isMobile' in options) {
       const profile = row.getByRole('button', { name: peer, exact: true });
       const menu = row.getByRole('button', { name: `Actions for ${peer}`, exact: true });
@@ -179,6 +215,7 @@ test('#2702 the Message button fits in both member lists at the audit sizes', as
       .evaluate((element) => element.scrollWidth - element.clientWidth);
     expect(panelOverflow, `${size}: the members panel fits without horizontal scrolling`).toBeLessThanOrEqual(0);
     await expectFits(page, `${size} with the members panel open`);
+    await page.close();
   }
 });
 

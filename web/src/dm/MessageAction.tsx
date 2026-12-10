@@ -1,5 +1,6 @@
 import { useContext, useState } from 'react';
 import { useBlocksContext } from '../blocks';
+import { Glyph } from '../Icons';
 import type { IdentityInput } from '../identityMarks';
 import { DmOpened, useDm } from './DmContext';
 import { cannotMessage } from './model';
@@ -18,17 +19,23 @@ export function canMessage(person: IdentityInput | undefined, id: number, viewer
 // DMs are on, and the viewer hasn't blocked the peer.
 //
 // reserve keeps the button's place, unseen and out of reach, while the inbox
-// loads: in a member list the button's arrival then moves nothing, neither
-// the row's presence and badges nor the rows under it nor a profile card
-// open beside it (issue #2702). An inbox that fails or finds DMs off gives
-// the place up.
-export function MessageAction({ id, name, person, viewer, onOpened, reserve = false }: {
+// loads, and while it retries after a failure: in a member list the button's
+// arrival then moves nothing, neither the row's presence and badges nor the
+// rows under it nor a profile card open beside it (issue #2702). An inbox
+// that finds DMs off, or that stops for good (refused, revoked), gives the
+// place up.
+//
+// compact is the member lists' form (issue #2702): an icon the width of a
+// row's ⋯ button, named and with a tooltip "Message <name>", so a row is as
+// tall with it as without it. A profile card has room for the word.
+export function MessageAction({ id, name, person, viewer, onOpened, reserve = false, compact = false }: {
   readonly id: number;
   readonly name: string;
   readonly person: IdentityInput | undefined;
   readonly viewer?: number | undefined;
   readonly onOpened?: () => HTMLElement | null;
   readonly reserve?: boolean;
+  readonly compact?: boolean;
 }) {
   const dm = useDm();
   const { blocked } = useBlocksContext();
@@ -38,11 +45,11 @@ export function MessageAction({ id, name, person, viewer, onOpened, reserve = fa
   if (dm === null || blocked.has(id) || !canMessage(person, id, viewer ?? dm.me)) return null;
   const { state } = dm.inbox;
   if (state.status !== 'ready' || !state.enabled) {
-    if (!reserve || state.status !== 'loading') return null;
+    if (!reserve || (state.status !== 'loading' && state.status !== 'failed')) return null;
     return (
       <span className="dm-message-action dm-message-held" aria-hidden="true" inert>
-        <button type="button" tabIndex={-1}>
-          Message
+        <button type="button" className={compact ? 'icon-button' : undefined} tabIndex={-1}>
+          {compact ? <Glyph name="chat" /> : 'Message'}
         </button>
       </span>
     );
@@ -75,10 +82,10 @@ export function MessageAction({ id, name, person, viewer, onOpened, reserve = fa
   }
   return (
     <span className="dm-message-action">
-      <button type="button" aria-label={`Message ${name}`} aria-disabled={busy} onClick={(event) => {
+      <button type="button" className={compact ? 'icon-button' : undefined} aria-label={`Message ${name}`} title={compact ? `Message ${name}` : undefined} aria-disabled={busy} onClick={(event) => {
         if (!busy) void start(event.currentTarget);
       }}>
-        Message
+        {compact ? <Glyph name="chat" /> : 'Message'}
       </button>
       {problem === '' ? null : <span role="alert" className="hint">{problem}</span>}
     </span>
