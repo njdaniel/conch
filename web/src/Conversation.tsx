@@ -507,12 +507,18 @@ function viewTop(scroller: HTMLElement): number {
 
 // The first part of a thread that reaches into its scroller's view, and how
 // far below the view's top it starts. The header is left out: on a phone it
-// sticks to the top.
+// sticks to the top. A reply whose name line is cut off counts as read from
+// its start: the browser keeps the text in place as a window is resized, so
+// a name line that wraps at the new width would otherwise end up hidden
+// (seen with the wider DejaVu Sans; #2743).
 function threadInView(pane: HTMLElement, scroller: HTMLElement): { readonly part: HTMLElement; readonly offset: number } | null {
   const top = viewTop(scroller);
   for (const part of Array.from(pane.querySelectorAll<HTMLElement>(':scope > .messages > li, :scope > :not(.thread-head, .messages)'))) {
     const box = part.getBoundingClientRect();
-    if (box.bottom > top) return { part, offset: box.top - top };
+    // Less than a pixel of a part is not in view.
+    if (box.bottom <= top + 1) continue;
+    const name = box.top < top ? part.querySelector<HTMLElement>('.msg-head') : null;
+    return { part, offset: name !== null && name.getBoundingClientRect().bottom > top ? 0 : box.top - top };
   }
   return null;
 }

@@ -1727,7 +1727,9 @@ test('P2168 a private channel at the end of a long list adds no stray scroll', a
 
 // Issue #2685: a long thread opens at its header, where the root and first
 // reply can be read. Focusing the composer at the end would hide them.
-test('P2685 a thread opens at its start and keeps Close in reach on a phone', async ({ meet, secrets, world }) => {
+// In the page's own font and in DejaVu Sans, which CI has and which sets
+// wider than a developer's Noto Sans (the merge-queue failures of #2743).
+for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread opens at its start and keeps Close in reach on a phone${font === undefined ? '' : ` in ${font}`}`, async ({ meet, secrets, world }) => {
   const tag = `p2685-${Date.now().toString(36)}`;
   await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
   const me = await member(world, tag, `${tag}-reader`);
@@ -1746,6 +1748,14 @@ test('P2685 a thread opens at its start and keeps Close in reach on a phone', as
     [...phoneSizes[2], 'phone'],
   ] as const) {
     const { page } = await meet(options);
+    if (font !== undefined) {
+      // Through a constructed stylesheet, which style-src 'self' allows.
+      await page.addInitScript((f) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(`html:root { --font: '${f}', sans-serif; }`);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      }, font);
+    }
     await signIn(page, world, me.token, me.name);
     if (layout === 'desktop strip') await drawDesktopStrip(page);
     await openChannel(page, tag);
@@ -1798,7 +1808,7 @@ test('P2685 a thread opens at its start and keeps Close in reach on a phone', as
         const top = head === null ? el.getBoundingClientRect().top + el.clientTop : head.getBoundingClientRect().bottom;
         for (const row of Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li'))) {
           const box = row.getBoundingClientRect();
-          if (box.bottom > top) return { id: row.dataset.messageId ?? '?', offset: box.top - top };
+          if (box.bottom > top + 1) return { id: row.dataset.messageId ?? '?', offset: box.top - top };
         }
         return null;
       });
