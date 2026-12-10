@@ -22,11 +22,12 @@
 // docs/design/linux-desktop.md "Running the Linux voice regression tests" says
 // why a uinput key cannot reach XWayland here.
 //
-// It changes the machine it runs on, so it runs only in CI, or on a throwaway
-// VM with CONCH_PTT_E2E_THROWAWAY_MACHINE=1 (keyboard.ts OPT_IN). It needs
+// It changes the machine it runs on, so it runs only on a GitHub Actions
+// runner (GITHUB_ACTIONS=true), or on a throwaway VM with
+// CONCH_PTT_E2E_THROWAWAY_MACHINE=1 (keyboard.ts OPT_IN). It needs
 // write access to /dev/uinput and `sudo -n` (for the udev rules and the
-// by-hand grant): CI has both. Elsewhere it is skipped and says why; in CI it
-// fails.
+// by-hand grant): the runner has both. Elsewhere it is skipped and says why;
+// on the runner it fails.
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -48,7 +49,9 @@ const ready = /^mic on · hold .+ to talk$/u;
 const prompt = 'Press the key you want to bind, or press Mouse 4. Escape closes setup.';
 
 const why = cannotRun();
-test.skip(why !== null && process.env['CI'] === undefined, `cannot run here: ${why ?? ''}`);
+// On a GitHub Actions runner a machine that cannot run it fails; anywhere
+// else it is skipped, and says why.
+test.skip(why !== null && process.env['GITHUB_ACTIONS'] !== 'true', `cannot run here: ${why ?? ''}`);
 test.describe.configure({ mode: 'serial' });
 
 type World = Awaited<ReturnType<typeof startServer>>;
@@ -228,7 +231,7 @@ test.afterAll(async ({}, info) => {
   await attempt(async () => { if (app !== undefined) await stopSharer(app, info, cdp); });
   await attempt(() => { microphone?.stop(); });
   await attempt(async () => { for (const keyboard of keyboards) await keyboard.stop(); keyboards = []; });
-  await attempt(() => { if (why === null) restore([keyboardA, keyboardB]); });
+  await attempt(() => { if (why === null) restore(); });
   await attempt(async () => { await worldA?.stop(); });
   await attempt(async () => { await worldB?.stop(); });
   await attempt(() => { if (userData !== undefined) rmSync(userData, { recursive: true, force: true }); });
