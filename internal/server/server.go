@@ -297,6 +297,10 @@ type Server struct {
 	// own membership and right checks and the deciding transaction, so a test
 	// can land a revoke in that gap (issue #453). Nil in conchd.
 	beforeDecide func()
+	// afterPermissionsCommit, when a test sets it, runs after a write of
+	// the permissions document committed and before it is answered, so a
+	// test can cancel the request there. Nil in conchd.
+	afterPermissionsCommit func()
 	// inviteLimits is the invite routes' rate limits (invite_limits.go), in
 	// memory only; its clock is now. Tests replace it with setInviteLimits
 	// before serving.

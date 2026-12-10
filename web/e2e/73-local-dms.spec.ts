@@ -5,10 +5,10 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { closeSync, mkdtempSync, openSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { createChannelResponse, redeemInviteResponseV1, type CreateChannelRequest, type RedeemInviteRequestV2 } from '../src/schema/generated';
+import { createChannelResponse, listChannelsResponse, redeemInviteResponseV1, whoAmIResponseV1, type CreateChannelRequest, type ListChannelsResponse, type RedeemInviteRequestV2 } from '../src/schema/generated';
 import { makeMemberLink } from './api';
-import { accountPassword, channelButton, expect, signInWithPassword, statusLine, test } from './fixtures';
-import { ok, repoRoot, safePath } from './world';
+import { accountPassword, channelButton, drawDesktopStrip, expect, expectFits, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
+import { call, ok, repoRoot, safePath } from './world';
 
 const dmInbox = (page: Page) => page.getByRole('navigation', { name: 'Direct messages' });
 const dmRow = (page: Page, peer: string) => dmInbox(page).getByRole('button', { name: new RegExp(`^${peer}\\b`) });
@@ -58,6 +58,94 @@ async function expectHistory(page: Page, peer: string, bodies: readonly string[]
     await expect(log.getByRole('listitem').nth(index).getByText(body, { exact: true })).toBeVisible();
   }
 }
+
+async function expectComposerLayout(page: Page, peer: string, phone = false): Promise<void> {
+  const text = transcript(page, peer).getByRole('textbox', { name: `Message to ${peer}` });
+  const box = text.locator('..');
+  // The textarea is transparent. Its immediate wrapper supplies the border and focus ring.
+  await expect(box).toHaveCSS('border-top-style', 'solid');
+  await expect(text).toHaveAttribute('placeholder', /\S/);
+  await expect(text).toBeInViewport({ ratio: 1 });
+  await expect(box.locator('input[type="file"]')).toHaveCSS('display', 'none');
+
+  const attach = box.getByRole('button', { name: 'Attach', exact: true });
+  const send = box.getByRole('button', { name: 'Send', exact: true });
+  await expect(attach).toHaveCSS('border-top-style', 'solid');
+  await expect(attach).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  const [textRect, attachRect, sendRect] = await Promise.all([text.boundingBox(), attach.boundingBox(), send.boundingBox()]);
+  if (textRect === null || attachRect === null || sendRect === null) throw new Error('DM composer controls have no visible bounds');
+  expect(textRect.x + textRect.width).toBeLessThanOrEqual(attachRect.x);
+  expect(attachRect.x + attachRect.width).toBeLessThanOrEqual(sendRect.x);
+  expect(Math.abs(attachRect.y - sendRect.y)).toBeLessThan(1);
+  if (phone) {
+    expect(textRect.height).toBeGreaterThanOrEqual(44);
+    for (const rect of [attachRect, sendRect]) {
+      expect(rect.height).toBeGreaterThanOrEqual(44);
+      expect(rect.width).toBeGreaterThanOrEqual(44);
+    }
+  }
+
+  await text.focus();
+  await expect(box).toHaveCSS('outline-style', 'solid');
+  await expect(box).toHaveCSS('outline-width', '2px');
+}
+
+test('#2687 the desktop layout keeps the reason visible when the DM inbox cannot load', async ({ meet, secrets, world }) => {
+  const name = `dm-desktop-${Date.now().toString(36)}`;
+  const { code } = await makeMemberLink(world, world.tokens.operator);
+  secrets.push(code);
+  const { token } = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1,
+    { code, name, password: accountPassword } satisfies RedeemInviteRequestV2);
+  secrets.push(token);
+  const { page } = await meet({ viewport: { width: 1215, height: 900 }, serviceWorkers: 'block' });
+  // The live stream also supplies a snapshot. Keep this case on the HTTP path.
+  await page.routeWebSocket('**/v1/events/person/ws**', (ws) => ws.close());
+  await page.route('**/v1/dms/snapshot', (route) => route.fulfill({ status: 404, body: '404 page not found' }));
+  await signIn(page, world, token, name);
+  await drawDesktopStrip(page);
+
+  const notice = dmInbox(page).getByRole('status');
+  await expect(notice).toHaveText('Direct messages are unavailable here. This server does not support direct messages.');
+  await notice.scrollIntoViewIfNeeded();
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await expectFits(page, 'desktop layout with an unavailable DM inbox');
+});
+
+test('#2687 a crowded phone sidebar keeps the DM access notice and Groups reachable', async ({ meet, world }) => {
+  // Like the original Carol capture, this fixture uses an operator-made credential.
+  const token = world.tokens.browser;
+  const principal = await ok(world, token, 'GET', '/v1/whoami', whoAmIResponseV1);
+  expect(principal.capabilities?.dm).toBeUndefined();
+  expect(await call(world, token, 'GET', '/v1/dms/snapshot')).toMatchObject({
+    status: 403,
+    body: {
+      code: 'own_sign_in_required',
+      message: 'this action requires your own sign-in. Sign in with your password or a device link you made, then try again',
+    },
+  });
+  const { channels } = await ok(world, token, 'GET', '/v1/channels', listChannelsResponse);
+  const extra = Array.from({ length: 30 }, (_, index) => ({
+    id: 10_000 + index, name: `more-channels-${String(index)}`, created_at: '2026-12-09T00:00:00Z',
+  }));
+  const { page } = await meet({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, serviceWorkers: 'block' });
+  await page.route('**/v1/channels', (route) => route.fulfill({ json: { channels: [...channels, ...extra] } satisfies ListChannelsResponse }));
+  await signIn(page, world, token, principal.name);
+  await showView(page, 'Channels');
+
+  await expect(channelButton(page, 'more-channels-29')).toBeVisible();
+  const notice = dmInbox(page).getByRole('status');
+  await expect(notice).toHaveText('Direct messages are unavailable here. The server did not grant DM access to this sign-in.');
+  await notice.scrollIntoViewIfNeeded();
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  const groups = page.getByRole('button', { name: 'Edit groups' });
+  await groups.tap();
+  await expect(groups).toHaveAttribute('aria-expanded', 'true');
+  const groupName = page.getByLabel('New group name');
+  await groupName.scrollIntoViewIfNeeded();
+  await expect(groupName).toBeInViewport({ ratio: 1 });
+  await expectFits(page, 'phone Channels view with an unavailable DM inbox');
+});
 
 test('#2035 local DMs recover unread and history after going offline, reload and conchd restart', async ({ meet, secrets, world }) => {
   test.setTimeout(120_000);
@@ -140,6 +228,9 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     // when Alice sends. His Message action opens the same conversation.
     await messageFromMembers(alice.page, bobName);
     await expect(transcript(alice.page, bobName).getByText(`No messages yet. Say hello to ${bobName}.`)).toBeVisible();
+    await test.step('P2686 the empty desktop DM has a visible composer', async () => {
+      await expectComposerLayout(alice.page, bobName);
+    });
     await expect(dmRow(bob.page, aliceName)).toHaveCount(0);
     const first = 'Hello from Alice';
     const reply = 'Hello from Bob';
@@ -153,6 +244,9 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await sendDM(bob.page, aliceName, reply);
     await alice.page.bringToFront();
     await expectHistory(alice.page, bobName, [first, reply], dmLiveTimeout);
+    await test.step('P2686 the populated desktop DM keeps its composer visible', async () => {
+      await expectComposerLayout(alice.page, bobName);
+    });
     // Bob's open transcript takes Alice's next message as it arrives too.
     await bob.page.bringToFront();
     const live = 'Alice while Bob has the conversation open';
@@ -199,6 +293,11 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await dmRow(bob.page, aliceName).click();
     await expectHistory(bob.page, aliceName, [...beforeRestart, last]);
     await expectUnread(bob.page, aliceName, 0);
+    await test.step('P2686 the populated DM has visible 44 px targets at phone width', async () => {
+      await bob.page.setViewportSize({ width: 390, height: 844 });
+      await showView(bob.page, 'Chat');
+      await expectComposerLayout(bob.page, aliceName, true);
+    });
   } finally {
     child?.kill('SIGKILL');
   }
