@@ -4,7 +4,7 @@
 // or closing a conversation changes the middle of the page and never the
 // voice destination (the voice strip is mounted beside it, untouched).
 import { createContext, useContext, useMemo, useSyncExternalStore, type ReactNode } from 'react';
-import { createDmSession, type DmApi } from './api';
+import { createDmSession, type DmAccessRefusal, type DmApi } from './api';
 import { pendingSends, type PendingSends } from './model';
 import { useDmInbox, type Inbox } from './useDmInbox';
 
@@ -22,25 +22,29 @@ export interface DmValue {
   readonly sendsFor: (conversation: number) => PendingSends;
 }
 
-export const DmContext = createContext<DmValue | null>(null);
+export type DmUnavailable = DmAccessRefusal | 'capability_missing';
+
+export const DmContext = createContext<DmValue | DmUnavailable | null>(null);
 export const DmOpened = createContext<((opener: HTMLElement) => void) | null>(null);
 
-// A signed-in page supplies the scope and its API. A surface outside that
-// provider has no DM actions.
-export const useDm = (): DmValue | null => useContext(DmContext);
+// Only the inbox reads the reason directly. DM actions require an active API.
+export function useDm(): DmValue | null {
+  const dm = useContext(DmContext);
+  return typeof dm === 'string' ? null : dm;
+}
 
 export function DmProvider({ scope, me, api, children }: { readonly scope: string; readonly me: number; readonly api?: DmApi; readonly children: ReactNode }) {
-  const { dm } = useDmValue(true, scope, me, api);
-  return <DmContext.Provider value={dm}>{children}</DmContext.Provider>;
+  const { dmAccess } = useDmValue(true, scope, me, api);
+  return <DmContext.Provider value={dmAccess}>{children}</DmContext.Provider>;
 }
 
 const noSubscription = () => () => undefined;
-const notDenied = () => false;
+const noRefusal = () => null;
 
 export function useDmValue(allowed: boolean, scope: string, me: number, source?: DmApi) {
   const session = useMemo(() => allowed && source === undefined ? createDmSession() : null, [allowed, source, scope]);
-  const denied = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.denied ?? notDenied);
-  const api = allowed && !denied ? session?.api ?? source ?? null : null;
+  const refusal = useSyncExternalStore(session?.subscribe ?? noSubscription, session?.refusal ?? noRefusal);
+  const api = allowed && refusal === null ? session?.api ?? source ?? null : null;
   const inbox = useDmInbox(api, scope);
   // Drafts are per conversation (kind and id, never an id alone) and live as
   // long as the scope: an account or server change drops them.
@@ -65,5 +69,6 @@ export function useDmValue(allowed: boolean, scope: string, me: number, source?:
     };
   }, [scope]);
   const dm: DmValue | null = api === null ? null : { api, scope, me, inbox, drafts, sendsFor };
-  return { dm, selectDm: inbox.select };
+  const dmAccess: DmValue | DmUnavailable = dm ?? refusal ?? 'capability_missing';
+  return { dm, dmAccess, selectDm: inbox.select };
 }
