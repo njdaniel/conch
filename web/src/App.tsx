@@ -372,6 +372,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const [messageLink, setMessageLink] = useState(() => messageFromHash(window.location.hash));
   const [linkNotice, setLinkNotice] = useState('');
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  // Counts requests to show a message, so asking for the one already
+  // highlighted goes to it again (issue #2685).
+  const [highlightRequest, setHighlightRequest] = useState(0);
+  const highlight = useCallback((id: number) => {
+    setHighlightedId(id);
+    setHighlightRequest((n) => n + 1);
+  }, []);
   // The hash names the open channel, so back, forward and a pasted link work.
   // A hash that names a channel this person cannot open is corrected to the one
   // shown, in place (F26). Message links use the same unavailable notice
@@ -899,7 +906,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
 
   // Go to message: run detail closes, and once the conversation is on screen
-  // again it scrolls to the message the run answers and puts focus on it. A
+  // again it shows the message the run answers, with focus on it. A
   // message older than the history held is said so, since there is nothing to
   // scroll to.
   const [scrollTo, setScrollTo] = useState<number | null>(null);
@@ -920,11 +927,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   useEffect(() => {
     if (scrollTo === null || detailOpen || searchOpen) return;
     setScrollTo(null);
-    const el = document.querySelector<HTMLElement>(`.conversation-body [data-message-id="${String(scrollTo)}"]`);
-    if (el === null) return;
-    el.scrollIntoView({ block: 'center' });
-    el.focus({ preventScroll: true });
-  }, [scrollTo, detailOpen, searchOpen]);
+    // As a message link does, so the conversation decides where the message
+    // is shown: a reply opens its thread, and on a phone a feed message closes
+    // the thread view that covers it (issue #2685).
+    highlight(scrollTo);
+  }, [scrollTo, detailOpen, searchOpen, highlight]);
 
   // Only viewer-filtered history is examined. Missing, removed and inaccessible
   // targets share one notice, including when the held-history budget runs out.
@@ -942,7 +949,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (target !== undefined && target.removed !== true) {
       setSearchOpen(false);
       closeRun('');
-      setHighlightedId(target.id);
+      highlight(target.id);
       setMessageLink(null);
     } else if (target === undefined && held.history === 'ready' && held.older !== 'error' && canLoadOlder(held) && oldestId(held) > messageLink.id) {
       live.loadOlder();
@@ -950,12 +957,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       setLinkNotice("This message isn't available");
       setMessageLink(null);
     }
-  }, [signedIn, messageLink, selected, channels, chat, live.loadOlder, closeRun]);
+  }, [signedIn, messageLink, selected, channels, chat, live.loadOlder, closeRun, highlight]);
   useEffect(() => {
     if (highlightedId === null) return;
     const timer = window.setTimeout(() => { setHighlightedId(null); }, 4000);
     return () => { window.clearTimeout(timer); };
-  }, [highlightedId]);
+  }, [highlightedId, highlightRequest]);
 
   const principalId = principal?.id ?? null;
   const [appearance, setAppearance] = useState<AppearancePreferences>(defaultAppearance);
@@ -2266,6 +2273,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 <div className="conversation-body" hidden={agents.state.detail !== null || searchOpen}>
               <Conversation
                 highlightedId={highlightedId}
+                highlightRequest={highlightRequest}
                 key={channelId}
                 openingMark={openingMark}
                 density={appearance.density}
