@@ -3075,14 +3075,9 @@ label {
   text-decoration-thickness: 2px;
 }
 
-/* Where Join voice and Watch only go. A long channel name ends in an
-   ellipsis rather than widening the strip. */
+/* Let long channel names wrap inside the buttons. */
 .voice-controls .dest {
-  min-width: 0;
-  max-width: 16rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .voice-sub {
@@ -3336,6 +3331,14 @@ label {
   gap: var(--s2);
   max-width: 100%;
   margin-left: auto;
+}
+
+.voice-watch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
 }
 
 /* Share screen with its quality menu beside it (issue #1659): one control to
@@ -5929,6 +5932,17 @@ button.link {
     min-width: 0;
   }
 
+  /* Keep the two buttons level, with the hint in Watch only's column. */
+  .lobby.phone.view-voice .voice-controls:has(> .voice-watch) {
+    align-items: flex-start;
+  }
+
+  .lobby.phone.view-voice .voice-watch {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 calc(50% - var(--s2));
+  }
+
   /* The round "i" stays a small button beside the others, not a half-width
      cell of its own. */
   .lobby.phone.view-voice .voice-controls button.voice-help-button {
@@ -7274,6 +7288,153 @@ button.link {
 .admin-approvals {
   display: grid;
   gap: var(--s2);
+}
+
+/* An approval card (issue #2688): the facts as a list, the decision below,
+   and once decided the server's record in place of the controls. The border
+   says the state with the words beside it, never alone. */
+.approval-request .approval-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  align-items: flex-start;
+}
+
+/* The server's state leads the card, above the requester's title and
+   stronger than it: the title is their words, the state is the record. */
+.approval-request .approval-status {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.approval-request.approval-approved .approval-status {
+  color: var(--accent);
+}
+
+.approval-request.approval-rejected .approval-status,
+.approval-request.approval-expired .approval-status {
+  color: var(--danger);
+}
+
+.approval-request .approval-title {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* The requester's title, the options row and each option's label are capped
+   at a few lines (the whole text is in the title attribute), so one long
+   label cannot push the other buttons far down. */
+.approval-request .approval-title,
+.approval-request .approval-options,
+.approval-request .approval-option-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.approval-request .approval-option-label {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.approval-request .actions button {
+  max-width: 100%;
+}
+
+.approval-request dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.15rem var(--s2);
+  margin: var(--s1) 0 0;
+}
+
+.approval-request dt {
+  color: var(--muted);
+}
+
+.approval-request dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.approval-request pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The requester's text is capped, so a long one cannot push the card's
+   state and controls off the screen; "Scroll for more" shows below it while
+   more is hidden. */
+.approval-request .approval-capped {
+  max-height: 10rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.approval-request .approval-body {
+  white-space: pre-wrap;
+}
+
+.approval-request .approval-more {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.approval-request.approval-approved {
+  border-left-color: var(--accent);
+}
+
+.approval-request.approval-rejected,
+.approval-request.approval-expired {
+  border-left-color: var(--danger);
+}
+
+.approval-resolution {
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.approval-decide {
+  display: grid;
+  gap: var(--s1);
+  margin-top: var(--s1);
+}
+
+.approval-decide textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.approval-request .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+@media (max-width: 600px) {
+  .approval-request dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .approval-request dd {
+    margin-bottom: var(--s1);
+  }
+
+  .approval-request .actions button {
+    min-height: 44px;
+  }
 }
 
 /* The commands that install a talk-key rule (issue #2632): one per line,
