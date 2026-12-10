@@ -1,0 +1,21 @@
+{
+  "channels": [
+    {
+      "channel_id": 7,
+      "level": "mentions",
+      "muted": true,
+      "muted_until": "2026-12-09T13:00:00.000Z"
+    },
+    {
+      "channel_id": 9,
+      "level": "default",
+      "muted": true
+    },
+    {
+      "channel_id": 15,
+      "level": "all",
+      "muted": false
+    }
+  ],
+  "limit": 1000
+}

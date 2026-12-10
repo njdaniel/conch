@@ -97,6 +97,8 @@ const paths = {
   bell: <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />,
   fullscreen: <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />,
   options: <path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5v4M8 15v4" />,
+  // A crossed bell: a muted channel (issue #1831).
+  bellOff: <path d="M8.7 3.7A6 6 0 0 1 18 9c0 3 .6 5 1.3 6.3M6.3 6.3A6 6 0 0 0 6 9c0 5-2 7-2 7h12M10.3 20a2 2 0 0 0 3.4 0M3 3l18 18" />,
   lock: (
     <>
       <rect x="5" y="11" width="14" height="10" rx="2" />
