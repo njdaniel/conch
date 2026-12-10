@@ -111,6 +111,9 @@ type adminCommand struct {
 	required []string
 	bind     func(fs *flag.FlagSet, o *adminOpts)
 	run      func(ctx context.Context, r *adminRun) error
+	// help, when set, is what --help prints after the usage line, on
+	// standard output, in place of the usage error.
+	help string
 }
 
 // adminCommands is the whole of `conch admin`, in the order the usage line
@@ -245,6 +248,9 @@ var adminCommands = []adminCommand{
 		bind: bindPermissionsSet, run: adminPermissionsSet},
 	{group: "permissions", verb: "preset", args: []string{"personal|group"}, flags: "[--yes] ",
 		bind: bindYes, run: adminPermissionsPreset},
+	// The owner's one-time setup choice (Permissions V2 B1b, issue #2675).
+	{group: "permissions", verb: "setup", args: []string{"open|restricted"}, flags: "[--yes] ",
+		bind: bindYes, run: adminPermissionsSetup, help: permissionsSetupHelp()},
 	{group: "directory", verb: "members", flags: "[--preview-as <member>] ", bind: bindPreviewAs, run: adminDirectoryMembers},
 	{group: "reaction", verb: "remove", args: []string{"channel", "message-id", "principal-id", "emoji"}, idAt: 3, optionalArgs: 1, flags: "[--yes] ",
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
@@ -325,6 +331,10 @@ func runAdminCommand(ctx context.Context, c adminCommand, args []string, stdin i
 	var pos []string
 	for {
 		if err := fs.Parse(args); err != nil {
+			if errors.Is(err, flag.ErrHelp) && c.help != "" {
+				_, werr := fmt.Fprintf(stdout, "usage: %s\n\n%s", c.usage(), c.help)
+				return werr
+			}
 			return usageErr("%v", err)
 		}
 		if fs.NArg() == 0 {

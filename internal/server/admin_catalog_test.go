@@ -79,6 +79,7 @@ func TestAdminCatalogMatchesRouteTable(t *testing.T) {
 		"POST /v1/approvals/{id}/decisions",
 		"POST /v1/admin/actions",
 		"POST /v1/admin/actions/{approval_id}/run",
+		"PUT /v1/permissions/setup",
 	} {
 		if _, ok := f.srv.routeByPattern[p]; !ok {
 			t.Errorf("excluded route %q is no longer in the table: update the list", p)

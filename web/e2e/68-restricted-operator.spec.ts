@@ -167,7 +167,7 @@ test('R1669 an operator with manage_channels off is offered no rename, archive, 
     // Set topic, Make private, Make default channel or Archive channel….
     const row = nav(page).locator('li').filter({ has: page.getByRole('button', { name: open, exact: true }) });
     await expect(row).toBeVisible();
-    await expect(await menuOf(row, open)).toHaveText(['Invite people', 'Leave channel', 'Favorite']);
+    await expect(await menuOf(row, open)).toHaveText(['Invite people', 'Leave channel', 'Notifications…', 'Favorite']);
     await page.keyboard.press('Escape');
     // The private channel it is not in is not listed; New channel and Browse channels remain.
     // Not an exact list: a new person may join default channels, and an
@@ -260,7 +260,7 @@ test('R1669 an operator with manage_members off is offered no removal, disabling
     // The channel's own moderation is manage_channels's, and stays: the
     // channel member panel still offers the four channel-level actions.
     const row = nav(page).locator('li').filter({ has: page.getByRole('button', { name: open, exact: true }) });
-    await expect(await menuOf(row, open)).toHaveText(['Invite people', 'Rename channel…', 'Set topic', 'Leave channel', 'Restrict posting…', 'Make private', 'Make default channel', 'Archive channel…', 'Favorite']);
+    await expect(await menuOf(row, open)).toHaveText(['Invite people', 'Rename channel…', 'Set topic', 'Leave channel', 'Restrict posting…', 'Make private', 'Make default channel', 'Archive channel…', 'Notifications…', 'Favorite']);
     await page.keyboard.press('Escape');
     await row.getByRole('button', { name: open, exact: true }).click();
     const panel = page.getByRole('region', { name: 'Members list' });
