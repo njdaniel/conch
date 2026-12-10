@@ -1511,6 +1511,8 @@ label {
 
 .signins-panel p {
   margin: var(--s1) 0;
+  /* "Ended the sign-in …" quotes a label, which may be one long word. */
+  overflow-wrap: anywhere;
 }
 
 .signin-list {
@@ -1532,6 +1534,7 @@ label {
 /* The question a sign-out asks before it revokes anything (issue #493). */
 .signout-confirm p {
   margin: 0 0 var(--s2);
+  overflow-wrap: anywhere;
 }
 
 /* Settings → Password, Add a device, and Joining (issue #714):

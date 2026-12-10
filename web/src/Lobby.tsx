@@ -5,6 +5,8 @@ import { ChannelNav } from './ChannelNav';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { useArrangement } from './useArrangement';
+import { onCredentialReplacing, type CredentialMark } from './api';
+import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { SettingsChange } from './ChannelSettingsAsk';
 import { channelVoiceBusy, leaveVoiceForCall } from './voice/useVoice';
 import type { InVoice } from './voice/useOccupancy';
@@ -62,10 +64,17 @@ function useWide(): boolean {
 // a password signs in again with it (issue #713).
 export const signOutWarning = 'To come back into this account, you will need a new link from an operator.';
 export const passwordSignOutWarning = 'To come back into this account, sign in again with your name and password.';
-function signOutQuestion(which: 'here' | 'everywhere', passwordSet: boolean, desktop: boolean): string {
+// A question with a label names one credential, by its mark (issue #2706).
+type SignOutConfirmation =
+  | { readonly kind: 'here'; readonly label?: string; readonly mark?: CredentialMark | null }
+  | { readonly kind: 'everywhere' };
+
+function signOutQuestion(confirmation: SignOutConfirmation, passwordSet: boolean, desktop: boolean): string {
   const warning = passwordSet ? passwordSignOutWarning : signOutWarning;
   const place = desktop ? 'this app' : 'this browser';
-  return which === 'here' ? `Sign out of ${place}? ${warning}` : `Sign out on every device, ${place} included? ${warning}`;
+  if (confirmation.kind === 'everywhere') return `Sign out on every device, ${place} included? ${warning}`;
+  if (confirmation.label !== undefined) return `End the sign-in “${confirmation.label}”? ${warning}`;
+  return `Sign out of ${place}? ${warning}`;
 }
 
 // The lobby: a top bar (who, which server, the connection, Invite, Members,
@@ -187,7 +196,7 @@ export function Lobby({
   // "Your sign-ins" (issue #496), in Settings. Ending this browser's own
   // sign-in is signing out, so the section is handed endThis, which asks the
   // sign-out's question.
-  readonly signIns?: (endThis: () => void) => ReactNode;
+  readonly signIns?: (endThis: (label: string, mark: CredentialMark | null) => void) => ReactNode;
   // "Report a problem" (issue #446): in Settings beside the sign-outs, and
   // again where the page says it cannot reach the server.
   readonly report?: ReactNode;
@@ -198,7 +207,9 @@ export function Lobby({
   // Changes when the directory or the viewer's permissions did (issue #1492).
   readonly directoryTick?: number;
   readonly onRetry: () => void;
-  readonly onSignOut: () => void;
+  // expected: the credential a labelled question named; the sign-out acts
+  // only while it is still the one held.
+  readonly onSignOut: (expected?: CredentialMark | null) => void;
   // Sign out everywhere (issue #439), and why it last failed, if it did.
   readonly onSignOutEverywhere: () => void;
   readonly signOutProblem: string | null;
@@ -374,7 +385,7 @@ export function Lobby({
     sheetModal.current = voiceSheet;
   }, [voiceSheet]);
   // Which sign-out is waiting for its yes, if one is.
-  const [confirming, setConfirming] = useState<'here' | 'everywhere' | null>(null);
+  const [confirming, setConfirming] = useState<SignOutConfirmation | null>(null);
   const [stage, setStage] = useState<HTMLElement | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const membersButton = useRef<HTMLButtonElement>(null);
@@ -392,6 +403,21 @@ export function Lobby({
   useEffect(() => {
     if (confirming !== null) cancel.current?.focus();
   }, [confirming]);
+  // A question with a label names one credential (from Your sign-ins). A
+  // password change replaces this page's credential, and Yes would then end
+  // the new one, which the question does not name (issue #2706): while the
+  // change is out, Yes waits (replacing), and once it has replaced the
+  // credential the question is dropped.
+  const replacing = useCredentialReplacing();
+  const waitsForPassword = replacing && confirming?.kind === 'here' && confirming.label !== undefined;
+  useEffect(
+    () =>
+      onCredentialReplacing((event) => {
+        if (event.phase !== 'end' || !event.rotated) return;
+        setConfirming((was) => (was?.kind === 'here' && was.label !== undefined ? null : was));
+      }),
+    [],
+  );
   // Focus in the members column when the window narrows would be lost as the
   // column closes: it goes to Members first.
   useEffect(() => {
@@ -942,8 +968,8 @@ export function Lobby({
               </span>
             </p>
             {account}
-            {signIns?.(() => {
-              setConfirming('here');
+            {signIns?.((label, mark) => {
+              setConfirming({ kind: 'here', label, mark });
             })}
           </section>
           {appearance}
@@ -961,7 +987,7 @@ export function Lobby({
                   <button
                     type="button"
                     onClick={() => {
-                      setConfirming('here');
+                      setConfirming({ kind: 'here' });
                     }}
                     aria-describedby="signout-note"
                   >
@@ -970,7 +996,7 @@ export function Lobby({
                   <button
                     type="button"
                     onClick={() => {
-                      setConfirming('everywhere');
+                      setConfirming({ kind: 'everywhere' });
                     }}
                     aria-describedby="signout-note"
                   >
@@ -987,18 +1013,19 @@ export function Lobby({
             ) : (
               <div role="group" aria-labelledby="signout-question" className="signout-confirm">
                 <p id="signout-question">{signOutQuestion(confirming, passwordSet, desktop)}</p>
+                {waitsForPassword ? <p className="hint">{passwordChangeWait}</p> : null}
                 <div className="actions">
                   <button
                     type="button"
                     className="danger"
+                    disabled={waitsForPassword}
                     onClick={() => {
-                      const which = confirming;
                       setConfirming(null);
-                      if (which === 'here') onSignOut();
+                      if (confirming.kind === 'here') onSignOut(confirming.label === undefined ? undefined : confirming.mark ?? null);
                       else onSignOutEverywhere();
                     }}
                   >
-                    {confirming === 'here' ? 'Yes, sign out' : 'Yes, sign out everywhere'}
+                    {confirming.kind === 'here' ? 'Yes, sign out' : 'Yes, sign out everywhere'}
                   </button>
                   <button
                     ref={cancel}
