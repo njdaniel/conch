@@ -42,6 +42,7 @@ const ringValues: Readonly<Record<string, readonly string[]>> = {
     'got.reason', // SessionOnlyReason, the vault's closed vocabulary (#2077).
     'why', // SessionOnlyReason, or the fixed words failed / temporarilyUnavailable (#2077).
     'outcome', // LegacyOutcome, the closed vocabulary of the v10 sweep's lines (#2217).
+    'revoked', // ended, unconfirmed or unsent: a switch's revocation outcome (#2724).
   ],
   'vault/vault.ts': [
     'name', // Fixed vault event names, including unprotected storage states.

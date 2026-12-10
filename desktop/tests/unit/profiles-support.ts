@@ -193,6 +193,13 @@ export interface FakeActivation extends Activation {
   account: Account | null;
   readonly done: string[];
   signedOut: boolean;
+  // The window's document, as activation.ts's gate: a restore applied (with
+  // or without a credential) reloads it, and a restore target taken before
+  // that is stale. committed is false between the reload and its commit;
+  // autoCommit (on by default) commits it in a microtask.
+  document: number;
+  committed: boolean;
+  autoCommit: boolean;
 }
 
 // A factory that records every activation it makes, and everything done to
@@ -207,15 +214,28 @@ export function fakeFactory(log: string[] = []) {
       account: null,
       done: [],
       signedOut: false,
+      document: 0,
+      committed: true,
+      autoCommit: true,
       profileId: spec.profile?.id ?? null,
       token: () => activation.held,
       beginRestore: () => {
-        if (activation.held !== null) return null;
-        const stillSignedOut = (): boolean => activation.held === null && activation.done.length === 0;
+        if (activation.held !== null || activation.done.length > 0) return null;
+        const mine = activation.document;
+        const stillSignedOut = (): boolean => activation.held === null && activation.done.length === 0 && activation.committed && activation.document === mine;
         return {
           stillSignedOut,
           apply: (token) => {
-            if (stillSignedOut()) activation.held = token;
+            if (!stillSignedOut()) return;
+            // gate.begin(), then the reload: the old document is over.
+            activation.document++;
+            activation.committed = false;
+            activation.held = token;
+            if (activation.autoCommit) {
+              queueMicrotask(() => {
+                activation.committed = true;
+              });
+            }
           },
         };
       },
