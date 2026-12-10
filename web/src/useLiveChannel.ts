@@ -22,6 +22,9 @@ export interface Person {
   readonly avatar?: string | null;
   readonly role?: ChannelMemberV1['role'];
   readonly manages?: boolean;
+  // Whether they decide approvals in this channel (an approval card names
+  // who can decide, issue #2688).
+  readonly can_decide?: boolean;
   readonly guest?: ChannelMemberV1['guest'];
 }
 
@@ -266,7 +269,7 @@ export function useLiveChannel({
     const named = new Map<number, Person>();
     for (const m of members) {
       const name = memberName(m);
-      if (name !== undefined) named.set(m.principal_id, { name, kind: m.kind ?? null, avatar: m.avatar_sha256 ?? null, role: m.role, manages: m.manages, guest: m.guest });
+      if (name !== undefined) named.set(m.principal_id, { name, kind: m.kind ?? null, avatar: m.avatar_sha256 ?? null, role: m.role, manages: m.manages, can_decide: m.can_decide, guest: m.guest });
     }
     const own = named.get(meId);
     named.set(meId, { ...own, name: meName, kind: meKind, avatar: own?.avatar ?? null });
