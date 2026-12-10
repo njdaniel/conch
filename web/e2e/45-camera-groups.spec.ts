@@ -89,6 +89,9 @@ const picture = (video: Locator) =>
   });
 
 async function expectReceiving(video: Locator): Promise<void> {
+  // The view scrolls, and adaptive stream pauses a tile out of view: a share's
+  // header (with Stop watching, #2694) can put its picture below the fold.
+  await video.scrollIntoViewIfNeeded();
   await expect.poll(async () => (await picture(video)).width, { timeout: 30_000 }).toBeGreaterThan(0);
   const before = await picture(video);
   expect(before.display).not.toBe('none');

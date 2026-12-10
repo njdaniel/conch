@@ -5733,43 +5733,52 @@ button.link {
     }
   }
 
-  /* A lone player has room for two lines beside Stop watching. Keep the
-     details together so they don't take height from the picture. */
-  .call-single-share .watched-share .share-head {
-    flex-wrap: nowrap;
+  /* A lone portrait player has room for two lines beside Stop watching: the
+     identity, then the details in a smaller size. Both stay whole (#2608) and
+     wrap between items only where the header is too narrow. Landscape keeps
+     its one-row header (below). */
+  @media (orientation: portrait) {
+    .call-single-share .watched-share .share-head {
+      flex-wrap: nowrap;
+    }
+
+    .call-single-share .watched-share .share-title > svg {
+      display: none;
+    }
+
+    .call-single-share .watched-share .share-title > .share-words {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    /* One row of details, not the narrow tile's column, even when the title
+       beside the button is under 12rem (320 px): the separators come back and
+       carry their own spaces, so the details need no gap. */
+    .call-single-share .watched-share .share-details {
+      flex-direction: row;
+      align-items: center;
+      gap: 0;
+      font-size: 0.75rem;
+    }
+
+    .call-single-share .watched-share .share-detail-separator {
+      display: inline;
+    }
+
+    .call-single-share .watched-share .share-stop {
+      padding-inline: var(--s1);
+      white-space: nowrap;
+    }
   }
 
-  .call-single-share .watched-share .share-title > svg {
-    display: none;
-  }
-
-  .call-single-share .watched-share .share-title > .share-words {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr);
-  }
-
-  .call-single-share .watched-share .share-identity {
-    flex-wrap: nowrap;
-  }
-
-  .call-single-share .watched-share .share-details:not(:empty) {
-    display: block;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    font-size: 0.75rem;
-  }
-
-  .call-single-share .watched-share .share-details > span {
-    white-space: inherit;
-  }
-
-  .call-single-share .watched-share .share-detail-separator {
-    display: inline;
-  }
-
-  .call-single-share .watched-share .share-stop {
-    white-space: nowrap;
+  /* Under 360 px a wide font leaves the title too little room: the button's
+     two words take two lines in its 44 px, and the title the width. */
+  @media (orientation: portrait) and (max-width: 359px) {
+    .call-single-share .watched-share .share-stop {
+      max-width: 5.5rem;
+      line-height: 1.1;
+      white-space: normal;
+    }
   }
 
   .call-stage.compact .share-controls button:has(> .label) {
@@ -6299,6 +6308,17 @@ button.link {
 @media (max-width: 699px) and (max-height: 560px) and (orientation: landscape) {
   .call-grid > li {
     scroll-margin-top: 3.5rem;
+  }
+
+  /* Stop watching (#2694) makes the header a 44 px row, taller than the
+     one-line title beside it. The header's padding and the picture give that
+     height back, so the controls still start inside the short stage. */
+  .watched-share .share-head {
+    padding-bottom: 0;
+  }
+
+  .centre:has(> .stage:not(:empty)) .watched-share .share-frame video {
+    max-height: calc(18vh - 1rem);
   }
 }
 
