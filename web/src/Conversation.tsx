@@ -516,7 +516,7 @@ function threadInView(pane: HTMLElement, scroller: HTMLElement): { readonly part
   for (const part of Array.from(pane.querySelectorAll<HTMLElement>(':scope > .messages > li, :scope > :not(.thread-head, .messages)'))) {
     const box = part.getBoundingClientRect();
     // Less than a pixel of a part is not in view.
-    if (box.bottom <= top + 1) continue;
+    if (box.bottom - top < 1) continue;
     const name = box.top < top ? part.querySelector<HTMLElement>('.msg-head') : null;
     return { part, offset: name !== null && name.getBoundingClientRect().bottom > top ? 0 : box.top - top };
   }
@@ -884,9 +884,34 @@ export function Conversation({
   useLayoutEffect(() => {
     reportBottom.current = onBottom;
   });
+  // The cue takes its own space below the log, so taking it away moves the
+  // rows. While a press is down in the feed it stays, and goes once the press
+  // (and the click it makes) is over: reaching the bottom in the same frame
+  // as a press, as a scroll into view before a tap does, must not move the
+  // pressed control out from under it.
+  const pressing = useRef(false);
+  const heldCue = useRef(false);
   const updateNewer = useCallback((el: HTMLDivElement) => {
-    setNewer(atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el));
+    const next = atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el);
+    heldCue.current = next === 0 && pressing.current;
+    if (!heldCue.current) setNewer(next);
   }, []);
+  useEffect(() => {
+    const release = () => {
+      if (!pressing.current) return;
+      pressing.current = false;
+      if (!heldCue.current) return;
+      window.setTimeout(() => {
+        if (log.current !== null) updateNewer(log.current);
+      }, 0);
+    };
+    window.addEventListener('pointerup', release, true);
+    window.addEventListener('pointercancel', release, true);
+    return () => {
+      window.removeEventListener('pointerup', release, true);
+      window.removeEventListener('pointercancel', release, true);
+    };
+  }, [updateNewer]);
   const phone = usePhone();
   const [openThread, setOpenThread] = useState<number | null>(null);
   // Feed rows asking a question just now (Remove's confirmation).
@@ -1653,7 +1678,7 @@ export function Conversation({
         </div>
       ) : null}
       <AdminApprovals channelId={channelId} viewer={viewer} people={members} onUnauthorized={onUnauthorized} />
-      <div className="log-wrap">
+      <div className="log-wrap" onPointerDownCapture={() => { pressing.current = true; }}>
       <div
         ref={log}
         className="log"

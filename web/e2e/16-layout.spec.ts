@@ -1808,7 +1808,7 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
         const top = head === null ? el.getBoundingClientRect().top + el.clientTop : head.getBoundingClientRect().bottom;
         for (const row of Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li'))) {
           const box = row.getBoundingClientRect();
-          if (box.bottom > top + 1) return { id: row.dataset.messageId ?? '?', offset: box.top - top };
+          if (box.bottom - top >= 1) return { id: row.dataset.messageId ?? '?', offset: box.top - top };
         }
         return null;
       });
@@ -1826,6 +1826,41 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
       await page.setViewportSize(options.viewport);
       await expect(log).toBeHidden();
       await expect.poll(() => sameReading(thread, reading), 'the same reply in the same place on the phone').toBe(true);
+      // A reader deep in a long reply stays at the same line of it both ways,
+      // and is not sent back to the reply's start.
+      const lineAt = (scroller: Locator) => scroller.evaluate((el) => {
+        const head = el.matches('.thread-page .thread-view') ? el.querySelector(':scope > .thread-head') : null;
+        const top = head === null ? el.getBoundingClientRect().top + el.clientTop : head.getBoundingClientRect().bottom;
+        const body = Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li .body')).find((b) => b.textContent.startsWith('Desktop notes'));
+        if (body === undefined) return null;
+        const box = body.getBoundingClientRect();
+        const at = document.caretPositionFromPoint(box.left + 4, top + 4);
+        if (at === null || !body.contains(at.offsetNode)) return null;
+        const before = document.createRange();
+        before.setStart(body, 0);
+        before.setEnd(at.offsetNode, at.offset);
+        return { line: before.toString().split('\n').length - 1, rowTop: (body.closest('li')?.getBoundingClientRect().top ?? 0) - top };
+      });
+      await thread.evaluate((el) => {
+        const head = el.querySelector(':scope > .thread-head');
+        const body = Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li .body')).find((b) => b.textContent.startsWith('Desktop notes'));
+        const row = body?.closest('li');
+        if (head === null || row === null || row === undefined) throw new Error('no long reply in the phone thread view');
+        el.scrollTop += row.getBoundingClientRect().top - head.getBoundingClientRect().bottom + 300;
+      });
+      const deep = await lineAt(thread);
+      if (deep === null) throw new Error('no line of the long reply at the top of the phone view');
+      expect(deep.rowTop, 'the reader is deep in the reply').toBeLessThan(-250);
+      const sameLine = async (scroller: Locator) => {
+        const got = await lineAt(scroller);
+        return got !== null && Math.abs(got.line - deep.line) <= 1 && got.rowTop < -200;
+      };
+      await page.setViewportSize({ width: 900, height: 844 });
+      await expect(inline).toBeVisible();
+      await expect.poll(() => sameLine(log), 'the same line of the long reply inline').toBe(true);
+      await page.setViewportSize(options.viewport);
+      await expect(log).toBeHidden();
+      await expect.poll(() => sameLine(thread), 'the same line of the long reply on the phone').toBe(true);
       // A reply at the top of the wide log is not left under the phone
       // view's header when the window narrows.
       await page.setViewportSize({ width: 900, height: 844 });
@@ -1838,9 +1873,10 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
         const placed = await log.evaluate((el) => {
           const row = el.querySelector<HTMLElement>('.thread-view > .messages > li:nth-child(3)');
           if (row === null) return null;
-          // One pixel into it, so the browser keeps this reply in place as the
-          // log re-wraps, and nothing of the reply above is in view.
-          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + 1;
+          // Eight pixels into its name line: nothing of the reply above is in
+          // view, and the name line is cut, as a reader at the reply's start
+          // may leave it.
+          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + 8;
           return { id: row.dataset.messageId ?? '?', offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop };
         });
         if (placed === null) throw new Error('no third row in the inline thread');
@@ -1850,7 +1886,8 @@ for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread ope
       }).toPass();
       await page.setViewportSize(options.viewport);
       await expect(log).toBeHidden();
-      await expect.poll(() => sameReading(thread, top, true), 'the reply starts below the header').toBe(true);
+      // The reply is shown from its start, at the header's edge itself.
+      await expect.poll(() => sameReading(thread, { id: top.id, offset: 0 }, true), 'the reply starts at the header').toBe(true);
       await expect(heading).toBeFocused();
     }
 
