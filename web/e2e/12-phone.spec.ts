@@ -9,6 +9,8 @@ import { makeMemberLink, post, withDefaultChannels } from './api';
 import { accountPassword, channelButton, conversation, credentialField, expect, expectFits, expectStateReadable, mainNav, messages, phones, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import type { InvitePermissionRequestV1 } from '../src/schema/generated';
+import { enter, inbound, joinVoice, type Someone } from './people';
+import { dockerAvailable, startVoiceWorld } from './voice-world';
 import { call, inviteUrl, ok, type World } from './world';
 
 // Things a phone's width finds first: a word with no place to break, an
@@ -68,6 +70,109 @@ for (const [width, height, voiceStartHeight = height] of [[640, 360], [690, 540]
     expect(await log.evaluate((el) => el.scrollTop), `log scrollTop on return ${where}`).toBe(placed);
   });
 }
+
+test('P2696 the phone Voice controls clear the navigation while watching a share', async ({ browser, world }, info) => {
+  if (!dockerAvailable()) {
+    if (process.env['CI'] !== undefined) throw new Error('the phone share layout test needs Docker for the pinned LiveKit image');
+    info.skip(true, 'the phone share layout test needs Docker for the pinned LiveKit image');
+    return;
+  }
+
+  const vw = await startVoiceWorld(world);
+  const people: Someone[] = [];
+  try {
+    const bob = await enter(browser, vw, vw.bob, { context: { ...phoneSizes[2][1], deviceScaleFactor: 2 } });
+    people.push(bob);
+    const { page } = bob;
+    await showView(page, 'Voice');
+    const lobby = page.locator('.lobby.phone.view-voice');
+    const dock = lobby.locator('> .dock');
+    const nav = mainNav(page);
+    const voice = dock.getByRole('region', { name: 'Voice' });
+
+    const alice = await enter(browser, vw, vw.alice);
+    people.push(alice);
+    const carol = await enter(browser, vw, vw.carol);
+    people.push(carol);
+    for (const person of [alice, bob, carol]) await joinVoice(person, 'Join voice');
+    await expect(voice.getByRole('heading', { name: '3 in voice' })).toBeVisible();
+    await alice.page.getByRole('button', { name: 'Share screen', exact: true }).click();
+    await page.getByRole('button', { name: 'Watch stream', exact: true }).click({ timeout: 30_000 });
+    const share = page.getByRole('region', { name: 'Shared screen' });
+    await expect(share).toBeVisible();
+    await expect.poll(async () => (await inbound(page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
+
+    const leave = voice.getByRole('button', { name: 'Leave voice' });
+    const diagnostics = voice.getByRole('button', { name: 'Voice diagnostics' });
+    const readout = voice.getByRole('region', { name: 'Voice diagnostics' });
+    const scrollToEnd = async () => {
+      // Exercise the page and the dock, which is the scroller on main.
+      await lobby.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await dock.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await frames(page);
+    };
+    const expectAboveNav = async (control: Locator, label: string) => {
+      const [box, navBox] = await Promise.all([control.boundingBox(), nav.boundingBox()]);
+      if (box === null || navBox === null) throw new Error(`${label} or the navigation has no box`);
+      expect(box.y + box.height, `${label} ends above the navigation`).toBeLessThanOrEqual(navBox.y);
+      await expect(control, `${label} is fully visible`).toBeInViewport({ ratio: 1 });
+    };
+
+    await scrollToEnd();
+    await expect(nav).toBeInViewport({ ratio: 1 });
+    await expectAboveNav(leave, 'Leave voice at the end of the 390×844 Voice view');
+    await expectAboveNav(diagnostics, 'Voice diagnostics at the end of the 390×844 Voice view');
+
+    await page.setViewportSize({ width: 360, height: 640 });
+    await lobby.evaluate((el) => { el.scrollTop = 0; });
+    await frames(page);
+    const stage = lobby.locator('.stage');
+    const call = stage.locator('> .call-view');
+    expect(await call.evaluate((el) => el.scrollHeight - el.clientHeight), 'the 360×640 player needs no internal scroll').toBeLessThanOrEqual(1);
+    const stageBottom = await stage.evaluate((el) => el.getBoundingClientRect().bottom);
+    const dockTop = await dock.evaluate((el) => el.getBoundingClientRect().top);
+    expect(stageBottom, 'the stage ends before the dock').toBeLessThanOrEqual(dockTop);
+    await expectAboveNav(share.locator('.share-controls'), 'The share controls at 360×640');
+
+    await scrollToEnd();
+    await diagnostics.tap();
+    await expect(diagnostics).toHaveAttribute('aria-expanded', 'true');
+    await expect(readout.getByRole('heading', { name: 'Screen-share quality' })).toBeVisible();
+
+    // With the readout open, scrolling the shallow dock on main gets to the
+    // stats but clips Leave voice out of the top of the dock.
+    await scrollToEnd();
+    await expect(nav).toBeInViewport({ ratio: 1 });
+    await expectAboveNav(leave, 'Leave voice at the end with diagnostics open');
+    await expectAboveNav(diagnostics, 'Voice diagnostics at the end with diagnostics open');
+    await expectAboveNav(readout, 'The diagnostics readout');
+    await leave.tap({ trial: true });
+
+    await diagnostics.tap();
+    await expect(readout).toBeHidden();
+    // Keep the share open and use the first viewport in 16px steps that fits
+    // the shorter dock. That leaves at most one step of spare viewport height.
+    const step = 16;
+    for (let height = 640; height <= 1072; height += step) {
+      await page.setViewportSize({ width: 390, height });
+      await frames(page);
+      if (await lobby.evaluate((el) => el.scrollHeight <= el.clientHeight)) break;
+    }
+    expect(await lobby.evaluate((el) => el.scrollHeight - el.clientHeight), 'short controls fit alongside the watched share').toBe(0);
+    await expect(nav).toBeInViewport({ ratio: 1 });
+    await expectAboveNav(diagnostics, 'Voice diagnostics with short controls');
+    const lastBottom = await diagnostics.evaluate((el) => el.getBoundingClientRect().bottom);
+    const navTop = await nav.evaluate((el) => el.getBoundingClientRect().top);
+    const padding = await dock.evaluate((el) => Number.parseFloat(getComputedStyle(el).paddingTop));
+    expect(navTop - lastBottom, 'only normal dock padding and spare viewport space follow the last control').toBeLessThanOrEqual(padding + step + 1);
+  } finally {
+    try {
+      await Promise.all(people.map((person) => person.close()));
+    } finally {
+      vw.stop();
+    }
+  }
+});
 
 const classicScrollbarTest = test.extend({
   launchOptions: async ({ launchOptions }, use) => {
