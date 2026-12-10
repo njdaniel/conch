@@ -221,6 +221,12 @@ var TSTypes = []TSType{
 	// The open approvals, which the conversation reads to draw an AI
 	// administrator's request as a card (issue #1334).
 	{Value: ListApprovalsResponseV1{}, Family: "list-approvals-response-v1"},
+	// One approval by id with its resolution once terminal, which the
+	// conversation reads to draw a decided card from the server's record
+	// (issue #2688). No wire change: the Go types and fixtures already exist.
+	{Value: Decision{}, Family: "approval-decision-v1"},
+	{Value: ApprovalResolutionV1{}, Family: "approval-resolution-v1"},
+	{Value: GetApprovalResponseV1{}, Family: "get-approval-response-v1"},
 
 	// Files (issue #23): the metadata the upload and metadata routes answer,
 	// and the payload a message attaches them with (issue #762).
@@ -664,6 +670,13 @@ var TSTypes = []TSType{
 	{Value: BlockV1{}, Family: "block-v1"},
 	{Value: ListBlocksResponseV1{}, Family: "list-blocks-response-v1"},
 	{Value: BlocksChangedV1{}, Family: "blocks-changed-v1", Schema: BlocksChangedSchemaV1},
+	// Channel notification settings (issue #1831): a level per channel and
+	// a mute that ends on its own, beside the preferences and never in them.
+	// The rule (ChannelNotificationAlerts) is not a type: the web client's
+	// own is checked against testdata/rules/notification-levels.json.
+	{Value: ChannelNotificationsV1{}, Family: "channel-notifications-v1"},
+	{Value: PatchChannelNotificationsRequestV1{}, Family: "patch-channel-notifications-request-v1"},
+	{Value: ListChannelNotificationsResponseV1{}, Family: "list-channel-notifications-response-v1"},
 
 	// Private calls (issue #2029, DRAFT pending ADR-017): the attempt, the
 	// invite and action bodies, the answers, the stream's frames and
@@ -920,7 +933,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// PushConfigV1, so that a later server offering a new one (the relay,
 	// #1716) costs an older client only that one entry, not the whole
 	// config.
-	"NotificationPolicy":        TSStrict,
+	"NotificationPolicy": TSStrict,
+	// Channel notification settings (issue #1831). Strict: the client
+	// writes both itself.
+	"NotificationLevel":         TSStrict,
+	"NotificationMute":          TSStrict,
 	"PushPlatform":              TSStrict,
 	"PushProvider":              TSTolerant,
 	"PushRegistrationEndReason": TSStrict,

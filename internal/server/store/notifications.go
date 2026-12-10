@@ -138,6 +138,10 @@ func endCredentialNotificationsTx(ctx context.Context, tx execer, actor string, 
 			return fmt.Errorf("store: remove notification preferences of credential %d: %w", credentialID, err)
 		}
 	}
+	// The channel settings (issue #1831) are the preferences' too.
+	if err := endCredentialChannelNotificationsTx(ctx, tx, credentialID); err != nil {
+		return err
+	}
 	push, err := tableExistsTx(ctx, tx, "push_registrations")
 	if err != nil {
 		return fmt.Errorf("store: end push registrations of credential %d: %w", credentialID, err)
@@ -168,14 +172,18 @@ func tableExistsTx(ctx context.Context, tx execer, name string) (bool, error) {
 // setting revoked_at; resolve.go refuses such a credential),
 // and nothing else would ever remove its row.
 func sweepNotificationPreferencesTx(ctx context.Context, tx execer, now time.Time) error {
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM notification_preferences WHERE credential_id IN (
-		     SELECT id FROM credentials
-		     WHERE (expires_at IS NOT NULL AND expires_at <= ?1)
-		        OR (idle_ms IS NOT NULL AND COALESCE(last_used_at, created_at) + idle_ms <= ?1)
-		        OR auth_generation <> (SELECT p.auth_generation FROM principals p WHERE p.id = credentials.principal_id))`,
-		now.UnixMilli()); err != nil {
-		return fmt.Errorf("store: sweep notification preferences: %w", err)
+	// The channel settings (issue #1831) go with the preferences, by the
+	// same rule.
+	for _, table := range []string{"notification_preferences", "channel_notification_settings"} {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM `+table+` WHERE credential_id IN (
+			     SELECT id FROM credentials
+			     WHERE (expires_at IS NOT NULL AND expires_at <= ?1)
+			        OR (idle_ms IS NOT NULL AND COALESCE(last_used_at, created_at) + idle_ms <= ?1)
+			        OR auth_generation <> (SELECT p.auth_generation FROM principals p WHERE p.id = credentials.principal_id))`,
+			now.UnixMilli()); err != nil { // #nosec G202 -- the table is one of two constants
+			return fmt.Errorf("store: sweep notification preferences: %w", err)
+		}
 	}
 	return nil
 }
@@ -245,7 +253,11 @@ func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, c
 		return page, position, err
 	}
 	prefs, err := notificationPreferencesOf(ctx, tx, credentialID)
-	if err != nil || prefs.Policy == schema.NotificationPolicyOff {
+	if err != nil {
+		return page, position, err
+	}
+	settings, err := allChannelNotificationsOf(ctx, tx, credentialID)
+	if err != nil || !mayAlertAnyChannel(prefs, settings) {
 		return page, position, err
 	}
 	const limit = PendingNotificationScanBound + 1
@@ -254,16 +266,15 @@ func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, c
 		return page, position, err
 	}
 	var direct []pendingDirect
-	if own {
+	// A DM has no channel settings: the global policy alone decides, and
+	// off admits none (issue #1831 leaves DMs as they were).
+	if own && prefs.Policy != schema.NotificationPolicyOff {
 		direct, err = pendingDMCandidates(ctx, tx, reader.PrincipalID, after, limit)
 		if err != nil {
 			return page, position, err
 		}
 	}
-	muted := make(map[int64]struct{}, len(prefs.Muted))
-	for _, id := range prefs.Muted {
-		muted[id] = struct{}{}
-	}
+	alerts := newPendingAlertRule(prefs, settings)
 	blocked, err := blockedSetOf(ctx, tx, reader.PrincipalID)
 	if err != nil {
 		return page, position, err
@@ -285,7 +296,7 @@ func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, c
 		c := channel[0]
 		channel = channel[1:]
 		position = PendingNotificationPosition{At: c.summary.PostedAt.Time().UnixMilli(), MessageID: c.summary.MessageID}
-		admitted, err := qualifyPendingChannel(ctx, tx, &c, prefs, muted, blocked, name)
+		admitted, err := qualifyPendingChannel(ctx, tx, &c, prefs, alerts, blocked, name)
 		if err != nil {
 			return page, position, err
 		}

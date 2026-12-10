@@ -399,6 +399,12 @@ var routeExpectations = map[string]routeExpectation{
 	"PUT /v1/notifications/preferences": {classAuth, "/v1/notifications/preferences", `{"policy":"off","muted":[]}`, 200},
 	"GET /v1/notifications/pending":     {classAuth, "/v1/notifications/pending", "", 200},
 	"GET /v2/notifications/pending":     {classAuth, "/v2/notifications/pending", "", 200},
+	// Channel notification settings (issue #1831): the same people-only
+	// rule; channel 1 is the fixture's general.
+	"GET /v1/notifications/channels":                 {classAuth, "/v1/notifications/channels", "", 200},
+	"GET /v1/notifications/channels/{channel_id}":    {classAuth, "/v1/notifications/channels/1", "", 200},
+	"PATCH /v1/notifications/channels/{channel_id}":  {classAuth, "/v1/notifications/channels/1", `{"level":"all"}`, 200},
+	"DELETE /v1/notifications/channels/{channel_id}": {classAuth, "/v1/notifications/channels/1", "", 204},
 	// Personal blocks (issue #1832): principal 3 is the fixture's bot.
 	"GET /v1/blocks":                   {classAuth, "/v1/blocks", "", 200},
 	"PUT /v1/blocks/{principal_id}":    {classAuth, "/v1/blocks/3", "", 200},
@@ -612,6 +618,9 @@ var routeExpectations = map[string]routeExpectation{
 	// Revoking everything a principal issued to others (issue #1024): an
 	// unknown principal is a 404 for the owner.
 	"POST /v1/principals/{id}/issued/revoke-all": {classOwner, "/v1/principals/9999/issued/revoke-all", "", 404},
+	// The setup choice (issue #2675): an empty body is a 400 before the
+	// store is asked, so it changes nothing.
+	"PUT /v1/permissions/setup": {classOwner, "/v1/permissions/setup", `{}`, 400},
 }
 
 // isDeviceLinkRoute reports whether pattern is one of a member's own device

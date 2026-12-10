@@ -49,6 +49,14 @@ type BootstrapOptions struct {
 	// the restricted setup flow, and signs in with both. No script
 	// credential exists until the operator makes one.
 	Setup bool
+	// Members is the setup choice to make for the new owner in the same
+	// transaction (Permissions V2 B1b, design §4.1: the --members flag):
+	// open or restricted, or "" to leave the choice as it is (pending on a
+	// new database). It goes through chooseSetupTx, the route's own rules:
+	// on a database whose choice is not pending the bootstrap is refused
+	// with ErrSetupAlreadyChosen and nothing is written, the operator
+	// included.
+	Members schema.SetupChoice
 }
 
 // BootstrapResult is what a successful bootstrap created.
@@ -68,6 +76,9 @@ type BootstrapResult struct {
 	// are kept, but were writable by anyone before the operator existed, so
 	// the caller should tell the operator to review them.
 	Manifests int
+	// SetupChoice is what BootstrapOptions.Members wrote; zero when it was
+	// "".
+	SetupChoice SetupChoiceWrite
 }
 
 // BootstrapOperator is BootstrapOperatorWith with default options: existing
@@ -163,11 +174,20 @@ func (s *Store) BootstrapOperatorWith(ctx context.Context, name string, opts Boo
 			return err
 		}
 		if opts.Setup {
-			res.SetupToken, err = issueSetupTokenTx(ctx, tx, id, "bootstrap", now)
+			if res.SetupToken, err = issueSetupTokenTx(ctx, tx, id, "bootstrap", now); err != nil {
+				return err
+			}
+		} else if err := appendAuditEventTx(ctx, tx, "system", "credential_created",
+			principalActor(id), credentialDetail(res.Credential.ID, res.Credential.Label), now); err != nil {
 			return err
 		}
-		return appendAuditEventTx(ctx, tx, "system", "credential_created",
-			principalActor(id), credentialDetail(res.Credential.ID, res.Credential.Label), now)
+		if opts.Members == "" {
+			return nil
+		}
+		// The new owner's setup choice, by the route's rules, in this
+		// transaction: a refusal undoes the bootstrap too.
+		res.SetupChoice, err = chooseSetupTx(ctx, tx, id, opts.Members, nil, now)
+		return err
 	})
 	if err != nil {
 		return BootstrapResult{}, err

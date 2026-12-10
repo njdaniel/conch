@@ -683,6 +683,12 @@ func (w *world) activityA() error {
 	a.pushRegID = reg.ID
 	w.marks.secret("A's push registration id", reg.ID)
 
+	// Ann's settings for A's channel (issue #1831): no answer to B may list
+	// that channel.
+	if err := ann.api.call(http.MethodPatch, "/v1/notifications/channels/"+itoa(a.chanIDs[0]), channelSettingsAll, nil); err != nil {
+		return fmt.Errorf("ann sets a channel's notifications: %w", err)
+	}
+
 	// A problem report.
 	report, err := w.report(ann, w.aName("report"))
 	if err != nil {
