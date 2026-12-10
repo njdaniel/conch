@@ -1,19 +1,28 @@
 // The DM inbox: a navigation of its own, beside Channels and apart from the
 // member directory. Each row is one conversation: the other person, an unread
 // count, and Hide (for the viewer only). Up and Down move between rows.
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { DMAcceptPolicy, DMConversationV1 } from '../schema/generated';
 import { Avatar } from '../Icons';
 import { timeOf } from '../time';
 import type { DmApi } from './api';
-import { useDm, type DmValue } from './DmContext';
+import { DmContext, type DmUnavailable, type DmValue } from './DmContext';
 import { peerName } from './model';
+import type { InboxStatus } from './useDmInbox';
 
 const policies: readonly { readonly value: DMAcceptPolicy; readonly label: string }[] = [
   { value: 'everyone', label: 'Everyone' },
   { value: 'shared_channel', label: 'People I share a channel with' },
   { value: 'nobody', label: 'Nobody' },
 ];
+
+const unavailableReasons: Record<DmUnavailable, string> & Partial<Record<InboxStatus, string>> = {
+  capability_missing: 'The server did not grant DM access to this sign-in.',
+  forbidden: 'The server denied access to direct messages.',
+  not_found: 'The server could not find the direct messages inbox.',
+  unsupported: 'This server does not support direct messages.',
+  own_sign_in_required: 'Use your own password or a device link you made to sign in.',
+};
 
 function moveFocus(event: KeyboardEvent<HTMLUListElement>) {
   if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
@@ -89,9 +98,22 @@ function ContactPreference({ read, save }: { readonly read: NonNullable<DmApi['p
 
 type OnOpen = (button: HTMLElement) => void;
 
+function UnavailableNotice({ reason }: { readonly reason: string }) {
+  return <p role="status" className="empty">Direct messages are unavailable here. {reason}</p>;
+}
+
 export function DmInbox({ onOpen }: { readonly onOpen?: OnOpen }) {
-  const dm = useDm();
-  return dm === null ? null : <InboxPanel key={dm.scope} dm={dm} onOpen={onOpen} />;
+  const dm = useContext(DmContext);
+  if (dm === null) return null;
+  if (typeof dm === 'string') {
+    return (
+      <nav aria-label="Direct messages" className="dm-inbox">
+        <h2 tabIndex={-1} data-dm-inbox-heading>Direct messages</h2>
+        <UnavailableNotice reason={unavailableReasons[dm]} />
+      </nav>
+    );
+  }
+  return <InboxPanel key={dm.scope} dm={dm} onOpen={onOpen} />;
 }
 
 function InboxPanel({ dm, onOpen }: { readonly dm: DmValue; readonly onOpen: OnOpen | undefined }) {
@@ -111,8 +133,8 @@ function InboxPanel({ dm, onOpen }: { readonly dm: DmValue; readonly onOpen: OnO
     const next = rows?.item(Math.min(target.index, rows.length - 1));
     (next ?? heading.current).focus();
   }, [conversations]);
-  // A server that serves no DMs shows nothing at all.
-  if (status === 'unsupported') return null;
+  // Show why the inbox is unavailable even when the server serves no DMs.
+  const unavailable = unavailableReasons[status];
   async function hide(conversation: DMConversationV1, button: HTMLButtonElement, index: number) {
     if (hiding !== null) return;
     setProblem('');
@@ -138,7 +160,7 @@ function InboxPanel({ dm, onOpen }: { readonly dm: DmValue; readonly onOpen: OnO
           <button type="button" onClick={() => void inbox.refresh()}>Try again</button>
         </div>
       ) : null}
-      {status === 'own_sign_in_required' ? <p className="empty">Direct messages need your own sign-in.</p> : null}
+      {unavailable === undefined ? null : <UnavailableNotice reason={unavailable} />}
       {status === 'revoked' ? <p role="alert" className="empty">Direct messages are no longer available to you.</p> : null}
       {status === 'ready' && !enabled ? <p className="empty">Direct messages are off.</p> : null}
       {status === 'ready' && conversations.length === 0 ? <p className="empty">No direct messages yet.{enabled ? ' Use Message on a person to start one.' : ''}</p> : null}

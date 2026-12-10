@@ -252,10 +252,16 @@ describe('one-level replies', () => {
     expect(log.scrollTop).toBe(600);
     expect(onBottom).not.toHaveBeenCalled();
 
+    // jsdom has no row layout: the two arrivals sit below the 400 px view.
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.parentElement?.parentElement === log && Number(this.dataset.messageId) >= 3 ? new DOMRect(0, 1000, 200, 100) : new DOMRect();
+    });
     fireEvent.click(close);
     expect(log.scrollTop).toBe(600);
     expect(onBottom).toHaveBeenLastCalledWith(false);
-    fireEvent.click(screen.getByRole('button', { name: 'Jump to latest' }));
+    const latest = screen.getByRole('button', { name: /^Jump to latest/ });
+    expect(latest.textContent).toBe('Jump to latest (2 newer messages)');
+    fireEvent.click(latest);
     expect(onBottom).toHaveBeenLastCalledWith(true);
   });
 

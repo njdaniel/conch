@@ -41,7 +41,7 @@ export type AuthState =
   | { readonly phase: 'restoring' }
   // line is the page's own words for a refused password sign-in, shown in
   // place of a notice.
-  | { readonly phase: 'signedOut'; readonly notice: AuthNotice | null; readonly line?: string }
+  | { readonly phase: 'signedOut'; readonly notice: AuthNotice | null; readonly line?: string; readonly rateLimited?: true }
   | { readonly phase: 'checking' }
   // An operator's right password, waiting for the code (issue #714): nobody
   // is signed in. name is the name typed, for the page to say whose code it
@@ -60,7 +60,7 @@ export type AuthAction =
   | { readonly type: 'held'; readonly principal: WhoAmIResponseV1 }
   | { readonly type: 'failed'; readonly failure: ApiFailure | 'held' }
   // A password sign-in refused, with the words to show (issue #713).
-  | { readonly type: 'refused'; readonly line: string }
+  | { readonly type: 'refused'; readonly line: string; readonly rateLimited?: boolean }
   // An operator's password was right and a code is asked for (issue #714),
   // a code was sent, and a code was refused with the words to show.
   | { readonly type: 'challenged'; readonly name: string; readonly until: string }
@@ -118,7 +118,9 @@ export function authReducer(state: AuthState, action: AuthAction): AuthState {
       }
       return state;
     case 'refused':
-      return state.phase === 'checking' || state.phase === 'code' ? { phase: 'signedOut', notice: null, line: action.line } : state;
+      return state.phase === 'checking' || state.phase === 'code'
+        ? { phase: 'signedOut', notice: null, line: action.line, ...(action.rateLimited ? { rateLimited: true } : {}) }
+        : state;
     case 'challenged':
       return state.phase === 'checking' ? { phase: 'code', name: action.name, until: action.until, checking: false } : state;
     case 'codeSent':
