@@ -50,6 +50,9 @@ interface Failure {
 const voice = (page: Page): Locator => page.getByRole('region', { name: 'Voice' });
 const tile = (page: Page, name: string): Locator => page.locator('.call-share').filter({ hasText: `${name} · LIVE` });
 const inbox = (page: Page): Locator => page.getByRole('navigation', { name: 'Direct messages' });
+const messageButton = (page: Page, peer: string): Locator => page.getByRole('region', { name: 'Members list', exact: true })
+  .getByRole('region', { name: 'Community members', exact: true })
+  .getByRole('button', { name: `Message ${peer}`, exact: true });
 const dm = (page: Page, peer: string): Locator => page.getByRole('region', { name: `Conversation with ${peer}`, exact: true });
 const dmLog = (page: Page, peer: string): Locator => dm(page, peer).getByRole('log', { name: 'Messages', exact: true });
 const settings = (page: Page): Locator => page.getByRole('dialog', { name: 'Settings' });
@@ -60,6 +63,9 @@ const clients = [
   ['carol', '1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
 ] as const satisfies readonly (readonly ['alice' | 'bob' | 'carol', string, BrowserContextOptions])[];
 
+// The voice fixture issues operator-made credentials, for which whoami omits
+// capabilities.dm. DM routes require a credential the member made, so enroll
+// the same account and sign in anew (carol's desktop sign-in already is one).
 async function passwordMember(world: World, vw: VoiceWorld, member: Member): Promise<Member> {
   await enrollPassword(world, member, vw.addSecret);
   const login = await ok(world, '', 'POST', '/v1/login', loginResponseV1, { name: member.name, password: accountPassword });
@@ -88,9 +94,7 @@ async function openDm(page: Page, peer: string): Promise<void> {
   await expect(inbox(page).getByLabel('Who can message me')).toHaveValue('everyone');
   const members = page.getByRole('button', { name: 'Members', exact: true });
   if ((await members.getAttribute('aria-expanded')) === 'false') await members.click();
-  await page.getByRole('region', { name: 'Members list', exact: true })
-    .getByRole('region', { name: 'Community members', exact: true })
-    .getByRole('button', { name: `Message ${peer}`, exact: true }).click();
+  await messageButton(page, peer).click();
   await expect(dm(page, peer)).toBeVisible();
 }
 
@@ -252,6 +256,11 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
     const bob = people.find(({ name }) => name === 'bob')?.p;
     const carol = people.find(({ name }) => name === 'carol')?.p;
 
+    if (flows.has('dm') && carol !== undefined) {
+      await step('carol loads the desktop-layout DM inbox', async () => {
+        await expect(inbox(carol.page).getByLabel('Who can message me')).toHaveValue('everyone');
+      });
+    }
     await shoot('lobby', 'Signed in, channel open, nobody in voice.');
 
     if (flows.has('chat')) {
@@ -392,6 +401,12 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
     }
 
     if (flows.has('dm')) {
+      await capture('dm-desktop-entry', 'Carol can reach her inbox, contact preference and Message in the desktop layout.', async ({ page }) => {
+        const preference = inbox(page).getByLabel('Who can message me');
+        await expect(preference).toHaveValue('everyone');
+        await showInViewport(preference);
+        await showInViewport(messageButton(page, 'alice'));
+      }, ['carol']);
       await capture('dm-inbox', 'Carol’s Direct messages section after password sign-in.',
         ({ page, member }) => frameDesktopDm(page, local, member.token), ['carol']);
       const body = 'Can you take one last look at the release notes?';
@@ -528,15 +543,15 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
         });
         const id = approvalId;
         if (id !== undefined) {
-          failures.push({
-            step: 'agent approval in the browser',
-            error: "an agent's ordinary approval request has no decision controls in the browser; it is only decidable through the CLI/TUI or API",
-          });
+          // The approval's own card (issue #2688), drawn from the server's
+          // approval object, beside the agent's words about it.
+          const approvalCard = (page: Page) => page.getByRole('article', { name: `Approval #${String(id)}` });
           const pending = `Waiting for approval #${String(id)} to publish the release notes.`;
           if (await step('agent posts the pending approval status', async () => {
             await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: pending });
           })) await capture('agent-pending', 'The agent reports its pending approval in the channel.', async ({ page }) => {
             await expect(messages(page).getByText(pending, { exact: true })).toBeVisible();
+            await expect(approvalCard(page)).toBeVisible({ timeout: 15_000 });
           });
           if (await step('alice approves and the agent observes the resolution', async () => {
             const allowed = await call(local, vw.operator, 'PUT', `/v1/channels/${vw.channel}/members/${String(approver.id)}`, { can_decide: true });
@@ -557,6 +572,7 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
               await callAgent(local, worker.token, 'post_message', { channel: vw.channel, body: status });
             })) await capture('agent-resolved', 'The agent reports the real approval outcome in the channel.', async ({ page }) => {
               await expect(messages(page).getByText(status, { exact: true })).toBeVisible();
+              await expect(approvalCard(page).getByRole('list', { name: 'Decision' })).toBeVisible({ timeout: 15_000 });
             });
           }
         }

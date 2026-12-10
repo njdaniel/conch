@@ -840,6 +840,11 @@ func coreMatrixRows() []row {
 			return put("/v1/permissions", schema.PutPermissionsRequestV1{Revision: 1,
 				Changes: []schema.PermissionChangeV1{{Permission: schema.PermCreatePrivateChannels, Role: schema.PermissionRoleMember, Granted: true}}})
 		}),
+		// The owner's setup choice (Permissions V2 B1b, issue #2675): an
+		// owner's alone; the owner makes it in the personal-preset phase.
+		operator("PUT /v1/permissions/setup", "makes the server's setup choice", nil, func(*world, subject) probe {
+			return put("/v1/permissions/setup", schema.PermissionsSetupRequestV1{Choice: schema.SetupChoiceRestricted, Revision: 1})
+		}),
 		operator("POST /v1/hooks", "makes a hook into A's channel", aChannel, func(w *world, s subject) probe {
 			return post("/v1/hooks", schema.CreateHookRequest{Channel: s.name, Principal: w.prober.id})
 		}),

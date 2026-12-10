@@ -11,13 +11,13 @@ import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { createCredentialResponseV1, createPrincipalResponse } from '../src/schema/generated';
+import { createCredentialResponseV1, createPrincipalResponse, openDMResponseV1, redeemInviteResponseV1 } from '../src/schema/generated';
 import {
-  channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
-  showView, signIn, statusLine, test,
+  accountPassword, channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes,
+  showView, signIn, signInWithPassword, statusLine, test,
 } from './fixtures';
 import { runV1 } from '../src/schema/run';
-import { attach, history, makeChannel, memberOf, openSession, post } from './api';
+import { attach, history, makeChannel, makeMemberLink, memberOf, openSession, post, reply } from './api';
 import { busyHistoryCount, enrollPassword, frameDesktopDm, openDesktopSignIn, seedBusyHistory, signInDesktop } from './ui-pass/client';
 import { call, ok, principalId, type World } from './world';
 
@@ -1425,6 +1425,42 @@ test('P1980 under the desktop app\'s strip the "Checking your sign-in" card is a
   expect(Math.abs(checking.width - form.width), `the checking card is ${String(checking.width)} px wide, the form ${String(form.width)} px`).toBeLessThanOrEqual(1);
 });
 
+// The password refusal belongs with the form, with room between it and the
+// invite-only line, at all three sizes from the sign-in UI audit (#2714).
+for (const [size, options] of [
+  ['1440×900 browser', { viewport: { width: 1440, height: 900 } }],
+  phoneSizes[2],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
+] as const) {
+  test(`P2714 a password refusal is spaced from the invite-only line at ${size}`, async ({ meet, world }) => {
+    const { page } = await meet(options);
+    await page.goto(world.appUrl);
+    const inviteOnly = page.getByText('This server is invite-only.');
+    await expect(inviteOnly).toBeVisible();
+    if (size === '1215×900 desktop layout') await drawDesktopStrip(page);
+    const signInForm = page.getByRole('region', { name: 'Sign in' });
+    const nameLabel = signInForm.getByText('Name', { exact: true });
+    const operator = page.getByText('Operator or script?');
+    const operatorOffset = async () => (await boxOf(operator, 'the operator disclosure')).y - (await boxOf(inviteOnly, 'the invite-only line')).y;
+    const initialOperatorOffset = await operatorOffset();
+
+    await signInWithPassword(page, `nobody-p2714-${String(options.viewport.width)}`, 'not the password of anyone at all');
+    const error = signInForm.getByRole('alert');
+    await expect(error).toHaveText('The name or password is not right.');
+
+    const invitation = await boxOf(inviteOnly, 'the invite-only line');
+    const refusal = await boxOf(error, 'the password refusal');
+    const name = await boxOf(nameLabel, 'the name label');
+    expect(refusal.y - (invitation.y + invitation.height), 'gap above the password refusal').toBeGreaterThanOrEqual(8);
+    expect(name.y - (refusal.y + refusal.height), 'gap below the password refusal').toBeGreaterThanOrEqual(8);
+    expect(Math.abs(await operatorOffset() - initialOperatorOffset), 'disclosure movement after the refusal').toBeLessThanOrEqual(1);
+
+    await operator.click();
+    await expect(error).toHaveCount(0);
+    expect(Math.abs(await operatorOffset() - initialOperatorOffset), 'disclosure movement after opening it').toBeLessThanOrEqual(1);
+  });
+}
+
 // A tall solid PNG, drawn in the page: an image attachment as the image-heavy
 // chats of issue #2133 have them.
 async function tallImage(page: Page): Promise<Uint8Array<ArrayBuffer>> {
@@ -1471,6 +1507,10 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
       window.scrollTo(0, 0);
       element.scrollTop = element.scrollHeight;
     });
+    // Jump to latest takes a row under the log while it shows (issue #2684):
+    // measure the end once it has gone.
+    await expect(page.getByRole('button', { name: /^Jump to latest/ })).toBeHidden();
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const maximum = await log.evaluate((element) => element.scrollHeight - element.clientHeight);
     expect(maximum).toBeGreaterThan(0);
     if (height === 560) {
@@ -1505,6 +1545,264 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
       await expect(page.getByRole('textbox', { name: `Message #${channel}` })).toBeInViewport();
     }
   }
+});
+
+for (const [size, options] of [
+  ['1440×900 browser', { viewport: { width: 1440, height: 900 } }],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
+  phoneSizes[2],
+] as const) {
+  test(`P2684 Jump to latest fits without covering either composer at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p2684-${String(options.viewport.width)}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const reader = await member(world, channel, `${channel}-reader`);
+    const author = await member(world, channel, `${channel}-author`);
+    secrets.push(reader.token, author.token);
+    const body = (i: number) => `Checklist update ${String(i)}\nThe browser, desktop and phone views are ready for another review.`;
+    for (let i = 1; i <= 30; i++) await post(world, author.token, channel, body(i));
+
+    const { page } = await meet(options);
+    await signIn(page, world, reader.token, reader.name);
+    await openChannel(page, channel);
+    if (options.viewport.width === 1215) await drawDesktopStrip(page);
+
+    const log = messages(page);
+    const newest = log.getByRole('listitem').filter({ hasText: 'Checklist update 30' });
+    const jump = page.getByRole('button', { name: /^Jump to latest \([1-9]\d* newer messages?\)$/ });
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    const composer = page.locator('.composer');
+    const before = await boxOf(composer, 'the composer before scrolling');
+    const scrollBack = () => log.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    await scrollBack();
+    await expect(newest).not.toBeInViewport();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+
+    const button = await boxOf(jump, 'Jump to latest');
+    const feed = await boxOf(page.locator('.log-wrap'), 'the feed');
+    const after = await boxOf(composer, 'the composer while scrolled back');
+    expect(button.x).toBeGreaterThanOrEqual(feed.x);
+    expect(button.x + button.width).toBeLessThanOrEqual(feed.x + feed.width);
+    expect(button.y).toBeGreaterThanOrEqual(feed.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(feed.y + feed.height);
+    expect(button.y + button.height).toBeLessThanOrEqual(after.y);
+    expect(after.y).toBeCloseTo(before.y, 0);
+
+    await jump.click();
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    await scrollBack();
+    await expect(jump).toBeVisible();
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(jump).toBeHidden();
+
+    const root = log.getByRole('listitem').filter({ hasText: 'Checklist update 15' });
+    await root.getByRole('button', { name: /^More actions for / }).click();
+    await root.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+    if (options.viewport.width < 700) {
+      // A phone opens the thread as its own view over the feed (issue #2685):
+      // the feed's cue goes with the feed, and the reply box is the view's.
+      const view = page.getByRole('region', { name: /^Thread around / });
+      await expect(view.getByText('Loading thread…')).toBeHidden();
+      await expect(log).toBeHidden();
+      await expect(jump).toBeHidden();
+      const reply = view.getByRole('textbox', { name: /^Reply to / });
+      await reply.fill('A reply in the thread view');
+      await view.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+      await expect(reply).toBeInViewport({ ratio: 1 });
+      await expect(view.getByRole('button', { name: 'Send reply' })).toBeInViewport({ ratio: 1 });
+      return;
+    }
+    const thread = log.getByRole('region', { name: /^Thread around / });
+    await expect(thread.getByText('Loading thread…')).toBeHidden();
+    const replyBox = thread.getByRole('textbox', { name: /^Reply to / });
+    const sendReply = thread.getByRole('button', { name: 'Send reply' });
+    await replyBox.fill('An inline reply');
+    await expect(sendReply).toBeEnabled();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    // Put the reply form at the bottom of the log after the cue takes its space.
+    await sendReply.evaluate((button) => {
+      const viewport = button.closest('.log');
+      const form = button.closest('.reply-box');
+      if (viewport === null || form === null) throw new Error('Missing reply form or message viewport');
+      viewport.scrollTop += form.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom + 4;
+    });
+    await expect(newest).not.toBeInViewport();
+    const threadCue = await boxOf(jump, 'Jump to latest with an open thread');
+    for (const control of [replyBox, sendReply]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const rect = await boxOf(control, 'the inline reply control');
+      expect(rect.y + rect.height).toBeLessThanOrEqual(threadCue.y);
+      await control.click({ trial: true });
+    }
+  });
+}
+
+// The cue takes its own space below the log. A press in the feed keeps it
+// while the log reaches the bottom under the press, so the pressed control
+// does not move and the click lands (#2743's 28-replies failure).
+test('P2684 a press in the feed keeps Jump to latest until it ends, and the click lands', async ({ meet, secrets, world }) => {
+  const channel = `p2684-press-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const reader = await member(world, channel, `${channel}-reader`);
+  const author = await member(world, channel, `${channel}-author`);
+  secrets.push(reader.token, author.token);
+  for (let i = 1; i <= 20; i++) await post(world, author.token, channel, `Earlier note ${String(i)}`);
+  const root = await post(world, author.token, channel, 'Thread for the press');
+  await reply(world, author.token, channel, root.id, 'A reply in it');
+  const tall = await post(world, author.token, channel, Array.from({ length: 14 }, (_, i) => `Last note line ${String(i + 1)}`).join('\n'));
+
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  const log = messages(page);
+  const jump = page.getByRole('button', { name: /^Jump to latest \(1 newer message\)$/ });
+  const last = log.locator(`:scope > .messages > [data-message-id="${String(tall.id)}"]`);
+  const moreLast = last.getByRole('button', { name: /^More actions for / });
+  // The newest message starts in view and ends just past the bottom.
+  // Bottom is within 24 px of the end (nearBottom): 28 px out shows the cue,
+  // and 5 px of scrolling, less than half the More button, takes it away.
+  // The cue's own space shortens the log, so place again once it shows.
+  const frames = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+  const nearEnd = async () => {
+    const place = () => log.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 28; });
+    await place();
+    await expect(jump).toBeVisible();
+    await place();
+    await frames();
+  };
+  const toEnd = async () => {
+    await log.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 23; });
+    await frames();
+  };
+  await nearEnd();
+  await expect(jump).toBeVisible();
+
+  // A real press on More, held while the log reaches the bottom. The mouse
+  // goes straight there: hovering the row would scroll it into view.
+  const before = await boxOf(moreLast, 'More before the press');
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await expect(jump).toBeVisible();
+  await page.mouse.down();
+  await toEnd();
+  await expect(jump, 'the cue stays while the press is down').toBeVisible();
+  const held = await boxOf(moreLast, 'More during the press');
+  expect(Math.abs(held.y - before.y), 'More stays under the press').toBeLessThan(before.height / 2);
+  await page.mouse.up();
+  await expect(last.getByRole('menuitem', { name: 'Reply', exact: true }), 'the click opened the menu').toBeVisible();
+  await expect(jump, 'the cue goes once the press is over').toBeHidden();
+  await page.keyboard.press('Escape');
+
+  // The press is the pointer that started it, and leaving the page ends it.
+  const press = (type: string, pointerId: number, at: 'more' | 'window' | 'reply') => page.evaluate(({ type, pointerId, at, id, root }) => {
+    const target = at === 'window' ? document.body
+      : at === 'more' ? document.querySelector(`.log > .messages > [data-message-id="${String(id)}"] .more-actions`)
+        : document.querySelector(`.log > .messages > [data-message-id="${String(root)}"] .thread-view textarea`);
+    if (target === null) throw new Error(`no ${at} to press`);
+    target.dispatchEvent(new PointerEvent(type, { pointerId, bubbles: true, composed: true }));
+  }, { type, pointerId, at, id: tall.id, root: root.id });
+  for (const [label, end] of [
+    ['window blur', async () => { await page.evaluate(() => { window.dispatchEvent(new Event('blur')); }); }],
+    ['the same pointer up', () => press('pointerup', 7, 'window')],
+  ] as const) {
+    await nearEnd();
+    await expect(jump).toBeVisible();
+    await press('pointerdown', 7, 'more');
+    await press('pointerdown', 8, 'window');
+    await press('pointerup', 8, 'window');
+    await toEnd();
+    await expect(jump, `another pointer's release keeps the cue (${label})`).toBeVisible();
+    await end();
+    await expect(jump, `${label} ends the press`).toBeHidden();
+  }
+
+  // Two presses in the feed: the cue stays until the last is released.
+  await nearEnd();
+  await expect(jump).toBeVisible();
+  await press('pointerdown', 10, 'more');
+  await press('pointerdown', 11, 'more');
+  await toEnd();
+  await press('pointerup', 10, 'window');
+  await frames();
+  await expect(jump, 'one of two presses released keeps the cue').toBeVisible();
+  await press('pointerup', 11, 'window');
+  await expect(jump, 'releasing the last press lets the cue go').toBeHidden();
+
+  // A press on an inline thread's controls counts as a press in the feed.
+  const rootRow = log.locator(`:scope > .messages > [data-message-id="${String(root.id)}"]`);
+  await rootRow.getByRole('button', { name: '1 reply', exact: true }).click();
+  await expect(log.getByRole('region', { name: /^Thread around / }).getByText('A reply in it')).toBeVisible();
+  await nearEnd();
+  await expect(jump).toBeVisible();
+  await press('pointerdown', 9, 'reply');
+  await toEnd();
+  await expect(jump, 'a press in the inline thread keeps the cue').toBeVisible();
+  await press('pointerup', 9, 'window');
+  await expect(jump).toBeHidden();
+});
+
+// The unread notice floats over the top of the log; on a small phone the log
+// is short enough for it to reach the cue below. The cue waits until the
+// notice is dismissed, so both take a tap.
+test('P2684 Jump to latest and the unread notice share a short feed on a small phone', async ({ meet, secrets, world }) => {
+  const channel = `p2684-notice-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const reader = await member(world, channel, `${channel}-reader`);
+  const author = await member(world, channel, `${channel}-author`);
+  secrets.push(reader.token, author.token);
+  // More than one page unread, so the first unread is not held.
+  for (let i = 1; i <= 130; i++) await post(world, author.token, channel, `Notice check ${String(i)}`);
+
+  const { page } = await meet(phoneSizes[0][1]);
+  // Older pages fail, so Jump to first unread ends in the notice.
+  await page.route(/\/channels\/[^/]+\/messages\?.*before=/, (route) => route.abort());
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  await page.getByRole('button', { name: 'Jump to first unread' }).click();
+  const notice = page.locator('.unread-problem');
+  await expect(notice).toBeVisible();
+
+  // Watching a share on this phone leaves the log about 140 px (see
+  // 35-phone-voice-strip.spec.ts); give the feed that height here, through
+  // the CSSOM (the page's style-src allows it), without a LiveKit share.
+  const log = messages(page);
+  await log.evaluate((element) => {
+    const wrap = element.closest<HTMLElement>('.log-wrap');
+    if (wrap === null) throw new Error('no log wrapper');
+    wrap.style.flex = 'none';
+    wrap.style.height = '200px';
+  });
+  // Let the log's resize observer see the new height first: a scroll at a
+  // size it has not handled is not taken as the reader's.
+  await expect.poll(() => log.evaluate((element) => new Promise<number>((resolve) => {
+    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(element.clientHeight); }); });
+  }))).toBeLessThanOrEqual(200);
+  const jump = page.getByRole('button', { name: /^Jump to latest/ });
+  await log.evaluate((element) => {
+    element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+  });
+  await expect.poll(() => log.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeGreaterThan(100);
+  // While the notice is up the cue is not drawn, so the two never meet.
+  await expect(notice).toBeVisible();
+  await expect(jump).toBeHidden();
+  const onTop = async (control: Locator, selector: string) => {
+    const rect = await boxOf(control, selector);
+    return page.evaluate(({ x, y, at }) => document.elementFromPoint(x, y)?.closest(at) !== null,
+      { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, at: selector });
+  };
+  const dismiss = page.getByRole('button', { name: 'Dismiss unread notice' });
+  expect(await onTop(dismiss, '.unread-problem button'), 'Dismiss unread notice is covered').toBe(true);
+  await dismiss.click();
+  await expect(notice).toBeHidden();
+  // Dismissed, the cue comes back for the newer messages below.
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await expect(jump).toHaveText(/^Jump to latest \([1-9]\d* newer messages?\)$/);
+  expect(await onTop(jump, '.jump'), 'Jump to latest is covered').toBe(true);
+  await jump.click();
+  await expect(jump).toBeHidden();
+  await expect(log.getByRole('listitem').filter({ hasText: 'Notice check 130' })).toBeInViewport();
 });
 
 // Issue #2133 at a normal desktop size. A row without menu actions is not
@@ -1616,4 +1914,251 @@ test('P2168 a private channel at the end of a long list adds no stray scroll', a
     expect.soft(overflow, `${size}: the document has no scroll of its own`).toBeLessThanOrEqual(1);
     await expect.soft(last, `${size}: the private row is still in view at the end of the column`).toBeInViewport({ ratio: 1 });
   }
+});
+
+// Issue #2685: a long thread opens at its header, where the root and first
+// reply can be read. Focusing the composer at the end would hide them.
+// In the page's own font and in DejaVu Sans, which CI has and which sets
+// wider than a developer's Noto Sans (the merge-queue failures of #2743).
+for (const font of [undefined, 'DejaVu Sans'] as const) test(`P2685 a thread opens at its start and keeps Close in reach on a phone${font === undefined ? '' : ` in ${font}`}`, async ({ meet, secrets, world }) => {
+  const tag = `p2685-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const me = await member(world, tag, `${tag}-reader`);
+  secrets.push(me.token);
+
+  const longBody = Array.from({ length: 48 }, (_, i) => `Line ${String(i + 1)} of the transcript`).join('\n');
+  await post(world, me.token, tag, longBody);
+  const root = await post(world, me.token, tag, 'The release notes are ready for review.');
+  const first = await reply(world, me.token, tag, root.id, 'I checked the screenshots.');
+  await reply(world, me.token, tag, root.id, `Desktop notes\n${longBody}`);
+  await reply(world, me.token, tag, root.id, `Phone notes\n${longBody}`);
+
+  for (const [size, options, layout] of [
+    ['1440×900', { viewport: { width: 1440, height: 900 } }, 'browser'],
+    ['1215×900', { viewport: { width: 1215, height: 900 } }, 'desktop strip'],
+    [...phoneSizes[2], 'phone'],
+  ] as const) {
+    const { page } = await meet(options);
+    if (font !== undefined) {
+      // Through a constructed stylesheet, which style-src 'self' allows.
+      await page.addInitScript((f) => {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(`html:root { --font: '${f}', sans-serif; }`);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+      }, font);
+    }
+    await signIn(page, world, me.token, me.name);
+    if (layout === 'desktop strip') await drawDesktopStrip(page);
+    await openChannel(page, tag);
+    const log = page.locator('.log');
+    const opener = log.locator(`:scope > .messages > [data-message-id="${String(root.id)}"]`).getByRole('button', { name: '3 replies' });
+    await opener.scrollIntoViewIfNeeded();
+    const feedTop = await log.evaluate((el) => el.scrollTop);
+    expect(feedTop, `${size}: the feed is scrolled before opening`).toBeGreaterThan(0);
+    await opener.click();
+
+    const thread = page.getByRole('region', { name: /^Thread around / });
+    const heading = thread.getByRole('heading', { name: 'Thread', exact: true });
+    const close = thread.getByRole('button', { name: 'Close thread' });
+    const clip = await boxOf(layout === 'phone' ? thread : log, `${size}: the scrolling view`);
+    for (const [label, item] of [
+      ['Thread title', heading],
+      ['Close thread', close],
+      ['root message', thread.getByText(root.body, { exact: true })],
+      ['first reply', thread.getByText(first.body, { exact: true })],
+    ] as const) {
+      await expect(item, `${size}: ${label}`).toBeInViewport({ ratio: 1 });
+      await expectInside(page, item, clip, `${size}: ${label}`);
+    }
+    await expect(heading).toBeFocused();
+
+    if (layout === 'phone') {
+      await expect(log).toBeHidden();
+      const chat = await boxOf(page.locator('.conversation-body'), 'the phone Chat pane');
+      expect(clip).toEqual(chat);
+      const headingAtOpen = await boxOf(heading, 'the phone thread title on open');
+      const scrolled = await thread.evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop;
+      });
+      expect(scrolled, 'the phone thread scrolls inside Chat').toBeGreaterThan(100);
+      await expectInside(page, close, clip, 'Close thread after scrolling');
+      expect((await boxOf(heading, 'the phone thread title after scrolling')).y).toBeCloseTo(headingAtOpen.y, 0);
+      await close.tap();
+      await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
+      await expect(opener).toBeFocused();
+      await opener.tap();
+      await expect(heading).toBeFocused();
+
+      // Crossing the breakpoint keeps the reply the reader was at first in
+      // whichever view scrolls the thread. Where in it depends on how the
+      // reply re-wraps at the new width, except for a reply that starts at
+      // the top: that one stays at the top, below the phone view's header.
+      const readingAt = (scroller: Locator) => scroller.evaluate((el) => {
+        const head = el.matches('.thread-page .thread-view') ? el.querySelector(':scope > .thread-head') : null;
+        const top = head === null ? el.getBoundingClientRect().top + el.clientTop : head.getBoundingClientRect().bottom;
+        for (const row of Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li'))) {
+          const box = row.getBoundingClientRect();
+          if (box.bottom - top >= 1) return { id: row.dataset.messageId ?? '?', offset: box.top - top };
+        }
+        return null;
+      });
+      const sameReading = async (scroller: Locator, want: { readonly id: string; readonly offset: number }, exact = false) => {
+        const got = await readingAt(scroller);
+        return got !== null && got.id === want.id && (!exact || Math.abs(got.offset - want.offset) <= 1);
+      };
+      await thread.evaluate((el) => { el.scrollTop = 140; });
+      const reading = await readingAt(thread);
+      if (reading === null) throw new Error('no reply in the phone thread view');
+      await page.setViewportSize({ width: 900, height: 844 });
+      const inline = log.getByRole('region', { name: /^Thread around / });
+      await expect(inline).toBeVisible();
+      await expect.poll(() => sameReading(log, reading), 'the same reply in the same place inline').toBe(true);
+      await page.setViewportSize(options.viewport);
+      await expect(log).toBeHidden();
+      await expect.poll(() => sameReading(thread, reading), 'the same reply in the same place on the phone').toBe(true);
+      // A reader deep in a long reply stays at the same line of it both ways,
+      // and is not sent back to the reply's start.
+      const lineAt = (scroller: Locator) => scroller.evaluate((el) => {
+        const head = el.matches('.thread-page .thread-view') ? el.querySelector(':scope > .thread-head') : null;
+        const top = head === null ? el.getBoundingClientRect().top + el.clientTop : head.getBoundingClientRect().bottom;
+        const body = Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li .body')).find((b) => b.textContent.startsWith('Desktop notes'));
+        if (body === undefined) return null;
+        const box = body.getBoundingClientRect();
+        const at = document.caretPositionFromPoint(box.left + 4, top + 4);
+        if (at === null || !body.contains(at.offsetNode)) return null;
+        const before = document.createRange();
+        before.setStart(body, 0);
+        before.setEnd(at.offsetNode, at.offset);
+        return { line: before.toString().split('\n').length - 1, rowTop: (body.closest('li')?.getBoundingClientRect().top ?? 0) - top };
+      });
+      await thread.evaluate((el) => {
+        const head = el.querySelector(':scope > .thread-head');
+        const body = Array.from(el.querySelectorAll<HTMLElement>('.thread-view > .messages > li .body')).find((b) => b.textContent.startsWith('Desktop notes'));
+        const row = body?.closest('li');
+        if (head === null || row === null || row === undefined) throw new Error('no long reply in the phone thread view');
+        el.scrollTop += row.getBoundingClientRect().top - head.getBoundingClientRect().bottom + 300;
+      });
+      const deep = await lineAt(thread);
+      if (deep === null) throw new Error('no line of the long reply at the top of the phone view');
+      expect(deep.rowTop, 'the reader is deep in the reply').toBeLessThan(-250);
+      const sameLine = async (scroller: Locator) => {
+        const got = await lineAt(scroller);
+        return got !== null && Math.abs(got.line - deep.line) <= 1 && got.rowTop < -200;
+      };
+      await page.setViewportSize({ width: 900, height: 844 });
+      await expect(inline).toBeVisible();
+      await expect.poll(() => sameLine(log), 'the same line of the long reply inline').toBe(true);
+      await page.setViewportSize(options.viewport);
+      await expect(log).toBeHidden();
+      await expect.poll(() => sameLine(thread), 'the same line of the long reply on the phone').toBe(true);
+      // A reply at the top of the wide log is not left under the phone
+      // view's header when the window narrows.
+      await page.setViewportSize({ width: 900, height: 844 });
+      await expect(inline).toBeVisible();
+      // The wide log may still be settling from the resize (issue #2685's
+      // merge-queue failure): place the reply, and narrow only once it has
+      // stayed there for two frames.
+      let top = { id: '', offset: 0 };
+      await expect(async () => {
+        const placed = await log.evaluate((el) => {
+          const row = el.querySelector<HTMLElement>('.thread-view > .messages > li:nth-child(3)');
+          if (row === null) return null;
+          // Eight pixels into its name line: nothing of the reply above is in
+          // view, and the name line is cut, as a reader at the reply's start
+          // may leave it.
+          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + 8;
+          return { id: row.dataset.messageId ?? '?', offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop };
+        });
+        if (placed === null) throw new Error('no third row in the inline thread');
+        top = placed;
+        await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+        expect(await sameReading(log, top, true), 'the reply stays at the top of the wide log').toBe(true);
+      }).toPass();
+      await page.setViewportSize(options.viewport);
+      await expect(log).toBeHidden();
+      // The reply is shown from its start, at the header's edge itself.
+      await expect.poll(() => sameReading(thread, { id: top.id, offset: 0 }, true), 'the reply starts at the header').toBe(true);
+      await expect(heading).toBeFocused();
+    }
+
+    await page.keyboard.press('Escape');
+    await expect(thread).toHaveCount(0);
+    await expect(opener).toBeFocused();
+    if (layout === 'phone') await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
+  }
+});
+
+test('P2685 a hidden channel thread leaves the DM column scrollable on a short phone', async ({ meet, secrets, world }) => {
+  const tag = `p2685-dm-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const { code } = await makeMemberLink(world, world.tokens.operator, { kind: 'member', max_uses: 2, landing_channels: [tag] });
+  secrets.push(code);
+  const readerName = `${tag}-reader`;
+  const peerName = `${tag}-peer`;
+  const reader = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: readerName, password: accountPassword });
+  const peer = await ok(world, '', 'POST', '/v2/invites/redeem', redeemInviteResponseV1, { code, name: peerName, password: accountPassword });
+  secrets.push(reader.token, peer.token);
+  const root = await post(world, peer.token, tag, 'Thread behind the DM');
+  await reply(world, peer.token, tag, root.id, 'A reply in the channel');
+  await ok(world, reader.token, 'POST', '/v1/dms', openDMResponseV1, { peer_id: peer.principal.id });
+
+  const { page } = await meet({ ...phoneSizes[2][1], viewport: { width: 667, height: 375 } });
+  await page.goto(world.appUrl);
+  await signInWithPassword(page, readerName);
+  await expect(statusLine(page)).toContainText('Connected');
+  await openChannel(page, tag);
+  await page.locator('.log').getByRole('button', { name: '1 reply', exact: true }).tap();
+  const thread = page.getByRole('region', { name: /^Thread around / });
+  await expect(thread).toBeVisible();
+  const centre = page.getByRole('main');
+  await expect(centre).toHaveCSS('overflow-y', 'clip');
+  await showView(page, 'Channels');
+  await page.getByRole('navigation', { name: 'Direct messages' }).getByRole('button', { name: peerName, exact: true }).tap();
+  await expect(page.getByRole('region', { name: `Conversation with ${peerName}` })).toBeVisible();
+  await expect(centre).toHaveCSS('overflow-y', 'auto');
+  await page.getByRole('button', { name: 'Back', exact: true }).tap();
+  await showView(page, 'Chat');
+  await expect(thread).toBeVisible();
+});
+
+// A watched share puts a stage above Chat; the thread's own scroller must
+// still end inside the window, with its reply box reachable.
+test('P2685 with a share watched, a thread on a short phone scrolls to its reply box', async ({ meet, secrets, world }) => {
+  const tag = `p2685-stage-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v1/channels', { name: tag, visibility: 'private' });
+  const me = await member(world, tag, `${tag}-reader`);
+  secrets.push(me.token);
+  const longBody = Array.from({ length: 24 }, (_, i) => `Line ${String(i + 1)} of the notes`).join('\n');
+  await post(world, me.token, tag, longBody);
+  const root = await post(world, me.token, tag, 'Thread under a watched share');
+  await post(world, me.token, tag, longBody);
+  for (const n of [1, 2, 3]) await reply(world, me.token, tag, root.id, `Reply ${String(n)}\n${longBody}`);
+
+  const { page } = await meet({ ...phoneSizes[2][1], viewport: { width: 667, height: 375 } });
+  await signIn(page, world, me.token, me.name);
+  await openChannel(page, tag);
+  // Stands in for the watched share the stage holds (a portal target).
+  await page.locator('.stage').evaluate((el) => {
+    const share = document.createElement('div');
+    share.style.height = '160px';
+    el.append(share);
+  });
+  const log = page.locator('.log');
+  const opener = log.getByRole('button', { name: '3 replies', exact: true });
+  // Clear of the Jump to latest cue at the log's foot, so the tap needs no scroll.
+  await opener.evaluate((el) => { el.scrollIntoView({ block: 'center', behavior: 'instant' }); });
+  const feedTop = await log.evaluate((el) => el.scrollTop);
+  expect(feedTop, 'the feed is scrolled before opening').toBeGreaterThan(0);
+  await opener.tap();
+  const thread = page.getByRole('region', { name: /^Thread around / });
+  await expect(thread).toBeVisible();
+  await expect(thread.getByRole('button', { name: 'Close thread' })).toBeInViewport({ ratio: 1 });
+  await thread.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  await expect(thread.getByRole('textbox', { name: /^Reply to / })).toBeInViewport({ ratio: 1 });
+  await expect(thread.getByRole('button', { name: 'Close thread' })).toBeInViewport({ ratio: 1 });
+  // The feed gave up its height, not its place.
+  await thread.getByRole('button', { name: 'Close thread' }).tap();
+  await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(feedTop);
+  await expect(opener).toBeFocused();
 });

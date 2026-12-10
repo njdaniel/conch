@@ -1,6 +1,6 @@
 // The voice strip says where it goes and where it is (issue #584): Join voice
-// and Watch only name the channel they join, Watch only says the room is
-// heard, and the channel voice is in is a way back to it while another is on
+// and Watch only name the channel they join, Watch only explains its
+// action, and the channel voice is in is a way back to it while another is on
 // screen. Driven by a fake VoiceControl: no SDK, no network, no device.
 import { act, cleanup, createEvent, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -21,6 +21,7 @@ import { followsNote, hearLabel, meterNote, meterStripNote, missingNote, noOther
 
 const chrome: ShareFeatures = { canShare: true, chromium: true, platform: 'linux' };
 const presence: VoicePresenceV2 = { schema: 'conch.voice_presence.v2', channel_id: 1, configured: true, available: true, rooms: [] };
+const watchHint = 'Watch only: hear the room and see shares with your microphone off.';
 
 // A client that is never asked to connect: the panel reads the state it is
 // given, and join and leave are recorded instead.
@@ -245,29 +246,34 @@ describe('Join voice and Watch only', () => {
     expect(within(voice).getByRole('button', { name: 'Watch only in #book-club' })).toBeTruthy();
   });
 
-  it('says Microphone off once, in the hint, and has no standalone line for it (issue #2198, UI-talk-7)', () => {
+  it('says microphone off once, in the hint, and has no standalone line for it (issue #2198, UI-talk-7)', () => {
     const { voice } = panel(initialVoice, 'general');
-    expect((voice.textContent.match(/Microphone off/g) ?? [])).toHaveLength(1);
+    expect((voice.textContent.match(/microphone off/gi) ?? [])).toHaveLength(1);
     expect(voice.querySelector('.voice-sub')).toBeNull();
   });
 
-  it('Watch only is described, in a hint on screen, as keeping the microphone off and hearing the room', () => {
-    const { voice } = panel(initialVoice, 'general');
-    const said = 'Microphone off. You hear the room and can watch a share.';
-    const watch = within(voice).getByRole('button', { name: 'Watch only in #general', description: said });
+  it.each([
+    ['in the lobby', initialVoice],
+    ['after leaving voice', inVoice('connected', 'general')],
+  ] as const)('describes hearing the room as the Watch only action %s (issue #2682)', (_where, start) => {
+    const { voice, redraw } = panel(start, 'general');
+    if (start.phase === 'connected') redraw(initialVoice);
+    expect(voice.querySelector('.voice-state')?.textContent).toBe('Not in voice');
+    expect(voice.textContent).not.toContain('You hear the room');
+    const watch = within(voice).getByRole('button', { name: 'Watch only in #general', description: watchHint });
     const hint = document.getElementById(watch.getAttribute('aria-describedby') ?? '');
-    expect(hint?.textContent).toBe(said);
+    expect(hint?.textContent).toBe(watchHint);
     expect(hint?.classList.contains('hint')).toBe(true);
-    expect(voice.contains(hint)).toBe(true);
-    // Join voice opens the microphone; it is not described so.
-    expect(within(voice).getByRole('button', { name: 'Join voice in #general' }).hasAttribute('aria-describedby')).toBe(false);
+    expect(watch.nextElementSibling).toBe(hint);
+    const join = within(voice).getByRole('button', { name: 'Join voice in #general' });
+    expect(watch.parentElement).not.toBe(join.parentElement);
+    expect(join.hasAttribute('aria-describedby')).toBe(false);
   });
 });
 
 // Issue #643 (N07, N09): a control that cannot act says why, and a hint that
 // promises what it cannot give is not shown.
 describe('controls that cannot act', () => {
-  const watchHint = 'Microphone off. You hear the room and can watch a share.';
   const snapshots: readonly (readonly [string, Snapshot, string | null])[] = [
     ['loading', { kind: 'loading' }, 'Checking whether voice is available.'],
     ['unreachable', { kind: 'unreachable' }, 'Voice status unavailable: the server cannot be reached.'],
@@ -275,9 +281,9 @@ describe('controls that cannot act', () => {
     ['down', { kind: 'presence', presence: { ...presence, available: false } }, 'Voice is unavailable right now; chat still works.'],
   ];
 
-  it.each(snapshots)('does not say you hear the room while joins are disabled (%s), and says why', (_what, snapshot, reason) => {
+  it.each(snapshots)('hides the Watch only hint while joins are disabled (%s), and says why', (_what, snapshot, reason) => {
     const { voice } = panel(initialVoice, 'c', snapshot);
-    expect(voice.textContent).not.toContain('You hear the room');
+    expect(voice.querySelector('#voice-watch-hint')).toBeNull();
     expect(voice.textContent).toContain(reason);
     const watch = within(voice).getByRole('button', { name: 'Watch only in #c' });
     expect(watch.hasAttribute('disabled')).toBe(true);
