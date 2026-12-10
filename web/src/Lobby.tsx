@@ -18,6 +18,7 @@ import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner } from './ServerVersion';
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal } from './pageModal';
+import { ShowConversation } from './NotificationCenter';
 import { MicTestShown, phoneViews, ShowChat, useAppHeight, usePhone, VoiceLive, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
@@ -80,6 +81,7 @@ export function Lobby({
   temporary,
   channels,
   unread,
+  decisions,
   feedShown: feedReady = false,
   occupancy,
   voiceNames,
@@ -131,6 +133,9 @@ export function Lobby({
   readonly temporary?: boolean;
   readonly channels: ChannelsState;
   readonly unread: ReadonlyMap<string, number>;
+  // How many approvals wait for the viewer's decision in each channel, by
+  // channel id (issue #2689); absent, none are shown.
+  readonly decisions?: ReadonlyMap<number, number>;
   // The open channel's feed has messages on screen: no Search or run detail
   // over it, and its history loaded (issue #2684).
   readonly feedShown?: boolean;
@@ -545,6 +550,11 @@ export function Lobby({
     if (at === null || at === document.body || membersBody.current?.contains(at) === true) membersClosed.current = true;
     setPanelOpen(false);
   }, [shownChannel]);
+  // "Needs your decision" opened a channel (issue #2689): its card is in the
+  // conversation, so a phone shows that.
+  const showChat = useCallback(() => {
+    if (phone) setView('chat');
+  }, [phone]);
   const leaveDrawer = useCallback(() => {
     // Runs use the channel conversation pane, including with Members beside it.
     selectDirect?.(null);
@@ -684,7 +694,7 @@ export function Lobby({
             <span className={`conn conn-${connection}`}>{connectionLabel(connection)}</span>
           </div>
           <div className="topbar-actions">
-            {notificationCenter}
+            <ShowConversation.Provider value={showChat}>{notificationCenter}</ShowConversation.Provider>
             <DrawerOver.Provider value={membersOver}>{invites}</DrawerOver.Provider>
             <button
               ref={membersButton}
@@ -761,6 +771,7 @@ export function Lobby({
                   channels={channels.channels}
                   selected={channels.selected}
                   unread={unread}
+                  {...(decisions === undefined ? {} : { decisions })}
                   feedShown={feedShown}
                   occupancy={occupancy}
                   voiceNames={voiceNames}
