@@ -186,6 +186,14 @@ function setVisibility(value: 'visible' | 'hidden') {
 
 const badge = (name: string) => screen.findByRole('img', { name });
 const noBadges = () => screen.queryAllByRole('img');
+const sidebar = () => within(screen.getByRole('navigation', { name: 'Channels' }));
+
+// The switcher still exposes counts for the channel being read, whose
+// sidebar row leaves the viewport count to the feed.
+function openSwitcher() {
+  fireEvent.click(screen.getByRole('button', { name: /Find a channel/ }));
+  return within(screen.getByRole('dialog', { name: 'Find a channel' }));
+}
 
 beforeEach(() => {
   window.sessionStorage.clear();
@@ -283,8 +291,9 @@ describe('the mark', () => {
       expect(server.puts).toHaveLength(1);
     });
     expect(server.puts[0]).toMatchObject({ channel: 'general', id: 2 });
+    const switcher = openSwitcher();
     await waitFor(() => {
-      expect(noBadges()).toHaveLength(0);
+      expect(switcher.queryAllByRole('img')).toHaveLength(0);
     });
   });
 
@@ -344,6 +353,41 @@ describe('the mark', () => {
     });
   });
 
+  // Issue #2684: Jump to latest stops short of a tall pending send after the
+  // newest message, so the log is not at its end and does not follow. What
+  // arrives below it then is not on screen, and must not be marked read.
+  it('does not mark a message arriving below after Jump to latest stops short of the end', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    server.history = [message(1), message(2)];
+    const socket = await openChat();
+    await waitFor(() => {
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+    });
+    // 300 px of log, 1000 of content: messages 1 and 2 near the top, a tall
+    // pending send below them. The reader is at the top.
+    scrollTo(700);
+    const log = screen.getByRole('log');
+    const offsets = new Map([[1, 100], [2, 300]]);
+    const rects = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const offset = this.parentElement?.parentElement === log ? offsets.get(Number(this.dataset.messageId)) : undefined;
+      return offset === undefined ? new DOMRect() : new DOMRect(0, offset - log.scrollTop, 200, 40);
+    });
+    try {
+      fireEvent.scroll(log);
+      fireEvent.click(screen.getByRole('button', { name: 'Jump to latest (1 newer message)' }));
+      // Message 2's end (340) on the bottom edge, short of the end (700).
+      expect(log.scrollTop).toBe(40);
+      socket.send(message(3));
+      await screen.findByText('m3');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(markInterval * 2);
+      });
+      expect(server.puts.map((p) => p.id)).toEqual([2]);
+    } finally {
+      rects.mockRestore();
+    }
+  });
+
   it('is sent at most once per interval per channel, the newest id winning', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     server.history = [message(1)];
@@ -376,17 +420,19 @@ describe('the mark', () => {
       expect(server.puts).toHaveLength(1);
     });
     scrollTo(400);
+    const switcher = openSwitcher();
     socket.send(message(2));
-    expect(await badge('1 unread')).toBeDefined();
+    expect(await switcher.findByRole('img', { name: '1 unread' })).toBeDefined();
     socket.send(message(3));
-    expect(await badge('2 unread')).toBeDefined();
+    expect(await switcher.findByRole('img', { name: '2 unread' })).toBeDefined();
+    expect(within(screen.getByRole('navigation', { name: 'Channels' })).queryByRole('img', { name: /unread/ })).toBeNull();
     expect(server.puts).toHaveLength(1);
     scrollTo(0);
     await waitFor(() => {
       expect(server.puts.map((p) => p.id)).toEqual([1, 3]);
     }, { timeout: 3000 });
     await waitFor(() => {
-      expect(noBadges()).toHaveLength(0);
+      expect(switcher.queryAllByRole('img')).toHaveLength(0);
     });
   });
 
@@ -410,9 +456,10 @@ describe('the mark', () => {
       expect(server.puts).toHaveLength(1);
     });
     scrollTo(400);
+    const switcher = openSwitcher();
     socket.send(message(2, 'mine', 2));
     await screen.findByText('mine');
-    expect(noBadges()).toHaveLength(0);
+    expect(switcher.queryAllByRole('img')).toHaveLength(0);
   });
 });
 
@@ -427,6 +474,37 @@ describe('live counts from the events socket', () => {
     if (socket === undefined) throw new Error('no events socket');
     return socket;
   }
+
+  it.each(['Search', 'Run detail'])('shows the selected channel\'s count in the list while %s covers its feed', async (view) => {
+    server.history = [message(1)];
+    const events = await liveChat();
+    await waitFor(() => { expect(server.puts.map((mark) => mark.id)).toEqual([1]); });
+    scrollTo(400);
+    // A later read of the counts agrees with the event.
+    server.read = () => [state(7, 1, 1)];
+    events.send(state(7, 1, 1));
+    // The feed is on screen: its Jump to latest counts what is newer, not the row.
+    const switcher = openSwitcher();
+    expect(await switcher.findByRole('img', { name: '1 unread' })).toBeDefined();
+    expect(sidebar().queryByRole('img', { name: /unread/ })).toBeNull();
+    fireEvent.keyDown(switcher.getByRole('combobox'), { key: 'Escape' });
+    if (view === 'Search') {
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+      await screen.findByRole('button', { name: 'Close search' });
+    } else {
+      events.send({ schema: 'conch.session_roster.v1', channel_id: 7, sessions: [{
+        schema: 'conch.session.v1', id: 12, principal_id: 3, kind: 'agent', name: 'bot', client: 'adapter/1',
+        state: 'online', status: 'running', started_at: at, last_seen_at: at, interventions: [], outcome_unknown: false,
+        current_run: 41, task: 'A run in general',
+      }] });
+      fireEvent.click(await screen.findByRole('button', { name: 'Show sessions for bot' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Open run #41' }));
+      await screen.findByRole('article', { name: 'Run detail' });
+    }
+    expect(await sidebar().findByRole('img', { name: '1 unread' })).toBeDefined();
+    fireEvent.click(screen.getByRole('button', { name: view === 'Search' ? 'Close search' : 'Back to conversation' }));
+    await waitFor(() => { expect(sidebar().queryByRole('img', { name: /unread/ })).toBeNull(); });
+  });
 
   it('updates a non-open channel without another read, and a shared mark clears it', async () => {
     const socket = await liveChat();
@@ -462,10 +540,12 @@ describe('live counts from the events socket', () => {
     const messages = FakeSocket.all.find((candidate) => candidate.url.includes('/v2/ws?'));
     if (messages === undefined) throw new Error('no message socket');
     scrollTo(400);
+    const switcher = openSwitcher();
     socket.send(state(7, 1, 1));
-    expect(await badge('1 unread')).toBeDefined();
+    expect(await switcher.findByRole('img', { name: '1 unread' })).toBeDefined();
     messages.send(message(2));
-    expect(await badge('2 unread')).toBeDefined();
+    expect(await switcher.findByRole('img', { name: '2 unread' })).toBeDefined();
+    fireEvent.keyDown(switcher.getByRole('combobox'), { key: 'Escape' });
     fireEvent.click(screen.getByRole('button', { name: 'ops' }));
     expect(screen.getByRole('img', { name: '2 unread' })).toBeDefined();
   });
@@ -495,11 +575,12 @@ describe('live counts from the events socket', () => {
     await waitFor(() => {
       expect(server.gets).toBe(2);
     });
+    const switcher = openSwitcher();
     socket.send(state(7, 1, 1));
-    expect(await badge('1 unread')).toBeDefined();
+    expect(await switcher.findByRole('img', { name: '1 unread' })).toBeDefined();
     messages.send(message(2));
     await screen.findByText('m2');
-    expect(screen.getByRole('img', { name: '1 unread' })).toBeDefined();
+    expect(switcher.getByRole('img', { name: '1 unread' })).toBeDefined();
   });
 
   it('does not resurrect a delayed message after a shared mark', async () => {
@@ -508,13 +589,14 @@ describe('live counts from the events socket', () => {
     const messages = FakeSocket.all.find((candidate) => candidate.url.includes('/v2/ws?'));
     if (messages === undefined) throw new Error('no message socket');
     scrollTo(400);
+    const switcher = openSwitcher();
     socket.send(state(7, 0, 2));
     await waitFor(() => {
-      expect(noBadges()).toHaveLength(0);
+      expect(switcher.queryAllByRole('img')).toHaveLength(0);
     });
     messages.send(message(2));
     await screen.findByText('m2');
-    expect(noBadges()).toHaveLength(0);
+    expect(switcher.queryAllByRole('img')).toHaveLength(0);
   });
 
   it('reads again when only the events socket reconnects', async () => {
@@ -582,8 +664,9 @@ describe('the counts are read again', () => {
       expect(server.gets).toBe(2);
     });
     // ops is counted; general is not, whatever the stale answer says.
-    expect(await badge('4 unread')).toBeDefined();
-    expect(noBadges()).toHaveLength(1);
+    const switcher = openSwitcher();
+    expect(await switcher.findByRole('img', { name: '4 unread' })).toBeDefined();
+    expect(switcher.queryAllByRole('img')).toHaveLength(1);
   });
 
   it('when another channel is opened', async () => {
@@ -648,8 +731,9 @@ describe('after review', () => {
       expect(server.puts).toHaveLength(1);
     });
     scrollTo(400);
+    const switcher = openSwitcher();
     socket.send(message(2));
-    await badge('1 unread');
+    await switcher.findByRole('img', { name: '1 unread' });
     await advance(markInterval * 2);
     socket.drop(1006);
     await screen.findByText('This conversation may be out of date');
@@ -697,14 +781,16 @@ describe('after review', () => {
     fireEvent.click(screen.getByRole('button', { name: 'ops' }));
     await openLatest(2);
     await screen.findByLabelText('Message #ops');
+    expect(await badge('3 unread')).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'general' }));
     await openLatest(3);
     await screen.findByLabelText('Message #general');
     await waitFor(() => {
       expect(server.puts.filter((p) => p.channel === 'general').map((p) => p.id)).toEqual([2, 5]);
     }, { timeout: 4000 });
+    const switcher = openSwitcher();
     await waitFor(() => {
-      expect(screen.queryByRole('img', { name: /unread/ })).toBeNull();
+      expect(switcher.queryByRole('img', { name: /unread/ })).toBeNull();
     });
   });
 
