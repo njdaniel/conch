@@ -1076,28 +1076,24 @@ label {
   white-space: nowrap;
 }
 
-/* Approvals waiting for the viewer's decision (issue #2689): a bell and the
-   number in an outlined pill, as small as the unread count so the row's ⋯
-   stays on its line in the narrow column; its name says it in words, and the
-   shape, not the colour alone, sets it apart from the unread count. */
+/* Approvals waiting for the viewer's decision (issue #2689): the number in
+   an outlined pill, no wider than the unread count's, so a row with the
+   manager mark, this, the unread count and the ⋯ stays one line in the
+   15rem column even in a wide font. Its name says it in words, and the
+   outline (the unread count is filled) sets it apart, not the colour alone. */
 .channel-list .decision-badge {
-  display: inline-flex;
   flex: none;
-  align-items: center;
-  gap: 0.15rem;
-  padding: 0 0.35rem 0 0.25rem;
+  box-sizing: border-box;
+  min-width: 1.4rem;
+  padding: 0 0.35rem;
   border: 1px solid var(--warn);
   border-radius: 999px;
   color: var(--warn);
   font-size: 0.75rem;
   font-weight: 600;
   line-height: 1.6;
+  text-align: center;
   white-space: nowrap;
-}
-
-.channel-list .decision-badge .icon {
-  width: 0.8rem;
-  height: 0.8rem;
 }
 
 .channel-list .in-voice .icon {

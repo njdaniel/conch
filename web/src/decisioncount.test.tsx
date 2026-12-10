@@ -165,7 +165,6 @@ describe('the waiting-decision count', () => {
     const row = screen.getByRole('button', { name: 'channel-a' });
     const badge = await screen.findByRole('img', { name: '1 approval waits for your decision' });
     expect(badge.textContent).toBe('1');
-    expect(badge.querySelector('svg')?.getAttribute('aria-hidden')).toBe('true');
     expect(row.getAttribute('aria-describedby')?.split(' ')).toContain(badge.id);
   });
 
