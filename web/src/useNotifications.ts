@@ -13,6 +13,8 @@ import { isLater } from './state/messages';
 import { useDmNotificationEvents } from './useDmNotificationEvents';
 import type { DmApi } from './dm/api';
 import { peerName } from './dm/model';
+import { channelAlerts, channelPolicy, defaultChannelNotifications, mutedAt } from './notificationLevels';
+import type { ChannelNotificationsV1, NotificationLevel, NotificationMute } from './schema/generated';
 
 export type { NotificationPolicy } from './api';
 export type BrowserPermission = 'default' | 'denied' | 'granted' | 'unsupported';
@@ -68,6 +70,16 @@ function permission(): BrowserPermission {
 }
 
 const noBlocks: ReadonlySet<number> = new Set();
+const noChannelSettings: ReadonlyMap<number, ChannelNotificationsV1> = new Map();
+
+// A channel's settings as they read at now: a mute that has ended is none.
+function settingsAt(settings: ChannelNotificationsV1, now: number): ChannelNotificationsV1 {
+  if (mutedAt(settings, now)) return settings;
+  return { channel_id: settings.channel_id, level: settings.level, muted: false };
+}
+
+// What a failed channel settings write says (issue #1831).
+export type ChannelSettingsFailure = 'network' | 'unauthorized' | 'refused' | 'limit' | 'rate_limited';
 const noDmMutes: readonly number[] = [];
 const dmAlertId = (conversation: number, message: number) => `dm:${String(conversation)}:${String(message)}`;
 
@@ -84,6 +96,7 @@ export function useNotifications({
   readStateEvent,
   onOpen,
   blocked = noBlocks,
+  channelSettingsAllowed = true,
   dmApi = null,
   openDm = null,
   onOpenDm,
@@ -108,6 +121,9 @@ export function useNotifications({
   // The people this person blocks (issue #1832): their messages and mentions
   // raise no alert, unless they carry a decision (isBlockExempt).
   readonly blocked?: ReadonlySet<number>;
+  // Whether this sign-in may hold channel settings (issue #1831): a person
+  // with a full credential; the server refuses a guest and an agent.
+  readonly channelSettingsAllowed?: boolean;
 }) {
   const account = principal?.id ?? 0;
   const dmScope = JSON.stringify([origin, account]);
@@ -134,10 +150,17 @@ export function useNotifications({
 
   const [preferences, setPreferences] = useState<Preferences>(initial);
   const mutedDms = preferences.mutedDms ?? noDmMutes;
+  // Each channel's own level and mute (issue #1831), held by the server for
+  // this sign-in and read from it; a channel with none is not in the map.
+  const [channelSettings, setChannelSettings] = useState<ReadonlyMap<number, ChannelNotificationsV1>>(noChannelSettings);
+  // Bumped when the soonest mute ends, so what is shown follows the clock.
+  const [, setMuteTick] = useState(0);
+  const settingsOf = useCallback((channel: number) => channelSettings.get(channel) ?? defaultChannelNotifications(channel), [channelSettings]);
   useEffect(() => {
-    setSoundAudience({ me: account, allows: (channel) => signedIn && eventsLive && account !== 0 && preferences.policy !== 'off' && !preferences.muted.includes(channel) && channels.some((c) => c.id === channel) });
+    setSoundAudience({ me: account, allows: (channel) => signedIn && eventsLive && account !== 0 &&
+      channelPolicy(preferences.policy, preferences.muted.includes(channel), settingsOf(channel), Date.now()) !== 'off' && channels.some((c) => c.id === channel) });
     return () => { setSoundAudience(null); };
-  }, [account, signedIn, eventsLive, preferences, channels]);
+  }, [account, signedIn, eventsLive, preferences, channels, settingsOf]);
   const [alerts, setAlerts] = useState<readonly NotificationAlert[]>([]);
   const latestAlerts = useRef(alerts);
   const updateAlerts = useCallback((next: readonly NotificationAlert[]) => {
@@ -213,9 +236,47 @@ export function useNotifications({
     previousLive.current = false;
     pendingReconnect.current = false;
     setPreferences(api.readNotificationPreferences(origin, account));
+    setChannelSettings(noChannelSettings);
     setBrowserPermission(permission());
     clear();
   }, [origin, account, clear]);
+
+  // The channel settings come from the server, for this sign-in. A failed
+  // read leaves the defaults: nothing is louder than the global policy says
+  // except by a setting the server confirmed.
+  useEffect(() => {
+    if (!signedIn || account === 0 || !channelSettingsAllowed) return;
+    let cancelled = false;
+    void api.listChannelNotifications().then((result) => {
+      if (cancelled || !result.ok) return;
+      setChannelSettings(new Map(result.value.channels.map((c) => [c.channel_id, c])));
+    });
+    return () => { cancelled = true; };
+  }, [signedIn, origin, account, channelSettingsAllowed]);
+
+  // At the soonest mute's end, drop the mute, so the muted mark goes on time.
+  useEffect(() => {
+    const now = Date.now();
+    let soonest = Infinity;
+    for (const settings of channelSettings.values()) {
+      if (settings.muted_until !== undefined && mutedAt(settings, now)) soonest = Math.min(soonest, Date.parse(settings.muted_until));
+    }
+    if (!Number.isFinite(soonest)) return;
+    // setTimeout holds at most about 24.8 days; a mute is at most a day.
+    const timer = window.setTimeout(() => {
+      setChannelSettings((previous) => {
+        const at = Date.now();
+        const next = new Map<number, ChannelNotificationsV1>();
+        for (const [id, settings] of previous) {
+          const current = settingsAt(settings, at);
+          if (current.level !== 'default' || current.muted) next.set(id, current);
+        }
+        return next;
+      });
+      setMuteTick((n) => n + 1);
+    }, Math.max(0, soonest - now) + 50);
+    return () => { window.clearTimeout(timer); };
+  }, [channelSettings]);
 
   useEffect(() => {
     if (skipWrite.current) {
@@ -324,16 +385,21 @@ export function useNotifications({
   // announcing so a backfill can pick the newest few of those that qualify.
   const eligible = useCallback((message: MessageV2) => {
     if (message.removed === true || removed.current.has(message.id)) return null;
-    if (!signedIn || !eventsLive || principal === null || preferences.policy === 'off' || preferences.muted.includes(message.channel_id) || message.author_id === principal.id) return null;
+    if (!signedIn || !eventsLive || principal === null || message.author_id === principal.id) return null;
     if (isCollapsedFor(blocked, message)) return null;
     const channel = channels.find((candidate) => candidate.id === message.channel_id);
     if (channel === undefined) return null;
     const mention = mentions(message.body, principal.name);
-    if (preferences.policy === 'mentions' && !mention) return null;
+    // The one rule (issue #1831): mutes, then the channel's level or the
+    // global policy, then mentions. A timed mute is judged at the post time,
+    // the server's clock, as the feed and the push sender judge it.
+    const posted = Date.parse(message.created_at);
+    if (!channelAlerts(preferences.policy, preferences.muted.includes(message.channel_id), settingsOf(message.channel_id),
+      Number.isNaN(posted) ? Date.now() : posted, mention ? 'mention' : 'message')) return null;
     const id = `${origin}:${String(account)}:${String(message.id)}`;
     if (delivered.current.has(id)) return null;
     return { channel, mention, id };
-  }, [signedIn, eventsLive, principal, preferences, channels, origin, account, blocked]);
+  }, [signedIn, eventsLive, principal, preferences, channels, origin, account, blocked, settingsOf]);
 
   const deliver = useCallback((message: MessageV2, live: boolean) => {
     const found = eligible(message);
@@ -452,6 +518,36 @@ export function useNotifications({
     dismissWhere((alert) => 'message' in alert && alert.message.channel_id === channel);
   }, [dismissWhere]);
 
+  // writeChannelSettings sends a channel's settings to the server and keeps
+  // the answer. It reports what failed, or null.
+  const writeChannelSettings = useCallback(async (channel: number, send: () => Promise<api.InviteResult<ChannelNotificationsV1 | null>>): Promise<ChannelSettingsFailure | null> => {
+    const result = await send();
+    if (!result.ok) {
+      if (result.failure === 'network' || result.failure === 'unauthorized') return result.failure;
+      if (result.code === 'channel_notifications_limit_reached') return 'limit';
+      if (result.code === 'rate_limited') return 'rate_limited';
+      return 'refused';
+    }
+    const settings = result.value;
+    setChannelSettings((previous) => {
+      const next = new Map(previous);
+      if (settings === null || (settings.level === 'default' && !settings.muted)) next.delete(channel);
+      else next.set(channel, settings);
+      return next;
+    });
+    if (settings !== null && channelPolicy(preferences.policy, preferences.muted.includes(channel), settings, Date.now()) === 'off') {
+      dismissWhere((alert) => 'message' in alert && alert.message.channel_id === channel);
+    }
+    return null;
+  }, [preferences, dismissWhere]);
+
+  const setChannelLevel = useCallback((channel: number, level: NotificationLevel) =>
+    writeChannelSettings(channel, () => api.patchChannelNotifications(channel, { level })), [writeChannelSettings]);
+  const muteChannel = useCallback((channel: number, mute: NotificationMute) =>
+    writeChannelSettings(channel, () => api.patchChannelNotifications(channel, { mute })), [writeChannelSettings]);
+  const clearChannelSettings = useCallback((channel: number) =>
+    writeChannelSettings(channel, () => api.clearChannelNotifications(channel)), [writeChannelSettings]);
+
   const toggleDmMute = useCallback((conversation: number) => {
     setPreferences((previous) => {
       const muted = previous.mutedDms ?? noDmMutes;
@@ -475,6 +571,11 @@ export function useNotifications({
     alerts,
     policy: preferences.policy,
     muted: new Set(preferences.muted),
+    // Each channel's own settings as they read now (issue #1831).
+    channelSettings: new Map([...channelSettings].map(([id, settings]) => [id, settingsAt(settings, Date.now())])) as ReadonlyMap<number, ChannelNotificationsV1>,
+    setChannelLevel,
+    muteChannel,
+    clearChannelSettings,
     mutedDms: new Set(mutedDms),
     native: preferences.native,
     browserPermission,

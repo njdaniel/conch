@@ -130,6 +130,9 @@ import {
   notificationPreferencesV1,
   putNotificationPreferencesRequestV1,
   listBlocksResponseV1,
+  channelNotificationsV1,
+  listChannelNotificationsResponseV1,
+  patchChannelNotificationsRequestV1,
   blockV1,
   pushConfigV1,
   pushRegistrationV1,
@@ -492,6 +495,11 @@ export const operations = {
   getDmPreferences: op('GET', '/v1/dms/preferences', 'bearer', { response: reply(dmPreferencesV1) }),
   putDmPreferences: op('PUT', '/v1/dms/preferences', 'bearer', { request: check(dmPreferencesV1), response: reply(dmPreferencesV1) }),
   // Personal blocks (issue #1832): the caller's own list, no other's.
+  // Channel notification settings (issue #1831), apart from the preferences.
+  listChannelNotifications: op('GET', '/v1/notifications/channels', 'bearer', { response: reply(listChannelNotificationsResponseV1) }),
+  getChannelNotifications: op('GET', '/v1/notifications/channels/{channel}', 'bearer', { response: reply(channelNotificationsV1) }),
+  patchChannelNotifications: op('PATCH', '/v1/notifications/channels/{channel}', 'bearer', { request: check(patchChannelNotificationsRequestV1), response: reply(channelNotificationsV1) }),
+  clearChannelNotifications: op('DELETE', '/v1/notifications/channels/{channel}', 'bearer'),
   listBlocks: op('GET', '/v1/blocks', 'bearer', { response: reply(listBlocksResponseV1) }),
   putBlock: op('PUT', '/v1/blocks/{principal}', 'bearer', { response: reply(blockV1) }),
   deleteBlock: op('DELETE', '/v1/blocks/{principal}', 'bearer'),
