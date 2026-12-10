@@ -1630,6 +1630,18 @@ test('P2684 a press in the feed keeps Jump to latest until it ends, and the clic
     await expect(jump, `${label} ends the press`).toBeHidden();
   }
 
+  // Two presses in the feed: the cue stays until the last is released.
+  await nearEnd();
+  await expect(jump).toBeVisible();
+  await press('pointerdown', 10, 'more');
+  await press('pointerdown', 11, 'more');
+  await toEnd();
+  await press('pointerup', 10, 'window');
+  await frames();
+  await expect(jump, 'one of two presses released keeps the cue').toBeVisible();
+  await press('pointerup', 11, 'window');
+  await expect(jump, 'releasing the last press lets the cue go').toBeHidden();
+
   // A press on an inline thread's controls counts as a press in the feed.
   const rootRow = log.locator(`:scope > .messages > [data-message-id="${String(root.id)}"]`);
   await rootRow.getByRole('button', { name: '1 reply', exact: true }).click();

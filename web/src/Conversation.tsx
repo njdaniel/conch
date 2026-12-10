@@ -885,25 +885,23 @@ export function Conversation({
     reportBottom.current = onBottom;
   });
   // The cue takes its own space below the log, so taking it away moves the
-  // rows. While a press is down in the feed (the log, the cue and an inline
-  // thread) it stays, and goes once that press, and the click it makes, is
-  // over: reaching the bottom in the same frame as a press, as a scroll into
-  // view before a tap does, must not move the pressed control out from under
-  // it. The press is the pointer that started it; another pointer's release
-  // does not end it, and leaving the page does.
-  const press = useRef<number | null>(null);
+  // rows. While any press is down in the feed (the log, the cue and an
+  // inline thread) it stays, and goes once the last of them, and the click it
+  // makes, is over: reaching the bottom in the same frame as a press, as a
+  // scroll into view before a tap does, must not move the pressed control out
+  // from under it. Presses are counted by pointer, so a release elsewhere
+  // ends none of them; leaving the page ends them all.
+  const presses = useRef(new Set<number>());
   const heldCue = useRef(false);
   const feedWrap = useRef<HTMLDivElement>(null);
   const updateNewer = useCallback((el: HTMLDivElement) => {
     const next = atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el);
-    heldCue.current = next === 0 && press.current !== null;
+    heldCue.current = next === 0 && presses.current.size > 0;
     if (!heldCue.current) setNewer(next);
   }, []);
   useEffect(() => {
-    const release = () => {
-      if (press.current === null) return;
-      press.current = null;
-      if (!heldCue.current) return;
+    const settle = () => {
+      if (presses.current.size > 0 || !heldCue.current) return;
       window.setTimeout(() => {
         if (log.current !== null) updateNewer(log.current);
       }, 0);
@@ -911,10 +909,14 @@ export function Conversation({
     // Captured at the document: an inline thread is a portal, outside the
     // feed's React tree though inside its DOM.
     const down = (event: PointerEvent) => {
-      if (press.current === null && event.target instanceof Node && feedWrap.current?.contains(event.target) === true) press.current = event.pointerId;
+      if (event.target instanceof Node && feedWrap.current?.contains(event.target) === true) presses.current.add(event.pointerId);
     };
     const end = (event: PointerEvent) => {
-      if (event.pointerId === press.current) release();
+      if (presses.current.delete(event.pointerId)) settle();
+    };
+    const release = () => {
+      presses.current.clear();
+      settle();
     };
     const hidden = () => {
       if (document.visibilityState === 'hidden') release();
