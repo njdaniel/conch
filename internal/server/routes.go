@@ -348,6 +348,10 @@ func (s *Server) routeTable() []route {
 		rt("POST /v1/admin/actions", accessAuthenticated, s.membersOnly(hf(s.handleSubmitAdminAction))),
 		rt("POST /v1/admin/actions/{approval_id}/run", accessAuthenticated, s.membersOnly(hf(s.handleRunAdminAction))),
 		rt("PUT /v1/permissions", accessPermission, hf(s.handlePutPermissions)).needs(schema.PermChangeServerSettings),
+		// The setup choice (Permissions V2 B1b, issue #2675): an owner's,
+		// once, re-read with the stored choice inside the write. See
+		// permissions_setup.go.
+		rt("PUT /v1/permissions/setup", accessOwner, hf(s.handlePutPermissionsSetup)),
 		rt("POST /v1/hooks", accessPermission, hf(s.handleCreateHook)).needs(schema.PermActAsMembers),
 		rt("GET /v1/hooks", accessPermission, hf(s.handleListHooks)).needs(schema.PermManageMembers),
 		rt("DELETE /v1/hooks/{id}", accessPermission, hf(s.handleRevokeHook)).needs(schema.PermManageMembers),
@@ -573,6 +577,9 @@ var recentAuthRoutes = map[string]reauthRule{
 	"POST /v2/invites": reauthOperators,
 	// The permissions document grants rights (ADR-014 design §7.2).
 	"PUT /v1/permissions": reauthAlways,
+	// The setup choice writes every cell of the document (Permissions V2
+	// B1b): an owner's browser session proves itself first.
+	"PUT /v1/permissions/setup": reauthAlways,
 	// The audit export names every member and private channel: a holder of
 	// read_audit_log who is not an owner proves itself first; an owner, who
 	// read it before ADR-014 without one, still does not.

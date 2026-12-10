@@ -343,6 +343,9 @@ func walkCases(t *testing.T) []walkCase {
 		{key: "admin permissions preset", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "preset", "--server", u, "--yes", "personal"}
 		}},
+		{key: "admin permissions setup", args: func(u, _ string) []string {
+			return []string{"admin", "permissions", "setup", "--server", u, "--yes", "restricted"}
+		}},
 		{key: "whoami", args: func(u, _ string) []string { return []string{"whoami", "--server", u} }},
 		{key: "avatar set", quietWhenOK: true, whoamiOK: true, args: func(u, dir string) []string {
 			return []string{"avatar", "set", "--server", u, filepath.Join(dir, "note.txt")}
@@ -695,7 +698,7 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			write(w, http.StatusOK, schema.EndGuestResponseV1{Guest: schema.GuestAdminV1{ID: 9, Handle: hostile, State: schema.GuestStateEnded}})
 		case "POST /v1/guests/end":
 			write(w, http.StatusOK, schema.EndGuestsResponseV1{DryRun: true, Count: 1, Guests: []schema.GuestRefV1{{ID: 9, Handle: hostile}}, Remaining: 2})
-		case "GET /v1/permissions", "PUT /v1/permissions":
+		case "GET /v1/permissions", "PUT /v1/permissions", "PUT /v1/permissions/setup":
 			write(w, http.StatusOK, hostilePermissions(ts))
 		case "POST /v1/guests/9/conversion-permit":
 			write(w, http.StatusCreated, schema.CreateSignInLinkResponseV1{SignInLink: schema.SignInLinkV1{ID: 3, PrincipalID: 9, CreatedBy: 42, CreatedAt: ts, ExpiresAt: ts}, Code: walkSignInCode})

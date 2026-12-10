@@ -566,6 +566,7 @@ var reauthDecisions = map[string]reauthDecision{
 	"POST /v1/admin/actions":                                          {reauthNone, "the admin door: the dispatched route carries its own rule"},
 	"POST /v1/admin/actions/{approval_id}/run":                        {reauthNone, "the admin door's run: the dispatched route carries its own rule"},
 	"PUT /v1/permissions":                                             {reauthAlways, "grants rights (ADR-014 §7.2)"},
+	"PUT /v1/permissions/setup":                                       {reauthAlways, "writes every cell of the permissions document, the owner's setup choice (issue #2675)"},
 	"POST /v1/hooks":                                                  {reauthAlways, "creates a hook"},
 	"GET /v1/hooks":                                                   {reauthNone, "a list"},
 	"DELETE /v1/hooks/{id}":                                           {reauthNone, "closes a hook, as an invite close"},
