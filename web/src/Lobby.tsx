@@ -6,6 +6,7 @@ import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
 import { useArrangement } from './useArrangement';
 import { onCredentialReplacing, type CredentialMark } from './api';
+import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { SettingsChange } from './ChannelSettingsAsk';
 import { channelVoiceBusy, leaveVoiceForCall } from './voice/useVoice';
 import type { InVoice } from './voice/useOccupancy';
@@ -396,12 +397,15 @@ export function Lobby({
   }, [confirming]);
   // A question with a label names one credential (from Your sign-ins). A
   // password change replaces this page's credential, and Yes would then end
-  // the new one, which the question does not name: it is dropped as the
-  // change is sent, and again should a late answer rotate it (issue #2706).
+  // the new one, which the question does not name (issue #2706): while the
+  // change is out, Yes waits (replacing), and once it has replaced the
+  // credential the question is dropped.
+  const replacing = useCredentialReplacing();
+  const waitsForPassword = replacing && confirming?.kind === 'here' && confirming.label !== undefined;
   useEffect(
     () =>
       onCredentialReplacing((event) => {
-        if (event.phase === 'end' && !event.rotated) return;
+        if (event.phase !== 'end' || !event.rotated) return;
         setConfirming((was) => (was?.kind === 'here' && was.label !== undefined ? null : was));
       }),
     [],
@@ -994,10 +998,12 @@ export function Lobby({
             ) : (
               <div role="group" aria-labelledby="signout-question" className="signout-confirm">
                 <p id="signout-question">{signOutQuestion(confirming, passwordSet, desktop)}</p>
+                {waitsForPassword ? <p className="hint">{passwordChangeWait}</p> : null}
                 <div className="actions">
                   <button
                     type="button"
                     className="danger"
+                    disabled={waitsForPassword}
                     onClick={() => {
                       setConfirming(null);
                       if (confirming.kind === 'here') onSignOut(confirming.label === undefined ? undefined : confirming.mark ?? null);

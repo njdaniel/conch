@@ -1,10 +1,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dateTimeOf } from './time';
+import * as api from './api';
 import { App } from './App';
 import { platform } from './platform';
 import { DesktopOS } from './platform/os';
 import { insecureLine } from './transport';
+import { passwordChangeWait } from './useCredentialReplacing';
 import { holdShare } from './voice/heldshare';
 
 // "Your sign-ins" in the lobby (issue #496), against a stand-in conchd that
@@ -35,7 +37,7 @@ function serve(routes: Record<string, Handler>) {
       const method = init?.method ?? 'GET';
       calls.push({ method, path });
       if (new Headers(init?.headers).get('Authorization') !== `Bearer ${secret}`) return Promise.resolve(json({}, 401));
-      if (path === '/v1/whoami') return Promise.resolve(json(member));
+      if (path === '/v1/whoami') return Promise.resolve(routes[path]?.(method) ?? json(member));
       if (path === '/v1/channels') return Promise.resolve(json({ channels: [] }));
       const handler = routes[path];
       return Promise.resolve(handler === undefined ? json({}, 404) : handler(method));
@@ -227,6 +229,18 @@ describe('your sign-ins', () => {
     expect(ends(calls)).toEqual([{ method: 'DELETE', path: '/v1/credentials/mine/8' }]);
   });
 
+  // The account name is compared as the page draws it, as the label is: a
+  // label that reads as the name says nothing, whatever its spaces (#2706).
+  it('describes a label that reads as an account name with doubled spaces as Other sign-in', async () => {
+    serve({
+      '/v1/whoami': () => json({ ...member, name: 'Ada  Lovelace' }),
+      ...listed([{ id: 8, label: 'Ada  Lovelace', created_at: '2026-10-17T08:00:00.000Z' }]),
+    });
+    const region = await signInAndOpen();
+    await item(region, 'Other sign-in');
+    expect(within(region).queryByText('Ada Lovelace', { selector: 'span' })).toBeNull();
+  });
+
   it('keeps the account-name fallback during a rename and after reopening the list', async () => {
     serve({
       ...listed([{ id: 8, label: member.name, created_at: '2026-10-17T08:00:00.000Z' }]),
@@ -363,69 +377,162 @@ describe('your sign-ins', () => {
     expect(sent.filter((c) => c.method === 'DELETE')).toEqual([{ method: 'DELETE', path: '/v1/credentials/current', auth: `Bearer ${rotatedToken}` }]);
   });
 
-  // Yes for the current sign-in acts only on the credential its question
-  // named (issue #2706): answered while a password change is on its way, it
-  // waits for the change, and a credential that took the named one's place is
-  // left alone, and the person told.
-  it('revokes nothing when the credential the question named is replaced before the sign-out is sent', async () => {
+  // A stand-in conchd for ada with a password, whose password change answers
+  // only when the test says, with a new credential for this page.
+  function rotating() {
     const rotatedToken = 'conch_rotated_token_value';
-    const next = 'a brand new passphrase for ada';
     const who = { ...member, identity_class: 'member', auth: { scope: 'full', password_set: true, setup_complete: true } };
     const before = { id: 9, label: member.name, device_name: 'Study laptop', created_at: '2026-10-17T09:30:00.000Z', current: true };
     const after = { id: 40, label: 'Kitchen tablet', created_at: '2026-10-23T12:00:00.000Z', current: true };
-    let answerPassword: (response: Response) => void = () => undefined;
-    const sent: { readonly method: string; readonly path: string; readonly auth: string | null }[] = [];
+    const control = {
+      rotatedToken,
+      sent: [] as { readonly method: string; readonly path: string; readonly auth: string | null }[],
+      answerPassword: (): void => undefined,
+      answerSignOut: (): void => undefined,
+    };
+    // Nothing is left waiting for the next test.
+    onTestFinished(() => {
+      control.answerPassword();
+      control.answerSignOut();
+    });
     vi.stubGlobal(
       'fetch',
       vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
         const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
         const method = init?.method ?? 'GET';
         const auth = new Headers(init?.headers).get('Authorization');
-        sent.push({ method, path, auth });
+        control.sent.push({ method, path, auth });
         const token = auth?.replace(/^Bearer /, '');
         if (token !== secret && token !== rotatedToken) return Promise.resolve(json({}, 401));
         if (path === '/v1/whoami') return Promise.resolve(json(who));
         if (path === '/v1/channels') return Promise.resolve(json({ channels: [] }));
         if (path === '/v1/credentials/mine') return Promise.resolve(json({ credentials: [token === secret ? before : after] }));
+        // The browser's own session, which a sign-out ends first.
+        if (path === '/v1/sessions' && method === 'POST') {
+          const at = '2026-10-23T12:00:00.000Z';
+          return Promise.resolve(json({ schema: 'conch.session.v1', id: 100, principal_id: 2, kind: 'human', name: member.name, client: 'browser', state: 'online', status: 'online', started_at: at, last_seen_at: at, interventions: [], outcome_unknown: false }, 201));
+        }
+        if (path === '/v1/sessions/100' && method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
         if (path === '/v1/password/mine' && method === 'PUT') {
           return new Promise<Response>((resolve) => {
-            answerPassword = resolve;
+            control.answerPassword = () => {
+              resolve(json({ credential: { ...after, principal_id: 2, renews: true }, token: rotatedToken, revoked: 1 }));
+            };
           });
         }
-        if (path === '/v1/credentials/current' && method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
+        if (path === '/v1/credentials/current' && method === 'DELETE') {
+          return new Promise<Response>((resolve) => {
+            control.answerSignOut = () => {
+              resolve(new Response(null, { status: 204 }));
+            };
+          });
+        }
         return Promise.resolve(json({}, 404));
       }),
     );
-    const region = await signInAndOpen();
-    const here = await item(region, 'On Study laptop');
+    return control;
+  }
 
-    // The password change is sent, and not yet answered.
+  function changePassword() {
+    const next = 'a brand new passphrase for ada';
     fireEvent.click(screen.getByRole('button', { name: 'Password' }));
     const password = screen.getByRole('region', { name: 'Password' });
     fireEvent.change(within(password).getByLabelText('Current password'), { target: { value: 'ada’s own long passphrase' } });
     fireEvent.change(within(password).getByLabelText('New password'), { target: { value: next } });
     fireEvent.change(within(password).getByLabelText('Type it again'), { target: { value: next } });
     fireEvent.click(within(password).getByRole('button', { name: 'Change password' }));
-    await waitFor(() => {
-      expect(sent.some((c) => c.method === 'PUT' && c.path === '/v1/password/mine')).toBe(true);
-    });
+    return password;
+  }
 
-    // Meanwhile the person asks to end this sign-in, and says yes.
+  // Ending this browser's sign-in and changing the password exclude each
+  // other (issue #2706): while the change is out, End this sign-in and an
+  // open question's Yes wait, and say why; the change then replaces the
+  // credential, and the question about the old one is gone.
+  it('makes ending this sign-in wait while a password change is out', async () => {
+    const server = rotating();
+    const region = await signInAndOpen();
+    const here = await item(region, 'On Study laptop');
+    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+
+    changePassword();
+    await waitFor(() => {
+      expect(server.sent.some((c) => c.method === 'PUT' && c.path === '/v1/password/mine')).toBe(true);
+    });
+    const yes = within(question).getByRole<HTMLButtonElement>('button', { name: 'Yes, sign out' });
+    expect(yes.disabled).toBe(true);
+    expect(within(question).getByText(passwordChangeWait)).toBeDefined();
+    const end = within(here).getByRole<HTMLButtonElement>('button', { name: 'End this sign-in', description: /Your password is being changed/ });
+    expect(end.disabled).toBe(true);
+    fireEvent.click(yes);
+    fireEvent.click(end);
+    expect(server.sent.filter((c) => c.method === 'DELETE')).toEqual([]);
+
+    await act(async () => {
+      server.answerPassword();
+      await Promise.resolve();
+    });
+    await item(region, 'Kitchen tablet');
+    expect(screen.queryByRole('group', { name: /^End the sign-in “On Study laptop/ })).toBeNull();
+    expect(within(region).queryByText(passwordChangeWait)).toBeNull();
+    expect(server.sent.filter((c) => c.method === 'DELETE')).toEqual([]);
+    expect(screen.queryByLabelText('Credential')).toBeNull();
+  });
+
+  it('makes a password change wait while this sign-in is being ended', async () => {
+    const server = rotating();
+    const region = await signInAndOpen();
+    fireEvent.click(screen.getByRole('button', { name: 'Password' }));
+    const password = screen.getByRole('region', { name: 'Password' });
+    const change = within(password).getByRole<HTMLButtonElement>('button', { name: 'Change password' });
+    expect(change.disabled).toBe(false);
+
+    const here = await item(region, 'On Study laptop');
     fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
     const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
     fireEvent.click(within(question).getByRole('button', { name: 'Yes, sign out' }));
+    await waitFor(() => {
+      expect(server.sent.some((c) => c.method === 'DELETE' && c.path === '/v1/credentials/current')).toBe(true);
+    });
+    expect(change.disabled).toBe(true);
+    expect(within(password).getByText('Signing out. The password cannot change meanwhile.')).toBeDefined();
+    // The session was let go first, as every sign-out does.
+    expect(server.sent.some((c) => c.method === 'DELETE' && c.path === '/v1/sessions/100')).toBe(true);
+    fireEvent.click(change);
+    expect(server.sent.some((c) => c.path === '/v1/password/mine')).toBe(false);
 
-    // The change is answered with a new credential for this page.
     await act(async () => {
-      answerPassword(json({ credential: { ...after, principal_id: 2, renews: true }, token: rotatedToken, revoked: 1 }));
+      server.answerSignOut();
       await Promise.resolve();
     });
-    expect((await screen.findByText(/^This sign-in was replaced after you were asked/)).getAttribute('role')).toBe('alert');
-    expect(sent.filter((c) => c.method === 'DELETE')).toEqual([]);
-    expect(window.localStorage.getItem('conch.web.token') ?? window.sessionStorage.getItem('conch.web.token')).toBe(rotatedToken);
-    expect(screen.queryByLabelText('Credential')).toBeNull();
-    // The list is read again, and names the credential held now.
-    await item(region, 'Kitchen tablet');
+    await screen.findByLabelText('Credential');
+    expect(server.sent.some((c) => c.path === '/v1/password/mine')).toBe(false);
+  });
+
+  // The last check, at Yes: the credential held is still the one the
+  // question named. Another tab changing it meanwhile gets the person asked
+  // again, with nothing revoked and nothing released first (issue #2706).
+  it('asks again, ending and releasing nothing, when the credential changed since the question', async () => {
+    const server = rotating();
+    const region = await signInAndOpen();
+    const here = await item(region, 'On Study laptop');
+    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+    // The session a sign-out would end first is there.
+    await waitFor(() => {
+      expect(server.sent.some((c) => c.method === 'POST' && c.path === '/v1/sessions')).toBe(true);
+    });
+    const before = server.sent.length;
+    const ended = vi.spyOn(api, 'endSession');
+    onTestFinished(() => { ended.mockRestore(); });
+    const key = window.localStorage.getItem('conch.web.token') === null ? window.sessionStorage : window.localStorage;
+    key.setItem('conch.web.token', server.rotatedToken);
+    fireEvent.click(within(question).getByRole('button', { name: 'Yes, sign out' }));
+    expect((await screen.findByText(/^This sign-in changed after you were asked/)).getAttribute('role')).toBe('alert');
+    // Nothing was sent: no revoke, and the session was not let go first,
+    // so it is not marked as ended on purpose (issue #2706).
+    expect(server.sent.slice(before).filter((c) => c.method !== 'GET')).toEqual([]);
+    expect(ended).not.toHaveBeenCalled();
   });
 
   it.each([

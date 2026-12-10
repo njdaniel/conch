@@ -922,21 +922,19 @@ export function credentialMark(): CredentialMark | null {
   return mark;
 }
 
-// signOutIfStill signs out as signOut does, but only while the credential
-// held is the one marked: a replacement on its way (a password change) is
-// waited for first, and one that took its place answers 'replaced', with
-// nothing revoked. The check and signOut's own read of the credential happen
-// with nothing awaited between them.
-export async function signOutIfStill(expected: CredentialMark, account?: number): Promise<boolean | 'replaced'> {
-  for (;;) {
-    const held = current();
-    if (held === null) break;
-    if (marks.get(held) !== expected) return 'replaced';
-    const answer = replacing.get(held.token);
-    if (answer === undefined) break;
-    await answer;
-  }
-  return signOut(account);
+// credentialReplacing says whether a write that may replace this page's
+// credential (a password change) is out and not yet answered. It changes
+// only as onCredentialReplacing tells.
+export function credentialReplacing(): boolean {
+  return requestHolds.size > 0;
+}
+
+// credentialIsStill says whether the credential held now is the one marked,
+// with no write out that may replace it. It answers at once: nothing waits
+// on a replacement (issue #2706).
+export function credentialIsStill(expected: CredentialMark): boolean {
+  const held = current();
+  return held !== null && marks.get(held) === expected && !credentialReplacing();
 }
 
 // signOut revokes the credential this tab uses (DELETE /v1/credentials/current)

@@ -1,6 +1,7 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { platform } from './platform';
+import { passwordChangeWait, useCredentialReplacing } from './useCredentialReplacing';
 import type { OwnCredentialV1 } from './schema/credential';
 import { dateTimeOf } from './time';
 
@@ -117,8 +118,12 @@ export function YourSignIns({
   const currentLabel = platform.name === 'desktop' ? 'This computer' : 'This browser';
   // A rename leaves existing credential labels as they were. Remember the
   // account names seen in this session so those labels still use the fallback.
-  const [accountNames, setAccountNames] = useState(() => new Set([accountName]));
-  if (!accountNames.has(accountName)) setAccountNames(new Set([...accountNames, accountName]));
+  // Kept as the page draws them, as the labels they are compared with are.
+  const [accountNames, setAccountNames] = useState(() => new Set([shownAs(accountName)]));
+  if (!accountNames.has(shownAs(accountName))) setAccountNames(new Set([...accountNames, shownAs(accountName)]));
+  // Ending this browser's own sign-in waits while a password change is out:
+  // it would replace the credential the row names (issue #2706).
+  const replacing = useCredentialReplacing();
 
   // Keep the displayed labels and ordinals stable until the next list read.
   const acceptList = useEffectEvent((list: readonly OwnCredentialV1[], mark: api.CredentialMark | null) => {
@@ -213,6 +218,7 @@ export function YourSignIns({
             {loaded.rows.map(({ credential: c, label, start }) => {
               const labelId = `${id}-label-${String(c.id)}`;
               const showLabel = c.current !== true || label !== currentLabel;
+              const waits = c.current === true && replacing;
               return (
                 <li key={c.id}>
                   <span id={labelId}>
@@ -252,20 +258,28 @@ export function YourSignIns({
                       </div>
                     </div>
                   ) : (
-                    <button
-                      type="button"
-                      aria-describedby={labelId}
-                      disabled={busy}
-                      onClick={() => {
-                        setLine(null);
-                        if (c.current === true) {
-                          setConfirming(null);
-                          onEndThis(showLabel ? `${label} (${currentLabel})` : label, loaded.mark);
-                        } else setConfirming(c.id);
-                      }}
-                    >
-                      End this sign-in
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        aria-describedby={waits ? `${labelId} ${id}-wait` : labelId}
+                        disabled={busy || waits}
+                        onClick={() => {
+                          setLine(null);
+                          if (c.current === true) {
+                            setConfirming(null);
+                            onEndThis(showLabel ? `${label} (${currentLabel})` : label, loaded.mark);
+                          } else setConfirming(c.id);
+                        }}
+                      >
+                        End this sign-in
+                      </button>
+                      {waits ? (
+                        <span id={`${id}-wait`} className="hint">
+                          {' '}
+                          {passwordChangeWait}
+                        </span>
+                      ) : null}
+                    </>
                   )}
                 </li>
               );
