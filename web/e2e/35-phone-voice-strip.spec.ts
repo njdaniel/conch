@@ -325,8 +325,12 @@ test.describe('the phone voice strip with LiveKit', () => {
     });
     await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(0);
     await post(`p1028 ${where} while scrolled up`);
-    const jump = page.getByRole('button', { name: 'Jump to latest' });
+    const jump = page.getByRole('button', { name: /^Jump to latest/ });
     await expect(jump).toBeVisible();
+    if (state === 'watching') {
+      await expect.poll(async () => (await boxOf(log, `${where}: the log with Jump to latest`)).height,
+        { message: `${where}: the cue leaves room for the log` }).toBeGreaterThanOrEqual(logBound(p.size, state));
+    }
     const jumpBox = await boxOf(jump, `${where}: Jump to latest`);
     expect.soft(overlap(dock, jumpBox), `${where}: the strip covers Jump to latest`).toBe(false);
     const jumpHit = await hit(jump);
