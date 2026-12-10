@@ -168,12 +168,13 @@ describe('profile pictures', () => {
     const { container } = render(<App origin={origin} />);
     signIn();
     fireEvent.click(await screen.findByRole('button', { name: 'Settings' }));
-    fireEvent.change(screen.getByLabelText('Choose a PNG or JPEG'), { target: { files: [new File([bytes], 'picture.png')] } });
+    fireEvent.change(screen.getByLabelText('Choose picture...'), { target: { files: [new File([bytes], 'picture.png')] } });
     fireEvent.click(await screen.findByRole('button', { name: 'Save picture' }));
     await screen.findByText('Profile picture saved.');
     await waitFor(() => {
       expect(container.querySelector('.status .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
       expect(container.querySelector('.drawer .who .avatar img')?.getAttribute('src')).toBe('blob:avatar-1');
+      expect(screen.getByRole('img', { name: 'Current profile picture' }).querySelector('img')?.getAttribute('src')).toBe('blob:avatar-1');
     });
     expect(reads).toEqual([{ auth: `Bearer ${secret}`, cache: 'default' }]);
     expect(writes).toEqual([{ method: 'PUT', auth: `Bearer ${secret}`, body: bytes }]);
@@ -362,12 +363,17 @@ describe('profile pictures', () => {
 });
 
 describe('DM credential capability', () => {
+  const inbox = () => within(screen.getByRole('navigation', { name: 'Direct messages' }));
+  const denialNotices = [
+    ['forbidden', 'The server denied access to direct messages.'],
+    ['own_sign_in_required', 'Use your own password or a device link you made to sign in.'],
+  ] as const;
   const refocus = () => act(() => {
     window.dispatchEvent(new Event('focus'));
     return Promise.resolve();
   });
 
-  it.each([{}, { capabilities: { dm: false } }])('skips DM routes with whoami options %j', async (options) => {
+  it.each([{}, { capabilities: { dm: false } }])('explains why it skips DM routes with whoami options %j', async (options) => {
     const sockets = socketsOf();
     const requests = serve({ ...asMember, '/v1/whoami': () => json({ ...member, ...options }), '/v1/ws-tickets': socketTicket });
     render(<App origin={origin} />);
@@ -375,7 +381,8 @@ describe('DM credential capability', () => {
     await screen.findByRole('button', { name: 'Settings' });
     await refocus();
     expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toEqual([]);
-    expect(screen.queryByRole('navigation', { name: 'Direct messages' })).toBeNull();
+    expect(inbox().getByRole('status').textContent).toBe('Direct messages are unavailable here. The server did not grant DM access to this sign-in.');
+    expect(inbox().queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
     expect(sockets.some((socket) => socket.url.includes('/v1/events/person/ws'))).toBe(false);
   });
 
@@ -584,28 +591,37 @@ describe('DM credential capability', () => {
     }
   });
 
-  it('stops DM requests when a DM action returns a credential refusal', async () => {
+  it.each(denialNotices)('keeps the %s reason when a DM action loses access mid-session', async (code, reason) => {
     const readSnapshot = vi.fn(() => json({ ...snapshot(), conversations: [conversation()] }));
-    const hide = vi.fn(() => json({ code: 'own_sign_in_required', message: 'Use your own sign-in' }, 403));
+    const hide = vi.fn(() => json({ code, message: 'Refused' }, 403));
     serve({
       ...asMember,
       '/v1/whoami': () => json({ ...member, capabilities: { dm: true } }),
+      '/v1/channels': () => json({ channels: [] }),
       '/v1/dms/snapshot': readSnapshot,
+      '/v1/dms/preferences': () => json({ accept: 'everyone' }),
+      '/v1/dms/12': () => json(conversation()),
+      '/v1/dms/12/messages?order=desc&limit=50': () => json({ order: 'desc', messages: [] }),
       '/v1/dms/12/state': hide,
     });
     render(<App origin={origin} />);
     signIn();
+    expect(await screen.findByRole('combobox', { name: 'Who can message me' })).toBeDefined();
+    fireEvent.click(inbox().getByRole('button', { name: /^Grace/ }));
+    await screen.findByRole('region', { name: 'Conversation with Grace' });
     fireEvent.click(await screen.findByRole('button', { name: 'Hide the conversation with Grace' }));
-    await act(async () => {});
+    await screen.findByText(`Direct messages are unavailable here. ${reason}`);
     expect(hide).toHaveBeenCalledTimes(1);
-    expect(screen.queryByRole('navigation', { name: 'Direct messages' })).toBeNull();
+    expect(screen.queryByRole('region', { name: 'Conversation with Grace' })).toBeNull();
+    expect(inbox().queryByRole('list', { name: 'Conversations' })).toBeNull();
+    expect(inbox().queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
     await refocus();
     expect(readSnapshot).toHaveBeenCalledTimes(1);
     expect(screen.getByRole('button', { name: 'Settings' })).toBeDefined();
   });
 
-  it('handles an unexpected inbox 403 without application console errors or further requests', async () => {
-    const readSnapshot = vi.fn(() => json({ code: 'forbidden', message: 'Forbidden' }, 403));
+  it.each(denialNotices)('explains an initial inbox %s without console errors or further requests', async (code, reason) => {
+    const readSnapshot = vi.fn(() => json({ code, message: 'Refused' }, 403));
     const requests = serve({
       ...asMember,
       '/v1/whoami': () => json({ ...member, capabilities: { dm: true } }),
@@ -616,10 +632,9 @@ describe('DM credential capability', () => {
     try {
       render(<App origin={origin} />);
       signIn();
-      await screen.findByRole('button', { name: 'Settings' });
-      await act(async () => {});
+      await screen.findByText(`Direct messages are unavailable here. ${reason}`);
       expect(readSnapshot).toHaveBeenCalledTimes(1);
-      expect(screen.queryByRole('navigation', { name: 'Direct messages' })).toBeNull();
+      expect(inbox().queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
       await refocus();
       await act(() => vi.advanceTimersByTimeAsync(45_000));
       expect(requests.mock.calls.filter(([input]) => requestPath(input).startsWith('/v1/dms'))).toHaveLength(1);
@@ -744,6 +759,76 @@ describe('sign-in', () => {
     expect(password.value).toBe('');
     expect(name.value).toBe(member.name);
     expect(document.activeElement).toBe(password);
+  });
+
+  it('keeps credential focus when a password refusal arrives after opening the operator disclosure', async () => {
+    let finishCheck: () => void = () => {
+      throw new Error('sign-in request did not start');
+    };
+    const pending = new Promise<void>((resolve) => {
+      finishCheck = resolve;
+    });
+    serve({ ...asMember, '/v1/login': async () => {
+      await pending;
+      return json({ code: 'auth_failed', message: 'refused' }, 401);
+    } });
+    render(<App origin={origin} />);
+    const signIn = within(screen.getByRole('region', { name: 'Sign in' }));
+    const password = signIn.getByLabelText<HTMLInputElement>('Password');
+    const refusal = 'The name or password is not right.';
+
+    fireEvent.change(signIn.getByLabelText('Name'), { target: { value: member.name } });
+    fireEvent.change(password, { target: { value: 'wrong-password' } });
+    fireEvent.click(signIn.getByRole('button', { name: 'Sign in' }));
+    expect(signIn.getByRole('button', { name: 'Checking…' })).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Operator or script?'));
+    const credential = screen.getByLabelText('Credential');
+    credential.focus();
+    expect(document.activeElement).toBe(credential);
+    finishCheck();
+    await signIn.findByRole('button', { name: 'Sign in' });
+
+    expect(document.activeElement).toBe(credential);
+    expect(screen.queryByText(refusal)).toBeNull();
+    expect(password.hasAttribute('aria-describedby')).toBe(false);
+    expect(password.value).toBe('');
+
+    fireEvent.change(password, { target: { value: 'still-wrong' } });
+    fireEvent.click(signIn.getByRole('button', { name: 'Sign in' }));
+    expect((await signIn.findByRole('alert')).textContent).toBe(refusal);
+    expect(document.activeElement).toBe(password);
+  });
+
+  it('shows the retry wait without moving focus when password sign-in is rate-limited after opening the operator disclosure', async () => {
+    let answer: (response: Response) => void = () => {
+      throw new Error('sign-in request did not start');
+    };
+    const login = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    serve({ ...asMember, '/v1/login': () => login });
+    render(<App origin={origin} />);
+    const signIn = within(screen.getByRole('region', { name: 'Sign in' }));
+    const password = signIn.getByLabelText<HTMLInputElement>('Password');
+
+    fireEvent.change(signIn.getByLabelText('Name'), { target: { value: member.name } });
+    fireEvent.change(password, { target: { value: 'password-canary' } });
+    fireEvent.click(signIn.getByRole('button', { name: 'Sign in' }));
+    expect(signIn.getByRole('button', { name: 'Checking…' })).toBeTruthy();
+
+    fireEvent.click(screen.getByText('Operator or script?'));
+    const credential = screen.getByLabelText('Credential');
+    credential.focus();
+    expect(document.activeElement).toBe(credential);
+    answer(Response.json({ code: 'rate_limited', message: 'slow down' }, { status: 429, headers: { 'Retry-After': '30' } }));
+    await signIn.findByRole('button', { name: 'Sign in' });
+
+    const alert = signIn.getByRole('alert');
+    expect(alert.textContent).toBe('Too many tries. Try again in 30 seconds.');
+    expect(password.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(password.value).toBe('');
+    expect(document.activeElement).toBe(credential);
   });
 
   it('signs a member in to the lobby, stores the token to last (issue #439) and keeps it out of the DOM', async () => {

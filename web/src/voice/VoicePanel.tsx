@@ -707,7 +707,7 @@ export function VoicePanel({
                 {phaseLabel[state.phase]}
                 {where}
               </p>
-              {/* Not in voice, "Microphone off" is the hint below, said once. */}
+              {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
             </div>
           )}
@@ -768,9 +768,15 @@ export function VoicePanel({
                   {/* One flex item, so the words and the channel read as one line of text (F17). */}
                   <span className="btn-text">Join voice {dest}</span>
                 </button>
-                <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin || voice.privateAudioBusy} aria-describedby={canJoin ? 'voice-watch-hint' : undefined}>
-                  <span className="btn-text">Watch only {dest}</span>
-                </button>
+                <div className="voice-watch">
+                  <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin || voice.privateAudioBusy} aria-describedby={canJoin ? 'voice-watch-hint' : undefined}>
+                    <span className="btn-text">Watch only {dest}</span>
+                  </button>
+                  {/* When joins are unavailable, the notes below explain why. */}
+                  {canJoin ? (
+                    <p id="voice-watch-hint" className="hint">Watch only: hear the room and see shares with your microphone off.</p>
+                  ) : null}
+                </div>
               </>
             )}
           </div>
@@ -822,11 +828,7 @@ export function VoicePanel({
           </>
         ) : (
           <>
-            {/* The hint is a promise Watch only cannot keep while joins are
-                off, so the reason stands in its place. */}
-            {canJoin ? (
-              <p id="voice-watch-hint" className="hint">Microphone off. You hear the room and can watch a share.</p>
-            ) : voice.secure && snapshot.kind === 'loading' ? (
+            {!canJoin && voice.secure && snapshot.kind === 'loading' ? (
               <p className="hint">Checking whether voice is available.</p>
             ) : null}
             {elsewhere ? <p className="hint">You are in voice on another device. Joining here moves your voice to this device.</p> : null}

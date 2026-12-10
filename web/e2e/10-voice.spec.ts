@@ -9,7 +9,7 @@
 import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/test';
 import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { liveKitJoinFallbackLog, withoutJoinTokenInSocketRefusals } from './console-lines';
-import { rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, expect, expectFits, mainNav, messages, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
+import { rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
 import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchLiveKitJoin, watchPage, type Member, type VoiceWorld } from './voice-world';
 
@@ -819,12 +819,14 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     const last = others[others.length - 1] ?? '';
     const sizes = [
       ['1440×900', { viewport: { width: 1440, height: 900 } }],
+      ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
       phones[0],
     ] as const satisfies readonly (readonly [string, BrowserContextOptions])[];
     for (const [size, options] of sizes) {
       const phone = options.viewport.width < 700;
       const a = await person(browser, 'alice', options);
       try {
+        if (size === '1215×900 desktop layout') await drawDesktopStrip(a.page);
         const voice = voiceRegion(a.page);
         const press = (l: Locator) => (phone ? l.tap() : l.click());
         let sessions = 0;
@@ -836,9 +838,37 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         await showView(a.page, 'Voice');
         const join = voice.getByRole('button', { name: 'Join voice in #voice-room', exact: true });
         const watch = voice.getByRole('button', { name: 'Watch only in #voice-room', exact: true });
+        // Issue #2682: the hint follows Watch only across line wraps and
+        // describes that action both in the lobby and after leaving voice.
+        const expectWatchHint = async (when: string) => {
+          const view = `${size} ${when}`;
+          const description = 'Watch only: hear the room and see shares with your microphone off.';
+          const hint = voice.locator('.voice-controls').getByText(description, { exact: true });
+          await expect(voice.locator('.voice-state'), view).toHaveText('Not in voice');
+          await expect(voice, view).not.toContainText('You hear the room');
+          await expect(watch, view).toHaveAccessibleDescription(description);
+          await expect(hint, view).toBeVisible();
+          await expect(hint, view).toBeInViewport({ ratio: 1 });
+          const buttonBox = await watch.boundingBox();
+          const hintBox = await hint.boundingBox();
+          if (buttonBox === null || hintBox === null) throw new Error(`${view}: Watch only and its hint must have boxes`);
+          if (phone) {
+            expect(Math.abs(hintBox.x - buttonBox.x), `${view}: the hint starts at Watch only's left edge`).toBeLessThanOrEqual(1);
+            expect(hintBox.x + hintBox.width, `${view}: the hint fits in Watch only's column`).toBeLessThanOrEqual(buttonBox.x + buttonBox.width + 1);
+            const gap = hintBox.y - (buttonBox.y + buttonBox.height);
+            expect(gap, `${view}: the hint is below Watch only`).toBeGreaterThanOrEqual(0);
+            expect(gap, `${view}: the hint is close to Watch only`).toBeLessThanOrEqual(16);
+          } else {
+            const gap = hintBox.x - (buttonBox.x + buttonBox.width);
+            expect(gap, `${view}: the hint follows Watch only`).toBeGreaterThanOrEqual(0);
+            expect(gap, `${view}: the hint is close to Watch only`).toBeLessThanOrEqual(16);
+            const centerOffset = (hintBox.y + hintBox.height / 2) - (buttonBox.y + buttonBox.height / 2);
+            expect(Math.abs(centerOffset), `${view}: the hint is centered beside Watch only`).toBeLessThanOrEqual(1);
+          }
+          await expectFits(a.page, view);
+        };
         await expect(join, size).toBeEnabled();
-        await expect(watch, size).toHaveAccessibleDescription('Microphone off. You hear the room and can watch a share.');
-        await expect(voice.getByText('Microphone off. You hear the room and can watch a share.'), size).toBeVisible();
+        await expectWatchHint('in the lobby');
         // The verbs are always on screen, and so is the room's name: on a
         // phone, in the Voice view, which has the room for it (issue #929).
         for (const [button, verb] of [[join, 'Join voice'], [watch, 'Watch only']] as const) {
@@ -847,7 +877,6 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           const box = await button.getByText('in #voice-room', { exact: true }).boundingBox();
           expect(box?.width ?? 0, `${size}: the room's name is shown`).toBeGreaterThan(40);
         }
-        await expectFits(a.page, `${size}: the strip before joining`);
         // N08: one space between the verb and the room, not a space and a
         // margin: the gap is the width of a single space character.
         for (const button of [join, watch]) {
@@ -950,9 +979,32 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         await press(voice.getByRole('button', { name: 'Leave voice' }));
         await showView(a.page, 'Voice');
         await expect(voice).toContainText('Not in voice', { timeout: 10_000 });
+        await expectWatchHint('after leaving voice');
       } finally {
         await closeAll(a.context);
       }
+    }
+  });
+
+  test('the Watch only hint fits the dock for a long channel name on a narrow tablet', async ({ browser }) => {
+    const name = `voice-${'w'.repeat(94)}`;
+    const made = await vw.api(vw.operator, 'POST', '/v0/channels', { name });
+    expect(made.status).toBe(201);
+    const added = await vw.api(vw.operator, 'PUT', `/v1/channels/${name}/members/${String(vw.alice.id)}`);
+    expect(added.status).toBe(204);
+
+    const a = await person(browser, 'alice', { viewport: { width: 700, height: 900 } });
+    try {
+      await channelButton(a.page, name).click();
+      const voice = voiceRegion(a.page);
+      const watch = voice.getByRole('button', { name: `Watch only in #${name}`, exact: true });
+      await expect(watch).toBeEnabled();
+      await expect(watch).toBeInViewport({ ratio: 1 });
+      await expect(voice.locator('#voice-watch-hint')).toBeInViewport({ ratio: 1 });
+      const overflow = await a.page.locator('.dock').evaluate((dock) => dock.scrollWidth - dock.clientWidth);
+      expect(overflow, 'the voice dock has no horizontal overflow').toBe(0);
+    } finally {
+      await closeAll(a.context);
     }
   });
 
