@@ -349,7 +349,8 @@ code {
   font-size: 0.9em;
 }
 
-:focus-visible {
+:focus-visible,
+.avatar-picker > input:focus-visible + .avatar-picker-label {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -404,7 +405,8 @@ h2[tabindex='-1']:focus {
 
 /* ---------------------------------------------------------------- controls */
 
-button {
+button,
+.avatar-picker-label {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -420,11 +422,13 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.avatar-picker > input:not(:disabled) + .avatar-picker-label:hover {
   background: var(--hover);
 }
 
-button:disabled {
+button:disabled,
+.avatar-picker > input:disabled + .avatar-picker-label {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -546,7 +550,24 @@ label {
   margin: 0;
 }
 
-.avatar-settings input,
+.avatar-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.avatar-picker .avatar {
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.avatar-picker-label {
+  box-sizing: border-box;
+  min-height: 44px;
+}
+
+.avatar-crop input,
 .avatar-crop canvas {
   display: block;
   width: 100%;
@@ -2259,13 +2280,12 @@ label {
 }
 
 .jump {
-  position: absolute;
-  bottom: var(--s3);
-  left: 50%;
-  z-index: 2;
-  transform: translateX(-50%);
+  /* Give the cue its own space below the scrolling rows and inline replies. */
+  align-self: center;
+  flex: none;
+  max-width: calc(100% - 2 * var(--s2));
+  margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
-  box-shadow: var(--shadow);
 }
 
 .image-file-input {
@@ -4922,6 +4942,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 
 /* The front door and the sign-in page's three ways in (issue #713): each its
    own part of the card, the advanced credential last. */
+.signin > .notice:empty {
+  min-height: 0;
+}
+
 .signin section {
   margin-top: var(--s5);
 }
@@ -4929,6 +4953,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .signin h2 {
   margin: 0 0 var(--s2);
   font-size: 1.1rem;
+}
+
+.signin .password-error {
+  margin-bottom: var(--s3);
 }
 
 .signin .operator-signin {
@@ -5372,6 +5400,11 @@ button.link {
   }
 
   .centre:has(> .stage:not(:empty)) .log-wrap {
+    /* Reserve the log's minimum plus the space used by the cue. */
+    min-height: min-content;
+  }
+
+  .centre:has(> .stage:not(:empty)) .log-wrap > .log {
     min-height: 7.5rem;
   }
 
@@ -5545,6 +5578,8 @@ button.link {
    .phone class. */
 @media (max-width: 699px) {
   .lobby.phone {
+    --phone-nav-button-height: 3.25rem;
+    --phone-nav-border: 1px;
     position: relative;
     height: calc(100vh - var(--notice-h, 0px));
     height: calc(var(--app-height, 100dvh) - var(--notice-h, 0px));
@@ -5821,6 +5856,27 @@ button.link {
     overflow-y: auto;
   }
 
+  /* With a watched share, scroll the stage and dock together so a tall
+     dock can use the room above the navigation (issue #2696). The sticky
+     nav keeps its own row at the end, and focus scrolls clear of it. */
+  @media (min-height: 561px) {
+    .lobby.phone.view-voice:has(.stage .watched-share) {
+      grid-template-rows: auto minmax(min-content, auto) minmax(min-content, 1fr) auto;
+      overflow-y: auto;
+      scroll-padding-bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+    }
+
+    .lobby.phone.view-voice:has(.stage .watched-share) .dock {
+      overflow-y: visible;
+    }
+
+    .lobby.phone.view-voice:has(.stage .watched-share) .phone-nav {
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+    }
+  }
+
   /* The roster shows everyone, with names; the controls have their words. */
   .lobby.phone.view-voice .voice-roster.capped li.beyond {
     display: flex;
@@ -5891,7 +5947,7 @@ button.link {
     display: flex;
     padding-bottom: env(safe-area-inset-bottom);
     background: var(--surface);
-    border-top: 1px solid var(--border);
+    border-top: var(--phone-nav-border) solid var(--border);
   }
 
   .phone-nav button {
@@ -5903,7 +5959,7 @@ button.link {
     justify-content: center;
     gap: 0.1rem;
     min-width: 0;
-    min-height: 3.25rem;
+    min-height: var(--phone-nav-button-height);
     padding: var(--s1) var(--s2);
     color: var(--muted);
     font-size: var(--small);

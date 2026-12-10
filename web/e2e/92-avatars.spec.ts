@@ -33,6 +33,38 @@ async function generatedPicture(page: Page, media: 'image/jpeg' | 'image/png'): 
   }, media);
 }
 
+test('P2708 the profile picture picker has a 44 px touch target on a phone', async ({ meet, world, secrets }) => {
+  const person = await member(world, secrets, `avatar-picker-${Date.now().toString(36)}`);
+  const { page } = await meet(phoneSizes[2][1]);
+  await signIn(page, world, person.token, person.name);
+  await page.getByRole('button', { name: /^Settings/ }).tap();
+  const drawer = page.getByRole('dialog', { name: 'Settings' });
+  const settings = drawer.getByRole('region', { name: 'Profile picture' });
+  const label = settings.locator('label[for]');
+  await label.scrollIntoViewIfNeeded();
+  const { top, height } = await label.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { top: rect.top, height: rect.height };
+  });
+  const headerBottom = await drawer.locator('.drawer-head').evaluate((element) => element.getBoundingClientRect().bottom);
+  expect(height).toBeGreaterThanOrEqual(44);
+  expect(top, 'the sticky Settings header clears the picker').toBeGreaterThanOrEqual(headerBottom);
+  await expect(label).toHaveText('Choose picture...');
+  await expect(label).toBeInViewport({ ratio: 1 });
+  await expect(settings.getByRole('img', { name: 'No profile picture' })).toBeInViewport({ ratio: 1 });
+  await expectFits(page, 'Settings picture picker at 390 px');
+  expect(await drawer.evaluate((element) => element.scrollWidth - element.clientWidth), 'Settings drawer horizontal overflow').toBeLessThanOrEqual(0);
+
+  const picker = settings.getByLabel('Choose picture...');
+  await expect(picker).toHaveCSS('clip-path', 'inset(50%)');
+  await picker.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(picker).toBeFocused();
+  await expect(label).toHaveCSS('outline-style', 'solid');
+  await Promise.all([page.waitForEvent('filechooser'), page.keyboard.press('Enter')]);
+});
+
 test('a phone crop becomes a profile picture on a second browser and removal restores the initial', async ({ meet, world, secrets }) => {
   const channel = `avatars-${Date.now().toString(36)}`;
   const author = await member(world, secrets, `ada-${channel}`);
@@ -51,14 +83,19 @@ test('a phone crop becomes a profile picture on a second browser and removal res
 
   await phone.getByRole('button', { name: /^Settings/ }).tap();
   const drawer = phone.getByRole('dialog', { name: 'Settings' });
-  const picker = drawer.getByLabel('Choose a PNG or JPEG');
+  const settings = drawer.getByRole('region', { name: 'Profile picture' });
+  const picker = settings.getByLabel('Choose picture...');
   const preview = drawer.getByRole('img', { name: 'Picture crop preview' });
   const jpeg = await generatedPicture(phone, 'image/jpeg');
   // Insert an APP1 TIFF orientation 6 (quarter-turn clockwise) after SOI.
   jpeg.splice(2, 0, 0xff, 0xe1, 0, 34,
     69, 120, 105, 102, 0, 0, 77, 77, 0, 42, 0, 0, 0, 8,
     0, 1, 1, 18, 0, 3, 0, 0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0);
-  await picker.setInputFiles({ name: 'portrait.jpg', mimeType: 'image/jpeg', buffer: buffer.from(jpeg) });
+  const [chooser] = await Promise.all([
+    phone.waitForEvent('filechooser'),
+    settings.getByText('Choose picture...', { exact: true }).tap(),
+  ]);
+  await chooser.setFiles({ name: 'portrait.jpg', mimeType: 'image/jpeg', buffer: buffer.from(jpeg) });
   await expect(preview).toBeVisible();
   const colours = await preview.evaluate((element) => {
     if (!(element instanceof HTMLCanvasElement)) throw new Error('Expected a canvas');
@@ -94,6 +131,7 @@ test('a phone crop becomes a profile picture on a second browser and removal res
   expect([stored.width, stored.height]).toEqual([AVATAR_SIZE, AVATAR_SIZE]);
   await expect(drawer.getByText('Profile picture saved.')).toBeVisible();
   await expect(drawer.locator('.who .avatar img')).toHaveAttribute('src', /^blob:/);
+  await expect(settings.getByRole('img', { name: 'Current profile picture' }).locator('img')).toHaveAttribute('src', /^blob:/);
   await drawer.getByRole('button', { name: 'Close', exact: true }).tap();
   await expect(phone.locator('.status .avatar img')).toHaveAttribute('src', /^blob:/);
 
@@ -110,6 +148,7 @@ test('a phone crop becomes a profile picture on a second browser and removal res
   await removing;
   await expect(drawer.getByText('Profile picture removed.')).toBeVisible();
   await expect(drawer.locator('.who .avatar')).toHaveAttribute('data-initial', 'A');
+  await expect(settings.getByRole('img', { name: 'No profile picture' })).toBeVisible();
   await expect(row.locator('.avatar')).toHaveAttribute('data-initial', 'A');
   await expect(row.locator('.avatar img')).toHaveCount(0);
 });

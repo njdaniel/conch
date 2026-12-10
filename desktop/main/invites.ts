@@ -28,7 +28,7 @@ import type { MainLog } from './diagnostics.ts';
 import { randomBytes } from 'node:crypto';
 
 import type { DocumentGate } from './document.ts';
-import type { InviteAccept, InviteCheck, InviteRefusal, InviteTarget, ProfileView } from '../../web/src/platform/desktop/bridge.ts';
+import type { InviteAccept, InviteCheck, InviteRefusal, InviteTarget, ProfileSwitchOptions, ProfileSwitchRefusal, ProfileView } from '../../web/src/platform/desktop/bridge.ts';
 import { INVITE_ARRIVED, INVITE_EVENTS } from '../shared/bridge-names.ts';
 import { parseServerAddress } from './api/origin.ts';
 import { hasUnsafeCharacter } from './links.ts';
@@ -221,7 +221,10 @@ export interface InvitesDeps {
     findByOrigin(origin: string): readonly ProfileView[];
     view(): { readonly active: string | null };
     add(address: string): Promise<{ readonly ok: true; readonly id: string } | { readonly ok: false; readonly refusal: string }>;
-    switchTo(id: string | null): Promise<boolean>;
+    switchTo(id: string | null, options?: Partial<ProfileSwitchOptions>): Promise<boolean | ProfileSwitchRefusal>;
+    // Whether the sign-in in force is an operator's for this window only,
+    // which a switch ends (issue #2724).
+    windowOnlyOperator(): boolean;
   };
   // Whether native voice is starting or running, in whatever profile.
   readonly voiceRunning: () => boolean;
@@ -372,12 +375,20 @@ export class Invites {
   // accept is the person's click. The handle is spent whatever the answer. The
   // code is staged for the chosen profile before the switch begins, so the
   // page that switch creates can take it; the profile is switched to by the
-  // existing sequence, which leaves voice first.
-  async accept(handle: string, target: InviteTarget): Promise<InviteAccept> {
+  // existing sequence, which leaves voice first. A switch that would end an
+  // operator's window-only sign-in is refused, the handle kept, until the
+  // person confirms it (options; issue #2724): it is never dropped silently.
+  async accept(handle: string, target: InviteTarget, options: Partial<ProfileSwitchOptions> = {}): Promise<InviteAccept> {
     const pending = this.#pending.get(handle);
     // A handle that just arrived is refused and kept: the person may have
     // meant the choice it replaced, and chooses again after reading it.
     if (pending !== undefined && pending.shownAt !== null && this.#deps.now() - pending.shownAt < SWAP_GUARD_MS) return { ok: false, refusal: 'just-arrived' };
+    if (pending !== undefined && pending.expiresAt > this.#deps.now() && options.endOperatorSignIn !== true && this.#deps.profiles.windowOnlyOperator()) {
+      // Adding always switches; a saved profile switches unless it is the
+      // one in force (an unknown one is refused below, as before).
+      const chosen = 'profile' in target ? this.#deps.profiles.findByOrigin(pending.origin).find((p) => p.id === target.profile) : undefined;
+      if (!('profile' in target) || (chosen !== undefined && !chosen.active)) return { ok: false, refusal: 'operator-window-only' };
+    }
     this.#spend(handle);
     this.#clearStaged();
     if (pending === undefined || pending.expiresAt <= this.#deps.now()) return { ok: false, refusal: 'expired' };
@@ -409,7 +420,9 @@ export class Invites {
     this.#stagedTimer = timer;
     let done = false;
     try {
-      if (switched && !(await this.#deps.profiles.switchTo(profileId))) return { ok: false, refusal: 'unsupported' };
+      // A refusal here (the window-only sign-in began after the check above)
+      // switched nothing, and the person's choice is spent: try again.
+      if (switched && (await this.#deps.profiles.switchTo(profileId, options)) !== true) return { ok: false, refusal: 'unsupported' };
       done = true;
       return { ok: true, switched };
     } finally {
