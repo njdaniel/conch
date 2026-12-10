@@ -20,7 +20,7 @@ import { GeometricSampler, type MainLog, type Refusal } from './diagnostics.ts';
 import { windowsKey } from '../../web/src/platform/desktop/windows-keys.ts';
 import type { IpcMain } from 'electron';
 
-import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
+import type { BridgeReply, BridgeRequest, CompanionPageEnd, CompanionPageEndKind, FeedRequest, IntegrationsView, InviteTarget, NotifyRequest, ProfileSwitchOptions, SettingsChange, SignInOutcome, VoiceDeviceKey, VoiceDiagnostic } from '../../web/src/platform/desktop/bridge.ts';
 import { MAX_AVATAR_UPLOAD_BYTES, VOICE_DEVICES_MAX_NAME_BYTES, voiceControlTalkMode, type LoginRequestV1, type TOTPLoginRequestV1, type VoiceControlTalkMode } from '../../web/src/schema/generated.ts';
 import { isPageSaveKey, keyCodeText, saveValueFits } from './voice/oneshot.ts';
 import type { PrivateCalls } from './voice/private-calls.ts';
@@ -600,13 +600,31 @@ function parseDevices(args: readonly unknown[]): readonly unknown[] | null {
 
 const isInviteHandle = (value: unknown): value is string => typeof value === 'string' && /^invite-[0-9a-f]{32}$/u.test(value);
 
-// A handle and exactly one target: { profile: <profile id> } or { add: true }.
+// The person's confirmation that a switch may end an operator's window-only
+// sign-in (issue #2724): exactly { endOperatorSignIn: true }, a fresh copy.
+function parseSwitchOptions(options: unknown): ProfileSwitchOptions | null {
+  return isRecord(options) && hasExactKeys(options, ['endOperatorSignIn']) && options['endOperatorSignIn'] === true ? { endOperatorSignIn: true } : null;
+}
+
+// A handle and exactly one target: { profile: <profile id> } or { add: true },
+// and, only after the person confirmed it, the switch options.
 function parseInviteAccept(args: readonly unknown[]): readonly unknown[] | null {
-  const [handle, target] = args;
-  if (args.length !== 2 || !isInviteHandle(handle) || !isRecord(target)) return null;
-  if (hasExactKeys(target, ['profile']) && isProfileId(target['profile'])) return [handle, { profile: target['profile'] }];
-  if (hasExactKeys(target, ['add']) && target['add'] === true) return [handle, { add: true }];
+  const [handle, target, options] = args;
+  if ((args.length !== 2 && args.length !== 3) || !isInviteHandle(handle) || !isRecord(target)) return null;
+  const confirmed = args.length === 3 ? parseSwitchOptions(options) : null;
+  if (args.length === 3 && confirmed === null) return null;
+  const tail = confirmed === null ? [] : [confirmed];
+  if (hasExactKeys(target, ['profile']) && isProfileId(target['profile'])) return [handle, { profile: target['profile'] }, ...tail];
+  if (hasExactKeys(target, ['add']) && target['add'] === true) return [handle, { add: true }, ...tail];
   return null;
+}
+
+function parseProfileSwitch(args: readonly unknown[]): readonly unknown[] | null {
+  const [id, options] = args;
+  if (args.length < 1 || args.length > 2 || (id !== null && !isProfileId(id))) return null;
+  if (args.length === 1) return [id];
+  const confirmed = parseSwitchOptions(options);
+  return confirmed === null ? null : [id, confirmed];
 }
 
 export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
@@ -730,11 +748,15 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     parse: (args) => (args.length === 1 && isProfileId(args[0]) ? args : null),
     run: ({ profiles }, [id]) => profiles.remove(id as string),
   },
+  // A switch that ends an operator's window-only sign-in (issue #2724) is
+  // refused unless confirmed, and the confirmation needs the person's own
+  // act: a script in the page cannot end that sign-in by itself.
   profileSwitch: {
     limit: 30,
     maxBytes: 128,
-    parse: (args) => (args.length === 1 && (args[0] === null || isProfileId(args[0])) ? args : null),
-    run: ({ profiles }, [id]) => profiles.switchTo(id as string | null),
+    parse: parseProfileSwitch,
+    run: ({ profiles }, [id, options]) => (options === undefined ? profiles.switchTo(id as string | null) : profiles.switchTo(id as string | null, options as ProfileSwitchOptions)),
+    gesture: (args) => args.length === 2,
   },
   storageRetry: { limit: 30, maxBytes: 0, parse: none, run: ({ profiles }) => profiles.retry() },
   keyringQuit: {
@@ -967,7 +989,8 @@ export const SPECS: Readonly<Record<InvokedFunction, Spec>> = {
     limit: 20,
     maxBytes: 256,
     parse: parseInviteAccept,
-    run: ({ invites }, [handle, target]) => invites.accept(handle as string, target as InviteTarget),
+    run: ({ invites }, [handle, target, options]) =>
+      options === undefined ? invites.accept(handle as string, target as InviteTarget) : invites.accept(handle as string, target as InviteTarget, options as ProfileSwitchOptions),
     gesture: true,
   },
   inviteCancel: {

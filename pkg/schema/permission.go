@@ -289,12 +289,19 @@ const (
 	// PermissionsWarningOpenSignupOn: member links are off for members, but
 	// open sign-up still lets anyone in through the address.
 	PermissionsWarningOpenSignupOn PermissionsWarning = "open_signup_on"
+	// PermissionsWarningMemberLinksWhileInviteOnly: open sign-up is off, but
+	// the member cell of make_member_links is on, so members can still bring
+	// people in (Permissions V2 B1, docs/design/permissions-v2/03-design.md
+	// §4.3): the missing direction of open_signup_on. An addition to the
+	// closed, client-tolerant vocabulary; it refuses nothing.
+	PermissionsWarningMemberLinksWhileInviteOnly PermissionsWarning = "member_links_while_invite_only"
 )
 
 // Valid reports whether w is a known warning.
 func (w PermissionsWarning) Valid() bool {
 	switch w {
-	case PermissionsWarningDefaultChannelExposesMembers, PermissionsWarningOpenSignupOn:
+	case PermissionsWarningDefaultChannelExposesMembers, PermissionsWarningOpenSignupOn,
+		PermissionsWarningMemberLinksWhileInviteOnly:
 		return true
 	default:
 		return false
@@ -338,7 +345,98 @@ const (
 	// precedence (members never exceed operators) or a dependency
 	// (Permission.Requires); the message names the permission.
 	ErrorCodePermissionsConflict = "permissions_conflict"
+	// ErrorCodeSetupAlreadyChosen (HTTP 409): a PUT /v1/permissions/setup
+	// reached a server whose setup choice is no longer pending: it was made
+	// before, by this caller or another owner, or the server was frozen as
+	// existing (Permissions V2 B1, design §4.1). Nothing was written.
+	ErrorCodeSetupAlreadyChosen = "setup_already_chosen"
 )
+
+// Audit actions of the setup choice and the freeze (Permissions V2 B1,
+// docs/design/permissions-v2/03-design.md §4.1 and §4.2). Subject is always
+// "server". permissions_changed and permissions_initialized are the store's
+// (internal/server/store/permissions.go).
+const (
+	// AuditActionSetupChosen records an owner's setup choice: actor the
+	// owner; detail the choice, the member cells it turned off and any it
+	// clamped to the operator column. Written by PUT /v1/permissions/setup
+	// and the bootstrap flag, never by a migration.
+	AuditActionSetupChosen = "setup_chosen"
+	// AuditActionPermissionsFrozen is written once, by the B1 migration, on
+	// a database with history: actor "system"; detail every configurable
+	// cell it stored, as <role>.<permission>=<value>. No cell's value
+	// changes, so the revision stays and no permissions_changed is sent.
+	AuditActionPermissionsFrozen = "permissions_frozen"
+)
+
+// SetupChoice is how a server's permissions began (Permissions V2 B1,
+// docs/design/permissions-v2/03-design.md §4.1, §4.2): one stored row,
+// which no authorization check reads. The cells stay authoritative, and
+// changing a cell later does not change the recorded choice. It exists so a
+// client knows whether to ask the owner, and so the audit trail says how a
+// server began. Closed and client-tolerant: a client shows a value it does
+// not know by its name, and asks the owner only on pending.
+//
+// "Setup choice" is the name; "server mode" already means CONCHD_MODE
+// (ADR-011, ServerMode).
+type SetupChoice string
+
+const (
+	// SetupChoicePending: a new server whose owner has not answered. It runs
+	// the defaults, which are the open choice, until the owner answers.
+	SetupChoicePending SetupChoice = "pending"
+	// SetupChoiceOpen: the owner chose open, the group preset (the member
+	// defaults): members create channels, make member links and see the
+	// member directory.
+	SetupChoiceOpen SetupChoice = "open"
+	// SetupChoiceRestricted: the owner chose restricted, the personal
+	// preset: members keep voice, screen share and camera, and nothing else.
+	// It hides the member directory from members.
+	SetupChoiceRestricted SetupChoice = "restricted"
+	// SetupChoiceExisting: a server that existed before the setup choice,
+	// frozen by the B1 migration with every cell stored as it read then.
+	SetupChoiceExisting SetupChoice = "existing"
+)
+
+// Valid reports whether c is a known setup choice.
+func (c SetupChoice) Valid() bool {
+	switch c {
+	case SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting:
+		return true
+	default:
+		return false
+	}
+}
+
+// Choosable reports whether an owner may choose c: open or restricted. A
+// server is pending until it is chosen, and only a migration records
+// existing.
+func (c SetupChoice) Choosable() bool {
+	return c == SetupChoiceOpen || c == SetupChoiceRestricted
+}
+
+// PermissionsSetupRequestV1 is the body of PUT /v1/permissions/setup
+// (Permissions V2 B1, design §4.1): an owner's one-time setup choice. Choice
+// is open or restricted. Revision is the permissions revision the caller
+// read; a stale one is 409 permissions_stale, as for PUT /v1/permissions.
+// The answer is PermissionsResponseV1.
+type PermissionsSetupRequestV1 struct {
+	Choice   SetupChoice `json:"choice"`
+	Revision int64       `json:"revision"`
+}
+
+// Validate reports whether the request is well-formed on its own: choice
+// open or restricted, revision positive. Whether the caller is an owner and
+// the choice still pending are the server's to check, inside its write.
+func (r PermissionsSetupRequestV1) Validate() error {
+	if !r.Choice.Choosable() {
+		return fmt.Errorf("schema: choice must be one of: %s, %s", SetupChoiceOpen, SetupChoiceRestricted)
+	}
+	if r.Revision <= 0 {
+		return errors.New("schema: revision must be positive")
+	}
+	return nil
+}
 
 // MaxPermissionChanges is the most cells one PUT /v1/permissions may set.
 const MaxPermissionChanges = 32
@@ -387,6 +485,9 @@ func (p PermissionPresetV1) MarshalJSON() ([]byte, error) {
 //     otherwise.
 //   - Warnings are conditions to show, never refusals.
 //   - UpdatedAt is when a cell last changed.
+//   - SetupChoice is how the server's permissions began (Permissions V2
+//     B1): pending until the owner answers, so a client knows whether to
+//     ask. It decides nothing. Omitted by a server from before B1.
 //
 // Rows, Presets, Editable and Warnings are never null.
 type PermissionsResponseV1 struct {
@@ -404,6 +505,9 @@ type PermissionsResponseV1 struct {
 	// permission away does not end them. Omitted otherwise, and when there
 	// are none.
 	IssuedToOthers []IssuedByOperatorV1 `json:"issued_to_others,omitempty"`
+	// SetupChoice is the stored setup choice (SetupChoice). Optional: a
+	// server from before Permissions V2 B1 omits it.
+	SetupChoice SetupChoice `json:"setup_choice,omitempty"`
 }
 
 // MarshalJSON writes Rows, Presets, Editable and Warnings as [] when nil,
