@@ -112,6 +112,7 @@ describe('Windows invite launches', () => {
       view: () => ({ active: 'new-profile' }),
       add: vi.fn(() => Promise.resolve({ ok: true as const, id: 'new-profile' })),
       switchTo: vi.fn(() => Promise.resolve(true)),
+      windowOnlyOperator: () => false,
     };
     const log = vi.fn();
     const invites = new Invites({ profiles, log, now: Date.now, voiceRunning: () => false });
