@@ -885,31 +885,53 @@ export function Conversation({
     reportBottom.current = onBottom;
   });
   // The cue takes its own space below the log, so taking it away moves the
-  // rows. While a press is down in the feed it stays, and goes once the press
-  // (and the click it makes) is over: reaching the bottom in the same frame
-  // as a press, as a scroll into view before a tap does, must not move the
-  // pressed control out from under it.
-  const pressing = useRef(false);
+  // rows. While a press is down in the feed (the log, the cue and an inline
+  // thread) it stays, and goes once that press, and the click it makes, is
+  // over: reaching the bottom in the same frame as a press, as a scroll into
+  // view before a tap does, must not move the pressed control out from under
+  // it. The press is the pointer that started it; another pointer's release
+  // does not end it, and leaving the page does.
+  const press = useRef<number | null>(null);
   const heldCue = useRef(false);
+  const feedWrap = useRef<HTMLDivElement>(null);
   const updateNewer = useCallback((el: HTMLDivElement) => {
     const next = atBottom.current || el.clientHeight === 0 ? 0 : messagesBelow(el);
-    heldCue.current = next === 0 && pressing.current;
+    heldCue.current = next === 0 && press.current !== null;
     if (!heldCue.current) setNewer(next);
   }, []);
   useEffect(() => {
     const release = () => {
-      if (!pressing.current) return;
-      pressing.current = false;
+      if (press.current === null) return;
+      press.current = null;
       if (!heldCue.current) return;
       window.setTimeout(() => {
         if (log.current !== null) updateNewer(log.current);
       }, 0);
     };
-    window.addEventListener('pointerup', release, true);
-    window.addEventListener('pointercancel', release, true);
+    // Captured at the document: an inline thread is a portal, outside the
+    // feed's React tree though inside its DOM.
+    const down = (event: PointerEvent) => {
+      if (press.current === null && event.target instanceof Node && feedWrap.current?.contains(event.target) === true) press.current = event.pointerId;
+    };
+    const end = (event: PointerEvent) => {
+      if (event.pointerId === press.current) release();
+    };
+    const hidden = () => {
+      if (document.visibilityState === 'hidden') release();
+    };
+    document.addEventListener('pointerdown', down, true);
+    window.addEventListener('pointerup', end, true);
+    window.addEventListener('pointercancel', end, true);
+    document.addEventListener('lostpointercapture', end, true);
+    window.addEventListener('blur', release);
+    document.addEventListener('visibilitychange', hidden);
     return () => {
-      window.removeEventListener('pointerup', release, true);
-      window.removeEventListener('pointercancel', release, true);
+      document.removeEventListener('pointerdown', down, true);
+      window.removeEventListener('pointerup', end, true);
+      window.removeEventListener('pointercancel', end, true);
+      document.removeEventListener('lostpointercapture', end, true);
+      window.removeEventListener('blur', release);
+      document.removeEventListener('visibilitychange', hidden);
     };
   }, [updateNewer]);
   const phone = usePhone();
@@ -1678,7 +1700,7 @@ export function Conversation({
         </div>
       ) : null}
       <AdminApprovals channelId={channelId} viewer={viewer} people={members} onUnauthorized={onUnauthorized} />
-      <div className="log-wrap" onPointerDownCapture={() => { pressing.current = true; }}>
+      <div className="log-wrap" ref={feedWrap}>
       <div
         ref={log}
         className="log"

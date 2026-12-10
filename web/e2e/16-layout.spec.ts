@@ -1552,6 +1552,97 @@ for (const [size, options] of [
   });
 }
 
+// The cue takes its own space below the log. A press in the feed keeps it
+// while the log reaches the bottom under the press, so the pressed control
+// does not move and the click lands (#2743's 28-replies failure).
+test('P2684 a press in the feed keeps Jump to latest until it ends, and the click lands', async ({ meet, secrets, world }) => {
+  const channel = `p2684-press-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const reader = await member(world, channel, `${channel}-reader`);
+  const author = await member(world, channel, `${channel}-author`);
+  secrets.push(reader.token, author.token);
+  for (let i = 1; i <= 20; i++) await post(world, author.token, channel, `Earlier note ${String(i)}`);
+  const root = await post(world, author.token, channel, 'Thread for the press');
+  await reply(world, author.token, channel, root.id, 'A reply in it');
+  const tall = await post(world, author.token, channel, Array.from({ length: 14 }, (_, i) => `Last note line ${String(i + 1)}`).join('\n'));
+
+  const { page } = await meet({ viewport: { width: 1440, height: 900 } });
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  const log = messages(page);
+  const jump = page.getByRole('button', { name: /^Jump to latest \(1 newer message\)$/ });
+  const last = log.locator(`:scope > .messages > [data-message-id="${String(tall.id)}"]`);
+  const moreLast = last.getByRole('button', { name: /^More actions for / });
+  // The newest message starts in view and ends just past the bottom.
+  // Bottom is within 24 px of the end (nearBottom): 28 px out shows the cue,
+  // and 5 px of scrolling, less than half the More button, takes it away.
+  // The cue's own space shortens the log, so place again once it shows.
+  const frames = () => page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+  const nearEnd = async () => {
+    const place = () => log.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 28; });
+    await place();
+    await expect(jump).toBeVisible();
+    await place();
+    await frames();
+  };
+  const toEnd = async () => {
+    await log.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 23; });
+    await frames();
+  };
+  await nearEnd();
+  await expect(jump).toBeVisible();
+
+  // A real press on More, held while the log reaches the bottom. The mouse
+  // goes straight there: hovering the row would scroll it into view.
+  const before = await boxOf(moreLast, 'More before the press');
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2);
+  await expect(jump).toBeVisible();
+  await page.mouse.down();
+  await toEnd();
+  await expect(jump, 'the cue stays while the press is down').toBeVisible();
+  const held = await boxOf(moreLast, 'More during the press');
+  expect(Math.abs(held.y - before.y), 'More stays under the press').toBeLessThan(before.height / 2);
+  await page.mouse.up();
+  await expect(last.getByRole('menuitem', { name: 'Reply', exact: true }), 'the click opened the menu').toBeVisible();
+  await expect(jump, 'the cue goes once the press is over').toBeHidden();
+  await page.keyboard.press('Escape');
+
+  // The press is the pointer that started it, and leaving the page ends it.
+  const press = (type: string, pointerId: number, at: 'more' | 'window' | 'reply') => page.evaluate(({ type, pointerId, at, id, root }) => {
+    const target = at === 'window' ? document.body
+      : at === 'more' ? document.querySelector(`.log > .messages > [data-message-id="${String(id)}"] .more-actions`)
+        : document.querySelector(`.log > .messages > [data-message-id="${String(root)}"] .thread-view textarea`);
+    if (target === null) throw new Error(`no ${at} to press`);
+    target.dispatchEvent(new PointerEvent(type, { pointerId, bubbles: true, composed: true }));
+  }, { type, pointerId, at, id: tall.id, root: root.id });
+  for (const [label, end] of [
+    ['window blur', async () => { await page.evaluate(() => { window.dispatchEvent(new Event('blur')); }); }],
+    ['the same pointer up', () => press('pointerup', 7, 'window')],
+  ] as const) {
+    await nearEnd();
+    await expect(jump).toBeVisible();
+    await press('pointerdown', 7, 'more');
+    await press('pointerdown', 8, 'window');
+    await press('pointerup', 8, 'window');
+    await toEnd();
+    await expect(jump, `another pointer's release keeps the cue (${label})`).toBeVisible();
+    await end();
+    await expect(jump, `${label} ends the press`).toBeHidden();
+  }
+
+  // A press on an inline thread's controls counts as a press in the feed.
+  const rootRow = log.locator(`:scope > .messages > [data-message-id="${String(root.id)}"]`);
+  await rootRow.getByRole('button', { name: '1 reply', exact: true }).click();
+  await expect(log.getByRole('region', { name: /^Thread around / }).getByText('A reply in it')).toBeVisible();
+  await nearEnd();
+  await expect(jump).toBeVisible();
+  await press('pointerdown', 9, 'reply');
+  await toEnd();
+  await expect(jump, 'a press in the inline thread keeps the cue').toBeVisible();
+  await press('pointerup', 9, 'window');
+  await expect(jump).toBeHidden();
+});
+
 // The unread notice floats over the top of the log; on a small phone the log
 // is short enough for it to reach the cue below. The cue waits until the
 // notice is dismissed, so both take a tap.
