@@ -285,7 +285,7 @@ describe('accepting', () => {
     await s.profiles.switchTo(other);
     // Staged for work, but the one in force is other.
     const deps: InvitesDeps = {
-      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: () => Promise.resolve(true) },
+      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: () => Promise.resolve(true), windowOnlyOperator: () => false },
       voiceRunning: () => false,
       now: () => s.clock.now,
       log: () => undefined,
@@ -320,7 +320,7 @@ describe('voice that started after the check', () => {
     const s = await setup();
     const work = await s.add(ORIGIN_A);
     const invites = new Invites({
-      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: (id) => s.profiles.switchTo(id) },
+      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: (id) => s.profiles.switchTo(id), windowOnlyOperator: () => s.profiles.windowOnlyOperator() },
       voiceRunning: () => voice,
       now: () => s.clock.now,
       log: () => undefined,
@@ -344,7 +344,7 @@ describe('voice that started after the check', () => {
     let voice = false;
     const s = await setup();
     const invites = new Invites({
-      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: (id) => s.profiles.switchTo(id) },
+      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: (id) => s.profiles.switchTo(id), windowOnlyOperator: () => s.profiles.windowOnlyOperator() },
       voiceRunning: () => voice,
       now: () => s.clock.now,
       log: () => undefined,
@@ -398,7 +398,7 @@ describe('expiry by timer', () => {
     const s = await setup();
     const work = await s.add(ORIGIN_A);
     const invites = new Invites({
-      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: () => Promise.reject(new Error('boom')) },
+      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: () => Promise.reject(new Error('boom')), windowOnlyOperator: () => false },
       voiceRunning: () => false,
       now: () => s.clock.now,
       log: () => undefined,
@@ -635,7 +635,7 @@ describe('a scheme link reaching the router', () => {
     await s.profiles.switchTo(other);
     let voice = false;
     const invites = new Invites({
-      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: (id) => s.profiles.switchTo(id) },
+      profiles: { findByOrigin: (o) => s.profiles.findByOrigin(o), view: () => s.profiles.view(), add: (a) => s.profiles.add(a), switchTo: (id) => s.profiles.switchTo(id), windowOnlyOperator: () => s.profiles.windowOnlyOperator() },
       voiceRunning: () => voice,
       now: () => s.clock.now,
       log: () => undefined,

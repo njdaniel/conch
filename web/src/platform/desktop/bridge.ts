@@ -90,6 +90,9 @@ export type StorageStatus =
 // (signed out elsewhere, revoked or expired), issue #2077. legacy-not-ended:
 // Conch could not confirm that a saved sign-in for the active profile was
 // ended at the server (issues #2217 and #2227); the line names that server.
+// server-unreachable: the server did not answer when this profile opened, so
+// its kept sign-in was not used yet; main keeps it and tries again in the
+// background (issue #2724). The line names that server.
 export type ProfileNotice =
   | 'operator-window-only'
   | 'operator-keep-needs-totp'
@@ -104,7 +107,8 @@ export type ProfileNotice =
   | 'revocation-unconfirmed'
   | 'revocation-unsent'
   | 'teardown-slow'
-  | 'legacy-not-ended';
+  | 'legacy-not-ended'
+  | 'server-unreachable';
 
 // Whether the active server's release is one this app was tested with
 // (issue #946). none: no server is active. supported: it is on the list.
@@ -145,6 +149,17 @@ export interface ProfilesView {
   readonly compat: CompatView;
   // The main process's OS, for platform-specific copy such as the limits of DPAPI.
   readonly platform: string;
+}
+
+// Why main did not switch (issue #2724). operator-window-only: the sign-in in
+// force is an operator's for this window only, and a switch ends it; main
+// switches only with the person's confirmation (ProfileSwitchOptions).
+export type ProfileSwitchRefusal = 'operator-window-only';
+
+// The person's confirmation that a switch may end an operator's window-only
+// sign-in. Main accepts it only right after the person's own click or key.
+export interface ProfileSwitchOptions {
+  readonly endOperatorSignIn: true;
 }
 
 export type ProfileAddResult =
@@ -381,8 +396,9 @@ export interface ConchDesktopBridge extends Partial<DesktopAvatarBridge> {
   profileRemove(id: string): Promise<boolean>;
   // Makes a profile (or null: the server list) the active one. The window's
   // page is replaced; the returned promise may never settle for the page that
-  // asked.
-  profileSwitch(id: string | null): Promise<boolean>;
+  // asked. A refusal switched nothing: ask the person, then call again with
+  // the options.
+  profileSwitch(id: string | null, options?: ProfileSwitchOptions): Promise<boolean | ProfileSwitchRefusal>;
   // Rechecks storage and retries a skipped saved sign-in.
   storageRetry(): Promise<ProfilesView>;
   // Quits Conch cleanly (even in close-to-tray mode) so the person can unlock
@@ -694,12 +710,14 @@ export type InviteAccept =
       // force, and this page takes it now.
       readonly switched: boolean;
     }
-  | { readonly ok: false; readonly refusal: 'expired' | 'just-arrived' | 'voice-started' | 'unknown-profile' | 'unsupported' | 'full' | 'unreachable' | 'certificate' | 'not-conch' };
+  | { readonly ok: false; readonly refusal: 'expired' | 'just-arrived' | 'voice-started' | 'unknown-profile' | 'unsupported' | 'full' | 'unreachable' | 'certificate' | 'not-conch' | ProfileSwitchRefusal };
 
 export interface DesktopInviteBridge {
   inviteCheck(link: string): Promise<InviteCheck>;
-  // The person's click. The code never comes back from this.
-  inviteAccept(handle: string, target: InviteTarget): Promise<InviteAccept>;
+  // The person's click. The code never comes back from this. Refused with
+  // operator-window-only, the handle is kept: ask the person, then call again
+  // with the options.
+  inviteAccept(handle: string, target: InviteTarget, options?: ProfileSwitchOptions): Promise<InviteAccept>;
   inviteCancel(handle: string): Promise<boolean>;
   // The invite code staged for the profile now in force, once: a second call,
   // or one from any other profile, gets null.
