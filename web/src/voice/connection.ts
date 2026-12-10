@@ -868,6 +868,10 @@ export class VoiceClient {
   // This person's listing in the joined channel's presence while it is this
   // room's connection (issue #2681): what a Leave voice names as departed.
   private ownListing: Departure | null = null;
+  // The last presence document given while joined: presence says nothing
+  // more until something changes, so the listing is read from it again when
+  // the room becomes connected (issue #2681).
+  private lastPresence: VoicePresence | null = null;
   // ending holds one timer per watched publisher whose stream presence showed
   // gone before it had listed this person (follow): the watch ends when the
   // timer fires, unless this person's room goes first, a renewal, when the
@@ -1048,6 +1052,7 @@ export class VoiceClient {
     // A new join is listed afresh (follow).
     this.listedSinceJoin = false;
     this.ownListing = null;
+    this.lastPresence = null;
     // Joining is the person's own choice: a microphone missing before is
     // asked for again, as chosen.
     this.set({
@@ -1784,14 +1789,26 @@ export class VoiceClient {
     this.cameraClaims = holders;
     this.room?.setCameras(holders);
     this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me));
-    // Presence shows one connection per person. It is this room's when its
-    // join falls in the second LiveKit gives this room; checked again at the
-    // leave, with the room's other connections (issue #2681). Only while
-    // connected: during a reconnect the room's list of other connections is
-    // empty, and its join second may be the previous connection's.
-    const own = this.state.companion || this.me === null || this.state.phase !== 'connected' ? undefined : roster.find((o) => o.principal === this.me);
+    this.lastPresence = p;
+    this.recordListing();
+  }
+
+  // recordListing reads this person's listing from the last presence
+  // document. Presence shows one connection per person. It is this room's
+  // when its join falls in the second LiveKit gives this room; checked again
+  // at the leave, with the room's other connections (issue #2681). Only while
+  // connected: during a reconnect the room's list of other connections is
+  // empty, and its join second may be the previous connection's. The document
+  // that first lists the person often comes while the page is still
+  // connecting (the room is joined, the microphone not yet published), and
+  // nothing follows it until something changes: so it is read again when the
+  // join becomes connected. Not after a reconnect: what was read before it
+  // may be the previous connection's, and the next frame records it afresh.
+  private recordListing(): void {
+    const p = this.lastPresence;
+    const own = p === null || this.state.companion || this.me === null || this.state.phase !== 'connected' ? undefined : occupants(p).find((o) => o.principal === this.me);
     const second = this.room?.joinedAt?.();
-    this.ownListing = own !== undefined && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
+    this.ownListing = p !== null && own !== undefined && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
   }
 
   // follow keeps each watch on its publisher's stream, as the old single
@@ -1924,6 +1941,7 @@ export class VoiceClient {
     // LiveKit gives this room: a reconnect since then is another connection.
     const departed: Departure | null = companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
     this.ownListing = null;
+    this.lastPresence = null;
     this.room = null;
     this.channel = null;
     // The room's close starts here, before the page says it is out of voice,
@@ -2602,6 +2620,7 @@ export class VoiceClient {
     }
     this.connectedAt = this.now();
     this.set({ phase: 'connected', participantSid: room.participantSid?.(), why: null, listenOnly: !grant.can_publish, ...inUseOn(room) });
+    this.recordListing();
     this.applyBlock();
     // The microphone chosen, or its voice processing, changed while
     // connecting: the capture may have been made as it was, so it is made

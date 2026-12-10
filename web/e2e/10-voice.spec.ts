@@ -976,7 +976,19 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         expect(sessions, `${size}: no new voice session`).toBe(1);
         await expectFits(a.page, `${size}: the strip after going back`);
 
+        // Issue #2681: alice was alone, so presence listed her once, while
+        // the page was still connecting. The strip drops her the moment it
+        // says Not in voice, and the controls do not move up under the hint's
+        // measurement when the server catches up a pass later.
+        const leaving = voice.evaluate((region) => new Promise<boolean>((resolve) => {
+          const look = () => {
+            if (region.textContent.includes('Not in voice')) resolve(region.querySelector('#voice-roster') !== null);
+            else requestAnimationFrame(look);
+          };
+          look();
+        }));
         await press(voice.getByRole('button', { name: 'Leave voice' }));
+        expect(await leaving, `${size}: the roster still lists alice as the strip says Not in voice`).toBe(false);
         await showView(a.page, 'Voice');
         await expect(voice).toContainText('Not in voice', { timeout: 10_000 });
         await expectWatchHint('after leaving voice');

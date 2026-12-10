@@ -1631,6 +1631,34 @@ describe('leaving', () => {
     expect(t.client.snapshot()).toMatchObject({ departed: null, besideOnLeave: false });
   });
 
+  // The document that first lists the person can come while the page is
+  // still connecting (LiveKit has answered, the microphone is not yet
+  // published), and presence says nothing more until something changes: the
+  // listing is read from it when the join becomes connected.
+  it('names the listing presence gave while it was still connecting', async () => {
+    const held: { release?: () => void } = {};
+    const t = setup([okSession()], [], 0, false, (room) => {
+      room.joinedSecond = second;
+      const connect = room.connect;
+      room.connect = (...args) => {
+        void connect(...args);
+        return new Promise<void>((resolve) => {
+          held.release = resolve;
+        });
+      };
+    });
+    t.client.join('general');
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connecting');
+    t.client.presence(listed(at), null);
+    if (held.release === undefined) throw new Error('the room was not connecting');
+    held.release();
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connected');
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: { channel: 1, joinedAt: at } });
+  });
+
   it.each(['p7', 'p7.view'])('names none, and says another device stays, when the room holds %s beside it', async (identity) => {
     const { t, room } = await listedRoom();
     room.remotes.add(identity);
