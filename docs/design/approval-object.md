@@ -162,6 +162,29 @@ Runs and interventions follow the same rule: no new run or intervention in an ar
 
 An approval raised for an AI administrator's gated action carries the registered payload `conch.admin_action.v1` (`pkg/schema/admin_action.go`), which binds the action, its target and its canonical params to the agent that asked. Only the admin door (`POST /v1/admin/actions`, and the `submit_admin_action` MCP tool over it) may write one: the approval create routes (REST and `request_approval`) refuse that payload name, so an agent cannot forge a card the server would run. The options are the usual approve and reject pair, the approve one with id `run`. Resolving the approval runs nothing. The requester runs it once after it resolves approved, with `POST /v1/admin/actions/{id}/run` (the `run_approved_action` tool), within the run window; a second run, a run before approval and a run on a changed target are refused. The chain gains `admin_action_requested` after `approval_created` and `admin_action_ran` last. Design: [ai-administrators.md](ai-administrators.md) section 3.5.
 
+## 6c. Gated approvals (invariant I9; issues #2287, #2672)
+
+An approval is **ordinary** when approving it grants nothing its requester couldn't do anyway, for example an agent's `request_approval`. The §3 rule holds for it: any enabled human with the decide right in the channel decides it, the requester included.
+
+An approval is **gated** when its resolution makes the server act with authority the requester lacks. A **gate table** links such an approval to the consequence it authorizes. Today there is one, `admin_actions` (§6b). Its decision permission is the catalog action's own (`operatorPermission`), not the agent's: the account-recovery actions need `act_as_members`.
+
+**Invariant I9: approval gates fail closed.** For every gated approval, the deciding transaction checks all of these:
+- (a) The decider is an enabled human with the decide right, as in §3.
+- (b) The decider holds the permission the gate names now. Their vote stops counting the moment they lose it.
+- (c) The decider is not the requester, unless they are an owner.
+- (d) The decider's credential is self-made, or its issuer could decide.
+- (e) Every other case is refused with `403 decision_not_permitted` and never treated as ordinary: an approval linked from a table that is not a registered gate, one linked from more than one gate table, and a gate whose permission can't be resolved.
+- (f) The consequence runs once, from the stored row, after an approved resolution.
+
+**The registry is the only place that says an approval is gated.** It lives in `internal/server/store/approval_gates.go`. A few tables refer to approvals without authorizing anything: `approval_decisions` and `approval_resolutions`. They are on a short allowlist, each with its reason. Any other table that links an approval must be a registered gate. That means a table with a foreign key to `approvals(id)`, or a column named `approval_id` or ending in `_approval_id`, with or without a foreign key. Three things enforce this:
+- **The build:** `TestEveryApprovalLinkIsAGate` fails while such a table is neither registered nor allowlisted.
+- **Startup:** conchd refuses to start against a schema that has one, and names the table.
+- **Decision time:** a decision on an approval linked from such a table is refused and writes one `approval_gate_unregistered` audit row naming the table.
+
+A new kind of gated approval registers its gate table in the same change that adds it, with a row in `TestGatedApprovalSelfDecisionRefused` and its own full-chain test. The approval wire shapes don't change.
+
+**I9 holds only with authentication on.** Under `--auth off` a decision goes through `CastDecision`, which checks no decider at all, as with every other authority rule.
+
 ## 7. Explicitly out of scope (for now)
 
 - Delegation ("decide on my behalf"), approval templates, recurring approvals — P2+ if ever, new design doc.
