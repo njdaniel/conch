@@ -295,6 +295,11 @@ func walkCases(t *testing.T) []walkCase {
 			return []string{"voice", "share", "stop", "--server", u, "general", "9"}
 		}},
 		{key: "voice where", quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "where", "--server", u} }},
+		// Voice preferences (issue #2630) hold ids and volumes, no strings of
+		// the server's, and a refusal is told in the command's own words.
+		{key: "voice mute", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "mute", "--server", u, "43"} }},
+		{key: "voice unmute", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "unmute", "--server", u, "9"} }},
+		{key: "voice mutes", ownWords: true, quietWhenOK: true, args: func(u, _ string) []string { return []string{"voice", "mutes", "--server", u} }},
 		{key: "approvals list", args: func(u, _ string) []string { return []string{"approvals", "list", "--server", u} }},
 		{key: "approve", whoamiOK: true, args: func(u, _ string) []string { return []string{"approve", "--server", u, "--reason", "fine", "1"} }},
 		{key: "reject", whoamiOK: true, args: func(u, _ string) []string { return []string{"reject", "--server", u, "--reason", "no", "1"} }},
@@ -337,6 +342,9 @@ func walkCases(t *testing.T) []walkCase {
 		}},
 		{key: "admin permissions preset", args: func(u, _ string) []string {
 			return []string{"admin", "permissions", "preset", "--server", u, "--yes", "personal"}
+		}},
+		{key: "admin permissions setup", args: func(u, _ string) []string {
+			return []string{"admin", "permissions", "setup", "--server", u, "--yes", "restricted"}
 		}},
 		{key: "whoami", args: func(u, _ string) []string { return []string{"whoami", "--server", u} }},
 		{key: "avatar set", quietWhenOK: true, whoamiOK: true, args: func(u, dir string) []string {
@@ -593,6 +601,9 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 		case "GET /v1/voice/occupancy":
 			write(w, http.StatusOK, schema.VoiceOccupancyV1{Schema: schema.VoiceOccupancySchemaV1, Configured: true, Available: true,
 				Channels: []schema.VoiceChannelOccupancy{{ChannelID: 1, InVoice: 2}}})
+		case "GET /v1/voice/preferences", "PUT /v1/voice/preferences":
+			write(w, http.StatusOK, schema.VoicePreferencesV1{Volumes: []schema.VoiceVolumeV1{
+				{PrincipalID: 9, VolumePercent: 0, UnmutePercent: 60}, {PrincipalID: 12, VolumePercent: 35}}})
 		case "GET /v1/approvals":
 			write(w, http.StatusOK, schema.ListApprovalsResponseV1{Approvals: []schema.ApprovalV1{
 				{ID: 1, State: schema.ApprovalState(hostile), Title: hostile, Body: hostile, RequesterID: 42, Deadline: ts},
@@ -687,7 +698,7 @@ func hostileServer(t *testing.T, ok, whoamiOK bool) *httptest.Server {
 			write(w, http.StatusOK, schema.EndGuestResponseV1{Guest: schema.GuestAdminV1{ID: 9, Handle: hostile, State: schema.GuestStateEnded}})
 		case "POST /v1/guests/end":
 			write(w, http.StatusOK, schema.EndGuestsResponseV1{DryRun: true, Count: 1, Guests: []schema.GuestRefV1{{ID: 9, Handle: hostile}}, Remaining: 2})
-		case "GET /v1/permissions", "PUT /v1/permissions":
+		case "GET /v1/permissions", "PUT /v1/permissions", "PUT /v1/permissions/setup":
 			write(w, http.StatusOK, hostilePermissions(ts))
 		case "POST /v1/guests/9/conversion-permit":
 			write(w, http.StatusCreated, schema.CreateSignInLinkResponseV1{SignInLink: schema.SignInLinkV1{ID: 3, PrincipalID: 9, CreatedBy: 42, CreatedAt: ts, ExpiresAt: ts}, Code: walkSignInCode})

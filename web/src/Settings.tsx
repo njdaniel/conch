@@ -83,9 +83,13 @@ export function PasswordSettings({
   insecure,
   onChanged,
   onUnauthorized,
+  held = null,
 }: {
   readonly who: WhoAmIResponseV1;
   readonly insecure: boolean;
+  // Why the password cannot change now, if it cannot: a sign-out is on its
+  // way, and a new credential would come to a page signing out (issue #2706).
+  readonly held?: string | null;
   // The password is set or changed: whoami says something new.
   readonly onChanged: () => void;
   readonly onUnauthorized: () => void;
@@ -140,7 +144,7 @@ export function PasswordSettings({
 
   function change(event: SyntheticEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || held !== null) return;
     const current = currentField.current?.value ?? '';
     if (current === '') {
       setLine({ text: 'Type your current password.', refused: true });
@@ -172,7 +176,7 @@ export function PasswordSettings({
 
   function setFirst(event: SyntheticEvent) {
     event.preventDefault();
-    if (busy) return;
+    if (busy || held !== null) return;
     const proof = (proofField.current?.value ?? '').trim();
     if (proof === '') {
       setLine({ text: 'Paste the enrollment code an operator gave you.', refused: true });
@@ -227,7 +231,8 @@ export function PasswordSettings({
         ) : null}
         <NewPassword chosen={chosen} again={again} />
         <p className="hint">Changing it ends every other sign-in of yours, on every device.</p>
-        <button type="submit" aria-busy={busy}>
+        {held === null ? null : <p className="hint">{held}</p>}
+        <button type="submit" aria-busy={busy} disabled={held !== null}>
           {busy ? 'Changing…' : 'Change password'}
         </button>
       </form>
@@ -252,7 +257,8 @@ export function PasswordSettings({
           spellCheck={false}
         />
         <NewPassword chosen={chosen} again={again} label="Choose a password" />
-        <button type="submit" aria-busy={busy}>
+        {held === null ? null : <p className="hint">{held}</p>}
+        <button type="submit" aria-busy={busy} disabled={held !== null}>
           {busy ? 'Setting…' : 'Set password'}
         </button>
       </form>

@@ -171,6 +171,8 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const [attempt, setAttempt] = useState(0);
   // Why the last sign out everywhere did not happen, shown in the lobby.
   const [everywhereFailed, setEverywhereFailed] = useState<string | null>(null);
+  // A sign-out is on its way: a password change waits for it (issue #2706).
+  const [signingOutNow, setSigningOutNow] = useState(false);
   // The invite a person chose to sign in instead of using (issue #713): its
   // channels and who sent it, so the lobby can say if the account they
   // signed in to is not in them. Signing in uses nothing of an invite.
@@ -372,6 +374,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const [messageLink, setMessageLink] = useState(() => messageFromHash(window.location.hash));
   const [linkNotice, setLinkNotice] = useState('');
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  // Counts requests to show a message, so asking for the one already
+  // highlighted goes to it again (issue #2685).
+  const [highlightRequest, setHighlightRequest] = useState(0);
+  const highlight = useCallback((id: number) => {
+    setHighlightedId(id);
+    setHighlightRequest((n) => n + 1);
+  }, []);
   // The hash names the open channel, so back, forward and a pasted link work.
   // A hash that names a channel this person cannot open is corrected to the one
   // shown, in place (F26). Message links use the same unavailable notice
@@ -899,7 +908,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
 
   // Go to message: run detail closes, and once the conversation is on screen
-  // again it scrolls to the message the run answers and puts focus on it. A
+  // again it shows the message the run answers, with focus on it. A
   // message older than the history held is said so, since there is nothing to
   // scroll to.
   const [scrollTo, setScrollTo] = useState<number | null>(null);
@@ -920,11 +929,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   useEffect(() => {
     if (scrollTo === null || detailOpen || searchOpen) return;
     setScrollTo(null);
-    const el = document.querySelector<HTMLElement>(`.conversation-body [data-message-id="${String(scrollTo)}"]`);
-    if (el === null) return;
-    el.scrollIntoView({ block: 'center' });
-    el.focus({ preventScroll: true });
-  }, [scrollTo, detailOpen, searchOpen]);
+    // As a message link does, so the conversation decides where the message
+    // is shown: a reply opens its thread, and on a phone a feed message closes
+    // the thread view that covers it (issue #2685).
+    highlight(scrollTo);
+  }, [scrollTo, detailOpen, searchOpen, highlight]);
 
   // Only viewer-filtered history is examined. Missing, removed and inaccessible
   // targets share one notice, including when the held-history budget runs out.
@@ -942,7 +951,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (target !== undefined && target.removed !== true) {
       setSearchOpen(false);
       closeRun('');
-      setHighlightedId(target.id);
+      highlight(target.id);
       setMessageLink(null);
     } else if (target === undefined && held.history === 'ready' && held.older !== 'error' && canLoadOlder(held) && oldestId(held) > messageLink.id) {
       live.loadOlder();
@@ -950,12 +959,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       setLinkNotice("This message isn't available");
       setMessageLink(null);
     }
-  }, [signedIn, messageLink, selected, channels, chat, live.loadOlder, closeRun]);
+  }, [signedIn, messageLink, selected, channels, chat, live.loadOlder, closeRun, highlight]);
   useEffect(() => {
     if (highlightedId === null) return;
     const timer = window.setTimeout(() => { setHighlightedId(null); }, 4000);
     return () => { window.clearTimeout(timer); };
-  }, [highlightedId]);
+  }, [highlightedId, highlightRequest]);
 
   const principalId = principal?.id ?? null;
   const [appearance, setAppearance] = useState<AppearancePreferences>(defaultAppearance);
@@ -1204,15 +1213,27 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     await leaveVoice();
     await releaseAgents();
   }, [releaseAgents]);
-  const signOut = useCallback(() => {
+  // expected is the credential a question from Your sign-ins named (issue
+  // #2706). It is checked before anything is released: held still, and no
+  // password change out (the page does not offer one meanwhile). If not, the
+  // person is asked again, and nothing is ended or released. A labelled
+  // question with no mark is never answered with a revoke.
+  const signOut = useCallback((expected?: api.CredentialMark | null) => {
     if (signingOut.current) return;
+    if (expected !== undefined && (expected === null || !api.credentialIsStill(expected))) {
+      setEverywhereFailed(signInReplaced);
+      return;
+    }
     signingOut.current = true;
+    setSigningOutNow(true);
+    setEverywhereFailed(null);
     // The session is ended first, and waited for: the request needs the
     // credential that signing out revokes, and the revoke ends the session.
     void releaseSession()
       .then(() => api.signOut(principalId ?? undefined))
       .then((told) => {
         signingOut.current = false;
+        setSigningOutNow(false);
         forgetChannel();
         dispatchAuth({ type: 'signOut', notice: told ? null : 'untold' });
       });
@@ -1225,9 +1246,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const signOutEverywhere = useCallback(() => {
     if (signingOut.current || principalId === null) return;
     signingOut.current = true;
+    setSigningOutNow(true);
     setEverywhereFailed(null);
     void leaveVoice().then(() => api.signOutEverywhere(principalId)).then((result) => {
       signingOut.current = false;
+      setSigningOutNow(false);
       if (result.ok) {
         forgetChannel();
         dispatchAuth({ type: 'signOut', notice: 'everywhere' });
@@ -1838,7 +1861,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             if (api.continueAsOperator()) dispatchAuth({ type: 'continue' });
             else dispatchAuth({ type: 'failed', failure: 'invalid' });
           }}
-          onSignOut={signOut}
+          onSignOut={() => {
+            signOut();
+          }}
         />
       );
     case 'signedIn':
@@ -2048,7 +2073,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                   <AccountNotices state={accountNotices} />
                   {/* A server that predates passwords says nothing of them. */}
                   {auth.principal.auth === undefined ? null : (
-                    <PasswordSettings who={auth.principal} insecure={needsHttps(origin)} onChanged={refreshWho} onUnauthorized={onUnauthorized} />
+                    <PasswordSettings who={auth.principal} insecure={needsHttps(origin)} held={signingOutNow ? 'Signing out. The password cannot change meanwhile.' : null} onChanged={refreshWho} onUnauthorized={onUnauthorized} />
                   )}
                 </>
               ) : null}
@@ -2056,8 +2081,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           }
           {...(visit === null
             ? {
-                signIns: (endThis: () => void) => (
+                signIns: (endThis: (label: string, mark: api.CredentialMark | null) => void) => (
                   <YourSignIns
+                    accountName={auth.principal.name}
                     onEndThis={endThis}
                     onUnauthorized={onUnauthorized}
                     // Add a device is a member's alone (design §6.2): an
@@ -2266,6 +2292,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 <div className="conversation-body" hidden={agents.state.detail !== null || searchOpen}>
               <Conversation
                 highlightedId={highlightedId}
+                highlightRequest={highlightRequest}
                 key={channelId}
                 openingMark={openingMark}
                 density={appearance.density}
@@ -2384,6 +2411,11 @@ function administrationLine(who: WhoAmIResponseV1, channels: readonly { readonly
   if (managed.length > 0) return `You manage ${channelWords(managed)}.`;
   return 'You are a member.';
 }
+
+// signInReplaced says why ending this browser's sign-in from Your sign-ins
+// did nothing: the credential the question named changed after it was asked
+// (issue #2706).
+const signInReplaced = 'This sign-in changed after you were asked, as a password change does. Nothing was ended: ask again from Your sign-ins.';
 
 // passwordRefusal is the line shown for a refused password sign-in. Every
 // wrong name or password is the server's one answer, and the page's too.
