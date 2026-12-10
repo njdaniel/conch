@@ -18,7 +18,8 @@ work goes through `gh`.
    in chat.
 2. **Files** — the files/packages expected to change. This also determines
    `area/*` labeling, which is what makes parallel dispatch safe (disjoint
-   areas only).
+   areas only). Include a `Docs:` line naming which README, manual, support
+   matrix or install guides change, or give a no-impact reason.
 3. **Acceptance criteria** — testable statements, checkboxed. "Works
    correctly" is not a criterion; "`conch approve <id>` on a terminal-state
    approval exits nonzero with one error line" is.
@@ -50,4 +51,4 @@ gh issue create \
 ```
 
 Before filing, self-check: cold-executable Context; testable criteria;
-Files ↔ labels agree; Blocked-by verified against open issues.
+Files ↔ labels agree; Docs line present; Blocked-by verified against open issues.

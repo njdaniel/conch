@@ -14,6 +14,8 @@ no chat history must be able to understand the "why" from this section alone. --
 
 <!-- Files/packages expected to change. -->
 
+Docs: <!-- Name the docs to update, or state no impact and why. -->
+
 ## Acceptance criteria
 
 <!-- Testable statements. "Done" is when every box checks. -->

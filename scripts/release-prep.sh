@@ -38,8 +38,9 @@
 #      the check `make check` makes, and prints a summary.
 #
 # It edits only CHANGELOG.md, changelog.d/, voice/Cargo.{toml,lock} and the
-# migration lock; it does not commit. --dry-run prints the section and what would change, and changes
-# nothing (it does not run cargo).
+# migration lock; it does not commit. --dry-run prints the section and what
+# would change, runs an advisory docs check against the proposed CHANGELOG,
+# and changes nothing (it does not run cargo).
 # usage: release-prep.sh [--dry-run] <tag>          for example v0.1.0-alpha.25
 # RELEASE_CHECK_ROOT moves the repository root, for the script's test.
 set -euo pipefail
@@ -381,6 +382,14 @@ if [ "$dry_run" = true ]; then
         /^## / { if (on) exit; on = (index($0, target) == 1) }
         on { print }
     ' "$src"
+    echo
+    echo "release-prep: documentation checklist for $tag"
+    echo "  Review README and component READMEs, manual, install guides, compatibility and platform matrices, download links, CHANGELOG and known limitations."
+    echo "  Run make docs-check on the candidate and record the tag, commit, reviewer, checks and results on the release issue."
+    echo "  After publication, confirm conchvoice.com shows $tag and run scripts/docs-check.sh --external; verify README links in a browser."
+    if ! DOCS_CHECK_ROOT="$root" DOCS_CHECK_CHANGELOG="$src" "$here/docs-check.sh"; then
+        echo "release-prep: advisory docs-check failed; resolve findings before tagging" >&2
+    fi
     exit 0
 fi
 

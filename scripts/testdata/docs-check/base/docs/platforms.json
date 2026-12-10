@@ -1,0 +1,4 @@
+{
+  "Linux": {"status": "technical-preview", "install_doc": "docs/guide.md"},
+  "Browser": {"status": "released", "install_doc": null}
+}

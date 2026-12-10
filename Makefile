@@ -11,7 +11,7 @@ LINT    = golangci-lint
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null)
 LDFLAGS  = -X main.version=$(VERSION)
 
-.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check release-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
+.PHONY: build test lint vet fmt fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check release-check docs-check quarantine-check merge-queue-test check schema-compat schema-ts emoji-catalog depgate go-scope deploy-test backup-pull-test agent-claim-test rust-check rust-build web-node web-check web-build web-embed build-web-embedded web-e2e web-e2e-heavy desktop-node desktop-check desktop-build desktop-deb desktop-deb-lifecycle desktop-smoke desktop-voice-it desktop-voice-e2e p3-local p3-reset hooks-install clean
 
 build:
 	$(GO) build ./...
@@ -37,7 +37,7 @@ fmt:
 fmt-check:
 	@out=$$(gofmt -l $$(git ls-files -co --exclude-standard '*.go')); if [ -n "$$out" ]; then echo "gofmt needed on:"; echo "$$out"; exit 1; fi
 
-check: fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test rust-check release-check merge-queue-test web-check desktop-check
+check: fmt-check invisible-check actions-pinned release-no-cache ci-no-droplet-creds dev-artifacts-check ci-image-check go-scope vet lint test schema-compat schema-ts emoji-catalog depgate deploy-test agent-claim-test docs-check rust-check release-check merge-queue-test web-check desktop-check
 	$(MAKE) quarantine-check
 
 # The flake quarantine (issue #2367): ci/quarantine.yml's entries are well
@@ -65,6 +65,13 @@ merge-queue-test:
 release-check:
 	./scripts/release-version-test.sh
 	./scripts/release-version-check.sh
+
+# Offline documentation freshness and its fixtures (issue #2758).
+# The CI check job collects results from separate language jobs and runs this
+# lightweight leg on every change, including documentation-only changes.
+docs-check:
+	./scripts/docs-check-test.sh
+	@./scripts/docs-check.sh || { echo 'Fix the documentation findings above. For a genuinely historical release claim or link, use <!-- docs-check: historical --> as described in docs/maintaining-docs.md.' >&2; exit 1; }
 
 # Every `uses:` in .github/workflows is a full commit SHA with its tag in a
 # trailing comment (issue #2346): a moved upstream tag cannot change what our

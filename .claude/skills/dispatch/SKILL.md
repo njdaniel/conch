@@ -38,7 +38,9 @@ delegated.
       instead of faking a pass.
    5. *Verify before finishing* — `make check` (note the golangci-lint PATH
       requirement for local runs).
-   6. *Conventions* — concrete existing files to imitate.
+   6. *Conventions* — concrete existing files to imitate. Name the affected
+      docs to update within Scope, or require the worker to provide
+      `Docs: no impact — <why>` for the PR body.
 
 3. **Claim, isolate, then launch** (CLAUDE.md rule 8, #831).
    - Claim first, so Nick and every other session see the issue is taken:
@@ -57,7 +59,9 @@ delegated.
    1. Full local test run: `make check` and `go test -race ./...`. Worker
       sandboxes lie by omission (codex cannot open sockets).
    2. Line-by-line diff review. Wire-level judgment is where workers fail;
-      read everything.
+      read everything. Confirm the affected docs were updated or the PR
+      body gives a specific docs no-impact reason. Check that public
+      claims of availability are backed by a published release.
    3. End-to-end verification against real binaries — drive the flow the
       issue ships (curl, conch, a WS client), not only the test suite.
    4. Bot-commit check before any push: fetch the PR branch, diff every
