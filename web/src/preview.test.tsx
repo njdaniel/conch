@@ -6,6 +6,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
+import * as image from './image';
 import { memberActions } from './memberActions';
 import { platform } from './platform';
 import type { NativeVoice } from './platform/types';
@@ -34,6 +35,7 @@ const key = 'conch.web.token';
 const at = '2026-10-23T12:00:00.000Z';
 const later = '2099-10-23T12:00:00.000Z';
 const ticket = 'conch_wst_TICKETTICKETTICKETTICKETTICKETTICKETTICKET';
+const avatarHash = 'a'.repeat(64);
 
 const catalog: Permission[] = ['create_public_channels', 'create_private_channels', 'make_member_links', 'see_member_directory', 'use_voice', 'share_screen', 'manage_members', 'act_as_members', 'manage_channels', 'change_server_settings', 'read_audit_log'];
 const auth = { scope: 'full', password_set: true, totp_enrolled: false, setup_complete: true, expires_at: later, idle_expires_at: later } as const;
@@ -125,6 +127,9 @@ function serve(): void {
         if (path === '/v1/channels/channel-a/members') return Promise.resolve(json({ members: [member(1, 'owner'), member(2, 'alice')] }));
         return Promise.resolve(json({ code: 'channel_not_found', message: 'x' }, 404));
       }
+      if (path === '/v1/principals/2/avatar' && url.searchParams.get('v') === avatarHash) {
+        return Promise.resolve(new Response(new Blob(['picture']), { headers: { ETag: `"${avatarHash}"` } }));
+      }
       if (path === '/v1/whoami') return Promise.resolve(json(world.who));
       if (path === '/v1/channels' && method === 'GET') return Promise.resolve(json({ channels: [chA, chB] }));
       if (path === '/v1/directory/channels') return Promise.resolve(json({ channels: [{ ...chA, joined: true }, { ...chB, joined: true }] }));
@@ -164,6 +169,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -243,6 +249,30 @@ describe('the header', () => {
 });
 
 describe('the preview', () => {
+  it('uses the preview member hashes for both lists and shares their picture read', async () => {
+    world.previewDirectory = [person(2, 'alice', { avatar_sha256: avatarHash }), person(3, 'bob')];
+    world.previewMembers = [{ ...member(2, 'alice'), avatar_sha256: avatarHash }];
+    vi.spyOn(image, 'validateImage').mockResolvedValue({ ok: true, value: { format: 'png', width: 256, height: 256 } });
+    vi.stubGlobal('URL', class extends URL {
+      static override createObjectURL = () => 'blob:preview-picture';
+      static override revokeObjectURL = vi.fn();
+    });
+    await previewAlice();
+    const channel = await screen.findByRole('region', { name: 'Channel members' });
+    const directory = await screen.findByRole('region', { name: 'Community members' });
+    await waitFor(() => {
+      for (const region of [channel, directory]) {
+        expect(rowOf(region, 'alice').querySelector('.avatar img')?.getAttribute('src')).toBe('blob:preview-picture');
+      }
+    });
+    expect(rowOf(directory, 'bob').querySelector('.avatar')?.getAttribute('data-initial')).toBe('B');
+    const avatarReads = seen.filter(({ path }) => path.endsWith('/avatar'));
+    expect(avatarReads).toHaveLength(1);
+    expect(avatarReads[0]?.path).toBe('/v1/principals/2/avatar');
+    expect(avatarReads[0]?.headers.Authorization).toBe('Bearer conch_owner_session_token');
+    expect(avatarReads[0]?.headers['Conch-Preview-As']).toBeUndefined();
+  });
+
   it.each([
     { hiding: true, people: ['owner', 'alice'], absent: ['bob'], scope: true },
     { hiding: false, people: ['owner', 'alice', 'bob', 'builder'], absent: [], scope: false },

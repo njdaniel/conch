@@ -146,7 +146,9 @@ function Tag({ text }: { readonly text: string }) {
 // be a pill after the name, and a pill wider than the room left wrapped the
 // chip onto a second line and moved every control below it, Hold to talk under
 // a held finger among them (issue #2211). The dot is for the eye; Said is the
-// word read out, after the name as before.
+// word read out, after the name as before. The same mark drives the phone's
+// roster highlight, including while presence reports sending before LiveKit
+// reports speech (issue #2660).
 function Dot({ text }: { readonly text: 'sending' | 'speaking' }) {
   return <span className={`state ${text}`} aria-hidden="true" />;
 }
@@ -471,7 +473,7 @@ export function VoicePanel({
   const viewedChannel = channels.find((channel) => channel.name === viewed);
   const canJoin = voice.secure && presence !== null && presence.available && (viewedChannel === undefined || presence.channel_id === viewedChannel.id);
   const silenced = state.muted || state.deafened;
-  const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) : undefined;
+  const ownSilence = (inVoice || lingers) && !state.viewer ? voiceSilence(state) ?? null : undefined;
   // One tile per live stream, beside the camera tiles. An unwatched tile shows
   // a live preview where the plan gives it one, and offers Watch stream, which
   // watches the stream and puts it on the stage (issue #2556); a watched one
@@ -646,7 +648,7 @@ export function VoicePanel({
   };
 
   return (
-    <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting ? ' sending' : ''}${strip ? ' strip' : ''}`}>
+    <section aria-label="Voice" className={`voice phase-${state.phase}${state.transmitting && !silenced ? ' sending' : ''}${strip ? ' strip' : ''}`}>
       {/* Two rows (issue #587): who is in voice on top, and below it where
           you are and the controls. The dock sits on the window's bottom edge,
           so a roster that grows, or a longer status, moves the strip's top and
@@ -667,7 +669,7 @@ export function VoicePanel({
                 {phaseLabel[state.phase]}
                 {where}
               </p>
-              {/* Not in voice, "Microphone off" is the hint below, said once. */}
+              {/* Outside voice, "microphone off" appears only in the Watch only hint. */}
               {inVoice ? <VoiceStatus state={listenOnly === state.listenOnly ? state : { ...state, listenOnly }} /> : null}
             </div>
           )}
@@ -728,9 +730,15 @@ export function VoicePanel({
                   {/* One flex item, so the words and the channel read as one line of text (F17). */}
                   <span className="btn-text">Join voice {dest}</span>
                 </button>
-                <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin || voice.privateAudioBusy} aria-describedby={canJoin ? 'voice-watch-hint' : undefined}>
-                  <span className="btn-text">Watch only {dest}</span>
-                </button>
+                <div className="voice-watch">
+                  <button type="button" onClick={() => { voice.watchOnly(elsewhere); }} disabled={!canJoin || voice.privateAudioBusy} aria-describedby={canJoin ? 'voice-watch-hint' : undefined}>
+                    <span className="btn-text">Watch only {dest}</span>
+                  </button>
+                  {/* When joins are unavailable, the notes below explain why. */}
+                  {canJoin ? (
+                    <p id="voice-watch-hint" className="hint">Watch only: hear the room and see shares with your microphone off.</p>
+                  ) : null}
+                </div>
               </>
             )}
           </div>
@@ -782,11 +790,7 @@ export function VoicePanel({
           </>
         ) : (
           <>
-            {/* The hint is a promise Watch only cannot keep while joins are
-                off, so the reason stands in its place. */}
-            {canJoin ? (
-              <p id="voice-watch-hint" className="hint">Microphone off. You hear the room and can watch a share.</p>
-            ) : voice.secure && snapshot.kind === 'loading' ? (
+            {!canJoin && voice.secure && snapshot.kind === 'loading' ? (
               <p className="hint">Checking whether voice is available.</p>
             ) : null}
             {elsewhere ? <p className="hint">You are in voice on another device. Joining here moves your voice to this device.</p> : null}
@@ -1066,9 +1070,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
   readonly viewerName?: string;
   // The viewer listed is in voice on another page, not on this one.
   readonly elsewhere: boolean;
-  // The local connection's explicit mute or deafen. Room presence only
-  // reports transmission, which also stops whenever push-to-talk is idle.
-  readonly ownSilence?: Silence;
+  // The local connection's mute or deafen takes precedence over presence.
+  // Null says the local controls are off. Undefined uses room presence.
+  readonly ownSilence?: Silence | null;
   readonly speaking: ReadonlySet<number>;
   readonly liveStreams?: ReadonlySet<number>;
   // How loud this page plays each person not at full volume.
@@ -1114,9 +1118,10 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
       </h2>
       <ul id="voice-roster" aria-labelledby="voice-count" className={capped ? 'voice-roster capped' : 'voice-roster'}>
         {roster.flatMap((o, i) => {
-          const silence = o.principal === viewer && !elsewhere ? ownSilence : undefined;
+          const local = o.principal === viewer && !elsewhere && ownSilence !== undefined;
+          const silence = local ? ownSilence ?? undefined : voiceSilence(o);
           let mark: 'speaking' | 'sending' | undefined;
-          if (silence === undefined) {
+          if (silence === undefined || (!local && o.transmitting)) {
             if (speaking.has(o.principal)) mark = 'speaking';
             else if (o.transmitting) mark = 'sending';
           }
@@ -1126,8 +1131,9 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
           const face = (
             <span className="face">
               <Avatar id={o.principal} name={people.get(o.principal)?.name ?? nameOf(people, o.principal, viewer, false, viewerName)} />
-              {/* One badge per chip (#2198, UI-talk-4). Mute or deafen wins
-                  over speaking and sending while the room catches up. */}
+              {/* One activity badge per chip (#2198, UI-talk-4). A remote
+                  microphone the poller still sees sending gets its activity
+                  badge beside the reported mute or deafen icon. */}
               {mark === undefined ? null : <Dot text={mark} />}
               {silence === undefined ? null : <VoiceSilence silence={silence} />}
             </span>
@@ -1136,7 +1142,7 @@ export function Roster({ channel, mayModerate: standing, reserve = false, roster
           return [
           unlisted && i === heldAt ? placeholder : null,
           (
-          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark === 'speaking' ? 'speaking' : '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
+          <li key={o.principal} aria-label={labels.length === 0 ? undefined : [name, ...labels].join(', ')} className={[mark ?? '', kept.has(o.principal) ? '' : 'beyond', o.principal === viewer ? 'me' : ''].filter((c) => c !== '').join(' ') || undefined}>
             {sharing ? (
               <span className="live-occupant">
                 {face}

@@ -349,7 +349,8 @@ code {
   font-size: 0.9em;
 }
 
-:focus-visible {
+:focus-visible,
+.avatar-picker > input:focus-visible + .avatar-picker-label {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -404,7 +405,8 @@ h2[tabindex='-1']:focus {
 
 /* ---------------------------------------------------------------- controls */
 
-button {
+button,
+.avatar-picker-label {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -420,11 +422,13 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.avatar-picker > input:not(:disabled) + .avatar-picker-label:hover {
   background: var(--hover);
 }
 
-button:disabled {
+button:disabled,
+.avatar-picker > input:disabled + .avatar-picker-label {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -508,7 +512,7 @@ label {
   overflow-wrap: anywhere;
 }
 
-/* A person's initial in a circle; the letter is CSS, read from the element. */
+/* A person's picture or initial in a circle; CSS reads the letter. */
 .avatar {
   display: inline-grid;
   place-items: center;
@@ -522,8 +526,78 @@ label {
   line-height: 1;
 }
 
-.avatar::before {
+.avatar[data-initial]::before {
   content: attr(data-initial);
+}
+
+.avatar > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+}
+
+.avatar-settings,
+.avatar-crop {
+  display: grid;
+  min-width: 0;
+  gap: var(--s2);
+}
+
+.avatar-settings h3,
+.avatar-settings p {
+  margin: 0;
+}
+
+.avatar-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.avatar-picker .avatar {
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.avatar-picker-label {
+  box-sizing: border-box;
+  min-height: 44px;
+}
+
+.avatar-crop input,
+.avatar-crop canvas {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.avatar-crop canvas {
+  width: min(100%, 14rem);
+  height: auto;
+}
+
+.avatar-crop input[type="range"] {
+  min-height: 44px;
+  margin: 0;
+}
+
+.avatar-settings button {
+  justify-self: start;
+}
+
+.avatar-remove {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+
+.avatar-remove p {
+  flex-basis: 100%;
 }
 
 .hue-0 {
@@ -632,6 +706,49 @@ label {
   /* viewport-fit=cover draws the page under a notch and the home indicator:
      pad for them at every width (zero where there are none, issue #929). */
   padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+}
+
+.desktop-app-banner {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s3);
+  padding: var(--s1) var(--s4);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--small);
+  line-height: 1.25;
+}
+
+.desktop-app-banner p {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.desktop-app-download {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  min-height: 2rem;
+  padding-inline: var(--s2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.desktop-app-download:hover {
+  background: var(--accent-hover);
+}
+
+.desktop-app-banner button {
+  flex: none;
+  width: 2.25rem;
+  padding: 0;
+  font-size: 1.25rem;
 }
 
 .topbar {
@@ -749,6 +866,57 @@ label {
   border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow);
+}
+
+/* The count of approvals waiting for the viewer's decision, on the bell at
+   every size (issue #2689). The button's name says it in words. */
+.notification-center > .icon-button {
+  position: relative;
+}
+
+.decision-count {
+  position: absolute;
+  top: -0.4rem;
+  right: -0.4rem;
+  min-width: 1.1rem;
+  padding: 0 0.3rem;
+  box-sizing: border-box;
+  border: 1px solid var(--surface);
+  border-radius: 999px;
+  background: var(--warn);
+  color: var(--surface);
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* A phone: the panel spans the top bar, not the width left of the bell, so
+   nothing in it is cut at the screen's left edge (issue #2689). */
+@media (max-width: 699px) {
+  .notification-center {
+    position: static;
+  }
+
+  .notification-panel {
+    left: var(--s2);
+    right: var(--s2);
+    width: auto;
+    box-sizing: border-box;
+  }
+}
+
+.needs-decision {
+  margin-bottom: var(--s3);
+}
+
+.needs-decision h3 {
+  margin: 0 0 var(--s2);
+  font-size: 0.9rem;
+}
+
+.needs-decision li button {
+  border-left: 3px solid var(--warn);
 }
 
 .notification-panel ul {
@@ -908,6 +1076,26 @@ label {
   white-space: nowrap;
 }
 
+/* Approvals waiting for the viewer's decision (issue #2689): the number in
+   an outlined pill, no wider than the unread count's, so a row with the
+   manager mark, this, the unread count and the ⋯ stays one line in the
+   15rem column even in a wide font. Its name says it in words, and the
+   outline (the unread count is filled) sets it apart, not the colour alone. */
+.channel-list .decision-badge {
+  flex: none;
+  box-sizing: border-box;
+  min-width: 1.4rem;
+  padding: 0 0.35rem;
+  border: 1px solid var(--warn);
+  border-radius: 999px;
+  color: var(--warn);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.6;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .channel-list .in-voice .icon {
   width: 0.85rem;
   height: 0.85rem;
@@ -1009,6 +1197,74 @@ label {
 .channel-list .rename-channel {
   flex: 1 0 100%;
   margin-top: 0;
+}
+
+/* A muted channel (issue #1831): a quiet crossed bell beside the name, named
+   by when the mute ends. */
+.channel-list .channel-muted {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--muted);
+}
+
+.channel-list .channel-muted .icon {
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+/* A channel's notifications panel, in place under its row, as the other row
+   forms are: the level, the mute lengths, and Done. */
+.channel-list .channel-notifications {
+  flex: 1 0 100%;
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+  padding: var(--s2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.channel-notifications fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.channel-notifications legend {
+  margin-bottom: var(--s1);
+  font-weight: 600;
+}
+
+.channel-notifications label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s1);
+}
+
+.channel-notifications .channel-muted-line {
+  flex: 1 0 100%;
+  margin: 0;
+}
+
+/* The channel settings listed in Settings, each with its Clear. */
+.notification-settings .channel-overrides {
+  display: grid;
+  gap: var(--s1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.notification-settings .channel-overrides li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
 }
 
 .centre {
@@ -2163,13 +2419,12 @@ label {
 }
 
 .jump {
-  position: absolute;
-  bottom: var(--s3);
-  left: 50%;
-  z-index: 2;
-  transform: translateX(-50%);
+  /* Give the cue its own space below the scrolling rows and inline replies. */
+  align-self: center;
+  flex: none;
+  max-width: calc(100% - 2 * var(--s2));
+  margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
-  box-shadow: var(--shadow);
 }
 
 .image-file-input {
@@ -2959,14 +3214,9 @@ label {
   text-decoration-thickness: 2px;
 }
 
-/* Where Join voice and Watch only go. A long channel name ends in an
-   ellipsis rather than widening the strip. */
+/* Let long channel names wrap inside the buttons. */
 .voice-controls .dest {
-  min-width: 0;
-  max-width: 16rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .voice-sub {
@@ -3108,11 +3358,11 @@ label {
   font-size: 0.75rem;
 }
 
-.voice-roster .speaking {
+.voice-roster li.speaking {
   border-color: var(--accent);
 }
 
-.voice-roster .speaking .avatar {
+.voice-roster li.speaking .avatar {
   box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent);
 }
 
@@ -3207,6 +3457,11 @@ label {
   bottom: -0.2rem;
 }
 
+.voice-roster .face .state + .voice-silence {
+  top: -0.2rem;
+  bottom: auto;
+}
+
 .voice-controls {
   display: flex;
   flex: none;
@@ -3215,6 +3470,14 @@ label {
   gap: var(--s2);
   max-width: 100%;
   margin-left: auto;
+}
+
+.voice-watch {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
 }
 
 /* Share screen with its quality menu beside it (issue #1659): one control to
@@ -3421,6 +3684,25 @@ label {
 .voice-notes .more:hover:not(:disabled) {
   background: none;
   text-decoration-thickness: 2px;
+}
+
+/* Push-to-talk that cannot work (issue #2632): its own full-width line in the
+   notes, in the warning colour, followed by the button that opens the key
+   setup. The line is a live region that stays in the page; empty, it takes
+   no room. */
+.voice-notes > .talk-key-status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--text);
+}
+
+.voice-notes > .talk-key-status:not(:empty) {
+  padding: var(--s1) var(--s2);
+  border-left: 3px solid var(--warn);
+}
+
+.voice-notes > .talk-key-status:empty {
+  padding: 0;
 }
 
 /* The full share notes, under Voice options. */
@@ -4148,6 +4430,31 @@ label {
   border: 0;
 }
 
+/* A lone stream offered under the desktop app's strip (#2683): let the
+   preview shrink within the stage. The title and Watch stream keep their
+   natural heights, and the conversation keeps its room below the stage. */
+@media (min-height: 561px) {
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1:has(> .call-share > .stream-tile.previewing),
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share:has(> .stream-tile.previewing) {
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 1;
+    min-height: 0;
+  }
+
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing {
+    grid-template-rows: auto minmax(0, 1fr) auto;
+  }
+
+  #root:has(> .desktop-bar) > .lobby:not(.phone)
+    .stage > .call-view:not(.compact) > .call-grid.cols-1.rows-1 > .call-share > .stream-tile.previewing .preview-frame video {
+    max-height: min(40vh, 100%);
+  }
+}
+
 /* A single watched share in the open call view fits inside the stage it is
    given (issue #2187), like a video player: the controls are icon buttons on
    the picture's bottom edge, on a dark gradient, in the grid cell the picture
@@ -4777,6 +5084,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 
 /* The front door and the sign-in page's three ways in (issue #713): each its
    own part of the card, the advanced credential last. */
+.signin > .notice:empty {
+  min-height: 0;
+}
+
 .signin section {
   margin-top: var(--s5);
 }
@@ -4784,6 +5095,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .signin h2 {
   margin: 0 0 var(--s2);
   font-size: 1.1rem;
+}
+
+.signin .password-error {
+  margin-bottom: var(--s3);
 }
 
 .signin .operator-signin {
@@ -5133,6 +5448,18 @@ button.link {
     overflow: hidden;
   }
 
+  /* Both activity dots light the chip on a phone. Draw the ring inside the
+     avatar so the capped chip's overflow cannot clip it (#2660). */
+  .voice-roster li.sending {
+    border-color: var(--accent);
+  }
+
+  .voice-roster li:is(.sending, .speaking) .avatar {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    box-shadow: none;
+  }
+
   /* In a capped roster the viewer's chip reads "You" and the others are
      their avatars: a name cut to a letter or two says nothing (issue #641).
      The names, and the tags, stay for a screen reader, and "+N more" shows
@@ -5215,6 +5542,11 @@ button.link {
   }
 
   .centre:has(> .stage:not(:empty)) .log-wrap {
+    /* Reserve the log's minimum plus the space used by the cue. */
+    min-height: min-content;
+  }
+
+  .centre:has(> .stage:not(:empty)) .log-wrap > .log {
     min-height: 7.5rem;
   }
 
@@ -5388,6 +5720,8 @@ button.link {
    .phone class. */
 @media (max-width: 699px) {
   .lobby.phone {
+    --phone-nav-button-height: 3.25rem;
+    --phone-nav-border: 1px;
     position: relative;
     height: calc(100vh - var(--notice-h, 0px));
     height: calc(var(--app-height, 100dvh) - var(--notice-h, 0px));
@@ -5664,6 +5998,27 @@ button.link {
     overflow-y: auto;
   }
 
+  /* With a watched share, scroll the stage and dock together so a tall
+     dock can use the room above the navigation (issue #2696). The sticky
+     nav keeps its own row at the end, and focus scrolls clear of it. */
+  @media (min-height: 561px) {
+    .lobby.phone.view-voice:has(.stage .watched-share) {
+      grid-template-rows: auto minmax(min-content, auto) minmax(min-content, 1fr) auto;
+      overflow-y: auto;
+      scroll-padding-bottom: calc(var(--phone-nav-button-height) + var(--phone-nav-border) + env(safe-area-inset-bottom));
+    }
+
+    .lobby.phone.view-voice:has(.stage .watched-share) .dock {
+      overflow-y: visible;
+    }
+
+    .lobby.phone.view-voice:has(.stage .watched-share) .phone-nav {
+      position: sticky;
+      bottom: 0;
+      z-index: 20;
+    }
+  }
+
   /* The roster shows everyone, with names; the controls have their words. */
   .lobby.phone.view-voice .voice-roster.capped li.beyond {
     display: flex;
@@ -5716,6 +6071,17 @@ button.link {
     min-width: 0;
   }
 
+  /* Keep the two buttons level, with the hint in Watch only's column. */
+  .lobby.phone.view-voice .voice-controls:has(> .voice-watch) {
+    align-items: flex-start;
+  }
+
+  .lobby.phone.view-voice .voice-watch {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    flex: 1 1 calc(50% - var(--s2));
+  }
+
   /* The round "i" stays a small button beside the others, not a half-width
      cell of its own. */
   .lobby.phone.view-voice .voice-controls button.voice-help-button {
@@ -5734,7 +6100,7 @@ button.link {
     display: flex;
     padding-bottom: env(safe-area-inset-bottom);
     background: var(--surface);
-    border-top: 1px solid var(--border);
+    border-top: var(--phone-nav-border) solid var(--border);
   }
 
   .phone-nav button {
@@ -5746,7 +6112,7 @@ button.link {
     justify-content: center;
     gap: 0.1rem;
     min-width: 0;
-    min-height: 3.25rem;
+    min-height: var(--phone-nav-button-height);
     padding: var(--s1) var(--s2);
     color: var(--muted);
     font-size: var(--small);
@@ -5922,6 +6288,39 @@ button.link {
   min-height: 0;
 }
 
+@media (min-height: 561px) {
+  /* Give the lobby the space left by any notice or shell strip. Its first
+     grid row shares that space with the conversation and voice dock, so the
+     desktop app banner takes room within the viewport as it wraps. */
+  #root:has(> .lobby .desktop-app-banner) {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > :is(.desktop-bar, .update-notice) {
+    flex: none;
+  }
+
+  #root:has(> .lobby .desktop-app-banner) > .lobby {
+    flex: 1 0 0;
+    height: auto;
+    min-height: 0;
+  }
+
+  /* Keep the conversation and stage's content minimum. The dock scrolls
+     inside its own row when room runs short. If even its minimum cannot fit,
+     the grid can extend down the document, with the composer above the dock. */
+  #root > .lobby:not(.phone):has(.desktop-app-banner) {
+    grid-template-rows: max-content minmax(min-content, 1fr) auto;
+  }
+
+  #root > .lobby:not(.phone):has(.desktop-app-banner) > .dock:has(.voice-controls) {
+    min-height: 2.75rem;
+  }
+}
+
 /* While watching (not compact), the centre column is a flexed column in place
    of the grid above, so that what it needs counts the stage at no more than
    300 px. The stage starts at 300 px (or its own height, if less) and takes
@@ -5974,8 +6373,11 @@ button.link {
   .drawer:not([hidden]) {
     animation: slide-in 160ms ease-out;
   }
+}
 
-  .voice-roster .speaking .avatar {
+/* The desktop's outer speaking ring pulses where there is room for it. */
+@media (min-width: 700px) and (prefers-reduced-motion: no-preference) {
+  .voice-roster li.speaking .avatar {
     animation: speaking 1.2s ease-in-out infinite;
   }
 }
@@ -7027,6 +7429,162 @@ button.link {
   gap: var(--s2);
 }
 
+/* An approval card (issue #2688): the facts as a list, the decision below,
+   and once decided the server's record in place of the controls. The border
+   says the state with the words beside it, never alone. */
+.approval-request .approval-head {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  align-items: flex-start;
+}
+
+/* The server's state leads the card, above the requester's title and
+   stronger than it: the title is their words, the state is the record. */
+.approval-request .approval-status {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--warn);
+}
+
+.approval-request.approval-approved .approval-status {
+  color: var(--accent);
+}
+
+.approval-request.approval-rejected .approval-status,
+.approval-request.approval-expired .approval-status {
+  color: var(--danger);
+}
+
+.approval-request .approval-title {
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+/* The requester's title, the options row and each option's label are capped
+   at a few lines (the whole text is in the title attribute), so one long
+   label cannot push the other buttons far down. */
+.approval-request .approval-title,
+.approval-request .approval-options,
+.approval-request .approval-option-label {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.approval-request .approval-option-label {
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.approval-request .actions button {
+  max-width: 100%;
+}
+
+.approval-request dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.15rem var(--s2);
+  margin: var(--s1) 0 0;
+}
+
+.approval-request dt {
+  color: var(--muted);
+}
+
+.approval-request dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.approval-request pre {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The requester's text is capped, so a long one cannot push the card's
+   state and controls off the screen; "Scroll for more" shows below it while
+   more is hidden. */
+.approval-request .approval-capped {
+  max-height: 10rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.approval-request .approval-body {
+  white-space: pre-wrap;
+}
+
+.approval-request .approval-more {
+  margin: 0.15rem 0 0;
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
+.approval-request.approval-approved {
+  border-left-color: var(--accent);
+}
+
+.approval-request.approval-rejected,
+.approval-request.approval-expired {
+  border-left-color: var(--danger);
+}
+
+.approval-resolution {
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.approval-decide {
+  display: grid;
+  gap: var(--s1);
+  margin-top: var(--s1);
+}
+
+.approval-decide textarea {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+
+.approval-request .actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+}
+
+@media (max-width: 600px) {
+  .approval-request dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .approval-request dd {
+    margin-bottom: var(--s1);
+  }
+
+  .approval-request .actions button {
+    min-height: 44px;
+  }
+}
+
+/* The commands that install a talk-key rule (issue #2632): one per line,
+   wrapping rather than scrolling off a narrow window. */
+.talk-rule-commands {
+  margin: 0;
+  padding: var(--s1);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 /* The talk-key setup (issue #1382). */
 .talk-setup {
   display: grid;
@@ -7543,7 +8101,8 @@ button.link {
 .dm-search, .dm-file { overflow-wrap: anywhere; }
 .dm-search { padding-inline: var(--s3); }
 .dm-search input { max-width: 100%; }
-.dm-composer textarea { width: 100%; box-sizing: border-box; }
+.dm-composer .composer-box { align-items: center; }
+.dm-composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .dm-message-action { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 
 /* Reserve space beside the row's menu for Message. Both controls stay at
@@ -7564,6 +8123,8 @@ button.link {
 
 @media (max-width: 699px) {
   .dm-row button, .dm-back { min-height: 2.75rem; }
+  .dm-composer .composer-box > :is(textarea, button) { min-height: 44px; }
+  .dm-composer .composer-box > button { min-width: 44px; }
   .ag-person:has(> .dm-message-action) { column-gap: var(--s1); }
   /* Let presence and badges wrap beside the profile button and its touch
      target when Message takes a second column of actions. */

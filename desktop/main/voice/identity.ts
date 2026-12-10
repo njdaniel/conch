@@ -6,7 +6,7 @@ import type { VoiceIdentity } from './service.ts';
 export function createVoiceIdentity(
   activation: Pick<Activation, 'voiceGeneration' | 'voiceCredential' | 'voiceCurrent'>,
   active: () => boolean,
-  fields: Pick<VoiceIdentity, 'profileId' | 'configDir' | 'principalId'>,
+  fields: Pick<VoiceIdentity, 'profileId' | 'configDir' | 'keysDir' | 'principalId'>,
 ): VoiceIdentity {
   let read = activation.voiceGeneration();
   return {

@@ -197,6 +197,11 @@ pub trait RoomHandle: Send + 'static {
     /// receiver has happened to report so far.
     fn is_connected(&self) -> bool;
 
+    /// The local participant ID assigned to this connection, when available.
+    fn participant_sid(&self) -> Option<String> {
+        None
+    }
+
     /// Leaves the room.
     fn close(self) -> impl Future<Output = ()> + Send;
 }

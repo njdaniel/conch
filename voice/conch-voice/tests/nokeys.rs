@@ -199,6 +199,7 @@ async fn whole_session(json: bool, also_stdout: bool) -> Ended {
         bindings(),
         DeviceRule::AnyFileForTests,
         quick_keys(),
+        None,
         rig.inputs(),
     )
     .unwrap();

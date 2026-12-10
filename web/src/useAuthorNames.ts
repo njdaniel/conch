@@ -4,7 +4,7 @@
 // most api.authorBatch, and falls back to #<id> only for an id the route did
 // not name. The member list always wins over the route, and what the route
 // said is dropped whenever the list it was asked against is replaced (the
-// directory changed), so no name outlives the answer that gave it.
+// directory changed), so no name or picture outlives the answer that gave it.
 import { useEffect, useMemo, useState } from 'react';
 import * as api from './api';
 import type { Person } from './useLiveChannel';
@@ -46,7 +46,7 @@ export function useAuthorNames(
         const names = new Map(same ? before.names : []);
         const asked = new Set(same ? before.asked : []);
         for (const id of ids) asked.add(id);
-        for (const author of result.value) names.set(author.principal_id, { name: author.name, kind: author.kind });
+        for (const author of result.value) names.set(author.principal_id, { name: author.name, kind: author.kind, avatar: author.avatar_sha256 ?? null });
         return { channel, against: people, names, asked };
       });
     });

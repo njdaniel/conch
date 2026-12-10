@@ -75,6 +75,7 @@ describe('the inbox', () => {
     const rows = within(list).getAllByRole('listitem');
     expect(rows).toHaveLength(3);
     expect(rows[0]?.textContent).toContain('Grace');
+    expect(rows[0]?.querySelector('.avatar')?.getAttribute('data-initial')).toBe('G');
     expect(rows[0]?.textContent).toContain('1 unread');
     expect(rows[1]?.textContent).toContain('Former member');
     expect(rows[2]?.textContent).toContain('Linus');
@@ -130,7 +131,7 @@ describe('the inbox', () => {
     }
   });
 
-  it('states loading, empty, failed, off and own-sign-in-required, and shows nothing for a server with no DMs', async () => {
+  it('states loading, empty, failed and off', async () => {
     const wait = later<never>();
     const { unmount } = render(provide(fake({ snapshot: vi.fn(() => wait.promise) }).api, <DmInbox />));
     expect(screen.getByText('Loading messages…')).toBeDefined();
@@ -149,18 +150,25 @@ describe('the inbox', () => {
     const snap = vi.fn<DmApi['snapshot']>()
       .mockResolvedValueOnce({ ok: false, failure: 'network' })
       .mockResolvedValue({ ok: true, value: snapshot() });
-    const fourth = render(provide(fake({ snapshot: snap }).api, <DmInbox />));
+    render(provide(fake({ snapshot: snap }).api, <DmInbox />));
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     expect(await screen.findByRole('list', { name: 'Conversations' })).toBeDefined();
-    fourth.unmount();
+  });
 
-    const own = render(provide(fake({ snapshot: vi.fn(() => Promise.resolve({ ok: false as const, failure: 'own_sign_in_required' as const })) }).api, <DmInbox />));
-    expect(await screen.findByText(/need your own sign-in/)).toBeDefined();
-    own.unmount();
-
-    const none = render(provide(fake({ snapshot: vi.fn(() => Promise.resolve({ ok: false as const, failure: 'not_found' as const })) }).api, <DmInbox />));
-    await act(async () => {});
-    expect(none.container.textContent).toBe('');
+  it.each([
+    ['forbidden', 'The server denied access to direct messages.'],
+    ['not_found', 'The server could not find the direct messages inbox.'],
+    ['unsupported', 'This server does not support direct messages.'],
+    ['own_sign_in_required', 'Use your own password or a device link you made to sign in.'],
+  ] as const)('explains why the inbox is unavailable after %s', async (failure, reason) => {
+    const snapshot = vi.fn<DmApi['snapshot']>().mockResolvedValue({ ok: false, failure });
+    render(provide(fake({ snapshot }).api, <DmInbox />));
+    const nav = screen.getByRole('navigation', { name: 'Direct messages' });
+    await within(nav).findByText(`Direct messages are unavailable here. ${reason}`);
+    expect(within(nav).queryByRole('combobox', { name: 'Who can message me' })).toBeNull();
+    expect(within(nav).queryByRole('button', { name: 'Try again' })).toBeNull();
+    act(() => { window.dispatchEvent(new Event('focus')); });
+    expect(snapshot).toHaveBeenCalledTimes(1);
   });
 
   it('moves between rows with the arrow keys and opens one with Enter’s click', async () => {

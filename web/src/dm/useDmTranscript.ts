@@ -278,6 +278,7 @@ export function useDmTranscript(api: DmApi, scope: string, conversation: number,
           return;
         }
         case 'poll':
+        case 'access-lost':
         case 'lost':
           sync();
           return;

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/njdaniel/conch/internal/server/avatar"
@@ -902,12 +903,12 @@ func assertLimited(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// The decode slot (avatars.md §3.2 step 5, and the security review of
+// The decode slot (avatars.md §3.2 step 6, and the security review of
 // #2596): one decode at a time; an upload waits for it at most
 // avatarSlotWait, or until its client goes, and is then refused 503
-// avatar_busy with Retry-After and audited busy. The body is read and
-// inspected before the slot is asked for, so a refusal of the content does
-// not wait.
+// avatar_busy with Retry-After. A counted attempt is audited busy. The
+// body is read and inspected before the slot is asked for, so a refusal
+// of the content does not wait.
 func TestAvatarBusy(t *testing.T) {
 	if avatarDecodeSlots != 1 || avatarSlotWait != 5*time.Second {
 		t.Fatalf("%d slots, a wait of %s; want 1 and 5s", avatarDecodeSlots, avatarSlotWait)
@@ -917,6 +918,9 @@ func TestAvatarBusy(t *testing.T) {
 		assertErrorBody(t, rec, http.StatusServiceUnavailable, schema.ErrorCodeAvatarBusy)
 		if rec.Header().Get("Retry-After") != "2" {
 			t.Errorf("Retry-After = %q, want 2", rec.Header().Get("Retry-After"))
+		}
+		if e := decodeBody[schema.Error](t, rec); e.RetryAfterSeconds != 2 {
+			t.Errorf("retry_after_seconds = %d, want 2", e.RetryAfterSeconds)
 		}
 		if n := refusedRows(t, f, "busy"); n != rows {
 			t.Errorf("%d busy rows, want %d", n, rows)
@@ -930,23 +934,87 @@ func TestAvatarBusy(t *testing.T) {
 	f.srv.avatarSlots <- struct{}{}
 
 	t.Run("the wait is bounded", func(t *testing.T) {
-		start := time.Now()
-		rec := putAvatar(t, f.srv, f.aliceTok, f.alice.ID, picture(t, 1))
-		if took := time.Since(start); took > 2*time.Second {
-			t.Errorf("the refusal took %s", took)
-		}
-		busy(t, f, rec, 1)
+		synctest.Test(t, func(t *testing.T) {
+			slots := f.srv.avatarSlots
+			defer func() { f.srv.avatarSlots = slots }()
+			f.srv.avatarSlots = make(chan struct{}, avatarDecodeSlots)
+			f.srv.avatarSlots <- struct{}{}
+			start := time.Now()
+			rec := putAvatar(t, f.srv, f.aliceTok, f.alice.ID, picture(t, 1))
+			if took := time.Since(start); took != f.srv.avatarSlotWait {
+				t.Errorf("the refusal took %s, want %s", took, f.srv.avatarSlotWait)
+			}
+			busy(t, f, rec, 1)
+		})
 	})
 	t.Run("the client goes while it waits", func(t *testing.T) {
+		slots, wait, render := f.srv.avatarSlots, f.srv.avatarSlotWait, f.srv.renderAvatar
+		t.Cleanup(func() {
+			f.srv.avatarSlots, f.srv.avatarSlotWait, f.srv.renderAvatar = slots, wait, render
+		})
 		f.srv.avatarSlotWait = time.Hour
-		defer func() { f.srv.avatarSlotWait = 100 * time.Millisecond }()
-		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
-		defer cancel()
-		req := httptest.NewRequest(http.MethodPut, avatarPath(f.alice.ID), bytes.NewReader(picture(t, 1))).WithContext(ctx)
-		req.Header.Set("Authorization", "Bearer "+f.aliceTok)
-		rec := httptest.NewRecorder()
-		f.srv.Handler().ServeHTTP(rec, req)
-		busy(t, f, rec, 2)
+		for _, phase := range []string{"before counting the attempt", "before acquiring", "during the wait", "just after acquiring"} {
+			t.Run(phase, func(t *testing.T) {
+				logs := captureLogsLocked(t)
+				synctest.Test(t, func(t *testing.T) {
+					// Create the slot in the bubble so synctest can see a blocked wait.
+					f.srv.avatarSlots = make(chan struct{}, avatarDecodeSlots)
+					f.srv.renderAvatar = func(context.Context, avatar.Source) (avatar.Rendition, error) {
+						t.Error("a cancelled slot wait reached the decoder")
+						return avatar.Rendition{}, context.Canceled
+					}
+					ctx, cancel := context.WithCancel(t.Context())
+					defer cancel()
+					var body io.Reader = bytes.NewReader(picture(t, 1))
+					wantRows := refusedRows(t, f, store.AvatarRefusedBusy) + 1
+					switch phase {
+					case "before counting the attempt":
+						// The handler reads its clock after auth, just before the transaction.
+						now := f.srv.now
+						defer func() { f.srv.now = now }()
+						f.srv.now = func() time.Time {
+							cancel()
+							return now()
+						}
+						wantRows--
+					case "before acquiring":
+						body = &goneAtEOF{r: body, cancel: cancel}
+					case "during the wait":
+						f.srv.avatarSlots <- struct{}{}
+					case "just after acquiring":
+						ctx = cancelOnAvatarSlot{Context: ctx, slots: f.srv.avatarSlots, cancel: cancel}
+					}
+					wantHeld := len(f.srv.avatarSlots)
+					req := httptest.NewRequest(http.MethodPut, avatarPath(f.alice.ID), body).WithContext(ctx)
+					req.Header.Set("Authorization", "Bearer "+f.aliceTok)
+					rec := httptest.NewRecorder()
+					if phase == "during the wait" {
+						done := make(chan struct{})
+						go func() {
+							defer close(done)
+							f.srv.Handler().ServeHTTP(rec, req)
+						}()
+						synctest.Wait()
+						select {
+						case <-done:
+							t.Fatal("the upload did not wait for the held slot")
+						default:
+						}
+						cancel()
+						<-done
+					} else {
+						f.srv.Handler().ServeHTTP(rec, req)
+					}
+					busy(t, f, rec, wantRows)
+					if n := len(f.srv.avatarSlots); n != wantHeld {
+						t.Errorf("%d slots held after cancellation, want %d", n, wantHeld)
+					}
+					if got := logs.String(); strings.Contains(got, "level=ERROR") {
+						t.Errorf("cancelling the request logged an error: %s", got)
+					}
+				})
+			})
+		}
 	})
 	t.Run("a refused body does not wait for the slot", func(t *testing.T) {
 		f.srv.avatarSlotWait = time.Hour
@@ -964,6 +1032,21 @@ func TestAvatarBusy(t *testing.T) {
 	if len(f.srv.avatarSlots) != 0 {
 		t.Errorf("an upload kept its slot: %d taken", len(f.srv.avatarSlots))
 	}
+}
+
+// cancelOnAvatarSlot cancels at the first context check made with a slot
+// held by this request. The test starts with an empty semaphore.
+type cancelOnAvatarSlot struct {
+	context.Context
+	slots  chan struct{}
+	cancel context.CancelFunc
+}
+
+func (c cancelOnAvatarSlot) Err() error {
+	if len(c.slots) > 0 {
+		c.cancel()
+	}
+	return c.Context.Err()
 }
 
 // The slot comes back however the decode ends: a panic in it included.
@@ -1027,7 +1110,7 @@ func (b *stopsAt) Read(p []byte) (int, error) {
 }
 
 // goneAtEOF cancels its request once its body has been read: the client
-// that leaves while its picture decodes.
+// that leaves before its picture can take a decode slot.
 type goneAtEOF struct {
 	r      io.Reader
 	cancel context.CancelFunc
@@ -1090,7 +1173,7 @@ func TestAvatarEveryAttemptCounts(t *testing.T) {
 				cancel()
 			}
 			return codes
-		}, map[int]int{400: avatarAttemptsPerDay, 429: 60 - avatarAttemptsPerDay}, map[string]int{"interrupted": avatarAttemptsPerDay}},
+		}, map[int]int{503: avatarAttemptsPerDay, 429: 60 - avatarAttemptsPerDay}, map[string]int{"busy": avatarAttemptsPerDay}},
 		{"200 invalid uploads at once", func(t *testing.T, f *authFixture) map[int]int {
 			var wg sync.WaitGroup
 			var mu sync.Mutex

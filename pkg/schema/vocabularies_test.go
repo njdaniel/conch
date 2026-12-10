@@ -237,6 +237,7 @@ var validators = map[string]func(string) bool{
 	"PermissionRole":     validOf[PermissionRole](),
 	"PermissionPreset":   validOf[PermissionPreset](),
 	"PermissionsWarning": validOf[PermissionsWarning](),
+	"SetupChoice":        validOf[SetupChoice](),
 	"IssuedKind":         validOf[IssuedKind](),
 
 	// Preview as member (issue #1007).
@@ -249,6 +250,8 @@ var validators = map[string]func(string) bool{
 
 	// Phone push and notification preferences (issue #1712).
 	"NotificationKind":          validOf[NotificationKind](),
+	"NotificationLevel":         validOf[NotificationLevel](),
+	"NotificationMute":          validOf[NotificationMute](),
 	"NotificationPolicy":        validOf[NotificationPolicy](),
 	"PushPlatform":              validOf[PushPlatform](),
 	"PushProvider":              validOf[PushProvider](),

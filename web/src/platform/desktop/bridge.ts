@@ -90,6 +90,9 @@ export type StorageStatus =
 // (signed out elsewhere, revoked or expired), issue #2077. legacy-not-ended:
 // Conch could not confirm that a saved sign-in for the active profile was
 // ended at the server (issues #2217 and #2227); the line names that server.
+// server-unreachable: the server did not answer when this profile opened, so
+// its kept sign-in was not used yet; main keeps it and tries again in the
+// background (issue #2724). The line names that server.
 export type ProfileNotice =
   | 'operator-window-only'
   | 'operator-keep-needs-totp'
@@ -104,7 +107,8 @@ export type ProfileNotice =
   | 'revocation-unconfirmed'
   | 'revocation-unsent'
   | 'teardown-slow'
-  | 'legacy-not-ended';
+  | 'legacy-not-ended'
+  | 'server-unreachable';
 
 // Whether the active server's release is one this app was tested with
 // (issue #946). none: no server is active. supported: it is on the list.
@@ -145,6 +149,17 @@ export interface ProfilesView {
   readonly compat: CompatView;
   // The main process's OS, for platform-specific copy such as the limits of DPAPI.
   readonly platform: string;
+}
+
+// Why main did not switch (issue #2724). operator-window-only: the sign-in in
+// force is an operator's for this window only, and a switch ends it; main
+// switches only with the person's confirmation (ProfileSwitchOptions).
+export type ProfileSwitchRefusal = 'operator-window-only';
+
+// The person's confirmation that a switch may end an operator's window-only
+// sign-in. Main accepts it only right after the person's own click or key.
+export interface ProfileSwitchOptions {
+  readonly endOperatorSignIn: true;
 }
 
 export type ProfileAddResult =
@@ -267,8 +282,15 @@ export type UploadRequest = UploadTarget & {
 // Channel files use a file ID; DM files also require their conversation ID.
 export type FileTarget = number | { readonly conversation: number; readonly file: number };
 
-// A file's bytes (base64) for a preview, or the server's refusal or no answer.
-export type DownloadReply = BridgeReply | { readonly kind: 'bytes'; readonly data: string };
+// Bytes (base64) for a preview, with the server's ETag for an avatar if valid,
+// or the server's refusal or no answer.
+export type DownloadReply = BridgeReply | { readonly kind: 'bytes'; readonly data: string; readonly etag?: string };
+
+export interface DesktopAvatarBridge {
+  avatarBytes(id: number, v: string): Promise<DownloadReply>;
+  putAvatar(id: number, data: string): Promise<BridgeReply>;
+  deleteAvatar(id: number): Promise<BridgeReply>;
+}
 
 // What saving a file came to. cancelled is the person closing the dialog;
 // forbidden is a DM credential refusal. failed covers other download or write errors.
@@ -290,7 +312,8 @@ export interface NotificationClick {
   readonly tag: string;
 }
 
-export interface ConchDesktopBridge {
+// Older preloads can lack the dedicated avatar operations (issue #2598).
+export interface ConchDesktopBridge extends Partial<DesktopAvatarBridge> {
   // The server address of the active profile (null: none is active).
   serverAddress(): Promise<ServerAddress>;
 
@@ -373,8 +396,9 @@ export interface ConchDesktopBridge {
   profileRemove(id: string): Promise<boolean>;
   // Makes a profile (or null: the server list) the active one. The window's
   // page is replaced; the returned promise may never settle for the page that
-  // asked.
-  profileSwitch(id: string | null): Promise<boolean>;
+  // asked. A refusal switched nothing: ask the person, then call again with
+  // the options.
+  profileSwitch(id: string | null, options?: ProfileSwitchOptions): Promise<boolean | ProfileSwitchRefusal>;
   // Rechecks storage and retries a skipped saved sign-in.
   storageRetry(): Promise<ProfilesView>;
   // Quits Conch cleanly (even in close-to-tray mode) so the person can unlock
@@ -407,11 +431,12 @@ declare global {
 // helper's own. No token, path, nonce, pid or stderr is in any type here.
 export type NativeVoiceStatus = 'idle' | 'unavailable' | 'starting' | 'running' | 'stopping' | 'ended' | 'failed' | 'lost';
 
-// The helper's confirmed state, from VoiceControlStateV1 or V2: never what
+// The helper's confirmed state, from its negotiated voice control version: never what
 // the page asked for, only what the helper reported.
 export interface NativeVoiceHelper {
   readonly version: 1 | 2 | 3 | 4 | 5;
   readonly phase: VoiceControlPhase;
+  readonly participantSid?: string;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
   readonly capture: VoiceControlCapture;
@@ -568,6 +593,10 @@ export interface VoiceKeyDeviceRule {
   readonly line: string;
   // What to do after: reload, then unplug and replug the device.
   readonly reload: readonly string[];
+  // The same, as exact terminal commands for the person to copy and run
+  // (issue #2632): append the line, reload the rules, re-apply them to the
+  // input devices. Absent when the line cannot be quoted for a shell.
+  readonly commands?: readonly string[];
 }
 
 export interface VoiceKeyDevice {
@@ -585,6 +614,10 @@ export type VoiceKeyDevicesResult =
       readonly platform?: 'win32';
       // What a read grant means, to be shown before the rule is.
       readonly disclosure: readonly string[];
+      // Linux: the helper can read the keys through XWayland when the saved
+      // device cannot be opened (issue #2657), so an unreadable device may be
+      // saved and needs no grant. Absent means no.
+      readonly xwayland?: boolean;
     }
   | { readonly ok: false; readonly error: VoiceOneShotError };
 
@@ -595,8 +628,9 @@ export type VoiceTalkBindingRequest =
   | { readonly windowsCode: string; readonly generation: number; readonly binding?: 'mute' };
 
 // Linux mute setup saves the shared device and binding in one operation.
-// Linux talk setup saves the device first. Windows saves only the binding.
-// An omitted binding selects keys.talk. failed identifies a separate write.
+// Linux talk setup saves the device and the key in one operation too (issue
+// #2632). Windows saves only the binding. An omitted binding selects
+// keys.talk. failed names the binding that was not saved.
 export type VoiceTalkBindingResult =
   | { readonly ok: true }
   | { readonly ok: false; readonly error: VoiceOneShotError; readonly failed?: 'device' | 'talk' | 'mute' };
@@ -676,12 +710,14 @@ export type InviteAccept =
       // force, and this page takes it now.
       readonly switched: boolean;
     }
-  | { readonly ok: false; readonly refusal: 'expired' | 'just-arrived' | 'voice-started' | 'unknown-profile' | 'unsupported' | 'full' | 'unreachable' | 'certificate' | 'not-conch' };
+  | { readonly ok: false; readonly refusal: 'expired' | 'just-arrived' | 'voice-started' | 'unknown-profile' | 'unsupported' | 'full' | 'unreachable' | 'certificate' | 'not-conch' | ProfileSwitchRefusal };
 
 export interface DesktopInviteBridge {
   inviteCheck(link: string): Promise<InviteCheck>;
-  // The person's click. The code never comes back from this.
-  inviteAccept(handle: string, target: InviteTarget): Promise<InviteAccept>;
+  // The person's click. The code never comes back from this. Refused with
+  // operator-window-only, the handle is kept: ask the person, then call again
+  // with the options.
+  inviteAccept(handle: string, target: InviteTarget, options?: ProfileSwitchOptions): Promise<InviteAccept>;
   inviteCancel(handle: string): Promise<boolean>;
   // The invite code staged for the profile now in force, once: a second call,
   // or one from any other profile, gets null.
@@ -987,6 +1023,7 @@ export interface DesktopDiagnosticsBridge {
 // The object the preload exposes: the bridge, the voice family, the settings,
 // the companion, the invite family and the update family. Still no press, release, gate or transmit function in any.
 export type ExposedDesktopBridge = ConchDesktopBridge &
+  DesktopAvatarBridge &
   DesktopVoiceBridge &
   DesktopSettingsBridge &
   DesktopCompanionBridge &

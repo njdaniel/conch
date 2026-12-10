@@ -93,11 +93,11 @@ function AgentRow({ entry, expanded, onToggle, sessionRuns, now, onOpen, control
         ) : null
       }
     >
-      <Avatar id={entry.id} name={entry.name} />
+      <Avatar id={entry.id} name={entry.name} avatar={member?.avatar_sha256} />
       <button type="button" className="quiet agent-session-toggle" aria-label={`${expanded ? 'Hide' : 'Show'} sessions for ${entry.name}`} aria-expanded={expanded} onClick={onToggle}>
         <span aria-hidden="true">{expanded ? '▾' : '▸'}</span>
       </button>
-      <ProfileCard key={controls.channel.id} id={entry.id} person={{ ...entry, role: member?.role, manages: member?.manages, can_decide: member?.can_decide, guest: member?.guest }} viewer={controls.viewer.id} className="ag-name" onDisappear={onProfileDisappear} />{' '}
+      <ProfileCard key={controls.channel.id} id={entry.id} person={{ ...entry, role: member?.role, manages: member?.manages, can_decide: member?.can_decide, guest: member?.guest }} avatar={member?.avatar_sha256} viewer={controls.viewer.id} className="ag-name" onDisappear={onProfileDisappear} />{' '}
       <IdentityMarks kind={entry.kind} {...controls.members.find((member) => member.principal_id === entry.id)} />
       <span className="ag-status">{entry.status}</span>
       {entry.sessions.length > 1 ? <span> ({entry.sessions.length} sessions)</span> : null}

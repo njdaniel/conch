@@ -51,6 +51,10 @@ import {
 import { errorV0, type ErrorV0 } from '../schema/error';
 import { fromServer, type Validator } from '../schema/validate';
 
+export type DmAccessRefusal =
+  | 'own_sign_in_required' // an act-as credential
+  | 'forbidden'; // a route-level 403 outside the DM contact policy
+
 export type DmFailure =
   | 'unauthorized' // 401: sign in again
   | 'network' // no answer, or one that cannot be trusted
@@ -58,8 +62,7 @@ export type DmFailure =
   | 'not_found' // dm_not_found, principal_not_found: one answer for gone and not yours
   | 'unavailable' // contact_unavailable: this person cannot be messaged now, never why
   | 'dms_off' // the caller's own switch or the server's
-  | 'own_sign_in_required' // an act-as credential
-  | 'forbidden' // a route-level 403 outside the DM contact policy
+  | DmAccessRefusal
   | 'rate_limited'
   | 'not_sent' // the request never went out (the caller gave up, or the sign-in changed while it waited)
   | 'refused'; // anything else the server said no to
@@ -85,7 +88,8 @@ export type DmFrame =
   | { readonly type: 'removed'; readonly frame: DMMessageRemovedV1 }
   | { readonly type: 'changed'; readonly conversation: number }
   | { readonly type: 'lost' } // the socket closed; a snapshot follows the reconnect
-  | { readonly type: 'poll' };
+  | { readonly type: 'poll' }
+  | { readonly type: 'access-lost' };
 
 export interface HistoryQuery {
   readonly order: 'asc' | 'desc';
@@ -184,19 +188,28 @@ export const isDmOperationServed = dmRequest.isOperationServed;
 
 const pageLimit = '50';
 
-function createDmApi(access?: { readonly denied: () => boolean; readonly deny: () => void }): DmApi {
-  async function withAccess<T>(run: () => Promise<DmResult<T>>): Promise<DmResult<T>> {
-    if (access?.denied() === true) return { ok: false, failure: 'forbidden' };
+interface DmRequestOptions {
+  readonly caller?: AbortSignal;
+  readonly preserveOutcome?: boolean;
+}
+
+function createDmApi(access?: { readonly refusal: () => DmAccessRefusal | null; readonly deny: (reason: DmAccessRefusal) => void }): DmApi {
+  async function withAccess<T>(run: () => Promise<DmResult<T>>, preserveOutcome = false): Promise<DmResult<T>> {
+    const before = access?.refusal() ?? null;
+    if (before !== null) return { ok: false, failure: before };
     const result = await run();
-    if (!result.ok && (result.failure === 'forbidden' || result.failure === 'own_sign_in_required')) access?.deny();
-    return result;
+    if (!result.ok && (result.failure === 'forbidden' || result.failure === 'own_sign_in_required')) access?.deny(result.failure);
+    if (preserveOutcome) return result;
+    const after = access?.refusal() ?? null;
+    if (after === null || (!result.ok && result.failure === after)) return result;
+    return { ok: false, failure: after };
   }
 
-  const request = <T>(run: (signal: AbortSignal) => Promise<DmResult<T>>, caller?: AbortSignal) =>
-    withAccess(() => withRequestDeadline(run, { ok: false, failure: 'network' }, caller));
+  const request = <T>(run: (signal: AbortSignal) => Promise<DmResult<T>>, options?: DmRequestOptions) =>
+    withAccess(() => withRequestDeadline(run, { ok: false, failure: 'network' }, options?.caller), options?.preserveOutcome);
   const read = <T>(call: DmCall, check: Validator<T>) => request((signal) => readResult(call, check, signal));
-  const write = <T>(call: DmCall, body: unknown, check: Validator<unknown> | null, value: (parsed: unknown) => T) =>
-    request(async (signal) => settled(await dmTransport.write(call, body, signal), check, value));
+  const write = <T>(call: DmCall, body: unknown, check: Validator<unknown> | null, value: (parsed: unknown) => T, options?: DmRequestOptions) =>
+    request(async (signal) => settled(await dmTransport.write(call, body, signal), check, value), options);
   const nativeSave = platform.services.saveFile;
 
   return {
@@ -216,7 +229,11 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
     },
     changes: (conversation, after) => read(call('listDmChanges', { conversation }, queryOf({ after: String(after) })), listDMChangesResponseV1),
     send: async (conversation, request) => {
-      const result = await write(call('postDmMessage', { conversation }), request, postDMMessageResponseV1, (parsed) => (parsed as PostDMMessageResponseV1).message);
+      // The server may store this message before another request loses access.
+      const result = await write(
+        call('postDmMessage', { conversation }), request, postDMMessageResponseV1,
+        (parsed) => (parsed as PostDMMessageResponseV1).message, { preserveOutcome: true },
+      );
       if (result.ok) return { ok: true, message: result.value };
       // A 5xx or a cut-off body may come after the server stored it.
       return { ok: false, failure: result.failure === 'network' ? 'unconfirmed' : result.failure, ...(result.retryAfter === undefined ? {} : { retryAfter: result.retryAfter }) };
@@ -243,7 +260,7 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
     uploadFile: (conversation, name, mediaType, bytes, caller) => request(async (signal) => {
       const reply = await dmTransport.upload(call('uploadDmFile', { conversation }, `filename=${encodeURIComponent(name)}`), mediaType, bytes, signal);
       return settled(reply, dmFileV1, (parsed) => parsed as DMFileV1);
-    }, caller),
+    }, { caller }),
     fileBytes: (conversation, file) => request(async (signal) => {
       const reply = await dmTransport.download(call('dmFileBytes', { conversation, file }), signal);
       if (reply.kind === 'none') return { ok: false, failure: 'network' };
@@ -313,7 +330,8 @@ function createDmApi(access?: { readonly denied: () => boolean; readonly deny: (
           }
           // connecting, disconnected and access lost: not connected until the
           // socket opens again, so the poll below covers the gap.
-          if (connected) listener({ type: 'lost' });
+          if ('accessLost' in event) listener({ type: 'access-lost' });
+          else if (connected) listener({ type: 'lost' });
           connected = false;
         },
       });
@@ -333,20 +351,20 @@ export const dmApi = createDmApi();
 // Latch a credential refusal across every DM surface for this sign-in.
 // Guard further calls immediately, including pagination already in progress.
 export function createDmSession() {
-  let refused = false;
+  let refused: DmAccessRefusal | null = null;
   const listeners = new Set<() => void>();
-  const denied = () => refused;
+  const refusal = () => refused;
   const api = createDmApi({
-    denied,
-    deny: () => {
-      if (refused) return;
-      refused = true;
+    refusal,
+    deny: (reason) => {
+      if (refused !== null) return;
+      refused = reason;
       for (const listener of listeners) listener();
     },
   });
   return {
     api,
-    denied,
+    refusal,
     subscribe: (listener: () => void) => {
       listeners.add(listener);
       return () => { listeners.delete(listener); };

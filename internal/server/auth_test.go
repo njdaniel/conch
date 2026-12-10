@@ -294,6 +294,8 @@ var routeExpectations = map[string]routeExpectation{
 	// the same code: 503 for a member here, 400 under AuthOff, 403 for an
 	// agent. The body is not read before those answers.
 	"POST /v1/channels/{channel}/voice/transmit": {classAuth, "/v1/channels/general/voice/transmit", `{"state":"started"}`, 503},
+	// Presence state uses the same caller checks as transmit.
+	"PUT /v1/channels/{channel}/voice/presence-state": {classAuth, "/v1/channels/general/voice/presence-state", `{"participant_sid":"PA_mic","revision":1}`, 503},
 	// Screen share (issue #443): checked as the routes above, so 503 for a
 	// member here, 400 under AuthOff, 403 for an agent. Stopping lets an
 	// operator through member or not, and the fixture's operator gets the same
@@ -400,6 +402,13 @@ var routeExpectations = map[string]routeExpectation{
 	"GET /v1/notifications/preferences": {classAuth, "/v1/notifications/preferences", "", 200},
 	"PUT /v1/notifications/preferences": {classAuth, "/v1/notifications/preferences", `{"policy":"off","muted":[]}`, 200},
 	"GET /v1/notifications/pending":     {classAuth, "/v1/notifications/pending", "", 200},
+	"GET /v2/notifications/pending":     {classAuth, "/v2/notifications/pending", "", 200},
+	// Channel notification settings (issue #1831): the same people-only
+	// rule; channel 1 is the fixture's general.
+	"GET /v1/notifications/channels":                 {classAuth, "/v1/notifications/channels", "", 200},
+	"GET /v1/notifications/channels/{channel_id}":    {classAuth, "/v1/notifications/channels/1", "", 200},
+	"PATCH /v1/notifications/channels/{channel_id}":  {classAuth, "/v1/notifications/channels/1", `{"level":"all"}`, 200},
+	"DELETE /v1/notifications/channels/{channel_id}": {classAuth, "/v1/notifications/channels/1", "", 204},
 	// Personal blocks (issue #1832): principal 3 is the fixture's bot.
 	"GET /v1/blocks":                   {classAuth, "/v1/blocks", "", 200},
 	"PUT /v1/blocks/{principal_id}":    {classAuth, "/v1/blocks/3", "", 200},
@@ -808,7 +817,7 @@ func TestRoleMatrix(t *testing.T) {
 			if isAvatarRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
-			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || strings.Contains(rt.pattern, "/v1/voice/preferences") || isFileRoute(rt.pattern) {
+			if rt.pattern == "GET /v1/directory/members" || strings.Contains(rt.pattern, "/v1/approvals") || strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/presence-state") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || strings.Contains(rt.pattern, "/v1/voice/preferences") || isFileRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
 			// Runs are started by agents only (issue #266): the humans get the
@@ -822,9 +831,9 @@ func TestRoleMatrix(t *testing.T) {
 			if rt.pattern == "POST /v1/runs/{id}/interventions" {
 				agentWant = http.StatusForbidden
 			}
-			// Read state is for people (issue #351): an agent is refused before
-			// any channel is looked at.
-			if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
+			// These routes are for people. Agents are refused before any lookup.
+			if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") ||
+				strings.Contains(rt.pattern, "/v2/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
 				agentWant = http.StatusForbidden
 			}
 			if isPrivateCallRoute(rt.pattern) {
@@ -944,7 +953,7 @@ func TestAuthOffUnchanged(t *testing.T) {
 					rt.pattern == "GET /v1/credentials/mine" || rt.pattern == "DELETE /v1/credentials/mine/{id}" {
 					want = http.StatusUnauthorized // no caller to report, nor a credential of its own to list or revoke
 				}
-				if strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || strings.Contains(rt.pattern, "/v1/voice/preferences") {
+				if strings.Contains(rt.pattern, "/voice/session") || strings.Contains(rt.pattern, "/voice/transmit") || strings.Contains(rt.pattern, "/voice/presence-state") || strings.Contains(rt.pattern, "/voice/share") || strings.Contains(rt.pattern, "/voice/camera") || strings.Contains(rt.pattern, "/voice/companion") || rt.pattern == "GET /v1/channels/{channel}/voice" || strings.Contains(rt.pattern, "/v1/voice/occupancy") || strings.Contains(rt.pattern, "/v1/voice/preferences") {
 					want = http.StatusBadRequest // voice_requires_auth: voice is never anonymous
 				}
 				if rt.pattern == "PUT /v1/channels/{id}/name" || rt.pattern == "PUT /v1/channels/{id}/topic" {
@@ -956,8 +965,9 @@ func TestAuthOffUnchanged(t *testing.T) {
 				if strings.Contains(rt.pattern, "/v1/sessions") || strings.Contains(rt.pattern, "/v1/runs") || strings.Contains(rt.pattern, "/v1/interventions") {
 					want = http.StatusBadRequest // sessions_require_auth: a session, and so a run, is bound to a credential
 				}
-				if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
-					want = http.StatusBadRequest // read_state_require_auth: a mark, and notification preferences, belong to a principal
+				if strings.HasSuffix(rt.pattern, "/read-state") || strings.Contains(rt.pattern, "/v1/notifications/") ||
+					strings.Contains(rt.pattern, "/v2/notifications/") || strings.Contains(rt.pattern, "/v1/blocks") || isPushPeopleRoute(rt.pattern) {
+					want = http.StatusBadRequest // read_state_require_auth: these routes require a signed-in person
 				}
 				if isReactionRoute(rt.pattern) {
 					want = http.StatusBadRequest // reactions_require_auth: a reaction belongs to a principal

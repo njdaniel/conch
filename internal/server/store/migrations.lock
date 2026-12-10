@@ -65,5 +65,7 @@
 65 channel_posting v0.1.0-alpha.27
 66 password_recovery_codes v0.1.0-alpha.27
 67 principal_external_ref v0.1.0-alpha.27
-68 principal_avatars unreleased
-69 voice_volumes unreleased
+68 principal_avatars v0.1.0-alpha.29
+69 setup_choice unreleased
+70 channel_notification_settings unreleased
+71 voice_volumes unreleased

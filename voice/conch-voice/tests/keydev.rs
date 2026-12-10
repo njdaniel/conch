@@ -59,6 +59,7 @@ fn watch(path: &Path) -> mpsc::UnboundedReceiver<Input> {
         bindings(),
         DeviceRule::AnyFileForTests,
         quick_keys(),
+        None,
         inputs,
     )
     .unwrap();
@@ -228,6 +229,7 @@ fn a_regular_file_and_a_pipe_are_refused_by_the_real_rule_and_nothing_is_read_fr
         bindings(),
         DeviceRule::EventDevice,
         quick_keys(),
+        None,
         inputs,
     )
     .unwrap();
@@ -328,6 +330,7 @@ async fn rig_with_keyboard() -> (Rig, Pipe, std::fs::File) {
         bindings(),
         DeviceRule::AnyFileForTests,
         quick_keys(),
+        None,
         rig.inputs(),
     )
     .unwrap();
@@ -526,6 +529,7 @@ async fn a_device_that_could_never_be_opened_is_said_once_and_standard_input_sti
         bindings(),
         DeviceRule::AnyFileForTests,
         quick_keys(),
+        None,
         rig.inputs(),
     )
     .unwrap();
@@ -691,6 +695,7 @@ fn a_device_that_turns_out_to_be_refused_is_said_and_the_watcher_stops() {
         bindings(),
         DeviceRule::EventDevice,
         quick_keys(),
+        None,
         inputs,
     )
     .unwrap();

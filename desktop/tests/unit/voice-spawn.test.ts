@@ -167,6 +167,27 @@ describe('the environment', () => {
     for (const name of Object.keys(env)) expect([...PASSED_THROUGH, 'CONCH_CONFIG_DIR', 'CONCH_TOKEN', 'CONCH_VOICE_ATTACH']).toContain(name);
   });
 
+  it('passes the X server on Linux under private names only, for the XWayland key source (issue #2657)', () => {
+    const env = helperEnv({ parent: { ...parent, DISPLAY: ':1', XAUTHORITY: '/run/user/1000/xauth', WAYLAND_DISPLAY: 'wayland-1' }, configDir: '/c', token: FAKE_TOKEN, nonce, platform: 'linux' });
+    expect(env['CONCH_VOICE_X11_DISPLAY']).toBe(':1');
+    expect(env['CONCH_VOICE_X11_AUTHORITY']).toBe('/run/user/1000/xauth');
+    expect(env['DISPLAY']).toBeUndefined();
+    expect(env['XAUTHORITY']).toBeUndefined();
+    expect(env['WAYLAND_DISPLAY']).toBeUndefined();
+  });
+
+  it('keeps an empty XAUTHORITY as an empty private value, and drops an empty DISPLAY (issue #2657)', () => {
+    const empty = helperEnv({ parent: { ...parent, DISPLAY: '', XAUTHORITY: '' }, configDir: '/c', token: FAKE_TOKEN, nonce, platform: 'linux' });
+    expect(empty['CONCH_VOICE_X11_AUTHORITY']).toBe('');
+    expect('CONCH_VOICE_X11_DISPLAY' in empty).toBe(false);
+    const unset = helperEnv({ parent: { ...parent }, configDir: '/c', token: FAKE_TOKEN, nonce, platform: 'linux' });
+    expect('CONCH_VOICE_X11_AUTHORITY' in unset).toBe(false);
+    expect('CONCH_VOICE_X11_DISPLAY' in unset).toBe(false);
+    // Not passed on other platforms.
+    const mac = helperEnv({ parent: { ...parent, DISPLAY: ':1', XAUTHORITY: '/x' }, configDir: '/c', token: FAKE_TOKEN, nonce, platform: 'darwin' });
+    expect(Object.keys(mac).some((name) => name.includes('X11') || name === 'DISPLAY' || name === 'XAUTHORITY')).toBe(false);
+  });
+
   it('refuses a relative configuration directory and an empty token', () => {
     expect(() => helperEnv({ parent, configDir: 'conf', token: FAKE_TOKEN, nonce })).toThrow(/absolute/);
     expect(() => helperEnv({ parent, configDir: '/c', token: ' ', nonce })).toThrow(/credential/);

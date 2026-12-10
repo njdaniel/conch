@@ -2204,6 +2204,11 @@ impl<T: Transport> Session<T> {
         };
         Snapshot::new(phase, reason, retry_in, capture, status, key)
             .with_playback_and_mode(playback, self.ptt.talk_mode())
+            .with_participant_sid(
+                self.live
+                    .as_ref()
+                    .and_then(|live| live.room.participant_sid()),
+            )
             .with_share(self.share.view(), self.share.muted())
             .with_share_streams(self.share.streams())
             .with_share_selection(self.share.selection())

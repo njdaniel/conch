@@ -2,6 +2,7 @@
 // the platform seam existed: the same address, the same init, key for key.
 // These are the arguments that api.ts passed to fetch then, written out.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AVATAR_MEDIA_TYPE } from '../../schema/principal';
 import { call, fileQuery, previewCall, queryOf } from '../operations';
 import { http } from './http';
 import { sockets } from './sockets';
@@ -137,6 +138,47 @@ describe('the browser HTTP transport', () => {
     expect(fetchMock.mock.calls[1]?.[0]).toBe('/v2/channels/general/files');
     expect(fetchMock.mock.calls[1]?.[1]?.headers).toEqual({ Authorization: 'Bearer tok', Accept: 'application/json', 'X-Conch-Filename': 'x' });
     expect(fetchMock.mock.calls[2]).toEqual(['/v2/files/9', { headers: { Authorization: 'Bearer tok' }, cache: 'no-store', credentials: 'omit' }]);
+  });
+
+  it('PUTs the raw avatar Blob with its declared type and bearer', async () => {
+    const fetchMock = stubFetch();
+    const bytes = new Blob([new Uint8Array([137, 80, 78, 71])], { type: AVATAR_MEDIA_TYPE });
+    const { signal } = new AbortController();
+
+    await http.upload(call('putAvatar', { id: 9 }), 'tok', AVATAR_MEDIA_TYPE, bytes, signal);
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('/v1/principals/9/avatar', {
+      method: 'PUT',
+      headers: { Authorization: 'Bearer tok', Accept: 'application/json', 'Content-Type': AVATAR_MEDIA_TYPE },
+      body: bytes,
+      cache: 'no-store',
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+    });
+    expect(fetchMock.mock.calls[0]?.[1]?.body).toBe(bytes);
+  });
+
+  it('downloads a versioned avatar with its bytes and response headers', async () => {
+    const fetchMock = stubFetch();
+    const version = 'a'.repeat(64);
+    const etag = `"${version}"`;
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    fetchMock.mockResolvedValueOnce(new Response(bytes, { headers: { 'Content-Type': AVATAR_MEDIA_TYPE, ETag: etag } }));
+    const { signal } = new AbortController();
+
+    const response = await http.download(call('avatarBytes', { id: 9 }, queryOf({ v: version })), 'tok', signal);
+
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(`/v1/principals/9/avatar?v=${version}`, {
+      headers: { Authorization: 'Bearer tok' },
+      cache: 'default',
+      credentials: 'omit',
+      redirect: 'error',
+      signal,
+    });
+    expect(response.headers.get('ETag')).toBe(etag);
+    expect(response.headers.get('Content-Type')).toBe(AVATAR_MEDIA_TYPE);
+    expect(new Uint8Array(await response.arrayBuffer())).toEqual(bytes);
   });
 });
 

@@ -1454,7 +1454,28 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 )`,
 		`CREATE INDEX messages_by_author ON messages (author_id, channel_id)`,
 	}},
-	// 69: personal voice preferences (issue #2630,
+	// 69 (setupChoiceMigration): the setup choice and the freeze of existing
+	// servers (Permissions V2 B1, issue #2674, docs/design/permissions-v2/
+	// 03-design.md §4.2). The table, the literal snapshot and the Go step
+	// (freezePermissions) are in setup_choice_migration.go.
+	{name: "setup_choice", stmts: setupChoiceTableStatements, step: freezePermissions},
+	// 70: channel notification settings (issue #1831): a level per channel
+	// and a mute that ends on its own, per credential as the preferences of
+	// migration 48 are. A mute with no end has muted 1 and muted_until NULL;
+	// muted_until is the end in Unix milliseconds. Nothing to back-fill: no
+	// row is the defaults. See notification_channels.go.
+	{name: "channel_notification_settings", stmts: []string{
+		`CREATE TABLE channel_notification_settings (
+	credential_id INTEGER NOT NULL REFERENCES credentials (id),
+	channel_id    INTEGER NOT NULL REFERENCES channels (id),
+	level         TEXT    NOT NULL CHECK (level IN ('default', 'off', 'mentions', 'all')),
+	muted         INTEGER NOT NULL CHECK (muted IN (0, 1)),
+	muted_until   INTEGER CHECK (muted_until IS NULL OR muted = 1),
+	updated_at    INTEGER NOT NULL,
+	PRIMARY KEY (credential_id, channel_id)
+) WITHOUT ROWID`,
+	}},
+	// 71: personal voice preferences (issue #2630,
 	// docs/design/voice-control-plane.md §14). One row per (owner,
 	// participant) pair the owner has turned down or muted: owner_id hears
 	// principal_id at volume_percent, 0 being a mute, and unmute_percent is
@@ -1525,6 +1546,9 @@ func MigrationNames() []string {
 // Store is the embedded SQLite database. It is safe for concurrent use.
 type Store struct {
 	db *sql.DB
+	// avatarAttemptSlot serializes avatar attempt counts and refusal audits
+	// before they acquire a database connection.
+	avatarAttemptSlot chan struct{}
 	// reactionMu orders the opening of summary snapshots with commits of
 	// reaction writes. reactionAsOf is the newest stamp issued under it.
 	reactionMu   sync.Mutex
@@ -1581,7 +1605,9 @@ func (s *Store) announceRunsEnded(runs []EndedRun) {
 // Open opens (creating if necessary) the database at path, enables WAL mode
 // and foreign-key enforcement on every connection, and applies any pending
 // migrations. Migrations are idempotent: reopening an up-to-date database is
-// a no-op. Then it turns off any joining setting that admits guests
+// a no-op. It refuses a schema in which a table refers to approvals outside
+// the approval gate registry (CheckApprovalGateCoverage, issue #2672). Then
+// it turns off any joining setting that admits guests
 // (NormalizeGuestSettings, issue #1005).
 func Open(ctx context.Context, path string) (*Store, error) {
 	// The database holds the hashes of every bearer credential and hook
@@ -1608,8 +1634,14 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		return nil, fmt.Errorf("store: open %s: %w", path, err)
 	}
 
-	s := &Store{db: db}
+	s := &Store{db: db, avatarAttemptSlot: make(chan struct{}, 1)}
 	if err := s.migrate(ctx); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	// The approval gate self-check (issue #2672): refuse to start while any
+	// table refers to approvals outside the gate registry and its allowlist.
+	if err := s.CheckApprovalGateCoverage(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
 	}

@@ -660,7 +660,7 @@ describe('a stored credential is checked before a window holds it', () => {
     await s.service.switchTo(id);
     const window = s.active();
     expect(window.token()).toBeNull();
-    expect(s.service.view().notice).toBe('could-not-verify');
+    expect(s.service.view().notice).toBe('server-unreachable');
     expect(s.vault.secrets.get(id)).toBe('tok-ada');
     expect(s.revoked).toEqual([]);
 
@@ -860,7 +860,8 @@ describe('server compatibility (issue #946)', () => {
     // Nothing is forgotten or revoked: the server may be tested later.
     expect(s.vault.secrets.get(id)).toBe('tok-ada');
     expect(s.revoked).toEqual([]);
-    expect(s.service.view().notice).toBeNull();
+    // No answer is not a refusal: the kept sign-in waits, and says so (#2724).
+    expect(s.service.view().notice).toBe(state === 'unreachable' ? 'server-unreachable' : null);
   });
 
   it('does not hand a credential held in memory to an unsupported server either', async () => {
@@ -1674,7 +1675,7 @@ describe('keeping a sign-in across restarts', () => {
     await s.service.signedIn(KEPT_OPERATOR, undefined, 'requested');
     const again = await restart(s, { verify: () => ({ kind: 'unreachable' }) });
     expect(again.active().spec.token).toBeNull();
-    expect(again.service.view().notice).toBe('could-not-verify');
+    expect(again.service.view().notice).toBe('server-unreachable');
     expect(again.vault.secrets.get(id)).toBe('tok-op');
   });
 

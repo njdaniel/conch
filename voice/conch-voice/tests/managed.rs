@@ -2479,7 +2479,7 @@ struct Transcript {
 const USB_MIC: &str = "alsa_input.usb-Generic_USB_Audio-00.mono-fallback";
 const USB_SPEAKERS: &str = "alsa_output.usb-Generic_USB_Audio-00.analog-stereo";
 
-const TRANSCRIPTS_V2: [Transcript; 9] = [
+const TRANSCRIPTS_V2: [Transcript; 10] = [
     Transcript {
         name: "transcript-negotiation-v2-owner.json",
         toml: Some(""),
@@ -2555,6 +2555,15 @@ const TRANSCRIPTS_V2: [Transcript; 9] = [
             (14, Act::KeyboardBack),
             (15, Act::Press),
         ],
+    },
+    // No key device and push-to-talk (issue #2632): ptt is not_configured throughout and
+    // nothing transmits.
+    Transcript {
+        name: "transcript-push-to-talk-no-key.json",
+        toml: None,
+        no_keys: Some("[audio]\nrelease_tail_ms = 20\n"),
+        unplugged: &[],
+        acts: &[],
     },
     Transcript {
         name: "transcript-open-mode-entered-loud.json",
@@ -3409,6 +3418,68 @@ async fn the_mute_key_mutes_unless_the_owner_started_the_helper_with_no_mute_key
     );
     rig.close();
     assert_eq!(rig.exit_code().await, 0);
+}
+
+/// #2632: with `--keys-dir` the keys are the computer's. They are read from the `voice.toml`
+/// of that directory and the configuration directory's own `[keys]` is not read: a
+/// directory that binds the other's mute key to deafen makes that key deafen; one with no
+/// `voice.toml` binds no key at all, so push-to-talk says it is not set up; and one whose
+/// `voice.toml` is refused fails the start as a refused configuration does, in place of
+/// running on the configuration directory's keys.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn with_a_keys_dir_the_keys_are_its_own_and_the_configuration_directorys_are_not_read() {
+    let swapped = KEYS_TOML
+        .replace("mute", "MUTE")
+        .replace("deafen", "mute")
+        .replace("MUTE", "deafen");
+    let setup = ManagedSetup {
+        voice_toml: Some("[keys]\ndevice = true\ntalk = \"KEY_FAKE_LEGACY\"\n".to_owned()),
+        keys_dir: Some(Some(swapped)),
+        ..ManagedSetup::default()
+    };
+    let mut rig = ManagedRig::start_with(Stub::start().await, setup, |_| {}).await;
+    rig.send_start();
+    rig.ready().await;
+    // The configuration directory's mute key.
+    rig.strike_mute();
+    rig.until("deafened by the key", |rig| rig.state().unwrap().deafened)
+        .await;
+    assert!(
+        !rig.state().unwrap().muted,
+        "the configuration directory's own keys were read"
+    );
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
+
+    let setup = ManagedSetup {
+        keys_dir: Some(None),
+        ..ManagedSetup::default()
+    };
+    let mut rig = ManagedRig::start_with(Stub::start().await, setup, |_| {}).await;
+    rig.send_start();
+    rig.until("connected with no key bound", |rig| {
+        rig.state().is_some_and(|state| {
+            state.phase.as_str() == "connected" && state.ptt.as_str() == "not_configured"
+        })
+    })
+    .await;
+    rig.close();
+    assert_eq!(rig.exit_code().await, 0);
+
+    let setup = ManagedSetup {
+        keys_dir: Some(Some("[keys]\ntalk = \"KEY_FAKE_NO_SUCH_KEY\"\n".to_owned())),
+        ..ManagedSetup::default()
+    };
+    let mut rig = ManagedRig::start_with(Stub::start().await, setup, |_| {}).await;
+    rig.send_start();
+    rig.until_phase("failed").await;
+    assert_eq!(
+        rig.state().unwrap().reason,
+        Some(VoiceControlReason::BadConfig)
+    );
+    // The owner is told the reason and nothing of what the file says.
+    assert!(!rig.events.text().contains("KEY_FAKE_NO_SUCH_KEY"));
+    assert_eq!(rig.exit_code().await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

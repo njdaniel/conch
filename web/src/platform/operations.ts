@@ -81,6 +81,7 @@ import {
   getAgentManifestResponseV1,
   putAgentManifestRequestV1,
   castDecisionRequestV1,
+  getApprovalResponseV1,
   listApprovalsResponseV1,
   createHookResponse,
   createSignInLinkRequestV1,
@@ -129,6 +130,9 @@ import {
   notificationPreferencesV1,
   putNotificationPreferencesRequestV1,
   listBlocksResponseV1,
+  channelNotificationsV1,
+  listChannelNotificationsResponseV1,
+  patchChannelNotificationsRequestV1,
   blockV1,
   pushConfigV1,
   pushRegistrationV1,
@@ -162,6 +166,7 @@ import {
   readStateV1,
   resetPasswordRequestV1,
   revokeAllCredentialsResponseV1,
+  principalAvatarV1,
   runV1,
   searchMessagesResponseV2,
   sessionV1,
@@ -174,6 +179,7 @@ import {
   voiceCompanionRequestV1,
   voiceCompanionResponseV1,
   voiceOccupancyV1,
+  voicePresenceStateV1,
   voicePresenceV2,
   voicePresenceV3,
   voiceSessionResponseV1,
@@ -209,8 +215,10 @@ export interface Operation {
   readonly secret?: true;
   // False when the desktop renderer must not invoke the operation itself: its
   // answer holds a credential, or a grant that only main may hold, or it ends
-  // something main keeps the record of (the screen companion). The browser is
-  // unaffected; it holds all of these itself.
+  // something main keeps the record of (the screen companion). Avatar
+  // operations are also kept out of the generic bridge while the desktop
+  // only bridges binary requests for file attachments. The browser holds its
+  // credential itself.
   readonly renderer: boolean;
   // The response fields that are credentials, which the desktop main consumes
   // and never returns to the renderer. The exception is a secret made for
@@ -420,6 +428,9 @@ export const operations = {
   putManifest: op('PUT', '/v1/principals/{id}/manifest', 'bearer', { request: check(putAgentManifestRequestV1) }),
   // A decision on an approval, cast from an admin-action card.
   listApprovals: op('GET', '/v1/approvals', 'bearer', { response: reply(listApprovalsResponseV1) }),
+  // One approval in any state, with the server's resolution once it is
+  // terminal: a card's decided line is drawn from it (issue #2688).
+  getApproval: op('GET', '/v1/approvals/{id}', 'bearer', { response: reply(getApprovalResponseV1) }),
   castDecision: op('POST', '/v1/approvals/{id}/decisions', 'bearer', { request: check(castDecisionRequestV1) }),
   createPrincipalSignInLink: op('POST', '/v1/principals/{id}/sign-in-links', 'bearer', {
     request: check(createSignInLinkRequestV1),
@@ -484,6 +495,11 @@ export const operations = {
   getDmPreferences: op('GET', '/v1/dms/preferences', 'bearer', { response: reply(dmPreferencesV1) }),
   putDmPreferences: op('PUT', '/v1/dms/preferences', 'bearer', { request: check(dmPreferencesV1), response: reply(dmPreferencesV1) }),
   // Personal blocks (issue #1832): the caller's own list, no other's.
+  // Channel notification settings (issue #1831), apart from the preferences.
+  listChannelNotifications: op('GET', '/v1/notifications/channels', 'bearer', { response: reply(listChannelNotificationsResponseV1) }),
+  getChannelNotifications: op('GET', '/v1/notifications/channels/{channel}', 'bearer', { response: reply(channelNotificationsV1) }),
+  patchChannelNotifications: op('PATCH', '/v1/notifications/channels/{channel}', 'bearer', { request: check(patchChannelNotificationsRequestV1), response: reply(channelNotificationsV1) }),
+  clearChannelNotifications: op('DELETE', '/v1/notifications/channels/{channel}', 'bearer'),
   listBlocks: op('GET', '/v1/blocks', 'bearer', { response: reply(listBlocksResponseV1) }),
   putBlock: op('PUT', '/v1/blocks/{principal}', 'bearer', { response: reply(blockV1) }),
   deleteBlock: op('DELETE', '/v1/blocks/{principal}', 'bearer'),
@@ -493,6 +509,11 @@ export const operations = {
   uploadFile: op('POST', '/v2/channels/{channel}/files', 'bearer', { response: reply(fileV1) }),
   fileMeta: op('GET', '/v2/files/{id}/meta', 'bearer', { response: reply(fileV1) }),
   fileBytes: op('GET', '/v2/files/{id}', 'bearer'),
+  // Desktop avatars use dedicated bridge functions for bytes and writes.
+  // The generic renderer request refuses all three operations.
+  avatarBytes: op('GET', '/v1/principals/{id}/avatar', 'bearer', { renderer: false }),
+  putAvatar: op('PUT', '/v1/principals/{id}/avatar', 'bearer', { response: reply(principalAvatarV1), renderer: false }),
+  deleteAvatar: op('DELETE', '/v1/principals/{id}/avatar', 'bearer', { renderer: false }),
   listReadState: op('GET', '/v1/read-state', 'bearer', { response: reply(listReadStateResponseV1) }),
   markRead: op('PUT', '/v1/channels/{channel}/read-state', 'bearer', { request: check(markReadRequestV1), response: reply(readStateV1) }),
 
@@ -552,6 +573,8 @@ export const operations = {
   voiceSession: op('POST', '/v1/channels/{channel}/voice/session', 'bearer', { response: reply(voiceSessionResponseV1), renderer: false, credentials: ['rooms'] }),
   voicePresence: op('GET', '/v1/channels/{channel}/voice', 'bearer', { response: presenceReply }),
   voiceTransmit: op('POST', '/v1/channels/{channel}/voice/transmit', 'bearer', { request: check(voiceTransmitReportV1) }),
+  // A dedicated operation sends controls for one media connection.
+  voicePresenceState: op('PUT', '/v1/channels/{channel}/voice/presence-state', 'bearer', { request: check(voicePresenceStateV1) }),
   voiceOccupancy: op('GET', '/v1/voice/occupancy', 'bearer', { response: reply(voiceOccupancyV1) }),
   claimShare: op('POST', '/v1/channels/{channel}/voice/share', 'bearer', { request: check(voiceShareRequestV2), response: shareReply }),
   stopShare: op('DELETE', '/v1/channels/{channel}/voice/share', 'bearer'),

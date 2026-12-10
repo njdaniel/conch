@@ -10,7 +10,7 @@ import { onCredentialReplacing } from '../api';
 import type { DMConversationV1, DMMessageV1, DMReadStateV1, DMSnapshotV1, DMState } from '../schema/generated';
 import type { DmApi, DmFailure, DmFrame, DmResult } from './api';
 
-export type InboxStatus = 'loading' | 'ready' | 'failed' | 'unsupported' | 'own_sign_in_required' | 'revoked';
+export type InboxStatus = 'loading' | 'ready' | 'failed' | 'unsupported' | 'forbidden' | 'not_found' | 'own_sign_in_required' | 'revoked';
 
 export interface InboxState {
   readonly scope: string;
@@ -170,7 +170,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
     requests.timer = window.setTimeout(() => {
       requests.timer = null;
       const { status } = held.current;
-      if (status === 'revoked' || status === 'unsupported' || status === 'own_sign_in_required') return;
+      if (status !== 'ready' && status !== 'loading' && status !== 'failed') return;
       void refreshAgain();
     }, 5_000);
   }, [requests]);
@@ -182,7 +182,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
       requests.requested = false;
       if (requests.timer !== null) window.clearTimeout(requests.timer);
       requests.timer = null;
-      const status = failure === 'unauthorized' ? 'revoked' : failure === 'own_sign_in_required' ? failure : 'unsupported';
+      const status = failure === 'unauthorized' ? 'revoked' : failure;
       act({ type: 'status', status });
     } else {
       if (held.current.status !== 'ready') act({ type: 'status', status: 'failed' });
@@ -299,6 +299,7 @@ export function useDmInbox(api: DmApi | null, scope: string): Inbox {
         case 'removed':
         case 'changed':
         case 'poll':
+        case 'access-lost':
         case 'lost':
           sync();
           return;

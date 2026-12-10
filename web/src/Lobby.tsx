@@ -1,6 +1,6 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { PrivateCallBanner, PrivateCallProvider, type PrivateCallOptions } from './calls/PrivateCallControls';
-import { ChannelList } from './ChannelList';
+import { ChannelList, type ChannelNotificationControls } from './ChannelList';
 import { ChannelNav } from './ChannelNav';
 import { GroupsPanel } from './ChannelGroups';
 import { visualOrder } from './arrangement';
@@ -11,13 +11,16 @@ import type { InVoice } from './voice/useOccupancy';
 import { ChannelJoin, type ChannelJoinHandler } from './voice/channelJoin';
 import { headingId } from './Conversation';
 import { Avatar, Glyph } from './Icons';
+import { desktopAppUrl } from './desktopApp';
 import { DmInbox } from './dm/DmInbox';
 import { DmOpened, useDm } from './dm/DmContext';
 import { DmRoute } from './dm/DmRoute';
 import { ServerVersion, TemporaryBanner } from './ServerVersion';
 import { AddPerson, JoiningSettings, SettingsOpen, type JoiningRequest } from './joiningSettings';
 import { DrawerOver, LeaveDrawer, OverlayReport, setPageModal } from './pageModal';
+import { ShowConversation } from './NotificationCenter';
 import { MicTestShown, phoneViews, ShowChat, useAppHeight, usePhone, VoiceLive, VoiceSheet, VoiceStrip, type PhoneView } from './phone';
+import { platform } from './platform';
 import { DesktopOS } from './platform/os';
 import type { ChannelV0 } from './schema/channel';
 import { StageHost } from './stage';
@@ -29,6 +32,7 @@ import { connectionLabel, type ConnectionState } from './state/connection';
 // width is in app.css.
 const wide = '(min-width: 1100px)';
 const channelVoice = { isBusy: () => channelVoiceBusy(), leave: leaveVoiceForCall };
+const desktopAppDismissalKey = 'conch.web.voice.desktop-app-hint.v1';
 
 function isWide(): boolean {
   return typeof window.matchMedia !== 'function' || window.matchMedia(wide).matches;
@@ -73,9 +77,12 @@ export function Lobby({
   origin,
   name,
   me = 0,
+  avatar,
   temporary,
   channels,
   unread,
+  decisions,
+  feedShown: feedReady = false,
   occupancy,
   voiceNames,
   notificationCenter,
@@ -94,6 +101,7 @@ export function Lobby({
   renderSettings,
   onInviteTo,
   onLeft,
+  channelNotifications,
   onUnauthorized,
   onAddPerson,
   account,
@@ -119,12 +127,19 @@ export function Lobby({
   readonly privateCalls?: PrivateCallOptions;
   readonly origin: string;
   readonly name: string;
-  // The signed-in principal's id, for the colour of their initial.
+  // The signed-in principal's id and picture, for the top bar and drawer.
   readonly me?: number;
+  readonly avatar?: string | null;
   // Whoami said this is a temporary server (ADR-011): the banner shows.
   readonly temporary?: boolean;
   readonly channels: ChannelsState;
   readonly unread: ReadonlyMap<string, number>;
+  // How many approvals wait for the viewer's decision in each channel, by
+  // channel id (issue #2689); absent, none are shown.
+  readonly decisions?: ReadonlyMap<number, number>;
+  // The open channel's feed has messages on screen: no Search or run detail
+  // over it, and its history loaded (issue #2684).
+  readonly feedShown?: boolean;
   // Who is in each channel's voice (issues #596, #1103), shown in the list,
   // and the names the page has for them by principal id.
   readonly occupancy?: InVoice;
@@ -160,6 +175,8 @@ export function Lobby({
   readonly renderSettings?: (channel: ChannelV0, change: SettingsChange, close: () => void) => ReactNode;
   readonly onInviteTo?: (channel: ChannelV0) => void;
   readonly onLeft?: (name: string) => void;
+  // Each channel's notifications, in its ⋯ menu (issue #1831); absent, none.
+  readonly channelNotifications?: ChannelNotificationControls;
   readonly onUnauthorized?: () => void;
   // The console's Members section asks for the member-link panel (issue
   // #1020, "Add a person"): Settings closes, then the page opens it.
@@ -208,6 +225,10 @@ export function Lobby({
   readonly overlay?: ReactNode;
 }) {
   const desktop = useContext(DesktopOS) !== null;
+  const browser = platform.name === 'browser';
+  const [desktopAppDismissed, setDesktopAppDismissed] = useState(
+    () => browser && platform.credentials.readPreference(desktopAppDismissalKey) === 'dismissed',
+  );
   const joinVoice = useRef<ChannelJoinHandler | null>(null);
   const [panelOpen, setPanelOpen] = useState(isWide);
   const wideNow = useWide();
@@ -240,6 +261,8 @@ export function Lobby({
   const chatOpen = (channels.loaded && channels.selected !== null) || directOpen !== null;
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
+  // The selected channel's feed is on screen beside its list row.
+  const feedShown = feedReady && directOpen === null && !(phone && view !== 'chat');
   const [live, setLive] = useState(false);
   // Leaving voice under Chat or Channels takes the strip off the screen
   // (Join voice was focused in it): focus goes to the Voice button, where Join
@@ -530,6 +553,11 @@ export function Lobby({
     if (at === null || at === document.body || membersBody.current?.contains(at) === true) membersClosed.current = true;
     setPanelOpen(false);
   }, [shownChannel]);
+  // "Needs your decision" opened a channel (issue #2689): its card is in the
+  // conversation, so a phone shows that.
+  const showChat = useCallback(() => {
+    if (phone) setView('chat');
+  }, [phone]);
   const leaveDrawer = useCallback(() => {
     // Runs use the channel conversation pane, including with Members beside it.
     selectDirect?.(null);
@@ -636,7 +664,8 @@ export function Lobby({
   };
 
   const showCalls = privateCalls !== undefined && me > 0 && visit === undefined;
-  const hasBand = band !== undefined || showCalls;
+  const showDesktopAppBanner = browser && !phone && !live && !desktopAppDismissed;
+  const hasBand = band !== undefined || showCalls || showDesktopAppBanner;
   const lobby = (
     <JoiningSettings.Provider value={joining}>
     <SettingsOpen.Provider value={settingsOpen}>
@@ -647,17 +676,28 @@ export function Lobby({
         {/* While Settings is open the rest of the page is inert: the panel is
             modal, and focus cannot wander behind its backdrop. */}
         <div className="top-group" inert={hasBand && (settingsOpen || asking || voiceSheet || membersOver)}>
+        {showDesktopAppBanner ? (
+          <section aria-label="Get the desktop app" className="desktop-app-banner">
+            <p>Get the Conch desktop app — push-to-talk that works in other apps.</p>
+            <a className="desktop-app-download" href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Download</a>
+            <button type="button" className="quiet" aria-label="Dismiss desktop app banner" onClick={(event) => {
+              if (document.activeElement === event.currentTarget) settingsButton.current?.focus();
+              setDesktopAppDismissed(true);
+              platform.credentials.writePreference(desktopAppDismissalKey, 'dismissed');
+            }}>×</button>
+          </section>
+        ) : null}
         <header className="topbar" inert={settingsOpen || asking || voiceSheet || membersOver}>
           <h1 className="brand">Conch</h1>
           <div role="status" aria-label="Status" className="status">
-            <Avatar id={me} name={name} />
+            <Avatar id={me} name={name} avatar={avatar} />
             <span className="status-who">{name}</span>
             {/* A phone has no room for it (issue #1030). */}
             {phone ? null : <span className="status-server">{origin}</span>}
             <span className={`conn conn-${connection}`}>{connectionLabel(connection)}</span>
           </div>
           <div className="topbar-actions">
-            {notificationCenter}
+            <ShowConversation.Provider value={showChat}>{notificationCenter}</ShowConversation.Provider>
             <DrawerOver.Provider value={membersOver}>{invites}</DrawerOver.Provider>
             <button
               ref={membersButton}
@@ -734,6 +774,8 @@ export function Lobby({
                   channels={channels.channels}
                   selected={channels.selected}
                   unread={unread}
+                  {...(decisions === undefined ? {} : { decisions })}
+                  feedShown={feedShown}
                   occupancy={occupancy}
                   voiceNames={voiceNames}
                   viewer={me}
@@ -746,6 +788,7 @@ export function Lobby({
                   {...(renderSettings === undefined ? {} : { renderSettings })}
                   {...(onInviteTo === undefined ? {} : { onInvite: onInviteTo })}
                   {...(onLeft === undefined ? {} : { onLeft })}
+                  {...(channelNotifications === undefined ? {} : { notifications: channelNotifications })}
                   {...(onUnauthorized === undefined ? {} : { onUnauthorized })}
                   onJoinVoice={(channel) => {
                     joinVoice.current?.(channel);
@@ -891,7 +934,7 @@ export function Lobby({
           </div>
           <section aria-label="Account" className="drawer-section">
             <p className="who">
-              <Avatar id={me} name={name} />
+              <Avatar id={me} name={name} avatar={avatar} />
               <span>
                 Signed in as <strong>{name}</strong>
                 <br />
@@ -976,6 +1019,9 @@ export function Lobby({
             )}
           </section>
           <section aria-label="Help" className="drawer-section">
+            {browser ? (
+              <a href={desktopAppUrl} target="_blank" rel="noopener noreferrer">Get the desktop app</a>
+            ) : null}
             {report}
             <ServerVersion className="hint" quiet />
           </section>

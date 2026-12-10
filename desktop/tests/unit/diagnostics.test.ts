@@ -42,6 +42,7 @@ const ringValues: Readonly<Record<string, readonly string[]>> = {
     'got.reason', // SessionOnlyReason, the vault's closed vocabulary (#2077).
     'why', // SessionOnlyReason, or the fixed words failed / temporarilyUnavailable (#2077).
     'outcome', // LegacyOutcome, the closed vocabulary of the v10 sweep's lines (#2217).
+    'revoked', // ended, unconfirmed or unsent: a switch's revocation outcome (#2724).
   ],
   'vault/vault.ts': [
     'name', // Fixed vault event names, including unprotected storage states.
@@ -286,6 +287,8 @@ const fixedVocabulary = [
   'voice: helper 3 exited (code null)',
   'voice: helper 3 exited (SIGKILL)',
   'voice: config set-mute-binding: failed (exit status 101)',
+  'voice: config set-talk-binding: failed (exit status 1)',
+  'voice: config adopt-keys: failed (exit status 1)',
   'voice: config set: unsupported (exit status 2)',
   'voice: devices: not-installed',
   'voice: helper 3 reconnecting: server_unreachable: no detail from the helper',

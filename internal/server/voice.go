@@ -105,8 +105,8 @@ func (s *Server) handleVoiceSession(w http.ResponseWriter, r *http.Request) {
 	writeSecretJSON(w, http.StatusOK, resp)
 }
 
-// voiceSessionCaller is the check of who is asking that the session endpoint
-// and the transmit-report endpoint share, so that the two cannot drift apart:
+// voiceSessionCaller is the check of who is asking that the session,
+// transmit-report and presence-state endpoints share, so they cannot drift apart:
 // the checks every voice route makes of the caller (voicePresenceChannel), and
 // then that voice is configured. It resolves the channel from the request
 // path, writes the response and returns false when the request must stop.
@@ -511,11 +511,16 @@ func (s *Server) voiceGrantOnce(ctx context.Context, p store.Principal, ch store
 	// The reported expiry is taken before signing and cut to whole
 	// seconds, as the token's is, so it is never later than the token's.
 	at := time.Now()
+	var metadata string
+	if a.companion == nil && room.NetID == 0 {
+		metadata = s.lk.PresenceOwner(room.RoomName, identity, credID)
+	}
 	token, err := s.lk.JoinToken(livekit.JoinParams{
 		Identity:   identity,
 		Room:       room.RoomName,
 		CanPublish: a.canPublish,
 		Companion:  a.companion,
+		Metadata:   metadata,
 		Lifetime:   voiceTokenLifetime,
 	})
 	if err != nil {

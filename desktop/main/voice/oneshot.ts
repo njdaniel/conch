@@ -108,7 +108,7 @@ export interface OneShotDeps {
   readonly drainGraceMs?: number;
 }
 
-type OneShotOperation = 'devices' | 'config set' | 'config set-mute-binding';
+type OneShotOperation = 'devices' | 'config set' | 'config set-mute-binding' | 'config set-talk-binding' | 'config adopt-keys';
 
 type Ran = { readonly ok: true; readonly stdout: Buffer } | { readonly ok: false; readonly error: VoiceOneShotError };
 
@@ -170,8 +170,28 @@ export class OneShot {
     // `--` ends the options: a device name may begin with `-` (PipeWire lets any
     // program name a node), and without it clap would read `-h` as help, print
     // it and exit 0, which would look like a save.
-    // A key device's path is a device's name: the helper's words are not logged.
-    const ran = await this.#run(configDir, ['config', 'set', key, '--', value], 'config set', key === 'keys.device');
+    // A key device's path is a device's name, and a binding is a person's key:
+    // the helper's words about either are not logged.
+    const ran = await this.#run(configDir, ['config', 'set', key, '--', value], 'config set', key.startsWith('keys.'));
+    return ran.ok ? { ok: true } : ran;
+  }
+
+  // saveTalkBinding saves the key device and the talk key in one replacement
+  // of voice.toml (issue #2632): a helper that starts meanwhile reads the
+  // file from before the save or from after it, never the new device with the
+  // old key.
+  async saveTalkBinding(configDir: string, device: string, code: string): Promise<VoiceSaveResult> {
+    if (!saveValueFits('keys.device', device) || keyCodeText(Number(code)) !== code) return { ok: false, error: 'invalid' };
+    const ran = await this.#run(configDir, ['config', 'set-talk-binding', '--', device, code], 'config set-talk-binding', true);
+    return ran.ok ? { ok: true } : ran;
+  }
+
+  // adoptKeys gives the computer's key directory its voice.toml, once, from
+  // the first of the profile directories given with a complete Talk binding (issue
+  // #2632). The helper alone reads, checks and writes them: main never sees a
+  // key or a device, and the helper's words are not logged.
+  async adoptKeys(keysDir: string, from: readonly string[], current?: () => boolean): Promise<VoiceSaveResult> {
+    const ran = await this.#run(keysDir, ['config', 'adopt-keys', ...from.flatMap((dir) => ['--from', dir])], 'config adopt-keys', true, current);
     return ran.ok ? { ok: true } : ran;
   }
 
@@ -191,7 +211,7 @@ export class OneShot {
     await run.finished;
   }
 
-  async #run(configDir: string, args: readonly string[], what: OneShotOperation, quiet = false): Promise<Ran> {
+  async #run(configDir: string, args: readonly string[], what: OneShotOperation, quiet = false, current?: () => boolean): Promise<Ran> {
     if (this.#active !== null) return { ok: false, error: 'busy' };
     // Taken before the first await: two calls cannot both pass the check.
     let release: () => void = () => undefined;
@@ -204,14 +224,14 @@ export class OneShot {
     };
     this.#active = run;
     try {
-      return await this.#exec(run, configDir, args, what, quiet);
+      return await this.#exec(run, configDir, args, what, quiet, current);
     } finally {
       this.#active = null;
       release();
     }
   }
 
-  async #exec(run: Active, configDir: string, args: readonly string[], what: OneShotOperation, quiet: boolean): Promise<Ran> {
+  async #exec(run: Active, configDir: string, args: readonly string[], what: OneShotOperation, quiet: boolean, current?: () => boolean): Promise<Ran> {
     let executable: string;
     try {
       executable = await findHelper(this.deps.resources, this.deps.find);
@@ -225,7 +245,7 @@ export class OneShot {
       }
       return { ok: false, error: 'untrusted' };
     }
-    if (run.cancelled) return { ok: false, error: 'cancelled' };
+    if (run.cancelled || current?.() === false) return { ok: false, error: 'cancelled' };
     let child: OneShotChild;
     try {
       child = (this.deps.spawn ?? defaultOneShotSpawn)(executable, args, oneShotSpawnOptions(oneShotEnv(this.deps.env, configDir, this.deps.find?.platform), this.deps.find?.platform));

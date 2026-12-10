@@ -61,11 +61,13 @@ export const http: HttpTransport = {
   },
 
   upload(call, token, mediaType, bytes, signal) {
-    // The file's name travels in a header, not the query string, so a proxy's
-    // access log does not record it.
-    const sent = withFileNameHeader(plain(call));
+    const request = plain(call);
+    const avatar = request.op === 'putAvatar';
+    // An attachment's file name travels in a header, not the query string, so
+    // a proxy's access log does not record it.
+    const sent = avatar ? { call: request, headers: {} } : withFileNameHeader(request);
     return fetch(pathOf(sent.call), {
-      method: 'POST',
+      method: operations[request.op].method,
       headers: {
         Authorization: `Bearer ${token}`,
         Accept: json,
@@ -75,15 +77,19 @@ export const http: HttpTransport = {
       body: bytes,
       cache: 'no-store',
       credentials: 'omit',
+      ...(avatar ? { redirect: 'error' } : {}),
       signal,
     });
   },
 
   download(call, token, signal) {
+    const avatar = call.op === 'avatarBytes';
     return fetch(pathOf(plain(call)), {
       headers: { Authorization: `Bearer ${token}` },
-      cache: 'no-store',
+      // Avatar URLs carry a version and use the server's private cache policy.
+      cache: avatar ? 'default' : 'no-store',
       credentials: 'omit',
+      ...(avatar ? { redirect: 'error' } : {}),
       ...(signal === undefined ? {} : { signal }),
     });
   },

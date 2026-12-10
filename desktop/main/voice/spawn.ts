@@ -60,7 +60,9 @@ const CONFIG_DIR_ENV = 'CONCH_CONFIG_DIR';
 
 // PASSED_THROUGH names the Linux variables the helper may inherit: what it
 // and its libraries need to find the user's home, PipeWire and the locale.
-// None carries authority. All other parent variables, including CONCH_*,
+// No token or secret is in any. DISPLAY and XAUTHORITY are not among them:
+// the X server is passed under private names (X11_PASSED_AS below), so that
+// no library the helper loads finds an X display by itself. All other parent variables, including CONCH_*,
 // RUST_LOG, LD_PRELOAD and NODE_OPTIONS, are absent by construction. The
 // list is confirmed against a real session in #922 LE1.
 export const PASSED_THROUGH: readonly string[] = [
@@ -72,6 +74,17 @@ export const PASSED_THROUGH: readonly string[] = [
   'LC_ALL',
   'LC_CTYPE',
   'LC_MESSAGES',
+];
+
+// X11_PASSED_AS: on Linux, the X server whose raw key events the helper reads
+// when the key device cannot be opened (issue #2657), under the private names
+// the helper reads (cli.rs, X11_DISPLAY_ENV and X11_AUTHORITY_ENV). An empty
+// XAUTHORITY is passed as an empty value: it means "no authority file", and
+// dropping it would let the helper fall back to ~/.Xauthority. An empty
+// DISPLAY is no display, and is left out.
+export const X11_PASSED_AS: readonly (readonly [string, string, boolean])[] = [
+  ['DISPLAY', 'CONCH_VOICE_X11_DISPLAY', false],
+  ['XAUTHORITY', 'CONCH_VOICE_X11_AUTHORITY', true],
 ];
 
 // macOS passes the user's home, temporary directory and locale by exact
@@ -276,6 +289,12 @@ function baseEnv(parent: NodeJS.ProcessEnv, configDir: string, platform: NodeJS.
     for (const name of platform === 'darwin' ? PASSED_THROUGH_MACOS : PASSED_THROUGH) {
       const value = parent[name];
       if (value !== undefined && value !== '' && !value.includes('\0')) env[name] = value;
+    }
+    if (platform === 'linux') {
+      for (const [name, as, keepEmpty] of X11_PASSED_AS) {
+        const value = parent[name];
+        if (value !== undefined && (keepEmpty || value !== '') && !value.includes('\0')) env[as] = value;
+      }
     }
   }
   if (!absoluteConfigDir(configDir, platform)) throw new Error('voice: the configuration directory must be an absolute path');

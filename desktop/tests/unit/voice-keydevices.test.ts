@@ -1,6 +1,7 @@
 // Talk-key devices (issue #1381, D3-10 of #771): the listing opens nothing,
 // the rule is the helper's, the save is two checked `config set` runs, and no
 // privileged command is spawned anywhere in main.
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,9 +18,11 @@ import {
   KEY_DEVICE_RELOAD,
   RULES_FILE,
   fitForARule,
+  installCommands,
   listKeyDevices,
   realKeyDeviceFs,
   udevRule,
+  xwaylandKeys,
   type KeyDeviceFs,
 } from '../../main/voice/keydevices.ts';
 import { PAGE_SAVE_KEYS, SAVE_KEYS, isPageSaveKey, saveValueFits } from '../../main/voice/oneshot.ts';
@@ -98,10 +101,47 @@ describe('the listing', () => {
     );
     const { devices } = await listKeyDevices({ fs, uid: 1000 });
     const kbd = devices.find((d) => d.kind === 'keyboard');
-    expect(kbd?.rule).toEqual({ file: '/etc/udev/rules.d/70-conch-voice.rules', line: HELPER_RULE, reload: KEY_DEVICE_RELOAD });
+    expect(kbd?.rule).toEqual({ file: '/etc/udev/rules.d/70-conch-voice.rules', line: HELPER_RULE, reload: KEY_DEVICE_RELOAD, commands: installCommands(HELPER_RULE) });
     expect(devices.find((d) => d.kind === 'mouse')?.rule).toBeUndefined();
     expect(RULES_FILE).toBe('/etc/udev/rules.d/70-conch-voice.rules');
     expect(udevRule('usb-Example_Keyboard-event-kbd', 1000)).toBe(HELPER_RULE);
+  });
+
+  it('gives the exact commands that install the rule and apply it now, for the person to run (issue #2632)', () => {
+    const file = '/etc/udev/rules.d/70-conch-voice.rules';
+    expect(installCommands(HELPER_RULE)).toEqual([
+      `{ sudo grep -qsxF -- '${HELPER_RULE}' ${file} || printf '\\n%s\\n' '${HELPER_RULE}' | sudo tee -a ${file} >/dev/null; } && \\`,
+      'sudo udevadm control --reload && \\',
+      'sudo udevadm trigger --subsystem-match=input --action=change',
+    ]);
+    // One command: appended only when absent, and reloaded only after it worked.
+    const lines = installCommands(HELPER_RULE) ?? [];
+    for (const l of lines.slice(0, -1)) expect(l.endsWith(' && \\')).toBe(true);
+    // The line goes in single quotes: $devnode stays for udev, and a line that
+    // could break out of the quotes gets no commands at all.
+    expect(lines[0]).toContain("'ACTION!=");
+    expect(installCommands("a'; rm -rf ~; echo '")).toBeNull();
+    for (const command of lines) expect(command).not.toMatch(/usermod|pkexec|gpasswd|chmod|chown|GROUP|MODE|uaccess/u);
+  });
+
+  // Run for real, against a file of this test's own and with sudo left out:
+  // a file whose last line has no newline keeps that line whole, and a second
+  // run adds nothing.
+  it.skipIf(process.platform === 'win32')('the append starts on a line of its own and happens once', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'conch-rule-'));
+    try {
+      const target = join(dir, 'rules');
+      const append = (installCommands(HELPER_RULE)?.[0] ?? '').replaceAll('sudo ', '').replaceAll('/etc/udev/rules.d/70-conch-voice.rules', target).replace(/ && \\$/u, '');
+      for (const before of ['', '# mine\n', '# mine, with no newline']) {
+        writeFileSync(target, before);
+        execFileSync('/bin/sh', ['-c', append]);
+        execFileSync('/bin/sh', ['-c', append]);
+        const lines = readFileSync(target, 'utf8').split('\n').filter((l) => l !== '');
+        expect(lines, before).toEqual([...(before === '' ? [] : [before.trim()]), HELPER_RULE]);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it.each([
@@ -223,7 +263,7 @@ describe('the listing', () => {
     });
 
     it('an absent by-id directory is an empty list; another failure is thrown', async () => {
-      expect(await listKeyDevices({ byIdDir: join(root, 'nope'), inputDir: root })).toEqual({ devices: [] });
+      expect(await listKeyDevices({ byIdDir: join(root, 'nope'), inputDir: root })).toEqual({ devices: [], xwayland: false });
       writeFileSync(join(root, 'file'), 'x');
       await expect(listKeyDevices({ byIdDir: join(root, 'file'), inputDir: root })).rejects.toThrow();
     });
@@ -237,6 +277,48 @@ describe('the listing', () => {
       nodes[`/dev/input/event${String(i)}`] = { char: true, readable: true };
     }
     expect((await listKeyDevices({ fs: fakeFs(links, nodes) })).devices).toHaveLength(64);
+  });
+});
+
+describe('XWayland key reading (issue #2657)', () => {
+  const sockets = (...present: string[]) => {
+    const asked: string[] = [];
+    return { asked, isSocket: (path: string) => { asked.push(path); return Promise.resolve(present.includes(path)); } };
+  };
+
+  it.each([
+    [':1', '/tmp/.X11-unix/X1', true],
+    [':1.0', '/tmp/.X11-unix/X1', true],
+    ['unix:2', '/tmp/.X11-unix/X2', true],
+    ['unix:12.0', '/tmp/.X11-unix/X12', true],
+    [':9999', '/tmp/.X11-unix/X9999', true],
+    [':0', '/tmp/.X11-unix/X0', true],
+    [':3', '/tmp/.X11-unix/X1', false],
+  ])('a local display %s with socket %s present is %s', async (display, present, want) => {
+    expect(await xwaylandKeys(display, sockets(present).isSocket)).toBe(want);
+  });
+
+  // The same forms the helper refuses (voice/conch-voice/src/keys_x11.rs,
+  // only_a_local_display_is_taken): the listing never offers XWayland for a display the
+  // helper will not connect to (#2657 review).
+  it.each([undefined, '', ':', 'host:1', 'localhost:1', 'localhost:10.0', '127.0.0.1:1', 'tcp/host:1', 'unix/:1',
+    '/tmp/.X11-unix/X1', 'unix:/tmp/.X11-unix/X1', '/private/tmp/org.xquartz:0', ':1; rm', ':x', ':1.', ':1.x', ':-1',
+    ':12345', ': 1', 'unix:', ':02', 'unix:0002.0', ':00', ':1.01'])('%s is not one, and no socket is looked at', async (display) => {
+    const s = sockets('/tmp/.X11-unix/X1', '/tmp/.X11-unix/X10');
+    expect(await xwaylandKeys(display, s.isSocket)).toBe(false);
+    expect(s.asked).toEqual([]);
+  });
+
+  it('a failing lstat is no', async () => {
+    expect(await xwaylandKeys(':1', () => Promise.reject(new Error('EACCES')))).toBe(false);
+  });
+
+  it('the listing carries it beside the devices, readable or not', async () => {
+    const fs = fakeFs({ 'usb-K-event-kbd': '../event3' }, { '/dev/input/event3': { char: true, readable: false } });
+    const on = await listKeyDevices({ fs, display: ':1', isSocket: sockets('/tmp/.X11-unix/X1').isSocket, newId: counter() });
+    expect(on.xwayland).toBe(true);
+    expect(on.devices.map((d) => [d.name, d.readable])).toEqual([['usb-K-event-kbd', false]]);
+    expect((await listKeyDevices({ fs, isSocket: sockets('/tmp/.X11-unix/X1').isSocket })).xwayland).toBe(false);
   });
 });
 
@@ -262,6 +344,7 @@ describe('what the save takes', () => {
 class Identity implements VoiceIdentity {
   readonly profileId = 'p1';
   readonly configDir = '/nonexistent/config/p1';
+  readonly keysDir = '/nonexistent/config';
   readonly principalId = 7;
   signedIn = true;
   credential(): null {
@@ -284,7 +367,14 @@ class FakeOneShot {
     if (this.gate !== null) await this.gate;
     return this.answers.shift() ?? { ok: true };
   }
+  // Which of the two one-replacement saves each call was.
+  together: ('mute' | 'talk')[] = [];
   saveMuteBinding(configDir: string, device: string, code: string): Promise<VoiceSaveResult> {
+    this.together.push('mute');
+    return this.save(configDir, device, code);
+  }
+  saveTalkBinding(configDir: string, device: string, code: string): Promise<VoiceSaveResult> {
+    this.together.push('talk');
     return this.save(configDir, device, code);
   }
   cancel(): Promise<void> {
@@ -323,6 +413,19 @@ describe('saving the binding', () => {
     return r.devices[0]?.id ?? '';
   };
 
+  it('says whether XWayland carries the keys, and an unreadable device of the listing still saves (issue #2657)', async () => {
+    const x = new VoiceService({ locked: () => false, supervisor: noSupervisor, oneShot: one, identity: () => Promise.resolve(id), log: () => undefined, platform: 'linux', keyDevices: { fs: fs(), uid: 1000, newId: counter(), display: ':1', isSocket: (p) => Promise.resolve(p === '/tmp/.X11-unix/X1') } });
+    const r = await x.keyDevices();
+    expect(r.ok && r.xwayland).toBe(true);
+    const unreadable = r.ok ? r.devices.find((d) => !d.readable) : undefined;
+    expect(unreadable?.name).toBe('usb-Example_Keyboard-event-kbd');
+    expect(await x.saveTalkBinding({ deviceId: unreadable?.id ?? '', code: 97 })).toEqual({ ok: true });
+    expect(one.calls).toEqual([[id.keysDir, '/dev/input/by-id/usb-Example_Keyboard-event-kbd', '97']]);
+    const none = new VoiceService({ locked: () => false, supervisor: noSupervisor, oneShot: one, identity: () => Promise.resolve(id), log: () => undefined, platform: 'linux', keyDevices: { fs: fs(), uid: 1000, newId: counter(), display: undefined } });
+    const n = await none.keyDevices();
+    expect(n.ok && n.xwayland).toBe(false);
+  });
+
   it('lists with the disclosure, and the ids belong to the current listing', async () => {
     const r = await svc.keyDevices();
     expect(r.ok && r.disclosure).toEqual(KEY_DEVICE_DISCLOSURE);
@@ -344,32 +447,31 @@ describe('saving the binding', () => {
     expect(one.calls).toEqual([]);
   });
 
-  it('runs keys.device then keys.talk for the profile in force', async () => {
+  // Issue #2632: the keys are the computer's. The device and the talk key go
+  // in one run, to the key directory and never to the profile's own.
+  it('saves the talk device and key together in the computer\'s key directory', async () => {
     const deviceId = await listed();
     expect(await svc.saveTalkBinding({ deviceId, code: 275 })).toEqual({ ok: true });
     expect(one.calls).toEqual([
-      ['/nonexistent/config/p1', 'keys.device', '/dev/input/by-id/usb-Example_Keyboard-event-kbd'],
-      ['/nonexistent/config/p1', 'keys.talk', '275'],
+      ['/nonexistent/config', '/dev/input/by-id/usb-Example_Keyboard-event-kbd', '275'],
     ]);
+    expect(one.together).toEqual(['talk']);
   });
 
-  it('saves a Linux mute device and binding together for the current profile', async () => {
+  it('saves a Linux mute device and binding together in the same directory, by the guarded mute save', async () => {
     const deviceId = await listed();
     expect(await svc.saveTalkBinding({ deviceId, code: 30, binding: 'mute' })).toEqual({ ok: true });
     expect(one.calls).toEqual([
-      ['/nonexistent/config/p1', '/dev/input/by-id/usb-Example_Keyboard-event-kbd', '30'],
+      ['/nonexistent/config', '/dev/input/by-id/usb-Example_Keyboard-event-kbd', '30'],
     ]);
+    expect(one.together).toEqual(['mute']);
   });
 
-  it('reports which of the two failed, and does not run the second after the first fails', async () => {
+  it('a refused talk save is reported, and nothing else is run', async () => {
     const deviceId = await listed();
-    one.answers = [{ ok: false, error: 'failed' }];
-    expect(await svc.saveTalkBinding({ deviceId, code: 275 })).toEqual({ ok: false, error: 'failed', failed: 'device' });
-    expect(one.calls).toHaveLength(1);
-    one.calls = [];
-    one.answers = [{ ok: true }, { ok: false, error: 'timed-out' }];
+    one.answers = [{ ok: false, error: 'timed-out' }];
     expect(await svc.saveTalkBinding({ deviceId, code: 275 })).toEqual({ ok: false, error: 'timed-out', failed: 'talk' });
-    expect(one.calls).toHaveLength(2);
+    expect(one.calls).toHaveLength(1);
   });
 
   it.each([
@@ -399,6 +501,17 @@ describe('saving the binding', () => {
     const deviceId = await listed();
     await svc.teardown();
     expect(await svc.saveTalkBinding({ deviceId, code: 30 })).toEqual({ ok: false, error: 'invalid' });
+  });
+
+  it.each(['talk', 'mute'] as const)('cancels a %s save overtaken by teardown', async (binding) => {
+    const deviceId = await listed();
+    let open: () => void = () => undefined;
+    one.gate = new Promise<void>((resolve) => { open = resolve; });
+    const save = svc.saveTalkBinding({ deviceId, code: 30, ...(binding === 'mute' ? { binding } : {}) });
+    await vi.waitFor(() => { expect(one.calls).toHaveLength(1); });
+    await svc.teardown();
+    open();
+    expect(await save).toEqual({ ok: false, error: 'cancelled' });
   });
 
   it('is not-signed-in without an identity, and one save at a time', async () => {
@@ -488,10 +601,10 @@ describe('Windows talk binding configuration', () => {
       voiceCurrent: (generation: number) => session.generation === generation,
     };
     const { one, svc } = make(() => Promise.resolve(createVoiceIdentity(activation, () => true, {
-      profileId: 'p1', configDir: '/nonexistent/config/p1', principalId: 7,
+      profileId: 'p1', configDir: '/nonexistent/config/p1', keysDir: '/nonexistent/config', principalId: 7,
     })));
     expect(await svc.saveTalkBinding({ windowsCode: 'Mouse5', generation: 0 })).toEqual({ ok: true });
-    expect(one.calls).toEqual([['/nonexistent/config/p1', 'keys.talk', 'mouse:5']]);
+    expect(one.calls).toEqual([['/nonexistent/config', 'keys.talk', 'mouse:5']]);
     let release: () => void = () => undefined;
     one.gate = new Promise<void>((resolve) => { release = resolve; });
     const pending = svc.saveTalkBinding({ windowsCode: 'Mouse5', generation: 0 });
@@ -507,7 +620,7 @@ describe('Windows talk binding configuration', () => {
     const { one, svc } = make();
     expect(await svc.keyDevices()).toEqual({ ok: true, platform: 'win32', devices: [], disclosure: [] });
     expect(await svc.saveTalkBinding({ windowsCode: 'ControlRight', generation: 0, ...(binding === undefined ? {} : { binding }) })).toEqual({ ok: true });
-    expect(one.calls).toEqual([['/nonexistent/config/p1', `keys.${binding ?? 'talk'}`, 'sc:0xE0,0x1D']]);
+    expect(one.calls).toEqual([['/nonexistent/config', `keys.${binding ?? 'talk'}`, 'sc:0xE0,0x1D']]);
   });
   it('refuses stale generations, raw text, Linux forms and concurrent saves', async () => {
     const { one, svc } = make();

@@ -82,6 +82,9 @@ type Room struct {
 // Participant is one connection in a room.
 type Participant struct {
 	Identity string
+	// SID identifies the media connection. Metadata is set by its join grant.
+	SID      string
+	Metadata string
 	// JoinedAt is zero when LiveKit did not report it.
 	JoinedAt time.Time
 	// MicrophonePublished is true when a microphone track is published.
@@ -205,6 +208,8 @@ func (c *Client) ListRooms(ctx context.Context) ([]Room, error) {
 // the JSON spellings protojson may use.
 type wireParticipant struct {
 	Identity     string  `json:"identity"`
+	SID          string  `json:"sid"`
+	Metadata     string  `json:"metadata"`
 	JoinedAt     flexInt `json:"joinedAt"`
 	SnakeJoined  flexInt `json:"joined_at"`
 	JoinedAtMs   flexInt `json:"joinedAtMs"`
@@ -220,7 +225,7 @@ type wireParticipant struct {
 
 // participant reads what conchd needs of w.
 func (p wireParticipant) participant() Participant {
-	part := Participant{Identity: p.Identity}
+	part := Participant{Identity: p.Identity, SID: p.SID, Metadata: p.Metadata}
 	switch ms, s := max(p.JoinedAtMs, p.SnakeJoinedM), max(p.JoinedAt, p.SnakeJoined); {
 	case ms > 0:
 		part.JoinedAt = time.UnixMilli(int64(ms)).UTC()

@@ -187,7 +187,29 @@ impl Config {
     /// All three name `file`, and the first two name the key.
     pub fn parse(text: &str, file: &str) -> Result<Self, Error> {
         let raw: RawConfig = toml::from_str(text).map_err(|error| locate(text, file, &error))?;
+        Self::from_raw(raw, file)
+    }
 
+    /// Parses the profile's settings while ignoring its legacy `[keys]` values and types.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parse`] for the TOML syntax and the other settings.
+    pub fn parse_without_keys(text: &str, file: &str) -> Result<Self, Error> {
+        let raw: RawConfig<de::IgnoredAny> =
+            toml::from_str(text).map_err(|error| locate(text, file, &error))?;
+        Self::from_raw(
+            RawConfig {
+                server: raw.server,
+                channel: raw.channel,
+                audio: raw.audio,
+                keys: RawKeys::default(),
+            },
+            file,
+        )
+    }
+
+    fn from_raw(raw: RawConfig, file: &str) -> Result<Self, Error> {
         let invalid = |key: &str, message: String| Error::InvalidConfigValue {
             file: file.to_owned(),
             key: key.to_owned(),
@@ -964,11 +986,11 @@ fn changed_region(old: &str, new: &str) -> Range<usize> {
 /// The file as serde reads it: every key optional, and no key that is not listed.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct RawConfig {
+struct RawConfig<K = RawKeys> {
     server: Option<String>,
     channel: Option<String>,
     #[serde(default)]
-    keys: RawKeys,
+    keys: K,
     #[serde(default)]
     audio: RawAudio,
 }

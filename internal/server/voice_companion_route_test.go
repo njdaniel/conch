@@ -834,10 +834,10 @@ func TestVoiceCompanionGrantsTheMember(t *testing.T) {
 	}
 }
 
-// TestVoicePersonTokenIsUnchanged: the person's own token and session keep the
-// claims they had before companions existed, and the session names the
-// companion's identity.
-func TestVoicePersonTokenIsUnchanged(t *testing.T) {
+// TestVoicePersonTokenKeepsMicrophoneGrant: the person's token keeps its
+// microphone grant and carries the issuing credential's read-only marker for
+// presence updates. The session also names the companion's identity.
+func TestVoicePersonTokenKeepsMicrophoneGrant(t *testing.T) {
 	f := newPresenceFixture(t, presenceOpts{auth: AuthRequired})
 	res := f.session(t, "ann", "ops")
 	resp := decodeSession(t, res)
@@ -846,12 +846,16 @@ func TestVoicePersonTokenIsUnchanged(t *testing.T) {
 	wantVideo := map[string]any{
 		"roomJoin": true, "room": room, "canSubscribe": true,
 		"canPublish": true, "canPublishData": false, "canPublishSources": []any{"microphone"},
+		"canUpdateOwnMetadata": false,
 	}
 	if fmt.Sprint(claims["video"]) != fmt.Sprint(wantVideo) || claims["sub"] != f.identity("ann") {
 		t.Errorf("the person's claims are %v, want sub %s video %v", claims, f.identity("ann"), wantVideo)
 	}
-	if len(claims) != 6 {
-		t.Errorf("the person's token has claims %v, want exactly iss, sub, jti, nbf, exp, video", claims)
+	if len(claims) != 7 {
+		t.Errorf("the person's token has claims %v, want exactly iss, sub, jti, nbf, exp, video, metadata", claims)
+	}
+	if claims["metadata"] != f.srv.lk.PresenceOwner(room, f.identity("ann"), f.credID(t, "ann")) {
+		t.Error("the person's token lacks the issuing credential's marker")
 	}
 	if resp.CompanionIdentity != f.screenID("ann") {
 		t.Errorf("companion_identity = %q, want %q", resp.CompanionIdentity, f.screenID("ann"))

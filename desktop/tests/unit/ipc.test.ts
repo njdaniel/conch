@@ -313,6 +313,58 @@ describe('profileKeep', () => {
   });
 });
 
+describe('profileSwitch (issue #2724)', () => {
+  const ID = 'a'.repeat(32);
+  it('switches without an act, and passes no confirmation on', async () => {
+    const f = fixture();
+    f.input.recent = false;
+    expect((await f.ipc.invoke(f.event(), 'profileSwitch', [ID])).ok).toBe(true);
+    expect((await f.ipc.invoke(f.event(), 'profileSwitch', [null])).ok).toBe(true);
+    expect(f.calls).toEqual([['profiles.switchTo', [ID]], ['profiles.switchTo', [null]]]);
+  });
+
+  // Ending an operator's window-only sign-in is the person's act only: a
+  // script in the page cannot confirm it.
+  it('refuses the confirmation without the person’s act, and passes a fresh copy on with one', async () => {
+    const f = fixture();
+    f.input.recent = false;
+    expect(await f.ipc.invoke(f.event(), 'profileSwitch', [ID, { endOperatorSignIn: true }])).toEqual({ ok: false, kind: 'refused' });
+    expect(f.logs.at(-1)).toContain('(gesture)');
+    expect(f.calls).toEqual([]);
+    f.input.recent = true;
+    expect((await f.ipc.invoke(f.event(), 'profileSwitch', [ID, { endOperatorSignIn: true }])).ok).toBe(true);
+    expect(f.calls).toEqual([['profiles.switchTo', [ID, { endOperatorSignIn: true }]]]);
+  });
+
+  it.each([
+    [[]],
+    [['short']],
+    [[ID, {}]],
+    [[ID, { endOperatorSignIn: false }]],
+    [[ID, { endOperatorSignIn: 'true' }]],
+    [[ID, { endOperatorSignIn: true, extra: 1 }]],
+    [[ID, true]],
+    [[ID, { endOperatorSignIn: true }, 'extra']],
+  ])('refuses %j', async (args) => {
+    const f = fixture();
+    f.input.recent = true;
+    expect(await f.ipc.invoke(f.event(), 'profileSwitch', args)).toEqual({ ok: false, kind: 'refused' });
+    expect(f.calls).toEqual([]);
+  });
+
+  it('passes an invite’s confirmation on only after the person’s act, and refuses a malformed one', async () => {
+    const f = fixture();
+    const handle = `invite-${'0'.repeat(32)}`;
+    f.input.recent = true;
+    await f.ipc.invoke(f.event(), 'inviteAccept', [handle, { add: true }, { endOperatorSignIn: true }]);
+    expect(f.calls).toEqual([['invites.accept', [handle, { add: true }, { endOperatorSignIn: true }]]]);
+    for (const options of [{}, { endOperatorSignIn: false }, { endOperatorSignIn: true, more: 1 }, true]) {
+      expect(await f.ipc.invoke(f.event(), 'inviteAccept', [handle, { add: true }, options])).toEqual({ ok: false, kind: 'refused' });
+    }
+    expect(f.calls).toHaveLength(1);
+  });
+});
+
 describe('arguments', () => {
   it('refuses a name that is not a bridge function', async () => {
     const f = fixture();

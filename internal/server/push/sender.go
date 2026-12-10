@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -43,7 +44,8 @@ import (
 //     backoff) and the per-person budget share hold at most MaxTracked entries
 //     each and forget one an hour after its last wake (limiter.go);
 //   - a retry is preceded by a liveness check of the registration, and is dropped
-//     silently if it has ended.
+//     silently if it has ended; DMs recheck eligibility before every attempt and
+//     count drops (dm_recheck_dropped).
 //
 // What is never in a log line, an error, a metric or an audit row: an endpoint,
 // a host, a path, a key, a token. A request's own error is a *url.Error whose
@@ -61,6 +63,7 @@ const (
 	OutcomeOverBudget       = "over_budget"
 	OutcomeQueueFull        = "queue_full"
 	OutcomeRetryDropped     = "retry_dropped"
+	OutcomeDMRecheckDropped = "dm_recheck_dropped"
 	OutcomeProviderRejected = "provider_rejected"
 	OutcomeFailed           = "failed"
 	// OutcomeBackoff: the registration is backing off after a network failure,
@@ -73,7 +76,7 @@ const (
 func Outcomes() []string {
 	return []string{
 		OutcomeSent, OutcomeCoalesced, OutcomeCapped, OutcomeOverBudget,
-		OutcomeQueueFull, OutcomeRetryDropped, OutcomeProviderRejected, OutcomeFailed, OutcomeBackoff,
+		OutcomeQueueFull, OutcomeRetryDropped, OutcomeDMRecheckDropped, OutcomeProviderRejected, OutcomeFailed, OutcomeBackoff,
 	}
 }
 
@@ -116,7 +119,7 @@ var retryBackoff = [MaxRetries]time.Duration{2 * time.Second, 10 * time.Second}
 
 // Post names a committed message. It holds no text.
 type Post struct {
-	ChannelID, MessageID, AuthorID int64
+	ChannelID, ConversationID, MessageID, AuthorID int64
 }
 
 // Target is one registration to wake, as a Source gives it.
@@ -207,6 +210,7 @@ func ValidateMaxPerMinute(n int) error {
 // job is one wake on its way: its target and how far along it is.
 type job struct {
 	target  Target
+	post    Post
 	attempt int
 	first   time.Time
 }
@@ -404,7 +408,7 @@ func (s *Sender) evaluatePost(ctx context.Context, p Post) {
 		}
 		s.addBusy(1)
 		select {
-		case s.jobs <- &job{target: t, first: now}:
+		case s.jobs <- &job{target: t, post: p, first: now}:
 		default:
 			s.addBusy(-1)
 			// Dropped before it was sent: it takes back what it spent.
@@ -438,7 +442,19 @@ type result struct {
 
 // send makes one attempt of j and decides what comes next.
 func (s *Sender) send(ctx context.Context, j *job) {
-	if j.attempt > 0 && !s.stillLive(ctx, j.target.RegistrationID) {
+	if j.post.ConversationID != 0 {
+		// Recheck the DM itself and the recipient's credential: jobs may have
+		// waited in the worker queue or on a retry timer since evaluation.
+		qctx, cancel := context.WithTimeout(ctx, storeTimeout)
+		targets, err := s.cfg.Source.Targets(qctx, j.post, s.cfg.Now())
+		cancel()
+		i := slices.IndexFunc(targets, func(t Target) bool { return t.RegistrationID == j.target.RegistrationID })
+		if err != nil || i < 0 {
+			s.cfg.Observer.Wake(OutcomeDMRecheckDropped)
+			return
+		}
+		j.target = targets[i]
+	} else if j.attempt > 0 && !s.stillLive(ctx, j.target.RegistrationID) {
 		// It ended, or its sign-in did, since the first attempt: drop the retry
 		// without a word. The stored target has been cleared, and the person
 		// has nothing to be told.
@@ -537,7 +553,7 @@ func (s *Sender) scheduleRetry(j *job, retryAfter time.Duration) bool {
 	if !s.retryFits(j, retryAfter) {
 		return false
 	}
-	next := &job{target: j.target, attempt: j.attempt + 1, first: j.first}
+	next := &job{target: j.target, post: j.post, attempt: j.attempt + 1, first: j.first}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.stopped || len(s.pending) >= MaxPendingRetries {

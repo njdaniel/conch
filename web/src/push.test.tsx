@@ -408,6 +408,9 @@ describe('turning it on', () => {
   it('asks permission, subscribes with the server’s key, mirrors the policy and mutes, then registers as a web subscription of this origin', async () => {
     permission = 'default';
     const { fake, server, hook } = await ready();
+    const base = server.answer;
+    server.answer = (request) => request.method === 'GET' && request.path === '/v1/notifications/preferences'
+      ? json({ policy: 'off', muted: [], preview: true, quiet_when_unreachable: false }) : base(request);
     await act(async () => {
       await hook.result.current.enable();
     });
@@ -415,7 +418,8 @@ describe('turning it on', () => {
     expect(fake.calls).toEqual(['subscribe AQID']);
     // The policy first: preferences with no registration wake nothing.
     expect(server.requests).toEqual([
-      { method: 'PUT', path: '/v1/notifications/preferences', body: { policy: 'mentions', muted: [7], preview: false, quiet_when_unreachable: false } },
+      { method: 'GET', path: '/v1/notifications/preferences', body: undefined },
+      { method: 'PUT', path: '/v1/notifications/preferences', body: { policy: 'mentions', muted: [7], preview: true, quiet_when_unreachable: false } },
       {
         method: 'POST',
         path: '/v1/push/registrations',
@@ -460,7 +464,7 @@ describe('turning it on', () => {
     });
     expect(hook.result.current).toMatchObject({ state: { kind: 'off' }, failure: 'register' });
     expect(fake.calls).toEqual(['subscribe AQID', 'unsubscribe']);
-    expect(server.requests.map((request) => request.method)).toEqual(['PUT', 'POST']);
+    expect(server.requests.map((request) => request.method)).toEqual(['GET', 'PUT', 'POST']);
     expect(api.readPushRegistration()).toBeNull();
   });
 
@@ -477,6 +481,7 @@ describe('turning it on', () => {
     expect(hook.result.current).toMatchObject({ state: { kind: 'off' }, failure: 'save' });
     expect(fake.calls).toEqual(['subscribe AQID', 'unsubscribe']);
     expect(server.requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      'GET /v1/notifications/preferences',
       'PUT /v1/notifications/preferences',
       'POST /v1/push/registrations',
       'DELETE /v1/push/registrations/reg-1',
@@ -493,7 +498,7 @@ describe('turning it on', () => {
     });
     expect(hook.result.current).toMatchObject({ state: { kind: 'off' }, failure: 'preferences' });
     expect(fake.calls).toEqual(['subscribe AQID', 'unsubscribe']);
-    expect(server.requests.map((request) => `${request.method} ${request.path}`)).toEqual(['PUT /v1/notifications/preferences']);
+    expect(server.requests.map((request) => `${request.method} ${request.path}`)).toEqual(['GET /v1/notifications/preferences', 'PUT /v1/notifications/preferences']);
     expect(api.readPushRegistration()).toBeNull();
   });
 
@@ -510,14 +515,14 @@ describe('turning it on', () => {
     server.requests.length = 0;
     hook.rerender(props({ policy: 'all', muted: new Set([9, 7]) }));
     await waitFor(() => {
-      expect(server.requests).toEqual([{ method: 'PUT', path: '/v1/notifications/preferences', body: { policy: 'all', muted: [9, 7], preview: false, quiet_when_unreachable: false } }]);
+      expect(puts(server)).toEqual([{ method: 'PUT', path: '/v1/notifications/preferences', body: { policy: 'all', muted: [9, 7], preview: false, quiet_when_unreachable: false } }]);
     });
     // The same values again send nothing more.
     hook.rerender(props({ policy: 'all', muted: new Set([9, 7]) }));
     await act(async () => {
       await Promise.resolve();
     });
-    expect(server.requests).toHaveLength(1);
+    expect(server.requests).toHaveLength(2);
   });
 });
 

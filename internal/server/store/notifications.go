@@ -138,6 +138,10 @@ func endCredentialNotificationsTx(ctx context.Context, tx execer, actor string, 
 			return fmt.Errorf("store: remove notification preferences of credential %d: %w", credentialID, err)
 		}
 	}
+	// The channel settings (issue #1831) are the preferences' too.
+	if err := endCredentialChannelNotificationsTx(ctx, tx, credentialID); err != nil {
+		return err
+	}
 	push, err := tableExistsTx(ctx, tx, "push_registrations")
 	if err != nil {
 		return fmt.Errorf("store: end push registrations of credential %d: %w", credentialID, err)
@@ -168,14 +172,18 @@ func tableExistsTx(ctx context.Context, tx execer, name string) (bool, error) {
 // setting revoked_at; resolve.go refuses such a credential),
 // and nothing else would ever remove its row.
 func sweepNotificationPreferencesTx(ctx context.Context, tx execer, now time.Time) error {
-	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM notification_preferences WHERE credential_id IN (
-		     SELECT id FROM credentials
-		     WHERE (expires_at IS NOT NULL AND expires_at <= ?1)
-		        OR (idle_ms IS NOT NULL AND COALESCE(last_used_at, created_at) + idle_ms <= ?1)
-		        OR auth_generation <> (SELECT p.auth_generation FROM principals p WHERE p.id = credentials.principal_id))`,
-		now.UnixMilli()); err != nil {
-		return fmt.Errorf("store: sweep notification preferences: %w", err)
+	// The channel settings (issue #1831) go with the preferences, by the
+	// same rule.
+	for _, table := range []string{"notification_preferences", "channel_notification_settings"} {
+		if _, err := tx.ExecContext(ctx,
+			`DELETE FROM `+table+` WHERE credential_id IN (
+			     SELECT id FROM credentials
+			     WHERE (expires_at IS NOT NULL AND expires_at <= ?1)
+			        OR (idle_ms IS NOT NULL AND COALESCE(last_used_at, created_at) + idle_ms <= ?1)
+			        OR auth_generation <> (SELECT p.auth_generation FROM principals p WHERE p.id = credentials.principal_id))`,
+			now.UnixMilli()); err != nil { // #nosec G202 -- the table is one of two constants
+			return fmt.Errorf("store: sweep notification preferences: %w", err)
+		}
 	}
 	return nil
 }
@@ -202,4 +210,134 @@ func isJSSpace(r rune) bool {
 		return true
 	}
 	return r >= 0x2000 && r <= 0x200a
+}
+
+// PendingNotificationPosition is the internal position signed by the server
+// for the v2 feed. At an equal timestamp channel messages sort before DMs.
+// ConversationID is zero for a channel, whose message IDs are global.
+type PendingNotificationPosition struct {
+	At, ConversationID, MessageID int64
+}
+
+type pendingDirect struct {
+	position PendingNotificationPosition
+	author   int64
+	body     string
+	spoiler  bool
+}
+
+// ListPendingNotificationsV2 merges the same channel candidates as v1 with
+// unread DMs. Access, credential liveness, preferences and summaries come
+// from one read snapshot. Act-as credentials retain the channel-only feed.
+func (s *Store) ListPendingNotificationsV2(ctx context.Context, reader Reader, credentialID int64, after PendingNotificationPosition, now time.Time) (page schema.ListPendingNotificationsResponseV2, position PendingNotificationPosition, err error) {
+	page.Summaries = []schema.NotificationSummaryV2{}
+	position = after
+	if !reader.Scoped || reader.PrincipalID <= 0 {
+		return page, position, errors.New("store: pending feed requires a scoped principal")
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return page, position, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var name string
+	var own bool
+	err = tx.QueryRowContext(ctx, `SELECT p.name, (`+dmSelfMadeCond+`)
+		FROM credentials c JOIN principals p ON p.id = c.principal_id
+		WHERE c.id = ? AND p.id = ? AND p.kind = 'human' AND p.disabled_at IS NULL
+		AND `+liveCredentialWhere(now), credentialID, reader.PrincipalID).Scan(&name, &own) // #nosec G202 -- constant predicates and the server clock
+	if errors.Is(err, sql.ErrNoRows) {
+		return page, position, ErrCredentialNotFound
+	}
+	if err != nil {
+		return page, position, err
+	}
+	prefs, err := notificationPreferencesOf(ctx, tx, credentialID)
+	if err != nil {
+		return page, position, err
+	}
+	settings, err := allChannelNotificationsOf(ctx, tx, credentialID)
+	if err != nil || !mayAlertAnyChannel(prefs, settings) {
+		return page, position, err
+	}
+	const limit = PendingNotificationScanBound + 1
+	channel, err := pendingChannelCandidates(ctx, tx, reader, 0, &after, limit)
+	if err != nil {
+		return page, position, err
+	}
+	var direct []pendingDirect
+	// A DM has no channel settings: the global policy alone decides, and
+	// off admits none (issue #1831 leaves DMs as they were).
+	if own && prefs.Policy != schema.NotificationPolicyOff {
+		direct, err = pendingDMCandidates(ctx, tx, reader.PrincipalID, after, limit)
+		if err != nil {
+			return page, position, err
+		}
+	}
+	alerts := newPendingAlertRule(prefs, settings)
+	blocked, err := blockedSetOf(ctx, tx, reader.PrincipalID)
+	if err != nil {
+		return page, position, err
+	}
+
+	var kept []pendingCandidate
+	for examined := 0; examined < PendingNotificationScanBound && len(page.Summaries) < schema.MaxPendingNotificationsPage && (len(channel) != 0 || len(direct) != 0); examined++ {
+		if len(direct) != 0 && (len(channel) == 0 || direct[0].position.At < channel[0].summary.PostedAt.Time().UnixMilli()) {
+			c := direct[0]
+			direct = direct[1:]
+			position = c.position
+			summary, err := pendingDirectSummary(ctx, tx, reader.PrincipalID, c, prefs.Preview)
+			if err != nil {
+				return page, position, err
+			}
+			page.Summaries = append(page.Summaries, summary)
+			continue
+		}
+		c := channel[0]
+		channel = channel[1:]
+		position = PendingNotificationPosition{At: c.summary.PostedAt.Time().UnixMilli(), MessageID: c.summary.MessageID}
+		admitted, err := qualifyPendingChannel(ctx, tx, &c, prefs, alerts, blocked, name)
+		if err != nil {
+			return page, position, err
+		}
+		if admitted {
+			kept = append(kept, c)
+			page.Summaries = append(page.Summaries, schema.NotificationSummaryV2{
+				Schema:    schema.NotificationSummarySchemaV2,
+				Context:   schema.MessageContext{Kind: schema.MessageContextChannel, ChannelID: c.summary.ChannelID, ChannelName: c.summary.ChannelName},
+				MessageID: c.summary.MessageID, PostedAt: c.summary.PostedAt, Kind: c.summary.Kind,
+				AuthorID: c.summary.AuthorID, AuthorName: c.summary.AuthorName, Text: c.summary.Text,
+			})
+		}
+	}
+	page.More = len(channel) != 0 || len(direct) != 0
+	names, err := pendingChannelNames(ctx, tx, reader, kept)
+	if err != nil {
+		return page, position, err
+	}
+	for i := range page.Summaries {
+		summary := &page.Summaries[i]
+		if summary.Context.Kind == schema.MessageContextChannel && summary.AuthorName == "" {
+			summary.AuthorName = names[[2]int64{summary.Context.ChannelID, summary.AuthorID}]
+		}
+	}
+	return page, position, nil
+}
+
+func pendingDirectSummary(ctx context.Context, q execer, viewer int64, c pendingDirect, preview bool) (schema.NotificationSummaryV2, error) {
+	summary := schema.NotificationSummaryV2{
+		Schema:    schema.NotificationSummarySchemaV2,
+		Context:   schema.MessageContext{Kind: schema.MessageContextDirect, ConversationID: c.position.ConversationID},
+		MessageID: c.position.MessageID, PostedAt: schema.NewTimestamp(time.UnixMilli(c.position.At)),
+		Kind: schema.NotificationKindDirect, AuthorID: c.author,
+	}
+	peer := DMConversation{ID: c.position.ConversationID, PeerID: c.author, Revision: 1}
+	if err := dmFillPeerTx(ctx, q, viewer, &peer); err != nil {
+		return summary, err
+	}
+	summary.AuthorName = peer.PeerName
+	if preview && !c.spoiler && !strings.Contains(c.body, "||") {
+		summary.Text = notificationText(c.body)
+	}
+	return summary, nil
 }

@@ -8,7 +8,7 @@ description: The gated release procedure — preconditions, version choice, CHAN
 Releases are Tier-H: Nick signs off, always (ADR-000). The tag push is the
 sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, and a tag with a pre-release suffix (`v0.1.0-alpha.1`) into a published pre-release for testers.
 
-## Preconditions — all five, verified fresh, before any tag
+## Preconditions — all six, verified fresh, before any tag
 
 1. CI green on `main` (`gh run list --branch main`), including the
    dogfood-check and p2-hardening-check jobs.
@@ -30,6 +30,15 @@ sign-off act; `release.yml` turns a plain `v*` tag into a draft GitHub release, 
    fixed or Nick waives it (`waiver: "Nick: <why>"` on the entry, in a PR).
    Look at the last nightly `quarantine` workflow run too: a quarantined
    test that fails every night is broken, not flaky.
+6. **The real-device check is recorded on the release issue** starting with
+   `v0.1.0-alpha.29`. Install the release candidate's packaged desktop `.deb`,
+   built from the release PR's head (`make desktop-build`; CI keeps no
+   downloadable `.deb` before the tag), on Nick's Pop!_OS COSMIC machine and run the
+   [real-device checklist](../../../docs/release/real-device-check.md) against
+   staging. Nick runs it, or the principal runs it with Nick at the machine.
+   Record pass or fail and a note for each item. **No record, no tag.** A
+   failed item blocks the tag unless Nick waives it in writing on the release
+   issue. `v0.1.0-alpha.28` was signed off before this gate took effect.
 
 ## Procedure
 

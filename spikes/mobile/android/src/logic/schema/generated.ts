@@ -835,6 +835,62 @@ export const listApprovalsResponseV1 = object<ListApprovalsResponseV1>({
   read_only: optional(array(int)),
 });
 
+// schema.Decision
+export interface Decision {
+  principal_id: number;
+  option_id: string;
+  reason: string;
+  at: string;
+}
+
+export const decision = object<Decision>({
+  principal_id: int,
+  option_id: str,
+  reason: str,
+  at: timestamp,
+});
+
+// schema.Outcome
+export type Outcome = 'approved' | 'rejected' | 'custom' | 'expired';
+
+export const outcome = vocab<Outcome>({
+  approved: true,
+  rejected: true,
+  custom: true,
+  expired: true,
+});
+
+// schema.ApprovalResolutionV1
+// A message payload of schema approvalResolutionV1PayloadSchema carries one as its data.
+export const approvalResolutionV1PayloadSchema = 'approval.resolution.v1';
+
+export interface ApprovalResolutionV1 {
+  approval_id: number;
+  outcome: Outcome;
+  option_id?: string;
+  decisions: Decision[];
+  resolved_at: string;
+}
+
+export const approvalResolutionV1 = object<ApprovalResolutionV1>({
+  approval_id: int,
+  outcome: outcome,
+  option_id: optional(str),
+  decisions: array(decision),
+  resolved_at: timestamp,
+});
+
+// schema.GetApprovalResponseV1
+export interface GetApprovalResponseV1 {
+  approval: ApprovalV1;
+  resolution?: ApprovalResolutionV1;
+}
+
+export const getApprovalResponseV1 = object<GetApprovalResponseV1>({
+  approval: approvalV1,
+  resolution: optional(approvalResolutionV1),
+});
+
 // schema.FileV1
 export const fileV1Schema = 'conch.file.v1';
 
@@ -1448,6 +1504,8 @@ export interface VoiceParticipantV2 {
   share_started_at?: string;
   share_quality?: VoiceShareQuality;
   camera?: boolean;
+  muted?: boolean;
+  deafened?: boolean;
 }
 
 export const voiceParticipantV2 = object<VoiceParticipantV2>({
@@ -1460,6 +1518,8 @@ export const voiceParticipantV2 = object<VoiceParticipantV2>({
   share_started_at: optional(timestamp),
   share_quality: optional(voiceShareQuality),
   camera: optional(bool),
+  muted: optional(bool),
+  deafened: optional(bool),
 });
 
 // schema.VoicePresenceRoomV2
@@ -1529,6 +1589,8 @@ export interface VoiceParticipantV3 {
   share_started_at?: string;
   share_quality?: VoiceShareQualityV3;
   camera?: boolean;
+  muted?: boolean;
+  deafened?: boolean;
 }
 
 export const voiceParticipantV3 = object<VoiceParticipantV3>({
@@ -1541,6 +1603,8 @@ export const voiceParticipantV3 = object<VoiceParticipantV3>({
   share_started_at: optional(timestamp),
   share_quality: optional(voiceShareQualityV3),
   camera: optional(bool),
+  muted: optional(bool),
+  deafened: optional(bool),
 });
 
 // schema.VoicePresenceRoomV3
@@ -1591,6 +1655,21 @@ export interface VoiceTransmitReportV1 {
 export const voiceTransmitReportV1 = object<VoiceTransmitReportV1>({
   state: voiceTransmitState,
   audience: optional(audience),
+});
+
+// schema.VoicePresenceStateV1
+export interface VoicePresenceStateV1 {
+  participant_sid: string;
+  revision: number;
+  muted?: boolean;
+  deafened?: boolean;
+}
+
+export const voicePresenceStateV1 = object<VoicePresenceStateV1>({
+  participant_sid: str,
+  revision: intBetween(1),
+  muted: optional(bool),
+  deafened: optional(bool),
 });
 
 // schema.VoiceCompanionPublish
@@ -3240,6 +3319,7 @@ export interface VoiceControlStateV5 {
   phase: VoiceControlPhase;
   reason?: VoiceControlReason;
   retry_in_ms?: number;
+  participant_sid?: string;
   capture: VoiceControlCapture;
   playback: VoiceControlPlayback;
   transmitting: boolean;
@@ -3266,6 +3346,7 @@ export const voiceControlStateV5 = object<VoiceControlStateV5>({
   phase: voiceControlPhase,
   reason: optional(voiceControlReason),
   retry_in_ms: optional(int),
+  participant_sid: optional(str),
   capture: voiceControlCapture,
   playback: voiceControlPlayback,
   transmitting: bool,
@@ -4276,7 +4357,8 @@ export type KnownJoinWarning =
   | 'one_address'
   | 'reserved_names_in_use'
   | 'server_name_in_use'
-  | 'no_default_channel';
+  | 'no_default_channel'
+  | 'members_can_invite';
 export type JoinWarning = KnownJoinWarning | (string & {});
 
 export const joinWarning = tolerant<KnownJoinWarning>({
@@ -4286,6 +4368,7 @@ export const joinWarning = tolerant<KnownJoinWarning>({
   reserved_names_in_use: true,
   server_name_in_use: true,
   no_default_channel: true,
+  members_can_invite: true,
 });
 
 // schema.JoinSettingsResponseV1
@@ -5178,12 +5261,28 @@ export const permissionRole = tolerant<KnownPermissionRole>({ member: true, oper
 
 // schema.PermissionsWarning: closed on the server and client-tolerant, so a value this
 // bundle does not know is kept and shown by its name; KnownPermissionsWarning is the known ones.
-export type KnownPermissionsWarning = 'default_channel_exposes_members' | 'open_signup_on';
+export type KnownPermissionsWarning =
+  | 'default_channel_exposes_members'
+  | 'open_signup_on'
+  | 'member_links_while_invite_only';
 export type PermissionsWarning = KnownPermissionsWarning | (string & {});
 
 export const permissionsWarning = tolerant<KnownPermissionsWarning>({
   default_channel_exposes_members: true,
   open_signup_on: true,
+  member_links_while_invite_only: true,
+});
+
+// schema.SetupChoice: closed on the server and client-tolerant, so a value this
+// bundle does not know is kept and shown by its name; KnownSetupChoice is the known ones.
+export type KnownSetupChoice = 'pending' | 'open' | 'restricted' | 'existing';
+export type SetupChoice = KnownSetupChoice | (string & {});
+
+export const setupChoice = tolerant<KnownSetupChoice>({
+  pending: true,
+  open: true,
+  restricted: true,
+  existing: true,
 });
 
 // schema.PermissionsResponseV1
@@ -5196,6 +5295,7 @@ export interface PermissionsResponseV1 {
   warnings: PermissionsWarning[];
   updated_at: string;
   issued_to_others?: IssuedByOperatorV1[];
+  setup_choice?: SetupChoice;
 }
 
 export const permissionsResponseV1 = object<PermissionsResponseV1>({
@@ -5207,6 +5307,7 @@ export const permissionsResponseV1 = object<PermissionsResponseV1>({
   warnings: array(permissionsWarning),
   updated_at: timestamp,
   issued_to_others: optional(array(issuedByOperatorV1)),
+  setup_choice: optional(setupChoice),
 });
 
 // schema.PermissionChangeV1
@@ -5244,6 +5345,17 @@ export interface PermissionsChangedV1 {
 
 export const permissionsChangedV1 = object<PermissionsChangedV1>({
   schema: vocab<typeof permissionsChangedV1Schema>({ [permissionsChangedV1Schema]: true }),
+});
+
+// schema.PermissionsSetupRequestV1
+export interface PermissionsSetupRequestV1 {
+  choice: SetupChoice;
+  revision: number;
+}
+
+export const permissionsSetupRequestV1 = object<PermissionsSetupRequestV1>({
+  choice: setupChoice,
+  revision: int,
 });
 
 // schema.PreviewSimulation
@@ -6684,6 +6796,66 @@ export const blocksChangedV1 = object<BlocksChangedV1>({
   schema: vocab<typeof blocksChangedV1Schema>({ [blocksChangedV1Schema]: true }),
 });
 
+// schema.NotificationLevel
+export type NotificationLevel = 'default' | 'off' | 'mentions' | 'all';
+
+export const notificationLevel = vocab<NotificationLevel>({
+  default: true,
+  off: true,
+  mentions: true,
+  all: true,
+});
+
+// schema.ChannelNotificationsV1
+export interface ChannelNotificationsV1 {
+  channel_id: number;
+  level: NotificationLevel;
+  muted: boolean;
+  muted_until?: string;
+}
+
+export const channelNotificationsV1 = object<ChannelNotificationsV1>({
+  channel_id: int,
+  level: notificationLevel,
+  muted: bool,
+  muted_until: optional(timestamp),
+});
+
+// schema.NotificationMute
+export type NotificationMute = 'off' | '15m' | '1h' | '3h' | '8h' | '24h' | 'indefinite';
+
+export const notificationMute = vocab<NotificationMute>({
+  off: true,
+  '15m': true,
+  '1h': true,
+  '3h': true,
+  '8h': true,
+  '24h': true,
+  indefinite: true,
+});
+
+// schema.PatchChannelNotificationsRequestV1
+export interface PatchChannelNotificationsRequestV1 {
+  level?: NotificationLevel;
+  mute?: NotificationMute;
+}
+
+export const patchChannelNotificationsRequestV1 = object<PatchChannelNotificationsRequestV1>({
+  level: optional(notificationLevel),
+  mute: optional(notificationMute),
+});
+
+// schema.ListChannelNotificationsResponseV1
+export interface ListChannelNotificationsResponseV1 {
+  channels: ChannelNotificationsV1[];
+  limit: number;
+}
+
+export const listChannelNotificationsResponseV1 = object<ListChannelNotificationsResponseV1>({
+  channels: array(channelNotificationsV1),
+  limit: int,
+});
+
 // schema.PrivateCallRole
 export type PrivateCallRole = 'caller' | 'callee';
 
@@ -6908,6 +7080,7 @@ export interface ErrorV0 {
   message: string;
   retry_after_seconds?: number;
   permission?: Permission;
+  current_revision?: number;
 }
 
 export const errorV0 = object<ErrorV0>({
@@ -6915,6 +7088,7 @@ export const errorV0 = object<ErrorV0>({
   message: str,
   retry_after_seconds: optional(int),
   permission: optional(permission),
+  current_revision: optional(int),
 });
 
 // schema.LoginNext

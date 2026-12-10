@@ -7,7 +7,8 @@
 //! (voice sessions, the presence socket); the audio and events of the channel's LiveKit
 //! room; the microphone PipeWire has, or the one `audio.input` names, captured only while a
 //! session that may publish is joined ([`audio`]); the configured keyboard's event device, for the talk, mute and deafen keys and
-//! nothing else ([`keydev`]); and standard input, one command per line, `down`, `up`,
+//! nothing else ([`keydev`]), or on Linux, when that device cannot be opened, the same keys
+//! as XWayland's raw input events on `DISPLAY` (`keys_x11`); and standard input, one command per line, `down`, `up`,
 //! `mute`, `deafen`, `quit`, where the end of input counts as `up`, and then as `quit`
 //! unless a key device is watched. With `talk_mode = "open"` the microphone's own sound
 //! opens the transmit gate instead of the talk key, and `down`, `up` and the talk key do
@@ -100,6 +101,8 @@ pub mod keydev;
 pub mod keys;
 #[cfg(any(windows, test))]
 pub(crate) mod keys_windows;
+#[cfg(target_os = "linux")]
+pub mod keys_x11;
 pub mod lines;
 pub mod livekit;
 pub mod logger;
@@ -319,7 +322,7 @@ pub fn join(
             Some((device, bindings)) => {
                 // With a key device, a client started with no standard input runs on.
                 input::stdin_lines(inputs.clone(), AtEnd::Release);
-                watch_configured_keys(device, bindings, inputs)?;
+                watch_configured_keys(device, bindings, environment.x11_target(), inputs)?;
             }
             None => input::stdin_lines(inputs, AtEnd::Quit),
         }
@@ -404,6 +407,7 @@ pub fn managed(
         );
         host.transmit_ceiling_secs = args.transmit_ceiling_secs;
         host.no_mute_key = args.no_mute_key;
+        host.keys_dir.clone_from(&args.keys_dir);
         host.echo_cancellation_default = args.echo_cancellation_default;
         managed::signals(inputs.clone(), host.watchdog.clone()).map_err(Error::Runtime)?;
         // Windows has no parent to watch (`parent_id` is 0 there, ids are reused): its owner
@@ -569,10 +573,38 @@ pub fn config_set_mute_binding(
     config_cmd::set_mute_binding(environment, device, value)
 }
 
+/// Atomically saves the Linux talk device and binding for desktop (issue #2632).
+///
+/// # Errors
+///
+/// If the save is refused, the settings are unchanged.
+pub fn config_set_talk_binding(
+    environment: &Environment,
+    device: &str,
+    value: &str,
+) -> Result<(), Error> {
+    config_cmd::set_talk_binding(environment, device, value)
+}
+
+/// `conch-voice config adopt-keys`: writes the `[keys]` of the first complete Talk binding
+/// into the configuration directory's `voice.toml`, unless that file is already there
+/// (issue #2632). Prints nothing.
+///
+/// # Errors
+///
+/// What [`config_cmd::adopt_keys`] says; nothing is then written.
+pub fn config_adopt_keys(
+    environment: &Environment,
+    from: &[std::path::PathBuf],
+) -> Result<(), Error> {
+    config_cmd::adopt_keys(environment, from)
+}
+
 // Both commands use the production device rule at the same entry point.
 fn watch_configured_keys(
     device: std::path::PathBuf,
     bindings: conch_voice_control::KeyBindings,
+    x11: Option<keydev::X11Target>,
     inputs: mpsc::UnboundedSender<session::Input>,
 ) -> Result<(), Error> {
     keydev::spawn(
@@ -580,6 +612,7 @@ fn watch_configured_keys(
         bindings,
         DeviceRule::EventDevice,
         KeyTimings::default(),
+        x11,
         inputs,
     )
     .map_err(Error::Runtime)
@@ -616,17 +649,19 @@ pub fn watch_mute_key(environment: &Environment) -> Result<(), Error> {
     else {
         return Ok(());
     };
-    let mut config = cli::read_config(&dir.join("voice.toml"))?;
+    let mut config = config_cmd::read_private_config(&dir)?;
     if config.keys.mute.is_none() {
         return Ok(());
     }
     config.keys.talk = None;
     config.keys.deafen = None;
-    let Some((device, bindings)) = cli::key_device(&config, false)? else {
+    let Some((device, bindings)) =
+        cli::key_device(&config, false).map_err(|_| Error::PrivateConfig)?
+    else {
         return Ok(());
     };
     let (tx, mut rx) = mpsc::unbounded_channel();
-    watch_configured_keys(device, bindings, tx)?;
+    watch_configured_keys(device, bindings, environment.x11_target(), tx)?;
     let mut out = std::io::stdout().lock();
     while let Some(input) = rx.blocking_recv() {
         if let Input::Key(KeyEvent {

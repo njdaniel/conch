@@ -94,13 +94,7 @@ func (s *Server) handleVoiceTransmit(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, voiceReportMaxBytes)
 	report, err := schema.DecodeVoiceTransmitReportV1(r.Body)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
-			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum size")
-			return
-		}
-		// A fixed message: the decoder's own names what the client sent.
-		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be a voice transmit report: a state of started or stopped, and an optional audience")
+		writeVoiceBodyError(w, err, "request body must be a voice transmit report: a state of started or stopped, and an optional audience")
 		return
 	}
 
@@ -114,8 +108,9 @@ func (s *Server) handleVoiceTransmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// The credential the request came in under must have been issued a
-	// session for the channel's current room. Presence is not asked: it lags
-	// a join by up to a second (docs/design/conch-voice.md §6).
+	// session for the channel's current room. Press reports can arrive before
+	// presence has seen the join (docs/design/conch-voice.md §6). A control
+	// update uses its own route and names the observed connection.
 	credID, ok := credentialIDFrom(ctx)
 	if !ok {
 		writeVoiceNoSession(w)
@@ -131,7 +126,6 @@ func (s *Server) handleVoiceTransmit(w http.ResponseWriter, r *http.Request) {
 		writeVoiceNoSession(w)
 		return
 	}
-
 	err = s.voice.reportTransmit(ctx, room, caller.ID, report.State == schema.VoiceTransmitStateStarted)
 	switch {
 	case errors.Is(err, errVoiceReportRoomGone):
@@ -153,6 +147,16 @@ func (s *Server) handleVoiceTransmit(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func writeVoiceBodyError(w http.ResponseWriter, err error, invalid string) {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum size")
+		return
+	}
+	// A fixed message: the decoder's own names what the client sent.
+	writeError(w, http.StatusBadRequest, "invalid_request", invalid)
+}
+
 // errVoiceReportRoomGone is reportTransmit's refusal when the room's state was
 // dropped (the room was rotated) while the report waited for its turn. It is
 // answered 409 voice_no_session.
@@ -165,7 +169,8 @@ var errVoiceReportAbandoned = errors.New("voice: the caller went away before the
 // writeVoiceNoSession is the one answer for a report from a caller who holds
 // no session it could be reporting in: never issued one, issued one under
 // another credential, the room rotated away since, or an audience that has no
-// room. The client does not retry it; it goes back for a session.
+// room. A control update also gets this answer if that connection is absent
+// or has been replaced.
 func writeVoiceNoSession(w http.ResponseWriter) {
 	writeError(w, http.StatusConflict, schema.ErrorCodeVoiceNoSession, "no voice session for this channel under this credential")
 }
@@ -313,7 +318,7 @@ func (p *voicePoller) reportTransmit(ctx context.Context, room store.VoiceRoom, 
 	return nil
 }
 
-// voiceReportLimiter is the bound on transmit reports: a token bucket per
+// voiceReportLimiter bounds voice updates with a token bucket per
 // principal, in memory. It is lost on a restart, which gives every principal a
 // full bucket once; that is one burst, not a way round the bound. The zero
 // value is ready to use.
@@ -332,7 +337,7 @@ type voiceReportLimiter struct {
 const voiceReportCost = time.Second / voiceReportPerSecond
 
 type voiceReportBucket struct {
-	// credit is the time banked, at most voiceReportBurst*voiceReportCost.
+	// credit is the time banked, at most the burst size times the report cost.
 	credit time.Duration
 	// at is when credit was last brought up to date.
 	at time.Time
@@ -350,14 +355,18 @@ type voiceReportBucket struct {
 // refusals went unwritten since that last row. at is the time it read from
 // now, under its own lock, so two calls are never judged out of order.
 func (l *voiceReportLimiter) take(principalID int64, now func() time.Time) (allowed, audit bool, suppressed int, at time.Time) {
+	return l.takeWithBudget(principalID, now, voiceReportBurst, voiceReportCost)
+}
+
+func (l *voiceReportLimiter) takeWithBudget(principalID int64, now func() time.Time, burst int, cost time.Duration) (allowed, audit bool, suppressed int, at time.Time) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	at = now()
-	l.prune(at)
+	full := time.Duration(burst) * cost
+	l.prune(at, full)
 	if l.buckets == nil {
 		l.buckets = make(map[int64]*voiceReportBucket)
 	}
-	const full = voiceReportBurst * voiceReportCost
 	b := l.buckets[principalID]
 	if b == nil {
 		b = &voiceReportBucket{credit: full, at: at}
@@ -368,8 +377,8 @@ func (l *voiceReportLimiter) take(principalID int64, now func() time.Time) (allo
 		b.credit += min(elapsed, full-b.credit)
 		b.at = at
 	}
-	if b.credit >= voiceReportCost {
-		b.credit -= voiceReportCost
+	if b.credit >= cost {
+		b.credit -= cost
 		return true, false, 0, at
 	}
 	if b.refused && at.Sub(b.refusedAt) < voiceReportRefusalWindow {
@@ -384,13 +393,13 @@ func (l *voiceReportLimiter) take(principalID int64, now func() time.Time) (allo
 // prune drops the buckets that hold nothing: full again, and with no refusal
 // window still running. It runs at most once a window, so the map is bounded
 // by the principals who reported in the last two.
-func (l *voiceReportLimiter) prune(now time.Time) {
+func (l *voiceReportLimiter) prune(now time.Time, full time.Duration) {
 	if now.Sub(l.pruned) < voiceReportRefusalWindow {
 		return
 	}
 	l.pruned = now
 	for id, b := range l.buckets {
-		if now.Sub(b.at) >= voiceReportBurst*voiceReportCost && (!b.refused || now.Sub(b.refusedAt) >= voiceReportRefusalWindow) {
+		if now.Sub(b.at) >= full && (!b.refused || now.Sub(b.refusedAt) >= voiceReportRefusalWindow) {
 			delete(l.buckets, id)
 		}
 	}

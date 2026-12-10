@@ -1451,6 +1451,10 @@ export const levelWindow = 512;
 
 class LiveKitAdapter implements Room {
   private readonly room = new LiveKitRoom(roomOptions);
+
+  participantSid(): string | undefined {
+    return this.room.localParticipant.sid || undefined;
+  }
   // Set by close(); every step after an await checks it.
   private closed = false;
   private events: RoomEvents | null = null;

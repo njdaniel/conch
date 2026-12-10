@@ -1,13 +1,15 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { isAbsolute, join } from 'node:path';
 
 import type { Feeds } from '../../main/api/feeds.ts';
 import type { Service } from '../../main/api/service.ts';
 import { DocumentGate } from '../../main/document.ts';
 import { Files, MAX_DOWNLOAD_BYTES, MAX_UPLOAD_BYTES, type FilesDeps } from '../../main/files.ts';
-import type { Send } from '../../main/api/client.ts';
+import { Client, type Send } from '../../main/api/client.ts';
+import { Session } from '../../main/api/session.ts';
 import { Ipc, type ContentsLike, type FrameLike, type InstalledApi, type InvitesApi, type NotificationsApi, type ProfilesApi, type VoiceApi, type SettingsApi } from '../../main/ipc.ts';
 import dmFile from '../../../pkg/schema/testdata/dm-file-v1.json';
+import { AVATAR_MEDIA_TYPE, MAX_AVATAR_UPLOAD_BYTES } from '../../../web/src/schema/generated.ts';
 
 function fixture(realFiles?: Files) {
   const main: FrameLike = { frameToken: 'f', parent: null, detached: false, url: 'conch-app://ui/' };
@@ -20,6 +22,7 @@ function fixture(realFiles?: Files) {
     upload: (...a: unknown[]) => (calls.push(['upload', a]), Promise.resolve({ kind: 'none' })),
     download: (...a: unknown[]) => (calls.push(['download', a]), Promise.resolve({ kind: 'none' })),
     save: (...a: unknown[]) => (calls.push(['save', a]), Promise.resolve('cancelled')),
+    putAvatar: (...a: unknown[]) => (calls.push(['putAvatar', a]), Promise.resolve({ kind: 'none' })),
   } as unknown as Files;
   const input = { recent: false, asked: [] as number[] };
   const logs: string[] = [];
@@ -48,6 +51,127 @@ function fixture(realFiles?: Files) {
 }
 
 const upload = (over: Record<string, unknown> = {}) => ({ channel: 'general', filename: 'a.png', mediaType: 'image/png', data: Buffer.from([1, 2]).toString('base64'), ...over });
+
+describe('the avatar functions', () => {
+  const version = 'a'.repeat(64);
+  const origin = 'https://a.example';
+
+  function withFiles(client: FilesDeps['client'], session = new Session()) {
+    const files = new Files({
+      client,
+      session,
+      chooseSavePath: () => Promise.resolve(null),
+      writeFile: () => Promise.resolve(),
+      downloadsDir: () => process.cwd(),
+      join,
+      isAbsolute,
+      log: () => undefined,
+    });
+    return { ...fixture(files), files };
+  }
+
+  function withClient(fetch: typeof globalThis.fetch) {
+    const session = new Session();
+    session.setOrigin(origin);
+    session.adopt('main-only-bearer');
+    return withFiles(new Client({ fetch, session }), session);
+  }
+
+  it('routes all three operations with main’s bearer and returns only the avatar answers', async () => {
+    const bytes = new Uint8Array([1, 2]);
+    const etag = `"${'b'.repeat(64)}"`;
+    const avatar = { principal_id: 7, sha256: version, media_type: AVATAR_MEDIA_TYPE, width: 256, height: 256, size: 2, created_at: '2026-12-08T06:00:00Z' };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(bytes, { headers: { ETag: etag } }))
+      .mockResolvedValueOnce(Response.json(avatar))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const { ipc, event } = withClient(fetch);
+
+    expect(await ipc.invoke(event, 'avatarBytes', [7, version])).toEqual({ ok: true, value: { kind: 'bytes', data: 'AQI=', etag } });
+    expect(await ipc.invoke(event, 'putAvatar', [7, 'AQI='])).toEqual({ ok: true, value: { kind: 'reply', status: 200, body: avatar } });
+    expect(await ipc.invoke(event, 'deleteAvatar', [7])).toEqual({ ok: true, value: { kind: 'reply', status: 204 } });
+
+    const path = `${origin}/v1/principals/7/avatar`;
+    expect(fetch.mock.calls.map(([url, init]) => [url, init?.method, new Headers(init?.headers).get('Authorization')])).toEqual([
+      [`${path}?v=${version}`, 'GET', 'Bearer main-only-bearer'],
+      [path, 'PUT', 'Bearer main-only-bearer'],
+      [path, 'DELETE', 'Bearer main-only-bearer'],
+    ]);
+    const put = fetch.mock.calls[1]?.[1];
+    expect(put?.body).toEqual(bytes);
+    expect(new Headers(put?.headers).get('Content-Type')).toBe(AVATAR_MEDIA_TYPE);
+    expect(fetch.mock.calls[2]?.[1]?.body).toBeUndefined();
+  });
+
+  it('accepts a body at the avatar cap and refuses one byte more', async () => {
+    const { ipc, event, calls } = fixture();
+    const atCap = Buffer.alloc(MAX_AVATAR_UPLOAD_BYTES).toString('base64');
+    const overCap = Buffer.alloc(MAX_AVATAR_UPLOAD_BYTES + 1).toString('base64');
+    expect((await ipc.invoke(event, 'putAvatar', [7, atCap])).ok).toBe(true);
+    expect(await ipc.invoke(event, 'putAvatar', [7, overCap])).toEqual({ ok: false, kind: 'refused' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[1][1]).toHaveLength(MAX_AVATAR_UPLOAD_BYTES);
+  });
+
+  it('refuses an oversized avatar upload in Files before sending a request', async () => {
+    const send = vi.fn<FilesDeps['client']['send']>();
+    const { files } = withFiles({ send });
+    expect(await files.putAvatar(7, new Uint8Array(MAX_AVATAR_UPLOAD_BYTES + 1))).toEqual({ kind: 'none', reason: 'oversize' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('refuses an empty avatar upload at the IPC boundary before sending a request', async () => {
+    const send = vi.fn<FilesDeps['client']['send']>();
+    const { ipc, event } = withFiles({ send });
+    expect(await ipc.invoke(event, 'putAvatar', [7, ''])).toEqual({ ok: false, kind: 'refused' });
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it('uses the avatar byte cap and the attachment download timeout for an avatar', async () => {
+    const send = vi.fn<FilesDeps['client']['send']>().mockResolvedValue({ kind: 'none', reason: 'oversize' });
+    const { ipc, event } = withFiles({ send });
+    const oversized = { ok: true, value: { kind: 'none', reason: 'oversize' } };
+    expect(await ipc.invoke(event, 'avatarBytes', [7, version])).toEqual(oversized);
+    expect(await ipc.invoke(event, 'downloadFile', [7])).toEqual(oversized);
+    const [avatarRequest, fileRequest] = send.mock.calls.map(([request]) => request);
+    expect(avatarRequest).toMatchObject({ download: { maxBytes: MAX_AVATAR_UPLOAD_BYTES }, timeoutMs: 120_000 });
+    expect(fileRequest?.download).toEqual({ maxBytes: MAX_DOWNLOAD_BYTES });
+    expect(avatarRequest?.timeoutMs).toBe(fileRequest?.timeoutMs);
+  });
+
+  it('refuses an oversized avatar response, even without Content-Length', async () => {
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(MAX_AVATAR_UPLOAD_BYTES + 1));
+        controller.close();
+      },
+    });
+    const { ipc, event } = withClient(() => Promise.resolve(new Response(stream)));
+    expect(await ipc.invoke(event, 'avatarBytes', [7, version])).toEqual({ ok: true, value: { kind: 'none', reason: 'oversize' } });
+  });
+
+  it.each([
+    ['weak', `W/"${'b'.repeat(64)}"`],
+    ['uppercase', `"${'B'.repeat(64)}"`],
+  ])('drops a %s ETag from an avatar download', async (_kind, etag) => {
+    const { ipc, event } = withClient(() => Promise.resolve(new Response(new Uint8Array([1, 2]), { headers: { ETag: etag } })));
+    expect(await ipc.invoke(event, 'avatarBytes', [7, version])).toEqual({ ok: true, value: { kind: 'bytes', data: 'AQI=' } });
+  });
+
+  it('refuses malformed avatar arguments and keeps dedicated and unknown operations out of the generic bridge', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>();
+    const { ipc, event } = withClient(fetch);
+    const refused = { ok: false, kind: 'refused' };
+    expect(await ipc.invoke(event, 'avatarBytes', [7, `${version}&extra=1`])).toEqual(refused);
+    expect(await ipc.invoke(event, 'putAvatar', [7, 'bad%'])).toEqual(refused);
+    expect(await ipc.invoke(event, 'deleteAvatar', ['7'])).toEqual(refused);
+    expect(await ipc.invoke(event, 'avatarUpload', [7, 'AQI='])).toEqual(refused);
+    for (const operation of ['avatarBytes', 'putAvatar', 'deleteAvatar', 'avatarUpload']) {
+      expect(await ipc.invoke(event, 'request', [{ operation, params: { id: 7 } }])).toEqual(refused);
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});
 
 describe('the attachment functions', () => {
   it('validates and sends DM attachment requests through the same capped byte transport', async () => {

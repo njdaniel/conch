@@ -80,6 +80,8 @@ import { EndpointError, listenPipe, listenUnix, type AttachFailure, type Endpoin
 import { validProfileId } from '../vault/files.ts';
 import {
   OWNER_VERSIONS,
+  OWNER_VERSIONS_PRESENCE,
+  OWNER_VERSIONS_SHARE_AUDIO,
   SCHEMA_V2,
   SCHEMA_V3,
   LineSplitter,
@@ -106,6 +108,7 @@ export interface HelperView {
   readonly version: 1 | 2 | 3 | 4 | 5;
   readonly helperVersion: string;
   readonly phase: VoiceControlPhase;
+  readonly participantSid?: string;
   readonly reason?: VoiceControlReason;
   readonly retryInMs?: number;
   readonly capture: VoiceControlCapture;
@@ -206,10 +209,9 @@ export interface SupervisorDeps {
   readonly endpoint?: EndpointDeps;
   readonly find?: FindDeps;
   readonly timings?: Partial<Timings>;
-  // The versions offered to the helper, best first. Absent: OWNER_VERSIONS,
-  // which has no v3, so with the Linux share-sound switch off (issue #1854) the
-  // app negotiates what it always did.
-  readonly versions?: readonly Version[];
+  // Main's Linux share-sound switch (issue #1854). With it off the owner
+  // omits v3 and uses v5 on supported platforms for the participant SID.
+  readonly shareAudio?: boolean;
 }
 
 export type CommandResult = { readonly ok: true } | { readonly ok: false; readonly error: VoiceControlErrorCode | 'not-running' | 'busy' | 'unsupported' | 'lost' };
@@ -257,6 +259,8 @@ class Run {
   // Set once: what became of this run, for the state after the reap.
   outcome: VoiceState | null = null;
   stopped: Promise<void> | null = null;
+  // Whether the helper's one line about its key source was logged (#2657).
+  keySourceLogged = false;
   readonly reaped: Promise<void>;
   markReaped: () => void = () => undefined;
   helloSeen: (hello: VoiceControlHelloV1) => void = () => undefined;
@@ -275,13 +279,14 @@ class Run {
   }
 }
 
-function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string, version: Version | null, selection?: ShareAudioSelection): HelperView {
+function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlStateV3, helperVersion: string, version: Version | null, selection?: ShareAudioSelection, participantSid?: string): HelperView {
   const v3 = state.schema === SCHEMA_V3 ? state : null;
   const v2 = v3 ?? (state.schema === SCHEMA_V2 ? state : null);
   return {
     version: version === SCHEMA_V5 ? 5 : version === SCHEMA_V4 ? 4 : v3 !== null ? 3 : v2 === null ? 1 : 2,
     helperVersion,
     phase: state.phase,
+    ...(participantSid === undefined ? {} : { participantSid }),
     ...(state.reason === undefined ? {} : { reason: state.reason }),
     ...(state.retry_in_ms === undefined ? {} : { retryInMs: state.retry_in_ms }),
     capture: state.capture,
@@ -309,6 +314,11 @@ function viewOf(state: VoiceControlStateV1 | VoiceControlStateV2 | VoiceControlS
         }),
   };
 }
+
+// The helper's line about its key source (voice/conch-voice/src/keydev.rs,
+// choose): the source, and why in parentheses.
+const KEY_SOURCE_PREFIX = 'conch-voice: warn: ';
+const KEY_SOURCE_LINE = /^conch-voice: warn: keys: source: (?:evdev|xwayland|neither) \([\x20-\x7e]{1,300}\)$/u;
 
 // printable keeps a stderr line showable: printable ASCII, bounded, with
 // every secret replaced.
@@ -426,11 +436,13 @@ export class Supervisor {
   private readonly listeners = new Set<(s: VoiceState) => void>();
   private readonly timings: Timings;
   private readonly platform: NodeJS.Platform;
+  private readonly shareAudio: boolean;
   private starting = false;
 
   constructor(private readonly deps: SupervisorDeps) {
     this.timings = { ...CONTRACT_TIMINGS, ...deps.timings };
     this.platform = deps.platform ?? process.platform;
+    this.shareAudio = this.platform === 'linux' && deps.shareAudio === true;
   }
 
   get state(): VoiceState {
@@ -592,7 +604,9 @@ export class Supervisor {
     }
     if (typeof got === 'string') return run.ownerStopped ? (run.outcome ?? this.stateValue) : this.settle(run);
     run.hello = got;
-    const version = negotiate(got, req.call === undefined ? this.deps.versions ?? OWNER_VERSIONS : [SCHEMA_V4]);
+    const nativeMic = this.platform === 'linux' || this.platform === 'win32' || this.platform === 'darwin';
+    const channelVersions = this.shareAudio ? OWNER_VERSIONS_SHARE_AUDIO : nativeMic ? OWNER_VERSIONS_PRESENCE : OWNER_VERSIONS;
+    const version = negotiate(got, req.call === undefined ? channelVersions : [SCHEMA_V4]);
     if (version === null) {
       // Nothing is written: the helper, never started, exits on the end of
       // its standard input having opened nothing.
@@ -706,6 +720,7 @@ export class Supervisor {
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => {
       run.stderr.push(chunk);
+      this.logKeySource(run);
       // The helper's status line and its event travel apart: when the words
       // for a reason already shown arrive after it, show them then.
       const v = run.view;
@@ -750,6 +765,19 @@ export class Supervisor {
     // Whatever was waiting for the hello waits no longer.
     run.broken('exited');
     run.markReaped();
+  }
+
+  // logKeySource writes the helper's one line about where it reads the talk
+  // key from (evdev, xwayland or neither, and why; #2657) to the local log at
+  // once, whatever becomes of the run: a push-to-talk that does nothing is not
+  // a failure the stderr tail would otherwise be logged for. The line is
+  // already redacted and printable, and names no key, path or display.
+  private logKeySource(run: Run): void {
+    if (run.keySourceLogged) return;
+    const line = run.stderr.lines.find((l) => KEY_SOURCE_LINE.test(l));
+    if (line === undefined) return;
+    run.keySourceLogged = true;
+    this.log(`voice: helper ${String(run.generation)} ${line.slice(KEY_SOURCE_PREFIX.length)}`);
   }
 
   // logStderr writes the helper's redacted stderr tail to the local log when it
@@ -808,7 +836,8 @@ export class Supervisor {
         return;
       case 'state': {
         const previous = run.view;
-        run.view = viewOf(ev.state, run.hello?.helper_version ?? '', run.version, 'selection' in ev ? ev.selection : undefined);
+        run.view = viewOf(ev.state, run.hello?.helper_version ?? '', run.version,
+          'selection' in ev ? ev.selection : undefined, 'participantSid' in ev ? ev.participantSid : undefined);
         // Log only checked protocol vocabulary. Raw input, device names and
         // helper stderr are unnecessary to distinguish a removal from a stall.
         const { ptt, pttProblem, talkMode } = run.view;
@@ -896,15 +925,18 @@ export class Supervisor {
   }
 
   // setShareAudio and setShareAudioMute are v3's and later (issue #1854): in a
-  // v1 or v2 session they are unsupported and nothing is written. Only main's
-  // share sound calls them, after a recorded consent of the target's scope.
+  // v1 or v2 session, or with Linux share sound off, they are unsupported and
+  // nothing is written. Only main's share sound calls them, after a recorded
+  // consent of the target's scope.
   // The target is main's (issue #2557); a v3 or v4 session carries only
   // everything but the call, and an application target is unsupported there.
   setShareAudio(want: { readonly capturing: false } | { readonly capturing: true; readonly applicationName: string; readonly target: ShareTarget }): Promise<CommandResult> {
+    if (!this.shareAudio) return Promise.resolve({ ok: false, error: 'unsupported' });
     return this.send(want.capturing ? { kind: 'set_share_audio', capturing: true, applicationName: want.applicationName, target: want.target } : { kind: 'set_share_audio', capturing: false });
   }
 
   setShareAudioMute(muted: boolean): Promise<CommandResult> {
+    if (!this.shareAudio) return Promise.resolve({ ok: false, error: 'unsupported' });
     return this.send({ kind: 'set_share_audio_mute', muted });
   }
 

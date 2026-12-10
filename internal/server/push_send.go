@@ -13,9 +13,9 @@ import (
 // The Web Push sender's wiring (issue #1715; docs/design/mobile-notifications.md
 // §5.6, §6.2). A committed message goes to two places: the events hub, which
 // tells the sockets that are open, and the push sender, which tells the phones
-// whose sign-ins asked to hear about it. messageCommitted is the one place both
-// happen, so a new way to post cannot reach one and miss the other
-// (TestNewMessagesReachPushThroughOneHelper).
+// whose sign-ins asked to hear about it. messageCommitted and
+// dmMessageCommitted tie those side effects to a new post in each context
+// (TestNewMessagesReachPushThroughOneHelper). Both use the same wake queue.
 //
 // The post's part in push is one non-blocking send to a bounded channel
 // (push.Sender.Enqueue). Whom to wake, the limits, the encryption and the
@@ -29,8 +29,19 @@ import (
 // enqueue never blocks.
 func (s *Server) messageCommitted(channelID, messageID, authorID int64) {
 	s.events.notifyMessage(channelID, messageID, authorID)
+	s.enqueueMessageWake(push.Post{ChannelID: channelID, MessageID: messageID, AuthorID: authorID})
+}
+
+// dmMessageCommitted is called for a newly committed DM, including one
+// whose HTTP client has disconnected. A nonce replay is not a new post.
+func (s *Server) dmMessageCommitted(ctx context.Context, msg store.DMMessage) {
+	s.enqueueMessageWake(push.Post{ConversationID: msg.ConversationID, MessageID: msg.ID, AuthorID: msg.AuthorID})
+	s.publishDMMessage(ctx, msg)
+}
+
+func (s *Server) enqueueMessageWake(post push.Post) {
 	if s.pushSender != nil {
-		s.pushSender.Enqueue(push.Post{ChannelID: channelID, MessageID: messageID, AuthorID: authorID})
+		s.pushSender.Enqueue(post)
 	}
 }
 
@@ -39,7 +50,13 @@ func (s *Server) messageCommitted(channelID, messageID, authorID int64) {
 type pushSource struct{ st *store.Store }
 
 func (p pushSource) Targets(ctx context.Context, post push.Post, now time.Time) ([]push.Target, error) {
-	found, err := p.st.PushTargets(ctx, post.ChannelID, post.MessageID, now)
+	var found []store.PushWakeTarget
+	var err error
+	if post.ConversationID != 0 {
+		found, err = p.st.DMPushTargets(ctx, post.ConversationID, post.MessageID, now)
+	} else {
+		found, err = p.st.PushTargets(ctx, post.ChannelID, post.MessageID, now)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -226,6 +226,12 @@ var TSTypes = []TSType{
 	// The open approvals, which the conversation reads to draw an AI
 	// administrator's request as a card (issue #1334).
 	{Value: ListApprovalsResponseV1{}, Family: "list-approvals-response-v1"},
+	// One approval by id with its resolution once terminal, which the
+	// conversation reads to draw a decided card from the server's record
+	// (issue #2688). No wire change: the Go types and fixtures already exist.
+	{Value: Decision{}, Family: "approval-decision-v1"},
+	{Value: ApprovalResolutionV1{}, Family: "approval-resolution-v1"},
+	{Value: GetApprovalResponseV1{}, Family: "get-approval-response-v1"},
 
 	// Files (issue #23): the metadata the upload and metadata routes answer,
 	// and the payload a message attaches them with (issue #762).
@@ -283,6 +289,7 @@ var TSTypes = []TSType{
 	{Value: VoicePresenceRoomV3{}},
 	{Value: VoicePresenceV3{}, Family: "voice-presence-v3", Schema: VoicePresenceSchemaV3},
 	{Value: VoiceTransmitReportV1{}, Family: "voice-transmit-report-v1"},
+	{Value: VoicePresenceStateV1{}, Family: "voice-presence-state-v1"},
 	// Companion and viewer participants (issue #933).
 	{Value: VoiceCompanionRequestV1{}, Family: "voice-companion-request-v1"},
 	{Value: VoiceCompanionResponseV1{}, Family: "voice-companion-response-v1"},
@@ -554,6 +561,10 @@ var TSTypes = []TSType{
 	{Value: PermissionChangeV1{}},
 	{Value: PutPermissionsRequestV1{}, Family: "put-permissions-request-v1"},
 	{Value: PermissionsChangedV1{}, Family: "permissions-changed-v1", Schema: PermissionsChangedSchemaV1},
+	// The owner's one-time setup choice (Permissions V2 B1, design §4.1);
+	// the answer is PermissionsResponseV1, whose setup_choice says whether
+	// to ask.
+	{Value: PermissionsSetupRequestV1{}, Family: "permissions-setup-request-v1"},
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md
 	// §6.1): the entry read's answer, the previewed member's standing and
@@ -669,6 +680,13 @@ var TSTypes = []TSType{
 	{Value: BlockV1{}, Family: "block-v1"},
 	{Value: ListBlocksResponseV1{}, Family: "list-blocks-response-v1"},
 	{Value: BlocksChangedV1{}, Family: "blocks-changed-v1", Schema: BlocksChangedSchemaV1},
+	// Channel notification settings (issue #1831): a level per channel and
+	// a mute that ends on its own, beside the preferences and never in them.
+	// The rule (ChannelNotificationAlerts) is not a type: the web client's
+	// own is checked against testdata/rules/notification-levels.json.
+	{Value: ChannelNotificationsV1{}, Family: "channel-notifications-v1"},
+	{Value: PatchChannelNotificationsRequestV1{}, Family: "patch-channel-notifications-request-v1"},
+	{Value: ListChannelNotificationsResponseV1{}, Family: "list-channel-notifications-response-v1"},
 
 	// Private calls (issue #2029, DRAFT pending ADR-017): the attempt, the
 	// invite and action bodies, the answers, the stream's frames and
@@ -783,6 +801,9 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	"PermissionPreset":   TSTolerant,
 	"PermissionsWarning": TSTolerant,
 	"IssuedKind":         TSTolerant,
+	// The setup choice (permission.go, Permissions V2 B1): a later way a
+	// server began, which the page shows by name; it asks only on pending.
+	"SetupChoice": TSTolerant,
 	// Account notices (account_notice.go): a later kind of notice.
 	"AccountNoticeKind": TSTolerant,
 	// Joining and the community model (guest.go, invite_v2.go, ADR-013):
@@ -922,7 +943,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// PushConfigV1, so that a later server offering a new one (the relay,
 	// #1716) costs an older client only that one entry, not the whole
 	// config.
-	"NotificationPolicy":        TSStrict,
+	"NotificationPolicy": TSStrict,
+	// Channel notification settings (issue #1831). Strict: the client
+	// writes both itself.
+	"NotificationLevel":         TSStrict,
+	"NotificationMute":          TSStrict,
 	"PushPlatform":              TSStrict,
 	"PushProvider":              TSTolerant,
 	"PushRegistrationEndReason": TSStrict,

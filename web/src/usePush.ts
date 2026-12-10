@@ -192,15 +192,15 @@ export function usePush({
         if (want.key !== now.key) known.current = false;
         // The first send of a load: a read is on another budget than a write,
         // so when the server's copy already agrees nothing is written.
-        if (!known.current) {
+        const server = await api.serverNotificationPreferences();
+        if (live.current.account !== now.account || !live.current.signedIn || isGone()) return;
+        if (!known.current && server.ok && shape(server.value.policy, new Set(server.value.muted)).key === want.key) {
           known.current = true;
-          const server = await api.serverNotificationPreferences();
-          if (server.ok && shape(server.value.policy, new Set(server.value.muted)).key === want.key) {
-            sent.current = want.key;
-            continue;
-          }
+          sent.current = want.key;
+          continue;
         }
-        const result = await api.mirrorNotificationPreferences(want.policy, want.muted);
+        const result = server.ok ? await api.mirrorNotificationPreferences(want.policy, want.muted, server.value) : server;
+        known.current = server.ok;
         if (result.ok) {
           sent.current = want.key;
           continue;

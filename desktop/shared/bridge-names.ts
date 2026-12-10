@@ -47,6 +47,9 @@ export const BRIDGE_FUNCTIONS = [
   'uploadFile',
   'downloadFile',
   'saveFile',
+  'avatarBytes',
+  'putAvatar',
+  'deleteAvatar',
 ] as const satisfies readonly (keyof ConchDesktopBridge)[];
 
 // Desktop notifications (issue #1590): fixed requests, plus the synchronous

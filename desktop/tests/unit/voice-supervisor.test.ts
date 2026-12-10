@@ -457,6 +457,18 @@ describe('a failure says why (issue #1850)', () => {
     expect(JSON.stringify(logs)).not.toContain(FAKE_TOKEN);
   });
 
+  it('the helper\'s key source line is logged at once, even for a run that ends well (#2657)', async () => {
+    const source = 'conch-voice: warn: keys: source: xwayland (the key device: cannot open it: Permission denied (os error 13))';
+    s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6, stderrLines: ['chatter', source, source] });
+    const v = supervisor();
+    await v.start(request);
+    await until(() => logs.some((l) => l.line.includes('keys: source:')), 5000, 'the key source line');
+    await v.stop();
+    const logged = logs.map((l) => l.line).filter((l) => l.includes('keys: source:'));
+    expect(logged).toEqual(['voice: helper 1 keys: source: xwayland (the key device: cannot open it: Permission denied (os error 13))']);
+    expect(logs.some((l) => l.line.includes('chatter'))).toBe(false);
+  });
+
   it('a helper that was asked to stop logs no stderr tail', async () => {
     s.helper({ transcript: fixture('voice-control-v2/transcript-negotiation-v2-owner.json'), stopAt: 6, stderrLines: ['chatter'] });
     const v = supervisor();

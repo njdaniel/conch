@@ -57,3 +57,9 @@ winit
 # pinned =1.1.6 with only the process feature. Nick's sign-off on #1738, 2026-11-19;
 # 1.1.6 rather than the locked 1.1.5 for RUSTSEC-2026-0486 (xattr functions; not used here).
 rustix
+# An X11 client in pure Rust (its own connection, no libxcb, no `allow-unsafe-code`), with
+# the XInput feature only: the XWayland key source of push-to-talk on Linux, raw key and
+# button events on the root window (issue #2657). MIT OR Apache-2.0, a
+# `cfg(target_os = "linux")` dependency of conch-voice, pinned `=0.14.0` with
+# `default-features = false`. Approved by Nick in session 2026-12-08 (#2657).
+x11rb

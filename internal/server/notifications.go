@@ -1,10 +1,18 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"errors"
+	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 
 	"github.com/njdaniel/conch/internal/server/store"
 	"github.com/njdaniel/conch/pkg/schema"
@@ -19,12 +27,13 @@ import (
 //	GET /v1/notifications/preferences
 //	PUT /v1/notifications/preferences
 //	GET /v1/notifications/pending?after=<message id>
+//	GET /v2/notifications/pending?after=<opaque cursor>
 //
 // The preferences are the calling credential's own: no id is in the path, so
 // no caller can name another's. The feed reads messages only through
-// store.ListPendingNotifications, which embeds the visibility predicate and
-// the reader's live membership in its one statement; this file reads no
-// message row (TestMessageReadsStayInTheVisibilityFunction holds it to
+// the store's pending-feed methods, which apply the visibility predicate and
+// the reader's live membership, and for DMs check credential provenance.
+// This file reads no message row (TestMessageReadsStayInTheVisibilityFunction holds it to
 // that), and so a member learns nothing of what is said where they are not.
 //
 // The routes are for people with a full credential: an agent is refused with
@@ -138,12 +147,7 @@ func (s *Server) handleListPendingNotifications(w http.ResponseWriter, r *http.R
 	if !s.takeNotificationReadToken(w, credentialID) {
 		return
 	}
-	// This credential has just read its feed: its registrations are not
-	// stale (design §5.8). The update is best effort: a failure is logged,
-	// with no target in it, and the feed is answered all the same.
-	if err := s.store.TouchPushFetch(ctx, credentialID, s.now()); err != nil {
-		slog.WarnContext(ctx, "notifications: could not record the fetch", "credential", credentialID, "error", err)
-	}
+	s.touchPendingFetch(r, credentialID)
 	// The reader is built here, in the call, as the guard test requires.
 	page, err := s.store.ListPendingNotifications(ctx, readerFor(r, apiV2), credentialID, after)
 	if err != nil {
@@ -152,6 +156,104 @@ func (s *Server) handleListPendingNotifications(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeJSON(w, http.StatusOK, page)
+}
+
+// handleListPendingNotificationsV2 shares the v1 feed's rate limit and
+// registration freshness. It gives DMs their own context and cursor position.
+func (s *Server) handleListPendingNotificationsV2(w http.ResponseWriter, r *http.Request) {
+	_, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	values := query["after"]
+	var cursor string
+	if len(values) == 1 {
+		cursor = values[0]
+	}
+	after, valid := s.parsePendingCursor(credentialID, cursor)
+	if err != nil || len(query) > 1 || len(values) > 1 || (len(query) == 1 && len(values) == 0) || !valid {
+		writeError(w, http.StatusBadRequest, "invalid_request", "after must be a pending-notification cursor")
+		return
+	}
+	if !s.takeNotificationReadToken(w, credentialID) {
+		return
+	}
+	page, position, err := s.store.ListPendingNotificationsV2(r.Context(), readerFor(r, apiV2), credentialID, after, s.now())
+	if errors.Is(err, store.ErrCredentialNotFound) {
+		writeUnauthenticated(w)
+		return
+	}
+	if err != nil {
+		slog.ErrorContext(r.Context(), "notifications: pending feed failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	s.touchPendingFetch(r, credentialID)
+	page.Cursor = cursor
+	if position != after {
+		page.Cursor = s.pendingCursor(credentialID, position)
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, page)
+}
+
+func (s *Server) touchPendingFetch(r *http.Request, credentialID int64) {
+	ctx := r.Context()
+	// This credential has just read its feed: its registrations are not
+	// stale (design §5.8). The update is best effort: a failure is logged,
+	// with no target in it, and the feed is answered all the same.
+	if err := s.store.TouchPushFetch(ctx, credentialID, s.now()); err != nil {
+		slog.WarnContext(ctx, "notifications: could not record the fetch", "credential", credentialID, "error", err)
+	}
+}
+
+// newPendingCursorKey generates a process-local key for notification cursors.
+func newPendingCursorKey() []byte {
+	key := make([]byte, sha256.Size)
+	if _, err := rand.Read(key); err != nil {
+		panic(fmt.Sprintf("notifications: cursor key: %v", err))
+	}
+	return key
+}
+
+// The cursor key signs positions for a single credential. Like a cursor
+// from another sign-in, one issued before a server restart is refused and
+// the client can start a fresh walk.
+func (s *Server) pendingCursorMAC(credentialID int64, position []byte) []byte {
+	mac := hmac.New(sha256.New, s.pendingCursorKey)
+	mac.Write([]byte("pending-notifications-v2\x00"))
+	mac.Write(append(strconv.AppendInt(nil, credentialID, 10), ':'))
+	mac.Write(position)
+	return mac.Sum(nil)
+}
+
+func (s *Server) pendingCursor(credentialID int64, position store.PendingNotificationPosition) string {
+	raw := []byte(strconv.FormatInt(position.At, 10) + ":" + strconv.FormatInt(position.ConversationID, 10) + ":" + strconv.FormatInt(position.MessageID, 10))
+	return base64.RawURLEncoding.EncodeToString(append(raw, s.pendingCursorMAC(credentialID, raw)...))
+}
+
+func (s *Server) parsePendingCursor(credentialID int64, cursor string) (store.PendingNotificationPosition, bool) {
+	if cursor == "" {
+		return store.PendingNotificationPosition{At: math.MinInt64}, true
+	}
+	if !schemaCursorOK(cursor) {
+		return store.PendingNotificationPosition{}, false
+	}
+	raw, err := base64.RawURLEncoding.Strict().DecodeString(cursor)
+	end := len(raw) - sha256.Size
+	if err != nil || end <= 0 || !hmac.Equal(raw[end:], s.pendingCursorMAC(credentialID, raw[:end])) {
+		return store.PendingNotificationPosition{}, false
+	}
+	parts := strings.Split(string(raw[:end]), ":")
+	if len(parts) != 3 {
+		return store.PendingNotificationPosition{}, false
+	}
+	at, errAt := strconv.ParseInt(parts[0], 10, 64)
+	conversation, errConversation := strconv.ParseInt(parts[1], 10, 64)
+	message, errMessage := strconv.ParseInt(parts[2], 10, 64)
+	return store.PendingNotificationPosition{At: at, ConversationID: conversation, MessageID: message},
+		errAt == nil && errConversation == nil && errMessage == nil
 }
 
 // pendingAfter reads the feed's one parameter: after, optional, a
@@ -177,4 +279,158 @@ func pendingAfter(r *http.Request) (int64, error) {
 	default:
 		return 0, errors.New("after must be given once")
 	}
+}
+
+// Channel notification settings (issue #1831; pkg/schema
+// notification_channel.go): a level per channel and a mute that ends on its
+// own, for the calling credential, on routes of their own so that PUT
+// /v1/notifications/preferences keeps its replace rule and a client that
+// knows only that route never erases them.
+//
+//	GET    /v1/notifications/channels
+//	GET    /v1/notifications/channels/{channel_id}
+//	PATCH  /v1/notifications/channels/{channel_id}
+//	DELETE /v1/notifications/channels/{channel_id}
+//
+// The caller rule is notificationCaller's. A channel the caller is not a
+// member of now, and one that does not exist, are the same channel_not_found
+// for GET and PATCH (writeChannelNotFound), so the routes tell nothing about
+// a channel the caller cannot read. DELETE is 204 for any channel id: it can
+// only return the caller's own settings to the defaults, and its answer does
+// not depend on the channel. Reads spend the notification read bucket;
+// writes the channel settings' own (notification_limits.go).
+
+// notificationChannel resolves the path's channel_id to a channel the caller
+// is a member of now, or writes the response and reports false: 400 for an id
+// that is not a positive integer, the uniform channel_not_found for an
+// unknown channel or one the caller is not in, 500 for a store failure.
+func (s *Server) notificationChannel(w http.ResponseWriter, r *http.Request, caller store.Principal) (int64, bool) {
+	ctx := r.Context()
+	channelID, ok := pathID(w, r, "channel_id", "channel")
+	if !ok {
+		return 0, false
+	}
+	// One lookup answers an unknown channel and one the caller is not in (or
+	// is banned from) alike, so neither the answer nor its timing tells them
+	// apart.
+	member, err := s.store.IsChannelMember(ctx, channelID, caller.ID)
+	if err != nil {
+		slog.ErrorContext(ctx, "notifications: check membership failed", "error", err)
+		writeInternalError(w)
+		return 0, false
+	}
+	if !member {
+		writeChannelNotFound(w)
+		return 0, false
+	}
+	return channelID, true
+}
+
+// handleListChannelNotifications serves GET /v1/notifications/channels: the
+// settings of the caller's credential that are not the defaults now, for the
+// channels the caller is a member of now.
+func (s *Server) handleListChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok || !s.takeNotificationReadToken(w, credentialID) {
+		return
+	}
+	channels, err := s.store.ListChannelNotifications(r.Context(), credentialID, caller.ID, s.now())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "notifications: list channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, schema.ListChannelNotificationsResponseV1{Channels: channels, Limit: schema.MaxChannelNotificationSettings})
+}
+
+// handleGetChannelNotifications serves GET
+// /v1/notifications/channels/{channel_id}: the caller's credential's settings
+// for a channel the caller is in, the defaults when it has none.
+func (s *Server) handleGetChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	channelID, ok := s.notificationChannel(w, r, caller)
+	if !ok || !s.takeNotificationReadToken(w, credentialID) {
+		return
+	}
+	got, err := s.store.GetChannelNotifications(r.Context(), credentialID, channelID, s.now())
+	if err != nil {
+		slog.ErrorContext(r.Context(), "notifications: read channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, got)
+}
+
+// handlePatchChannelNotifications serves PATCH
+// /v1/notifications/channels/{channel_id}: the fields sent change, the rest
+// are kept, and a mute's length runs from the server's clock now. The answer
+// is the settings as stored. A body that is not valid is 400 with nothing
+// stored, and does not repeat the value refused.
+func (s *Server) handlePatchChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	channelID, ok := s.notificationChannel(w, r, caller)
+	if !ok {
+		return
+	}
+	var req schema.PatchChannelNotificationsRequestV1
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum size")
+			return
+		}
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body must be valid JSON")
+		return
+	}
+	if err := req.Validate(); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	if !s.takeChannelSettingsWriteToken(w, caller.ID) {
+		return
+	}
+	got, err := s.store.PatchChannelNotifications(ctx, credentialID, channelID, req, s.now())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		// The credential was revoked between authentication and the write.
+		writeUnauthenticated(w)
+		return
+	case errors.Is(err, store.ErrChannelNotificationsLimit):
+		writeError(w, http.StatusConflict, schema.ErrorCodeChannelNotificationsLimitReached,
+			"this sign-in already holds notification settings for 1000 channels; clear some first")
+		return
+	case err != nil:
+		slog.ErrorContext(ctx, "notifications: write channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, got)
+}
+
+// handleDeleteChannelNotifications serves DELETE
+// /v1/notifications/channels/{channel_id}: the caller's credential's settings
+// for that channel return to the defaults. 204 whether or not there were any,
+// and for a channel the caller cannot read: the answer tells nothing.
+func (s *Server) handleDeleteChannelNotifications(w http.ResponseWriter, r *http.Request) {
+	caller, credentialID, ok := notificationCaller(w, r)
+	if !ok {
+		return
+	}
+	channelID, ok := pathID(w, r, "channel_id", "channel")
+	if !ok || !s.takeChannelSettingsWriteToken(w, caller.ID) {
+		return
+	}
+	if err := s.store.DeleteChannelNotifications(r.Context(), credentialID, channelID); err != nil {
+		slog.ErrorContext(r.Context(), "notifications: clear channel settings failed", "credential", credentialID, "error", err)
+		writeInternalError(w)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

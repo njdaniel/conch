@@ -24,9 +24,12 @@ serde_json = "1.0.151"
 thiserror = "2.0.21"
 tokio = { version = "1.53", default-features = false, features = ["macros", "rt-multi-thread", "signal", "sync", "time"] }
 
-# Own uid for Unix socket ownership checks (issue #1738, design §3.4).
+# Own uid for Unix socket and keys file ownership checks, and unfollowed keys file opens.
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "=1.1.6", default-features = false, features = ["process"] }
+# `net` and `system` (Linux's XWayland key source, #2657): a Unix connect that cannot block,
+# and the host name an authority entry is matched on. x11rb already turns both on, so
+# Cargo.lock gains nothing.
+rustix = { version = "=1.1.6", default-features = false, features = ["fs", "net", "process", "std", "system"] }
 
 # Linux only (issue #930): `dmn-audio` is PipeWire, and `pipewire-sys` does not build elsewhere.
 # Moved here from `[dependencies]`; not a new dependency.
@@ -34,6 +37,12 @@ rustix = { version = "=1.1.6", default-features = false, features = ["process"] 
 # The PipeWire microphone and speakers (ADR-006 as amended, issue #184). Its own public
 # repository, by commit; the source is allowed by exact URL in deny.toml.
 dmn-audio = { git = "https://github.com/njdaniel/dmn-audio", rev = "bbb1ec700b4fcd0714d4330a756ad05acf497745" }
+# Linux only (issue #2657): the XWayland key source. An X11 client in pure Rust, its own
+# connection over the X socket (no libxcb, no `allow-unsafe-code`, which the crate then
+# forbids), with only the XInput extension, for the raw key and button events of the root
+# window. MIT OR Apache-2.0, pinned exactly; it brings `x11rb-protocol` and `gethostname`, and
+# `rustix`, already here. Nick approved it in session, 2026-12-08.
+x11rb = { version = "=0.14.0", default-features = false, features = ["xinput"] }
 
 # Windows only (issue #938): the named-pipe client the events endpoint opens, tokio's `net`
 # feature. A feature of a crate already here (the dev-dependency below has it), so Cargo.lock
@@ -59,6 +68,12 @@ winit = { version = "=0.30.13", default-features = false }
 tokio = { version = "1.53", default-features = false, features = ["io-util", "net"] }
 # Without its default feature, as the rest of the tree has it.
 tempfile = { version = "3.27", default-features = false }
+
+# Linux only (issue #2657): the XWayland key source's integration test injects key presses
+# into a test X server (Xvfb) through the XTEST extension. The same crate as above with one
+# more of its protocol modules; Cargo.lock gains no crate.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+x11rb = { version = "=0.14.0", default-features = false, features = ["xinput", "xtest"] }
 
 [lints]
 workspace = true

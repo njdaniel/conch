@@ -27,12 +27,13 @@ const joinClaimLifetime = 15 * time.Second
 // joinClaims is every top-level claim a join token may carry. Decoding is
 // strict, so a claim added to the token is a failure here.
 type joinClaims struct {
-	Iss   string         `json:"iss"`
-	Sub   string         `json:"sub"`
-	Jti   string         `json:"jti"`
-	Nbf   int64          `json:"nbf"`
-	Exp   int64          `json:"exp"`
-	Video map[string]any `json:"video"`
+	Iss      string         `json:"iss"`
+	Sub      string         `json:"sub"`
+	Jti      string         `json:"jti"`
+	Nbf      int64          `json:"nbf"`
+	Exp      int64          `json:"exp"`
+	Video    map[string]any `json:"video"`
+	Metadata string         `json:"metadata"`
 }
 
 // checkJoinToken decodes a join token, verifies its HMAC-SHA256 signature with
@@ -42,12 +43,13 @@ type joinClaims struct {
 // returns the token in an error.
 func (h *harness) checkJoinToken(token string, lk *livekitSettings, sub, room string, canPublish bool, expiresAt time.Time) error {
 	want := map[string]any{
-		"roomJoin":          true,
-		"room":              room,
-		"canSubscribe":      true,
-		"canPublish":        canPublish,
-		"canPublishData":    false,
-		"canPublishSources": []any{"microphone"},
+		"roomJoin":             true,
+		"room":                 room,
+		"canSubscribe":         true,
+		"canPublish":           canPublish,
+		"canPublishData":       false,
+		"canPublishSources":    []any{"microphone"},
+		"canUpdateOwnMetadata": false,
 	}
 	return h.checkClaims(token, lk, sub, room, want, expiresAt, "join+subscribe+publish(microphone only) for the one room")
 }
@@ -101,7 +103,7 @@ func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room strin
 	dec := json.NewDecoder(bytes.NewReader(rawPayload))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return fmt.Errorf("join token carries a claim outside iss, sub, jti, nbf, exp, video: %w", err)
+		return fmt.Errorf("join token carries a claim outside iss, sub, jti, nbf, exp, video, metadata: %w", err)
 	}
 	now := time.Now().Unix()
 	life := time.Duration(c.Exp-c.Nbf) * time.Second
@@ -112,6 +114,8 @@ func (h *harness) checkClaims(token string, lk *livekitSettings, sub, room strin
 		return fmt.Errorf("join token sub %q, want %q", c.Sub, sub)
 	case c.Jti == "":
 		return errors.New("join token has no jti, so two tokens issued in one second would be the same string")
+	case (c.Metadata != "") != (want["canUpdateOwnMetadata"] == false):
+		return errors.New("join token must carry a credential marker only on channel voice grants")
 	case life < joinClaimLifetime-time.Second || life > joinClaimLifetime+time.Second:
 		return fmt.Errorf("join token lives %s (exp-nbf), want %s", life, joinClaimLifetime)
 	case c.Exp-now > int64(joinClaimLifetime/time.Second)+1:

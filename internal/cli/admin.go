@@ -127,6 +127,10 @@ var adminCommands = []adminCommand{
 	{group: "principal", verb: "disable", args: []string{"id"}, idAt: 1, run: adminPrincipalDisable},
 	{group: "principal", verb: "enable", args: []string{"id"}, idAt: 1, run: adminPrincipalEnable},
 	{group: "principal", verb: "rename", args: []string{"id", "name"}, idAt: 1, run: adminPrincipalRename},
+	{group: "principal", verb: "avatar-remove", args: []string{"id"}, idAt: 1, flags: "[--yes] ",
+		bind: func(fs *flag.FlagSet, o *adminOpts) {
+			fs.BoolVar(&o.moderationYes, "yes", false, "remove without asking")
+		}, run: adminPrincipalAvatarRemove},
 	{group: "principal", verb: "role", args: []string{"id", "operator|member"}, idAt: 1, flags: "[--owner|--no-owner] ",
 		bind: func(fs *flag.FlagSet, o *adminOpts) {
 			fs.BoolVar(&o.owner, "owner", false, "grant the owner mark")

@@ -172,6 +172,8 @@ fn presence_v2() -> VoicePresenceV2 {
                 share_started_at: None,
                 share_quality: None,
                 camera: false,
+                muted: false,
+                deafened: false,
             }],
         }],
     }

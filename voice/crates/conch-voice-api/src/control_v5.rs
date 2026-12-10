@@ -272,6 +272,8 @@ struct StateV5<'a> {
     state: VoiceControlStateV3,
     processing: Processing,
     #[serde(skip_serializing_if = "Option::is_none")]
+    participant_sid: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     share_audio_selection: Option<VoiceControlShareAudioSelectionV5>,
     #[serde(skip_serializing_if = "Option::is_none")]
     share_audio_app: Option<&'a str>,
@@ -279,7 +281,8 @@ struct StateV5<'a> {
     share_audio_apps: Option<&'a [String]>,
 }
 
-/// Writes a v5 state: the v4 state, and the selection while the share's sound is on. With
+/// Writes a v5 state: the v4 state, the local participant ID while connected, and the
+/// selection while the share's sound is on. With
 /// the sound on and no selection known yet, the state says `no_match` with nothing listed:
 /// nothing is captured until the engine has decided.
 ///
@@ -290,9 +293,18 @@ pub fn state_line_v5(
     mut state: VoiceControlStateV3,
     echo_enabled: bool,
     selection: Option<&ShareAudioSelectionV5>,
+    participant_sid: Option<&str>,
 ) -> Result<String, Error> {
     state.share_audio_streams.clear();
     state.validate()?;
+    if participant_sid
+        .is_some_and(|sid| sid.is_empty() || state.phase != crate::VoiceControlPhase::Connected)
+    {
+        return Err(Error::Invalid {
+            what: "a voice control v5 state",
+            problem: "participant_sid must be nonempty and present only while connected".to_owned(),
+        });
+    }
     state.schema = VOICE_CONTROL_SCHEMA_V5.to_owned();
     let pending = ShareAudioSelectionV5 {
         selection: VoiceControlShareAudioSelectionV5::NoMatch,
@@ -326,6 +338,7 @@ pub fn state_line_v5(
             echo_cancellation: echo_enabled,
             noise_suppression: echo_enabled,
         },
+        participant_sid,
         share_audio_selection,
         share_audio_app,
         share_audio_apps,
@@ -565,7 +578,7 @@ mod tests {
                         .map(|app| app.as_str().unwrap().to_owned())
                         .collect(),
                 });
-            let written = state_line_v5(state, true, selection.as_ref()).unwrap();
+            let written = state_line_v5(state, true, selection.as_ref(), None).unwrap();
             assert_eq!(written.trim_end(), golden, "{name}");
         }
     }
@@ -575,12 +588,22 @@ mod tests {
         let golden = compact(&fixture_text("event-state-share-audio-system.json"));
         let v3 = golden.replacen(VOICE_CONTROL_SCHEMA_V5, VOICE_CONTROL_SCHEMA_V3, 1);
         let state: VoiceControlStateV3 = serde_json::from_str(&v3).unwrap();
-        assert!(state_line_v5(state.clone(), true, None).is_err());
+        assert!(state_line_v5(state.clone(), true, None, None).is_err());
         let wrong = ShareAudioSelectionV5 {
             selection: VoiceControlShareAudioSelectionV5::NoMatch,
             app: None,
             apps: Vec::new(),
         };
-        assert!(state_line_v5(state, true, Some(&wrong)).is_err());
+        assert!(state_line_v5(state, true, Some(&wrong), None).is_err());
+    }
+
+    #[test]
+    fn the_connected_state_carries_its_participant_sid() {
+        let golden = compact(&fixture_text("event-state-share-audio-off.json"));
+        let v3 = golden.replacen(VOICE_CONTROL_SCHEMA_V5, VOICE_CONTROL_SCHEMA_V3, 1);
+        let state: VoiceControlStateV3 = serde_json::from_str(&v3).unwrap();
+        let written = state_line_v5(state, true, None, Some("PA_mic")).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&written).unwrap();
+        assert_eq!(value["participant_sid"], "PA_mic");
     }
 }

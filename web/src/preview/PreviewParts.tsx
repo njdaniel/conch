@@ -1,8 +1,9 @@
 // What the shell draws for a preview (issue #1517,
 // docs/design/permission-preview.md §5, §7.2). Each part reads the preview
 // store and nothing else: not the administrator's channels, chat, people or
-// mention candidates. Nothing here sends a request, opens a socket, joins
-// voice or marks anything read, and every control is shown, not wired.
+// mention candidates. Avatar reads use only the hashes in the preview store
+// and the signed-in credential. These parts open no sockets, join no voice
+// and mark nothing read, and every control is shown, not wired.
 import { Avatar } from '../Icons';
 import { IdentityMarks } from '../Identity';
 import { Composer } from '../Composer';
@@ -12,7 +13,6 @@ import { memberActions } from '../memberActions';
 import type { Target } from '../state/drafts';
 import type { Person } from '../useLiveChannel';
 import type { ChannelMemberV1 } from '../schema/generated';
-import type { ServerMemberV1 } from '../schema/principal';
 import { previewWho, type PreviewStore } from './store';
 import { controlLines, messagesPlaceholder, readOnlyLine, voicePreviewNote } from './words';
 
@@ -81,8 +81,6 @@ export function PreviewVoice({ store, channel }: { readonly store: PreviewStore;
 export function PreviewPanel({ store, channel }: { readonly store: PreviewStore; readonly channel: string | null }) {
   const who = previewWho(store.target);
   const members = channel === null ? undefined : store.members.get(channel);
-  const byId = new Map<number, ServerMemberV1>();
-  for (const m of store.directory.members) byId.set(m.id, m);
   return (
     <>
       <section aria-label="Channel members" className="preview-people">
@@ -93,7 +91,7 @@ export function PreviewPanel({ store, channel }: { readonly store: PreviewStore;
           <ul aria-label="Members">
             {members.map((m) => (
               <li key={m.principal_id} className="community-member">
-                <Avatar id={m.principal_id} name={nameOf(m)} />
+                <Avatar id={m.principal_id} name={nameOf(m)} avatar={m.avatar_sha256} />
                 <span className="community-name">{nameOf(m)}</span>
                 <IdentityMarks {...m} id={m.principal_id} viewer={store.target.id} />
               </li>
@@ -112,7 +110,7 @@ export function PreviewPanel({ store, channel }: { readonly store: PreviewStore;
               const offered = memberActions(who, person);
               return (
                 <li key={person.id} className="community-member">
-                  <Avatar id={person.id} name={person.name} />
+                  <Avatar id={person.id} name={person.name} avatar={person.avatar_sha256} />
                   <span className="community-name">{person.name}</span>
                   <IdentityMarks {...person} id={person.id} viewer={store.target.id} />
                   {offered.length === 0 ? null : <span className="hint">{` · ${store.target.name} would be offered: ${offered.map((a) => a.label).join(', ')}`}</span>}

@@ -42,12 +42,16 @@ func TestVoiceGoldenFixtures(t *testing.T) {
 		// §9.1): the v2 document, the v1 document built from the same
 		// two-sharer state, the quality on the wire.
 		{name: "presence v2, two sharers, one with quality and sound, one undeclared, a camera", file: "voice-presence-v2.json", new: func() any { return new(VoicePresenceV2) }},
+		{name: "presence v2, mute and deafen", file: "voice-presence-v2-silence.json", new: func() any { return new(VoicePresenceV2) }},
 		{name: "presence v2, as a sharer reads it after stopping while another shares on", file: "voice-presence-v2-share-ended.json", new: func() any { return new(VoicePresenceV2) }},
 		{name: "presence v1, degraded from two sharers to the earliest-started, v1's fields only", file: "voice-presence-v1-degraded.json", new: func() any { return new(VoicePresenceV1) }},
 		{name: "share request, a declared quality", file: "voice-share-request-v1.json", new: func() any { return new(VoiceShareRequestV1) }},
 		{name: "share request, nothing declared", file: "voice-share-request-v1-empty.json", new: func() any { return new(VoiceShareRequestV1) }},
 		{name: "share claim v2, echoing the declared quality", file: "voice-share-v2.json", new: func() any { return new(VoiceShareV2) }},
 		{name: "presence v3, 480p and 1440p shares", file: "voice-presence-v3.json", new: func() any { return new(VoicePresenceV3) }},
+		{name: "presence v3, mute and deafen", file: "voice-presence-v3-silence.json", new: func() any { return new(VoicePresenceV3) }},
+		{name: "presence state update, both controls on", file: "voice-presence-state-v1.json", new: func() any { return new(VoicePresenceStateV1) }},
+		{name: "presence state update, both controls cleared", file: "voice-presence-state-v1-clear.json", new: func() any { return new(VoicePresenceStateV1) }},
 		{name: "share request v2, 480p quality", file: "voice-share-request-v2.json", new: func() any { return new(VoiceShareRequestV2) }},
 		{name: "share claim v3, 1440p quality", file: "voice-share-v3.json", new: func() any { return new(VoiceShareV3) }},
 	}
@@ -78,6 +82,8 @@ func TestVoiceErrorCodes(t *testing.T) {
 		{ErrorCodeVoiceRequiresAuth, "voice_requires_auth"},
 		{ErrorCodeVoiceNoSession, "voice_no_session"},
 		{ErrorCodeVoiceReportRateLimited, "voice_report_rate_limited"},
+		{ErrorCodeVoicePresenceStateRateLimited, "voice_presence_state_rate_limited"},
+		{ErrorCodeVoicePresenceStateStale, "voice_presence_state_stale"},
 		{ErrorCodeVoiceNotAllowed, "voice_not_allowed"},
 		{ErrorCodeVoiceShareBusy, "voice_share_busy"},
 		{ErrorCodeVoiceShareStale, "voice_share_stale"},
@@ -98,6 +104,15 @@ func TestVoiceErrorCodes(t *testing.T) {
 		}
 		if !strings.Contains(string(raw), `"code":"`+tt.want+`"`) {
 			t.Errorf("Error with code %q encodes as %s", tt.got, raw)
+		}
+	}
+}
+
+func TestDecodeVoicePresenceStateV1(t *testing.T) {
+	for _, suffix := range []string{`,"muted":null}`, `,"deafened":null}`} {
+		input := `{"participant_sid":"PA_mic","revision":1` + suffix
+		if _, err := DecodeVoicePresenceStateV1(strings.NewReader(input)); err == nil {
+			t.Errorf("accepted %s", input)
 		}
 	}
 }
@@ -747,8 +762,9 @@ func TestVoicePresenceFieldsAreAnExactList(t *testing.T) {
 	// v1 is published and closed: it gains no field, ever (issue #1507; the
 	// browser's validators refuse an unknown key). v2 (issue #1483, design
 	// §2.2, §3.2) is v1 and, on a sharer, when their share started and the
-	// resolution and frame rate they declared; none helps anyone join.
-	v2 := append(slices.Clone(v1), "share_started_at", "share_quality", "resolution", "frame_rate")
+	// resolution and frame rate they declared. V2 and v3 also carry a
+	// participant's reported mute and deafen controls (#2614).
+	v2 := append(slices.Clone(v1), "share_started_at", "share_quality", "resolution", "frame_rate", "muted", "deafened")
 	for _, tt := range []struct {
 		name string
 		root reflect.Type
@@ -756,6 +772,7 @@ func TestVoicePresenceFieldsAreAnExactList(t *testing.T) {
 	}{
 		{name: "v1", root: reflect.TypeOf(VoicePresenceV1{}), want: v1},
 		{name: "v2", root: reflect.TypeOf(VoicePresenceV2{}), want: v2},
+		{name: "v3", root: reflect.TypeOf(VoicePresenceV3{}), want: v2},
 	} {
 		got := map[string]bool{}
 		walkStructFields(tt.root, map[reflect.Type]bool{}, func(_ reflect.Type, f reflect.StructField) {
@@ -1963,10 +1980,9 @@ func TestVoiceParticipantV2Validate(t *testing.T) {
 	}
 }
 
-// TestVoiceParticipantV2Encoding: a v2 participant who is not sharing encodes
-// to the same bytes as the v1 participant, so the two versions differ only
-// where a share is; a sharer carries the two fields; and the fields are an
-// exact list, v1's and the two.
+// TestVoiceParticipantV2Encoding checks that an ordinary v2 participant
+// encodes to the same bytes as v1, sharing carries the share's details, and
+// the v2 field list includes the optional mute and deafen controls.
 func TestVoiceParticipantV2Encoding(t *testing.T) {
 	for _, v1 := range []VoiceParticipant{
 		validVoiceParticipant(),
@@ -2006,6 +2022,7 @@ func TestVoiceParticipantV2Encoding(t *testing.T) {
 		"principal_id": true, "can_publish": true, "transmitting": true, "joined_at": true,
 		"sharing": true, "sharing_audio": true, "camera": true,
 		"share_started_at": true, "share_quality": true, "resolution": true, "frame_rate": true,
+		"muted": true, "deafened": true,
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("a v2 participant carries %v, want exactly %v", got, want)

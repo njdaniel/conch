@@ -16,7 +16,7 @@
 //
 // Two parts:
 //  - the negotiation, which needs only the helper and a refusing endpoint
-//    (the helper stays reconnecting): v5 with the switch on, v2 with it off;
+//    (the helper stays reconnecting): v5 with either switch setting;
 //  - the share's sound end to end, which needs a connected helper, so a real
 //    LiveKit: the pinned livekit-server image (e2e/internal/lkit) run in Docker,
 //    as voice/conch-voice/tests/live_share.rs runs it. The stub conchd hands
@@ -42,7 +42,6 @@ import type { VoiceCompanionAudioRequestV1, VoiceCompanionAudioV1, VoiceCompanio
 import { Client } from '../../main/api/client.ts';
 import { Session } from '../../main/api/session.ts';
 import { Companion } from '../../main/voice/companion.ts';
-import { OWNER_VERSIONS_SHARE_AUDIO } from '../../main/voice/protocol.ts';
 import { OneShot } from '../../main/voice/oneshot.ts';
 import { VoiceService, type VoiceIdentity } from '../../main/voice/service.ts';
 import { linuxShareAudioEnabled, registeredApplicationName, ShareSound, SHARE_AUDIO_FLAG } from '../../main/voice/share-audio.ts';
@@ -308,7 +307,7 @@ async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string, tones = 
     env: { HOME: s.root, XDG_RUNTIME_DIR: s.run, PIPEWIRE_REMOTE: 'conch-voice-test-no-such-socket', RUST_LOG: 'info' },
     log: (line) => logs.push(line),
     spawn: (command, args, options) => defaultSpawn(command, args, options),
-    ...(switchOn ? { versions: OWNER_VERSIONS_SHARE_AUDIO } : {}),
+    shareAudio: switchOn,
   });
   // The real helper's options of this test: no audio device, a tone as the
   // screen's sound. What main writes to its standard input is noted.
@@ -334,6 +333,7 @@ async function rig(s: Scratch, env: NodeJS.ProcessEnv, livekit: string, tones = 
   const identity: VoiceIdentity = {
     profileId: 'it1',
     configDir: s.config,
+    keysDir: s.config,
     principalId: whoami.id,
     credential: () => ({ origin: conchd.origin, token: FAKE_TOKEN }),
     current: () => true,
@@ -431,17 +431,21 @@ describe.runIf(have)('the share sound with the real conch-voice: negotiation', (
     expect(r?.voice.state().shareSound).toEqual({ choice: 'system_excluding_call' });
   });
 
-  it(`with the opt-out ${SHARE_AUDIO_FLAG}=0 main negotiates v2 as before, and the view says nothing of sound`, async () => {
+  it(`with the opt-out ${SHARE_AUDIO_FLAG}=0 main negotiates v5 for presence and refuses share-sound commands`, async () => {
     const view = await joined({ [SHARE_AUDIO_FLAG]: '0' });
-    expect(view.helper?.version).toBe(2);
-    expect(r?.plain().helper?.shareAudio).toBeUndefined();
+    expect(view.helper?.version).toBe(5);
+    await until(() => r?.plain().helper?.shareAudio !== undefined, 15_000, 'the helper to report the share sound');
+    expect(r?.plain().helper?.shareAudio).toEqual({ state: 'off', muted: false, sources: 0 });
     expect(r?.voice.state().shareSound).toBeUndefined();
     expect(r?.sound).toBeNull();
+    expect(await r?.sup.setShareAudio({ capturing: false })).toEqual({ ok: false, error: 'unsupported' });
+    expect(await r?.sup.setShareAudioMute(true)).toEqual({ ok: false, error: 'unsupported' });
   });
 
   it('with the switch set to anything but 0 it is on', async () => {
     const view = await joined({ [SHARE_AUDIO_FLAG]: 'true' });
     expect(view.helper?.version).toBe(5);
+    expect(r?.voice.state().shareSound).toEqual({ choice: 'system_excluding_call' });
   });
 });
 

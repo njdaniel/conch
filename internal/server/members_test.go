@@ -169,6 +169,7 @@ func TestChannelContentLeak(t *testing.T) {
 		// Transmit reports (issue #135) answer as the session endpoint does:
 		// a non-member is told nothing, whatever the body says.
 		{"voice transmit report", "POST", "/v1/channels/%s/voice/transmit", `{"state":"started"}`, false, [4]int{http.StatusServiceUnavailable, notFound, notFound, notFound}},
+		{"voice presence state", "PUT", "/v1/channels/%s/voice/presence-state", `{"participant_sid":"PA_mic","revision":1}`, false, [4]int{http.StatusServiceUnavailable, notFound, notFound, notFound}},
 		// Screen share (issue #443): claiming answers as the session endpoint
 		// does. Stopping lets an operator through, member or not (moderation
 		// is theirs, and they may see every channel anyway); any other

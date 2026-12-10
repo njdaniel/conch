@@ -24,7 +24,7 @@ import (
 // answered like any other, so neither a write nor the read after it tells
 // the owner who exists.
 //
-// Nothing here writes an audit row (see migration 69).
+// Nothing here writes an audit row (see migration 71).
 
 // ErrVoiceVolumeSelf is returned by SetVoicePreferences when the owner names
 // themself: nobody hears themself in voice, so there is nothing to set.
@@ -94,7 +94,7 @@ func normalizeVoiceVolumes(in []schema.VoiceVolumeV1) []schema.VoiceVolumeV1 {
 // writes nothing and each row's updated_at is when that entry last changed.
 // The read and the writes are one immediate transaction, so two concurrent
 // PUTs leave exactly one of the two documents, never a mix. It is not
-// audited (migration 69).
+// audited (migration 71).
 func (s *Store) SetVoicePreferences(ctx context.Context, ownerID int64, prefs schema.VoicePreferencesV1, now time.Time) (schema.VoicePreferencesV1, error) {
 	if err := prefs.Validate(); err != nil {
 		return schema.VoicePreferencesV1{}, err

@@ -8,8 +8,9 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
+import { platform } from './platform';
 import { DesktopOS } from './platform/os';
-import { VoiceSheet } from './phone';
+import { VoiceLive, VoiceSheet } from './phone';
 import { LeaveDrawer, usePageModal } from './pageModal';
 import { initialChannels } from './state/channels';
 
@@ -66,7 +67,113 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe('the desktop app banner', () => {
+  const name = 'Get the desktop app';
+  const copy = 'Get the Conch desktop app — push-to-talk that works in other apps.';
+  const dismissName = 'Dismiss desktop app banner';
+
+  afterEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('offers the download above the browser top bar at desktop width', () => {
+    lobby();
+    const banner = screen.getByRole('region', { name });
+    expect(within(banner).getByText(copy)).toBeDefined();
+    expect(banner.nextElementSibling).toBe(screen.getByRole('banner'));
+    const download = within(banner).getByRole('link', { name: 'Download' });
+    expect(download.getAttribute('href')).toBe('https://conchvoice.com');
+    expect(download.getAttribute('target')).toBe('_blank');
+    expect(download.getAttribute('rel')).toBe('noopener noreferrer');
+    const dismiss = within(banner).getByRole('button', { name: dismissName });
+    expect(dismiss.textContent).toBe('×');
+    expect(dismiss.tabIndex).toBe(0);
+  });
+
+  it('omits the banner in the browser phone layout', () => {
+    windowOf(true);
+    const { container } = lobby();
+    expect(container.querySelector('.lobby.phone')).not.toBeNull();
+    expect(screen.queryByRole('region', { name })).toBeNull();
+    expect(screen.queryByText(copy)).toBeNull();
+  });
+
+  it('hides the banner while in voice and shows it again after leaving', () => {
+    function Voice({ live }: { readonly live: boolean }) {
+      const reportLive = useContext(VoiceLive);
+      useEffect(() => {
+        reportLive(live);
+      }, [live, reportLive]);
+      return null;
+    }
+
+    const { rerender } = lobby(<Voice live={false} />);
+    expect(screen.getByRole('region', { name })).toBeDefined();
+
+    rerender(lobbyTree(<Voice live />, null));
+    expect(screen.queryByRole('region', { name })).toBeNull();
+    expect(screen.queryByText(copy)).toBeNull();
+
+    rerender(lobbyTree(<Voice live={false} />, null));
+    expect(screen.getByRole('region', { name })).toBeDefined();
+  });
+
+  it('omits the banner in the desktop app', () => {
+    const desktop = vi.spyOn(platform, 'name', 'get').mockReturnValue('desktop');
+    try {
+      lobby(undefined, 'win32');
+      expect(screen.queryByRole('region', { name })).toBeNull();
+      expect(screen.queryByText(copy)).toBeNull();
+    } finally {
+      desktop.mockRestore();
+    }
+  });
+
+  it('removes the banner and remembers dismissal across remounts', () => {
+    const { unmount } = lobby();
+    const banner = screen.getByRole('region', { name });
+    const dismiss = within(banner).getByRole('button', { name: dismissName });
+    dismiss.focus();
+    fireEvent.click(dismiss);
+    expect(banner.isConnected).toBe(false);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /^Settings/ }));
+    unmount();
+
+    lobby();
+    expect(screen.queryByRole('region', { name })).toBeNull();
+    expect(screen.queryByText(copy)).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Download' })).toBeNull();
+    expect(screen.queryByRole('button', { name: dismissName })).toBeNull();
+  });
+});
+
 describe('Settings', () => {
+  it.each(['desktop', 'phone'] as const)('offers the desktop app download in browser Settings at %s width', (layout) => {
+    if (layout === 'phone') windowOf(true);
+    lobby();
+    fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+    const panel = screen.getByRole('dialog', { name: 'Settings' });
+    const help = within(panel).getByRole('region', { name: 'Help' });
+    const link = within(help).getByRole('link', { name: 'Get the desktop app' });
+    expect(link.getAttribute('href')).toBe('https://conchvoice.com');
+    expect(link.getAttribute('target')).toBe('_blank');
+    expect(link.getAttribute('rel')).toBe('noopener noreferrer');
+    expect(link.tabIndex).toBe(0);
+  });
+
+  it('omits the download link in desktop Settings', () => {
+    const desktop = vi.spyOn(platform, 'name', 'get').mockReturnValue('desktop');
+    try {
+      windowOf(true);
+      lobby(undefined, 'win32');
+      fireEvent.click(screen.getByRole('button', { name: /^Settings/ }));
+      const panel = screen.getByRole('dialog', { name: 'Settings' });
+      expect(within(panel).queryByRole('link', { name: 'Get the desktop app' })).toBeNull();
+    } finally {
+      desktop.mockRestore();
+    }
+  });
+
   it('opens as a panel with focus on its heading; Escape closes it and focus goes back to Settings', async () => {
     windowOf(true);
     lobby();

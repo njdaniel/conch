@@ -1028,7 +1028,7 @@ func (f *voiceFixture) joinWithoutVoice(t *testing.T) {
 }
 
 // TestVoiceNotAllowed: a member whose invite did not grant voice is refused
-// with 403 voice_not_allowed by the session, transmit, presence and socket
+// with 403 voice_not_allowed by the session, transmit, presence state, presence and socket
 // routes, after membership (a channel they are not in is still the
 // unknown-channel 404, byte for byte) and before whether voice is configured.
 // Nothing reaches LiveKit and no room is made.
@@ -1038,6 +1038,7 @@ func TestVoiceNotAllowed(t *testing.T) {
 	}{
 		{"session", http.MethodPost, "/v1/channels/%s/voice/session", ""},
 		{"transmit", http.MethodPost, "/v1/channels/%s/voice/transmit", `{"state":"started"}`},
+		{"presence state", http.MethodPut, "/v1/channels/%s/voice/presence-state", `{"participant_sid":"PA_mic","revision":1}`},
 		// A malformed body: the refusal comes before the body is read (issue #933).
 		{"companion", http.MethodPost, "/v1/channels/%s/voice/companion", `{`},
 		{"companion removal", http.MethodDelete, "/v1/channels/%s/voice/companion?publish=bogus", ""},

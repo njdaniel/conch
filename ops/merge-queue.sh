@@ -80,7 +80,9 @@ set -euo pipefail
 LABEL=merge-queue
 AP_LABEL=approval-path
 # Keep GATE_EXCLUDED in sync with the constant in scripts/ci-gate-verdict-test.sh.
-GATE_EXCLUDED="voice-macos desktop-macos"
+# linux-voice-e2e reports without gating until it has run green ten
+# consecutive times on main (#2639); a follow-up PR moves it into the gate.
+GATE_EXCLUDED="voice-macos desktop-macos linux-voice-e2e"
 # PR_METADATA_CHECKS are the process checks in .github/workflows/process-checks.yml
 # whose newest run alone counts (#2473). The gate checks there,
 # approval-path-label and gate-review-label, stay fail-closed: after a label

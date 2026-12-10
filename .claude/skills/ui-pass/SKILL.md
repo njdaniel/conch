@@ -37,6 +37,7 @@ nvm use && npm ci --no-audit && npx playwright install chromium
 # The capture, through the repository's own Playwright (npm run e2e).
 GOFLAGS=-buildvcs=false conch-headless npm run e2e -- -c playwright.ui-pass.config.ts
 # CONCH_UI_FLOWS=talk,stream (default)   CONCH_UI_OUT=<dir> (default web/test-results-ui/shots)
+# Available flows: signin, chat, dm, settings, agent, talk, stream, get-conch; all runs every flow.
 ```
 
 The config refuses to run when `CI` is set: the capture is local only.

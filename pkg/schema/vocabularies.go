@@ -55,7 +55,7 @@ var Vocabularies = map[string][]string{
 	),
 	"JoinWarning": values(
 		JoinWarningLiveGuestsRemain, JoinWarningTrustedProxyUnset, JoinWarningOneAddress, JoinWarningReservedNamesInUse,
-		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel,
+		JoinWarningServerNameInUse, JoinWarningNoDefaultChannel, JoinWarningMembersCanInvite,
 	),
 	"LoginNext":       values(LoginNextSignedIn, LoginNextTOTP),
 	"NetRole":         values(NetRoleMember, NetRoleMonitor),
@@ -209,10 +209,15 @@ var Vocabularies = map[string][]string{
 		PermUseVoice, PermShareScreen, PermManageMembers, PermActAsMembers, PermManageChannels,
 		PermChangeServerSettings, PermReadAuditLog, PermUseCamera,
 	),
-	"PermissionRole":     values(PermissionRoleMember, PermissionRoleOperator),
-	"PermissionPreset":   values(PresetPersonal, PresetGroup),
-	"PermissionsWarning": values(PermissionsWarningDefaultChannelExposesMembers, PermissionsWarningOpenSignupOn),
-	"IssuedKind":         values(IssuedCredential, IssuedHook),
+	"PermissionRole":   values(PermissionRoleMember, PermissionRoleOperator),
+	"PermissionPreset": values(PresetPersonal, PresetGroup),
+	"PermissionsWarning": values(
+		PermissionsWarningDefaultChannelExposesMembers, PermissionsWarningOpenSignupOn,
+		PermissionsWarningMemberLinksWhileInviteOnly,
+	),
+	"IssuedKind": values(IssuedCredential, IssuedHook),
+	// The setup choice (Permissions V2 B1, design §4.1).
+	"SetupChoice": values(SetupChoicePending, SetupChoiceOpen, SetupChoiceRestricted, SetupChoiceExisting),
 
 	// Preview as member (issue #1007, docs/design/permission-preview.md §8):
 	// what kind of nobody a preview answer is the view of.
@@ -260,8 +265,14 @@ var Vocabularies = map[string][]string{
 	// docs/design/mobile-notifications.md §9.1).
 	"NotificationKind":   values(NotificationKindMessage, NotificationKindMention, NotificationKindWhisper, NotificationKindDirect),
 	"NotificationPolicy": values(NotificationPolicyOff, NotificationPolicyMentions, NotificationPolicyAll),
-	"PushPlatform":       values(PushPlatformIOS, PushPlatformAndroid, PushPlatformWeb),
-	"PushProvider":       values(PushProviderAPNs, PushProviderFCM),
+	// Channel notification settings (issue #1831).
+	"NotificationLevel": values(NotificationLevelDefault, NotificationLevelOff, NotificationLevelMentions, NotificationLevelAll),
+	"NotificationMute": values(
+		NotificationMuteOff, NotificationMute15m, NotificationMute1h, NotificationMute3h,
+		NotificationMute8h, NotificationMute24h, NotificationMuteIndefinite,
+	),
+	"PushPlatform": values(PushPlatformIOS, PushPlatformAndroid, PushPlatformWeb),
+	"PushProvider": values(PushProviderAPNs, PushProviderFCM),
 	"PushRegistrationEndReason": values(
 		PushRegistrationEndSelf, PushRegistrationEndCredentialRevoked, PushRegistrationEndCredentialExpired,
 		PushRegistrationEndProviderRejected, PushRegistrationEndStale,

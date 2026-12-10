@@ -129,6 +129,7 @@ func (s *Server) routeTable() []route {
 		// Transmit reports (issue #135): a client reports each press and
 		// release. Human members who hold a session; checked in the handler.
 		rt("POST /v1/channels/{channel}/voice/transmit", accessAuthenticated, hf(s.handleVoiceTransmit)),
+		rt("PUT /v1/channels/{channel}/voice/presence-state", accessAuthenticated, hf(s.handleVoicePresenceState)),
 		// Screen share (issue #443): a member who holds a session claims the
 		// room's one share; the sharer or an operator (member or not) stops
 		// it. Checked in the handlers; see voice_share.go.
@@ -236,6 +237,14 @@ func (s *Server) routeTable() []route {
 		rt("GET /v1/notifications/preferences", accessAuthenticated, s.membersOnly(hf(s.handleGetNotificationPreferences))),
 		rt("PUT /v1/notifications/preferences", accessAuthenticated, s.membersOnly(hf(s.handlePutNotificationPreferences))),
 		rt("GET /v1/notifications/pending", accessAuthenticated, s.membersOnly(hf(s.handleListPendingNotifications))),
+		rt("GET /v2/notifications/pending", accessAuthenticated, s.membersOnly(hf(s.handleListPendingNotificationsV2))),
+		// Channel notification settings (issue #1831): the same people-only
+		// rule. A channel the caller is not in is channel_not_found, checked
+		// in the handlers (notifications.go).
+		rt("GET /v1/notifications/channels", accessAuthenticated, s.membersOnly(hf(s.handleListChannelNotifications))),
+		rt("GET /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handleGetChannelNotifications))),
+		rt("PATCH /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handlePatchChannelNotifications))),
+		rt("DELETE /v1/notifications/channels/{channel_id}", accessAuthenticated, s.membersOnly(hf(s.handleDeleteChannelNotifications))),
 		// Local direct messages (ADR-017). Every route is in
 		// selfMadeCredentialRoutes and outside preview. The server-wide switch
 		// has the access and recent-auth rules of the joining settings.

@@ -13,6 +13,7 @@ import {
   continueAsOperator,
   endSession,
   endSignIn,
+  fetchAvatar,
   fetchFileBytes,
   fileAttachmentPayload,
   forgetStored,
@@ -38,9 +39,11 @@ import {
   openVoiceSocket,
   postMessage,
   previewInvite,
+  putAvatar,
   reauth,
   redeemInvite,
   reportVoiceTransmit,
+  reportVoicePresenceState,
   restore,
   searchMessages,
   signIn,
@@ -59,10 +62,11 @@ import {
 } from './api';
 import { privateCallAPI } from './calls/api';
 import { PrivateCalls } from './calls/controller';
-import { dmApi } from './dm/api';
-import { fixture } from './dm/testkit';
+import { createDmSession, dmApi } from './dm/api';
+import { fixture, later, ownMessage } from './dm/testkit';
 import type { PrivateCallResponseV1, PrivateCallSnapshotV1 } from './schema/generated';
 import { dmSnapshotV1 } from './schema/generated';
+import { AVATAR_MEDIA_TYPE } from './schema/principal';
 import { firstDelay, silenceTimeout } from './state/feed';
 
 afterEach(async () => {
@@ -123,6 +127,38 @@ async function signedInFrom(storage: Storage, token: string): Promise<void> {
   const result = await restore();
   expect(result.ok).toBe(true);
 }
+
+describe('DM session access', () => {
+  it('keeps a successful in-flight send after a separate request loses access', async () => {
+    await signedInFrom(window.sessionStorage, otherMemberToken);
+    const session = createDmSession();
+    const message = { ...ownMessage(), client_nonce: 'q7Zr0dXv3mJ8wq1P5kLc2A' };
+    const reply = later<Response>();
+    const requested = later<true>();
+    const calls = serve(({ method, path }) => {
+      if (method === 'POST' && path === '/v1/dms/12/messages') {
+        requested.resolve(true);
+        return reply.promise;
+      }
+      return json({ code: 'own_sign_in_required', message: 'Refused' }, 403);
+    });
+
+    const send = () => session.api.send(12, {
+      body: message.body,
+      client_nonce: message.client_nonce,
+      file_ids: message.file_ids ?? [],
+    });
+    const pending = send();
+    await requested.promise;
+    expect(await session.api.snapshot()).toMatchObject({ ok: false, failure: 'own_sign_in_required' });
+    expect(session.refusal()).toBe('own_sign_in_required');
+
+    reply.resolve(json({ message }, 201));
+    expect(await pending).toEqual({ ok: true, message });
+    expect(await send()).toEqual({ ok: false, failure: 'own_sign_in_required' });
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual(['POST /v1/dms/12/messages', 'GET /v1/dms/snapshot']);
+  });
+});
 
 describe('DM file authorization', () => {
   it.each([
@@ -1042,6 +1078,41 @@ describe('answers that are a status alone', () => {
     expect(answer.reads()).toBe(1);
   });
 
+  it('sends presence controls through their dedicated route and tolerates a legacy refusal', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const calls = serve(() => json({ code: 'not_found', message: 'not found' }, 404));
+    const state = { participant_sid: 'PA_mic', revision: 1, muted: true };
+    expect(await reportVoicePresenceState('red team', state)).toBe('done');
+    expect(calls).toEqual([
+      { path: '/v1/channels/red%20team/voice/presence-state', method: 'PUT', auth: `Bearer ${memberToken}` },
+    ]);
+  });
+
+  it.each([
+    ['voice_no_session', 'retry'],
+    ['voice_presence_state_stale', 'done'],
+  ] as const)('handles a presence state conflict with code %s', async (code, expected) => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => json({ code, message: 'conflict' }, 409));
+    expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toBe(expected);
+  });
+
+  it('keeps an in-flight presence update alive on navigation and drains a 202 before retrying', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const response = new Response(null, { status: 202 });
+    const read = vi.spyOn(response, 'arrayBuffer');
+    serve(() => response);
+    expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toBe('retry');
+    expect(fetch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ keepalive: true }));
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('reads the current revision from a stale presence state conflict', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => json({ code: 'voice_presence_state_stale', message: 'conflict', current_revision: 42 }, 409));
+    expect(await reportVoicePresenceState('red', { participant_sid: 'PA_mic', revision: 1 })).toEqual({ currentRevision: 42 });
+  });
+
   it("reads a stopped share's 204 body to its end", async () => {
     await signedInFrom(window.localStorage, memberToken);
     const answer = noContent();
@@ -1188,6 +1259,65 @@ describe('signing in over a sign-in that could not be checked', () => {
     serve(whoami);
     expect(heldElsewhere()).toBe(false);
     expect((await signIn(memberToken)).ok).toBe(true);
+  });
+});
+
+describe('avatars', () => {
+  const version = 'a'.repeat(64);
+
+  it('returns the picture as a Blob when its ETag matches the requested version', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const calls = serve(() => new Response(bytes, {
+      headers: { 'Content-Type': AVATAR_MEDIA_TYPE, ETag: `"${version}"` },
+    }));
+
+    const result = await fetchAvatar(member.id, version, new AbortController().signal);
+
+    expect(calls).toEqual([{ path: `/v1/principals/2/avatar?v=${version}`, method: 'GET', auth: `Bearer ${memberToken}` }]);
+    expect(result.ok).toBe(true);
+    if (result.ok) {
+      expect(result.value.type).toBe(AVATAR_MEDIA_TYPE);
+      expect(new Uint8Array(await result.value.arrayBuffer())).toEqual(bytes);
+    }
+  });
+
+  it.each([
+    ['a different ETag', 200, '"different"', 'invalid'],
+    ['no ETag', 200, undefined, 'invalid'],
+    ['a matching weak ETag', 200, `W/"${version}"`, 'invalid'],
+    ['a missing avatar', 404, undefined, 'unavailable'],
+    ['a rate limit', 429, undefined, 'network'],
+    ['a server error', 503, undefined, 'network'],
+  ] as const)('rejects %s', async (_case, status, etag, failure) => {
+    await signedInFrom(window.localStorage, memberToken);
+    serve(() => new Response('picture', { status, headers: etag === undefined ? {} : { ETag: etag } }));
+
+    expect(await fetchAvatar(member.id, version, new AbortController().signal)).toEqual({ ok: false, failure });
+  });
+
+  it('reports a failed avatar request as a network failure', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')));
+
+    expect(await fetchAvatar(member.id, version, new AbortController().signal)).toEqual({ ok: false, failure: 'network' });
+  });
+
+  it('uploads with the pinned credential and reads the saved avatar metadata', async () => {
+    await signedInFrom(window.localStorage, memberToken);
+    const avatar = {
+      principal_id: member.id,
+      sha256: version,
+      media_type: AVATAR_MEDIA_TYPE,
+      width: 256,
+      height: 256,
+      size: 20,
+      created_at: '2026-12-07T12:00:00Z',
+    };
+    const calls = serve(() => json(avatar));
+
+    expect(await putAvatar(member.id, new Blob(['picture']), new AbortController().signal)).toEqual({ ok: true, value: avatar });
+    expect(calls).toEqual([{ path: '/v1/principals/2/avatar', method: 'PUT', auth: `Bearer ${memberToken}` }]);
   });
 });
 

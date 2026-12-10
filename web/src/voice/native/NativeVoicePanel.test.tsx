@@ -17,7 +17,7 @@ import { confirmWithin, duplicateWarning, NativeVoicePanel } from './NativeVoice
 import { initialVoice, type VoiceState } from '../connection';
 import type { Companion, CompanionClient } from './useCompanion';
 import { usePresence } from './usePresence';
-import { shareDisabledWords, silentShareBefore, statusWords, words } from './words';
+import { shareDisabledWords, silentShareBefore, statusWords, talkKeyNotSetUp, talkKeyUnreadable, words } from './words';
 
 const idle: NativeVoiceView = { status: 'idle', generation: 0, channel: null, retryable: false };
 const helper = (over: Partial<NativeVoiceHelper> = {}): NativeVoiceHelper => ({ version: 2, phase: 'connected', capture: 'on', transmitting: false, muted: false, deafened: false, blocked: [], ptt: 'ready', ...over });
@@ -93,6 +93,7 @@ beforeEach(() => {
     return Promise.resolve({ ok: true, value: { close: () => undefined } });
   });
   vi.spyOn(api, 'getVoicePresence').mockResolvedValue({ ok: false, failure: 'network' });
+  vi.spyOn(api, 'reportVoicePresenceState').mockResolvedValue('done');
 });
 afterEach(() => {
   cleanup();
@@ -526,6 +527,65 @@ describe('NativeVoicePanel', () => {
       expect(chip.querySelector('.state')).toBeNull();
       expect(chip.classList.contains('speaking')).toBe(false);
       expect(within(chip).queryByText(/^\((sending|speaking)\)$/)).toBeNull();
+    });
+
+    it.each([
+      ['Muted', { muted: true }],
+      ['Deafened', { deafened: true }],
+    ] as const)('shows the remote %s badge from presence', async (label, controls) => {
+      strip(new Fake(running()));
+      const joinedAt = '2026-01-01T00:00:01Z';
+      const participant = { principal_id: 2, can_publish: true, transmitting: true, joined_at: joinedAt };
+      await frame({ ...presence(), rooms: [{ participants: [{ ...participant, ...controls, transmitting: false }] }] });
+      const chip = screen.getByRole('listitem', { name: `Ada, ${label.toLowerCase()}` });
+      expect(within(chip).getByRole('img', { name: label })).toBeTruthy();
+      expect(chip.querySelector('.state')).toBeNull();
+      await frame({ ...presence(), rooms: [{ participants: [{ ...participant, ...controls }] }] });
+      expect(within(chip).getByRole('img', { name: label })).toBeTruthy();
+      expect(chip.querySelector('.state.sending')).not.toBeNull();
+      await frame({ ...presence(), rooms: [{ participants: [participant] }] });
+      expect(within(chip).queryByRole('img', { name: label })).toBeNull();
+      expect(chip.querySelector('.state.sending')).not.toBeNull();
+    });
+
+    it('reports controls only after the helper confirms them', async () => {
+      const fake = new Fake(running({ participantSid: 'PA_first' }));
+      const panel = strip(fake);
+      const joinedAt = '2026-01-01T00:00:00Z';
+      await frame(presence([1, joinedAt]));
+      const identity = { participant_sid: 'PA_first' };
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { ...identity, revision: 1 }); });
+      fake.set(running({ participantSid: 'PA_first', muted: true }));
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { ...identity, revision: 2, muted: true }); });
+      fake.set(running({ participantSid: 'PA_first', deafened: true }));
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { ...identity, revision: 3, deafened: true }); });
+      fake.set(running({ participantSid: 'PA_next', deafened: true }));
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { participant_sid: 'PA_next', revision: 1, deafened: true }); });
+      panel.unmount();
+      strip(fake);
+      await waitFor(() => { expect(api.reportVoicePresenceState).toHaveBeenLastCalledWith('general', { participant_sid: 'PA_next', revision: 2, deafened: true }); });
+    });
+
+    it('recovers the revision once after a renderer restart with the same helper SID', async () => {
+      const fake = new Fake(running({ participantSid: 'PA_kept', deafened: true }));
+      const report = vi.mocked(api.reportVoicePresenceState);
+      const renderer = strip(fake);
+      const state = { participant_sid: 'PA_kept', deafened: true };
+      await waitFor(() => { expect(report).toHaveBeenLastCalledWith('general', { ...state, revision: 1 }); });
+      renderer.unmount();
+      window.sessionStorage.clear();
+      report.mockClear().mockResolvedValueOnce({ currentRevision: 42 });
+      strip(fake);
+      await waitFor(() => {
+        expect(report.mock.calls).toEqual([
+          ['general', { ...state, revision: 1 }],
+          ['general', { ...state, revision: 43 }],
+        ]);
+      });
+      fake.set(running({ participantSid: 'PA_kept', muted: true }));
+      await waitFor(() => {
+        expect(report).toHaveBeenLastCalledWith('general', { participant_sid: 'PA_kept', revision: 44, muted: true });
+      });
     });
 
     it('says the name is on another device while another client holds the place', async () => {
@@ -1047,6 +1107,25 @@ function keySetupSource(fake: Fake, platform: 'linux' | 'win32') {
   return { source, saveTalkBinding };
 }
 
+it('keeps the active Linux Talk key label across a save and shows the new one after rejoin', async () => {
+  const fake = new Fake(running());
+  const { source } = keySetupSource(fake, 'linux');
+  function Panel() {
+    const [binding, setBinding] = useState('F9');
+    return <NativeVoicePanel source={source} binding={binding} onBound={setBinding} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
+  }
+  render(<Panel />);
+  expect(screen.getByText(/hold F9 to talk/)).toBeTruthy();
+  activate(screen.getByRole('button', { name: 'Talk key' }));
+  const picker = await screen.findByRole('combobox', { name: 'Or pick one' });
+  fireEvent.change(picker, { target: { value: 'F12' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+  expect(await screen.findByText(/next join/i)).toBeTruthy();
+  expect(screen.getByText(/hold F9 to talk/)).toBeTruthy();
+  fake.set({ ...running(), generation: fake.view.generation + 1 });
+  expect(await screen.findByText(/mic on · hold F12 to talk/)).toBeTruthy();
+});
+
 it.each(['linux', 'win32'] as const)('keeps letters in the composer during %s discovery and capture', async (platform) => {
   const fake = new Fake(running());
   const { source } = keySetupSource(fake, platform);
@@ -1342,7 +1421,70 @@ it('keeps the Talk key label in open mode when the helper loses the key', async 
   render(<NativeVoicePanel source={source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />);
   expect(screen.getByRole('button', { name: 'Talk key' })).toBeTruthy();
   f.set(running({ ...lost, talkMode: 'push_to_talk', blocked: ['key_device_lost'] }));
-  expect(await screen.findByRole('button', { name: 'Set up the talk key' })).toBeTruthy();
+  expect(await screen.findByRole('button', { name: talkKeyUnreadable.label })).toBeTruthy();
+  expect(screen.getByText(talkKeyUnreadable.text)).toBeTruthy();
+});
+
+// Push-to-talk that cannot work is never silent (issue #2632).
+describe('the talk key line', () => {
+  const linuxSource = (f: Fake): NativeVoice => ({ ...f.nv, keyDevices: () => Promise.resolve({ ok: true, devices: [], disclosure: [] }) });
+  const panel = (source: NativeVoice) => <NativeVoicePanel source={source} signedIn channel="general" viewer={1} people={people} voiceAllowed channels={channels} onUnauthorized={() => undefined} onOpen={() => undefined} />;
+
+  it('says push-to-talk is not set up on join, with a Set talk key button that opens the setup', async () => {
+    const f = new Fake(running({ ptt: 'not_configured', talkMode: 'push_to_talk' }));
+    render(panel(linuxSource(f)));
+    expect(screen.getByText(talkKeyNotSetUp.text)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Talk key' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: talkKeyNotSetUp.label }));
+    expect(await screen.findByRole('heading', { name: 'Talk key' })).toBeTruthy();
+    // The setup is the fix: the line steps aside while it is open.
+    expect(screen.queryByText(talkKeyNotSetUp.text)).toBeNull();
+  });
+
+  it('is said while muted too, when the status line says muted', () => {
+    const f = new Fake(running({ ptt: 'not_configured', talkMode: 'push_to_talk', muted: true }));
+    render(panel(linuxSource(f)));
+    expect(screen.getByText('muted')).toBeTruthy();
+    expect(screen.getByText(talkKeyNotSetUp.text)).toBeTruthy();
+  });
+
+  it('follows the helper live: unreadable says Fix, ready takes the line away', async () => {
+    const f = new Fake(running({ ptt: 'ready', talkMode: 'push_to_talk' }));
+    render(panel(linuxSource(f)));
+    expect(screen.queryByRole('button', { name: talkKeyUnreadable.label })).toBeNull();
+    expect(screen.getByRole('button', { name: 'Talk key' })).toBeTruthy();
+    f.set(running({ ptt: 'unavailable', pttProblem: 'cannot_open', talkMode: 'push_to_talk' }));
+    expect(await screen.findByRole('button', { name: talkKeyUnreadable.label })).toBeTruthy();
+    expect(screen.getByText(talkKeyUnreadable.text)).toBeTruthy();
+    f.set(running({ ptt: 'ready', talkMode: 'push_to_talk' }));
+    await waitFor(() => { expect(screen.queryByText(talkKeyUnreadable.text)).toBeNull(); });
+    expect(screen.getByRole('button', { name: 'Talk key' })).toBeTruthy();
+  });
+
+  it('the line is a live region already in the page before the first warning, and the button says what it fixes', async () => {
+    const f = new Fake(running({ ptt: 'ready', talkMode: 'push_to_talk' }));
+    render(panel(linuxSource(f)));
+    const region = document.querySelector('.talk-key-status');
+    expect(region?.getAttribute('role')).toBe('status');
+    expect(region?.textContent).toBe('');
+    f.set(running({ ptt: 'unavailable', pttProblem: 'cannot_open', talkMode: 'push_to_talk' }));
+    await waitFor(() => { expect(document.querySelector('.talk-key-status')).toBe(region); });
+    expect(region?.textContent).toBe(talkKeyUnreadable.text);
+    const fix = screen.getByRole('button', { name: 'Fix push-to-talk key access' });
+    expect(fix.textContent).toBe('Fix');
+  });
+
+  it('is not said in open mic, before the helper has said, or out of voice', () => {
+    const f = new Fake(running({ ptt: 'not_configured', talkMode: 'open' }));
+    render(panel(linuxSource(f)));
+    expect(screen.queryByText(talkKeyNotSetUp.text)).toBeNull();
+    f.set(running({ ptt: 'unknown', talkMode: 'push_to_talk' }));
+    expect(screen.queryByText(talkKeyNotSetUp.text)).toBeNull();
+    expect(screen.queryByText(talkKeyUnreadable.text)).toBeNull();
+    cleanup();
+    render(panel(linuxSource(new Fake(idle))));
+    expect(screen.queryByText(talkKeyNotSetUp.text)).toBeNull();
+  });
 });
 
 it('keeps the active Windows binding label until a new helper generation, even when browsing text', async () => {

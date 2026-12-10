@@ -2,8 +2,12 @@ import { useContext } from 'react';
 import { DesktopOS } from './platform/os';
 import { soundNames, sounds, useSoundPreferences, setSoundPreferences, type Sound } from './sounds';
 import { platform } from './platform';
+import { peerName } from './dm/model';
+import type { DMConversationV1 } from './schema/generated';
 import type { ChannelV0 } from './schema/channel';
-import type { BrowserPermission, NotificationPolicy } from './useNotifications';
+import type { BrowserPermission, ChannelSettingsFailure, NotificationPolicy } from './useNotifications';
+import type { ChannelNotificationsV1 } from './schema/generated';
+import { levelWords, muteLine } from './ChannelNotificationMenu';
 import type { PushFailure, PushState } from './usePush';
 
 // What the chosen policy does, in words (F20).
@@ -65,8 +69,51 @@ export interface PushSettings {
   readonly onDisable: () => void;
 }
 
-export function NotificationSettings({ policy, native, permission, supported, channels = [], muted = new Set<number>(), push, onPolicy, onEnable, onToggleMute }: {
+// Each channel's own settings (issue #1831), as Settings lists them: the
+// channels whose level or mute is not the default, each with Clear.
+export interface ChannelOverrides {
+  readonly settings: ReadonlyMap<number, ChannelNotificationsV1>;
+  readonly onClear: (channel: number) => Promise<ChannelSettingsFailure | null>;
+}
+
+const levelName = new Map(levelWords);
+
+function ChannelOverrideList({ channels, overrides }: { readonly channels: readonly ChannelV0[]; readonly overrides: ChannelOverrides }) {
+  const listed = channels.filter((channel) => overrides.settings.has(channel.id));
+  return (
+    <details>
+      <summary>Channel notification settings</summary>
+      {listed.length === 0 ? (
+        <p className="hint">No channel has its own setting. Choose Notifications… in a channel’s ⋯ menu to give it one.</p>
+      ) : (
+        <ul className="channel-overrides" aria-label="Channels with their own notification setting">
+          {listed.map((channel) => {
+            const settings = overrides.settings.get(channel.id);
+            if (settings === undefined) return null;
+            const parts = [settings.level === 'default' ? null : levelName.get(settings.level) ?? settings.level, muteLine(settings, false)].filter((x) => x !== null);
+            return (
+              <li key={channel.id}>
+                <span>#{channel.name}: {parts.join(', ')}</span>
+                <button type="button" aria-label={`Clear the notification setting of #${channel.name}`} onClick={() => { void overrides.onClear(channel.id); }}>
+                  Clear
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </details>
+  );
+}
+
+export function NotificationSettings({ policy, native, permission, supported, channels = [], muted = new Set<number>(), overrides, direct, push, onPolicy, onEnable, onToggleMute }: {
+  readonly overrides?: ChannelOverrides;
   readonly push?: PushSettings;
+  readonly direct?: {
+    readonly conversations: readonly DMConversationV1[];
+    readonly muted: ReadonlySet<number>;
+    readonly onToggleMute: (conversation: number) => void;
+  };
   readonly policy: NotificationPolicy;
   readonly native: boolean;
   readonly permission: BrowserPermission;
@@ -89,7 +136,7 @@ export function NotificationSettings({ policy, native, permission, supported, ch
           onPolicy(event.target.value as NotificationPolicy);
         }}>
           <option value="off">Off</option>
-          <option value="mentions">Mentions only</option>
+          <option value="mentions">{direct === undefined ? 'Mentions only' : 'Mentions and direct messages'}</option>
           <option value="all">All messages</option>
         </select>
       </label>
@@ -114,9 +161,28 @@ export function NotificationSettings({ policy, native, permission, supported, ch
           </fieldset>
         </details>
       )}
+      {overrides === undefined || channels.length === 0 ? null : <ChannelOverrideList channels={channels} overrides={overrides} />}
+      {direct === undefined || direct.conversations.length === 0 ? null : (
+        <details>
+          <summary>Direct message mutes</summary>
+          <fieldset>
+            <legend className="hint">Mute alerts on this device</legend>
+            {direct.conversations.map((conversation) => (
+              <label key={conversation.id}>
+                <input
+                  type="checkbox"
+                  checked={direct.muted.has(conversation.id)}
+                  onChange={() => { direct.onToggleMute(conversation.id); }}
+                />
+                Mute notifications from {peerName(conversation)}
+              </label>
+            ))}
+          </fieldset>
+        </details>
+      )}
       {!supported || permission === 'unsupported' ? <p className="hint">{notificationKind} notifications are not supported. Alerts stay here.</p> : null}
       {permission === 'denied' ? <p className="hint">{notificationKind} permission is denied. Alerts stay here; you can allow it in your browser settings.</p> : null}
-      {!native && supported && permission !== 'unsupported' ? <button type="button" onClick={onEnable}>Enable {notificationKind.toLowerCase()} notifications</button> : null}
+      {!native && supported && (permission === 'default' || permission === 'granted') ? <button type="button" onClick={onEnable}>Enable {notificationKind.toLowerCase()} notifications</button> : null}
       {native && permission === 'granted' ? <p className="hint">{notificationKind} notifications are on when {windows ? 'the Conch window is hidden' : 'this tab is in the background'}. Alerts always remain available here.</p> : null}
       {platform.services.sounds === undefined ? null : <fieldset>
         <legend>Sounds</legend>

@@ -7,6 +7,9 @@ import { describe, expect, it } from 'vitest';
 
 import {
   OWNER_VERSIONS_SHARE_AUDIO,
+  OWNER_VERSIONS,
+  OWNER_VERSIONS_PRESENCE,
+  SCHEMA_V2,
   SCHEMA_V3,
   SCHEMA_V4,
   SCHEMA_V5,
@@ -96,6 +99,12 @@ describe('v5 commands', () => {
     expect(negotiate(hello, OWNER_VERSIONS_SHARE_AUDIO)).toBe(SCHEMA_V5);
     expect(negotiate({ ...hello, versions: hello.versions.filter((v) => v !== SCHEMA_V5) }, OWNER_VERSIONS_SHARE_AUDIO)).toBe(SCHEMA_V3);
   });
+
+  it('offers v5 for the native microphone SID and v2 for the fallback owner', () => {
+    const hello = readFixture<VoiceControlHelloV1>(`${dir}/event-hello-v1-to-v5.json`);
+    expect(negotiate(hello, OWNER_VERSIONS_PRESENCE)).toBe(SCHEMA_V5);
+    expect(negotiate(hello, OWNER_VERSIONS)).toBe(SCHEMA_V2);
+  });
 });
 
 describe('v5 events', () => {
@@ -103,6 +112,13 @@ describe('v5 events', () => {
 
   it('finds them', () => {
     expect(states).toHaveLength(8);
+  });
+
+  it('passes on the helper’s participant SID even with share audio off', () => {
+    const golden = readFixture<Record<string, unknown>>(`${dir}/event-state-share-audio-off.json`);
+    expect(parseEventV3(line({ ...golden, participant_sid: 'PA_mic' }), SCHEMA_V5)).toMatchObject({
+      ok: true, event: { kind: 'state', participantSid: 'PA_mic' },
+    });
   });
 
   it.each(states)('reads %s with its selection', (file) => {

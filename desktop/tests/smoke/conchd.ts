@@ -27,6 +27,7 @@ export interface Disposable {
   readonly member: Member;
   // A second member, another principal, for the browser beside the app.
   readonly other: Member;
+  addMember(name: string, password: string): Promise<Member>;
   operatorSetupToken(): Promise<string>;
   api(token: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }>;
   stop(): Promise<void>;
@@ -65,6 +66,7 @@ export async function startConchd(options: {
   readonly version?: string;
   readonly maxUploadBytes?: number;
   readonly totp?: boolean;
+  readonly livekit?: { readonly url: string; readonly apiUrl: string; readonly key: string; readonly secret: string };
 } = {}): Promise<Disposable> {
   if (options.web === true && !existsSync(join(WEB_DIST, 'index.html'))) {
     throw new Error(`${WEB_DIST} has no browser build; run make web-build first`);
@@ -84,9 +86,10 @@ export async function startConchd(options: {
   const operatorToken = boot.split('\n')[0]?.trim() ?? '';
   const port = await freePort();
   const origin = `http://127.0.0.1:${String(port)}`;
-  const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits'], {
+  const livekit = options.livekit;
+  const child: ChildProcess = spawn(binary, ['serve', '--data', data, '--listen', `127.0.0.1:${String(port)}`, '--auth', 'required', ...(options.web === true ? ['--web-dir', WEB_DIST] : ['--no-web']), '--test-relax-invite-limits', ...(livekit === undefined ? [] : ['--livekit-url', livekit.url, '--livekit-api-url', livekit.apiUrl])], {
     stdio: 'ignore',
-    env,
+    env: { ...env, ...(livekit === undefined ? {} : { CONCHD_LIVEKIT_API_KEY: livekit.key, CONCHD_LIVEKIT_API_SECRET: livekit.secret }) },
   });
 
   const api: Disposable['api'] = async (token, method, path, body) => {
@@ -133,6 +136,7 @@ export async function startConchd(options: {
     operatorToken,
     member,
     other,
+    addMember: enrol,
     operatorSetupToken: async () => {
       const who = await api(operatorToken, 'GET', '/v1/whoami');
       if (who.status !== 200 || fromServer(whoAmIResponseV1)(who.body).length > 0) throw new Error('could not identify the smoke operator');
