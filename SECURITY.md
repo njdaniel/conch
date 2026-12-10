@@ -11,14 +11,14 @@ A useful report says what is affected (a component, an endpoint, a file), how to
 ## What is in scope
 
 - `conchd`, the server: its REST, WebSocket and MCP APIs, authentication, tokens, invites, capabilities, approvals and audit.
-- The clients: `conch` (CLI and TUI), the web client under `web/` that `conchd` serves at `/app/`, `conch-voice` under `voice/`, `conch-adapter` and `conch-bot`.
+- The clients: `conch` (CLI and TUI), the web client under `web/` that `conchd` serves at `/app/`, `conch-voice` under `voice/`, the Electron desktop client under `desktop/`, the Android preview under `spikes/mobile/android/`, `conch-adapter` and `conch-bot`.
 - The deploy files under [ops/deploy/](ops/deploy/): the systemd units, the Caddy and LiveKit configuration, the firewall, backup, restore and upgrade scripts.
 
 Out of scope: weaknesses in LiveKit, Caddy, ntfy or another third-party project that Conch does not make worse (report those to that project), and attacks that need the operator's own credential or write access to the server's files.
 
 ## Supported versions
 
-Conch is pre-alpha and has no releases yet. Only the latest `main` is supported: fixes land there, and nothing is backported.
+Conch publishes [alpha prereleases](https://github.com/njdaniel/conch/releases). Security fixes go into `main`. Alpha releases do not receive backports.
 
 ## What happens after a report
 

@@ -13,13 +13,14 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { devices, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
+import { chromium, devices, type BrowserContextOptions, type Locator, type Page } from '@playwright/test';
 import { downloadPagePath } from '../../src/download';
 import {
   createCredentialResponseV1, createPrincipalResponse, createSignInLinkResponseV1, listApprovalsResponseV1,
-  loginResponseV1, passwordUpdatedResponseV1, type CastDecisionRequestV1, type Option,
+  createChannelResponse, listChannelsResponse, loginResponseV1, readStateV1, passwordUpdatedResponseV1, whoAmIResponseV1, type CastDecisionRequestV1, type Option,
 } from '../../src/schema/generated';
-import { post } from '../api';
+import { history, post, reply } from '../api';
+import { toneFile } from '../tone';
 import { accountPassword, credentialField, drawDesktopStrip, expect, messages, openChannel, say, showView, signInWithPassword, test } from '../fixtures';
 import { enter, inbound, joinVoice, leaveVoice, type Someone } from '../people';
 import { dockerAvailable, startVoiceWorld, type Member, type VoiceWorld } from '../voice-world';
@@ -658,6 +659,351 @@ test('capture the client flows', async ({ browser, meet, world }, info) => {
     }
   }
 });
+
+// The README's screenshots (issue #2758): `CONCH_UI_FLOWS=readme`, not part of
+// `all`. The same real client and a real LiveKit as the flows above, but a
+// community that reads like a real one: ordinary names, channels and
+// conversation, no test fixtures in view. Nothing is hidden by injected CSS;
+// every state is one a person reaches (a banner is dismissed with its own
+// button). Files are readme-*.png in CONCH_UI_OUT. Dark theme, the default.
+test('capture the README shots', async ({ world }, info) => {
+  info.skip(!flows.has('readme'), 'readme was not selected');
+  if (!dockerAvailable()) {
+    info.skip(true, 'the capture needs Docker for the pinned LiveKit image');
+    return;
+  }
+  mkdirSync(out, { recursive: true });
+  const shots: Shot[] = [];
+  const failures: Failure[] = [];
+  const step = bestEffort(failures);
+  let service: VoiceWorld | undefined;
+  const open: Someone[] = [];
+  const closers: (() => Promise<void>)[] = [];
+  const place = 'squad-voice';
+  const jpeg = new Set((process.env['CONCH_README_JPEG'] ?? '').split(',').filter((x) => x !== ''));
+
+  try {
+    await step('start the capture world', async () => { service = await startVoiceWorld(world); });
+    const vw = service;
+    if (vw === undefined) return;
+    const local = { ...world, origin: vw.origin, appUrl: vw.appUrl, tokens: { ...world.tokens, operator: vw.operator } };
+
+    // Names: the harness makes alice, bob and carol in #voice-room, run by
+    // "web-voice-operator". Rename them, as an operator would, before anyone
+    // opens a page.
+    const rename = async (id: number, name: string): Promise<void> => {
+      const r = await call(local, vw.operator, 'PUT', `/v1/principals/${String(id)}/name`, { name });
+      if (r.status !== 200 && r.status !== 204) throw new Error(`renaming #${String(id)} to ${name} returned HTTP ${String(r.status)}`);
+    };
+    const roster = { alice: 'Maya', bob: 'Theo', carol: 'Priya' } as const;
+    let sam: Member | undefined;
+    await step('name the people and the channels', async () => {
+      sam = await vw.addMember('Sam');
+      for (const key of ['alice', 'bob', 'carol'] as const) await rename(vw[key].id, roster[key]);
+      const whoami = await ok(local, vw.operator, 'GET', '/v1/whoami', whoAmIResponseV1);
+      await rename(whoami.id, 'Harbor');
+      const { channels } = await ok(local, vw.operator, 'GET', '/v1/channels', listChannelsResponse);
+      const id = channels.find((c) => c.name === vw.channel)?.id;
+      if (id === undefined) throw new Error('no voice channel');
+      const r = await call(local, vw.operator, 'PUT', `/v1/channels/${String(id)}/name`, { name: place, from: vw.channel });
+      if (r.status !== 200 && r.status !== 204) throw new Error(`renaming the channel returned HTTP ${String(r.status)}`);
+    });
+    const here = { ...vw, channel: place };
+    await step('add Sam and the other channels', async () => {
+      for (const name of ['general', 'release']) {
+        await ok(local, vw.operator, 'POST', '/v0/channels', createChannelResponse, { name });
+      }
+      for (const m of [vw.alice, vw.bob, vw.carol, ...(sam === undefined ? [] : [sam])]) {
+        for (const name of ['general', 'release']) {
+          const r = await call(local, vw.operator, 'PUT', `/v1/channels/${name}/members/${String(m.id)}`);
+          if (r.status !== 204) throw new Error(`adding ${m.name} to #${name} returned HTTP ${String(r.status)}`);
+        }
+      }
+    });
+    const samAt = sam;
+    if (samAt === undefined) return;
+    const samT = samAt.token;
+    const mayaT = vw.alice.token, theoT = vw.bob.token, priyaT = vw.carol.token;
+
+    // A conversation people would have: the channel, a thread and a reaction.
+    await step('seed the conversation', async () => {
+      await post(local, samT, 'general', 'Morning all. Standup notes are pinned in #release.');
+      await post(local, mayaT, 'general', 'Thanks Sam. I will add the retro link after lunch.');
+      await post(local, mayaT, place, 'Anyone up for a run tonight? I can host from 8.');
+      await post(local, theoT, place, 'In. I will bring the new map.');
+      await post(local, samT, place, 'Count me in too. Hopping into voice in a few.');
+      const idea = await post(local, priyaT, place, 'I will share my screen so we can look at the route together.');
+      await reply(local, mayaT, place, idea.id, 'Perfect, that will save us a lot of typing.');
+      await reply(local, theoT, place, idea.id, 'Agreed. Give me a minute to get set up.');
+      await post(local, samT, place, 'Sounds good. See you all at 8.');
+      await post(local, priyaT, place, 'Route is up. Grabbing a coffee first.');
+      const thumbs = encodeURIComponent('👍');
+      for (const token of [mayaT, theoT, samT]) {
+        const r = await call(local, token, 'PUT', `/v2/channels/${place}/messages/${String(idea.id)}/reactions/${thumbs}`);
+        if (r.status >= 300) throw new Error(`reaction returned HTTP ${String(r.status)}`);
+      }
+    });
+
+    // The agent in #release. alpha.30 has no deciding approval card in the
+    // web client (an approval a message carries is drawn read-only), so the
+    // shot is the agent's status in the channel, among people.
+    await step('release-bot posts its status', async () => {
+      const agent = await makeAgent(local, 'release', vw.alice.token);
+      vw.addSecret(agent.token);
+      await post(local, theoT, 'release', 'Release notes are drafted. Sam, can you read through them?');
+      await callAgent(local, agent.token, 'post_message', { channel: 'release', body: 'Build 0.4.2 passed all checks: 128 tests passed, 0 failed.' });
+      await callAgent(local, agent.token, 'post_message', { channel: 'release', body: 'The release notes are ready for review.' });
+      await post(local, samT, 'release', 'Read through them. All good from me.');
+    });
+
+    // Accounts of their own (so DMs work), and what they have already read:
+    // everything in #squad-voice and #general, so no "jump to first unread"
+    // hangs over the feed. #release stays unread for them, as a channel they
+    // have not opened would be.
+    const accounts = {
+      maya: await passwordMember(local, vw, { ...vw.alice, name: 'Maya' }),
+      theo: await passwordMember(local, vw, { ...vw.bob, name: 'Theo' }),
+      priya: await passwordMember(local, vw, { ...vw.carol, name: 'Priya' }),
+    } as const;
+    for (const account of Object.values(accounts)) {
+      for (const channel of account.name === 'Maya' ? [place, 'general', 'release'] : [place, 'general']) {
+        const last = (await history(local, account.token, channel)).at(-1);
+        if (last !== undefined) await ok(local, account.token, 'PUT', `/v1/channels/${channel}/read-state`, readStateV1, { last_read_id: last.id });
+      }
+    }
+
+    // The server is reached as http://localhost, port 80, mapped to the
+    // capture's conchd by the browser's own resolver rules, so the header
+    // shows a plain address and no random port. localhost is a secure origin
+    // for voice and share (needsHttps in src/transport.ts).
+    const host = 'localhost';
+    const site = { ...here, origin: `http://${host}`, appUrl: `http://${host}/app/` };
+    const own = await chromium.launch({
+      args: [
+        '--use-fake-ui-for-media-stream',
+        '--use-fake-device-for-media-stream',
+        `--use-file-for-fake-audio-capture=${toneFile()}`,
+        '--disable-features=WebRtcHideLocalIpsWithMdns',
+        `--host-resolver-rules=MAP ${host} 127.0.0.1:${new URL(vw.origin).port}`,
+      ],
+    });
+    closers.push(() => own.close());
+
+    // Priya shares a screen of a route she is planning, drawn on a canvas:
+    // the browser's own fake source is a green test pattern.
+    const planning = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 1280;
+      canvas.height = 720;
+      const g = canvas.getContext('2d');
+      if (g === null) return;
+      const route: readonly (readonly [number, number])[] = [[160, 560], [330, 470], [470, 500], [640, 360], [800, 390], [960, 250], [1120, 180]];
+      let t = 0;
+      const draw = () => {
+        t += 1;
+        g.fillStyle = '#e8edf2';
+        g.fillRect(0, 0, 1280, 720);
+        g.fillStyle = '#cfe3d4';
+        g.fillRect(60, 80, 360, 220);
+        g.fillStyle = '#c6dcef';
+        g.beginPath();
+        g.ellipse(980, 560, 260, 110, 0, 0, Math.PI * 2);
+        g.fill();
+        g.strokeStyle = '#ffffff';
+        g.lineWidth = 14;
+        for (let x = 80; x < 1280; x += 200) { g.beginPath(); g.moveTo(x, 0); g.lineTo(x - 60, 720); g.stroke(); }
+        for (let y = 100; y < 720; y += 170) { g.beginPath(); g.moveTo(0, y); g.lineTo(1280, y + 40); g.stroke(); }
+        g.strokeStyle = '#2f6fed';
+        g.lineWidth = 8;
+        g.lineJoin = 'round';
+        g.beginPath();
+        route.forEach(([x, y], i) => { if (i === 0) g.moveTo(x, y); else g.lineTo(x, y); });
+        g.stroke();
+        const k = (t % 240) / 240 * (route.length - 1);
+        const i = Math.min(Math.floor(k), route.length - 2);
+        const a = route[i] ?? [0, 0], b = route[i + 1] ?? [0, 0];
+        const x = a[0] + (b[0] - a[0]) * (k - i), y = a[1] + (b[1] - a[1]) * (k - i);
+        g.fillStyle = '#ffffff';
+        g.beginPath(); g.arc(x, y, 18, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#f0553c';
+        g.beginPath(); g.arc(x, y, 11, 0, Math.PI * 2); g.fill();
+        g.fillStyle = '#1b2430';
+        g.fillRect(0, 0, 1280, 64);
+        g.fillStyle = '#ffffff';
+        g.font = '600 26px sans-serif';
+        g.fillText('Harbor Run  -  Route 3', 28, 42);
+        g.font = '20px sans-serif';
+        g.fillStyle = '#aab6c4';
+        g.fillText('12.4 km  -  about 38 min', 1000, 40);
+        g.fillStyle = '#1b2430';
+        g.font = '600 22px sans-serif';
+        g.fillText('North dock', 130, 600);
+        g.fillText('Lighthouse', 1060, 160);
+      };
+      draw();
+      window.setInterval(draw, 33);
+      const stream = canvas.captureStream(30);
+      // A silent audio track, so the share goes out with sound as a shared
+      // tab with audio does.
+      navigator.mediaDevices.getDisplayMedia = () => {
+        const context = new AudioContext();
+        const sink = context.createMediaStreamDestination();
+        const hum = context.createOscillator();
+        const mute = context.createGain();
+        mute.gain.value = 0;
+        hum.connect(mute).connect(sink);
+        hum.start();
+        for (const track of sink.stream.getAudioTracks()) stream.addTrack(track);
+        return Promise.resolve(stream);
+      };
+    };
+
+    const sizes = {
+      maya: { viewport: { width: 1440, height: 900 } },
+      theo: { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 },
+      priya: { viewport: { width: 1215, height: 900 } },
+    } as const satisfies Record<string, BrowserContextOptions>;
+    const who: Partial<Record<keyof typeof sizes, Someone>> = {};
+    for (const name of ['maya', 'theo', 'priya'] as const) {
+      await step(`${name} signs in`, async () => {
+        const p = await enter(own, site, accounts[name], {
+          context: sizes[name],
+          ...(name === 'priya' ? { before: async (page: Page) => { await page.addInitScript(planning); } } : {}),
+        });
+        open.push(p);
+        who[name] = p;
+        await dismissBanners(p.page);
+        if (name === 'priya') await drawReadmeStrip(p.page, 'Priya', host);
+      });
+    }
+    const maya = who.maya, theo = who.theo, priya = who.priya;
+
+    const save = async (file: string, note: string, page: Page, size: string, type: 'png' | 'jpeg' = 'png'): Promise<void> => {
+      await step(`${file} (${note})`, async () => {
+        await page.bringToFront();
+        await settle(page, 800);
+        const ext = type === 'jpeg' ? 'jpg' : 'png';
+        const name = `${file}.${ext}`;
+        await page.screenshot({ path: join(out, name), type, ...(type === 'jpeg' ? { quality: 85 } : {}) });
+        shots.push({ step: file, person: file, size, file: name, note });
+      });
+    };
+    const kind = (file: string): 'png' | 'jpeg' => (jpeg.has(file) ? 'jpeg' : 'png');
+
+    // Everyone joins voice first, so the DM shots show a person in a call.
+    const joined: Someone[] = [];
+    for (const p of [maya, theo, priya]) {
+      if (p !== undefined && await step(`${p.member.name} joins voice`, async () => {
+        await openChannel(p.page, place);
+        await joinVoice(p, 'Join voice');
+      })) joined.push(p);
+    }
+    // 3: direct messages.
+    if (maya !== undefined && theo !== undefined) {
+      if (await step('maya and theo talk in DMs', async () => {
+        await openDm(maya.page, 'Theo');
+        await sendDm(maya.page, 'Theo', 'Are you still good for tonight? I have the lobby ready.');
+        const row = inbox(theo.page).getByRole('button', { name: /^Maya\b/ });
+        await showView(theo.page, 'Channels');
+        await expect(row).toBeVisible({ timeout: 25_000 });
+        await row.click();
+        await expect(dmLog(theo.page, 'Maya').getByText('Are you still good for tonight? I have the lobby ready.', { exact: true })).toBeVisible();
+        await sendDm(theo.page, 'Maya', 'Yes. Just finishing dinner, back by 7:45.');
+        await expect(dmLog(maya.page, 'Theo').getByText('Yes. Just finishing dinner, back by 7:45.', { exact: true })).toBeVisible();
+        await sendDm(maya.page, 'Theo', 'Great. Bring the new map if you can.');
+      })) {
+        await save('readme-dm', 'A direct message conversation.', maya.page, '1440×900', kind('readme-dm'));
+        await save('readme-phone-dm', 'The same conversation on a phone.', theo.page, '390×844');
+      }
+      for (const p of [maya, theo]) await step('back to the voice channel', async () => { await openChannel(p.page, place); });
+    }
+
+    // 6: the agent's status among people, while Maya is in voice.
+    if (maya !== undefined) {
+      if (await step('maya opens #release', async () => {
+        await openChannel(maya.page, 'release');
+        await expect(messages(maya.page).getByText('The release notes are ready for review.')).toBeVisible({ timeout: 20_000 });
+      })) await save('readme-agent', 'release-bot reports in #release, among people.', maya.page, '1440×900', kind('readme-agent'));
+    }
+    if (maya !== undefined) await step('maya returns to the voice channel', async () => { await openChannel(maya.page, place); });
+
+    if (theo !== undefined && joined.includes(theo)) {
+      if (await step('phone chat in voice', async () => { await showView(theo.page, 'Chat'); })) {
+        await save('readme-phone-chat-voice', 'Phone: the channel chat while in voice.', theo.page, '390×844', kind('readme-phone-chat-voice'));
+      }
+      await step('phone voice view', async () => { await showView(theo.page, 'Voice'); });
+    }
+    if (priya !== undefined && joined.includes(priya)) {
+      if (await step('priya shares her screen', async () => {
+        await voice(priya.page).getByRole('button', { name: 'Share screen' }).click();
+        await voice(priya.page).getByText(/You are sharing your screen/).waitFor({ timeout: 30_000 });
+      })) {
+        const watchers: Someone[] = [];
+        for (const p of [maya, theo]) {
+          if (p === undefined || !joined.includes(p)) continue;
+          await step(`${p.member.name} sees the share`, async () => {
+            await tile(p.page, 'Priya').waitFor({ timeout: 30_000 });
+          });
+        }
+        // Hero: the share offered in the call, before watching.
+        if (maya !== undefined && joined.includes(maya)) {
+          await save('readme-hero', 'Desktop: chat, voice and a live share on offer.', maya.page, '1440×900', kind('readme-hero'));
+          if (await step('maya compacts the video panel', async () => { await maya.page.getByRole('button', { name: 'Compact', exact: true }).click(); })) {
+            await save('readme-hero-compact', 'Desktop: the same with the video panel compact.', maya.page, '1440×900');
+            await step('maya expands the video panel', async () => { await maya.page.getByRole('button', { name: /^(Expand|Full|Larger|Comfortable)/ }).first().click(); });
+          }
+        }
+        for (const p of [maya, theo]) {
+          if (p === undefined || !joined.includes(p)) continue;
+          if (await step(`${p.member.name} watches`, async () => {
+            await tile(p.page, 'Priya').getByRole('button', { name: 'Watch stream' }).click({ timeout: 30_000 });
+            await p.page.getByRole('region', { name: 'Shared screen' }).waitFor({ timeout: 30_000 });
+            await expect.poll(async () => (await inbound(p.page)).frames, { timeout: 30_000 }).toBeGreaterThan(10);
+            // The share ramps up to its full size over a few seconds.
+            await expect.poll(async () => (await inbound(p.page)).width, { timeout: 45_000 }).toBeGreaterThanOrEqual(960);
+          })) watchers.push(p);
+        }
+        if (maya !== undefined && watchers.includes(maya)) {
+          await save('readme-watching', 'Desktop: watching a shared screen.', maya.page, '1440×900', kind('readme-watching'));
+        }
+        if (theo !== undefined && watchers.includes(theo)) {
+          await save('readme-phone-voice', 'Phone: voice view while watching a share.', theo.page, '390×844', kind('readme-phone-voice'));
+        }
+        await save('readme-desktop-app', 'Desktop-app layout, in voice and sharing.', priya.page, '1215×900', kind('readme-desktop-app'));
+      }
+    }
+  } finally {
+    try {
+      writeFileSync(join(out, 'readme-manifest.json'), `${JSON.stringify({ shots, failures }, null, 2)}\n`);
+    } finally {
+      for (const p of open) await p.close().catch(() => undefined);
+      for (const close of closers) await close().catch(() => undefined);
+      service?.stop();
+    }
+  }
+});
+
+// A new browser may show a desktop-app banner and an account notice; each
+// has its own Dismiss button, which a person would press.
+async function dismissBanners(page: Page): Promise<void> {
+  for (const name of ['Dismiss desktop app banner', 'Dismiss']) {
+    for (const button of await page.getByRole('button', { name, exact: true }).all()) {
+      if (await button.isVisible()) await button.click();
+    }
+  }
+}
+
+// The desktop app's strip (drawDesktopStrip in fixtures.ts) with a plausible
+// host and the person's own name instead of its placeholders.
+async function drawReadmeStrip(page: Page, account: string, host: string): Promise<void> {
+  await drawDesktopStrip(page);
+  await page.evaluate(([who, address]) => {
+    const bar = document.querySelector('.desktop-bar-host');
+    const name = document.querySelector('.desktop-bar-account');
+    if (bar !== null) bar.textContent = address ?? '';
+    if (name !== null) name.textContent = who ?? '';
+  }, [account, host]);
+}
 
 test('capture the public download flow', async ({ meet, world }, info) => {
   info.skip(!flows.has('get-conch'), 'get-conch was not selected');
