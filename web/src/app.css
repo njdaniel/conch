@@ -349,7 +349,8 @@ code {
   font-size: 0.9em;
 }
 
-:focus-visible {
+:focus-visible,
+.avatar-picker > input:focus-visible + .avatar-picker-label {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
@@ -404,7 +405,8 @@ h2[tabindex='-1']:focus {
 
 /* ---------------------------------------------------------------- controls */
 
-button {
+button,
+.avatar-picker-label {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -420,11 +422,13 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.avatar-picker > input:not(:disabled) + .avatar-picker-label:hover {
   background: var(--hover);
 }
 
-button:disabled {
+button:disabled,
+.avatar-picker > input:disabled + .avatar-picker-label {
   opacity: 0.55;
   cursor: not-allowed;
 }
@@ -546,7 +550,24 @@ label {
   margin: 0;
 }
 
-.avatar-settings input,
+.avatar-picker {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+
+.avatar-picker .avatar {
+  background: var(--raised);
+  color: var(--muted);
+}
+
+.avatar-picker-label {
+  box-sizing: border-box;
+  min-height: 44px;
+}
+
+.avatar-crop input,
 .avatar-crop canvas {
   display: block;
   width: 100%;
@@ -4996,6 +5017,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 
 /* The front door and the sign-in page's three ways in (issue #713): each its
    own part of the card, the advanced credential last. */
+.signin > .notice:empty {
+  min-height: 0;
+}
+
 .signin section {
   margin-top: var(--s5);
 }
@@ -5003,6 +5028,10 @@ body:has(.call-view.compact, .call-stage.compact) .dock {
 .signin h2 {
   margin: 0 0 var(--s2);
   font-size: 1.1rem;
+}
+
+.signin .password-error {
+  margin-bottom: var(--s3);
 }
 
 .signin .operator-signin {
