@@ -616,10 +616,11 @@ describe('member links', () => {
     expect(within(panel).queryByRole('button', { name: 'Make link' })).toBeNull();
     expect(within(panel).queryByRole('combobox')).toBeNull();
     expect(calls.some((c) => c.path.startsWith('/v2/invites'))).toBe(false);
-    // The channel row's ⋯ is only Leave, not Invite (issues #1135, #1095).
+    // The channel row's ⋯ is Leave and the channel's notifications, not Invite
+    // (issues #1135, #1095, #1831).
     await screen.findByRole('button', { name: 'general' });
     fireEvent.click(screen.getByRole('button', { name: 'Actions for general' }));
-    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Leave channel', 'Favorite']);
+    expect(screen.getAllByRole('menuitem').map((item) => item.textContent)).toEqual(['Leave channel', 'Notifications…', 'Favorite']);
   });
 
   // The form never shows more than the server last answered: a right turned
