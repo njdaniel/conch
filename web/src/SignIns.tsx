@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useEffectEvent, useId, useRef, useState, type ReactNode } from 'react';
 import * as api from './api';
 import { platform } from './platform';
 import type { OwnCredentialV1 } from './schema/credential';
@@ -11,9 +11,11 @@ import { dateTimeOf } from './time';
 // signing out, with the sign-out's own question (onEndThis); ending another
 // asks here first.
 
+type SignInRow = { readonly credential: OwnCredentialV1; readonly label: string; readonly start: string };
+
 type Loaded =
   | { readonly kind: 'loading' }
-  | { readonly kind: 'ready'; readonly list: readonly OwnCredentialV1[] }
+  | { readonly kind: 'ready'; readonly rows: readonly SignInRow[] }
   | { readonly kind: 'failed'; readonly line: string };
 
 // endLine says why another sign-in was not ended.
@@ -23,15 +25,62 @@ function endLine(result: { readonly failure: api.ApiFailure; readonly code?: str
   return 'The server refused. The sign-in was not ended.';
 }
 
+// signInLabel is the name a sign-in is shown by, and whether the page made it
+// up: a label that is empty or only an account name says nothing, so the
+// device or kind stands in for it.
+function signInLabel(signIn: OwnCredentialV1, accountNames: ReadonlySet<string>, currentLabel: string): { readonly label: string; readonly generated: boolean } {
+  const label = signIn.label.trim();
+  if (label && !accountNames.has(label)) return { label: signIn.label, generated: false };
+  const device = signIn.device_name?.trim();
+  if (signIn.kept === true) return { label: device ? `Kept on ${device}` : 'Kept sign-in', generated: true };
+  if (device) return { label: `On ${device}`, generated: true };
+  // The server does not say what kind of sign-in this is (a browser, the
+  // desktop app, a script's credential): that needs a kind on the credential,
+  // issue #2757. Until then it is "Other sign-in".
+  return { label: signIn.current === true ? currentLabel : 'Other sign-in', generated: true };
+}
+
+// signInRows names each sign-in so that two rows never read alike (issue
+// #2706). A server label is shown as it is, unless another row shows the
+// same label, start minute and place. A label the page made up never reads
+// as any server label, and is numbered when it would: "Other sign-in (2)"
+// skips any number a server label already uses.
+function signInRows(list: readonly OwnCredentialV1[], accountNames: ReadonlySet<string>, currentLabel: string): SignInRow[] {
+  const named = list.map((credential) => ({ credential, start: dateTimeOf(credential.created_at), ...signInLabel(credential, accountNames, currentLabel) }));
+  const keyOf = (label: string, row: (typeof named)[number]) => JSON.stringify([label, row.start, row.credential.current === true]);
+  const counts = new Map<string, number>();
+  for (const row of named) counts.set(keyOf(row.label, row), (counts.get(keyOf(row.label, row)) ?? 0) + 1);
+  const serverLabels = new Set(named.filter((row) => !row.generated).map((row) => row.label));
+  const numbered = (row: (typeof named)[number]) =>
+    (counts.get(keyOf(row.label, row)) ?? 0) > 1 || (row.generated && serverLabels.has(row.label));
+  const shown = new Set(named.filter((row) => !numbered(row)).map((row) => keyOf(row.label, row)));
+  const next = new Map<string, number>();
+  return named.map((row) => {
+    if (!numbered(row)) return { credential: row.credential, label: row.label, start: row.start };
+    const base = keyOf(row.label, row);
+    let n = next.get(base) ?? 1;
+    let label = `${row.label} (${String(n)})`;
+    while (serverLabels.has(label) || shown.has(keyOf(label, row))) {
+      n += 1;
+      label = `${row.label} (${String(n)})`;
+    }
+    next.set(base, n + 1);
+    shown.add(keyOf(label, row));
+    return { credential: row.credential, label, start: row.start };
+  });
+}
+
 // Add a device (issue #714) sits in the section, for a member: addDevice is
 // it, or null for anyone else. It is there only while the section is open,
 // so closing it forgets a link just made.
 export function YourSignIns({
+  accountName,
   onEndThis,
   onUnauthorized,
   addDevice = null,
 }: {
-  readonly onEndThis: () => void;
+  readonly accountName: string;
+  readonly onEndThis: (label: string) => void;
   readonly onUnauthorized: () => void;
   readonly addDevice?: ReactNode;
 }) {
@@ -43,6 +92,30 @@ export function YourSignIns({
   const [busy, setBusy] = useState(false);
   const [line, setLine] = useState<{ readonly text: string; readonly refused: boolean } | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
+  const currentLabel = platform.name === 'desktop' ? 'This computer' : 'This browser';
+  // A rename leaves existing credential labels as they were. Remember the
+  // account names seen in this session so those labels still use the fallback.
+  const [accountNames, setAccountNames] = useState(() => new Set([accountName]));
+  if (!accountNames.has(accountName)) setAccountNames(new Set([...accountNames, accountName]));
+
+  // Keep the displayed labels and ordinals stable until the next list read.
+  const acceptList = useEffectEvent((list: readonly OwnCredentialV1[]) => {
+    setLoaded({ kind: 'ready', rows: signInRows(list, accountNames, currentLabel) });
+  });
+
+  // A password change replaces this page's credential (issue #2706): the list
+  // read before it names one that is gone, so it is read again, and a
+  // question about it is dropped.
+  const [reads, setReads] = useState(0);
+  useEffect(
+    () =>
+      api.onCredentialReplacing((event) => {
+        if (event.phase !== 'end' || !event.rotated) return;
+        setConfirming(null);
+        setReads((n) => n + 1);
+      }),
+    [],
+  );
 
   // Read afresh each time the section opens: a sign-in may have started or
   // ended elsewhere since.
@@ -52,31 +125,31 @@ export function YourSignIns({
     setLoaded({ kind: 'loading' });
     void api.listSignIns().then((result) => {
       if (!live) return;
-      if (result.ok) setLoaded({ kind: 'ready', list: result.value });
+      if (result.ok) acceptList(result.value);
       else if (result.failure === 'unauthorized') onUnauthorized();
       else setLoaded({ kind: 'failed', line: result.failure === 'network' ? 'Cannot reach the server.' : 'Could not read your sign-ins.' });
     });
     return () => {
       live = false;
     };
-  }, [open, onUnauthorized]);
+  }, [open, reads, onUnauthorized]);
 
   // The question takes focus on its safe answer, so Enter keeps the sign-in.
   useEffect(() => {
     if (confirming !== null) cancel.current?.focus();
   }, [confirming]);
 
-  function end(signIn: OwnCredentialV1) {
+  function end(signInId: number, label: string) {
     if (busy) return;
     setBusy(true);
     setLine(null);
-    void api.endSignIn(signIn.id).then((result) => {
+    void api.endSignIn(signInId).then((result) => {
       setBusy(false);
       setConfirming(null);
       if (result.ok || result.code === 'credential_not_found') {
         // Gone either way: ended now, or no longer one of the caller's.
-        setLoaded((was) => (was.kind === 'ready' ? { kind: 'ready', list: was.list.filter((c) => c.id !== signIn.id) } : was));
-        setLine({ text: result.ok ? `Ended the sign-in “${signIn.label}”.` : `The sign-in “${signIn.label}” had already ended.`, refused: false });
+        setLoaded((was) => (was.kind === 'ready' ? { kind: 'ready', rows: was.rows.filter(({ credential }) => credential.id !== signInId) } : was));
+        setLine({ text: result.ok ? `Ended the sign-in “${label}”.` : `The sign-in “${label}” had already ended.`, refused: false });
         return;
       }
       if (result.failure === 'unauthorized') {
@@ -103,8 +176,8 @@ export function YourSignIns({
       </button>
       <div id={`${id}-panel`} role="region" aria-label="Your sign-ins" className="signins-panel" hidden={!open}>
         <p className="hint">
-          Each is a browser or app signed in as you. One labelled “sign-in link” began when a sign-in link from an operator was used, and one labelled
-          “device link” when a link you made under Add a device was: if that was not you, end it and tell an operator.
+          Each entry is a browser or app signed in as you. “Sign-in link” means an operator’s link was used. “Device link” means a link you made under
+          Add a device was used. End any sign-in you did not authorize and tell an operator. For “Other sign-in”, check the start time and any entry number.
         </p>
         {loaded.kind === 'loading' ? (
           <p className="empty">Loading your sign-ins…</p>
@@ -114,57 +187,66 @@ export function YourSignIns({
           </p>
         ) : (
           <ul aria-label="Sign-ins" className="signin-list">
-            {loaded.list.map((c) => (
-              <li key={c.id}>
-                <span id={`${id}-label-${String(c.id)}`}>{c.label}</span>
-                {c.current === true ? <strong className="signin-here"> {platform.name === 'desktop' ? 'This computer' : 'This browser'}</strong> : null}
-                <span className="hint">
-                  {' '}
-                  · since <time dateTime={c.created_at}>{dateTimeOf(c.created_at)}</time>
-                </span>{' '}
-                {confirming === c.id ? (
-                  <div role="group" aria-labelledby={`${id}-question`} className="signout-confirm">
-                    <p id={`${id}-question`}>End the sign-in “{c.label}”? Whatever browser or app uses it will be signed out.</p>
-                    <div className="actions">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          end(c);
-                        }}
-                      >
-                        Yes, end it
-                      </button>
-                      <button
-                        ref={cancel}
-                        type="button"
-                        disabled={busy}
-                        onClick={() => {
-                          setConfirming(null);
-                        }}
-                      >
-                        Cancel
-                      </button>
+            {loaded.rows.map(({ credential: c, label, start }) => {
+              const labelId = `${id}-label-${String(c.id)}`;
+              const showLabel = c.current !== true || label !== currentLabel;
+              return (
+                <li key={c.id}>
+                  <span id={labelId}>
+                    {showLabel ? label : null}
+                    {c.current === true ? (
+                      <>{showLabel ? ' ' : null}<strong className="signin-here">{currentLabel}</strong></>
+                    ) : null}{' '}
+                    <span className="hint">
+                      · since <time dateTime={c.created_at}>{start}</time>
+                    </span>
+                  </span>{' '}
+                  {confirming === c.id ? (
+                    <div role="group" aria-labelledby={`${id}-question`} className="signout-confirm">
+                      <p id={`${id}-question`}>
+                        End the sign-in “{label}”? It started on <time dateTime={c.created_at}>{start}</time>. Whatever browser or app uses it will be signed out.
+                      </p>
+                      <div className="actions">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            end(c.id, label);
+                          }}
+                        >
+                          Yes, end it
+                        </button>
+                        <button
+                          ref={cancel}
+                          type="button"
+                          disabled={busy}
+                          onClick={() => {
+                            setConfirming(null);
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    aria-describedby={`${id}-label-${String(c.id)}`}
-                    disabled={busy}
-                    onClick={() => {
-                      setLine(null);
-                      if (c.current === true) {
-                        setConfirming(null);
-                        onEndThis();
-                      } else setConfirming(c.id);
-                    }}
-                  >
-                    End this sign-in
-                  </button>
-                )}
-              </li>
-            ))}
+                  ) : (
+                    <button
+                      type="button"
+                      aria-describedby={labelId}
+                      disabled={busy}
+                      onClick={() => {
+                        setLine(null);
+                        if (c.current === true) {
+                          setConfirming(null);
+                          onEndThis(showLabel ? `${label} (${currentLabel})` : label);
+                        } else setConfirming(c.id);
+                      }}
+                    >
+                      End this sign-in
+                    </button>
+                  )}
+                </li>
+              );
+            })}
           </ul>
         )}
         <p role="status" className={line?.refused === true ? 'notice' : 'hint'}>

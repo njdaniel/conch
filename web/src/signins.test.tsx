@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { dateTimeOf } from './time';
 import { App } from './App';
+import { platform } from './platform';
+import { DesktopOS } from './platform/os';
 import { insecureLine } from './transport';
 import { holdShare } from './voice/heldshare';
 
@@ -44,8 +46,8 @@ function serve(routes: Record<string, Handler>) {
 
 const listed = (list: unknown[] = signIns) => ({ '/v1/credentials/mine': () => json({ credentials: list }) });
 
-async function signInAndOpen() {
-  render(<App origin={origin} />);
+async function signInAndOpen(desktop = false) {
+  render(<DesktopOS.Provider value={desktop ? 'linux' : null}><App origin={origin} /></DesktopOS.Provider>);
   fireEvent.change(screen.getByLabelText('Credential'), { target: { value: secret } });
   fireEvent.click(screen.getByRole('button', { name: 'Use credential' }));
   // Your sign-ins are in Settings (issue #536).
@@ -104,6 +106,125 @@ describe('your sign-ins', () => {
     expect(reads(calls)).toEqual([{ method: 'GET', path: '/v1/credentials/mine' }]);
   });
 
+  // The server does not yet say what kind of sign-in a credential is (a
+  // browser, the desktop app, a script's): "Other sign-in" stands in until
+  // the kind on the credential, issue #2757, lands.
+  it.each([
+    [{}, 'Other sign-in'],
+    [{ device_name: 'Study laptop' }, 'On Study laptop'],
+    [{ kept: true }, 'Kept sign-in'],
+    [{ kept: true, device_name: 'Study laptop' }, 'Kept on Study laptop'],
+  ])('describes an account-name-only label with metadata %j as %s (no kind until #2757)', async (metadata, label) => {
+    const createdAt = '2026-10-17T08:00:00.000Z';
+    serve({
+      ...listed([{ id: 8, label: member.name, created_at: createdAt, ...metadata }]),
+      '/v1/credentials/mine/8': () => new Response(null, { status: 204 }),
+    });
+    const region = await signInAndOpen();
+    const row = await item(region, label);
+    const end = within(row).getByRole('button', { name: 'End this sign-in', description: `${label} · since ${dateTimeOf(createdAt)}` });
+    fireEvent.click(end);
+    const question = within(row).getByRole('group');
+    expect(question.textContent).toContain(`End the sign-in “${label}”?`);
+    expect(within(question).getByText(dateTimeOf(createdAt)).getAttribute('datetime')).toBe(createdAt);
+    fireEvent.click(within(question).getByRole('button', { name: 'Yes, end it' }));
+    await within(region).findByText(`Ended the sign-in “${label}”.`);
+  });
+
+  it('distinguishes sign-ins with the same label and displayed start time', async () => {
+    const first = '2026-10-17T08:00:02.000Z';
+    const second = '2026-10-17T08:00:48.000Z';
+    const calls = serve({
+      ...listed([
+        { id: 8, label: member.name, created_at: first },
+        { id: 7, label: member.name, created_at: second },
+      ]),
+      '/v1/credentials/mine/8': () => new Response(null, { status: 204 }),
+    });
+    const region = await signInAndOpen();
+    const firstRow = await item(region, 'Other sign-in (1)');
+    const secondRow = await item(region, 'Other sign-in (2)');
+    const start = dateTimeOf(first);
+    expect(dateTimeOf(second)).toBe(start);
+
+    const endButton = (row: HTMLElement, ordinal: number) =>
+      within(row).getByRole('button', { name: 'End this sign-in', description: `Other sign-in (${String(ordinal)}) · since ${start}` });
+    fireEvent.click(endButton(secondRow, 2));
+    const secondQuestion = within(secondRow).getByRole('group', { name: /^End the sign-in “Other sign-in \(2\)”\?/ });
+    expect(within(secondQuestion).getByText(start).getAttribute('datetime')).toBe(second);
+    fireEvent.click(within(secondQuestion).getByRole('button', { name: 'Cancel' }));
+
+    fireEvent.click(endButton(firstRow, 1));
+    const firstQuestion = within(firstRow).getByRole('group', { name: /^End the sign-in “Other sign-in \(1\)”\?/ });
+    expect(within(firstQuestion).getByText(start).getAttribute('datetime')).toBe(first);
+    fireEvent.click(within(firstQuestion).getByRole('button', { name: 'Yes, end it' }));
+    await within(region).findByText('Ended the sign-in “Other sign-in (1)”.');
+    expect(ends(calls)).toEqual([{ method: 'DELETE', path: '/v1/credentials/mine/8' }]);
+    expect(endButton(secondRow, 2)).toBeDefined();
+  });
+
+  // A made-up label is numbered so that it never reads as a label the server
+  // has, and its number skips one a server label already uses (issue #2706).
+  it.each([
+    {
+      name: 'one made-up label against the same server label',
+      list: [
+        { id: 8, label: member.name, created_at: '2026-10-17T08:00:00.000Z' },
+        { id: 5, label: 'Other sign-in', created_at: '2026-10-08T12:00:00.000Z' },
+      ],
+      shown: ['Other sign-in (1)', 'Other sign-in'],
+      ended: 'Other sign-in (1)',
+    },
+    {
+      name: 'two made-up labels in one minute against a numbered server label',
+      list: [
+        { id: 8, label: member.name, created_at: '2026-10-17T08:00:00.000Z' },
+        { id: 7, label: 'Other sign-in (1)', created_at: '2026-10-17T08:00:30.000Z' },
+        { id: 6, label: member.name, created_at: '2026-10-17T08:00:40.000Z' },
+        { id: 5, label: 'Other sign-in', created_at: '2026-10-08T12:00:00.000Z' },
+      ],
+      shown: ['Other sign-in (2)', 'Other sign-in (1)', 'Other sign-in (3)', 'Other sign-in'],
+      ended: 'Other sign-in (2)',
+    },
+  ])('names $name apart from every server label', async ({ list, shown, ended }: { list: object[]; shown: readonly string[]; ended: string }) => {
+    const calls = serve({ ...listed(list), '/v1/credentials/mine/8': () => new Response(null, { status: 204 }) });
+    const region = await signInAndOpen();
+    const rows = within(await within(region).findByRole('list', { name: 'Sign-ins' })).getAllByRole('listitem');
+    expect(rows).toHaveLength(list.length);
+    expect(new Set(shown).size).toBe(shown.length);
+    for (const label of shown) expect(within(region).getAllByText(label, { selector: 'span' })).toHaveLength(1);
+
+    // ended is the first sign-in's, id 8, which has only the account name.
+    const generated = await item(region, ended);
+    fireEvent.click(within(generated).getByRole('button', { name: 'End this sign-in' }));
+    const question = within(generated).getByRole('group');
+    expect(question.textContent).toContain(`End the sign-in “${ended}”?`);
+    fireEvent.click(within(question).getByRole('button', { name: 'Yes, end it' }));
+    await within(region).findByText(`Ended the sign-in “${ended}”.`);
+    expect(ends(calls)).toEqual([{ method: 'DELETE', path: '/v1/credentials/mine/8' }]);
+  });
+
+  it('keeps the account-name fallback during a rename and after reopening the list', async () => {
+    serve({
+      ...listed([{ id: 8, label: member.name, created_at: '2026-10-17T08:00:00.000Z' }]),
+      '/v1/principals/2/name': () => json({ principal: { ...member, name: 'ada-renamed', created_at: '2026-10-08T12:00:00.000Z' } }),
+    });
+    const region = await signInAndOpen();
+    const row = await item(region, 'Other sign-in');
+    fireEvent.click(within(row).getByRole('button', { name: 'End this sign-in' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Change your name' }));
+    fireEvent.change(screen.getByLabelText('New name'), { target: { value: 'ada-renamed' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save name' }));
+    await screen.findByText('Your name is now ada-renamed');
+
+    expect(within(row).getByText('Other sign-in', { selector: 'span' })).toBeDefined();
+    expect(within(row).getByRole('group', { name: /^End the sign-in “Other sign-in”\?/ })).toBeDefined();
+    const toggle = screen.getByRole('button', { name: 'Your sign-ins' });
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    await item(region, 'Other sign-in');
+  });
+
   it('ends another sign-in only after a yes, with one DELETE of its id', async () => {
     const calls = serve({ ...listed(), '/v1/credentials/mine/4': () => new Response(null, { status: 204 }) });
     const region = await signInAndOpen();
@@ -130,19 +251,93 @@ describe('your sign-ins', () => {
     expect(screen.getByRole('navigation', { name: 'Channels' })).toBeDefined();
   });
 
-  it('ends this browser’s sign-in as Sign out does: the same question, then the sign-out', async () => {
-    const calls = serve({ ...listed(), '/v1/credentials/current': () => new Response(null, { status: 204 }) });
-    const region = await signInAndOpen();
-    const here = await item(region, 'browser');
-    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
+  it.each([
+    { desktop: false, metadata: {}, rowLabel: 'This browser', questionLabel: 'This browser' },
+    { desktop: true, metadata: {}, rowLabel: 'This computer', questionLabel: 'This computer' },
+    { desktop: true, metadata: { device_name: 'Study laptop' }, rowLabel: 'On Study laptop This computer', questionLabel: 'On Study laptop (This computer)' },
+  ])('ends the current sign-in with its label $questionLabel, then signs out', async ({ desktop, metadata, rowLabel, questionLabel }) => {
+    if (desktop) {
+      const name = vi.spyOn(platform, 'name', 'get').mockReturnValue('desktop');
+      onTestFinished(() => { name.mockRestore(); });
+    }
+    const createdAt = '2026-10-17T09:30:00.000Z';
+    const calls = serve({
+      ...listed([{ id: 9, label: member.name, created_at: createdAt, current: true, ...metadata }]),
+      '/v1/credentials/current': () => new Response(null, { status: 204 }),
+    });
+    const region = await signInAndOpen(desktop);
+    const end = await within(region).findByRole('button', { name: 'End this sign-in', description: `${rowLabel} · since ${dateTimeOf(createdAt)}` });
+    fireEvent.click(end);
 
-    const question = await screen.findByRole('group', { name: /^Sign out of this browser\?/ });
+    const question = await screen.findByRole('group', { name: /^End the sign-in / });
+    expect(question.textContent).toContain(`End the sign-in “${questionLabel}”?`);
     expect(question.textContent).toContain('you will need a new link from an operator');
     expect(ends(calls)).toEqual([]);
     fireEvent.click(within(question).getByRole('button', { name: 'Yes, sign out' }));
     await screen.findByLabelText('Credential');
     expect(ends(calls)).toEqual([{ method: 'DELETE', path: '/v1/credentials/current' }]);
     expect(window.localStorage.getItem('conch.web.token')).toBeNull();
+  });
+
+  // The current sign-in's question names one credential. A password change
+  // in the same drawer replaces it: Yes must not then end the new one, which
+  // the question does not name (issue #2706).
+  it('drops the current sign-in’s question when a password change replaces the credential', async () => {
+    const rotatedToken = 'conch_rotated_token_value';
+    const passphrase = 'ada’s own long passphrase';
+    const next = 'a brand new passphrase for ada';
+    const who = { ...member, identity_class: 'member', auth: { scope: 'full', password_set: true, setup_complete: true } };
+    const before = { id: 9, label: member.name, device_name: 'Study laptop', created_at: '2026-10-17T09:30:00.000Z', current: true };
+    const after = { id: 40, label: 'Kitchen tablet', created_at: '2026-10-23T12:00:00.000Z', current: true };
+    const sent: { readonly method: string; readonly path: string; readonly auth: string | null }[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+        const method = init?.method ?? 'GET';
+        const auth = new Headers(init?.headers).get('Authorization');
+        sent.push({ method, path, auth });
+        const token = auth?.replace(/^Bearer /, '');
+        if (token !== secret && token !== rotatedToken) return Promise.resolve(json({}, 401));
+        if (path === '/v1/whoami') return Promise.resolve(json(who));
+        if (path === '/v1/channels') return Promise.resolve(json({ channels: [] }));
+        if (path === '/v1/credentials/mine') return Promise.resolve(json({ credentials: [token === secret ? before : after] }));
+        if (path === '/v1/password/mine' && method === 'PUT') {
+          return Promise.resolve(json({ credential: { ...after, principal_id: 2, renews: true }, token: rotatedToken, revoked: 1 }));
+        }
+        if (path === '/v1/credentials/current' && method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
+        return Promise.resolve(json({}, 404));
+      }),
+    );
+    const region = await signInAndOpen();
+    const here = await item(region, 'On Study laptop');
+    fireEvent.click(within(here).getByRole('button', { name: 'End this sign-in' }));
+    const question = await screen.findByRole('group', { name: /^End the sign-in “On Study laptop \(This browser\)”\?/ });
+    expect(within(question).getByRole('button', { name: 'Yes, sign out' })).toBeDefined();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Password' }));
+    const password = screen.getByRole('region', { name: 'Password' });
+    fireEvent.change(within(password).getByLabelText('Current password'), { target: { value: passphrase } });
+    fireEvent.change(within(password).getByLabelText('New password'), { target: { value: next } });
+    fireEvent.change(within(password).getByLabelText('Type it again'), { target: { value: next } });
+    fireEvent.click(within(password).getByRole('button', { name: 'Change password' }));
+    await within(password).findByText(/^Your password is changed\./);
+    expect(window.localStorage.getItem('conch.web.token') ?? window.sessionStorage.getItem('conch.web.token')).toBe(rotatedToken);
+
+    // The question about the old credential is gone, and the list is read
+    // again with the new one, which it now names.
+    expect(screen.queryByRole('group', { name: /^End the sign-in “On Study laptop/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Yes, sign out' })).toBeNull();
+    const now = await item(region, 'Kitchen tablet');
+    expect(within(region).queryByText('On Study laptop', { selector: 'span' })).toBeNull();
+    expect(sent.filter((c) => c.path === '/v1/credentials/mine').map((c) => c.auth)).toEqual([`Bearer ${secret}`, `Bearer ${rotatedToken}`]);
+
+    // Asked again, the question names the credential Yes would end.
+    fireEvent.click(within(now).getByRole('button', { name: 'End this sign-in' }));
+    const again = await screen.findByRole('group', { name: /^End the sign-in “Kitchen tablet \(This browser\)”\?/ });
+    fireEvent.click(within(again).getByRole('button', { name: 'Yes, sign out' }));
+    await screen.findByLabelText('Credential');
+    expect(sent.filter((c) => c.method === 'DELETE')).toEqual([{ method: 'DELETE', path: '/v1/credentials/current', auth: `Bearer ${rotatedToken}` }]);
   });
 
   it.each([

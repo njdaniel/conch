@@ -2016,8 +2016,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           }
           {...(visit === null
             ? {
-                signIns: (endThis: () => void) => (
+                signIns: (endThis: (label: string) => void) => (
                   <YourSignIns
+                    accountName={auth.principal.name}
                     onEndThis={endThis}
                     onUnauthorized={onUnauthorized}
                     // Add a device is a member's alone (design §6.2): an
