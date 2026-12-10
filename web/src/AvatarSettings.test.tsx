@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
 import { AvatarSettings } from './AvatarSettings';
 import { AVATAR_MEDIA_TYPE, MAX_AVATAR_UPLOAD_BYTES, type PrincipalAvatarV1 } from './schema/principal';
+import * as avatarPictures from './useAvatar';
 
 const saved: PrincipalAvatarV1 = {
   principal_id: 4, sha256: 'a'.repeat(64), media_type: AVATAR_MEDIA_TYPE, width: 256, height: 256, size: 20, created_at: '2026-12-07T12:00:00Z',
@@ -28,7 +29,7 @@ function jpeg(): File {
 }
 
 function choose(file: File) {
-  fireEvent.change(screen.getByLabelText('Choose a PNG or JPEG'), { target: { files: [file] } });
+  fireEvent.change(screen.getByLabelText('Choose picture...'), { target: { files: [file] } });
 }
 
 function settings(avatar?: string) {
@@ -52,6 +53,7 @@ beforeEach(() => {
   const context = { clearRect: vi.fn(), drawImage } as unknown as CanvasRenderingContext2D;
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context);
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(encode);
+  vi.spyOn(avatarPictures, 'useAvatar').mockReturnValue(null);
   vi.spyOn(api, 'putAvatar').mockResolvedValue({ ok: true, value: saved });
   vi.spyOn(api, 'deleteAvatar').mockResolvedValue({ ok: true, value: null });
 });
@@ -63,6 +65,24 @@ afterEach(() => {
 });
 
 describe('AvatarSettings', () => {
+  it('shows a labelled picker beside the current profile picture and keeps the hidden input focusable', () => {
+    vi.mocked(avatarPictures.useAvatar).mockReturnValue('blob:current-picture');
+    settings(saved.sha256);
+
+    const input = screen.getByLabelText<HTMLInputElement>('Choose picture...');
+    const label = screen.getByText('Choose picture...', { selector: 'label' });
+    expect(input.type).toBe('file');
+    expect(input.classList.contains('vh')).toBe(true);
+    expect(Array.from(input.labels ?? [])).toEqual([label]);
+    expect(input.tabIndex).toBe(0);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+
+    const avatar = screen.getByRole('img', { name: 'Current profile picture' });
+    expect(avatar.querySelector('img')?.getAttribute('src')).toBe('blob:current-picture');
+    expect(avatar.parentElement).toBe(label.parentElement);
+  });
+
   it.each([
     { label: 'non-image bytes with a PNG MIME type', file: () => new File(['<svg/>'], 'picture.png', { type: 'image/png' }), message: 'This picture could not be read. Choose a PNG or JPEG.' },
     { label: 'an oversized file', file: () => new File([new Uint8Array(MAX_AVATAR_UPLOAD_BYTES + 1)], 'large.png'), message: 'Choose a picture no larger than 2 MiB.' },
@@ -152,6 +172,48 @@ describe('AvatarSettings', () => {
     expect(document.activeElement).toBe(status);
     expect(api.deleteAvatar).toHaveBeenCalledExactlyOnceWith(4, expect.any(AbortSignal));
     expect(changed).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
+  it('dismisses removal confirmation and restores the picker when another session removes the picture', () => {
+    const changed = vi.fn();
+    const unauthorized = vi.fn();
+    const { rerender } = render(<AvatarSettings id={4} avatar={saved.sha256} onChanged={changed} onUnauthorized={unauthorized} />);
+    const picker = screen.getByLabelText<HTMLInputElement>('Choose picture...');
+    fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
+    expect(picker.disabled).toBe(true);
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
+
+    rerender(<AvatarSettings id={4} onChanged={changed} onUnauthorized={unauthorized} />);
+    expect(screen.queryByRole('group', { name: 'Remove your profile picture?' })).toBeNull();
+    expect(picker.disabled).toBe(false);
+    expect(document.activeElement).toBe(picker);
+
+    rerender(<AvatarSettings id={4} avatar={saved.sha256} onChanged={changed} onUnauthorized={unauthorized} />);
+    expect(screen.getByRole('button', { name: 'Remove picture' })).toBeDefined();
+    expect(api.deleteAvatar).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['replaces', 'b'.repeat(64)],
+    ['removes', undefined],
+  ])('preserves display-name focus when another session %s the picture', (_action, avatar) => {
+    const changed = vi.fn();
+    const unauthorized = vi.fn();
+    const settingsWithName = (sha256?: string) => (
+      <>
+        <label>Display name<input /></label>
+        <AvatarSettings id={4} avatar={sha256} onChanged={changed} onUnauthorized={unauthorized} />
+      </>
+    );
+    const { rerender } = render(settingsWithName(saved.sha256));
+    fireEvent.click(screen.getByRole('button', { name: 'Remove picture' }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }));
+    const name = screen.getByRole('textbox', { name: 'Display name' });
+    name.focus();
+
+    rerender(settingsWithName(avatar));
+
+    expect(document.activeElement).toBe(name);
   });
 
   it('reports an unauthorized write to the credential owner', async () => {

@@ -833,6 +833,62 @@ export const listApprovalsResponseV1 = object<ListApprovalsResponseV1>({
   read_only: optional(array(int)),
 });
 
+// schema.Decision
+export interface Decision {
+  principal_id: number;
+  option_id: string;
+  reason: string;
+  at: string;
+}
+
+export const decision = object<Decision>({
+  principal_id: int,
+  option_id: str,
+  reason: str,
+  at: timestamp,
+});
+
+// schema.Outcome
+export type Outcome = 'approved' | 'rejected' | 'custom' | 'expired';
+
+export const outcome = vocab<Outcome>({
+  approved: true,
+  rejected: true,
+  custom: true,
+  expired: true,
+});
+
+// schema.ApprovalResolutionV1
+// A message payload of schema approvalResolutionV1PayloadSchema carries one as its data.
+export const approvalResolutionV1PayloadSchema = 'approval.resolution.v1';
+
+export interface ApprovalResolutionV1 {
+  approval_id: number;
+  outcome: Outcome;
+  option_id?: string;
+  decisions: Decision[];
+  resolved_at: string;
+}
+
+export const approvalResolutionV1 = object<ApprovalResolutionV1>({
+  approval_id: int,
+  outcome: outcome,
+  option_id: optional(str),
+  decisions: array(decision),
+  resolved_at: timestamp,
+});
+
+// schema.GetApprovalResponseV1
+export interface GetApprovalResponseV1 {
+  approval: ApprovalV1;
+  resolution?: ApprovalResolutionV1;
+}
+
+export const getApprovalResponseV1 = object<GetApprovalResponseV1>({
+  approval: approvalV1,
+  resolution: optional(approvalResolutionV1),
+});
+
 // schema.FileV1
 export const fileV1Schema = 'conch.file.v1';
 
@@ -6714,6 +6770,66 @@ export interface BlocksChangedV1 {
 
 export const blocksChangedV1 = object<BlocksChangedV1>({
   schema: vocab<typeof blocksChangedV1Schema>({ [blocksChangedV1Schema]: true }),
+});
+
+// schema.NotificationLevel
+export type NotificationLevel = 'default' | 'off' | 'mentions' | 'all';
+
+export const notificationLevel = vocab<NotificationLevel>({
+  default: true,
+  off: true,
+  mentions: true,
+  all: true,
+});
+
+// schema.ChannelNotificationsV1
+export interface ChannelNotificationsV1 {
+  channel_id: number;
+  level: NotificationLevel;
+  muted: boolean;
+  muted_until?: string;
+}
+
+export const channelNotificationsV1 = object<ChannelNotificationsV1>({
+  channel_id: int,
+  level: notificationLevel,
+  muted: bool,
+  muted_until: optional(timestamp),
+});
+
+// schema.NotificationMute
+export type NotificationMute = 'off' | '15m' | '1h' | '3h' | '8h' | '24h' | 'indefinite';
+
+export const notificationMute = vocab<NotificationMute>({
+  off: true,
+  '15m': true,
+  '1h': true,
+  '3h': true,
+  '8h': true,
+  '24h': true,
+  indefinite: true,
+});
+
+// schema.PatchChannelNotificationsRequestV1
+export interface PatchChannelNotificationsRequestV1 {
+  level?: NotificationLevel;
+  mute?: NotificationMute;
+}
+
+export const patchChannelNotificationsRequestV1 = object<PatchChannelNotificationsRequestV1>({
+  level: optional(notificationLevel),
+  mute: optional(notificationMute),
+});
+
+// schema.ListChannelNotificationsResponseV1
+export interface ListChannelNotificationsResponseV1 {
+  channels: ChannelNotificationsV1[];
+  limit: number;
+}
+
+export const listChannelNotificationsResponseV1 = object<ListChannelNotificationsResponseV1>({
+  channels: array(channelNotificationsV1),
+  limit: int,
 });
 
 // schema.PrivateCallRole
