@@ -1625,15 +1625,24 @@ test('P2685 a thread opens at its start and keeps Close in reach on a phone', as
       // view's header when the window narrows.
       await page.setViewportSize({ width: 900, height: 844 });
       await expect(inline).toBeVisible();
-      const top = await log.evaluate((el) => {
-        const row = el.querySelector<HTMLElement>('.thread-view > .messages > li:nth-child(3)');
-        if (row === null) return null;
-        // One pixel into it, so the browser keeps this reply in place as the
-        // log re-wraps, and nothing of the reply above is in view.
-        el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + 1;
-        return { id: row.dataset.messageId ?? '?', offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop };
-      });
-      if (top === null) throw new Error('no third row in the inline thread');
+      // The wide log may still be settling from the resize (issue #2685's
+      // merge-queue failure): place the reply, and narrow only once it has
+      // stayed there for two frames.
+      let top = { id: '', offset: 0 };
+      await expect(async () => {
+        const placed = await log.evaluate((el) => {
+          const row = el.querySelector<HTMLElement>('.thread-view > .messages > li:nth-child(3)');
+          if (row === null) return null;
+          // One pixel into it, so the browser keeps this reply in place as the
+          // log re-wraps, and nothing of the reply above is in view.
+          el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop + 1;
+          return { id: row.dataset.messageId ?? '?', offset: row.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientTop };
+        });
+        if (placed === null) throw new Error('no third row in the inline thread');
+        top = placed;
+        await page.evaluate(() => new Promise((done) => { requestAnimationFrame(() => { requestAnimationFrame(done); }); }));
+        expect(await sameReading(log, top, true), 'the reply stays at the top of the wide log').toBe(true);
+      }).toPass();
       await page.setViewportSize(options.viewport);
       await expect(log).toBeHidden();
       await expect.poll(() => sameReading(thread, top, true), 'the reply starts below the header').toBe(true);
