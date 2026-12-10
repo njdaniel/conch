@@ -618,6 +618,9 @@ var routeExpectations = map[string]routeExpectation{
 	// Revoking everything a principal issued to others (issue #1024): an
 	// unknown principal is a 404 for the owner.
 	"POST /v1/principals/{id}/issued/revoke-all": {classOwner, "/v1/principals/9999/issued/revoke-all", "", 404},
+	// The setup choice (issue #2675): an empty body is a 400 before the
+	// store is asked, so it changes nothing.
+	"PUT /v1/permissions/setup": {classOwner, "/v1/permissions/setup", `{}`, 400},
 }
 
 // isDeviceLinkRoute reports whether pattern is one of a member's own device
