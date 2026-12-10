@@ -79,6 +79,51 @@ export async function screenPublisher(page: Page) {
   });
 }
 
+export interface PublisherLayer {
+  readonly rid: string;
+  readonly active: boolean | null;
+  readonly width: number;
+  readonly height: number;
+  readonly framesPerSecond: number;
+  readonly framesEncoded: number;
+  readonly keyFramesEncoded: number;
+  readonly qualityLimitationReason: string;
+  readonly qualityLimitationResolutionChanges: number;
+}
+
+// The sharer's screen sender, one entry per simulcast encoding, for failure
+// artifacts only: it shows which layer a watcher's stall followed (#2752).
+// Nothing here is asserted on, and a missing sender is an empty list.
+export async function publisherLayers(page: Page): Promise<PublisherLayer[]> {
+  return page.evaluate(async () => {
+    const senders = ((window as WatcherWindow).voiceTestConnections ?? [])
+      .filter((pc) => pc.connectionState === 'connected')
+      .flatMap((pc) => pc.getSenders())
+      .filter((s) => s.track?.kind === 'video' && s.track.readyState === 'live');
+    const sender = senders[0];
+    if (senders.length !== 1 || sender === undefined) return [];
+    const encodings = sender.getParameters().encodings;
+    const layers: PublisherLayer[] = [];
+    type Outbound = RTCOutboundRtpStreamStats & { qualityLimitationReason?: string; qualityLimitationResolutionChanges?: number };
+    for (const r of (await sender.getStats()).values() as Iterable<Outbound>) {
+      if (r.type !== 'outbound-rtp' || r.kind !== 'video') continue;
+      const rid = r.rid ?? '';
+      layers.push({
+        rid,
+        active: encodings.find((e) => (e.rid ?? '') === rid)?.active ?? null,
+        width: r.frameWidth ?? 0,
+        height: r.frameHeight ?? 0,
+        framesPerSecond: r.framesPerSecond ?? 0,
+        framesEncoded: r.framesEncoded ?? 0,
+        keyFramesEncoded: r.keyFramesEncoded ?? 0,
+        qualityLimitationReason: r.qualityLimitationReason ?? '',
+        qualityLimitationResolutionChanges: r.qualityLimitationResolutionChanges ?? 0,
+      });
+    }
+    return layers.sort((a, b) => a.rid.localeCompare(b.rid));
+  });
+}
+
 export async function screenStats(page: Page): Promise<ScreenSample> {
   return page.evaluate(async () => {
     const at = performance.now();
