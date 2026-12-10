@@ -3055,7 +3055,11 @@ func (s *Store) ListPendingNotifications(ctx context.Context, reader Reader, cre
 	if err != nil {
 		return schema.ListPendingNotificationsResponseV1{}, err
 	}
-	if prefs.Policy == schema.NotificationPolicyOff {
+	channels, err := allChannelNotificationsOf(ctx, s.db, credentialID)
+	if err != nil {
+		return schema.ListPendingNotificationsResponseV1{}, err
+	}
+	if !mayAlertAnyChannel(prefs, channels) {
 		return empty, nil
 	}
 	var readerName string
@@ -3068,10 +3072,7 @@ func (s *Store) ListPendingNotifications(ctx context.Context, reader Reader, cre
 		return schema.ListPendingNotificationsResponseV1{}, fmt.Errorf("store: list pending notifications: %w", err)
 	}
 
-	muted := make(map[int64]struct{}, len(prefs.Muted))
-	for _, id := range prefs.Muted {
-		muted[id] = struct{}{}
-	}
+	alerts := newPendingAlertRule(prefs, channels)
 	// The reader's blocks (issue #1832): a blocked author's message is not
 	// in the feed, unless it carries a decision (blockExemptMessage).
 	blocked, err := blockedSetOf(ctx, s.db, reader.PrincipalID)
@@ -3088,7 +3089,7 @@ func (s *Store) ListPendingNotifications(ctx context.Context, reader Reader, cre
 	pageFull := false
 	for i, c := range examine {
 		resp.Cursor = c.summary.MessageID
-		admitted, err := qualifyPendingChannel(ctx, s.db, &c, prefs, muted, blocked, readerName)
+		admitted, err := qualifyPendingChannel(ctx, s.db, &c, prefs, alerts, blocked, readerName)
 		if err != nil {
 			return schema.ListPendingNotificationsResponseV1{}, err
 		}
@@ -3122,7 +3123,51 @@ func (s *Store) ListPendingNotifications(ctx context.Context, reader Reader, cre
 	return resp, nil
 }
 
-func qualifyPendingChannel(ctx context.Context, q execer, c *pendingCandidate, prefs schema.NotificationPreferencesV1, muted, blocked map[int64]struct{}, readerName string) (bool, error) {
+// pendingAlertRule is the credential's notification settings as the feed
+// applies them: the global policy and the legacy muted list of the
+// preferences, and the stored settings of each channel (issue #1831).
+type pendingAlertRule struct {
+	policy   schema.NotificationPolicy
+	muted    map[int64]struct{}
+	channels map[int64]schema.ChannelNotificationsV1
+}
+
+func newPendingAlertRule(prefs schema.NotificationPreferencesV1, channels map[int64]schema.ChannelNotificationsV1) pendingAlertRule {
+	muted := make(map[int64]struct{}, len(prefs.Muted))
+	for _, id := range prefs.Muted {
+		muted[id] = struct{}{}
+	}
+	return pendingAlertRule{policy: prefs.Policy, muted: muted, channels: channels}
+}
+
+// admits is schema.ChannelNotificationAlerts for one message: a channel's
+// timed mute is decided at the time the message was posted, by the server's
+// clock, as the push sender decides it.
+func (r pendingAlertRule) admits(channelID int64, postedAt time.Time, kind schema.NotificationKind) bool {
+	_, legacy := r.muted[channelID]
+	channel, ok := r.channels[channelID]
+	if !ok {
+		channel = schema.DefaultChannelNotifications(channelID)
+	}
+	return schema.ChannelNotificationAlerts(r.policy, legacy, channel, postedAt, kind)
+}
+
+// mayAlertAnyChannel reports whether any channel's message could alert under
+// these settings: the global policy is not off, or some channel's own level
+// is mentions or all. When it reports false the feed reads no message.
+func mayAlertAnyChannel(prefs schema.NotificationPreferencesV1, channels map[int64]schema.ChannelNotificationsV1) bool {
+	if prefs.Policy != schema.NotificationPolicyOff {
+		return true
+	}
+	for _, c := range channels {
+		if c.Level == schema.NotificationLevelMentions || c.Level == schema.NotificationLevelAll {
+			return true
+		}
+	}
+	return false
+}
+
+func qualifyPendingChannel(ctx context.Context, q execer, c *pendingCandidate, prefs schema.NotificationPreferencesV1, alerts pendingAlertRule, blocked map[int64]struct{}, readerName string) (bool, error) {
 	kind := schema.NotificationKindMessage
 	switch {
 	case c.whisper:
@@ -3130,7 +3175,10 @@ func qualifyPendingChannel(ctx context.Context, q execer, c *pendingCandidate, p
 	case schema.Mentions(c.body, readerName):
 		kind = schema.NotificationKindMention
 	}
-	if _, isMuted := muted[c.summary.ChannelID]; isMuted {
+	// The one rule (issue #1831): mutes, then the channel's level or the
+	// global policy, then the mention rule. The audience filter has already
+	// run: the candidate is a message the reader may see.
+	if !alerts.admits(c.summary.ChannelID, c.summary.PostedAt.Time(), kind) {
 		return false, nil
 	}
 	if _, isBlocked := blocked[c.summary.AuthorID]; isBlocked {
@@ -3138,9 +3186,6 @@ func qualifyPendingChannel(ctx context.Context, q execer, c *pendingCandidate, p
 		if err != nil || !exempt {
 			return false, err
 		}
-	}
-	if prefs.Policy == schema.NotificationPolicyMentions && kind == schema.NotificationKindMessage {
-		return false, nil
 	}
 	c.summary.Kind = kind
 	if prefs.Preview && !c.spoiler && !strings.Contains(c.body, "||") {
@@ -3238,7 +3283,7 @@ func pushCandidatesSQL(now time.Time) string {
 // only when it is in the channel and not removed. It is the only place the
 // push path reads a body, and the body leaves this file only as the answer of
 // pushPolicyAdmits.
-const pushMessageSQL = `SELECT m.body, m.audience_kind, m.author_id, m.payload_schema FROM messages m
+const pushMessageSQL = `SELECT m.body, m.audience_kind, m.author_id, m.payload_schema, m.created_at FROM messages m
 	WHERE m.id = ? AND m.channel_id = ? AND ` + notRemovedCond
 
 // pushVisibleSQL asks whether the message is visible to a scoped reader:
@@ -3263,7 +3308,8 @@ var pushVisibleSQL = `SELECT 1 FROM messages m WHERE m.id = ? AND ` + notRemoved
 //     that principal (messageVisible with their scoped reader, so a net
 //     message they are not in, a whisper to someone else, and what is before
 //     their history bound are not);
-//   - the credential's policy and mutes admit it (pushPolicyAdmits): off
+//   - the credential's policy, the channel's own settings (issue #1831) and
+//     mutes admit it (pushPolicyAdmits): off
 //     admits nothing, a muted channel nothing, mentions a whisper the
 //     principal received or a body that mentions their current name, all every
 //     message.
@@ -3278,7 +3324,8 @@ func (s *Store) PushTargets(ctx context.Context, channelID, messageID int64, now
 	var kind sql.NullString
 	var authorID int64 // the message's own author: never a caller's word for it
 	var payloadSchema sql.NullString
-	switch err := s.db.QueryRowContext(ctx, pushMessageSQL, messageID, channelID).Scan(&body, &kind, &authorID, &payloadSchema); {
+	var created int64 // the server's clock at post time, which decides a timed mute
+	switch err := s.db.QueryRowContext(ctx, pushMessageSQL, messageID, channelID).Scan(&body, &kind, &authorID, &payloadSchema, &created); {
 	case errors.Is(err, sql.ErrNoRows):
 		return nil, nil
 	case err != nil:
@@ -3353,7 +3400,11 @@ func (s *Store) PushTargets(ctx context.Context, channelID, messageID int64, now
 		if err != nil {
 			return nil, err
 		}
-		if pushPolicyAdmits(prefs, channelID, whisper, body, c.name) {
+		channel, err := channelNotificationsOf(ctx, s.db, c.target.CredentialID, channelID)
+		if err != nil {
+			return nil, err
+		}
+		if pushPolicyAdmits(prefs, channel, time.UnixMilli(created), whisper, body, c.name) {
 			out = append(out, c.target)
 		}
 	}
@@ -3361,25 +3412,25 @@ func (s *Store) PushTargets(ctx context.Context, channelID, messageID int64, now
 }
 
 // pushPolicyAdmits is the policy of §6.2 for a message the principal may
-// already see: the credential's mutes first (a muted channel wakes nothing,
-// whatever the policy), then off (nothing), mentions (a whisper the principal
-// received, which the visibility condition has shown they are a recipient of,
-// or a body that mentions their current name by schema.Mentions) and all
-// (everything). A policy this code does not know admits nothing. It is the
-// same rule the feed applies to its candidates, so a wake is sent for exactly
-// the messages the feed would list.
-func pushPolicyAdmits(prefs schema.NotificationPreferencesV1, channelID int64, whisper bool, body, name string) bool {
-	if slices.Contains(prefs.Muted, channelID) {
-		return false
+// already see, by the one rule of issue #1831 (schema.ChannelNotificationAlerts):
+// the credential's mutes first (a channel in the legacy muted list, or one
+// whose own mute had not ended when the message was posted, wakes nothing),
+// then the channel's own level when it is not default, else the global
+// policy: off (nothing), mentions (a whisper the principal received, which
+// the visibility condition has shown they are a recipient of, or a body that
+// mentions their current name by schema.Mentions) and all (everything). A
+// policy this code does not know admits nothing. It is the same rule the feed
+// applies to its candidates, so a wake is sent for exactly the messages the
+// feed would list.
+func pushPolicyAdmits(prefs schema.NotificationPreferencesV1, channel schema.ChannelNotificationsV1, postedAt time.Time, whisper bool, body, name string) bool {
+	kind := schema.NotificationKindMessage
+	switch {
+	case whisper:
+		kind = schema.NotificationKindWhisper
+	case schema.Mentions(body, name):
+		kind = schema.NotificationKindMention
 	}
-	switch prefs.Policy {
-	case schema.NotificationPolicyAll:
-		return true
-	case schema.NotificationPolicyMentions:
-		return whisper || schema.Mentions(body, name)
-	default:
-		return false
-	}
+	return schema.ChannelNotificationAlerts(prefs.Policy, slices.Contains(prefs.Muted, channel.ChannelID), channel, postedAt, kind)
 }
 
 // blockExemptMessage reports whether messageID carries a payload a block

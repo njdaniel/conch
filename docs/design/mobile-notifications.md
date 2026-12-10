@@ -276,6 +276,8 @@ A member cannot prove they own an endpoint (Web Push has no such step), so a mem
 - `all`: a wake for every message the reader may see that they did not write.
 - Mutes apply to both. A message edit never wakes. The reader's own messages never wake. Reactions never wake (deferred, §10).
 
+**Channel levels and expiring mutes (issue #1831).** Each credential may also give a channel its own level (`default`, `off`, `mentions`, `all`) and a mute that ends at a time (15 minutes, 1, 3, 8 or 24 hours) or never, on routes of their own, `GET /v1/notifications/channels` and `GET`/`PATCH`/`DELETE /v1/notifications/channels/{channel_id}` (`ChannelNotificationsV1`, `pkg/schema/notification_channel.go`). They are not fields of `NotificationPreferencesV1`, whose `PUT` keeps its replace rule, so an older client saving the preferences cannot erase them. The rule, everywhere: a channel in `muted`, or muted by its own settings at the message's post time by the server's clock, admits nothing; else its level when not `default`; else `policy`; then the mention rule above. The golden table is `pkg/schema/testdata/rules/notification-levels.json`. A DM has no channel settings and keeps `policy`.
+
 ### 6.3 Preview and quiet switches
 
 - `preview` (off): summaries carry no message text. On: a 160-character snippet, the browser's. The settings copy must say that text shown on a lock screen stays there until dismissed and cannot be recalled by the server.

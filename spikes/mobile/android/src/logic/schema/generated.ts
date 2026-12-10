@@ -20,6 +20,8 @@ export const MAX_MESSAGE_EDITS = 10;
 export const MAX_POST_REQUEST_BYTES = 1048576;
 export const SPOILER_FILE_PREFIX = 'SPOILER_';
 export const MAX_FILE_NAME_BYTES = 255;
+export const MAX_VOICE_VOLUMES = 500;
+export const MAX_VOICE_VOLUME_PERCENT = 100;
 export const VOICE_CONTROL_SUBCOMMAND = 'managed';
 export const VOICE_CONTROL_MAX_LINE_BYTES = 4096;
 export const VOICE_CONTROL_MAX_ID = 9007199254740991;
@@ -1853,6 +1855,28 @@ export const voiceOccupancyV1 = object<VoiceOccupancyV1>({
   configured: bool,
   available: bool,
   channels: array(voiceChannelOccupancy),
+});
+
+// schema.VoiceVolumeV1
+export interface VoiceVolumeV1 {
+  principal_id: number;
+  volume_percent: number;
+  unmute_percent?: number;
+}
+
+export const voiceVolumeV1 = object<VoiceVolumeV1>({
+  principal_id: int,
+  volume_percent: int,
+  unmute_percent: optional(int),
+});
+
+// schema.VoicePreferencesV1
+export interface VoicePreferencesV1 {
+  volumes: VoiceVolumeV1[];
+}
+
+export const voicePreferencesV1 = object<VoicePreferencesV1>({
+  volumes: array(voiceVolumeV1),
 });
 
 // schema.VoiceControlCommandKind
@@ -6770,6 +6794,66 @@ export interface BlocksChangedV1 {
 
 export const blocksChangedV1 = object<BlocksChangedV1>({
   schema: vocab<typeof blocksChangedV1Schema>({ [blocksChangedV1Schema]: true }),
+});
+
+// schema.NotificationLevel
+export type NotificationLevel = 'default' | 'off' | 'mentions' | 'all';
+
+export const notificationLevel = vocab<NotificationLevel>({
+  default: true,
+  off: true,
+  mentions: true,
+  all: true,
+});
+
+// schema.ChannelNotificationsV1
+export interface ChannelNotificationsV1 {
+  channel_id: number;
+  level: NotificationLevel;
+  muted: boolean;
+  muted_until?: string;
+}
+
+export const channelNotificationsV1 = object<ChannelNotificationsV1>({
+  channel_id: int,
+  level: notificationLevel,
+  muted: bool,
+  muted_until: optional(timestamp),
+});
+
+// schema.NotificationMute
+export type NotificationMute = 'off' | '15m' | '1h' | '3h' | '8h' | '24h' | 'indefinite';
+
+export const notificationMute = vocab<NotificationMute>({
+  off: true,
+  '15m': true,
+  '1h': true,
+  '3h': true,
+  '8h': true,
+  '24h': true,
+  indefinite: true,
+});
+
+// schema.PatchChannelNotificationsRequestV1
+export interface PatchChannelNotificationsRequestV1 {
+  level?: NotificationLevel;
+  mute?: NotificationMute;
+}
+
+export const patchChannelNotificationsRequestV1 = object<PatchChannelNotificationsRequestV1>({
+  level: optional(notificationLevel),
+  mute: optional(notificationMute),
+});
+
+// schema.ListChannelNotificationsResponseV1
+export interface ListChannelNotificationsResponseV1 {
+  channels: ChannelNotificationsV1[];
+  limit: number;
+}
+
+export const listChannelNotificationsResponseV1 = object<ListChannelNotificationsResponseV1>({
+  channels: array(channelNotificationsV1),
+  limit: int,
 });
 
 // schema.PrivateCallRole

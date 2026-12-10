@@ -9,20 +9,50 @@ import { MoveToGroup, type ArrangementControls } from './ChannelGroups';
 import { emptyArrangement, expandGroup, layoutOf, moveToGroup, moveWithin, toggleCollapsed, toggleFavorite, type Group } from './arrangement';
 import type { ChannelV0 } from './schema/channel';
 import { badgeText } from './useReadState';
+import { decisionsText } from './useOpenApprovals';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
 import { LiveBadge, sharingLabel } from './voice/LiveBadge';
+import { ChannelNotificationMenu, muteLine } from './ChannelNotificationMenu';
+import { defaultChannelNotifications } from './notificationLevels';
+import type { ChannelNotificationsV1, NotificationLevel, NotificationMute, NotificationPolicy } from './schema/generated';
+import type { ChannelSettingsFailure } from './useNotifications';
 
 // How many people a channel lists in voice before folding the rest into
 // "+M more" (issue #1103).
 export const shownInVoice = 5;
 
 const noNames: ReadonlyMap<number, string> = new Map();
+const noDecisions: ReadonlyMap<number, number> = new Map();
 
 const badgeId = (channel: number) => `unread-${String(channel)}`;
 const voiceId = (channel: number) => `in-voice-${String(channel)}`;
 const privateId = (channel: number) => `private-${String(channel)}`;
 const topicId = (channel: number) => `topic-${String(channel)}`;
 const managesId = (channel: number) => `manages-${String(channel)}`;
+const mutedId = (channel: number) => `muted-${String(channel)}`;
+const decisionId = (channel: number) => `deciding-${String(channel)}`;
+
+// A channel's notifications in the list (issue #1831): the global policy,
+// the legacy mutes of Settings, each channel's own settings, and the writes
+// the ⋯ menu's Notifications panel makes. Absent, the rows offer none.
+export interface ChannelNotificationControls {
+  readonly policy: NotificationPolicy;
+  readonly legacyMuted: ReadonlySet<number>;
+  readonly settings: ReadonlyMap<number, ChannelNotificationsV1>;
+  readonly onLevel: (channel: number, level: NotificationLevel) => Promise<ChannelSettingsFailure | null>;
+  readonly onMute: (channel: number, mute: NotificationMute) => Promise<ChannelSettingsFailure | null>;
+}
+
+// The muted mark beside a muted channel: a crossed bell, named by when the
+// mute ends, and describing the button as the unread count does.
+function MutedMark({ id, line }: { readonly id: number; readonly line: string | null }) {
+  if (line === null) return null;
+  return (
+    <span id={mutedId(id)} className="channel-muted" role="img" aria-label={line} title={line}>
+      <Glyph name="bellOff" />
+    </span>
+  );
+}
 
 // The count after a channel's name, with a name of its own ("3 unread") that the
 // channel's button is described by. It sits beside the button, not in it, so the
@@ -33,6 +63,19 @@ function UnreadBadge({ id, count }: { readonly id: number; readonly count: numbe
   return (
     <span id={badgeId(id)} className="unread" role="img" aria-label={`${text} unread`}>
       {text}
+    </span>
+  );
+}
+
+// How many approvals in a channel wait for the viewer's decision (issue
+// #2689): the number in an outlined pill, named in words, beside the button
+// and describing it, as the unread count does. No icon: in the narrow column
+// one would push the row's ⋯ onto a second line.
+function DecisionBadge({ id, count }: { readonly id: number; readonly count: number }) {
+  if (count <= 0) return null;
+  return (
+    <span id={decisionId(id)} className="decision-badge" role="img" aria-label={decisionsText(count)}>
+      {count}
     </span>
   );
 }
@@ -160,6 +203,7 @@ function ChannelRow({
   current,
   stop,
   unread,
+  deciding,
   voiced,
   voiceNames,
   viewer,
@@ -177,12 +221,14 @@ function ChannelRow({
   onOpen,
   onJoinVoice,
   arrange,
+  notifications,
 }: {
   readonly channel: ChannelV0;
   readonly index: number;
   readonly current: boolean;
   readonly stop: string | null;
   readonly unread: number;
+  readonly deciding: number;
   readonly voiced: Voices | undefined;
   readonly voiceNames: ReadonlyMap<number, string>;
   readonly viewer: number;
@@ -201,8 +247,11 @@ function ChannelRow({
   readonly onJoinVoice: ((channel: ChannelV0) => void) | undefined;
   // The person's own arrangement (issue #1493); absent, the row offers none.
   readonly arrange: RowArrange | undefined;
+  // The channel's notifications (issue #1831); absent, the row offers none.
+  readonly notifications: ChannelNotificationControls | undefined;
 }) {
   const [moving, setMoving] = useState(false);
+  const [notifying, setNotifying] = useState(false);
   const pointer = useRef('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -252,10 +301,13 @@ function ChannelRow({
     setChange(null);
     if (lost) main.current?.focus();
   }, [mayManage, change]);
-  // What describes the button: private, a manager grant, who is in its voice, then its unread.
+  // What describes the button: private, a manager grant, who is in its voice,
+  // then the approvals waiting for the viewer and its unread.
   const inVoice = voiced?.count ?? 0;
   const hasTopic = channel.topic !== undefined && channel.topic !== '';
-  const described = [hasTopic ? topicId(channel.id) : null, isPrivate ? privateId(channel.id) : null, channel.manages === true ? managesId(channel.id) : null, inVoice > 0 ? voiceId(channel.id) : null, unread > 0 ? badgeId(channel.id) : null].filter(
+  const settings = notifications?.settings.get(channel.id) ?? defaultChannelNotifications(channel.id);
+  const mutedLine = notifications === undefined ? null : muteLine(settings, notifications.legacyMuted.has(channel.id));
+  const described = [hasTopic ? topicId(channel.id) : null, isPrivate ? privateId(channel.id) : null, channel.manages === true ? managesId(channel.id) : null, mutedLine === null ? null : mutedId(channel.id), inVoice > 0 ? voiceId(channel.id) : null, deciding > 0 ? decisionId(channel.id) : null, unread > 0 ? badgeId(channel.id) : null].filter(
     (x) => x !== null,
   );
 
@@ -400,6 +452,22 @@ function ChannelRow({
       },
     });
   }
+  // The channel's notifications (issue #1831): its level and its mute, in a
+  // panel under the row.
+  if (notifications !== undefined) {
+    items.push({
+      key: 'notifications',
+      label: 'Notifications…',
+      onSelect: () => {
+        setAskingLeave(false);
+        setLeaveRefusal(null);
+        setRenaming(false);
+        setChange(null);
+        setMoving(false);
+        setNotifying(true);
+      },
+    });
+  }
   // The arrangement is last: the menu's first item stays what it was (issue #1493).
   if (arrange !== undefined && !archived) {
     items.push({
@@ -435,6 +503,7 @@ function ChannelRow({
           setRenaming(false);
           setChange(null);
           setAskingLeave(false);
+          setNotifying(false);
           setMoving(true);
         },
       });
@@ -489,7 +558,9 @@ function ChannelRow({
           manages
         </span>
       ) : null}
+      <MutedMark id={channel.id} line={mutedLine} />
       <VoiceMark id={channel.id} count={inVoice} />
+      <DecisionBadge id={channel.id} count={deciding} />
       <UnreadBadge id={channel.id} count={unread} />
       {items.length === 0 ? null : (
         <ActionsMenu label={`Actions for ${channel.name}`} items={items} open={menuOpen} onOpenChange={setMenuOpen} button={more} />
@@ -510,6 +581,20 @@ function ChannelRow({
             (more.current ?? main.current)?.focus();
           })
         : null}
+      {notifying && notifications !== undefined ? (
+        <ChannelNotificationMenu
+          channel={channel.name}
+          settings={settings}
+          policy={notifications.policy}
+          legacyMuted={notifications.legacyMuted.has(channel.id)}
+          onLevel={(level) => notifications.onLevel(channel.id, level)}
+          onMute={(mute) => notifications.onMute(channel.id, mute)}
+          onClose={() => {
+            setNotifying(false);
+            (more.current ?? main.current)?.focus();
+          }}
+        />
+      ) : null}
       {moving && arrange !== undefined ? (
         <MoveToGroup
           channel={channel.name}
@@ -581,6 +666,7 @@ export function ChannelList({
   selected,
   showCurrent = true,
   unread,
+  decisions = noDecisions,
   feedShown = false,
   occupancy = nobody,
   voiceNames = noNames,
@@ -598,6 +684,7 @@ export function ChannelList({
   onOpen,
   onJoinVoice,
   arrangement,
+  notifications,
 }: {
   readonly channels: readonly ChannelV0[];
   readonly selected: string | null;
@@ -605,6 +692,9 @@ export function ChannelList({
   readonly showCurrent?: boolean;
   // Each channel's unread count by name; a channel at 0 has no entry.
   readonly unread: ReadonlyMap<string, number>;
+  // How many approvals wait for the viewer's decision in each channel, by
+  // channel id (issue #2689); a channel with none has no entry.
+  readonly decisions?: ReadonlyMap<number, number>;
   // Whether the selected channel's feed is on screen (issue #2684): its row
   // then shows no count, and the feed's Jump to latest counts what is newer.
   readonly feedShown?: boolean;
@@ -648,6 +738,8 @@ export function ChannelList({
   // The person's favorites, groups and order (issue #1493), kept in this
   // browser. Absent, the list is drawn as the server gave it.
   readonly arrangement?: ArrangementControls;
+  // Each channel's notifications (issue #1831); absent, no row offers them.
+  readonly notifications?: ChannelNotificationControls;
 }) {
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const list = useRef<HTMLUListElement>(null);
@@ -787,6 +879,7 @@ export function ChannelList({
       current={showCurrent && channel.name === selected}
       stop={stop}
       unread={feedShown && channel.name === selected ? 0 : unread.get(channel.name) ?? 0}
+      deciding={decisions.get(channel.id) ?? 0}
       voiced={occupancy.get(channel.id)}
       voiceNames={voiceNames}
       viewer={viewer}
@@ -804,6 +897,7 @@ export function ChannelList({
       onOpen={onOpen}
       onJoinVoice={onJoinVoice}
       arrange={rowArrange(channel)}
+      notifications={notifications}
     />
   );
   return (
