@@ -312,27 +312,31 @@ test('#2035 local DMs recover unread and history after going offline, reload and
       // visible DM, and focus goes to the DM's Back rather than nowhere. Back
       // to a phone, the view chosen is as it was and the drawer is closed.
       const back = page.getByRole('main').getByRole('button', { name: 'Back', exact: true });
-      for (const tab of ['Channels', 'Voice'] as const) {
+      // 800 px is past the phone but below the wide layout, whose own reset
+      // on narrowing would hide a drawer left open; 1215 px is wide.
+      for (const [tab, width] of [['Channels', 800], ['Voice', 800], ['Channels', 1215]] as const) {
         await showView(page, tab);
         await expect(transcript(page, aliceName)).toBeHidden();
         await members.click();
         await expect(drawer).toBeVisible();
         await expect(members).toHaveAttribute('aria-expanded', 'true');
 
-        await page.setViewportSize({ width: 1215, height: 900 });
+        await page.setViewportSize({ width, height: 900 });
         await expect(transcript(page, aliceName)).toBeVisible();
         await expect(drawer).toBeHidden();
         await expect(members).toBeDisabled();
         await expect(members).toHaveAttribute('aria-expanded', 'false');
-        await expect(back, `${tab}: focus goes to the DM's Back when Members collapses`).toBeFocused();
+        await expect(back, `${tab} at ${String(width)} px: focus goes to the DM's Back when Members collapses`).toBeFocused();
         await expect(direct).toHaveAttribute('aria-current', 'true');
         await expect(channelRow).not.toHaveAttribute('aria-current');
-        await expectFits(page, `desktop after widening from the phone ${tab} view with Members open`);
+        await expectFits(page, `${String(width)} px after widening from the phone ${tab} view with Members open`);
 
         await page.setViewportSize({ width: 390, height: 844 });
-        await expect(drawer).toBeHidden();
+        // Enabled once the phone layout is drawn again; then the drawer must
+        // not have come back over the view.
         await expect(members).toBeEnabled();
-        await expect(members).toHaveAttribute('aria-expanded', 'false');
+        await expect(members, `${tab} after ${String(width)} px: the drawer stays closed`).toHaveAttribute('aria-expanded', 'false');
+        await expect(drawer).toBeHidden();
         await expect(transcript(page, aliceName)).toBeHidden();
         await expect(mainNav(page).getByRole('button', { name: tab, exact: true })).toHaveAttribute('aria-current', 'page');
       }

@@ -254,6 +254,12 @@ export function Lobby({
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
   const directVisible = directOpen !== null && (!phone || view === 'chat');
+  // A drawer (below 1100 px) that a visible DM collapses is closed, not kept:
+  // opened from the phone's Channels or Voice with a DM selected, then
+  // widened past 699 px, it would otherwise come back over the view when the
+  // window narrows again (issue #2699). The wide column is a setting, and is
+  // kept for when the channel is back.
+  if (directVisible && !wideNow && channelPanelOpen) setPanelOpen(false);
   // Collapse Members while the DM is visible and keep the channel view's preference.
   const panelOpen = !directVisible && channelPanelOpen;
   // The selected channel's feed is on screen beside its list row.
