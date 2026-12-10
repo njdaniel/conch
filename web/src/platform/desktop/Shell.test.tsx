@@ -1195,3 +1195,89 @@ describe('behind a modal of the lobby', () => {
     expect(app.closest('[inert]')).toBeNull();
   });
 });
+
+describe('switching away from an operator’s window-only sign-in (issue #2724)', () => {
+  const HELP = 'https://github.com/njdaniel/conch/blob/main/docs/desktop/linux.md#staying-signed-in';
+  const operator = view({
+    profiles: [profile(ID_A, 'chat.example.org', 'op', true), profile(ID_B, 'b.example', 'ada', false)],
+    active: ID_A,
+    notice: 'operator-window-only',
+    keepHelp: HELP,
+  });
+  const LINE = 'You’re signed in to chat.example.org as an operator for this window only. Switching signs you out; coming back needs your password and code.';
+
+  it('asks first when main refuses, names the server, links the keep help, and switches only on Switch and sign out', async () => {
+    const profileSwitch = vi.fn((_id: string | null, options?: { readonly endOperatorSignIn: true }) => Promise.resolve(options === undefined ? ('operator-window-only' as const) : true));
+    install({ profiles: () => Promise.resolve(operator), profileSwitch });
+    render(<DesktopShell>{child}</DesktopShell>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch to b.example' }));
+    const dialog = await screen.findByRole('alertdialog', { name: 'Leave your operator sign-in' });
+    expect(profileSwitch).toHaveBeenCalledTimes(1);
+    expect(profileSwitch).toHaveBeenLastCalledWith(ID_B);
+    expect(dialog.textContent).toContain(LINE);
+    expect(within(dialog).getByRole('link', { name: 'How staying signed in works' }).getAttribute('href')).toBe(HELP);
+    // Stay switches nothing and asks nothing more of main.
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Stay' }));
+    expect(screen.queryByRole('alertdialog', { name: 'Leave your operator sign-in' })).toBeNull();
+    expect(profileSwitch).toHaveBeenCalledTimes(1);
+    // Asked again, the confirmation goes with the click.
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to b.example' }));
+    fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Switch and sign out' }));
+    await waitFor(() => {
+      expect(profileSwitch).toHaveBeenLastCalledWith(ID_B, { endOperatorSignIn: true });
+    });
+  });
+
+  it('asks nothing when main switches (a kept operator or a member)', async () => {
+    const profileSwitch = vi.fn(() => Promise.resolve(true));
+    install({ profiles: () => Promise.resolve({ ...operator, notice: null }), profileSwitch });
+    render(<DesktopShell>{child}</DesktopShell>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Switch to b.example' }));
+    await waitFor(() => {
+      expect(profileSwitch).toHaveBeenCalledWith(ID_B);
+    });
+    expect(screen.queryByRole('alertdialog', { name: 'Leave your operator sign-in' })).toBeNull();
+  });
+
+  it('asks the same before an invite opens on another server, and keeps the choice', async () => {
+    const HANDLE = `invite-${'0'.repeat(32)}`;
+    const check: InviteCheck = { ok: true, handle: HANDLE, origin: 'https://b.example', host: 'b.example', profiles: [{ id: ID_B, label: 'b.example', account: 'ada', active: false }], voice: false };
+    const inviteAccept = vi.fn((_handle: string, _target: unknown, options?: { readonly endOperatorSignIn: true }) =>
+      Promise.resolve(options === undefined ? ({ ok: false, refusal: 'operator-window-only' } as const) : ({ ok: true, switched: true } as const)));
+    install({ profiles: () => Promise.resolve(operator), inviteCheck: () => Promise.resolve(check), inviteAccept, inviteArrived: () => Promise.resolve(null), onInviteArrived: () => () => undefined });
+    render(<DesktopShell>{child}</DesktopShell>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Servers' }));
+    fireEvent.change(await screen.findByLabelText('Invite link'), { target: { value: 'https://b.example/app/#/invite/x' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Check link' }));
+    const group = await screen.findByRole('group', { name: 'Open this invite' });
+    fireEvent.click(within(group).getByRole('button', { name: 'Open with b.example (signed in as ada)' }));
+    const dialog = await within(group).findByRole('alertdialog', { name: 'Leave your operator sign-in' });
+    expect(dialog.textContent).toContain(LINE);
+    expect(inviteAccept).toHaveBeenLastCalledWith(HANDLE, { profile: ID_B });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Switch and sign out' }));
+    await waitFor(() => {
+      expect(inviteAccept).toHaveBeenLastCalledWith(HANDLE, { profile: ID_B }, { endOperatorSignIn: true });
+    });
+    await screen.findByText('Opening…');
+  });
+
+  it('says a server that did not answer keeps the sign-in, never “sign in again”, and offers Check again', async () => {
+    const unreachable = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A, notice: 'server-unreachable' });
+    install({ profiles: () => Promise.resolve(unreachable) });
+    render(<DesktopShell>{child}</DesktopShell>);
+    const bar = await screen.findByRole('banner', { name: 'Server' });
+    expect(bar.textContent).toContain('Can’t reach chat.example.org. Your sign-in is kept; Conch will keep trying.');
+    expect(document.body.textContent).not.toMatch(/sign in again/i);
+  });
+
+  it('on the paused screen, says it once, without the generic saved sign-in line', async () => {
+    const paused = view({ profiles: [profile(ID_A, 'chat.example.org', 'ada', true)], active: ID_A, notice: 'server-unreachable', compat: compat({ state: 'unreachable', server: null }) });
+    install({ profiles: () => Promise.resolve(paused) });
+    render(<DesktopShell>{child}</DesktopShell>);
+    expect(await screen.findAllByText('Can’t reach chat.example.org. Your sign-in is kept; Conch will keep trying.')).toHaveLength(1);
+    expect(screen.queryByText('Any saved sign-in is kept while the server is unreachable.')).toBeNull();
+    expect(screen.getAllByRole('button', { name: 'Check again' }).length).toBeGreaterThan(0);
+  });
+});

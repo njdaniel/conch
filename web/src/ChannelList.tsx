@@ -581,6 +581,7 @@ export function ChannelList({
   channels,
   selected,
   unread,
+  feedShown = false,
   occupancy = nobody,
   voiceNames = noNames,
   viewer = 0,
@@ -602,6 +603,9 @@ export function ChannelList({
   readonly selected: string | null;
   // Each channel's unread count by name; a channel at 0 has no entry.
   readonly unread: ReadonlyMap<string, number>;
+  // Whether the selected channel's feed is on screen (issue #2684): its row
+  // then shows no count, and the feed's Jump to latest counts what is newer.
+  readonly feedShown?: boolean;
   // Who is in each channel's voice, by id; nobody, no entry.
   readonly occupancy?: InVoice;
   // The names the page has for people, by principal id (issue #1103): the
@@ -781,7 +785,7 @@ export function ChannelList({
       index={indexOf.get(channel.name) ?? 0}
       selected={selected}
       stop={stop}
-      unread={unread.get(channel.name) ?? 0}
+      unread={feedShown && channel.name === selected ? 0 : unread.get(channel.name) ?? 0}
       voiced={visibleOccupancy.get(channel.id)}
       voiceNames={voiceNames}
       viewer={viewer}
