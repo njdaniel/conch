@@ -1459,6 +1459,22 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// 03-design.md §4.2). The table, the literal snapshot and the Go step
 	// (freezePermissions) are in setup_choice_migration.go.
 	{name: "setup_choice", stmts: setupChoiceTableStatements, step: freezePermissions},
+	// 70: channel notification settings (issue #1831): a level per channel
+	// and a mute that ends on its own, per credential as the preferences of
+	// migration 48 are. A mute with no end has muted 1 and muted_until NULL;
+	// muted_until is the end in Unix milliseconds. Nothing to back-fill: no
+	// row is the defaults. See notification_channels.go.
+	{name: "channel_notification_settings", stmts: []string{
+		`CREATE TABLE channel_notification_settings (
+	credential_id INTEGER NOT NULL REFERENCES credentials (id),
+	channel_id    INTEGER NOT NULL REFERENCES channels (id),
+	level         TEXT    NOT NULL CHECK (level IN ('default', 'off', 'mentions', 'all')),
+	muted         INTEGER NOT NULL CHECK (muted IN (0, 1)),
+	muted_until   INTEGER CHECK (muted_until IS NULL OR muted = 1),
+	updated_at    INTEGER NOT NULL,
+	PRIMARY KEY (credential_id, channel_id)
+) WITHOUT ROWID`,
+	}},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

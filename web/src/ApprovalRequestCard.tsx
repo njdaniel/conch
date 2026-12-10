@@ -15,6 +15,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { personRefusal } from './admin/PersonActions';
 import * as api from './api';
+import { noteDecided, settledBy, type Settled } from './useOpenApprovals';
 import { IdentityMarks } from './Identity';
 import type { ApprovalResolutionV1, ApprovalV1, Option } from './schema/approval';
 import { dateTimeOf, timeOf } from './time';
@@ -131,6 +132,7 @@ export function ApprovalRequestCard({
   people,
   viewer,
   readOnly,
+  settled,
   onSent,
   onDismiss,
   onUnauthorized,
@@ -141,6 +143,9 @@ export function ApprovalRequestCard({
   readonly viewer: number;
   // The viewer may see this approval but not decide it (read_only).
   readonly readOnly: boolean;
+  // What the server answered this viewer's decision on it earlier in this
+  // page (issue #2689): a card drawn again keeps it, as the count does.
+  readonly settled?: Settled | undefined;
   // A decision was taken by the server: read the approval again.
   readonly onSent: (id: number) => void;
   // Forget a decided card.
@@ -164,7 +169,13 @@ export function ApprovalRequestCard({
   const whoDecides = known && deciders.length > 0 ? deciders.join(', ') : viewerDecides ? 'You, and anyone else who decides approvals in this channel' : 'People who decide approvals in this channel';
   const resolved = record.kind === 'resolved' ? record.resolution : null;
   const open = record.kind === 'open' && (approval.state === 'pending' || approval.state === 'escalated');
-  const controls = open && !readOnly && sent === null;
+  // A decision the server took earlier in this page, before the card was
+  // drawn again: no second vote is offered.
+  const earlier = settled?.kind === 'decided' ? settled : undefined;
+  const chosen = earlier?.option === undefined ? undefined : approval.options.find((o) => o.id === earlier.option);
+  const sentLine =
+    sent ?? (earlier === undefined ? null : chosen === undefined ? "You have decided this approval. Waiting for the server's record." : `You chose: ${optionText(chosen)}. Waiting for the server's record.`);
+  const controls = open && !readOnly && sentLine === null;
   const reasonId = `approval-${String(approval.id)}-reason`;
 
   function decide(option: Option) {
@@ -181,6 +192,8 @@ export function ApprovalRequestCard({
       setBusy(false);
       if (result.ok) {
         setSent(`You chose: ${optionText(option)}. Waiting for the server's record.`);
+        // Out of the waiting count at once (issue #2689).
+        noteDecided(viewer, approval.id, { kind: 'decided', option: option.id });
         onSent(approval.id);
         return;
       }
@@ -188,6 +201,8 @@ export function ApprovalRequestCard({
         onUnauthorized?.();
         return;
       }
+      const how = settledBy(result.code);
+      if (how !== null) noteDecided(viewer, approval.id, how);
       setLine(personRefusal(result, 'Nothing was decided.'));
     });
   }
@@ -195,7 +210,7 @@ export function ApprovalRequestCard({
   const status = resolved !== null ? outcomeWord[resolved.outcome] : record.kind === 'closing' ? 'No longer open' : approval.state === 'escalated' ? 'Waiting · escalated' : 'Waiting for a decision';
 
   return (
-    <article className={`approval-card approval-request${resolved === null ? '' : ` approval-${resolved.outcome}`}`} aria-label={`Approval #${String(approval.id)}`}>
+    <article className={`approval-card approval-request${resolved === null ? '' : ` approval-${resolved.outcome}`}`} aria-label={`Approval #${String(approval.id)}`} data-approval={approval.id} tabIndex={-1}>
       <div className="approval-head">
         <span className="approval-status" data-state={resolved?.outcome ?? record.kind}>
           {status}
@@ -297,7 +312,7 @@ export function ApprovalRequestCard({
           You can see this request but do not decide approvals in this channel. From a terminal: <code>conch approvals</code>
         </p>
       ) : null}
-      {sent === null || resolved !== null ? null : <p role="status">{sent}</p>}
+      {sentLine === null || resolved !== null ? null : <p role="status">{sentLine}</p>}
       {line === null ? null : (
         <p role="status" className="notice">
           {line}
