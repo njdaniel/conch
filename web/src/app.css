@@ -2259,13 +2259,12 @@ label {
 }
 
 .jump {
-  position: absolute;
-  bottom: var(--s3);
-  left: 50%;
-  z-index: 2;
-  transform: translateX(-50%);
+  /* Give the cue its own space below the scrolling rows and inline replies. */
+  align-self: center;
+  flex: none;
+  max-width: calc(100% - 2 * var(--s2));
+  margin: var(--s1) var(--s2) var(--s2);
   border-radius: 999px;
-  box-shadow: var(--shadow);
 }
 
 .image-file-input {
@@ -5372,6 +5371,11 @@ button.link {
   }
 
   .centre:has(> .stage:not(:empty)) .log-wrap {
+    /* Reserve the log's minimum plus the space used by the cue. */
+    min-height: min-content;
+  }
+
+  .centre:has(> .stage:not(:empty)) .log-wrap > .log {
     min-height: 7.5rem;
   }
 

@@ -1382,6 +1382,10 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
       window.scrollTo(0, 0);
       element.scrollTop = element.scrollHeight;
     });
+    // Jump to latest takes a row under the log while it shows (issue #2684):
+    // measure the end once it has gone.
+    await expect(page.getByRole('button', { name: /^Jump to latest/ })).toBeHidden();
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const maximum = await log.evaluate((element) => element.scrollHeight - element.clientHeight);
     expect(maximum).toBeGreaterThan(0);
     if (height === 560) {
@@ -1416,6 +1420,147 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
       await expect(page.getByRole('textbox', { name: `Message #${channel}` })).toBeInViewport();
     }
   }
+});
+
+for (const [size, options] of [
+  ['1440×900 browser', { viewport: { width: 1440, height: 900 } }],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
+  phoneSizes[2],
+] as const) {
+  test(`P2684 Jump to latest fits without covering either composer at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p2684-${String(options.viewport.width)}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const reader = await member(world, channel, `${channel}-reader`);
+    const author = await member(world, channel, `${channel}-author`);
+    secrets.push(reader.token, author.token);
+    const body = (i: number) => `Checklist update ${String(i)}\nThe browser, desktop and phone views are ready for another review.`;
+    for (let i = 1; i <= 30; i++) await post(world, author.token, channel, body(i));
+
+    const { page } = await meet(options);
+    await signIn(page, world, reader.token, reader.name);
+    await openChannel(page, channel);
+    if (options.viewport.width === 1215) await drawDesktopStrip(page);
+
+    const log = messages(page);
+    const newest = log.getByRole('listitem').filter({ hasText: 'Checklist update 30' });
+    const jump = page.getByRole('button', { name: /^Jump to latest \([1-9]\d* newer messages?\)$/ });
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    const composer = page.locator('.composer');
+    const before = await boxOf(composer, 'the composer before scrolling');
+    const scrollBack = () => log.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    await scrollBack();
+    await expect(newest).not.toBeInViewport();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+
+    const button = await boxOf(jump, 'Jump to latest');
+    const feed = await boxOf(page.locator('.log-wrap'), 'the feed');
+    const after = await boxOf(composer, 'the composer while scrolled back');
+    expect(button.x).toBeGreaterThanOrEqual(feed.x);
+    expect(button.x + button.width).toBeLessThanOrEqual(feed.x + feed.width);
+    expect(button.y).toBeGreaterThanOrEqual(feed.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(feed.y + feed.height);
+    expect(button.y + button.height).toBeLessThanOrEqual(after.y);
+    expect(after.y).toBeCloseTo(before.y, 0);
+
+    await jump.click();
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    await scrollBack();
+    await expect(jump).toBeVisible();
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(jump).toBeHidden();
+
+    const root = log.getByRole('listitem').filter({ hasText: 'Checklist update 15' });
+    await root.getByRole('button', { name: /^More actions for / }).click();
+    await root.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+    const thread = log.getByRole('region', { name: /^Thread around / });
+    await expect(thread.getByText('Loading thread…')).toBeHidden();
+    const replyBox = thread.getByRole('textbox', { name: /^Reply to / });
+    const sendReply = thread.getByRole('button', { name: 'Send reply' });
+    await replyBox.fill('An inline reply');
+    await expect(sendReply).toBeEnabled();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    // Put the reply form at the bottom of the log after the cue takes its space.
+    await sendReply.evaluate((button) => {
+      const viewport = button.closest('.log');
+      const form = button.closest('.reply-box');
+      if (viewport === null || form === null) throw new Error('Missing reply form or message viewport');
+      viewport.scrollTop += form.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom + 4;
+    });
+    await expect(newest).not.toBeInViewport();
+    const threadCue = await boxOf(jump, 'Jump to latest with an open thread');
+    for (const control of [replyBox, sendReply]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const rect = await boxOf(control, 'the inline reply control');
+      expect(rect.y + rect.height).toBeLessThanOrEqual(threadCue.y);
+      await control.click({ trial: true });
+    }
+  });
+}
+
+// The unread notice floats over the top of the log; on a small phone the log
+// is short enough for it to reach the cue below. The cue waits until the
+// notice is dismissed, so both take a tap.
+test('P2684 Jump to latest and the unread notice share a short feed on a small phone', async ({ meet, secrets, world }) => {
+  const channel = `p2684-notice-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const reader = await member(world, channel, `${channel}-reader`);
+  const author = await member(world, channel, `${channel}-author`);
+  secrets.push(reader.token, author.token);
+  // More than one page unread, so the first unread is not held.
+  for (let i = 1; i <= 130; i++) await post(world, author.token, channel, `Notice check ${String(i)}`);
+
+  const { page } = await meet(phoneSizes[0][1]);
+  // Older pages fail, so Jump to first unread ends in the notice.
+  await page.route(/\/channels\/[^/]+\/messages\?.*before=/, (route) => route.abort());
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  await page.getByRole('button', { name: 'Jump to first unread' }).click();
+  const notice = page.locator('.unread-problem');
+  await expect(notice).toBeVisible();
+
+  // Watching a share on this phone leaves the log about 140 px (see
+  // 35-phone-voice-strip.spec.ts); give the feed that height here, through
+  // the CSSOM (the page's style-src allows it), without a LiveKit share.
+  const log = messages(page);
+  await log.evaluate((element) => {
+    const wrap = element.closest<HTMLElement>('.log-wrap');
+    if (wrap === null) throw new Error('no log wrapper');
+    wrap.style.flex = 'none';
+    wrap.style.height = '200px';
+  });
+  // Let the log's resize observer see the new height first: a scroll at a
+  // size it has not handled is not taken as the reader's.
+  await expect.poll(() => log.evaluate((element) => new Promise<number>((resolve) => {
+    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(element.clientHeight); }); });
+  }))).toBeLessThanOrEqual(200);
+  const jump = page.getByRole('button', { name: /^Jump to latest/ });
+  await log.evaluate((element) => {
+    element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+  });
+  await expect.poll(() => log.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeGreaterThan(100);
+  // While the notice is up the cue is not drawn, so the two never meet.
+  await expect(notice).toBeVisible();
+  await expect(jump).toBeHidden();
+  const onTop = async (control: Locator, selector: string) => {
+    const rect = await boxOf(control, selector);
+    return page.evaluate(({ x, y, at }) => document.elementFromPoint(x, y)?.closest(at) !== null,
+      { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, at: selector });
+  };
+  const dismiss = page.getByRole('button', { name: 'Dismiss unread notice' });
+  expect(await onTop(dismiss, '.unread-problem button'), 'Dismiss unread notice is covered').toBe(true);
+  await dismiss.click();
+  await expect(notice).toBeHidden();
+  // Dismissed, the cue comes back for the newer messages below.
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await expect(jump).toHaveText(/^Jump to latest \([1-9]\d* newer messages?\)$/);
+  expect(await onTop(jump, '.jump'), 'Jump to latest is covered').toBe(true);
+  await jump.click();
+  await expect(jump).toBeHidden();
+  await expect(log.getByRole('listitem').filter({ hasText: 'Notice check 130' })).toBeInViewport();
 });
 
 // Issue #2133 at a normal desktop size. A row without menu actions is not
