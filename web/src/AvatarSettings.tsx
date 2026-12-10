@@ -1,7 +1,9 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import * as api from './api';
+import { Glyph } from './Icons';
 import { maxImageHeaderBytes, validateImage } from './image';
 import { AVATAR_MEDIA_TYPE, MAX_AVATAR_SOURCE_AXIS, MAX_AVATAR_SOURCE_PIXELS, MAX_AVATAR_UPLOAD_BYTES } from './schema/principal';
+import { rejectAvatar, useAvatar } from './useAvatar';
 
 const cropPixels = 512;
 const tooLarge = 'Choose a picture no larger than 2 MiB.';
@@ -82,12 +84,15 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
   readonly onUnauthorized: () => void;
 }) {
   const fileId = useId();
+  const formatsId = useId();
   const confirmId = useId();
+  const avatarUrl = useAvatar(id, avatar);
+  const fileInput = useRef<HTMLInputElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const removeButton = useRef<HTMLButtonElement>(null);
-  const cancelButton = useRef<HTMLButtonElement>(null);
+  const removalPrompt = useRef<HTMLDivElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
-  const wasConfirming = useRef(false);
+  const restoreRemovalFocus = useRef(false);
   const pick = useRef(0);
   const request = useRef<AbortController | null>(null);
   const changed = useRef(onChanged);
@@ -114,10 +119,15 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
     }
   }, [bitmap, crop]);
   useLayoutEffect(() => {
-    if (confirming) cancelButton.current?.focus();
-    else if (wasConfirming.current && !busy) removeButton.current?.focus();
-    wasConfirming.current = confirming;
-  }, [confirming, busy]);
+    if (confirming && !avatar) {
+      // Check where focus is while the prompt is still mounted.
+      restoreRemovalFocus.current = removalPrompt.current?.contains(document.activeElement) ?? false;
+      setConfirming(false);
+    } else if (!confirming && restoreRemovalFocus.current) {
+      restoreRemovalFocus.current = false;
+      (removeButton.current ?? fileInput.current)?.focus();
+    }
+  }, [avatar, confirming]);
   useLayoutEffect(() => {
     if (line?.refused === false) status.current?.focus();
   }, [line]);
@@ -211,12 +221,20 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
   return (
     <section className="avatar-settings" aria-label="Profile picture">
       <h3>Profile picture</h3>
-      <label htmlFor={fileId}>Choose a PNG or JPEG</label>
-      <input id={fileId} type="file" accept="image/png,image/jpeg" disabled={busy || confirming} onChange={(event) => {
-        const file = event.currentTarget.files?.[0];
-        event.currentTarget.value = '';
-        if (file !== undefined) void choose(file);
-      }} />
+      <div className="avatar-picker">
+        <span className="avatar" role="img" aria-label={avatar ? 'Current profile picture' : 'No profile picture'}>
+          {avatarUrl !== null && avatar
+            ? <img src={avatarUrl} alt="" onError={() => { rejectAvatar(id, avatar, avatarUrl); }} />
+            : <Glyph name="image" />}
+        </span>
+        <input ref={fileInput} id={fileId} className="vh" type="file" accept="image/png,image/jpeg" aria-describedby={formatsId} disabled={busy || confirming} onChange={(event) => {
+          const file = event.currentTarget.files?.[0];
+          event.currentTarget.value = '';
+          if (file !== undefined) void choose(file);
+        }} />
+        <label className="avatar-picker-label" htmlFor={fileId}>Choose picture...</label>
+      </div>
+      <p id={formatsId} className="hint">PNG or JPEG</p>
       {bitmap === null ? null : (
         <fieldset className="avatar-crop" disabled={busy || confirming}>
           <legend>Crop picture</legend>
@@ -228,11 +246,14 @@ export function AvatarSettings({ id, avatar, onChanged, onUnauthorized }: {
           <button type="button" disabled={!canSave} onClick={() => { void write(false); }}>Save picture</button>
         </fieldset>
       )}
-      {confirming && avatar ? (
-        <div role="group" aria-labelledby={confirmId} className="avatar-remove">
+      {confirming ? (
+        <div ref={removalPrompt} role="group" aria-labelledby={confirmId} className="avatar-remove">
           <p id={confirmId}>Remove your profile picture?</p>
           <button type="button" onClick={() => { void write(true); }}>Yes, remove picture</button>
-          <button ref={cancelButton} type="button" onClick={() => { setConfirming(false); }}>Cancel</button>
+          <button type="button" autoFocus onClick={() => {
+            restoreRemovalFocus.current = true;
+            setConfirming(false);
+          }}>Cancel</button>
         </div>
       ) : avatar ? (
         <button ref={removeButton} type="button" disabled={busy || checking} onClick={() => { setConfirming(true); }}>Remove picture</button>

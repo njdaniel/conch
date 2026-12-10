@@ -1573,7 +1573,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           dispatchAuth({ type: 'challenged', name, until: result.expiresAt });
           return;
         default:
-          dispatchAuth({ type: 'refused', line: passwordRefusal(result) });
+          dispatchAuth({ type: 'refused', line: passwordRefusal(result), rateLimited: result.code === 'rate_limited' });
       }
     });
   }, [acceptPasswordSignIn]);
@@ -1781,6 +1781,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
           origin={origin}
           notice={auth.phase === 'signedOut' ? auth.notice : null}
           {...(auth.phase === 'signedOut' && auth.line !== undefined ? { line: auth.line } : {})}
+          rateLimited={auth.phase === 'signedOut' && auth.rateLimited === true}
           checking={auth.phase === 'checking'}
           onSubmit={submit}
           onPassword={submitPassword}
