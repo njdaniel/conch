@@ -76,6 +76,11 @@ var TSConstants = []TSConstant{
 	// A spoiler attachment (issue #1500): presentation only, no shape change.
 	{Name: "SPOILER_FILE_PREFIX", Value: SpoilerFilePrefix},
 	{Name: "MAX_FILE_NAME_BYTES", Value: MaxFileNameBytes},
+	// Personal voice preferences (issue #2630): the page bounds its list and
+	// its volumes by the numbers the server refuses at, and turns a volume
+	// in percent into a gain by dividing by full volume.
+	{Name: "MAX_VOICE_VOLUMES", Value: MaxVoiceVolumes},
+	{Name: "MAX_VOICE_VOLUME_PERCENT", Value: MaxVoiceVolumePercent},
 
 	// The managed voice-helper control protocol, for the desktop owner's
 	// supervisor (issue #948, Q10 of #770): the helper's command line, the
@@ -308,6 +313,11 @@ var TSTypes = []TSType{
 	// streamed on a socket of its own so the channel list can show it.
 	{Value: VoiceChannelOccupancy{}},
 	{Value: VoiceOccupancyV1{}, Family: "voice-occupancy-v1", Schema: VoiceOccupancySchemaV1},
+	// Personal voice preferences (issue #2630): how loud each other
+	// participant plays for the caller, zero being a mute; the body of GET
+	// and PUT /v1/voice/preferences.
+	{Value: VoiceVolumeV1{}},
+	{Value: VoicePreferencesV1{}, Family: "voice-preferences-v1"},
 	// The managed voice-helper control protocol (issue #948, Q10 of #770):
 	// what the desktop owner writes to conch-voice and reads back, v1 to v3,
 	// and the attach line of its events endpoint. Their fixtures are in
@@ -670,6 +680,13 @@ var TSTypes = []TSType{
 	{Value: BlockV1{}, Family: "block-v1"},
 	{Value: ListBlocksResponseV1{}, Family: "list-blocks-response-v1"},
 	{Value: BlocksChangedV1{}, Family: "blocks-changed-v1", Schema: BlocksChangedSchemaV1},
+	// Channel notification settings (issue #1831): a level per channel and
+	// a mute that ends on its own, beside the preferences and never in them.
+	// The rule (ChannelNotificationAlerts) is not a type: the web client's
+	// own is checked against testdata/rules/notification-levels.json.
+	{Value: ChannelNotificationsV1{}, Family: "channel-notifications-v1"},
+	{Value: PatchChannelNotificationsRequestV1{}, Family: "patch-channel-notifications-request-v1"},
+	{Value: ListChannelNotificationsResponseV1{}, Family: "list-channel-notifications-response-v1"},
 
 	// Private calls (issue #2029, DRAFT pending ADR-017): the attempt, the
 	// invite and action bodies, the answers, the stream's frames and
@@ -926,7 +943,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// PushConfigV1, so that a later server offering a new one (the relay,
 	// #1716) costs an older client only that one entry, not the whole
 	// config.
-	"NotificationPolicy":        TSStrict,
+	"NotificationPolicy": TSStrict,
+	// Channel notification settings (issue #1831). Strict: the client
+	// writes both itself.
+	"NotificationLevel":         TSStrict,
+	"NotificationMute":          TSStrict,
 	"PushPlatform":              TSStrict,
 	"PushProvider":              TSTolerant,
 	"PushRegistrationEndReason": TSStrict,

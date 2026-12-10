@@ -265,8 +265,14 @@ var Vocabularies = map[string][]string{
 	// docs/design/mobile-notifications.md §9.1).
 	"NotificationKind":   values(NotificationKindMessage, NotificationKindMention, NotificationKindWhisper, NotificationKindDirect),
 	"NotificationPolicy": values(NotificationPolicyOff, NotificationPolicyMentions, NotificationPolicyAll),
-	"PushPlatform":       values(PushPlatformIOS, PushPlatformAndroid, PushPlatformWeb),
-	"PushProvider":       values(PushProviderAPNs, PushProviderFCM),
+	// Channel notification settings (issue #1831).
+	"NotificationLevel": values(NotificationLevelDefault, NotificationLevelOff, NotificationLevelMentions, NotificationLevelAll),
+	"NotificationMute": values(
+		NotificationMuteOff, NotificationMute15m, NotificationMute1h, NotificationMute3h,
+		NotificationMute8h, NotificationMute24h, NotificationMuteIndefinite,
+	),
+	"PushPlatform": values(PushPlatformIOS, PushPlatformAndroid, PushPlatformWeb),
+	"PushProvider": values(PushProviderAPNs, PushProviderFCM),
 	"PushRegistrationEndReason": values(
 		PushRegistrationEndSelf, PushRegistrationEndCredentialRevoked, PushRegistrationEndCredentialExpired,
 		PushRegistrationEndProviderRejected, PushRegistrationEndStale,

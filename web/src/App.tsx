@@ -95,6 +95,8 @@ import type { ServerMemberV1 } from './schema/principal';
 import { AppearanceSettings } from './AppearanceSettings';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
 import { forgetFileNames, storedName } from './spoilerFiles';
+import { askToShowApproval, forgetRefusals, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
+import type { WaitingDecision } from './NotificationCenter';
 
 const noUnread: ReadonlyMap<string, number> = new Map();
 const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal, onDisconnected) => connectPrivateCall(grant, signal, onDisconnected, browserCallStart()) };
@@ -372,6 +374,13 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const [messageLink, setMessageLink] = useState(() => messageFromHash(window.location.hash));
   const [linkNotice, setLinkNotice] = useState('');
   const [highlightedId, setHighlightedId] = useState<number | null>(null);
+  // Counts requests to show a message, so asking for the one already
+  // highlighted goes to it again (issue #2685).
+  const [highlightRequest, setHighlightRequest] = useState(0);
+  const highlight = useCallback((id: number) => {
+    setHighlightedId(id);
+    setHighlightRequest((n) => n + 1);
+  }, []);
   // The hash names the open channel, so back, forward and a pasted link work.
   // A hash that names a channel this person cannot open is corrected to the one
   // shown, in place (F26). Message links use the same unavailable notice
@@ -828,6 +837,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     readStateEvent,
     onOpen,
     blocked: blocks.blocked,
+    channelSettingsAllowed: principal !== null && principal.kind === 'human' && visit === null,
     dmApi: dm?.api ?? null,
     openDm: previewing ? null : dm?.inbox.state.selected ?? null,
     onOpenDm: (conversation) => {
@@ -836,6 +846,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       selectDm(conversation);
     },
   });
+  // The approvals that wait for the viewer's decision (issue #2689): the
+  // page's one poll of the open approvals, which the open channel's cards
+  // share. Only the channels the viewer has: the server's list is already
+  // theirs, and nothing here widens it.
+  const openApprovals = useOpenApprovals(signedIn && !previewing && principal !== null ? principal.id : null, onUnauthorized);
+  const { decisions, decisionCounts } = useMemo(() => {
+    const names = new Map(channels.channels.map((c) => [c.id, c.name]));
+    const mine = waitingForDecision(openApprovals).filter((a) => names.has(a.channel_id));
+    const listed: WaitingDecision[] = mine.map((a) => ({ id: a.id, title: a.title, channel: names.get(a.channel_id) ?? '' }));
+    return { decisions: listed, decisionCounts: waitingByChannel(openApprovals === null ? null : { ...openApprovals, approvals: mine }) };
+  }, [openApprovals, channels.channels]);
+  // The viewer's permissions changed: a decision the server refused as not
+  // theirs may be theirs now, so it counts again until the server says no.
+  const settledViewer = principal?.id ?? null;
+  useEffect(() => {
+    if (settledViewer !== null && permissionsTick > 0) forgetRefusals(settledViewer);
+  }, [permissionsTick, settledViewer]);
+  const closeRunDetail = agents.closeRun;
+  const openDecision = useCallback(
+    (decision: WaitingDecision) => {
+      askToShowApproval(decision.id);
+      // Run detail and search are drawn in place of the conversation, so the
+      // card would be hidden under them: leave them (onOpen closes search).
+      if (agents.state.detail !== null) closeRunDetail();
+      // Search closes too (onOpen), and must not take focus back to its
+      // button from the card the person asked for.
+      restoreSearchFocus.current = false;
+      onOpen(decision.channel);
+    },
+    [onOpen, agents.state.detail, closeRunDetail],
+  );
   // "Notify me when Conch is closed" (issue #1826). Only a person with a full
   // credential: the server refuses a guest and an agent.
   const push = usePush({
@@ -867,7 +908,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   const voiceNames = useOccupantNames({ occupancy, channels: channels.channels, people: live.people, viewer: principal?.id ?? 0, viewerName: shownName });
 
   // Go to message: run detail closes, and once the conversation is on screen
-  // again it scrolls to the message the run answers and puts focus on it. A
+  // again it shows the message the run answers, with focus on it. A
   // message older than the history held is said so, since there is nothing to
   // scroll to.
   const [scrollTo, setScrollTo] = useState<number | null>(null);
@@ -888,11 +929,11 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   useEffect(() => {
     if (scrollTo === null || detailOpen || searchOpen) return;
     setScrollTo(null);
-    const el = document.querySelector<HTMLElement>(`.conversation-body [data-message-id="${String(scrollTo)}"]`);
-    if (el === null) return;
-    el.scrollIntoView({ block: 'center' });
-    el.focus({ preventScroll: true });
-  }, [scrollTo, detailOpen, searchOpen]);
+    // As a message link does, so the conversation decides where the message
+    // is shown: a reply opens its thread, and on a phone a feed message closes
+    // the thread view that covers it (issue #2685).
+    highlight(scrollTo);
+  }, [scrollTo, detailOpen, searchOpen, highlight]);
 
   // Only viewer-filtered history is examined. Missing, removed and inaccessible
   // targets share one notice, including when the held-history budget runs out.
@@ -910,7 +951,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     if (target !== undefined && target.removed !== true) {
       setSearchOpen(false);
       closeRun('');
-      setHighlightedId(target.id);
+      highlight(target.id);
       setMessageLink(null);
     } else if (target === undefined && held.history === 'ready' && held.older !== 'error' && canLoadOlder(held) && oldestId(held) > messageLink.id) {
       live.loadOlder();
@@ -918,12 +959,12 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       setLinkNotice("This message isn't available");
       setMessageLink(null);
     }
-  }, [signedIn, messageLink, selected, channels, chat, live.loadOlder, closeRun]);
+  }, [signedIn, messageLink, selected, channels, chat, live.loadOlder, closeRun, highlight]);
   useEffect(() => {
     if (highlightedId === null) return;
     const timer = window.setTimeout(() => { setHighlightedId(null); }, 4000);
     return () => { window.clearTimeout(timer); };
-  }, [highlightedId]);
+  }, [highlightedId, highlightRequest]);
 
   const principalId = principal?.id ?? null;
   const [appearance, setAppearance] = useState<AppearancePreferences>(defaultAppearance);
@@ -1916,6 +1957,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               })}
           channels={channels}
           unread={unread}
+          decisions={decisionCounts}
           feedShown={!searchOpen && agents.state.detail === null && held?.history === 'ready' && held.byId.size > 0}
           directoryTick={directory.tick + permissionsTick}
           {...(auth.principal.kind === 'human' && visit === null
@@ -1927,7 +1969,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             : {})}
           occupancy={occupancy}
           voiceNames={voiceNames}
-          notificationCenter={<NotificationCenter alerts={notifications.alerts} onOpen={notifications.openAlert} onClear={notifications.clearAlerts} />}
+          notificationCenter={
+            <NotificationCenter alerts={notifications.alerts} onOpen={notifications.openAlert} onClear={notifications.clearAlerts} decisions={decisions} onOpenDecision={openDecision} />
+          }
           connection={connection}
           panel={
             <>
@@ -1972,6 +2016,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 channels={channels.channels}
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
+                {...(principal !== null && principal.kind === 'human' && visit === null ? {
+                  overrides: { settings: notifications.channelSettings, onClear: notifications.clearChannelSettings },
+                } : {})}
                 direct={dm === null ? undefined : {
                   conversations: dm.inbox.state.conversations,
                   muted: notifications.mutedDms,
@@ -2133,6 +2180,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             />
           )}
           {...(auth.principal.kind === 'human' && visit === null ? { onLeft: leftChannel } : {})}
+          {...(auth.principal.kind === 'human' && visit === null ? {
+            channelNotifications: {
+              policy: notifications.policy,
+              legacyMuted: notifications.muted,
+              settings: notifications.channelSettings,
+              onLevel: notifications.setChannelLevel,
+              onMute: notifications.muteChannel,
+            },
+          } : {})}
           onUnauthorized={onUnauthorized}
           {...(auth.principal.may_invite === true && channels.channels.length > 0
             ? {
@@ -2236,6 +2292,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 <div className="conversation-body" hidden={agents.state.detail !== null || searchOpen}>
               <Conversation
                 highlightedId={highlightedId}
+                highlightRequest={highlightRequest}
                 key={channelId}
                 openingMark={openingMark}
                 density={appearance.density}
