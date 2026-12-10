@@ -95,6 +95,8 @@ import type { ServerMemberV1 } from './schema/principal';
 import { AppearanceSettings } from './AppearanceSettings';
 import { applyAppearance, defaultAppearance, type AppearancePreferences } from './appearance';
 import { forgetFileNames, storedName } from './spoilerFiles';
+import { askToShowApproval, forgetRefusals, useOpenApprovals, waitingByChannel, waitingForDecision } from './useOpenApprovals';
+import type { WaitingDecision } from './NotificationCenter';
 
 const noUnread: ReadonlyMap<string, number> = new Map();
 const browserCallMedia: PrivateCallMedia = { connect: (_scope, grant, signal, onDisconnected) => connectPrivateCall(grant, signal, onDisconnected, browserCallStart()) };
@@ -826,6 +828,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
     readStateEvent,
     onOpen,
     blocked: blocks.blocked,
+    channelSettingsAllowed: principal !== null && principal.kind === 'human' && visit === null,
     dmApi: dm?.api ?? null,
     openDm: previewing ? null : dm?.inbox.state.selected ?? null,
     onOpenDm: (conversation) => {
@@ -834,6 +837,37 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
       selectDm(conversation);
     },
   });
+  // The approvals that wait for the viewer's decision (issue #2689): the
+  // page's one poll of the open approvals, which the open channel's cards
+  // share. Only the channels the viewer has: the server's list is already
+  // theirs, and nothing here widens it.
+  const openApprovals = useOpenApprovals(signedIn && !previewing && principal !== null ? principal.id : null, onUnauthorized);
+  const { decisions, decisionCounts } = useMemo(() => {
+    const names = new Map(channels.channels.map((c) => [c.id, c.name]));
+    const mine = waitingForDecision(openApprovals).filter((a) => names.has(a.channel_id));
+    const listed: WaitingDecision[] = mine.map((a) => ({ id: a.id, title: a.title, channel: names.get(a.channel_id) ?? '' }));
+    return { decisions: listed, decisionCounts: waitingByChannel(openApprovals === null ? null : { ...openApprovals, approvals: mine }) };
+  }, [openApprovals, channels.channels]);
+  // The viewer's permissions changed: a decision the server refused as not
+  // theirs may be theirs now, so it counts again until the server says no.
+  const settledViewer = principal?.id ?? null;
+  useEffect(() => {
+    if (settledViewer !== null && permissionsTick > 0) forgetRefusals(settledViewer);
+  }, [permissionsTick, settledViewer]);
+  const closeRunDetail = agents.closeRun;
+  const openDecision = useCallback(
+    (decision: WaitingDecision) => {
+      askToShowApproval(decision.id);
+      // Run detail and search are drawn in place of the conversation, so the
+      // card would be hidden under them: leave them (onOpen closes search).
+      if (agents.state.detail !== null) closeRunDetail();
+      // Search closes too (onOpen), and must not take focus back to its
+      // button from the card the person asked for.
+      restoreSearchFocus.current = false;
+      onOpen(decision.channel);
+    },
+    [onOpen, agents.state.detail, closeRunDetail],
+  );
   // "Notify me when Conch is closed" (issue #1826). Only a person with a full
   // credential: the server refuses a guest and an agent.
   const push = usePush({
@@ -1898,6 +1932,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               })}
           channels={channels}
           unread={unread}
+          decisions={decisionCounts}
           feedShown={!searchOpen && agents.state.detail === null && held?.history === 'ready' && held.byId.size > 0}
           directoryTick={directory.tick + permissionsTick}
           {...(auth.principal.kind === 'human' && visit === null
@@ -1909,7 +1944,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             : {})}
           occupancy={occupancy}
           voiceNames={voiceNames}
-          notificationCenter={<NotificationCenter alerts={notifications.alerts} onOpen={notifications.openAlert} onClear={notifications.clearAlerts} />}
+          notificationCenter={
+            <NotificationCenter alerts={notifications.alerts} onOpen={notifications.openAlert} onClear={notifications.clearAlerts} decisions={decisions} onOpenDecision={openDecision} />
+          }
           connection={connection}
           panel={
             <>
@@ -1954,6 +1991,9 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
                 channels={channels.channels}
                 muted={notifications.muted}
                 onToggleMute={notifications.toggleMute}
+                {...(principal !== null && principal.kind === 'human' && visit === null ? {
+                  overrides: { settings: notifications.channelSettings, onClear: notifications.clearChannelSettings },
+                } : {})}
                 direct={dm === null ? undefined : {
                   conversations: dm.inbox.state.conversations,
                   muted: notifications.mutedDms,
@@ -2114,6 +2154,15 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
             />
           )}
           {...(auth.principal.kind === 'human' && visit === null ? { onLeft: leftChannel } : {})}
+          {...(auth.principal.kind === 'human' && visit === null ? {
+            channelNotifications: {
+              policy: notifications.policy,
+              legacyMuted: notifications.muted,
+              settings: notifications.channelSettings,
+              onLevel: notifications.setChannelLevel,
+              onMute: notifications.muteChannel,
+            },
+          } : {})}
           onUnauthorized={onUnauthorized}
           {...(auth.principal.may_invite === true && channels.channels.length > 0
             ? {
