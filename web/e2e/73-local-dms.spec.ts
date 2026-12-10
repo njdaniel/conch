@@ -215,7 +215,7 @@ test('#2702 the Message button fits in both member lists at the audit sizes, as 
       .evaluate((element) => element.scrollWidth - element.clientWidth);
     expect(panelOverflow, `${size}: the members panel fits without horizontal scrolling`).toBeLessThanOrEqual(0);
     await expectFits(page, `${size} with the members panel open`);
-    await page.close();
+    // Each page stays open for the fixture's leak scan at teardown.
   }
 });
 
