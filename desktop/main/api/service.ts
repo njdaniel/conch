@@ -23,7 +23,7 @@ import { whoAmIResponseV1 } from '../../../web/src/schema/principal.ts';
 import { fromServer } from '../../../web/src/schema/validate.ts';
 import { Client, type Exchange } from './client.ts';
 import { previewable } from './target.ts';
-import type { Session } from './session.ts';
+import type { Capture, Session } from './session.ts';
 
 export const REVOKE_TIMEOUT_MS = 5_000;
 
@@ -334,19 +334,7 @@ export class Service {
     const checked = await this.#whoami();
     if ('outcome' in checked) {
       // The credential works or it does not; either way it is not kept.
-      if (session.current(adopted)) {
-        const dropped = session.forget();
-        if (dropped !== null) await this.#revoke(capture.origin, dropped);
-      } else if (!refused(checked.outcome) && session.capture().token !== token && !this.#ended.includes(adopted.generation)) {
-        // The identity ended while whoami ran, by something that does not
-        // revoke (a profile switch aborts the window's requests and forgets
-        // the credential, issue #2736): nothing holds this credential now,
-        // so it is revoked here rather than left live at the server. Not
-        // after a 401 (the server already refused it), not when a sign-out
-        // or a later sign-in here ended it (they revoked it), and never a
-        // credential the session holds.
-        await this.#revoke(capture.origin, token);
-      }
+      await this.#dropFailed(adopted, checked.outcome, capture.origin, token);
       return checked.outcome;
     }
     return { ok: true, who: checked.who, answer: strip(step, answer) };
@@ -385,13 +373,36 @@ export class Service {
     const rotated = session.capture();
     const checked = await this.#whoami();
     if ('outcome' in checked) {
-      if (session.current(rotated)) {
-        const dropped = session.forget();
-        if (dropped !== null) await this.#revoke(capture.origin, dropped);
-      }
+      await this.#dropFailed(rotated, checked.outcome, capture.origin, token);
       return checked.outcome;
     }
     return { ok: true, who: checked.who, answer: strip(step, answer) };
+  }
+
+  // dropFailed ends a credential that a sign-in or a replacement was given
+  // and whose whoami check failed: it is not kept, whether it works or not.
+  // identity is the one the credential was put in force as.
+  //
+  // While that identity is still in force (or only rotated), the credential
+  // in force is forgotten and revoked. If the identity ended while whoami ran,
+  // by something that does not revoke (a profile switch aborts the window's
+  // requests and forgets the credential, issue #2736), nothing holds token
+  // now, so it is revoked here rather than left live at the server. Not after
+  // a 401 (the server already refused it), not when a sign-out, a later
+  // sign-in or another failed check here ended it (they revoked it), and
+  // never a credential the session holds.
+  async #dropFailed(identity: Capture, outcome: SignInOutcome, origin: string | null, token: string): Promise<void> {
+    const { session } = this.#deps;
+    if (session.current(identity)) {
+      const generation = session.generation;
+      const dropped = session.forget();
+      if (dropped === null) return;
+      this.#endedBy(generation);
+      await this.#revoke(origin, dropped);
+      return;
+    }
+    if (refused(outcome) || session.capture().token === token || this.#ended.includes(identity.generation)) return;
+    await this.#revoke(origin, token);
   }
 
   // Ends the sign-in: forgets the credential at once, aborting whatever was in

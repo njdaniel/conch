@@ -1,7 +1,7 @@
-// A sign-in whose whoami check is cut short by the end of the window's
-// identity (issue #2736): a profile switch aborts the window's requests and
-// forgets the credential (Activation.endRequests), so nothing holds the
-// credential the sign-in was given. It is revoked at the server, once, and a
+// A sign-in or a password change whose whoami check is cut short by the end
+// of the window's identity (issue #2736): a profile switch aborts the window's
+// requests and forgets the credential (Activation.endRequests), so nothing
+// holds the credential the sign-in or the change was given. It is revoked at the server, once, and a
 // credential the session still holds is never revoked. The real Session,
 // Client and Service against a fake conchd.
 import type { ServerResponse } from 'node:http';
@@ -12,15 +12,17 @@ import { credential, principal, sendJson, stack, startHttp, who, type Fake } fro
 
 const DROPPED = 'conch_dropped_token_2736';
 const OVERTAKER = 'conch_overtaker_token_2736';
+const ROTATED = 'conch_rotated_token_2736';
 
 const servers: Fake[] = [];
 afterEach(async () => {
   await Promise.all(servers.splice(0).map((s) => s.close()));
 });
 
-// A conchd whose login gives DROPPED for "ada" and OVERTAKER for "bob". Its
-// whoami for DROPPED is never answered (the test ends the identity while it
-// waits); whoami for OVERTAKER answers at once.
+// A conchd whose login gives DROPPED for "ada" and OVERTAKER for "bob", and
+// whose password change gives ROTATED. Its whoami for DROPPED or ROTATED is
+// never answered (the test ends the identity while it waits); whoami for
+// OVERTAKER answers at once.
 async function ready() {
   let arrived: () => void = () => undefined;
   const whoamiArrived = new Promise<void>((resolve) => {
@@ -35,8 +37,11 @@ async function ready() {
         sendJson(res, 200, { next: 'signed_in', principal, credential, token: body.name === 'bob' ? OVERTAKER : DROPPED });
         return;
       }
+      case 'PUT /v1/password/mine':
+        sendJson(res, 200, { credential, token: ROTATED, revoked: 0 });
+        return;
       case 'GET /v1/whoami':
-        if (bearer === `Bearer ${DROPPED}`) {
+        if (bearer === `Bearer ${DROPPED}` || bearer === `Bearer ${ROTATED}`) {
           held.push(res);
           arrived();
           return;
@@ -106,5 +111,34 @@ describe('a sign-in whose whoami is cut short', () => {
     expect(session.capture().token).toBe(OVERTAKER);
     expect(revocations(OVERTAKER)).toBe(0);
     expect(revocations(DROPPED)).toBe(1);
+  });
+
+  it('revokes, exactly once, the credential a password change was given when a switch cut its whoami short', async () => {
+    const { service, session, logs, whoamiArrived, revocations, settled } = await ready();
+    session.adopt(OVERTAKER);
+    const changing = service.replaceCredential('changePassword', { current: 'old-password', password: 'new-password-2736' });
+    await whoamiArrived;
+    expect(session.capture().token).toBe(ROTATED);
+    // The switch: Activation.endRequests.
+    session.forget();
+    expect(await changing).toEqual({ ok: false, kind: 'network', reason: 'stale' });
+    await settled();
+    expect(session.signedIn).toBe(false);
+    expect(revocations(ROTATED)).toBe(1);
+    // The credential the change replaced is the server's to end, not sent again.
+    expect(revocations(OVERTAKER)).toBe(0);
+    expect(logs.join('\n')).not.toContain(ROTATED);
+  });
+
+  it('revokes the rotated credential once when a sign-out ended it during the change\'s whoami', async () => {
+    const { service, session, whoamiArrived, revocations, settled } = await ready();
+    session.adopt(OVERTAKER);
+    const changing = service.replaceCredential('changePassword', { current: 'old-password', password: 'new-password-2736' });
+    await whoamiArrived;
+    expect(await service.signOut()).toBe('ended');
+    session.forget();
+    expect(await changing).toEqual({ ok: false, kind: 'network', reason: 'stale' });
+    await settled();
+    expect(revocations(ROTATED)).toBe(1);
   });
 });
