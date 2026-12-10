@@ -20,11 +20,22 @@ import (
 
 const defaultPrefsJSON = `{"policy":"off","muted":[],"preview":false,"quiet_when_unreachable":false}` + "\n"
 
-var notificationRoutes = []struct{ method, path, body string }{
-	{"GET", "/v1/notifications/preferences", ""},
-	{"PUT", "/v1/notifications/preferences", `{"policy":"off","muted":[]}`},
-	{"GET", "/v1/notifications/pending", ""},
-	{"GET", "/v2/notifications/pending", ""},
+// notificationRoutes are the people-only notification routes; ok is a
+// success's status when it is not 200. Channel 1 is the fixture's general.
+// notificationRoutes is each route once: pattern is its line in routes.go,
+// path a concrete request to it.
+var notificationRoutes = []struct {
+	pattern, method, path, body string
+	ok                          int
+}{
+	{"GET /v1/notifications/preferences", "GET", "/v1/notifications/preferences", "", 0},
+	{"PUT /v1/notifications/preferences", "PUT", "/v1/notifications/preferences", `{"policy":"off","muted":[]}`, 0},
+	{"GET /v1/notifications/pending", "GET", "/v1/notifications/pending", "", 0},
+	{"GET /v2/notifications/pending", "GET", "/v2/notifications/pending", "", 0},
+	{"GET /v1/notifications/channels", "GET", "/v1/notifications/channels", "", 0},
+	{"GET /v1/notifications/channels/{channel_id}", "GET", "/v1/notifications/channels/1", "", 0},
+	{"PATCH /v1/notifications/channels/{channel_id}", "PATCH", "/v1/notifications/channels/1", `{"level":"all"}`, 0},
+	{"DELETE /v1/notifications/channels/{channel_id}", "DELETE", "/v1/notifications/channels/1", "", http.StatusNoContent},
 }
 
 func TestNotificationPreferencesRoutes(t *testing.T) {
@@ -146,6 +157,10 @@ func joinIDs(from, to int) string {
 // refused by the authentication layer, a dead or absent one is 401.
 func TestNotificationRoutesAccess(t *testing.T) {
 	f := newDirectoryFixture(t)
+	// op2 is in general too, so that every person below may use channel 1.
+	if _, err := f.srv.store.AddChannelMember(context.Background(), "system", f.general.ID, f.op2.ID, 0); err != nil {
+		t.Fatal(err)
+	}
 	disabled := newDirectoryFixture(t)
 	dis, err := disabled.srv.store.DisablePrincipal(context.Background(), "system", disabled.alice.ID)
 	if err != nil || !dis {
@@ -173,6 +188,9 @@ func TestNotificationRoutesAccess(t *testing.T) {
 			t.Run(tt.who+"/"+r.method+" "+r.path, func(t *testing.T) {
 				rec := tt.fix.do(t, r.method, r.path, tt.token, r.body)
 				if tt.code == "" {
+					if tt.status == http.StatusOK && r.ok != 0 {
+						tt.status = r.ok
+					}
 					if rec.Code != tt.status {
 						t.Fatalf("status = %d, want %d; body %s", rec.Code, tt.status, rec.Body)
 					}
@@ -198,7 +216,16 @@ func TestNotificationRoutesAccess(t *testing.T) {
 	})
 	t.Run("the routes are not set-up, previewable or administered", func(t *testing.T) {
 		for _, r := range notificationRoutes {
-			pattern := r.method + " " + r.path
+			pattern := r.pattern
+			registered := false
+			for _, rt := range f.srv.routes {
+				if rt.pattern == pattern {
+					registered = true
+				}
+			}
+			if !registered {
+				t.Errorf("%s is not a route of routes.go", pattern)
+			}
 			if setupScopeRoutes[pattern] {
 				t.Errorf("%s is in setupScopeRoutes", pattern)
 			}

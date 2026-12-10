@@ -670,6 +670,13 @@ var TSTypes = []TSType{
 	{Value: BlockV1{}, Family: "block-v1"},
 	{Value: ListBlocksResponseV1{}, Family: "list-blocks-response-v1"},
 	{Value: BlocksChangedV1{}, Family: "blocks-changed-v1", Schema: BlocksChangedSchemaV1},
+	// Channel notification settings (issue #1831): a level per channel and
+	// a mute that ends on its own, beside the preferences and never in them.
+	// The rule (ChannelNotificationAlerts) is not a type: the web client's
+	// own is checked against testdata/rules/notification-levels.json.
+	{Value: ChannelNotificationsV1{}, Family: "channel-notifications-v1"},
+	{Value: PatchChannelNotificationsRequestV1{}, Family: "patch-channel-notifications-request-v1"},
+	{Value: ListChannelNotificationsResponseV1{}, Family: "list-channel-notifications-response-v1"},
 
 	// Private calls (issue #2029, DRAFT pending ADR-017): the attempt, the
 	// invite and action bodies, the answers, the stream's frames and
@@ -926,7 +933,11 @@ var TSVocabularyModes = map[string]TSVocabularyMode{
 	// PushConfigV1, so that a later server offering a new one (the relay,
 	// #1716) costs an older client only that one entry, not the whole
 	// config.
-	"NotificationPolicy":        TSStrict,
+	"NotificationPolicy": TSStrict,
+	// Channel notification settings (issue #1831). Strict: the client
+	// writes both itself.
+	"NotificationLevel":         TSStrict,
+	"NotificationMute":          TSStrict,
 	"PushPlatform":              TSStrict,
 	"PushProvider":              TSTolerant,
 	"PushRegistrationEndReason": TSStrict,
