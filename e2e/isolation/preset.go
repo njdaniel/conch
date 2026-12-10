@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/njdaniel/conch/pkg/schema"
 )
@@ -13,7 +14,10 @@ import (
 // PUT /v1/permissions:
 //
 //  1. applies preset personal, which turns every member permission off but
-//     use_voice and share_screen;
+//     use_voice, share_screen and use_camera, as the owner's restricted
+//     setup choice through PUT /v1/permissions/setup (Permissions V2 B1b,
+//     issue #2675), which must find the choice pending and be refused a
+//     second time;
 //  2. member link creation is refused, 403 invite_not_allowed naming
 //     make_member_links (design §7.4: one code per question, whichever check
 //     refused), by v2; v1 answers 409 invite_kind_retired to a member
@@ -30,6 +34,39 @@ import (
 //     the directory widens and the signal arrives.
 //
 // Both applications are signalled to the four sockets the phase holds open.
+
+// chooseRestricted makes the owner's setup choice restricted through the
+// real PUT /v1/permissions/setup (Permissions V2 B1b, issue #2675): the
+// personal preset, applied once, with every cell written. The choice must
+// still be pending here (the harness bootstraps with no terminal and no
+// --members), the answer must be the personal column, and a second choice
+// is refused 409 setup_already_chosen.
+func (w *world) chooseRestricted() error {
+	var doc schema.PermissionsResponseV1
+	if err := w.op.call(http.MethodGet, "/v1/permissions", nil, &doc); err != nil {
+		return err
+	}
+	if doc.SetupChoice != schema.SetupChoicePending {
+		return fmt.Errorf("the setup choice is %q before the phase, want pending", doc.SetupChoice)
+	}
+	var out schema.PermissionsResponseV1
+	if err := w.op.call(http.MethodPut, "/v1/permissions/setup",
+		schema.PermissionsSetupRequestV1{Choice: schema.SetupChoiceRestricted, Revision: doc.Revision}, &out); err != nil {
+		return err
+	}
+	if out.SetupChoice != schema.SetupChoiceRestricted || out.Preset != schema.PresetPersonal {
+		return fmt.Errorf("the restricted choice answered setup_choice %q preset %q, want restricted and personal", out.SetupChoice, out.Preset)
+	}
+	status, body, err := w.op.do(http.MethodPut, "/v1/permissions/setup",
+		schema.PermissionsSetupRequestV1{Choice: schema.SetupChoiceOpen, Revision: out.Revision})
+	if err != nil {
+		return err
+	}
+	if status != http.StatusConflict || !strings.Contains(string(body), schema.ErrorCodeSetupAlreadyChosen) {
+		return fmt.Errorf("a second setup choice = %d %s, want 409 %s", status, body, schema.ErrorCodeSetupAlreadyChosen)
+	}
+	return nil
+}
 
 // applyPreset applies a preset as the owner, through the real PUT.
 func (w *world) applyPreset(p schema.PermissionPreset) error {
@@ -90,10 +127,12 @@ func (w *world) presetPhase() (int, error) {
 	}
 	defer hw.closeSockets()
 
-	// 1. Personal, through the real PUT: every member and operator with a
-	// socket is told the directory may have changed.
+	// 1. Personal, as the owner's restricted setup choice through the real
+	// PUT /v1/permissions/setup (issue #2675), which has the effects of
+	// PUT /v1/permissions: every member and operator with a socket is told
+	// the directory may have changed.
 	if err := hw.signalStep("the owner applies personal",
-		func() error { return w.applyPreset(schema.PresetPersonal) },
+		w.chooseRestricted,
 		hw.aliceF, hw.bobF, hw.zedF, hw.ownerF); err != nil {
 		return 0, fmt.Errorf("the owner applies personal: %w", err)
 	}

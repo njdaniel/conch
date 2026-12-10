@@ -1117,3 +1117,81 @@ func TestDMPushDeferredDelivery(t *testing.T) {
 		})
 	}
 }
+
+// TestPushChannelLevels: the push sender decides by the one rule of issue
+// #1831, through the real post path and a recording provider: a channel's own
+// level over the global policy, the legacy list and a running mute over both,
+// and a timed mute judged at the message's post time by the server's clock,
+// so one that ended before the post wakes as if there were none.
+func TestPushChannelLevels(t *testing.T) {
+	f := newSendFixture(t, sendOpts{})
+	f.srv.relaxNotificationLimits()
+	dave := f.phone(t, "dave", "off")
+	general, err := f.srv.store.ChannelByName(context.Background(), "general")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/v1/notifications/channels/%d", general.ID)
+	patch := func(t *testing.T, body string) {
+		t.Helper()
+		if rec := f.do(t, "PATCH", path, dave.tok, body); rec.Code != http.StatusOK {
+			t.Fatalf("PATCH %s = %d %s", body, rec.Code, rec.Body)
+		}
+	}
+	plain := func(t *testing.T) { f.postAs(t, f.aliceTok, "general", "hello") }
+	mention := func(t *testing.T) { f.postAs(t, f.aliceTok, "general", "ping @dave") }
+
+	tests := []struct {
+		name   string
+		policy string
+		muted  []int64
+		setup  func(t *testing.T)
+		post   func(t *testing.T)
+		wakes  bool
+	}{
+		{"global off, the channel on all: a plain message", "off", nil,
+			func(t *testing.T) { patch(t, `{"level":"all","mute":"off"}`) }, plain, true},
+		{"global all, the channel off: a mention", "all", nil,
+			func(t *testing.T) { patch(t, `{"level":"off","mute":"off"}`) }, mention, false},
+		{"global all, the channel on mentions: a plain message", "all", nil,
+			func(t *testing.T) { patch(t, `{"level":"mentions","mute":"off"}`) }, plain, false},
+		{"global all, the channel on mentions: a mention", "all", nil,
+			func(t *testing.T) { patch(t, `{"level":"mentions","mute":"off"}`) }, mention, true},
+		{"the legacy list over a level of all", "all", []int64{general.ID},
+			func(t *testing.T) { patch(t, `{"level":"all","mute":"off"}`) }, plain, false},
+		{"a running timed mute over a level of all", "off", nil,
+			func(t *testing.T) { patch(t, `{"level":"all","mute":"1h"}`) }, mention, false},
+		{"an indefinite mute over a level of all", "off", nil,
+			func(t *testing.T) { patch(t, `{"level":"all","mute":"indefinite"}`) }, mention, false},
+		{"a timed mute that ended before the post", "off", nil,
+			func(t *testing.T) {
+				// Set an hour back on the server's clock, for 15 minutes:
+				// it ended 45 minutes before the post.
+				f.advance(-time.Hour)
+				patch(t, `{"level":"all","mute":"15m"}`)
+				f.advance(time.Hour)
+			}, plain, true},
+		{"back to the defaults, global off", "off", nil,
+			func(t *testing.T) {
+				if rec := f.do(t, "DELETE", path, dave.tok, ""); rec.Code != http.StatusNoContent {
+					t.Fatalf("DELETE = %d", rec.Code)
+				}
+			}, mention, false},
+	}
+	queries := int64(0)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f.setPolicy(t, dave.tok, tt.policy, tt.muted)
+			tt.setup(t)
+			f.advance(2 * time.Minute) // past the coalescing window
+			before := len(f.regDeliveries(dave.reg.ID))
+			tt.post(t)
+			queries++
+			f.settled(t, queries)
+			got := len(f.regDeliveries(dave.reg.ID)) - before
+			if (got == 1) != tt.wakes || got > 1 {
+				t.Errorf("dave was woken %d times, want wakes=%v (%s)", got, tt.wakes, f.outcomes(t))
+			}
+		})
+	}
+}

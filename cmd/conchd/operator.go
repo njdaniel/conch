@@ -29,7 +29,7 @@ import (
 // route that does what these do: an operator's authentication is reset only
 // on the host.
 //
-//	conchd operator bootstrap --data <dir> [--keep-existing-credentials] [--server-name <name>] [--link --origin https://<host>] <name>
+//	conchd operator bootstrap --data <dir> [--keep-existing-credentials] [--server-name <name>] [--members open|restricted] [--link --origin https://<host>] <name>
 //	conchd operator setup     --data <dir> [--link --origin https://<host>] <principal id>
 //	conchd operator recover   --data <dir> <principal id>
 //
@@ -52,7 +52,7 @@ import (
 
 func operatorUsage(w io.Writer) {
 	_, _ = fmt.Fprint(w, `Usage:
-  conchd operator bootstrap --data <dir> [--keep-existing-credentials] [--server-name <name>] [--link --origin https://<host>] <name>
+  conchd operator bootstrap --data <dir> [--keep-existing-credentials] [--server-name <name>] [--members open|restricted] [--link --origin https://<host>] <name>
   conchd operator setup     --data <dir> [--link --origin https://<host>] <principal id>
   conchd operator recover   --data <dir> <principal id>
 
@@ -221,8 +221,15 @@ func runOperatorBootstrap(args []string, stdout, stderr io.Writer) error {
 	dataDir := fs.String("data", os.Getenv("CONCHD_DATA"), "directory for the SQLite database")
 	keep := fs.Bool("keep-existing-credentials", false, "do not revoke credentials or delete webhook hooks that already exist")
 	serverNameFlag := fs.String("server-name", os.Getenv("CONCHD_SERVER_NAME"), "the server's name, which the operator may not take (default "+server.DefaultServerName+")")
+	membersFlag := fs.String("members", "", membersFlagUsage)
 	linkOpts := addLinkFlags(fs)
 	positional, err := parseInterleaved(fs, args)
+	if err != nil {
+		return err
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	members, err := parseMembers("operator bootstrap", *membersFlag, given["members"])
 	if err != nil {
 		return err
 	}
@@ -260,7 +267,10 @@ func runOperatorBootstrap(args []string, stdout, stderr io.Writer) error {
 	}
 	defer func() { _ = st.Close() }()
 	st.SetServerName(serverName)
-	res, err := st.BootstrapOperatorWith(ctx, name, store.BootstrapOptions{KeepExistingCredentials: *keep, Setup: true})
+	if members, err = chooseMembers(ctx, "operator bootstrap", st, members, stderr); err != nil {
+		return err
+	}
+	res, err := st.BootstrapOperatorWith(ctx, name, store.BootstrapOptions{KeepExistingCredentials: *keep, Setup: true, Members: members})
 	if err := bootstrapError("operator bootstrap", name, serverName, err); err != nil {
 		return err
 	}
@@ -278,6 +288,7 @@ func runOperatorBootstrap(args []string, stdout, stderr io.Writer) error {
 	}
 	_, _ = fmt.Fprintf(stderr, "operator %q (principal %d) created, with no credential yet\n", res.Principal.Name, res.Principal.ID)
 	printSetupToken(stdout, stderr, res.Principal.Name, res.SetupToken, origin)
+	reportMembers(st, members, res.SetupChoice, stderr)
 	return nil
 }
 
@@ -286,6 +297,8 @@ func bootstrapError(cmd, name, serverName string, err error) error {
 	switch {
 	case err == nil:
 		return nil
+	case isSetupChosen(err):
+		return setupChosenRefusal(cmd, "made")
 	case errors.Is(err, store.ErrOperatorExists):
 		return fmt.Errorf("%s: an operator already exists; nothing changed", cmd)
 	case errors.Is(err, store.ErrGuestNameReserved):
