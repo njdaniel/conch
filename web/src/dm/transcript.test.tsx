@@ -549,7 +549,7 @@ describe('the transcript', () => {
 
   it.each([
     ['Search', () => screen.queryByRole('button', { name: 'Search' })],
-    ['Attach a file', () => screen.queryByLabelText('Attach a file')],
+    ['Attach', () => screen.queryByRole('button', { name: 'Attach' })],
     ['Download', () => screen.queryByRole('button', { name: 'Download draft.pdf' })],
   ] as const)('hides %s while its route is unserved', async (_label, query) => {
     // The file routes are served (#2023); a server without them is simulated.
@@ -563,7 +563,7 @@ describe('the transcript', () => {
   it('offers attaching and downloading once the file routes are served', async () => {
     mount(fake());
     await ready();
-    expect(screen.getByLabelText('Attach a file')).toBeDefined();
+    expect(screen.getByRole('button', { name: 'Attach' })).toBeDefined();
     expect(await screen.findByRole('button', { name: 'Download draft.pdf' })).toBeDefined();
   });
 
@@ -589,12 +589,15 @@ describe('the transcript', () => {
     expect(f.api.search).toHaveBeenCalledWith(12, 'draft', undefined);
   });
 
-  it('attaches an uploaded file by its id', async () => {
+  it('opens the picker from Attach and sends the uploaded file by its id', async () => {
     mockOperationAvailability({ uploadDmFile: true });
     const f = fake();
     mount(f);
     await ready();
     const input = screen.getByLabelText('Attach a file');
+    const openPicker = vi.spyOn(input, 'click');
+    fireEvent.click(screen.getByRole('button', { name: 'Attach' }));
+    expect(openPicker).toHaveBeenCalledOnce();
     fireEvent.change(input, { target: { files: [new File(['x'], 'draft.pdf', { type: 'application/pdf' })] } });
     await screen.findByRole('list', { name: 'Attached files' });
     expect(f.api.uploadFile).toHaveBeenCalledWith(12, 'draft.pdf', 'application/pdf', expect.any(File), expect.any(AbortSignal));
