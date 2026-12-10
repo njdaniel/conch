@@ -868,10 +868,23 @@ export class VoiceClient {
   // This person's listing in the joined channel's presence while it is this
   // room's connection (issue #2681): what a Leave voice names as departed.
   private ownListing: Departure | null = null;
-  // The last presence document given while joined: presence says nothing
-  // more until something changes, so the listing is read from it again when
-  // the room becomes connected (issue #2681).
-  private lastPresence: VoicePresence | null = null;
+  // The last presence document given on this connection after LiveKit had
+  // answered its join, and that connection's number (issue #2681). Presence
+  // says nothing more until something changes, so the listing is read from
+  // it again when the join becomes connected. A document read before the
+  // answer (the page's own replay of the roster at a join, or a frame from
+  // before a quick rejoin) or on another connection (before a renewal, or
+  // across a reconnect) is never this connection's.
+  private lastPresence: { readonly doc: VoicePresence; readonly connection: number } | null = null;
+  // Counts connections: a new room, a reconnect, a drop, a leave and a join
+  // each begin another.
+  private connection = 0;
+  // The person's joined_at as the last document given showed it, whoever's
+  // connection it was; and, to the millisecond, those of connections this
+  // page has ended. A listing presence still shows from one of those is not
+  // the next connection's, even in the same second.
+  private seenListing: string | null = null;
+  private retired: readonly string[] = [];
   // ending holds one timer per watched publisher whose stream presence showed
   // gone before it had listed this person (follow): the watch ends when the
   // timer fires, unless this person's room goes first, a renewal, when the
@@ -1051,8 +1064,7 @@ export class VoiceClient {
     this.camera.reset();
     // A new join is listed afresh (follow).
     this.listedSinceJoin = false;
-    this.ownListing = null;
-    this.lastPresence = null;
+    this.newConnection();
     // Joining is the person's own choice: a microphone missing before is
     // asked for again, as chosen.
     this.set({
@@ -1789,8 +1801,23 @@ export class VoiceClient {
     this.cameraClaims = holders;
     this.room?.setCameras(holders);
     this.follow(new Set(streams.map((s) => s.principal)), this.me !== null && roster.some((o) => o.principal === this.me));
-    this.lastPresence = p;
+    const listed = this.me === null || this.state.companion ? undefined : roster.find((o) => o.principal === this.me);
+    if (listed !== undefined) this.seenListing = listed.joinedAt;
+    const answered = this.room?.joinedAt?.() !== undefined && this.state.phase !== 'reconnecting';
+    this.lastPresence = answered ? { doc: p, connection: this.connection } : null;
     this.recordListing();
+  }
+
+  // newConnection begins another connection (issue #2681): nothing read on
+  // the last one is this one's listing, and the listing presence last showed
+  // for the person, if it was theirs here, belongs to a connection that has
+  // ended, or to another device, and is never named as this page's.
+  private newConnection(): void {
+    this.connection++;
+    this.ownListing = null;
+    this.lastPresence = null;
+    if (this.seenListing !== null && !this.retired.includes(this.seenListing)) this.retired = [...this.retired, this.seenListing].slice(-8);
+    this.seenListing = null;
   }
 
   // recordListing reads this person's listing from the last presence
@@ -1805,10 +1832,11 @@ export class VoiceClient {
   // join becomes connected. Not after a reconnect: what was read before it
   // may be the previous connection's, and the next frame records it afresh.
   private recordListing(): void {
-    const p = this.lastPresence;
+    const kept = this.lastPresence;
+    const p = kept !== null && kept.connection === this.connection ? kept.doc : null;
     const own = p === null || this.state.companion || this.me === null || this.state.phase !== 'connected' ? undefined : occupants(p).find((o) => o.principal === this.me);
     const second = this.room?.joinedAt?.();
-    this.ownListing = p !== null && own !== undefined && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
+    this.ownListing = p !== null && own !== undefined && !this.retired.includes(own.joinedAt) && second !== undefined && joinedIn(own.joinedAt, second) ? { channel: p.channel_id, joinedAt: own.joinedAt } : null;
   }
 
   // follow keeps each watch on its publisher's stream, as the old single
@@ -1899,6 +1927,20 @@ export class VoiceClient {
   // read. A person leaving voice clears it.
   private async leaveVoice(keepNote: boolean, why: CompanionPageEnd = { kind: 'left' }): Promise<void> {
     const mine = ++this.attempt;
+    // What the leave names as departed is read as it is asked for, while the
+    // room is as the person saw it (issue #2681): the drain below takes the
+    // connection's events no more, and a reconnect during it, which empties
+    // the room's list of other connections, would go unseen. A companion is
+    // never the person presence lists, so its leave names no departure.
+    const leaving = this.room;
+    const me = this.me;
+    const besideOnLeave = !this.state.companion && me !== null && leaving !== null &&
+      [`p${String(me)}`, `p${String(me)}.view`].some((identity) => leaving.hasRemoteParticipant?.(identity) === true);
+    const listing = this.ownListing;
+    const joinedAt = leaving?.joinedAt?.();
+    // The listing is this connection's only if it still has the second
+    // LiveKit gives this room: a reconnect since then is another connection.
+    const departed: Departure | null = this.state.companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
     // Stop reporting presence before the controls or the room are torn down.
     if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     const companion = this.state.companion;
@@ -1930,18 +1972,7 @@ export class VoiceClient {
     const room = this.room;
     const left = this.channel;
     const viewer = this.state.viewer;
-    // Read before the room closes. A companion is never the person presence
-    // lists, so its leave names no departure.
-    const me = this.me;
-    const besideOnLeave = !companion && me !== null && room !== null &&
-      [`p${String(me)}`, `p${String(me)}.view`].some((identity) => room.hasRemoteParticipant?.(identity) === true);
-    const listing = this.ownListing;
-    const joinedAt = room?.joinedAt?.();
-    // The listing is this connection's only if it still has the second
-    // LiveKit gives this room: a reconnect since then is another connection.
-    const departed: Departure | null = companion || besideOnLeave || this.state.phase !== 'connected' || listing === null || joinedAt === undefined || !joinedIn(listing.joinedAt, joinedAt) ? null : listing;
-    this.ownListing = null;
-    this.lastPresence = null;
+    this.newConnection();
     this.room = null;
     this.channel = null;
     // The room's close starts here, before the page says it is out of voice,
@@ -2261,6 +2292,7 @@ export class VoiceClient {
     const companion = this.state.companion;
     const next: Next = companion && wanted.kind !== 'stop' ? { kind: 'stop', why: roomDeleted ? companionEnds.renewal : companionLost } : wanted;
     const mine = ++this.attempt;
+    this.newConnection();
     if (this.state.participantSid !== undefined) this.set({ participantSid: undefined });
     // The camera first, before anything else is done (S5): stopped and
     // released, or taken off this connection for the next.
@@ -2388,6 +2420,7 @@ export class VoiceClient {
     this.me = this.state.companion ? personOf(session.value.identity) : principalOf(session.value.identity.replace(/\.view$/, ''));
     const room = this.env.newRoom();
     this.room = room;
+    this.newConnection();
     // A room that failed after reporting speakers must not lend them to this one.
     this.forgetSpeakers();
     // Nor which shares had no preview layer (issue #2556): the new room judges
@@ -2404,8 +2437,13 @@ export class VoiceClient {
         // Nobody is heard while reconnecting; the resumed room reports afresh.
         this.forgetSpeakers();
         // The listing recorded before is not trusted across a reconnect: the
-        // next frame while connected records it afresh (issue #2681).
+        // next frame while connected records it afresh (issue #2681). A
+        // signal resume keeps the connection's joined_at, so it is not
+        // retired; a document read before or during the reconnect is not
+        // used.
+        this.connection++;
         this.ownListing = null;
+        this.lastPresence = null;
         this.set({ phase: 'reconnecting', participantSid: undefined, speaking: new Set() });
         this.applyBlock();
         // A signal-only resume that escalates to a full restart reports

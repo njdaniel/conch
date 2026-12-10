@@ -1659,6 +1659,101 @@ describe('leaving', () => {
     expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: { channel: 1, joinedAt: at } });
   });
 
+  // Codex's review of the fix above: the document read while connecting is
+  // used only on the connection it was read on, after LiveKit answered it.
+  // Rooms of these tests all join in the same second as the listing, so only
+  // the connection tells them apart.
+  function heldRooms(held: number[]) {
+    const release = new Map<number, () => void>();
+    const t = setup([okSession(), okSession(), okSession()], [], 0, false, (room, index) => {
+      room.joinedSecond = second;
+      if (!held.includes(index)) return;
+      const connect = room.connect;
+      room.connect = (...args) => {
+        void connect(...args);
+        return new Promise<void>((resolve) => {
+          release.set(index, resolve);
+        });
+      };
+    });
+    const go = async (index: number) => {
+      const r = release.get(index);
+      if (r === undefined) throw new Error(`room ${String(index)} was not connecting`);
+      r();
+      await settle();
+    };
+    return { t, go };
+  }
+  const later = '2026-10-16T00:00:00.900Z';
+
+  it('names none after a renewal from the document read on the room before it, and names the next one', async () => {
+    const { t, go } = heldRooms([1]);
+    t.client.join('general');
+    await settle();
+    t.client.presence(listed(at), null);
+    t.rooms[0]?.events?.onDisconnected('room_deleted');
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connecting');
+    await go(1);
+    expect(t.client.snapshot().phase).toBe('connected');
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+
+    const again = heldRooms([1]);
+    again.t.client.join('general');
+    await settle();
+    again.t.client.presence(listed(at), null);
+    again.t.rooms[0]?.events?.onDisconnected('room_deleted');
+    await settle();
+    // Presence still shows the renewed room's listing, then the new one's.
+    again.t.client.presence(listed(at), null);
+    await again.go(1);
+    again.t.client.presence(listed(later), null);
+    await again.t.client.leave();
+    expect(again.t.client.snapshot()).toMatchObject({ phase: 'idle', departed: { channel: 1, joinedAt: later } });
+  });
+
+  it('names none when the room reconnected while the microphone was being set up', async () => {
+    const { t, go } = heldRooms([0]);
+    t.client.join('general');
+    await settle();
+    t.client.presence(listed(at), null);
+    t.rooms[0]?.events?.onReconnecting();
+    t.rooms[0]?.events?.onReconnected();
+    await go(0);
+    expect(t.client.snapshot().phase).toBe('connected');
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+  });
+
+  it('names none from the roster replayed at a quick rejoin, or from the left listing presence still shows', async () => {
+    const { t } = heldRooms([]);
+    t.client.join('general');
+    await settle();
+    t.client.presence(listed(at), null);
+    await t.client.leave();
+    expect(t.client.snapshot().departed).toMatchObject({ joinedAt: at });
+    // The page hands the client its last roster as it joins (useVoice), before
+    // LiveKit has answered; the server shows the old listing a pass longer.
+    t.client.join('general');
+    t.client.presence(listed(at), null);
+    await settle();
+    expect(t.client.snapshot().phase).toBe('connected');
+    t.client.presence(listed(at), null);
+    await t.client.leave();
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null });
+  });
+
+  it('reads the room as the leave is asked for, not after a reconnect during its drain', async () => {
+    const { t, room } = await listedRoom();
+    room.remotes.add('p7.view');
+    const leaving = t.client.leave();
+    room.events?.onReconnecting();
+    room.remotes.clear();
+    await leaving;
+    expect(t.client.snapshot()).toMatchObject({ phase: 'idle', departed: null, besideOnLeave: true });
+  });
+
   it.each(['p7', 'p7.view'])('names none, and says another device stays, when the room holds %s beside it', async (identity) => {
     const { t, room } = await listedRoom();
     room.remotes.add(identity);
