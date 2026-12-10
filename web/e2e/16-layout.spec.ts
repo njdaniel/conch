@@ -11,7 +11,7 @@ import { build } from 'vite';
 import { sourceSixtyNote } from '../src/voice/ShareQualityMenu';
 import { listChannelsResponse, type PutChannelMemberRequestV1 } from '../src/schema/channel';
 import { voiceOccupancyV1, voicePresenceV2, type VoiceOccupancyV1, type VoicePresenceV2 } from '../src/schema/voice';
-import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, statusLine, test } from './fixtures';
+import { channelButton, drawDesktopStrip, expect, expectFits, mainNav, messages, openChannel, phoneSizes, showView, signIn, signInWithPassword, statusLine, test } from './fixtures';
 import { runV1 } from '../src/schema/run';
 import { attach, openSession, post } from './api';
 import { call, ok, type World } from './world';
@@ -68,6 +68,18 @@ test('P1931 a compact stage lets the conversation use the remaining track', asyn
   }
 });
 
+async function buildPlayerFixture(): Promise<string> {
+  const web = resolve(import.meta.dirname, '..');
+  const bundle = await build({
+    root: web,
+    logLevel: 'silent',
+    build: { write: false, rolldownOptions: { input: resolve(web, 'e2e/watching-layout.tsx') } },
+  });
+  if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one layout fixture bundle');
+  if (bundle.output.length !== 1) throw new Error('Expected one layout fixture script');
+  return bundle.output[0].code;
+}
+
 // Issue #2608: the real call and player, with fixed incoming stats and track
 // state, use the shipped stylesheet without LiveKit or a system PiP window.
 // Linux resolves system-ui differently across hosts, so exercise both the
@@ -77,15 +89,7 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
   const longName = 'AlexandriaMontgomeryWorthingtonInternationalBroadcasts';
 
   test.beforeAll(async () => {
-    const web = resolve(import.meta.dirname, '..');
-    const bundle = await build({
-      root: web,
-      logLevel: 'silent',
-      build: { write: false, rolldownOptions: { input: resolve(web, 'e2e/watching-layout.tsx') } },
-    });
-    if (Array.isArray(bundle) || !('output' in bundle)) throw new Error('Expected one layout fixture bundle');
-    if (bundle.output.length !== 1) throw new Error('Expected one layout fixture script');
-    playerScript = bundle.output[0].code;
+    playerScript = await buildPlayerFixture();
   });
 
   const load = async (page: Page, world: World, layout: 'chat' | 'voice', publisher: string, company = false, people = 0) => {
@@ -364,6 +368,50 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       await expect(readout).toHaveText('3840×2160 · 59 fps · 1.0 Mbps · 1.0% lost');
     });
   }
+});
+
+test('P2683 under the desktop app’s strip a stream preview leaves Watch and chat fully visible', async ({ meet, world }) => {
+  const { page } = await meet({ viewport: { width: 1215, height: 900 } });
+  const playerScript = await buildPlayerFixture();
+  await page.route(new URL('assets/*.js', world.appUrl).href, (route) => route.fulfill({ contentType: 'text/javascript', body: playerScript }));
+  await page.route(new URL('assets/*.css', world.appUrl).href, async (route) => {
+    const response = await route.fetch();
+    const css = await response.text();
+    // Give the stage and conversation the limited room left by a tall voice dock.
+    await route.fulfill({ response, body: `${css}\n.desktop-preview-fixture > .areas { height: 400px; }` });
+  });
+  const url = new URL(world.appUrl);
+  url.searchParams.set('layout', 'desktop-preview');
+  await page.goto(url.toString());
+  const stage = page.locator('.stage');
+  const call = stage.getByRole('region', { name: 'Video call' });
+  const watch = call.getByRole('button', { name: 'Watch stream', exact: true });
+  await expect(call.getByLabel("Preview of alice's screen")).toBeVisible();
+  await drawDesktopStrip(page);
+
+  // Check before clicking, which could scroll a clipped control into view.
+  await expect(watch).toBeInViewport({ ratio: 1 });
+  const button = await boxOf(watch, 'Watch stream');
+  const stageBox = await boxOf(stage, 'the stage');
+  expect(button.height).toBeGreaterThanOrEqual(44);
+  expect(button.x).toBeGreaterThanOrEqual(stageBox.x);
+  expect(button.y).toBeGreaterThanOrEqual(stageBox.y);
+  expect(button.x + button.width).toBeLessThanOrEqual(stageBox.x + stageBox.width);
+  expect(button.y + button.height).toBeLessThanOrEqual(stageBox.y + stageBox.height);
+  for (const [name, area] of [['stage', stage], ['call view', call]] as const) {
+    const overflow = await area.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(overflow, `the ${name} has no vertical overflow`).toBe(0);
+  }
+
+  const first = messages(page).getByText('The first channel message.');
+  await expect(first).toBeInViewport({ ratio: 1 });
+  const firstBox = await boxOf(first, 'the first channel message');
+  const header = await boxOf(page.locator('.conv-head'), 'the channel header');
+  expect(header.y).toBeGreaterThanOrEqual(stageBox.y + stageBox.height);
+  expect(firstBox.y).toBeGreaterThanOrEqual(header.y + header.height);
+
+  await watch.click();
+  await expect(stage.getByRole('region', { name: 'Shared screen' })).toBeVisible();
 });
 
 async function must(world: World, token: string, method: 'POST' | 'PUT', path: string, body?: unknown): Promise<unknown> {
@@ -1288,6 +1336,42 @@ test('P1980 under the desktop app\'s strip the "Checking your sign-in" card is a
   expect(Math.abs(checking.width - form.width), `the checking card is ${String(checking.width)} px wide, the form ${String(form.width)} px`).toBeLessThanOrEqual(1);
 });
 
+// The password refusal belongs with the form, with room between it and the
+// invite-only line, at all three sizes from the sign-in UI audit (#2714).
+for (const [size, options] of [
+  ['1440×900 browser', { viewport: { width: 1440, height: 900 } }],
+  phoneSizes[2],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
+] as const) {
+  test(`P2714 a password refusal is spaced from the invite-only line at ${size}`, async ({ meet, world }) => {
+    const { page } = await meet(options);
+    await page.goto(world.appUrl);
+    const inviteOnly = page.getByText('This server is invite-only.');
+    await expect(inviteOnly).toBeVisible();
+    if (size === '1215×900 desktop layout') await drawDesktopStrip(page);
+    const signInForm = page.getByRole('region', { name: 'Sign in' });
+    const nameLabel = signInForm.getByText('Name', { exact: true });
+    const operator = page.getByText('Operator or script?');
+    const operatorOffset = async () => (await boxOf(operator, 'the operator disclosure')).y - (await boxOf(inviteOnly, 'the invite-only line')).y;
+    const initialOperatorOffset = await operatorOffset();
+
+    await signInWithPassword(page, `nobody-p2714-${String(options.viewport.width)}`, 'not the password of anyone at all');
+    const error = signInForm.getByRole('alert');
+    await expect(error).toHaveText('The name or password is not right.');
+
+    const invitation = await boxOf(inviteOnly, 'the invite-only line');
+    const refusal = await boxOf(error, 'the password refusal');
+    const name = await boxOf(nameLabel, 'the name label');
+    expect(refusal.y - (invitation.y + invitation.height), 'gap above the password refusal').toBeGreaterThanOrEqual(8);
+    expect(name.y - (refusal.y + refusal.height), 'gap below the password refusal').toBeGreaterThanOrEqual(8);
+    expect(Math.abs(await operatorOffset() - initialOperatorOffset), 'disclosure movement after the refusal').toBeLessThanOrEqual(1);
+
+    await operator.click();
+    await expect(error).toHaveCount(0);
+    expect(Math.abs(await operatorOffset() - initialOperatorOffset), 'disclosure movement after opening it').toBeLessThanOrEqual(1);
+  });
+}
+
 // A tall solid PNG, drawn in the page: an image attachment as the image-heavy
 // chats of issue #2133 have them.
 async function tallImage(page: Page): Promise<Uint8Array<ArrayBuffer>> {
@@ -1334,6 +1418,10 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
       window.scrollTo(0, 0);
       element.scrollTop = element.scrollHeight;
     });
+    // Jump to latest takes a row under the log while it shows (issue #2684):
+    // measure the end once it has gone.
+    await expect(page.getByRole('button', { name: /^Jump to latest/ })).toBeHidden();
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
     const maximum = await log.evaluate((element) => element.scrollHeight - element.clientHeight);
     expect(maximum).toBeGreaterThan(0);
     if (height === 560) {
@@ -1368,6 +1456,147 @@ test('P2133 scrolling an image-heavy desktop chat keeps the composer in place', 
       await expect(page.getByRole('textbox', { name: `Message #${channel}` })).toBeInViewport();
     }
   }
+});
+
+for (const [size, options] of [
+  ['1440×900 browser', { viewport: { width: 1440, height: 900 } }],
+  ['1215×900 desktop layout', { viewport: { width: 1215, height: 900 } }],
+  phoneSizes[2],
+] as const) {
+  test(`P2684 Jump to latest fits without covering either composer at ${size}`, async ({ meet, secrets, world }) => {
+    const channel = `p2684-${String(options.viewport.width)}-${Date.now().toString(36)}`;
+    await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+    const reader = await member(world, channel, `${channel}-reader`);
+    const author = await member(world, channel, `${channel}-author`);
+    secrets.push(reader.token, author.token);
+    const body = (i: number) => `Checklist update ${String(i)}\nThe browser, desktop and phone views are ready for another review.`;
+    for (let i = 1; i <= 30; i++) await post(world, author.token, channel, body(i));
+
+    const { page } = await meet(options);
+    await signIn(page, world, reader.token, reader.name);
+    await openChannel(page, channel);
+    if (options.viewport.width === 1215) await drawDesktopStrip(page);
+
+    const log = messages(page);
+    const newest = log.getByRole('listitem').filter({ hasText: 'Checklist update 30' });
+    const jump = page.getByRole('button', { name: /^Jump to latest \([1-9]\d* newer messages?\)$/ });
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    const composer = page.locator('.composer');
+    const before = await boxOf(composer, 'the composer before scrolling');
+    const scrollBack = () => log.evaluate((element) => {
+      element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+    });
+    await scrollBack();
+    await expect(newest).not.toBeInViewport();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+
+    const button = await boxOf(jump, 'Jump to latest');
+    const feed = await boxOf(page.locator('.log-wrap'), 'the feed');
+    const after = await boxOf(composer, 'the composer while scrolled back');
+    expect(button.x).toBeGreaterThanOrEqual(feed.x);
+    expect(button.x + button.width).toBeLessThanOrEqual(feed.x + feed.width);
+    expect(button.y).toBeGreaterThanOrEqual(feed.y);
+    expect(button.y + button.height).toBeLessThanOrEqual(feed.y + feed.height);
+    expect(button.y + button.height).toBeLessThanOrEqual(after.y);
+    expect(after.y).toBeCloseTo(before.y, 0);
+
+    await jump.click();
+    await expect(newest).toBeInViewport();
+    await expect(jump).toBeHidden();
+    await scrollBack();
+    await expect(jump).toBeVisible();
+    await log.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(jump).toBeHidden();
+
+    const root = log.getByRole('listitem').filter({ hasText: 'Checklist update 15' });
+    await root.getByRole('button', { name: /^More actions for / }).click();
+    await root.getByRole('menuitem', { name: 'Reply', exact: true }).click();
+    const thread = log.getByRole('region', { name: /^Thread around / });
+    await expect(thread.getByText('Loading thread…')).toBeHidden();
+    const replyBox = thread.getByRole('textbox', { name: /^Reply to / });
+    const sendReply = thread.getByRole('button', { name: 'Send reply' });
+    await replyBox.fill('An inline reply');
+    await expect(sendReply).toBeEnabled();
+    await expect(jump).toBeInViewport({ ratio: 1 });
+    // Put the reply form at the bottom of the log after the cue takes its space.
+    await sendReply.evaluate((button) => {
+      const viewport = button.closest('.log');
+      const form = button.closest('.reply-box');
+      if (viewport === null || form === null) throw new Error('Missing reply form or message viewport');
+      viewport.scrollTop += form.getBoundingClientRect().bottom - viewport.getBoundingClientRect().bottom + 4;
+    });
+    await expect(newest).not.toBeInViewport();
+    const threadCue = await boxOf(jump, 'Jump to latest with an open thread');
+    for (const control of [replyBox, sendReply]) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const rect = await boxOf(control, 'the inline reply control');
+      expect(rect.y + rect.height).toBeLessThanOrEqual(threadCue.y);
+      await control.click({ trial: true });
+    }
+  });
+}
+
+// The unread notice floats over the top of the log; on a small phone the log
+// is short enough for it to reach the cue below. The cue waits until the
+// notice is dismissed, so both take a tap.
+test('P2684 Jump to latest and the unread notice share a short feed on a small phone', async ({ meet, secrets, world }) => {
+  const channel = `p2684-notice-${Date.now().toString(36)}`;
+  await must(world, world.tokens.operator, 'POST', '/v0/channels', { name: channel });
+  const reader = await member(world, channel, `${channel}-reader`);
+  const author = await member(world, channel, `${channel}-author`);
+  secrets.push(reader.token, author.token);
+  // More than one page unread, so the first unread is not held.
+  for (let i = 1; i <= 130; i++) await post(world, author.token, channel, `Notice check ${String(i)}`);
+
+  const { page } = await meet(phoneSizes[0][1]);
+  // Older pages fail, so Jump to first unread ends in the notice.
+  await page.route(/\/channels\/[^/]+\/messages\?.*before=/, (route) => route.abort());
+  await signIn(page, world, reader.token, reader.name);
+  await openChannel(page, channel);
+  await page.getByRole('button', { name: 'Jump to first unread' }).click();
+  const notice = page.locator('.unread-problem');
+  await expect(notice).toBeVisible();
+
+  // Watching a share on this phone leaves the log about 140 px (see
+  // 35-phone-voice-strip.spec.ts); give the feed that height here, through
+  // the CSSOM (the page's style-src allows it), without a LiveKit share.
+  const log = messages(page);
+  await log.evaluate((element) => {
+    const wrap = element.closest<HTMLElement>('.log-wrap');
+    if (wrap === null) throw new Error('no log wrapper');
+    wrap.style.flex = 'none';
+    wrap.style.height = '200px';
+  });
+  // Let the log's resize observer see the new height first: a scroll at a
+  // size it has not handled is not taken as the reader's.
+  await expect.poll(() => log.evaluate((element) => new Promise<number>((resolve) => {
+    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve(element.clientHeight); }); });
+  }))).toBeLessThanOrEqual(200);
+  const jump = page.getByRole('button', { name: /^Jump to latest/ });
+  await log.evaluate((element) => {
+    element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+  });
+  await expect.poll(() => log.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeGreaterThan(100);
+  // While the notice is up the cue is not drawn, so the two never meet.
+  await expect(notice).toBeVisible();
+  await expect(jump).toBeHidden();
+  const onTop = async (control: Locator, selector: string) => {
+    const rect = await boxOf(control, selector);
+    return page.evaluate(({ x, y, at }) => document.elementFromPoint(x, y)?.closest(at) !== null,
+      { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2, at: selector });
+  };
+  const dismiss = page.getByRole('button', { name: 'Dismiss unread notice' });
+  expect(await onTop(dismiss, '.unread-problem button'), 'Dismiss unread notice is covered').toBe(true);
+  await dismiss.click();
+  await expect(notice).toBeHidden();
+  // Dismissed, the cue comes back for the newer messages below.
+  await expect(jump).toBeInViewport({ ratio: 1 });
+  await expect(jump).toHaveText(/^Jump to latest \([1-9]\d* newer messages?\)$/);
+  expect(await onTop(jump, '.jump'), 'Jump to latest is covered').toBe(true);
+  await jump.click();
+  await expect(jump).toBeHidden();
+  await expect(log.getByRole('listitem').filter({ hasText: 'Notice check 130' })).toBeInViewport();
 });
 
 // Issue #2133 at a normal desktop size. A row without menu actions is not
