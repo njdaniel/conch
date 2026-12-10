@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -23,6 +24,44 @@ import (
 // allPreferences is the request that makes the feed as wide as it can be.
 var allPreferences = schema.PutNotificationPreferencesRequestV1{
 	Policy: schema.NotificationPolicyAll, Muted: []int64{}, Preview: true,
+}
+
+// channelSettingsAll is a channel settings write that changes something.
+var channelSettingsAll = schema.PatchChannelNotificationsRequestV1{Level: schema.NotificationLevelAll, Mute: schema.NotificationMute24h}
+
+// checkChannelSettingsOfB sets the prober's settings on one of B's channels,
+// lists them, and requires that the list holds only B's channels and no
+// marker of A: ann's settings on A's channel never reach it.
+func checkChannelSettingsOfB(w *world, a api) error {
+	if err := a.call(http.MethodPatch, "/v1/notifications/channels/"+id(w.b.chanIDs[0]), channelSettingsAll, nil); err != nil {
+		return err
+	}
+	status, body, err := a.do(http.MethodGet, "/v1/notifications/channels", nil)
+	if err != nil {
+		return err
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("the channel settings answered %d %s", status, w.h.redact(string(body)))
+	}
+	if leaks := w.leaks(body, asked{}); len(leaks) > 0 {
+		return fmt.Errorf("the channel settings hold %s", leaks)
+	}
+	var list schema.ListChannelNotificationsResponseV1
+	if err := json.Unmarshal(body, &list); err != nil {
+		return fmt.Errorf("the channel settings are not a list: %w", err)
+	}
+	if err := list.Validate(); err != nil {
+		return err
+	}
+	if len(list.Channels) == 0 {
+		return errors.New("the channel settings just written are not listed")
+	}
+	for _, c := range list.Channels {
+		if !slices.Contains(w.b.chanIDs, c.ChannelID) {
+			return fmt.Errorf("the channel settings name channel %d, which is not one of B's", c.ChannelID)
+		}
+	}
+	return nil
 }
 
 // aPushReg is A's push registration, by id (issue #1714).
@@ -93,6 +132,24 @@ func notificationMatrixRows() []row {
 		{route: "GET /v2/notifications/pending", what: "reads her own pending notifications, including eligible DMs", own: true, after: checkPendingFeedV2OfB,
 			probe: func(*world, subject) probe { return get("/v2/notifications/pending") }},
 
+		// Channel notification settings (issue #1831). The list is the
+		// caller's sign-in's own and names only her channels, though ann has
+		// settings on A's channel; A's channel is the channel_not_found of
+		// one never made (the ghost comparison) for a read and a write; and
+		// clearing is 204 whatever channel it names, telling nothing.
+		{route: "GET /v1/notifications/channels", what: "lists her own sign-in's channel notification settings", own: true, after: checkChannelSettingsOfB,
+			probe: func(*world, subject) probe { return get("/v1/notifications/channels") }},
+		{route: "GET /v1/notifications/channels/{channel_id}", what: "reads her notification settings for A's channel", pick: aChannel,
+			want:  answer{http.StatusNotFound, "channel_not_found"},
+			probe: func(_ *world, s subject) probe { return get("/v1/notifications/channels/" + id(s.id)) }},
+		{route: "PATCH /v1/notifications/channels/{channel_id}", what: "sets a notification level for A's channel", pick: aChannel,
+			want: answer{http.StatusNotFound, "channel_not_found"},
+			probe: func(_ *world, s subject) probe {
+				return probe{method: http.MethodPatch, path: "/v1/notifications/channels/" + id(s.id), body: channelSettingsAll}
+			}},
+		own("DELETE /v1/notifications/channels/{channel_id}", "clears her notification settings for A's channel, which she never had",
+			func(w *world, _ subject) probe { return del("/v1/notifications/channels/" + id(aChannel(w).id)) }),
+
 		// Push registrations (issue #1714). The config and the own list
 		// answer about the caller alone; a registration is created for her
 		// own credential and answered without its target; and A's
@@ -143,6 +200,46 @@ func notificationMatrixRows() []row {
 			probe: func(_ *world, s subject) probe { return put("/v1/blocks/"+id(s.id), nil) }},
 		own("DELETE /v1/blocks/{principal_id}", "unblocks A's member, whom she never blocked",
 			func(w *world, _ subject) probe { return del("/v1/blocks/" + id(aMember(w).id)) }),
+		// Personal voice preferences (issue #2630). The document is the
+		// caller's own, and the ids in it are stored as given and never
+		// looked up: muting A's hidden principal succeeds exactly as muting
+		// an id never issued does, byte for byte with the id set aside (the
+		// ghost comparison), so a PUT is no probe. The ghost's request
+		// replaces the document, so nothing of A's is left in it. Both
+		// routes refuse an operator-made sign-in.
+		{route: "GET /v1/voice/preferences", what: "reads her own voice preferences", own: true, inspect: checkOwnVoicePreferences(-1), withoutPassword: personNotOwn,
+			probe: func(*world, subject) probe { return get("/v1/voice/preferences") }},
+		{route: "PUT /v1/voice/preferences", what: "mutes A's hidden principal for herself", pick: aHidden, own: true, inspect: checkOwnVoicePreferences(1), withoutPassword: personNotOwn,
+			probe: func(_ *world, s subject) probe {
+				return put("/v1/voice/preferences", schema.VoicePreferencesV1{Volumes: []schema.VoiceVolumeV1{{PrincipalID: s.id, VolumePercent: 0}}})
+			}},
+	}
+}
+
+// checkOwnVoicePreferences returns the voice preferences rows' check: the
+// answer is exactly the schema's document and validates, and, when entries
+// is not negative, holds that many entries, each a mute.
+func checkOwnVoicePreferences(entries int) func(*world, api, []byte) error {
+	return func(_ *world, _ api, body []byte) error {
+		var prefs schema.VoicePreferencesV1
+		if err := decodeStrict(body, &prefs); err != nil {
+			return err
+		}
+		if err := prefs.Validate(); err != nil {
+			return err
+		}
+		if entries < 0 {
+			return nil
+		}
+		if len(prefs.Volumes) != entries {
+			return fmt.Errorf("the document holds %d entries, want %d: %s", len(prefs.Volumes), entries, body)
+		}
+		for _, v := range prefs.Volumes {
+			if !v.Muted() {
+				return fmt.Errorf("the entry sent as a mute was answered at %d percent", v.VolumePercent)
+			}
+		}
+		return nil
 	}
 }
 
