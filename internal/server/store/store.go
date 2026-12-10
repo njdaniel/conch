@@ -1459,6 +1459,50 @@ BEGIN SELECT RAISE(ABORT, 'message removals are permanent'); END`,
 	// 03-design.md §4.2). The table, the literal snapshot and the Go step
 	// (freezePermissions) are in setup_choice_migration.go.
 	{name: "setup_choice", stmts: setupChoiceTableStatements, step: freezePermissions},
+	// 70: channel notification settings (issue #1831): a level per channel
+	// and a mute that ends on its own, per credential as the preferences of
+	// migration 48 are. A mute with no end has muted 1 and muted_until NULL;
+	// muted_until is the end in Unix milliseconds. Nothing to back-fill: no
+	// row is the defaults. See notification_channels.go.
+	{name: "channel_notification_settings", stmts: []string{
+		`CREATE TABLE channel_notification_settings (
+	credential_id INTEGER NOT NULL REFERENCES credentials (id),
+	channel_id    INTEGER NOT NULL REFERENCES channels (id),
+	level         TEXT    NOT NULL CHECK (level IN ('default', 'off', 'mentions', 'all')),
+	muted         INTEGER NOT NULL CHECK (muted IN (0, 1)),
+	muted_until   INTEGER CHECK (muted_until IS NULL OR muted = 1),
+	updated_at    INTEGER NOT NULL,
+	PRIMARY KEY (credential_id, channel_id)
+) WITHOUT ROWID`,
+	}},
+	// 71: personal voice preferences (issue #2630,
+	// docs/design/voice-control-plane.md §14). One row per (owner,
+	// participant) pair the owner has turned down or muted: owner_id hears
+	// principal_id at volume_percent, 0 being a mute, and unmute_percent is
+	// what an Unmute returns to (0: full volume). A participant at full
+	// volume has no row. It is a preference of the owner's, read only for
+	// the owner and never for anyone else, so no audit row is written: the
+	// audit log is read by operators, and whom a person mutes is not theirs
+	// to see. principal_id has no foreign key on purpose: the server stores
+	// the id as given and never looks it up, so a write is no probe for who
+	// exists (voice_preferences.go). At most schema.MaxVoiceVolumes rows per
+	// owner and the upper bounds of the two volumes are enforced in
+	// SetVoicePreferences, by the schema's Validate. Nothing is backfilled.
+	{
+		name: "voice_volumes",
+		stmts: []string{
+			`CREATE TABLE voice_volumes (
+	owner_id       INTEGER NOT NULL REFERENCES principals (id),
+	principal_id   INTEGER NOT NULL CHECK (principal_id > 0),
+	volume_percent INTEGER NOT NULL CHECK (volume_percent >= 0),
+	unmute_percent INTEGER NOT NULL DEFAULT 0 CHECK (unmute_percent >= 0),
+	updated_at     INTEGER NOT NULL,
+	PRIMARY KEY (owner_id, principal_id),
+	CHECK (owner_id <> principal_id),
+	CHECK (unmute_percent = 0 OR volume_percent = 0)
+) WITHOUT ROWID`,
+		},
+	},
 }
 
 // migrations holds each migration's SQL statements, by position: the view of

@@ -219,6 +219,38 @@ test('#2702 the Message button fits in both member lists at the audit sizes, as 
   }
 });
 
+async function expectComposerLayout(page: Page, peer: string, phone = false): Promise<void> {
+  const text = transcript(page, peer).getByRole('textbox', { name: `Message to ${peer}` });
+  const box = text.locator('..');
+  // The textarea is transparent. Its immediate wrapper supplies the border and focus ring.
+  await expect(box).toHaveCSS('border-top-style', 'solid');
+  await expect(text).toHaveAttribute('placeholder', /\S/);
+  await expect(text).toBeInViewport({ ratio: 1 });
+  await expect(box.locator('input[type="file"]')).toHaveCSS('display', 'none');
+
+  const attach = box.getByRole('button', { name: 'Attach', exact: true });
+  const send = box.getByRole('button', { name: 'Send', exact: true });
+  await expect(attach).toHaveCSS('border-top-style', 'solid');
+  await expect(attach).toBeInViewport({ ratio: 1 });
+  await expect(send).toBeInViewport({ ratio: 1 });
+  const [textRect, attachRect, sendRect] = await Promise.all([text.boundingBox(), attach.boundingBox(), send.boundingBox()]);
+  if (textRect === null || attachRect === null || sendRect === null) throw new Error('DM composer controls have no visible bounds');
+  expect(textRect.x + textRect.width).toBeLessThanOrEqual(attachRect.x);
+  expect(attachRect.x + attachRect.width).toBeLessThanOrEqual(sendRect.x);
+  expect(Math.abs(attachRect.y - sendRect.y)).toBeLessThan(1);
+  if (phone) {
+    expect(textRect.height).toBeGreaterThanOrEqual(44);
+    for (const rect of [attachRect, sendRect]) {
+      expect(rect.height).toBeGreaterThanOrEqual(44);
+      expect(rect.width).toBeGreaterThanOrEqual(44);
+    }
+  }
+
+  await text.focus();
+  await expect(box).toHaveCSS('outline-style', 'solid');
+  await expect(box).toHaveCSS('outline-width', '2px');
+}
+
 test('#2687 the desktop layout keeps the reason visible when the DM inbox cannot load', async ({ meet, secrets, world }) => {
   const name = `dm-desktop-${Date.now().toString(36)}`;
   const { code } = await makeMemberLink(world, world.tokens.operator);
@@ -356,6 +388,9 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     // when Alice sends. His Message action opens the same conversation.
     await messageFromMembers(alice.page, bobName);
     await expect(transcript(alice.page, bobName).getByText(`No messages yet. Say hello to ${bobName}.`)).toBeVisible();
+    await test.step('P2686 the empty desktop DM has a visible composer', async () => {
+      await expectComposerLayout(alice.page, bobName);
+    });
     await expect(dmRow(bob.page, aliceName)).toHaveCount(0);
     const first = 'Hello from Alice';
     const reply = 'Hello from Bob';
@@ -369,6 +404,9 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await sendDM(bob.page, aliceName, reply);
     await alice.page.bringToFront();
     await expectHistory(alice.page, bobName, [first, reply], dmLiveTimeout);
+    await test.step('P2686 the populated desktop DM keeps its composer visible', async () => {
+      await expectComposerLayout(alice.page, bobName);
+    });
     // Bob's open transcript takes Alice's next message as it arrives too.
     await bob.page.bringToFront();
     const live = 'Alice while Bob has the conversation open';
@@ -415,6 +453,11 @@ test('#2035 local DMs recover unread and history after going offline, reload and
     await dmRow(bob.page, aliceName).click();
     await expectHistory(bob.page, aliceName, [...beforeRestart, last]);
     await expectUnread(bob.page, aliceName, 0);
+    await test.step('P2686 the populated DM has visible 44 px targets at phone width', async () => {
+      await bob.page.setViewportSize({ width: 390, height: 844 });
+      await showView(bob.page, 'Chat');
+      await expectComposerLayout(bob.page, aliceName, true);
+    });
   } finally {
     child?.kill('SIGKILL');
   }

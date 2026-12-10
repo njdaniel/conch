@@ -9,11 +9,14 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/njdaniel/conch/internal/setupchoice"
 	"github.com/njdaniel/conch/pkg/schema"
 )
 
-// `conch admin permissions show|set|preset` (ADR-014, issue #1022): the
-// console's permission controls, as a client of GET and PUT /v1/permissions.
+// `conch admin permissions show|set|preset|setup` (ADR-014, issue #1022;
+// setup is Permissions V2 B1b, issue #2675): the console's permission
+// controls, as a client of GET and PUT /v1/permissions and PUT
+// /v1/permissions/setup.
 // The CLI decides nothing: it names no more than the schema's own checks, and
 // the server refuses whatever it will not do.
 
@@ -235,6 +238,109 @@ func adminPermissionsPreset(ctx context.Context, r *adminRun) error {
 		return err
 	}
 	return r.sayPermissionsAftermath(out)
+}
+
+// permissionsSetupHelp is `permissions setup --help`: what each choice says
+// and turns off, restricted's hidden directory included (design §4.1,
+// "Disclosing the hidden directory").
+func permissionsSetupHelp() string {
+	var sb strings.Builder
+	sb.WriteString("The owner's one-time setup choice: what members can do on this server. It can be made once,\n" +
+		"by an owner, while the server has not been set up; after it, change permissions with\n" +
+		"`conch admin permissions set` and `conch admin permissions preset`.\n\n")
+	for _, c := range setupchoice.Choices {
+		fmt.Fprintf(&sb, "%s: %s\n  It %s.\n", c, setupchoice.Description(c), setupchoice.TurnsOff(c))
+	}
+	sb.WriteString("\n--yes applies the choice without asking.\n")
+	return sb.String()
+}
+
+// adminPermissionsSetup makes the owner's setup choice through PUT
+// /v1/permissions/setup, after printing what the choice says and turns off.
+// The server decides whether it may be made; the CLI only says why not.
+func adminPermissionsSetup(ctx context.Context, r *adminRun) error {
+	const cmd = "admin permissions setup"
+	choice := schema.SetupChoice(r.pos[0])
+	if !choice.Choosable() {
+		return fmt.Errorf("cli: %s: %s is not a setup choice (choose open or restricted)", cmd, safeLine(r.pos[0]))
+	}
+	doc, err := r.client.GetPermissions(ctx)
+	if err != nil {
+		return err
+	}
+	diff, err := setupDiff(doc, choice)
+	if err != nil {
+		return fmt.Errorf("cli: %s: %w", cmd, err)
+	}
+	change := "On this server it changes no cell."
+	if len(diff) > 0 {
+		change = "On this server it changes the member column:\n" + strings.Join(diff, "\n")
+	}
+	preview := fmt.Sprintf("%s: %s\nIt %s.\n%s\n", choice, setupchoice.Description(choice), setupchoice.TurnsOff(choice), change)
+	if r.opts.asJSON {
+		// Standard output carries the response document alone; the person
+		// still sees what they are asked to approve.
+		if _, err := fmt.Fprint(r.stderr, preview); err != nil {
+			return err
+		}
+	} else if err := r.say("%s", preview); err != nil {
+		return err
+	}
+	if !r.opts.invite.yes {
+		ok, err := r.prompt.confirm(fmt.Sprintf("Choose %s?", choice))
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return fmt.Errorf("cli: %s: not chosen", cmd)
+		}
+	}
+	out, err := r.client.PutPermissionsSetup(ctx, schema.PermissionsSetupRequestV1{Choice: choice, Revision: doc.Revision})
+	switch {
+	case IsServerCode(err, schema.ErrorCodeSetupAlreadyChosen):
+		return fmt.Errorf("cli: %s: the setup choice has already been made; nothing was changed; change permissions with `conch admin permissions preset` or `set`", cmd)
+	case IsServerCode(err, schema.ErrorCodePermissionsStale):
+		return fmt.Errorf("cli: %s: the permissions changed since they were read; nothing was changed; run it again", cmd)
+	case err != nil:
+		return err
+	}
+	if r.opts.asJSON {
+		return r.printJSON(out)
+	}
+	if err := r.say("chose %s (revision %d)\n", choice, out.Revision); err != nil {
+		return err
+	}
+	return r.sayPermissionsAftermath(out)
+}
+
+// setupDiff is what choice would change in doc's member column, by the
+// server's rule (store.chooseSetupTx): the preset's member value, never above
+// the operator cell, and for restricted never above the member cell as it
+// stands (restricted never turns a member cell on). The operator column does
+// not change.
+func setupDiff(doc schema.PermissionsResponseV1, choice schema.SetupChoice) ([]string, error) {
+	preset := schema.PresetGroup
+	if choice == schema.SetupChoiceRestricted {
+		preset = schema.PresetPersonal
+	}
+	idx := slices.IndexFunc(doc.Presets, func(p schema.PermissionPresetV1) bool { return p.Preset == preset })
+	if idx < 0 {
+		return nil, fmt.Errorf("the server does not define the %s preset", safeLine(string(preset)))
+	}
+	var diff []string
+	for _, row := range doc.Rows {
+		if row.MemberFixed {
+			continue
+		}
+		want := slices.Contains(doc.Presets[idx].Member, row.Permission) && row.Operator
+		if choice == schema.SetupChoiceRestricted {
+			want = want && row.Member
+		}
+		if want != row.Member {
+			diff = append(diff, fmt.Sprintf("  %s: members %s -> %s", safeLine(string(row.Permission)), onOffText(row.Member), onOffText(want)))
+		}
+	}
+	return diff, nil
 }
 
 // putPermissions sends the change. A stale revision is not retried: the

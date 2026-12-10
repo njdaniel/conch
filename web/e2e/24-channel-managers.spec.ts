@@ -225,7 +225,7 @@ test('C1670 a manager who is not an operator is not offered Make private, Make d
   await expect(nav(page).getByText('manages', { exact: true })).toBeVisible();
   const row = nav(page).locator('li').filter({ has: page.getByRole('button', { name: channel, exact: true }) });
   await row.getByRole('button', { name: `Actions for ${channel}` }).click();
-  await expect(row.getByRole('menuitem')).toHaveText(['Rename channel…', 'Set topic', 'Leave channel', 'Favorite']);
+  await expect(row.getByRole('menuitem')).toHaveText(['Rename channel…', 'Set topic', 'Leave channel', 'Notifications…', 'Favorite']);
   await page.keyboard.press('Escape');
 
   // The three hidden actions, each from this page with this page's credential.
