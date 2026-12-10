@@ -9,9 +9,16 @@
 // which lasts until the device is unplugged, and the app's own documented
 // udev rule, by running the commands the key setup shows, verbatim. The app
 // never runs as root. Every privileged step is `sudo -n`: one that would ask
-// for a password fails instead. Everything the test adds under /etc is taken
-// back by restore(): its own rule file, and only the rule lines it added.
+// for a password fails instead.
+//
+// It changes the machine it runs on, so it runs only on a CI runner (CI is
+// set) or where OPT_IN is set to 1, which is for a throwaway VM. Even there it
+// overwrites nothing and takes back only what it made: its own rule file,
+// under a name of this run's that did not exist before, and only the app rule
+// lines it added. The only udev trigger it runs is for the virtual keyboards'
+// own nodes.
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { accessSync, constants, existsSync, readFileSync, readlinkSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -22,7 +29,10 @@ export const RIGHT_CTRL = 97;
 export const PAUSE = 119;
 
 export const BY_ID = '/dev/input/by-id';
-const TEST_RULES = '/etc/udev/rules.d/65-conch-ptt-e2e.rules';
+// The opt-in that lets the test run outside CI: only on a machine that can be thrown away.
+export const OPT_IN = 'CONCH_PTT_E2E_THROWAWAY_MACHINE';
+// This run's own rule file: a name no other run or file has.
+const TEST_RULES = `/etc/udev/rules.d/65-conch-ptt-e2e-${String(process.pid)}-${randomBytes(6).toString('hex')}.rules`;
 // keydevices.ts RULES_FILE: where the app's commands put its rule.
 const APP_RULES = '/etc/udev/rules.d/70-conch-voice.rules';
 
@@ -42,10 +52,13 @@ function sudo(args: readonly string[], input?: string): void {
   if (run.status !== 0) throw new Error(`sudo -n ${args[0] ?? ''} failed (${String(run.status ?? run.signal)}): ${run.stderr.trim()}`);
 }
 
-// Whether this machine can run the test: write access to /dev/uinput, and
-// sudo without a password (for the udev rules and the by-hand grant). The
-// reason is null when it can.
+// Whether this machine can run the test: CI or the opt-in, write access to
+// /dev/uinput, and sudo without a password (for the udev rules and the by-hand
+// grant). The reason is null when it can.
 export function cannotRun(): string | null {
+  if (process.env['CI'] === undefined && process.env[OPT_IN] !== '1') {
+    return `it adds udev rules and input devices to this machine, so it runs only in CI or, with ${OPT_IN}=1, on a throwaway VM`;
+  }
   try {
     accessSync('/dev/uinput', constants.W_OK);
   } catch {
@@ -60,30 +73,50 @@ function udevLine(spec: KeyboardSpec): string {
   return `ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", ATTRS{name}=="${spec.name}", ENV{LIBINPUT_IGNORE_DEVICE}="1", SYMLINK+="input/by-id/${spec.byId}"`;
 }
 
-// The app's rule lines the test found already there, so restore() keeps them.
-const appRulesBefore = new Set<string>();
+// What installTestRules made, so restore() takes back that and nothing else:
+// its rule file once it is written, and the app's rules file as it was then
+// (whether it existed, and its lines).
+let testRulesWritten = false;
+let appRulesBefore: { readonly existed: boolean; readonly lines: ReadonlySet<string> } | null = null;
 
 export function installTestRules(specs: readonly KeyboardSpec[]): void {
+  if (cannotRun() !== null) throw new Error(`installTestRules: ${cannotRun() ?? ''}`);
   for (const spec of specs) {
     if (existsSync(join(BY_ID, spec.byId))) throw new Error(`${join(BY_ID, spec.byId)} already exists: a virtual keyboard of an earlier run is still there`);
   }
-  if (existsSync(APP_RULES)) for (const line of readFileSync(APP_RULES, 'utf8').split('\n')) appRulesBefore.add(line);
-  sudo(['tee', TEST_RULES], `# Written and removed by desktop/tests/voice-e2e (issue #2638).\n${specs.map(udevLine).join('\n')}\n`);
+  const existed = existsSync(APP_RULES);
+  appRulesBefore = { existed, lines: new Set(existed ? readFileSync(APP_RULES, 'utf8').split('\n') : []) };
+  // Created, never overwritten: O_EXCL fails if the name is taken.
+  sudo(['python3', '-I', '-c', [
+    'import os, sys',
+    'fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)',
+    'os.write(fd, sys.stdin.buffer.read())',
+    'os.close(fd)',
+  ].join('\n'), TEST_RULES], `# Written and removed by desktop/tests/voice-e2e (issue #2638).\n${specs.map(udevLine).join('\n')}\n`);
+  testRulesWritten = true;
   sudo(['udevadm', 'control', '--reload']);
 }
 
-// Removes the test's rule file and the app's rule lines that name a test
-// keyboard and were not there before, then reloads udev.
+// Removes what installTestRules and the shown commands added: the test's rule
+// file, if this run wrote it, and the app's rule lines that name a test
+// keyboard and were not there before; then reloads udev. Before
+// installTestRules took its snapshot it removes nothing.
 export function restore(specs: readonly KeyboardSpec[]): void {
   const errors: unknown[] = [];
   const attempt = (run: () => void): void => {
     try { run(); } catch (error) { errors.push(error); }
   };
-  attempt(() => { sudo(['rm', '-f', TEST_RULES]); });
+  const before = appRulesBefore;
+  if (before === null) return;
+  attempt(() => {
+    if (!testRulesWritten) return;
+    sudo(['rm', '--', TEST_RULES]);
+    testRulesWritten = false;
+  });
   attempt(() => {
     if (!existsSync(APP_RULES)) return;
     const ours = readFileSync(APP_RULES, 'utf8').split('\n')
-      .filter((line) => !appRulesBefore.has(line) && specs.some((spec) => line.includes(`SYMLINK=="input/by-id/${spec.byId}"`)));
+      .filter((line) => !before.lines.has(line) && specs.some((spec) => line.includes(`SYMLINK=="input/by-id/${spec.byId}"`)));
     if (ours.length === 0) return;
     // Exact lines, passed as arguments; the file is removed only if the test
     // created it and nothing else is in it now.
@@ -93,9 +126,10 @@ export function restore(specs: readonly KeyboardSpec[]): void {
       'kept = [l for l in open(path).read().split("\\n") if l not in drop]',
       'text = "\\n".join(kept)',
       'os.remove(path) if created and not text.strip() else open(path, "w").write(text)',
-    ].join('\n'), APP_RULES, appRulesBefore.size === 0 ? '1' : '0', ...ours]);
+    ].join('\n'), APP_RULES, before.existed ? '0' : '1', ...ours]);
   });
   attempt(() => { sudo(['udevadm', 'control', '--reload']); });
+  appRulesBefore = null;
   if (errors.length > 0) throw new AggregateError(errors, 'could not take back the test udev rules');
 }
 
@@ -105,11 +139,21 @@ export function grantByHand(node: string): void {
   sudo(['setfacl', '-m', `u:${String(process.getuid?.() ?? -1)}:r`, node]);
 }
 
+// The shown commands' last line, which tells every input device of the machine again.
+export const SHOWN_TRIGGER = 'sudo udevadm trigger --subsystem-match=input --action=change';
+
 // runShownCommands runs the commands the key setup shows, as a person pastes
-// them into a terminal. They call sudo themselves; in a new session, with no
-// terminal to ask on, a sudo that needs a password fails rather than asking.
-export function runShownCommands(commands: string): void {
-  const run = spawnSync('setsid', ['--wait', 'bash', '-euo', 'pipefail', '-c', commands], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+// them into a terminal, with one change: their last line, SHOWN_TRIGGER, is
+// run for the given virtual keyboard nodes only, so no other device of the
+// machine is told again. The rule line, the append and the reload run as
+// shown. They call sudo themselves; in a new session, with no terminal to ask
+// on, a sudo that needs a password fails rather than asking.
+export function runShownCommands(commands: string, nodes: readonly string[]): void {
+  const lines = commands.trimEnd().split('\n');
+  if (lines.at(-1)?.trim() !== SHOWN_TRIGGER) throw new Error(`the shown commands do not end with "${SHOWN_TRIGGER}"`);
+  if (nodes.length === 0 || nodes.some((node) => !/^\/dev\/input\/event[0-9]+$/u.test(node))) throw new Error('runShownCommands needs the virtual keyboards\' event nodes');
+  lines[lines.length - 1] = `sudo udevadm trigger --action=change -- ${nodes.join(' ')}`;
+  const run = spawnSync('setsid', ['--wait', 'bash', '-euo', 'pipefail', '-c', lines.join('\n')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   if (run.status !== 0) throw new Error(`the commands the setup shows failed (${String(run.status ?? run.signal)}): ${run.stderr.trim()}`);
 }
 

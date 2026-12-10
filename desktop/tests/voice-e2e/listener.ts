@@ -16,6 +16,14 @@ export const pressBudgetMs = 300;
 export const toneThreshold = 0.05;
 // How long after each window's end the measurement looks for audio that should not be there.
 export const quietCheckMs = 1_000;
+// The listener's sample interval. A browser timer is not exact and a busy
+// runner stalls it, so a gap of up to maxSampleGapMs between two samples is
+// accepted; a longer one, anywhere from quietCheckMs before key-down to
+// quietCheckMs after key-up, fails the press, because nothing is known about
+// the audio in it. The onset and release are taken at the sample that shows
+// them, so a gap within the limit can only make them later, never earlier.
+export const sampleIntervalMs = 10;
+export const maxSampleGapMs = 50;
 
 export interface ToneSample {
   readonly at: number;
@@ -27,34 +35,64 @@ export interface PressResult {
   readonly up: number;
   // From key-down to the first sample with the tone; null if none came.
   readonly onsetMs: number | null;
-  // From key-up to the last sample with the tone; 0 if it was already gone.
+  // From key-up to the first sample without the tone after the last sample
+  // with it (an upper bound on when it stopped); 0 if it was already gone.
   readonly releaseMs: number;
   // The loudest sample before key-down, within quietCheckMs of it.
   readonly beforeMax: number;
   // The loudest sample from pressBudgetMs to quietCheckMs after key-up.
   readonly afterMax: number;
+  // The longest stretch with no sample, from quietCheckMs before key-down to
+  // quietCheckMs after key-up, counting the time before the first sample and
+  // after the last one in that span.
+  readonly longestGapMs: number;
+  // The longest stretch without the tone between its onset and key-up: the
+  // tone must be held as long as the key is.
+  readonly longestDropoutMs: number;
 }
 
 export function analysePress(samples: readonly ToneSample[], down: number, up: number): PressResult {
   const loud = (s: ToneSample) => s.amplitude >= toneThreshold;
-  const max = (from: number, to: number) => Math.max(0, ...samples.filter((s) => s.at >= from && s.at < to).map((s) => s.amplitude));
-  const onset = samples.find((s) => s.at >= down && s.at <= up && loud(s));
-  const lastLoud = samples.filter((s) => s.at >= up && s.at < up + quietCheckMs && loud(s)).at(-1);
+  const from = down - quietCheckMs;
+  const to = up + quietCheckMs;
+  const span = samples.filter((s) => s.at >= from && s.at <= to);
+  const max = (start: number, end: number) => Math.max(0, ...span.filter((s) => s.at >= start && s.at < end).map((s) => s.amplitude));
+  let longestGapMs = span.length === 0 ? to - from : Math.max((span[0]?.at ?? from) - from, to - (span.at(-1)?.at ?? to));
+  for (let i = 1; i < span.length; i++) longestGapMs = Math.max(longestGapMs, (span[i]?.at ?? 0) - (span[i - 1]?.at ?? 0));
+  const onset = span.find((s) => s.at >= down && s.at <= up && loud(s));
+  let longestDropoutMs = 0;
+  if (onset !== undefined) {
+    // From the last sample with the tone to the next one with it (or key-up).
+    let lastLoud = onset.at;
+    for (const s of span.filter((x) => x.at > onset.at && x.at <= up)) {
+      if (loud(s)) {
+        longestDropoutMs = Math.max(longestDropoutMs, s.at - lastLoud - sampleIntervalMs);
+        lastLoud = s.at;
+      }
+    }
+    longestDropoutMs = Math.max(longestDropoutMs, up - lastLoud - sampleIntervalMs);
+  }
+  const lastLoud = span.filter((s) => s.at >= up && s.at < up + quietCheckMs && loud(s)).at(-1);
+  const stopped = lastLoud === undefined ? undefined : span.find((s) => s.at > lastLoud.at && !loud(s));
   return {
     down,
     up,
     onsetMs: onset === undefined ? null : onset.at - down,
-    releaseMs: lastLoud === undefined ? 0 : lastLoud.at - up,
+    releaseMs: lastLoud === undefined ? 0 : (stopped ?? lastLoud).at - up,
     beforeMax: max(down - quietCheckMs, down),
     afterMax: max(up + pressBudgetMs, up + quietCheckMs),
+    longestGapMs,
+    longestDropoutMs: Math.max(0, longestDropoutMs),
   };
 }
 
 // What is wrong with a press, in words, or null when it meets the budget.
 export function pressProblem(press: PressResult): string | null {
+  if (press.longestGapMs > maxSampleGapMs) return `the listener took no sample for ${String(press.longestGapMs)} ms around the press (limit ${String(maxSampleGapMs)} ms): its timing cannot be known`;
   if (press.beforeMax >= toneThreshold) return `the tone reached the listener before the key was pressed (amplitude ${press.beforeMax.toFixed(3)}): the gate was open`;
   if (press.onsetMs === null) return 'the tone never reached the listener while the key was held';
   if (press.onsetMs > pressBudgetMs) return `the tone reached the listener ${String(press.onsetMs)} ms after key-down (budget ${String(pressBudgetMs)} ms)`;
+  if (press.longestDropoutMs > maxSampleGapMs) return `the tone stopped for ${String(press.longestDropoutMs)} ms while the key was held (limit ${String(maxSampleGapMs)} ms)`;
   if (press.releaseMs > pressBudgetMs || press.afterMax >= toneThreshold) {
     return `the tone was still at the listener ${String(press.releaseMs)} ms after key-up (budget ${String(pressBudgetMs)} ms; loudest later ${press.afterMax.toFixed(3)})`;
   }
@@ -73,7 +111,7 @@ interface ListenerWindow extends Window {
 // their mix (a short WebM, kept for a failure). keepConnections must have
 // been installed before the page loaded.
 export async function startListening(page: Page): Promise<void> {
-  await page.evaluate(async (hz) => {
+  await page.evaluate(async ({ hz, interval }) => {
     const w = window as ListenerWindow;
     if (w.pttTone !== undefined) throw new Error('the listener is already measuring');
     const context = new AudioContext({ sampleRate: 48_000 });
@@ -120,7 +158,7 @@ export async function startListening(page: Page): Promise<void> {
       samples.push({ at: Date.now(), amplitude: loudest });
       // Keep the last minute.
       if (samples.length > 6_000) samples.splice(0, samples.length - 6_000);
-    }, 10);
+    }, interval);
     w.pttTone = {
       samples,
       stop: async () => {
@@ -135,7 +173,7 @@ export async function startListening(page: Page): Promise<void> {
         return btoa(text);
       },
     };
-  }, microphoneHz);
+  }, { hz: microphoneHz, interval: sampleIntervalMs });
 }
 
 export async function toneSamples(page: Page): Promise<ToneSample[]> {

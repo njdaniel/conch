@@ -10,7 +10,9 @@
 //   - a silent app: no line when push-to-talk is not set up, or cannot read
 //     the keyboard (the first two tests);
 //   - no read permission: the documented fix, the commands the key setup
-//     shows, run verbatim, must make the key work (the third);
+//     shows, run as shown (their last line, which tells every input device
+//     again, for the virtual keyboard's node only), must make the key work
+//     (the third);
 //   - the talk key stored per server profile: the key set on server A must
 //     work on server B (the fifth).
 //
@@ -20,9 +22,11 @@
 // docs/design/linux-desktop.md "Running the Linux voice regression tests" says
 // why a uinput key cannot reach XWayland here.
 //
-// It needs write access to /dev/uinput and `sudo -n` (for the udev rules and
-// the by-hand grant): CI has both. Elsewhere, without them, it is skipped and
-// says why; in CI it fails.
+// It changes the machine it runs on, so it runs only in CI, or on a throwaway
+// VM with CONCH_PTT_E2E_THROWAWAY_MACHINE=1 (keyboard.ts OPT_IN). It needs
+// write access to /dev/uinput and `sudo -n` (for the udev rules and the
+// by-hand grant): CI has both. Elsewhere it is skipped and says why; in CI it
+// fails.
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -44,7 +48,7 @@ const ready = /^mic on · hold .+ to talk$/u;
 const prompt = 'Press the key you want to bind, or press Mouse 4. Escape closes setup.';
 
 const why = cannotRun();
-test.skip(why !== null && process.env['CI'] === undefined, `needs uinput and sudo -n: ${why ?? ''}`);
+test.skip(why !== null && process.env['CI'] === undefined, `cannot run here: ${why ?? ''}`);
 test.describe.configure({ mode: 'serial' });
 
 type World = Awaited<ReturnType<typeof startServer>>;
@@ -264,7 +268,7 @@ test('Fix shows the documented udev rule; its commands, run as shown, make the k
   // keydevices.ts udevRule: one device, one user, read only.
   expect(grant.line).toBe(`ACTION!="remove", SUBSYSTEM=="input", KERNEL=="event*", SYMLINK=="input/by-id/${keyboardA.byId}", RUN+="/usr/bin/setfacl -m u:${String(process.getuid?.())}:r $devnode"`);
   expect(grant.commands).toContain('sudo udevadm trigger --subsystem-match=input --action=change');
-  runShownCommands(grant.commands);
+  runShownCommands(grant.commands, [kbA().node()]);
   await waitReadable(kbA());
   await activateDesktopControl(setup().getByRole('button', { name: 'Check again' }));
   await expect(setup()).toContainText(`Using ${keyboardA.byId}.`, { timeout: 15_000 });
@@ -321,7 +325,7 @@ test('saving a mute key on another keyboard leaves push-to-talk working', async 
   await chooseKey('Pause', 'Pause');
   // Keyboard B cannot be read yet: grant it with its own shown commands.
   const grant = await shownGrant(keyboardB.byId);
-  runShownCommands(grant.commands);
+  runShownCommands(grant.commands, [kbB().node()]);
   await waitReadable(kbB());
   await activateDesktopControl(setup().getByRole('button', { name: 'Check again' }));
   const other = setup().getByRole('radio', { name: keyboardB.byId });
@@ -336,6 +340,9 @@ test('saving a mute key on another keyboard leaves push-to-talk working', async 
   await joinVoice();
   await expect(voice(desktop).getByText(ready).first()).toBeVisible({ timeout: 20_000 });
   await expect(line()).toHaveText('');
+  // The ready label can show before the listener has the rejoined desktop's
+  // new audio track: wait for it there, with an untimed press, then time one.
+  await warmUp(kbA(), 'server B, after the mute key save, warm-up');
   await press(kbA(), 'server B, after the mute key save', true);
 });
 
