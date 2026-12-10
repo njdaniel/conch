@@ -82,6 +82,7 @@ export function Lobby({
   channels,
   unread,
   decisions,
+  feedShown: feedReady = false,
   occupancy,
   voiceNames,
   notificationCenter,
@@ -135,6 +136,9 @@ export function Lobby({
   // How many approvals wait for the viewer's decision in each channel, by
   // channel id (issue #2689); absent, none are shown.
   readonly decisions?: ReadonlyMap<number, number>;
+  // The open channel's feed has messages on screen: no Search or run detail
+  // over it, and its history loaded (issue #2684).
+  readonly feedShown?: boolean;
   // Who is in each channel's voice (issues #596, #1103), shown in the list,
   // and the names the page has for them by principal id.
   readonly occupancy?: InVoice;
@@ -254,6 +258,8 @@ export function Lobby({
   const chatOpen = (channels.loaded && channels.selected !== null) || directOpen !== null;
   const wanted: PhoneView = chosen ?? 'chat';
   const view: PhoneView = wanted === 'chat' && !chatOpen ? 'channels' : wanted;
+  // The selected channel's feed is on screen beside its list row.
+  const feedShown = feedReady && directOpen === null && !(phone && view !== 'chat');
   const [live, setLive] = useState(false);
   // Leaving voice under Chat or Channels takes the strip off the screen
   // (Join voice was focused in it): focus goes to the Voice button, where Join
@@ -766,6 +772,7 @@ export function Lobby({
                   selected={channels.selected}
                   unread={unread}
                   {...(decisions === undefined ? {} : { decisions })}
+                  feedShown={feedShown}
                   occupancy={occupancy}
                   voiceNames={voiceNames}
                   viewer={me}

@@ -139,7 +139,7 @@ describe('a manages badge', () => {
 
 describe('an unread count', () => {
   it('describes its channel button and leaves the button named for the channel alone', async () => {
-    render(<ChannelList channels={channels} selected="general" unread={new Map([['book-club', 3]])} onOpen={() => undefined} />);
+    render(<ChannelList channels={channels} selected="general" feedShown unread={new Map([['general', 5], ['book-club', 3]])} onOpen={() => undefined} />);
     // Exact name: the count is not part of it.
     const button = await screen.findByRole('button', { name: 'book-club' });
     expect(button.textContent).toBe('book-club');
@@ -148,7 +148,15 @@ describe('an unread count', () => {
     // Beside the button, in the same item: never inside it.
     expect(count.closest('button')).toBeNull();
     expect(count.parentElement).toBe(button.parentElement);
+    expect(screen.queryByRole('img', { name: '5 unread' })).toBeNull();
     expect(screen.getByRole('button', { name: 'general' }).getAttribute('aria-describedby')).toBeNull();
+  });
+
+  // Issue #2684: with no feed on screen (its history not loaded, or covered),
+  // the selected channel's row keeps its count.
+  it('stays on the selected channel while its feed is not shown', async () => {
+    render(<ChannelList channels={channels} selected="general" unread={new Map([['general', 5]])} onOpen={() => undefined} />);
+    expect(await screen.findByRole('img', { name: '5 unread' })).toBeDefined();
   });
 });
 

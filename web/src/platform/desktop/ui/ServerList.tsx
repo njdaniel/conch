@@ -1,12 +1,15 @@
 // The saved servers: switch, add, rename and remove (issue #945). Each entry
 // shows the server's host and, once someone has signed in, the account the
 // entry is for. A paused sign-in is explained on its own row (issue #2580).
-// Main does every change; this only asks and shows.
+// Main does every change; this only asks and shows. A switch away from an
+// operator's window-only sign-in is refused by main until the person confirms
+// it here (issue #2724).
 import { useId, useRef, useState, type SyntheticEvent } from 'react';
 
 import { bridge } from '../access';
 import type { InviteCheck, ProfileView, ProfilesView } from '../bridge';
 import { InviteLink } from './InviteLink';
+import { OperatorLeave } from './OperatorLeave';
 import { StorageStatus } from './StorageStatus';
 import {
   addRefusalLines, example, isTestBuild, noticeLine, pausedSavedSignIn, pausedVersion, releasesPage, testBuildNextStep, unreachableSavedSignIn, unreadable,
@@ -31,6 +34,8 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
   const [busy, setBusy] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [removing, setRemoving] = useState<string | null>(null);
+  // The profile a refused switch was for: the operator confirmation is shown.
+  const [leaving, setLeaving] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
   const addOptions = useRef<HTMLDetailsElement>(null);
   const id = useId();
@@ -59,6 +64,18 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
     }
   }
 
+  // switchTo asks main to switch; the confirmation, when the person gave it,
+  // goes with the same click. A refusal switched nothing: the person is asked.
+  async function switchTo(target: string, confirmed: boolean): Promise<void> {
+    const b = bridge();
+    if (b === undefined) return;
+    const answer = confirmed ? await b.profileSwitch(target, { endOperatorSignIn: true }) : await b.profileSwitch(target);
+    if (answer === 'operator-window-only') {
+      setLine('');
+      setLeaving(target);
+    }
+  }
+
   async function add(event: SyntheticEvent): Promise<void> {
     event.preventDefault();
     const b = bridge();
@@ -77,7 +94,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
       // Main replaces this page with the new server's. The promise may not
       // settle for the page that asked.
       setLine('Opening…');
-      await b.profileSwitch(added.id);
+      await switchTo(added.id, false);
     });
   }
 
@@ -125,6 +142,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
       </form>
       <InviteLink
         clientMounted={paused === undefined}
+        leaving={{ server: current?.host ?? 'this server', help: view.keepHelp }}
         arrival={arrival}
         onArrivalTaken={onArrivalTaken}
         onInviteArrived={() => {
@@ -193,7 +211,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
                 <p role="alert" className="notice">
                   {compat.state === 'unreachable' ? unreadable(compat.desktop) : pausedVersion(compat.server, compat.desktop)}
                 </p>
-                {profile.account === null ? null : (
+                {profile.account === null || view.notice === 'server-unreachable' ? null : (
                   <p>{compat.state === 'unreachable' ? unreachableSavedSignIn : pausedSavedSignIn}</p>
                 )}
                 {compat.state !== 'unsupported' ? null : isTestBuild(compat.desktop) ? (
@@ -243,8 +261,7 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
                     disabled={busy}
                     aria-label={`Switch to ${profile.label}`}
                     onClick={() => {
-                      const b = bridge();
-                      if (b !== undefined) void act(() => b.profileSwitch(profile.id));
+                      void act(() => switchTo(profile.id, false));
                     }}
                   >
                     Switch
@@ -273,6 +290,19 @@ export function ServerList({ view, onView, heading = false, paused, arrival, onA
           </li>
         ))}
       </ul>
+      {leaving === null ? null : (
+        <OperatorLeave
+          server={current?.host ?? 'this server'}
+          help={view.keepHelp}
+          busy={busy}
+          onConfirm={() => {
+            void act(() => switchTo(leaving, true));
+          }}
+          onStay={() => {
+            setLeaving(null);
+          }}
+        />
+      )}
       {line === '' ? null : (
         <p role="alert" className="notice">
           {line}
