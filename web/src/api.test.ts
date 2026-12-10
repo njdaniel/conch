@@ -62,8 +62,8 @@ import {
 } from './api';
 import { privateCallAPI } from './calls/api';
 import { PrivateCalls } from './calls/controller';
-import { dmApi } from './dm/api';
-import { fixture } from './dm/testkit';
+import { createDmSession, dmApi } from './dm/api';
+import { fixture, later, ownMessage } from './dm/testkit';
 import type { PrivateCallResponseV1, PrivateCallSnapshotV1 } from './schema/generated';
 import { dmSnapshotV1 } from './schema/generated';
 import { AVATAR_MEDIA_TYPE } from './schema/principal';
@@ -127,6 +127,38 @@ async function signedInFrom(storage: Storage, token: string): Promise<void> {
   const result = await restore();
   expect(result.ok).toBe(true);
 }
+
+describe('DM session access', () => {
+  it('keeps a successful in-flight send after a separate request loses access', async () => {
+    await signedInFrom(window.sessionStorage, otherMemberToken);
+    const session = createDmSession();
+    const message = { ...ownMessage(), client_nonce: 'q7Zr0dXv3mJ8wq1P5kLc2A' };
+    const reply = later<Response>();
+    const requested = later<true>();
+    const calls = serve(({ method, path }) => {
+      if (method === 'POST' && path === '/v1/dms/12/messages') {
+        requested.resolve(true);
+        return reply.promise;
+      }
+      return json({ code: 'own_sign_in_required', message: 'Refused' }, 403);
+    });
+
+    const send = () => session.api.send(12, {
+      body: message.body,
+      client_nonce: message.client_nonce,
+      file_ids: message.file_ids ?? [],
+    });
+    const pending = send();
+    await requested.promise;
+    expect(await session.api.snapshot()).toMatchObject({ ok: false, failure: 'own_sign_in_required' });
+    expect(session.refusal()).toBe('own_sign_in_required');
+
+    reply.resolve(json({ message }, 201));
+    expect(await pending).toEqual({ ok: true, message });
+    expect(await send()).toEqual({ ok: false, failure: 'own_sign_in_required' });
+    expect(calls.map(({ method, path }) => `${method} ${path}`)).toEqual(['POST /v1/dms/12/messages', 'GET /v1/dms/snapshot']);
+  });
+});
 
 describe('DM file authorization', () => {
   it.each([

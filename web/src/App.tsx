@@ -224,7 +224,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
   // A temporary guest's live visit (issue #713), and how the page names the
   // person: a guest by its attribution, never by the text of its handle.
   const visit = principal === null ? null : visitOf(principal);
-  const { dm, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
+  const { dm, dmAccess, selectDm } = useDmValue(principal?.capabilities?.dm === true, scopeKey(origin, principal?.id ?? 0), principal?.id ?? 0);
   const showingDm = (dm?.inbox.state.selected ?? null) !== null;
 
   // The lobby loads the caller's channels. A 401 here, or anywhere later,
@@ -1844,7 +1844,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
         <PreviewEntry.Provider value={previewEntry}>
         <ComposerAttachmentProvider value={composerAttachments}>
         {/* whoami reports whether the signed-in credential may use DM routes. */}
-        <DmContext.Provider value={dm}>
+        <DmContext.Provider value={dmAccess}>
         <BlocksProvider value={blocks}>
         <Lobby
           origin={origin}
@@ -1898,6 +1898,7 @@ function Session({ origin, onRestart }: { readonly origin: string; readonly onRe
               })}
           channels={channels}
           unread={unread}
+          feedShown={!searchOpen && agents.state.detail === null && held?.history === 'ready' && held.byId.size > 0}
           directoryTick={directory.tick + permissionsTick}
           {...(auth.principal.kind === 'human' && visit === null
             ? {
