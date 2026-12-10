@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 
 import { maxReturnedToneFraction, microphoneHz, patternHz, returnedToneFraction, toneAmplitudes } from './echo.ts';
+import { analysePress, pressBudgetMs, pressProblem, type ToneSample } from './listener.ts';
 import { screenProgress, type ScreenSample } from './watcher.ts';
 
 const stripeA = 'ccccmmmm....'.repeat(120);
@@ -55,4 +56,27 @@ test('playback calibration detects a full leak of a weak returned tone', () => {
   expect(returnedToneFraction({ speakers, share: fullLeak })).toBeGreaterThan(maxReturnedToneFraction);
   expect(returnedToneFraction({ speakers, share: toneAmplitudes(mix(0.10, 0, 1.5)) }))
     .toBeLessThan(maxReturnedToneFraction);
+});
+
+// Push-to-talk timing (#2638): the samples around one press, every 10 ms.
+function tone(down: number, up: number, onset: number, release: number, leakBefore = 0): ToneSample[] {
+  const samples: ToneSample[] = [];
+  for (let at = down - 1_000; at < up + 1_200; at += 10) {
+    const on = at >= down + onset && at < up + release;
+    samples.push({ at, amplitude: on ? 0.6 : at < down ? leakBefore : 0.001 });
+  }
+  return samples;
+}
+
+test('a press within budget passes, and each way of missing it is named', () => {
+  const down = 10_000;
+  const up = 11_500;
+  const good = analysePress(tone(down, up, 150, 120), down, up);
+  expect(good.onsetMs).toBe(150);
+  expect(good.releaseMs).toBeLessThan(pressBudgetMs);
+  expect(pressProblem(good)).toBeNull();
+  expect(pressProblem(analysePress(tone(down, up, 400, 120), down, up))).toMatch(/400 ms after key-down/);
+  expect(pressProblem(analysePress(tone(down, up, 150, 500), down, up))).toMatch(/after key-up/);
+  expect(pressProblem(analysePress(tone(down, up, 150, 120, 0.3), down, up))).toMatch(/before the key was pressed/);
+  expect(pressProblem(analysePress(tone(down, up, 5_000, 0), down, up))).toMatch(/never reached/);
 });
