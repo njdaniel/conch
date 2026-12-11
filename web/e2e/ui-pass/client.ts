@@ -62,7 +62,8 @@ export async function frameDesktopDm(page: Page, world: World, token: string): P
     return;
   }
 
-  await expect(inbox).toHaveCount(0);
+  // Since #2687 the inbox stays and says DMs are unavailable here.
+  await expect(inbox.getByRole('status')).toContainText('Direct messages are unavailable here.');
   const channels = page.locator('.channels');
   await expect(channels).toBeInViewport();
   await channels.evaluate((panel) => { panel.scrollTop = 0; });

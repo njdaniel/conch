@@ -63,7 +63,10 @@ test('P2716 the desktop capture shows the server and password account with deskt
   await openChannel(signedOut, name);
   const refusal = await frameDesktopDm(signedOut, world, initial.token);
   expect(refusal).toContain('HTTP 403. own_sign_in_required');
-  await expect(signedOut.getByRole('navigation', { name: 'Direct messages' })).toHaveCount(0);
+  // Since #2687 the DM inbox explains why it is unavailable instead of
+  // vanishing: a credential without its own sign-in sees the reason.
+  await expect(signedOut.getByRole('navigation', { name: 'Direct messages' }).getByRole('status'))
+    .toContainText('Direct messages are unavailable here.');
   await signedOut.close();
 
   const enrolled = await enrollPassword(world, initial, addSecret);
