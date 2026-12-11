@@ -820,6 +820,32 @@ describe('what is sent, as the strip says it', () => {
     expect(chip.querySelector('.state, .said')).toBeNull();
   });
 
+  // Issue #2692 (UI-talk-6): others saw a mute only as a red mic-slash badge
+  // over the initial. The word is on the chip, for the eye, under the name,
+  // and is the image by name; the badge stays, unnamed, for a capped roster
+  // (the stylesheet shows it only there). The viewer's own chip keeps its
+  // named badge, as their own controls say it too.
+  it.each([
+    ['muted', { muted: true }],
+    ['deafened', { muted: true, deafened: true }],
+  ] as const)('shows another person %s as a word, not as an icon over the initial', (word, controls) => {
+    const people: ReadonlyMap<number, Person> = new Map([[3, { name: 'bob', kind: null }], [7, { name: 'Ana', kind: null }]]);
+    const participants = [3, 7].map((principal_id) => ({ principal_id, can_publish: true, transmitting: false, joined_at: '2026-10-18T00:00:00Z', ...controls }));
+    const snapshot: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants }] } };
+    const { voice } = panel({ ...inVoice('connected', 'c'), muted: true, deafened: word === 'deafened' }, 'c', snapshot, people, 'Ana');
+    const chip = within(voice).getByRole('listitem', { name: `bob, ${word}` });
+    const flag = within(chip).getByText(word, { exact: true });
+    expect(flag.closest('.vh, [hidden]')).toBeNull();
+    expect(flag.classList.contains('flag')).toBe(true);
+    expect(within(chip).getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' })).toBe(flag);
+    expect(flag.parentElement?.classList.contains('flag-slot')).toBe(true);
+    expect(flag.parentElement?.previousElementSibling?.classList.contains('who')).toBe(true);
+    expect(chip.querySelector('.face .voice-silence')?.getAttribute('aria-hidden')).toBe('true');
+    const own = within(voice).getByRole('listitem', { name: `Ana, ${word}` });
+    expect(own.querySelector('.flag-slot')).toBeNull();
+    expect(within(own).getByRole('img', { name: word === 'muted' ? 'Muted' : 'Deafened' }).closest('.face')).not.toBeNull();
+  });
+
   it.each([
     ['Muted', { muted: true }],
     ['Deafened', { muted: true, deafened: true }],
@@ -897,7 +923,7 @@ describe('what is sent, as the strip says it', () => {
       expect(quiet.querySelector('.state')).toBeNull();
     });
 
-    it('is one mark in the chip, with the word read out and no pill', () => {
+    it('is one dot in the chip, with the word read out, and no pill while sending', () => {
       const sending = chipOf(true, new Set(), true);
       expect(sending.querySelectorAll('.state')).toHaveLength(1);
       expect(sending.querySelector('.state.sending')).not.toBeNull();
@@ -908,6 +934,30 @@ describe('what is sent, as the strip says it', () => {
       expect(speaking.querySelectorAll('.state')).toHaveLength(1);
       expect(speaking.querySelector('.state.speaking')).not.toBeNull();
       expect(speaking.querySelector('.said')?.textContent).toBe(' (speaking)');
+    });
+
+    // Issue #2692 (UI-talk-4): a listener saw speech only as a green ring. The
+    // word is on the chip, for the eye, on the line under the name that every
+    // remote chip holds, empty while they are quiet; Said still reads it out.
+    it('shows another person speaking as a word on the line under the name', () => {
+      const speaking = chipOf(true, new Set([7]), true);
+      const flags = speaking.querySelectorAll('.flag');
+      expect(flags).toHaveLength(1);
+      expect(flags[0]?.textContent).toBe('speaking');
+      expect(flags[0]?.closest('.vh, [hidden]')).toBeNull();
+      expect(flags[0]?.parentElement?.classList.contains('flag-slot')).toBe(true);
+      expect(flags[0]?.parentElement?.previousElementSibling?.classList.contains('who')).toBe(true);
+      expect(speaking.querySelector('.said')?.textContent).toBe(' (speaking)');
+      cleanup();
+      const quiet = chipOf(true, new Set(), true);
+      expect(quiet.querySelector('.flag')).toBeNull();
+      expect(quiet.querySelector(':scope > .named > .who + .flag-slot')).not.toBeNull();
+    });
+
+    it('keeps the viewer\'s own chip as it was while they speak', () => {
+      render(<Roster channel="c" roster={[occupant(3, true)]} people={people} viewer={3} viewerName="Ana" elsewhere={false} speaking={new Set([3])} volumes={new Map()} />);
+      expect(document.querySelector('.flag, .flag-slot')).toBeNull();
+      expect(document.querySelector('.state.speaking')).not.toBeNull();
     });
 
     it('reads out "(sending)" after the name and the button, as the pill did', () => {
@@ -1962,6 +2012,42 @@ describe('what the strip says is true', () => {
     // The connection this page left, as the client names it: one(7)'s
     // listing, exactly as presence showed it while this page was in voice.
     const left: VoiceState = { ...initialVoice, departed: { channel: 1, joinedAt: '2026-10-18T00:00:00Z' } };
+
+    // Issue #2692 (UI-talk-4): the sidebar's list of who is in the joined
+    // room says who is speaking too, as the roster chip does.
+    it('shows the joined room’s speaking text on the roster chip and sidebar row while browsing another channel', () => {
+      const state = joined();
+      const { strip, sidebar, redraw } = withSidebar(state);
+      const chip = within(strip.getByRole('list', { name: '3 in voice' })).getAllByRole('listitem').find((item) => item.textContent.includes('bob'));
+      if (chip === undefined) throw new Error('no roster chip for bob');
+      const row = sidebar.getByRole('button', { name: 'bob' });
+      expect(row.closest('li')?.classList.contains('speaking')).toBe(false);
+      redraw({ ...state, speaking: new Set([3]) }, stale, all, 'other');
+      expect(within(chip).getByText('speaking', { exact: true }).closest('.vh, [hidden]')).toBeNull();
+      expect(sidebar.getByRole('button', { name: 'bob, speaking' })).toBe(row);
+      expect(row.closest('li')?.classList.contains('speaking')).toBe(true);
+      expect(sidebar.getByRole('button', { name: 'carol' })).toBeTruthy();
+      redraw(state, stale, all, 'other');
+      expect(within(chip).queryByText('speaking', { exact: true })).toBeNull();
+      expect(sidebar.getByRole('button', { name: 'bob' })).toBe(row);
+    });
+
+    // Issue #2692: while the room's presence is not live, as through a
+    // reconnect, the sidebar says nobody speaks; someone the room reports
+    // muted is not said to speak, as their chip says muted.
+    it('says nobody speaks through a reconnect, nor someone muted', () => {
+      const speaking = joined({ speaking: new Set([3]) });
+      const { sidebar, redraw } = withSidebar(speaking);
+      const row = sidebar.getByRole('button', { name: 'bob, speaking' });
+      redraw({ ...speaking, phase: 'reconnecting' }, stale);
+      expect(sidebar.getByRole('button', { name: 'bob' })).toBe(row);
+      redraw(speaking, stale);
+      expect(sidebar.getByRole('button', { name: 'bob, speaking' })).toBe(row);
+      const muted: Snapshot = { kind: 'presence', presence: { ...presence, rooms: [{ participants: [{ ...one(3), muted: true, transmitting: true }, one(4), one(7)] }] } };
+      redraw(speaking, muted);
+      expect(sidebar.getByRole('button', { name: 'bob' })).toBe(row);
+      expect(row.closest('li')?.classList.contains('speaking')).toBe(false);
+    });
 
     it.each(['presence', 'occupancy'] as const)('drops the local leaver before either feed catches up, with %s updating first', (first) => {
       const { strip, sidebar, redraw } = withSidebar(joined());

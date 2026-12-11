@@ -9,10 +9,12 @@ export function voiceSilence({ muted, deafened }: { readonly muted?: boolean; re
   return undefined;
 }
 
-export function VoiceSilence({ silence }: { readonly silence: Silence }) {
+// A decorative badge says nothing to assistive technology: where the same
+// state is said in words beside it (a roster chip's flag, #2692).
+export function VoiceSilence({ silence, decorative = false }: { readonly silence: Silence; readonly decorative?: boolean }) {
   const label = silence === 'deafened' ? 'Deafened' : 'Muted';
   return (
-    <span className={`voice-silence ${silence}`} role="img" aria-label={label} title={label}>
+    <span className={`voice-silence ${silence}`} {...(decorative ? { 'aria-hidden': true } : { role: 'img', 'aria-label': label, title: label })}>
       <Glyph name={silence === 'deafened' ? 'headphonesOff' : 'micOff'} />
     </span>
   );
