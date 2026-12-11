@@ -354,6 +354,22 @@ for (const font of ['Noto Sans', 'DejaVu Sans'] as const) test.describe(`P2608 t
       return { contentHeight, lineHeight: Number.parseFloat(style.lineHeight) };
     });
     expect(title.contentHeight, `the landscape header uses at most two line boxes: ${JSON.stringify(title)}`).toBeLessThanOrEqual(title.lineHeight * 2 + 0.5);
+    // Stop watching (#2694) takes at most one 44 px row under the title in
+    // this 228 px tile, and the picture keeps the phone stage's 18vh, as it
+    // had before the header carried the button.
+    const geometry = await view.evaluate((el) => {
+      const box = (sel: string) => {
+        const found = el.querySelector(sel);
+        if (found === null) throw new Error(`Missing ${sel}`);
+        return found.getBoundingClientRect();
+      };
+      const head = box('.share-head');
+      const stop = box('.share-stop');
+      return { head: head.height, title: box('.share-title').height, stopInside: stop.left >= head.left - 0.5 && stop.right <= head.right + 0.5 && stop.bottom <= head.bottom + 0.5, video: box('.share-frame video').height };
+    });
+    expect(geometry.head, `the header is the title and one button row: ${JSON.stringify(geometry)}`).toBeLessThanOrEqual(geometry.title + 44 + 4 + 0.5);
+    expect(geometry.stopInside, `Stop watching is inside the header: ${JSON.stringify(geometry)}`).toBe(true);
+    expect(geometry.video, `the picture keeps 18vh: ${JSON.stringify(geometry)}`).toBeGreaterThanOrEqual(0.18 * 320 - 1);
     const scroll = await page.locator('.call-view').evaluate((el) => el.scrollHeight - el.clientHeight);
     expect(scroll, 'the landscape player does not add the old four-row scroll').toBeLessThanOrEqual(170);
     await expectFits(page, '568×320 lone landscape grid');

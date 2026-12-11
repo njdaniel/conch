@@ -1,0 +1,8 @@
+{
+  "Browser": {"status": "released", "install_doc": null},
+  "Linux": {"status": "technical-preview", "install_doc": "docs/desktop/linux.md"},
+  "Windows": {"status": "technical-preview", "install_doc": "docs/desktop/windows.md"},
+  "Android": {"status": "technical-preview", "install_doc": "docs/mobile/android-install.md"},
+  "macOS": {"status": "validation", "install_doc": "docs/desktop/macos.md"},
+  "iOS": {"status": "planned", "install_doc": null}
+}

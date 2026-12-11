@@ -1,20 +1,12 @@
 # desktop/: the Conch desktop shell
 
-An Electron app that opens the existing web client from packaged files at
-`conch-app://ui/`. Installing the app as a user: [docs/desktop/linux.md](../docs/desktop/linux.md). Design: [docs/design/linux-desktop.md](../docs/design/linux-desktop.md)
-§2 to §4 and §10; epic #770, this skeleton #940; governed by ADR-007.
-
-**What it does today:** one hardened window showing the React client, which
-talks to **one** conchd over REST through the main process (issue #942, D2-3):
-a "Server address" step, then the existing sign-in views, then chat, with the
-credential held in main's memory only (restart means signing in again), and
-live feeds that main opens and holds for the page (issue #943, D2-4). **What it
-does not do yet:** saved profiles and persistence (#944, #945), attachments, clipboard, notifications and
-links (#947, #773), the operations whose answers hold a credential the renderer
-may not see (re-authentication, password change),
-voice in the UI (#771: the supervisor that runs `conch-voice` exists, in
-`main/voice/`, but nothing starts it yet), tray, installer. Later children of
-#770 add those.
+The Electron app packages the React client at `conch-app://ui/`. The main
+process owns connections to conchd and holds credentials outside the renderer.
+The app supports saved server profiles, switching, attachments, notifications,
+a tray and native voice through the bundled `conch-voice` helper. The Linux
+and Windows previews ship with alpha releases. macOS desktop builds are CI
+previews. See the [Linux](../docs/desktop/linux.md), [Windows](../docs/desktop/windows.md)
+and [macOS](../docs/desktop/macos.md) guides, and the [desktop design](../docs/design/linux-desktop.md).
 
 ## Layout
 
@@ -67,7 +59,7 @@ manifest), `dist/` (the unpacked app).
 ## Server compatibility (issue #946)
 
 Before a saved server's credential is read, or the server asked about it, main
-reads `/healthz` and compares its `version` with `build/compat.json`. A version
+reads `/healthz` and compares its `version` with the compatibility list bundled into that build. A version
 on the list proceeds. Any other (or none) shows "This server's version (X) has
 not been tested with this app (Y)" and offers no sign-in: the page shows no
 client, and main refuses every sign-in step, whatever the page sends. A server
@@ -91,8 +83,10 @@ the patch releases in `build/compat-extra.json` (hand-kept, may be empty), by
 build says `0.0.0-dev+<short sha>`) and fails unless the bundled
 `resources/conch-voice --version` names that version. The tag rules and the
 Debian spelling (`0.1.0~alpha.18`) are in `scripts/desktop-version.sh`. The
-matching is still exact, never a range. Development
-against an unlisted server: `electron . --allow-unlisted-server` in an
+matching is exact. For example, the alpha.30 package accepts only an
+alpha.30 server. The development compatibility list at the alpha.30 tag
+ends at alpha.27. Use a checkout and helper that match your build tag. For
+development against an unlisted server: `electron . --allow-unlisted-server` in an
 **unpackaged** run. It shows a persistent warning. A packaged app ignores the
 flag (`allowUnlisted`, tested), and a server that did not answer is never let
 through. The smoke test stamps a disposable conchd with the first listed release
@@ -243,12 +237,11 @@ representative), so the script never runs the app: the app on a real machine is 
 
 ### The Windows installer (issue #900): an unsigned preview
 
-**Unsigned.** It is a preview for testing on Nick's own PC (#903), not a release. Signing
-is #780 (decision record: [docs/design/windows-signing.md](../docs/design/windows-signing.md)),
-updates are deferred ([windows-desktop.md](../docs/design/windows-desktop.md) §9.5), and no
-release carries it. Its name says so: `Conch-<version>-unsigned-preview-setup.exe`, and the
-`desktop-windows` CI job keeps it as the artifact of the same name. Using it:
-[docs/manual.md](../docs/manual.md#the-desktop-app-on-windows-unsigned-preview).
+**Unsigned preview.** Published alpha installers are named
+`Conch-<version>-unsigned-preview-setup.exe`. The `desktop-windows` CI job also
+keeps its installer as an artifact. See the [installation guide](../docs/desktop/windows.md).
+Signing is tracked in [#780](../docs/design/windows-signing.md), and
+[automatic updates are deferred](../docs/design/windows-desktop.md).
 
 It is electron-builder's NSIS target (§9.3), the same `electron-builder` 26.17.0 that packs
 the Linux tree; no dependency was added. The options, each read in that version's
@@ -528,9 +521,10 @@ account on a bound profile is refused and its credential forgotten; a second
 account of a server is a second entry. A switch or a sign-out destroys the
 window and makes new web contents in a new in-memory partition, with a new
 Session, Client, feeds and gate, so nothing of one profile's (a pending
-response, a late socket frame, a draft, a preference) reaches another's. Only a
-member's sign-in is kept: in the vault when storage is protected, otherwise in
-main's memory for this run, with the reason shown and a Retry. The data root is
+response, a late socket frame, a draft, a preference) reaches another's. A
+member or eligible operator can keep a sign-in in the protected vault.
+Session-only sign-ins stay in main's memory for this run. See
+[kept operator sign-ins](../docs/deploy.md#keeping-an-operator-signed-in-on-desktop). The data root is
 `app.getPath('userData')` (0700); `profiles.json` is metadata only. Two
 instances on one root: the second focuses the first and exits. A `profiles.json`
 that cannot be read gives a recovery screen and changes nothing until asked.
@@ -574,7 +568,8 @@ plain HTTP from anywhere else, and so does the address step.
 
 ## Screen capture
 
-The renderer captures the screen only through Chromium's PipeWire capturer, so only through the xdg-desktop-portal ScreenCast picker (Q-D4-4 on #1578). `main/app.ts` turns the capturer on before `ready`; `main/portal.ts` asks the portal whether it can answer, and where it cannot (no portal, or an X11 session, where Chromium would list every source with no picker) Share is unavailable and the page is told "share unavailable: no screen-cast portal". `main/display-capture.ts` grants a capture only from the owned window's live main frame at `conch-app://ui/`, in the current document generation, with a live companion grant, and with the share allowance's capture use unspent (see below), and only when `desktopCapturer.getSources` returns exactly one source (none is a cancel; several are refused, never narrowed to the first). Video only: audio is never granted, and microphone and camera stay denied. A packaged launch with `--disable-features` naming `WebRTCPipeWireCapturer` is refused at start (`captureVerdict`), and a renderer that asks for a desktop capture without a picker is crashed, then its page closed if the process has not gone a second later.
+The renderer captures the screen only through Chromium's PipeWire capturer, so only through the xdg-desktop-portal ScreenCast picker (Q-D4-4 on #1578). `main/app.ts` turns the capturer on before `ready`; `main/portal.ts` asks the portal whether it can answer, and where it cannot (no portal, or an X11 session, where Chromium would list every source with no picker) Share is unavailable and the page is told "share unavailable: no screen-cast portal". `main/display-capture.ts` grants a capture only from the owned window's live main frame at `conch-app://ui/`, in the current document generation, with a live companion grant, and with the share allowance's capture use unspent (see below), and only when `desktopCapturer.getSources` returns exactly one source (none is a cancel; several are refused, never narrowed to the first). The renderer gets video from the picker. Linux share sound uses the helper
+(voice-control v5), and renderer microphone and camera access stay denied. A packaged launch with `--disable-features` naming `WebRTCPipeWireCapturer` is refused at start (`captureVerdict`), and a renderer that asks for a desktop capture without a picker is crashed, then its page closed if the process has not gone a second later.
 
 ### The share allowance (`main/share-allowance.ts`)
 

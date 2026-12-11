@@ -813,11 +813,12 @@ describe('stream tiles in the call view', () => {
   });
 
   it('Stop watching unsubscribes one stream and returns its still card without removing the tile', () => {
-    const { client, redraw } = panel(inVoice({ viewing: true, watched: new Set([9]) }), { cameras: [8], sharer: 9 });
+    const { client } = panel(inVoice({ viewing: true, watched: new Set([9]) }), { cameras: [8], sharer: 9 });
     const watch = vi.spyOn(client, 'watchStream');
-    fireEvent.click(within(shareRegion()).getByRole('button', { name: 'Stop watching' }));
+    const stop = within(shareRegion()).getByRole('button', { name: 'Stop watching' });
+    stop.focus();
+    fireEvent.click(stop);
     expect(watch).toHaveBeenCalledWith(9, false);
-    redraw(inVoice({ viewing: true, watched: new Set<number>() }));
     expect(within(callRegion()).queryByRole('region', { name: 'Shared screen' })).toBeNull();
     expect(within(callRegion()).getByRole('region', { name: "member-2's stream" }).textContent).toContain('LIVE');
     expect(within(callRegion()).getByRole('button', { name: 'Watch stream' })).toBeTruthy();
@@ -898,6 +899,26 @@ describe('stream tiles without video asked for (O8)', () => {
   });
 });
 
+describe('the watched stream header', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each([['desktop', false], ['phone', true]] as const)('puts the Stop watching text in the %s stage header and keeps Full screen in the player', (_, narrow) => {
+    widthOf(narrow);
+    panel(inVoice(), { sharer: 9 });
+    fireEvent.click(within(callRegion()).getByRole('button', { name: 'Watch stream' }));
+    const share = within(callRegion()).getByRole('region', { name: 'Shared screen' });
+    const stop = within(share).getByRole('button', { name: 'Stop watching' });
+    expect(share.querySelector('header')?.contains(stop)).toBe(true);
+    expect(stop.textContent).toBe('Stop watching');
+    expect(stop.querySelector('svg')).toBeNull();
+    const pictureControls = share.querySelector('.share-controls');
+    if (!(pictureControls instanceof HTMLElement)) throw new Error('no picture controls');
+    expect(within(pictureControls).getAllByRole('button').map((button) => button.textContent)).toEqual(['Mute share', 'Full screen']);
+  });
+});
+
 describe('focus on a phone', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -965,7 +986,9 @@ describe('focus when a stream is let go', () => {
     const share = within(callRegion()).getByRole('region', { name: 'Shared screen' });
     fireEvent.click(within(share).getByRole('button', { name: "Focus member-2's screen" }));
     expect(share.closest('li')?.className).toBe('call-share main');
-    fireEvent.click(within(share).getByRole('button', { name: 'Stop watching' }));
+    const stop = within(share).getByRole('button', { name: 'Stop watching' });
+    stop.focus();
+    fireEvent.click(stop);
     expect(listClass()).not.toBe('call-grid focus');
     const watch = within(within(callRegion()).getByRole('region', { name: "member-2's stream" })).getByRole('button', { name: 'Watch stream' });
     expect(document.activeElement).toBe(watch);
@@ -1096,6 +1119,10 @@ describe('the camera test', () => {
 // and receives no video; "Camera on" is in its state button, from the local
 // track alone.
 describe('the phone strip with the camera (C7)', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   function stripOf(state: VoiceState, opens: (() => void) | null, { cameras = [8], sharer = null as number | null } = {}, viewed = 'general', onOpen: (name: string) => void = () => undefined) {
     const client = newClient();
     const shown = vi.spyOn(client, 'showVideo');
@@ -1133,9 +1160,12 @@ describe('the phone strip with the camera (C7)', () => {
   });
 
   it('keeps a watched share on the stage under Chat and Channels: the share alone, no cameras', () => {
+    widthOf(true);
     const open = inVoice({ viewing: true, watched: new Set([9]), focusedShare: 9 });
     stripOf(open, () => undefined, { cameras: [8], sharer: 9 });
-    expect(screen.getByRole('button', { name: 'Stop watching' })).toBeTruthy();
+    const share = screen.getByRole('region', { name: 'Shared screen' });
+    const stop = within(share).getByRole('button', { name: 'Stop watching' });
+    expect(share.querySelector('header')?.contains(stop)).toBe(true);
     expect(screen.queryByRole('region', { name: 'Video call' })).toBeNull();
     expect(screen.queryByLabelText("member-1's camera")).toBeNull();
     expect(screen.queryByRole('listitem')).toBeNull();

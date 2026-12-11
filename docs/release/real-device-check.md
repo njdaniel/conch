@@ -4,11 +4,13 @@ Run this check before tagging each release candidate starting with
 `v0.1.0-alpha.29`. Allow about 10 minutes with staging ready. Nick runs it, or
 the principal runs it with Nick at the machine.
 
-Install the packaged desktop `.deb` built from the release PR's head
-(`make desktop-build`; CI keeps no downloadable `.deb` before the tag) on Nick's
-Pop!_OS COSMIC machine. Have an Android or browser client signed in as a
-second user. Join the same staging voice room on both clients and have a
-second staging server with voice available for the server-switch check.
+At the release PR’s head, run `make rust-build` to build the helper,
+then run `CONCH_RELEASE_VERSION="$candidate_tag" make desktop-deb` with the
+intended release tag in `candidate_tag`. Install the resulting `.deb` from
+`desktop/dist/` on Nick’s Pop!_OS COSMIC machine. Have an Android or browser
+client signed in as a second user. Join the same staging voice room on both
+clients and have a second staging server with voice available for the
+server-switch check.
 
 Copy the record below to the release issue. Mark each item **Pass** or
 **Fail** and add a short note about what you observed. A missing record

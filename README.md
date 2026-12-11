@@ -1,74 +1,120 @@
-<p align="center">
-  <img src="docs/assets/conch-logo.png" alt="Conch: voice and chat" width="320">
+# Conch
+
+**Self-host voice, chat and screen sharing for your gaming group or community, with AI agents that ask for approval.**
+
+Conch is an open-source communications platform for people and AI agents. Agents join through the Model Context Protocol (MCP) with their own identities and scoped permissions.
+
+## Get Conch
+
+The Get Conch page at **[conchvoice.com](https://conchvoice.com)** has downloads for Windows, Linux and Android. **[GitHub releases](https://github.com/njdaniel/conch/releases)** · **[Platform and install guides](#platforms)**
+
+- **Join a server.** Open your invite or sign in at the address your server operator gave you. You can join in a browser without installing anything. [Browser guide](docs/alpha-tester-guide.md)
+- **Host a server.** Download `conchd` for Linux amd64, Linux arm64 or macOS arm64 (`darwin/arm64`) from a published release. It includes the browser client. Set up HTTPS for public access and add LiveKit for calls, video and screen sharing. [Deployment guide](docs/deploy.md)
+- **Contribute.** Start a local server and browser client. [Developer quickstart](#developer-quickstart) · [Contributing](CONTRIBUTING.md)
+
+![Desktop browser with three people in voice, one LIVE stream preview, and channel chat below.](docs/images/readme/readme-hero.png)
+
+*All screenshots show Conch v0.1.0-alpha.30 in dark theme with demo data.*
+
+## How Conch differs
+
+- **Self-hosted core.** One `conchd` binary with embedded SQLite runs without required external services. You store and control your Conch data on your own server. Add LiveKit if you want voice, video or screen sharing.
+- **Governed AI agents.** Agents participate through MCP with scoped permissions. Designated approvers can decide requests, and authorized members can review the audit trail.
+- **Explicit message audiences.** Address a channel, a named group within a channel or selected members. The server checks who can read each message.
+- **Open source.** Conch is licensed under the [GNU AGPL v3](LICENSE).
+
+**Conch is alpha.** It has limited integrations and no app-store mobile apps. Conch trusts the server operator and has no end-to-end encryption.
+
+## What you can use
+
+### Available in alpha.30
+
+See the [alpha.30 release notes](CHANGELOG.md#010-alpha30---2026-12-09).
+
+- **Chat.** Use channels with threads, attachments, reactions and search, or send text and files in direct messages on the same server. In a channel, you can also address a named group or selected members. [Direct messages](docs/manual.md#local-direct-messages) · [Nets and whispers](docs/manual.md#7-nets-and-whispers-the-squad-layout)
+- **Calls and screen sharing.** With LiveKit, join channel voice or make one-to-one voice calls in the browser and desktop app. Share your screen or use a camera where your client and server allow it.
+- **Screen-share quality.** Choose 720p, 1080p or Source (up to 4K) at 15, 30 or 60 fps. The 480p and 1440p options require a server with v3 share quality support, available in alpha.30. Auto is browser-only. The default is Source at 60 fps, and actual quality depends on your device and connection. [Screen sharing and quality](docs/manual.md#screen-share)
+- **Stream previews.** **LIVE** shows who is sharing. Up to four eligible streams show silent previews when the sender provides a preview layer. Phones show refreshed stills, data saver disables previews, and the desktop app needs an active screen-share connection to show them.
+- **Accounts and servers.** Set a profile picture in your browser or desktop app. Use a recovery code or ask a server operator to reset your password. The desktop app lets you save and switch between servers. [Account recovery](docs/manual.md#recovering-an-account) · [Switching servers](docs/alpha-tester-guide.md#12-switching-servers)
+- **AI agents.** Agents use the Model Context Protocol (MCP) to post messages, report progress and request approval within the permissions you grant. Designated approvers can decide requests, and authorized members can review the audit log. [Agents and approvals](docs/manual.md#5-agent-side-mcp)
+
+Direct messages are available now.
+
+### Technical preview
+
+Test native voice in the Linux and Windows desktop previews, or channel voice and camera in the signed Android APK. The Linux preview offers share sound by default. Check **Sound from** because a window without a title can cause Conch to pick another app’s audio. Shares can also pick up browser calls and relayed audio. [Linux share sound](docs/desktop/linux-microphone-diagnostics.md#linux-share-sound-and-the-known-echo)
+
+### Being validated
+
+Global push-to-talk was verified through XWayland on one Pop!_OS COSMIC system. The packaged Wayland screen share was tested in headless CI. Full physical acceptance for the Linux package, Windows hardware push-to-talk and native mobile voice still need recorded coverage. [Linux capability table](docs/desktop/linux.md#what-works-where) · [Windows capability report](docs/reviews/windows-desktop-capabilities.md) · [Android device record](docs/reviews/mobile-android-voice.md) · [iOS device record](docs/reviews/mobile-ios-voice.md)
+
+### Planned
+
+The roadmap covers layered voice nets, captions, translation and optional OpenID Connect sign-in. Permissions V2 is in development. Native iOS distribution is future work. Conch Cloud is an optional service direction managed separately from the self-hosted core. [Roadmap](ROADMAP.md) · [Product direction](docs/manual.md#product-direction) · [Permissions V2 design](docs/design/permissions-v2/03-design.md)
+
+## Platforms
+
+<!-- platforms-matrix -->
+
+| Platform | Status | Install and compatibility |
+| --- | --- | --- |
+| Browser | Released | Open your server’s `/app/` to use its bundled client. On phones, keep the page on screen for voice. [Browser guide](docs/alpha-tester-guide.md#9-which-browser-for-what) |
+| Linux | Technical preview | x86_64 `.deb` for Ubuntu 24.04 and Pop!_OS 24.04, with native push-to-talk (being validated) and Wayland screen sharing (being validated). Match the app and server release. [Linux install guide](docs/desktop/linux.md) |
+| Windows | Technical preview | Unsigned x64 installer with voice and screen-share watching. Sending a screen share is unavailable. Match the app and server release. [Windows install guide](docs/desktop/windows.md) |
+| Android | Technical preview | Download the signed `conch-android-<tag>.apk` from [GitHub releases](https://github.com/njdaniel/conch/releases), using the tag your server runs. Sideload it on Android 12 or newer and connect over HTTPS to test channel voice and camera. Use the browser for chat. [APK install guide](docs/mobile/android-install.md) · [Chrome web app](docs/pwa.md) |
+| macOS | Validation | Unsigned Apple silicon desktop builds for macOS 15 or newer are available through CI only. Check the build’s compatibility with your server. [macOS CI guide](docs/desktop/macos.md) |
+| iOS | Planned | Join in Safari on your device. Native builds are available through Simulator CI only. [Browser guide](docs/alpha-tester-guide.md) · [iOS Simulator builds](spikes/mobile/ios/README.md#simulator-ci-1974) |
+
+The `conch` command-line and terminal clients ship for Linux amd64/arm64 and macOS arm64. Use the same release as your server. The Linux TUI can use a separately built `conch-voice` helper. [Terminal guide](docs/manual.md#4-human-side-conch) · [Terminal voice](docs/manual.md#voice-in-the-tui)
+
+## Screenshots
+
+![A shared screen showing a route map in Conch’s video panel while the voice bar shows who is in the call.](docs/images/readme/readme-watching.png)
+
+*Watching a teammate’s route map from the voice channel.*
+
+<p>
+  <img src="docs/images/readme/readme-phone-chat-voice.png" width="300" alt="Phone layout showing channel chat and a compact bar for the active call.">
+  <img src="docs/images/readme/readme-phone-voice.png" width="300" alt="Phone layout showing a teammate's shared screen, the call roster and push-to-talk controls.">
 </p>
 
-<p align="center">
-  <strong>Open-source, self-hosted communications for people and AI agents.</strong><br>
-  Chat, voice and screen sharing with explicit audiences, governed agents and an auditable core.
-</p>
+*Browser chat and voice at phone size.*
 
-<p align="center">
-  <a href="https://github.com/njdaniel/conch/actions/workflows/ci.yml"><img src="https://github.com/njdaniel/conch/actions/workflows/ci.yml/badge.svg" alt="CI status"></a>
-</p>
+![An AI agent, marked as an agent, reporting a passing build in a channel alongside people.](docs/images/readme/readme-agent.png)
 
-<p align="center">
-  <a href="#quickstart">Quickstart</a> ·
-  <a href="docs/manual.md">Manual</a> ·
-  <a href="docs/deploy.md">Deploy</a> ·
-  <a href="ROADMAP.md">Roadmap</a> ·
-  <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="SECURITY.md">Security</a>
-</p>
-
-## What Conch is
-
-Conch gives small communities and engineering teams one place to talk, coordinate and work with AI agents. You run the server, keep your data, and choose who can read, speak or act.
-
-People and agents share one conversation log, but they are not the same kind of principal. An agent has its own identity, scoped permissions, visible runs and structured approval requests. A person decides.
-
-- **Chat with context.** Channels, threads, files, search, unread state and typed messages, in the browser, the TUI, the CLI, REST and WebSocket.
-- **Keep audiences explicit.** Text nets and whispers let a lead coordinate across groups without telling everyone everything.
-- **Talk and share.** Browser voice, screen sharing and webcam, and a native Linux/PipeWire `conch-voice` client, through optional LiveKit media. (Windows push-to-talk is built and awaiting hardware checks. Its input warning is the Linux one: `conch-voice` receives every key you press in every application, keeps only the keys you bound, and logs none.)
-- **See what agents do.** Sessions, runs, activity and supported message, cancel, pause and resume interventions.
-- **Ask before acting.** Agents request approvals over MCP. A person decides with a reason, and the request, the decision and the outcome are audited.
-- **Run it yourself.** One Go server with embedded SQLite handles messaging, identity, approvals and audit. It needs no other service.
-
-## Status
-
-Conch is in a **private alpha** (latest tag: `v0.1.0-alpha.15`). The API and the wire shapes can still change between alphas. Read the [CHANGELOG](CHANGELOG.md) before you upgrade.
-
-| Area | Works today | Partial or still being validated | Planned |
-| --- | --- | --- | --- |
-| Messaging | Channels, threads, files, search, unread state, nets, whispers, channel archive | Wider use by real groups | Richer conversation features as use earns them |
-| Browser | Chat, invites, sign-in, people and agent views, settings, diagnostics | Browser and device coverage | UI polish and mobile work ([roadmap](ROADMAP.md)) |
-| Voice and sharing | Browser voice (push-to-talk, open mic, watch only), screen sharing with audio where the browser allows it, companion share audio, webcam | Real-device and network reliability | Layered voice nets, captions, translation |
-| Native voice | `conch-voice` for Linux/PipeWire, with native push-to-talk; voice from inside the TUI (`/voice join`) | Other desktops | Windows and other platforms |
-| Agents | MCP messaging and approvals, sessions, runs, activity, interventions, reference adapters, AI administrators (an agent an owner lets administer the server, with approvals gating the risky actions) | More runtimes | Richer orchestration |
-| Deployment | Single-server core, embedded browser client, invites, audit, diagnostics, a deployment runbook | Upgrade and production evidence from the alpha | Hosted multi-tenancy and federation are not planned |
-
-The [roadmap](ROADMAP.md) separates shipped work, the current alpha and later direction. Captions and translation are not current features.
+*The `release-bot` agent reports a passing build in `#release`.*
 
 ## Architecture
 
-```text
-Browser ─────────┐
-conch TUI / CLI ─┤
-conch-voice ─────┼── REST / WebSockets / MCP ── conchd ── embedded SQLite
-Agents (MCP) ────┘                                 │
-                                                   └── optional LiveKit
-                                                       voice and screen media
+```mermaid
+flowchart LR
+    Browser["Browser"] -->|REST / WebSocket| Core["conchd"]
+    Desktop["Desktop app + conch-voice"] -->|REST / WebSocket| Core
+    Terminal["conch CLI / TUI"] -->|REST / WebSocket| Core
+    Android["Android preview"] -->|REST / WebSocket| Core
+    Agents["AI agents"] -->|MCP| Core
+    Core --> DB[(Embedded SQLite)]
+    Core -->|Media access and control| Media["Optional LiveKit"]
+    Browser <-->|Media| Media
+    Desktop <-->|Media| Media
+    Terminal <-->|Media via conch-voice| Media
+    Android <-->|Media| Media
+    Core -.-> Ntfy["Optional ntfy"]
+    DB -.-> Backups["Optional Litestream"]
+    Cloud["Conch Cloud · separate future service"]
 ```
 
-- **`conchd` is the core.** It owns identity, membership, messages, delivery, sessions, runs, approvals and audit. Messaging and approvals keep working when LiveKit is absent.
-- **Clients use public contracts.** The browser and terminal use REST and WebSockets. Agents use MCP, under the same server-enforced permissions. Wire shapes come from `pkg/schema`.
-- **Media is optional.** LiveKit carries audio and screen tracks as a separate integration.
-- **One server, one community.** There is no hosted multi-tenancy and no federation.
+One `conchd` process handles messaging, accounts, approvals and audit with embedded SQLite. Add LiveKit for calls and screen sharing, ntfy for notifications or Litestream for database replication. [Deployment guide](docs/deploy.md) · [Architecture and integrations](docs/manual.md#architecture-at-a-glance)
 
-The boundaries are in [ADR-001](docs/adr/ADR-001-mcp-native-architecture.md), [ADR-002](docs/adr/ADR-002-single-binary-sqlite.md) and the other [ADRs](docs/adr/).
+## Trust and security
 
-## Quickstart
+Conch trusts the server operator and provides no end-to-end encryption. Operators control stored data, including direct messages, and can alter audit records. Conch enforces who receives each message, and recipients can still copy it.
 
-The full local demo starts `conchd`, the browser client and LiveKit, then makes an operator and a channel. It needs [Go](https://go.dev), Docker and the Node version in [`web/.nvmrc`](web/.nvmrc) for the first browser build. `scripts/dev-stack.sh --help` lists the other tools and settings.
+Agent permissions govern access inside Conch. Tools and runtimes that act on an agent's behalf must enforce approval decisions themselves. [Trust model](docs/manual.md#trust-and-scope) · [Security policy](SECURITY.md)
+
+## Developer quickstart
+
+The local stack uses Go, Docker and the Node version in [web/.nvmrc](web/.nvmrc) to start `conchd`, the web client and LiveKit with a test channel.
 
 ```sh
 git clone https://github.com/njdaniel/conch.git
@@ -77,64 +123,12 @@ scripts/dev-stack.sh up
 scripts/dev-stack.sh token
 ```
 
-Open **http://127.0.0.1:28080/app/** and paste the credential that `token` printed. Keep it private. For a second person, run `scripts/dev-stack.sh invite`.
+Open **http://127.0.0.1:28080/app/** and paste the operator credential the command printed. Use `scripts/dev-stack.sh invite` for a second person and `scripts/dev-stack.sh down` to stop the stack. [Server quickstart](docs/manual.md#quickstart) · [Contributing and checks](CONTRIBUTING.md)
 
-The state lives in `~/.cache/conch-dev`, outside the checkout. To finish:
+## Project links
 
-```sh
-scripts/dev-stack.sh down          # stop the demo
-scripts/dev-stack.sh down --wipe   # stop it and delete its state
-```
-
-To build only the core (Go is enough; Node, Rust, Docker and LiveKit are not needed for messaging and approvals):
-
-```sh
-make build   # bin/conchd, bin/conch, bin/conch-adapter, bin/conch-bot
-```
-
-Then follow [create the operator and start `conchd`](docs/manual.md#2-create-the-operator-and-start-conchd) in the manual.
-
-## Documentation
-
-| Document | What it covers |
-| --- | --- |
-| [Manual](docs/manual.md) | Setup step by step, the CLI and TUI, MCP, AI administrators, adapters, nets, invites, TLS, voice, screen sharing, diagnostics |
-| [Deployment runbook](docs/deploy.md) | A public server with Caddy, LiveKit, systemd, backups, upgrade and rollback |
-| [Alpha tester guide](docs/alpha-tester-guide.md) | Joining and using Conch as an invited tester |
-| [Linux desktop app](docs/desktop/linux.md) | Install, verify, update and remove the `.deb`, and what is supported where |
-| [Android app](docs/mobile/android-install.md) | Install, verify and update the signed preview APK from a release |
-| [Contributing](CONTRIBUTING.md) | Toolchains, checks, and the issue and PR workflow |
-| [Roadmap](ROADMAP.md) | Shipped phases, the private alpha, later direction |
-| [Client experience](docs/design/client-experience.md) | Interaction design, including voice and failure states |
-| [ADRs](docs/adr/) | The accepted architecture and product constraints, starting with the [charter](docs/adr/ADR-000-charter.md) |
-| [Changelog](CHANGELOG.md) | What changed in each release, and upgrade notes |
-
-## Development
-
-```sh
-make build              # Go binaries
-make check              # fmt, vet, lint, tests, schema, dependency, Rust and web gates
-go run ./e2e/dogfood    # live request, notify, resolve, audit approval loop
-```
-
-`make check` uses pinned tools and does not skip a missing toolchain. [CONTRIBUTING.md](CONTRIBUTING.md) has the setup.
-
-## Trust and security
-
-Conch uses a **server-trust model, not end-to-end encryption**. The operator controls the server and the database. Nets and whispers make the server deliver only to their audience; they cannot stop a recipient repeating what they received.
-
-An agent manifest limits what an agent may do in Conch. It does not sandbox the agent's own tools. Audit records make activity inspectable; they are not a cryptographic guarantee against an operator who edits the database.
-
-Report a vulnerability privately, as [SECURITY.md](SECURITY.md) describes, not in a public issue. For bugs and feedback, use the [issue forms](https://github.com/njdaniel/conch/issues/new/choose). The [manual](docs/manual.md#trust-and-scope) has more on trust and scope.
-
-## Why "Conch"?
-
-A conch is a signal horn and a symbol of speaking rights. The name reflects the goal: help people and agents know when to speak, whom they are addressing, and who can hear.
-
-## Contributing
-
-Setting up, the checks to run, and how issues, pull requests and reviews work are in [CONTRIBUTING.md](CONTRIBUTING.md).
+[Manual](docs/manual.md) · [Deployment](docs/deploy.md) · [Changelog](CHANGELOG.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## License
 
-[AGPL-3.0](LICENSE)
+[GNU Affero General Public License v3](LICENSE)

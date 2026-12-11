@@ -1,8 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as api from './api';
-import { MemberRow, Members, type MemberControlsProps } from './Members';
+import { CommunityMembers, MemberRow, Members, type MemberControlsProps } from './Members';
 import type { Entry } from './agents/join';
+import { DmProvider } from './dm/DmContext';
+import type { DmApi } from './dm/api';
+import { fake, snapshot } from './dm/testkit';
 import { windowOf } from './fakewindow';
 import { Lobby } from './Lobby';
 import { initialChannels } from './state/channels';
@@ -14,6 +17,7 @@ vi.mock('./api', async (importOriginal) => {
   return {
     ...actual,
     addChannelMember: vi.fn(),
+    directoryMembers: vi.fn(),
     listMembers: vi.fn(),
     putChannelMember: vi.fn(),
     removeChannelMember: vi.fn(),
@@ -99,6 +103,114 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+// One DM control in both lists (issue #2702): the same icon button, named
+// and with the tooltip "Message <name>".
+it('shows the same Message button, with its tooltip, for a person in both member lists (#2702)', async () => {
+  const controls: MemberControlsProps = {
+    ...props('member'),
+    channel: { ...channel, manages: false },
+    viewer: { id: 2, role: 'member', guest: false },
+  };
+  vi.mocked(api.directoryMembers).mockResolvedValue({
+    ok: true,
+    value: { members: [{ id: 3, name: 'avery', kind: 'human', created_at: at }] },
+  });
+  render(
+    <DmProvider api={fake().api} scope="members-test" me={2}>
+      <Members {...controls} people={people} />
+      <CommunityMembers viewer={2} channelIds="1" onUnauthorized={onUnauthorized} />
+    </DmProvider>,
+  );
+
+  const channelPeople = screen.getByRole('list', { name: /^Offline/ });
+  const communityPeople = screen.getByRole('region', { name: 'Community members' });
+  for (const list of [channelPeople, communityPeople]) {
+    const button = await within(list).findByRole('button', { name: 'Message avery' });
+    expect(button.getAttribute('title')).toBe('Message avery');
+    expect(button.className).toBe('icon-button');
+    expect(button.querySelector('svg')).not.toBeNull();
+  }
+});
+
+// While the inbox loads, both lists keep Message's place, unseen and out of
+// reach, so its arrival moves nothing (issue #2702). A ready inbox fills the
+// place; one with DMs off, or one refused for good, gives it up.
+type SnapshotAnswer = Awaited<ReturnType<DmApi['snapshot']>>;
+
+function renderBothLists(snapshot: DmApi['snapshot']) {
+  const controls: MemberControlsProps = {
+    ...props('member'),
+    channel: { ...channel, manages: false },
+    viewer: { id: 2, role: 'member', guest: false },
+  };
+  vi.mocked(api.directoryMembers).mockResolvedValue({
+    ok: true,
+    value: { members: [{ id: 3, name: 'avery', kind: 'human', created_at: at }] },
+  });
+  render(
+    <DmProvider api={fake({ snapshot }).api} scope="members-held" me={2}>
+      <Members {...controls} people={people} />
+      <CommunityMembers viewer={2} channelIds="1" onUnauthorized={onUnauthorized} />
+    </DmProvider>,
+  );
+  return [screen.getByRole('list', { name: /^Offline/ }), screen.getByRole('region', { name: 'Community members' })] as const;
+}
+
+function expectHeld(list: HTMLElement) {
+  const place = list.querySelector('.dm-message-held');
+  expect(place?.querySelector('button.icon-button')).not.toBeNull();
+  expect(place?.getAttribute('aria-hidden')).toBe('true');
+  expect(place?.hasAttribute('inert')).toBe(true);
+  expect(within(list).queryByRole('button', { name: 'Message avery' })).toBeNull();
+}
+
+it.each([
+  ['ready', { ok: true as const, value: snapshot() }, true],
+  ['off', { ok: true as const, value: { ...snapshot(), dms_enabled: false } }, false],
+  ['refused for good', { ok: false as const, failure: 'forbidden' as const }, false],
+])('keeps Message’s place in both member lists while the inbox loads, then the inbox is %s', async (_case, answer: SnapshotAnswer, shown) => {
+  let answerSnapshot: (result: SnapshotAnswer) => void = () => undefined;
+  const held = new Promise<SnapshotAnswer>((resolve) => { answerSnapshot = resolve; });
+  const lists = renderBothLists(vi.fn(() => held));
+  await within(lists[1]).findByRole('button', { name: 'avery' });
+  for (const list of lists) expectHeld(list);
+
+  await act(async () => { answerSnapshot(answer); await held; });
+  for (const list of lists) {
+    await waitFor(() => { expect(list.querySelector('.dm-message-held')).toBeNull(); });
+    expect(within(list).queryByRole('button', { name: 'Message avery' }) !== null).toBe(shown);
+  }
+});
+
+// A failed read is tried again after a while (useDmInbox): the place is kept
+// through the failure and the retry, and the button fills it once ready.
+it('keeps Message’s place in both member lists through a failed inbox read and its retry', async () => {
+  let answerFirst: (result: SnapshotAnswer) => void = () => undefined;
+  const first = new Promise<SnapshotAnswer>((resolve) => { answerFirst = resolve; });
+  const read = vi.fn<DmApi['snapshot']>()
+    .mockReturnValueOnce(first)
+    .mockResolvedValue({ ok: true, value: snapshot() });
+  const lists = renderBothLists(read);
+  await within(lists[1]).findByRole('button', { name: 'avery' });
+  for (const list of lists) expectHeld(list);
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    await act(async () => { answerFirst({ ok: false, failure: 'network' }); await first; });
+    for (const list of lists) expectHeld(list);
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(read).toHaveBeenCalledTimes(2);
+    for (const list of lists) {
+      expect(list.querySelector('.dm-message-held')).toBeNull();
+      expect(within(list).getByRole('button', { name: 'Message avery' }).getAttribute('title')).toBe('Message avery');
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 describe('removing someone from a channel asks first (issue #1083)', () => {
   it.each([

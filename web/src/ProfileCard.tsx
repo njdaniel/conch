@@ -178,7 +178,8 @@ export function ProfileCard({ id, person, avatar, viewer, name: surfaceName, cla
               {shownPerson.state}{shownPerson.live > 1 ? ` (${String(shownPerson.live)} sessions)` : ''}
             </p>
           ) : null}
-          <MessageAction id={id} name={name} person={shownPerson} viewer={viewer} onOpened={() => {
+          {/* reserve: an open card keeps its size when the inbox becomes ready (issue #2702). */}
+          <MessageAction reserve id={id} name={name} person={shownPerson} viewer={viewer} onOpened={() => {
             openNow.current = false;
             change(false);
             return opener.current;

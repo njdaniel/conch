@@ -4,9 +4,9 @@ The Conch desktop app is a window for Conch on your Linux computer. It is
 shipped as a `.deb` package. This page tells you how to check it, install it,
 update it, and remove it, and what works on which systems.
 
-**Status: technical preview.** No real-device acceptance run is recorded yet
-(issue #1603). Read the [support matrix](#what-works-where) before you rely on
-anything.
+**Status: technical preview.** Global push-to-talk was verified through
+XWayland on one Pop!_OS COSMIC machine. Full packaged acceptance is tracked
+in [#1603](https://github.com/njdaniel/conch/issues/1603). See the [support matrix](#what-works-where).
 
 Building the app yourself is a developer task. See
 [desktop/README.md](../../desktop/README.md).
@@ -18,20 +18,21 @@ You need:
 - An Ubuntu 24.04-class system with AppArmor 4. Pop!_OS 24.04 and Ubuntu
   24.04 are the targets. The package says so in its description.
 - An x86_64 (amd64) computer. There is no ARM64 package.
-- A Conch server that the app has been tested with (see
-  [Troubleshooting](#troubleshooting)).
+- A Conch server on the same published release as the desktop app. See
+  [compatibility troubleshooting](#troubleshooting).
 
 1. Open **Get the app** on your server’s sign-in page and download the Linux
    `.deb`. If the link is absent, find the server’s version on the
    [releases page](https://github.com/njdaniel/conch/releases).
 2. [Verify the package](#verify-the-download), then open a terminal in the
-   download folder and run:
+   download folder. Replace `<tag>` with the downloaded release tag and run:
 
-   ```sh
-   sudo apt install ./conch-desktop_<version>_amd64.deb
+   ```bash
+   tag='<tag>'
+   version=${tag#v}
+   package_file=conch-desktop_${version//-/.}_amd64.deb
+   sudo apt install "./$package_file"
    ```
-
-   Use the real file name. Keep the `./`, so that apt reads the local file.
 3. Open **Conch** from your app menu and enter your server’s address.
 
 ## Verify the download
@@ -39,15 +40,13 @@ You need:
 Download `checksums.txt` from the same release into the folder holding
 `conch-desktop_<version>_amd64.deb`.
 
-For a tag such as `v0.1.0-alpha.28`, GitHub serves
-`conch-desktop_0.1.0.alpha.28_amd64.deb`. The Debian Version inside the
-package is `0.1.0~alpha.28`.
+For example, release `v0.1.0-alpha.30` names its GitHub asset
+`conch-desktop_0.1.0.alpha.30_amd64.deb`. The Debian Version inside the
+package is `0.1.0~alpha.30`.
 
-The release page is <https://github.com/njdaniel/conch/releases>.
+Find the latest tag on the [Releases page](https://github.com/njdaniel/conch/releases).
 
-> **Availability.** The `.deb`, the checksums and the attestations are
-> available from the first release that ships the `.deb`. Earlier releases do
-> not have them, and these steps do not work on them.
+Choose a published release that includes the `.deb` and its checksum.
 
 Check the file is the one that was published:
 
@@ -56,21 +55,28 @@ sha256sum -c --ignore-missing checksums.txt
 ```
 
 Proceed only if the command succeeds and prints an `OK` line for the `.deb`
-you downloaded, such as `conch-desktop_0.1.0.alpha.28_amd64.deb: OK`.
+you downloaded, such as `conch-desktop_0.1.0.alpha.30_amd64.deb: OK`.
 `--ignore-missing` can skip files and still exit successfully. If the command
 fails or the `.deb`'s `OK` line is missing, stop and download the files again.
 
-Then check where it was built. This needs the GitHub CLI (`gh`), signed in (`gh auth login`). Replace `<tag>`
-with the release tag, for example `v0.1.0-alpha.28`:
+Then verify the build provenance with the GitHub CLI signed in. Use the
+filename and the published tag of the package you downloaded. Replace `<tag>`
+with that tag. If the `.deb` filename differs from the one derived below, set
+`package_file` to the downloaded filename here and in the install command.
 
-```sh
-gh attestation verify conch-desktop_*_amd64.deb --repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml --source-ref refs/tags/<tag>
+```bash
+tag='<tag>'
+version=${tag#v}
+package_file=conch-desktop_${version//-/.}_amd64.deb
+gh attestation verify "./$package_file" --repo njdaniel/conch \
+  --signer-workflow njdaniel/conch/.github/workflows/release.yml \
+  --source-ref "refs/tags/$tag"
 ```
 
 This proves the file was built by Conch's release workflow from that tag. If
 the command fails, do not install the file.
 
-There is no detached signature and no apt repository in the first release.
+The preview is distributed as a manual download with a checksum and build attestation.
 
 ## What the package installs
 
@@ -135,14 +141,16 @@ gave it, sealed by the keyring, in `~/.config/conch-desktop/vault/`.
 - **If the server ends it** (you signed out everywhere, an operator revoked it,
   or it expired), the next start shows the sign-in form and says the saved
   sign-in has ended. Sign in again.
-- **Uncheck the box** to keep the sign-in only until the app closes.
+- **Uncheck the box** to keep the sign-in until you quit the app. Closing
+  the window can leave the app running in the tray.
 - **A sign-in an older Conch kept without a keyring** was sealed with a key
   that protects nothing. Conch removes it when it starts, and ends it at the
   server if the server can be reached. If not, the app names the server: sign
-  out of it on your other devices, or ask an operator to end that sign-in.
-- **Operator sign-ins are never kept.** They last for the window, and the
-  server ends them after 12 hours or an hour idle. Use a member account for
-  everyday use.
+  out everywhere, end that sign-in under **Settings → Your sign-ins**, or
+  ask an operator to end it.
+- **Operators can opt in on a trusted desktop.** This requires protected
+  storage, an enrolled authenticator and the server allowing it. See
+  [kept operator sign-ins](../deploy.md#keeping-an-operator-signed-in-on-desktop).
 
 The line beside the box says when the sign-in can't be kept:
 
@@ -196,23 +204,28 @@ newer version, or the same one, if you can.
 
 What we know:
 
-- Your saved servers are in `profiles.json`, version 1. An app that does not
-  understand the file treats it as unreadable.
+- Your saved servers are in `profiles.json`, version 1. Choosing an app
+  for share sound in alpha.30 can add a `shareAudioApp` field. Alpha.27 and
+  earlier treat a profile list containing that field as unreadable.
 - If the app cannot read that file, it shows **The list of servers could not
   be read**. Nothing is changed or deleted. Choose **Start an empty list**. The
   old file is kept beside it, renamed. You add your servers and sign in again.
 - We have not recorded whether an older app can read a newer app's saved
   sign-ins. Expect to sign in again.
 
-To go back anyway, install the older `.deb` over the new one. Apt may need
-`--allow-downgrades`:
+To go back anyway, install the older `.deb` over the new one. Replace `<tag>`
+with the older package’s verified release tag and use its downloaded filename
+if it differs from the one derived below. Apt may need `--allow-downgrades`.
 
-```sh
-sudo apt install --allow-downgrades ./conch-desktop_<older-version>_amd64.deb
+```bash
+tag='<tag>'
+version=${tag#v}
+package_file=conch-desktop_${version//-/.}_amd64.deb
+sudo apt install --allow-downgrades "./$package_file"
 ```
 
-Also match your server. The app accepts only the server release that was
-shipped with it, and a few tested patch releases.
+Match the desktop and server releases. The packaged alpha.30 desktop
+accepts exactly an alpha.30 server.
 
 ## Remove
 
@@ -275,7 +288,7 @@ fills in the rest.
 
 | System | Status |
 | --- | --- |
-| Pop!_OS 24.04, COSMIC, Wayland, x86_64 | Supported after #1602 and #1603 pass. Until then, preview. |
+| Pop!_OS 24.04, COSMIC, Wayland, x86_64 | Experimental. Full acceptance is tracked in #1602 and #1603. |
 | Ubuntu 24.04, GNOME | Experimental |
 | Any desktop on X11 | Screen sharing unsupported. Push-to-talk not tried. |
 | ARM64 | Not offered |
@@ -285,10 +298,10 @@ fills in the rest.
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Push-to-talk with a keyboard key | Not tried | Set up in the app. |
+| Push-to-talk with a keyboard key | Experimental | Global PTT was verified through XWayland on Pop!_OS COSMIC. The packaged input-device path still needs physical acceptance. |
 | Push-to-talk with Mouse 4 | Not tried | Set up in the app. |
-| Screen sharing | Not tried | Wayland only, through the system's picker. Not on X11. |
-| Sound when sharing | Unsupported | Silent on Linux for now (#1585, #1586). |
+| Screen sharing | Experimental | Headless Wayland CI passed. Physical package testing is pending. X11 capture is unavailable. |
+| Sound when sharing | Experimental | Offered by default unless disabled. Requires the bundled v5 helper. Check **Sound from** before sharing. See the [share audio and echo notes](linux-microphone-diagnostics.md#linux-share-sound-and-the-known-echo). |
 | Tray icon | Not tried | Needs a desktop with a tray. |
 | Notifications | Not tried | |
 | Lock and suspend | Not tried | Where the app can tell the screen locked, it mutes you, ends your screen share and hides notification text. Otherwise it says it can't tell. Suspend leaves voice and ends the share. |

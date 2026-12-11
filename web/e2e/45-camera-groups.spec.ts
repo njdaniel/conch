@@ -96,6 +96,22 @@ async function expectReceiving(video: Locator): Promise<void> {
   await expect.poll(async () => (await picture(video)).frames, { timeout: 15_000 }).toBeGreaterThan(before.frames);
 }
 
+// A tile the layout shows without scrolling: in view first, then receiving
+// (adaptive stream pauses a tile out of view, so the order matters).
+async function expectShownAndReceiving(video: Locator): Promise<void> {
+  await expect(video).toBeInViewport();
+  await expectReceiving(video);
+}
+
+// The share's picture sits under its header, which carries Stop watching
+// (#2694); at 1280×900 that header puts the picture below the call view's
+// fold, which scrolls. The test brings it into view to measure its frames.
+async function expectShareReceiving(share: Locator): Promise<void> {
+  const screen = share.getByLabel("alice's screen", { exact: true });
+  await screen.scrollIntoViewIfNeeded();
+  await expectReceiving(screen);
+}
+
 async function boxOf(l: Locator): Promise<{ x: number; y: number; width: number; height: number }> {
   const box = await l.boundingBox();
   if (box === null) throw new Error('not drawn');
@@ -250,9 +266,9 @@ test.describe('the call view in a small group, with LiveKit', () => {
       const aliceCam = call.getByLabel("alice's camera");
       const bobCam = call.getByLabel("bob's camera");
       // Both cameras decode frames, and so does the share.
-      await expectReceiving(aliceCam);
-      await expectReceiving(bobCam);
-      await expectReceiving(share.getByLabel("alice's screen", { exact: true }));
+      await expectShownAndReceiving(aliceCam);
+      await expectShownAndReceiving(bobCam);
+      await expectShareReceiving(share);
       await expect.poll(async () => (await videoStreams(c.page)).decoding, { timeout: 30_000 }).toBeGreaterThanOrEqual(3);
       const before = (await videoStreams(c.page)).frames;
       await expect.poll(async () => (await videoStreams(c.page)).frames, { timeout: 15_000 }).toBeGreaterThan(before);
@@ -280,8 +296,10 @@ test.describe('the call view in a small group, with LiveKit', () => {
       // The head stays one row (the title gives way to the controls), so the
       // strip is not pushed down and out of view.
       expect((await boxOf(c.page.locator('.call-head'))).height).toBeLessThan(60);
-      await expectReceiving(share.getByLabel("alice's screen", { exact: true }));
-      await expectReceiving(aliceCam);
+      // alice's camera, at the strip's top, before the share's picture is
+      // scrolled to below it.
+      await expectShownAndReceiving(aliceCam);
+      await expectShareReceiving(share);
       for (const name of ['Mute share', 'Full screen', 'Stop watching']) await expect(share.getByRole('button', { name })).toBeAttached();
       // The share's volume slider in the strip is still 44 px each way.
       await expectTargets(c.page, 1);
@@ -322,8 +340,8 @@ test.describe('the call view in a small group, with LiveKit', () => {
       await expect(call.locator('ul')).toHaveClass(/call-grid cols-2 rows-2/);
       await expect(call).not.toContainText('enlarged');
       await expect(c.page.locator(':focus')).toHaveAttribute('aria-label', "Enlarge alice's video");
-      await expectReceiving(aliceCam);
-      await expectReceiving(bobCam);
+      await expectShownAndReceiving(aliceCam);
+      await expectShownAndReceiving(bobCam);
     } finally {
       await a.close();
       await b.close();

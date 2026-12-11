@@ -249,6 +249,37 @@ cd desktop
 
 Run the script as a regular user. It exports the Wayland and PipeWire environment to the command and shuts down the private session at exit. Failures include service logs in the job output and watcher stats and the latest three-second recording in `desktop/test-results/linux-voice-e2e/` when media was available. Until it qualifies, the job reports on every pull request and push but is not in the `check` job's needs or the merge queue's gate (`GATE_EXCLUDED`); a follow-up PR moves it in. To qualify #2639, run the job green ten consecutive times on main and confirm that reverting the #1904 freeze fix on a throwaway branch makes the no-freeze test fail.
 
+#### Push-to-talk on the real input path (#2638)
+
+The same job runs `desktop/tests/voice-e2e/push-to-talk.spec.ts`, and so does a nightly run of the same steps (`.github/actions/linux-voice-e2e`, called by `ci.yml` and `linux-voice-nightly.yml`). Two virtual keyboards are made through `uinput` by a standard-library Python tool (`virtual-keyboard.py`): real kernel event devices, read by the helper exactly as a USB keyboard is. A udev rule of the test's own gives them `/dev/input/by-id/conch-ptt-e2e-{a,b}-event-kbd` names and `LIBINPUT_IGNORE_DEVICE`, so no compositor on the machine takes their keys. The app is never run as root: read access is granted as a person grants it, first by a by-hand `setfacl`, then by running the commands the key setup shows for the documented rule (§7) as shown, except that their last line, `udevadm trigger --subsystem-match=input`, is run for the virtual keyboard's own node so that no other device of the machine is told again. The microphone is the session's PipeWire pipe source fed a steady 440 Hz tone, and a second participant in a headless browser measures the tone in what LiveKit delivers, every 10 ms, on the key events' clock. A press fails if the listener has no sample for more than 50 ms anywhere from a second before key-down to a second after key-up (a missing sample is not taken as silence), or if the tone stops for more than 50 ms while the key is held. The first press after each join is untimed: it waits for the listener to receive the new track.
+
+What it proves, test by test, on one app and data root:
+
+1. With no talk key, a join shows the dock line "Push-to-talk isn't set up" and its **Set talk key** button (#2632: a silent app).
+2. A key saved on a keyboard granted by hand works until the keyboard is replugged; the next join shows the **Fix** line ("can't read your keyboard or mouse"), and the helper logs `keys: source: neither`.
+3. **Fix** shows the documented rule, character for character, and its commands make the keyboard readable; the next join is `mic on · hold … to talk` with `keys: source: evdev` (#2632: no read permission).
+4. Holding Right Ctrl on the virtual keyboard: the listener hears the tone within 300 ms of key-down and none from 300 ms after key-up, on three timed presses after an untimed first one; before each press the tone, though fed, does not arrive (the gate is shut).
+5. Server B added after the key was set on server A: the key works there, heard by a listener on server B (#2632: the talk key stored per server profile).
+6. A mute key saved on the other keyboard (the helper refuses a mute key that would move the talk key's device) leaves the talk key working on the first.
+7. The app's log names the key source and holds no key name or label.
+
+On failure the job uploads the app's output with the helper's key-source line (`desktop-output.log`), each listener's tone samples and a WebM recording of what it heard, and the timed presses (`presses.json`).
+
+What it does not prove:
+
+- **The XWayland key source (#2657) is not exercised here.** The session's Sway runs the headless backend with `xwayland disable` and no `DISPLAY`, so the helper's `choose` never connects to X. A `uinput` key could reach XWayland only through wlroots' libinput backend, which needs a seat (libseat through logind's seat0 with an active VT, or seatd) that a CI service session does not have; and Sway hands keys to XWayland only while an X11 window has keyboard focus, so raw events on the root window would not show the case #2657 is for (COSMIC's `xwayland_eavesdropping`, keys while another application has focus). This was reasoned from the backends, not run: trying Sway's libinput backend on a developer machine would take its real keyboards. The XWayland source's decoding is covered against a real X server (Xvfb, keys injected with XTEST) by `voice/conch-voice/tests/x11_keys.rs` in the `rust` job. The portal fallback (#2659) is not covered either: headless Sway has no GlobalShortcuts portal.
+- Mouse 4 and other keys, a keyboard with many keys, and a real compositor's focus: the keys are injected below any compositor.
+- The latency of a real desktop under load: the budget is measured on a loopback LiveKit with echo cancellation off for the session's profiles (as in the share-audio test), so that audio processing does not treat the steady tone as noise.
+
+The test changes the machine it runs on, so it runs only on a GitHub Actions runner (`GITHUB_ACTIONS=true`) or with `CONCH_PTT_E2E_THROWAWAY_MACHINE=1`, which is for a throwaway VM, never a developer's own machine; any other value, `CI` included, is not enough. There it also needs `uinput` write access and `sudo -n`. It writes a udev rule file under a name of its own run (`/etc/udev/rules.d/65-conch-ptt-e2e-<pid>-<random>.rules`, created only if no file has that name), lets the shown commands add the app's own `70-conch-voice.rules` lines for the virtual keyboards, and triggers udev only for the virtual keyboards' nodes. At the end it takes back exactly what it wrote, and only while the file is still byte for byte what it left: its rule file is deleted, and the app's rules file goes back to exactly what it was before the shown commands (deleted if they created it). A file another writer changed in the meantime is left as it is, and the test says so. With the environment above:
+
+```sh
+cd desktop
+CONCH_PTT_E2E_THROWAWAY_MACHINE=1 ../scripts/ci-wayland-session.sh npx --no-install playwright test --config tests/voice-e2e/playwright.config.ts push-to-talk.spec.ts
+```
+
+Without the opt-in, `uinput` access or `sudo -n` it is skipped and says why; on the GitHub Actions runner it fails. To qualify #2638, run the job green ten consecutive times on main, and on a throwaway branch revert each #2632 fix in turn: the computer-wide key directory (`managed --keys-dir`, `desktop/main/voice/computer-keys.ts` and its use in `app.ts` and `service.ts`) must fail test 5; the dock line (`talkKeyProblem` in `web/src/voice/native/NativeVoicePanel.tsx`) must fail test 1; and the read-permission fix (the Fix line, `talkKeyUnreadable`, and the idempotent commands, `installCommands` in `desktop/main/voice/keydevices.ts`) must fail tests 2 and 3.
+
 ## 9. Lifecycle, compatibility and distribution
 
 | Event | Required behaviour proposed |
