@@ -8,6 +8,56 @@ release that Nick publishes.
 
 ## [Unreleased]
 
+## [0.1.0-alpha.31] - 2026-12-11
+
+This pre-release is about the clients. It fixes the first wave of findings from the UI audit: approvals get cards in the channel and a waiting count, the talk control and voice chips say what is happening in words rather than colour alone, threads and direct messages keep your place, and phones keep their controls in reach. Channels and direct messages get their own notification settings, and you can mute a person in voice for yourself from the CLI, saved on the server. Reload open browser tabs after upgrading to get the new web client.
+
+**Back up each server before upgrading from alpha.30.** Migrations 69–71 apply automatically at startup: they record the server's member-permission setup choice and keep existing servers' permission values (#2674, #2675), and add per-channel notification settings (#1831) and saved personal voice mutes and volumes (#2630). An older binary refuses the migrated database, so rolling back to alpha.30 needs the pre-upgrade backup. See [Upgrade and rollback](docs/deploy.md#11-upgrading-and-rolling-back).
+
+**Upgrade the desktop app with the server.** A packaged desktop accepts only the server release it was built for.
+
+### Added
+- **Notification settings for each channel** (#1831). Open **Notifications…** in the channel menu to use your default or get alerts for all messages, mentions only or none. You can also mute the channel for a set time or until you turn it back on.
+- **Direct-message notifications in the browser and desktop app** (#2025). **Mentions and direct messages** includes DMs, and you can mute individual conversations in notification settings. Select a DM alert in Conch to open its conversation.
+- **Manage profile pictures from the CLI** (#2599). Use `conch avatar set` to upload a picture, `conch avatar show --out` to save a copy, or `conch avatar remove` to take it down. Operators with `manage_members` can use `conch admin principal avatar-remove` to remove another person's picture.
+- **Save personal voice mutes from the CLI** (#2630). Use `conch voice mute`, `unmute` and `mutes` to manage your saved preferences without joining voice. `/v1/voice/preferences` stores a volume for each participant for use by clients that support personal playback volumes.
+- **Choose open or restricted member permissions on a new server** (#2675). Use `--members` at server bootstrap or choose later with `conch admin permissions setup`. The restricted choice keeps members from creating channels or member links and hides the server-wide directory from them.
+- **Open approvals have cards above the channel chat** (#2688). The cards show the request, choices and deadline, and let people with permission submit a decision and reason. When the approval closes, the card shows the server's recorded outcome.
+- **See how many approvals are waiting for your decision** (#2689). The Notifications button shows the total and channel rows show their own counts. Choose a request under **Needs your decision** to open its card.
+
+### Changed
+- **Approval gates fail closed** (#2672). The server keeps a registry of the tables that link an approval to an action it authorizes. At startup it checks the database schema against that registry and refuses to start if they disagree, naming the table. A decision on an approval linked through an unregistered table is refused and recorded in the audit log. Nothing changes for a server whose schema matches.
+- **Existing servers keep their permission settings on upgrade** (#2674). Migration 69 saves the effective values for configurable role permissions and records them in the audit log. The permissions response reports the setup choice as `existing` for those servers.
+- **Threads open with their heading and Close thread in view** (#2685). On a phone, the thread opens in its own view, and closing it takes you back to the same place in the channel feed.
+- **Stop watching is a labelled button** (#2694). It replaces the bare × on a watched stream, and a lone stream on a small landscape phone keeps its full picture height.
+- **Sound settings put each checkbox on its own row** (#2707). Each row is at least 44 pixels tall on narrow screens and touch layouts.
+- **Choose a profile picture beside a preview of your current one** (#2708). **Choose picture...** opens the PNG or JPEG picker and works from the keyboard.
+
+### Fixed
+- **The phone voice roster highlights people as soon as they start sending** (#2660). The ring can appear before LiveKit detects speech.
+- **Your voice roster and channel list update as soon as you leave** (#2681). The client takes you off the lists while waiting for the server's update if this was your only connection to the room.
+- **The Watch only button explains what it does** (#2682). The hint beside the button says you can hear the room and see shares with your microphone off.
+- **Watch stream stays within reach in the desktop app** (#2683). A single stream preview shrinks to leave room for its title and button when the stage is short.
+- **Jump to latest counts the channel messages below you** (#2684). The button also appears when you scroll back through messages you've already read. Select it to return to the bottom.
+- **Direct messages have a clearly marked text box** (#2686). **Write a message…** appears in the box, with a labelled **Attach** button where uploads are available.
+- **The Direct messages panel explains why the inbox is unavailable** (#2687). For example, it says when the server lacks DM support or when you need to use your own password or a device link you made.
+- **Notification settings hide the enable button after permission is denied** (#2690). The page points you to your browser settings to allow notifications again.
+- **The talk control says what it is doing, in words** (#2691). On a phone the strip shows **Talking** on Hold to talk and **Sending** on the voice button while you transmit, and the channel that hears you stays visible. With the camera on, "Camera on" stays and "Sending" shows beneath it. Screen readers hear "Waiting for the server" and then "Sending". On narrow screens with large text the strip's controls wrap rather than push Leave voice off screen, and the browser's talk-key warning sits beside the voice state.
+- **Speaking, muted and deafened show as words on voice chips** (#2692). Each other person's chip has a small line under their name that reads **speaking**, **muted** or **deafened**; muted or deafened wins. Chips keep their size when someone starts or stops talking. In the channel list, a speaker's dot gets a ring and screen readers hear "speaking".
+- **Leave voice stays reachable while watching a stream on a phone** (#2696). The Voice view can scroll the controls clear of the bottom navigation.
+- **One composer while a thread is open** (#2698). The thread has its own labelled composer and the channel's composer is hidden beneath it. On a phone, closing a full-page thread returns the channel feed to where you were.
+- **Opening a direct message keeps your channel in view** (#2699). The channel stays highlighted in the list, and its Members panel steps aside while the conversation is shown and comes back when you return to the channel.
+- **Removing a message asks with a clearly destructive button** (#2701). **Remove** is styled apart from **Cancel**, and focus starts on Cancel, so Enter alone removes nothing.
+- **The Members panel keeps its rows in place as direct messages load** (#2702). Both member lists use the same compact **Message** button, and its arrival also leaves an open profile card in place.
+- **The phone header shows the server and your voice state** (#2704). The server's address appears beside the connection and voice status; on screens narrower than 360 pixels it may be shortened, and Settings shows it in full.
+- **The Aa button is easier to tap in phone chat** (#2705). It now matches **Attach**, **Add emoji** and **Send** at a minimum of 44 pixels wide.
+- **Sign-ins are easier to tell apart** (#2706). **Your sign-ins** uses device names when available and numbers entries that would otherwise look alike. When you end another sign-in, the confirmation shows its name and start time.
+- **Password sign-in errors appear with the password form** (#2714). Opening **Operator or script?** clears the ordinary password error and keeps any instruction to wait before retrying.
+
+### Security
+- **Switching servers in the desktop app ends a window-only operator sign-in** (#2724). Conch asks before switching and tries to revoke that sign-in at the server. Kept sign-ins stay saved, and Conch retries restoring them when their server is unreachable.
+- **Switching accounts in the desktop app no longer leaves a sign-in active** (#2736). If a switch interrupts the check of the previous sign-in, the app now revokes that sign-in's token on the server instead of leaving it valid.
+
 ## [0.1.0-alpha.30] - 2026-12-09
 
 This pre-release is about streaming and voice. Anyone who can see a channel's voice roster sees who is **LIVE**, and up to four eligible remote streams can show silent previews. Share sound is on by default again on Linux. The Wayland picker supplies no window title, so Conch can automatically share sound from a different app. Check the source in the share strip. A public **Get Conch** page lists the downloads. Reload open browser tabs after upgrading to get the new web client.
