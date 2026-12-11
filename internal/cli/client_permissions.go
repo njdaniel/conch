@@ -42,6 +42,19 @@ func (c *Client) PutPermissions(ctx context.Context, req schema.PutPermissionsRe
 	return doc.PermissionsResponseV1, nil
 }
 
+// PutPermissionsSetup makes the owner's one-time setup choice (PUT
+// /v1/permissions/setup, Permissions V2 B1b). The server refuses anyone but
+// an owner, a choice already made (setup_already_chosen) and a stale
+// revision, and wants a recent proof of identity, which the client's reauth
+// hook supplies.
+func (c *Client) PutPermissionsSetup(ctx context.Context, req schema.PermissionsSetupRequestV1) (schema.PermissionsResponseV1, error) {
+	var doc permissionsDoc
+	if err := c.roundTrip(ctx, "make the setup choice", http.MethodPut, c.resolve("v1", "permissions", "setup"), req, &doc); err != nil {
+		return schema.PermissionsResponseV1{}, err
+	}
+	return doc.PermissionsResponseV1, nil
+}
+
 // bodyTooLargeError is a response that ran past its cap.
 type bodyTooLargeError struct{ limit int64 }
 

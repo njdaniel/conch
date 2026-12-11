@@ -580,6 +580,62 @@ for (const [size, options] of phoneSizes.filter(([name]) => name === '320×640' 
   }
 }
 
+// Issue #2707: each sound checkbox and its text fit on a separate, tappable row.
+for (const [size, options] of phoneSizes) {
+  test(`P2707 at ${size} sound checkboxes have separate 44 px rows`, async ({ meet, world }) => {
+    const { page } = await meet(options);
+    await signIn(page, world, world.tokens.browser, 'browser-test');
+    await page.getByRole('button', { name: 'Settings' }).tap();
+    const sounds = page.getByRole('dialog', { name: 'Settings' }).getByRole('group', { name: 'Sounds', exact: true });
+    await expect(sounds.getByRole('checkbox')).toHaveCount(4);
+
+    let previousBottom = -Infinity;
+    for (const name of ['Message sound', 'Call join sound', 'Call leave sound', 'Share start sound']) {
+      const checkbox = sounds.getByRole('checkbox', { name, exact: true });
+      const label = sounds.getByText(name, { exact: true });
+      // Centre the row: scrollIntoViewIfNeeded can stop a fraction of a pixel
+      // short at the drawer's edge (a 0.997 ratio at 320x640).
+      await label.evaluate((element) => { element.scrollIntoView({ block: 'center' }); });
+      await expect(label).toBeInViewport({ ratio: 1 });
+
+      const row = await checkbox.evaluate((checkbox) => {
+        const label = checkbox.closest('label');
+        if (label === null) throw new Error('the checkbox has no clickable label');
+        const fieldset = checkbox.closest('fieldset');
+        if (fieldset === null) throw new Error('the checkbox is outside the Sounds fieldset');
+        const fieldsetTop = fieldset.getBoundingClientRect().top;
+        const row = label.getBoundingClientRect();
+        const box = checkbox.getBoundingClientRect();
+        const text = document.createRange();
+        text.setStartAfter(checkbox);
+        text.setEnd(label, label.childNodes.length);
+        const words = text.getBoundingClientRect();
+        const boxCenter = box.top + box.height / 2;
+        return {
+          top: row.top - fieldsetTop,
+          bottom: row.bottom - fieldsetTop,
+          height: row.height,
+          lines: text.getClientRects().length,
+          beside: box.right <= words.left && words.top <= boxCenter && boxCenter <= words.bottom,
+          textPosition: {
+            x: words.left - row.left - label.clientLeft + words.width / 2,
+            y: words.top - row.top - label.clientTop + words.height / 2,
+          },
+        };
+      });
+      expect(row.lines, `${name} stays on one line`).toBe(1);
+      expect(row.beside, `${name} is beside its checkbox`).toBe(true);
+      expect(row.top, `${name} starts on its own row`).toBeGreaterThanOrEqual(previousBottom);
+      expect(row.height, `${name} has a 44 px tap target`).toBeGreaterThanOrEqual(44);
+      previousBottom = row.bottom;
+
+      await expect(checkbox).not.toBeChecked();
+      await label.tap({ position: row.textPosition });
+      await expect(checkbox).toBeChecked();
+    }
+  });
+}
+
 // Issue #1018, #1019: an operator's Settings, on a phone, lists the administration
 // sections that exist (Server, Roles and permissions, Members, Channels, Recovery requests, Reports); each opens as its own page with a
 // Back control, nothing scrolls sideways, and every target is at least 44 px

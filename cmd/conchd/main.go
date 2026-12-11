@@ -91,9 +91,9 @@ Usage:
                       [--push-max-per-minute <n>] [--push-expire <duration>]]
                      [--test-relax-invite-limits]
   conchd bootstrap-operator --data <dir> --name <name> [--keep-existing-credentials]
-                     [--server-name <name>]
+                     [--server-name <name>] [--members open|restricted]
   conchd operator bootstrap --data <dir> [--keep-existing-credentials]
-                     [--server-name <name>] <name>
+                     [--server-name <name>] [--members open|restricted] <name>
   conchd operator setup     --data <dir> <principal id>
   conchd operator recover   --data <dir> <principal id>
   conchd ai-admin create --data <dir> --origin https://<host> [--channel admin]
@@ -112,6 +112,16 @@ script credential: powerful, with no second factor. It refuses to name the
 operator the server's name, or one that looks the same: give it the
 --server-name (or CONCHD_SERVER_NAME) that serve is given, default conch.
 "operator bootstrap" takes the same flag and refuses the same names.
+
+Both bootstraps make the owner's one-time setup choice, what members can do:
+--members open (anyone here can start channels and invite people) or
+--members restricted (only owners and operators create channels and invite
+people; members won't see a list of everyone on the server, only the people
+they share a channel with). Without --members a terminal is asked, after both
+descriptions; a script leaves the choice pending, which keeps the defaults
+(open) until the owner chooses at first sign-in or with
+"conch admin permissions setup". On a database whose choice is already made,
+--members is refused and nothing is written.
 
 The operator commands work offline too and print a one-use setup token (ten
 minutes) for the restricted setup flow, in which an operator sets a password
@@ -814,7 +824,14 @@ func runBootstrapOperator(args []string, stdout, stderr io.Writer) error {
 	name := fs.String("name", "", "name of the operator principal")
 	keep := fs.Bool("keep-existing-credentials", false, "do not revoke credentials or delete webhook hooks that already exist")
 	serverNameFlag := fs.String("server-name", os.Getenv("CONCHD_SERVER_NAME"), "the server's name, which the operator may not take (default "+server.DefaultServerName+")")
+	membersFlag := fs.String("members", "", membersFlagUsage)
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	members, err := parseMembers("bootstrap-operator", *membersFlag, given["members"])
+	if err != nil {
 		return err
 	}
 	if *dataDir == "" {
@@ -852,9 +869,14 @@ func runBootstrapOperator(args []string, stdout, stderr io.Writer) error {
 	}
 	defer func() { _ = st.Close() }()
 	st.SetServerName(serverName)
+	if members, err = chooseMembers(ctx, "bootstrap-operator", st, members, stderr); err != nil {
+		return err
+	}
 
-	res, err := st.BootstrapOperatorWith(ctx, *name, store.BootstrapOptions{KeepExistingCredentials: *keep})
+	res, err := st.BootstrapOperatorWith(ctx, *name, store.BootstrapOptions{KeepExistingCredentials: *keep, Members: members})
 	switch {
+	case isSetupChosen(err):
+		return setupChosenRefusal("bootstrap-operator", "made")
 	case errors.Is(err, store.ErrOperatorExists):
 		return errors.New("bootstrap-operator: an operator already exists; nothing changed")
 	case errors.Is(err, store.ErrGuestNameReserved):
@@ -885,6 +907,7 @@ func runBootstrapOperator(args []string, stdout, stderr io.Writer) error {
 		_, _ = fmt.Fprintf(stderr, "note: %d agent manifest(s) already exist and were kept; they were writable by anyone until now, so review them\n", res.Manifests)
 	}
 	_, _ = fmt.Fprintf(stderr, "operator %q (principal %d) created; the token printed on stdout will not be shown again\n", p.Name, p.ID)
+	reportMembers(st, members, res.SetupChoice, stderr)
 	return nil
 }
 
