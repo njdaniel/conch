@@ -10,7 +10,7 @@ import type { Browser, BrowserContextOptions, Locator, Page } from '@playwright/
 import type { PostMessageRequestV2 } from '../src/schema/generated';
 import { liveKitJoinFallbackLog, withoutJoinTokenInSocketRefusals } from './console-lines';
 import { rosterChip, notSendingText, sendingText, closeAll, channelButton, chooseMicrophone, conversation, credentialField, drawDesktopStrip, expect, expectFits, mainNav, messages, phones, rememberPushToTalk, showView, signIn, statusLine, test } from './fixtures';
-import { enter, expectClean as expectCleanPage, inbound, keepConnections } from './people';
+import { enter, expectClean as expectCleanPage, inbound, joinVoice, keepConnections, type Someone } from './people';
 import { dockerAvailable, startVoiceWorld, watchLiveKitJoin, watchPage, type Member, type VoiceWorld } from './voice-world';
 
 // The longest the roster may take to stop saying "transmitting" after the
@@ -824,7 +824,56 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     ] as const satisfies readonly (readonly [string, BrowserContextOptions])[];
     for (const [size, options] of sizes) {
       const phone = options.viewport.width < 700;
-      const a = await person(browser, 'alice', options);
+      // Issue #2681: the order the leave depends on is made, not hoped for.
+      // getUserMedia waits on a gate while it is set, so the page stays
+      // connecting after LiveKit has answered. Once armed, the first frame
+      // that lists a connection of alice's not seen before (the last size's
+      // may still be listed for a pass) reaches the page, and every frame
+      // after it is held until released, then delivered in order.
+      let armed = false;
+      let holding = false;
+      const held: (() => void)[] = [];
+      const stale = new Set<string>();
+      const listings = (message: string): string[] => {
+        try {
+          const frame: unknown = JSON.parse(message);
+          const rooms = typeof frame === 'object' && frame !== null && 'rooms' in frame && Array.isArray(frame.rooms) ? (frame.rooms as unknown[]) : [];
+          return rooms.flatMap((room) => {
+            const people = typeof room === 'object' && room !== null && 'participants' in room && Array.isArray(room.participants) ? (room.participants as unknown[]) : [];
+            return people.flatMap((o) => (typeof o === 'object' && o !== null && 'principal_id' in o && o.principal_id === vw.alice.id && 'joined_at' in o && typeof o.joined_at === 'string' ? [o.joined_at] : []));
+          });
+        } catch {
+          return [];
+        }
+      };
+      const a = await person(browser, 'alice', options, async (page) => {
+        await page.addInitScript(() => {
+          const w = window as unknown as { conchMicGate?: Promise<void> };
+          const devices = navigator.mediaDevices;
+          const capture = devices.getUserMedia.bind(devices);
+          devices.getUserMedia = async (constraints) => {
+            if (w.conchMicGate !== undefined) await w.conchMicGate;
+            return capture(constraints);
+          };
+        });
+        await page.routeWebSocket(/\/v1\/voice\/(?:occupancy\/)?ws(?:\?|$)/, (ws) => {
+          const server = ws.connectToServer();
+          server.onMessage((message) => {
+            if (holding) {
+              held.push(() => { ws.send(message); });
+              return;
+            }
+            const seen = typeof message === 'string' ? listings(message) : [];
+            if (armed && seen.some((at) => !stale.has(at))) holding = true;
+            else for (const at of seen) stale.add(at);
+            ws.send(message);
+          });
+        });
+      });
+      const release = () => {
+        holding = false;
+        for (const send of held.splice(0)) send();
+      };
       try {
         if (size === '1215×900 desktop layout') await drawDesktopStrip(a.page);
         const voice = voiceRegion(a.page);
@@ -928,7 +977,24 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
           }
         }
 
+        // Presence lists alice once, while the page is still connecting (its
+        // microphone held): the frame the leave below depends on. Nothing
+        // after it reaches the page until the leave has been looked at.
+        await a.page.evaluate(() => {
+          const w = window as unknown as { conchMicGate?: Promise<void>; conchMicOpen?: () => void };
+          w.conchMicGate = new Promise((resolve) => {
+            w.conchMicOpen = resolve;
+          });
+        });
+        armed = true;
         await press(join);
+        await expect.poll(() => holding, { message: `${size}: presence lists this connection of alice's while it connects`, timeout: 30_000 }).toBe(true);
+        await expect(voice).not.toContainText('Connected in #voice-room');
+        await a.page.evaluate(() => {
+          const w = window as unknown as { conchMicGate?: Promise<void>; conchMicOpen?: () => void };
+          w.conchMicGate = undefined;
+          w.conchMicOpen?.();
+        });
         await expect(voice).toContainText('Connected in #voice-room', { timeout: 30_000 });
         // On the voice channel, its name is text: there is nowhere to go.
         await expect(voice.getByRole('button', { name: '#voice-room', exact: true })).toHaveCount(0);
@@ -976,7 +1042,21 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
         expect(sessions, `${size}: no new voice session`).toBe(1);
         await expectFits(a.page, `${size}: the strip after going back`);
 
+        // Issue #2681: presence listed alice once, while the page was still
+        // connecting, and has said nothing since. The strip drops her the
+        // moment it says Not in voice, and the controls do not move up under
+        // the hint's measurement when the server catches up.
+        const leaving = voice.evaluate((region) => new Promise<boolean>((resolve) => {
+          const look = () => {
+            if (region.textContent.includes('Not in voice')) resolve(region.querySelector('#voice-roster') !== null);
+            else requestAnimationFrame(look);
+          };
+          look();
+        }));
         await press(voice.getByRole('button', { name: 'Leave voice' }));
+        expect(await leaving, `${size}: the roster still lists alice as the strip says Not in voice`).toBe(false);
+        release();
+        await expect(voice.getByRole('list', { name: /in voice/ })).toHaveCount(0, { timeout: 10_000 });
         await showView(a.page, 'Voice');
         await expect(voice).toContainText('Not in voice', { timeout: 10_000 });
         await expectWatchHint('after leaving voice');
@@ -1061,6 +1141,70 @@ test('a push-to-talk whose reports are slow is audited as the reported pair and 
     } finally {
       await closeAll(a.context);
       await closeAll(b.context);
+    }
+  });
+
+  test('P2681 leaving voice updates the local roster immediately and clears the watcher’s notice on departure', async ({ browser }) => {
+    test.setTimeout(120_000);
+    let holdFeeds = false;
+    const people: Someone[] = [];
+    const desktop = { viewport: { width: 1440, height: 900 } };
+    try {
+      const a = await person(browser, 'alice', desktop, async (page) => {
+        // Let the real feeds reach three people, then keep their last frames
+        // on alice's page so the local assertions cannot pass on a server push.
+        await page.routeWebSocket(/\/v1\/voice\/(?:occupancy\/)?ws(?:\?|$)/, (ws) => {
+          const server = ws.connectToServer();
+          server.onMessage((message) => { if (!holdFeeds) ws.send(message); });
+        });
+      });
+      people.push(a);
+      const b = await person(browser, 'bob', desktop, async (page) => {
+        await page.clock.install();
+      });
+      people.push(b);
+      const c = await person(browser, 'carol', desktop);
+      people.push(c);
+      for (const who of people) await joinVoice(who, 'Join voice');
+
+      const alice = voiceRegion(a.page);
+      const bob = voiceRegion(b.page);
+      const sidebar = (page: Page) => page.getByRole('navigation', { name: 'Channels' });
+      const sidebarRoster = (page: Page) => sidebar(page).getByRole('list', { name: `In voice in #${vw.channel}` });
+      await expect(alice.getByRole('list', { name: '3 in voice' })).toContainText('alice', { timeout: rosterBound });
+      await expect(sidebar(a.page).getByRole('img', { name: '3 in voice' })).toBeVisible({ timeout: rosterBound });
+      await expect(sidebarRoster(a.page).getByRole('button', { name: 'alice', exact: true })).toBeVisible();
+      await expect(bob.getByRole('list', { name: '3 in voice' })).toContainText('alice', { timeout: rosterBound });
+
+      await alice.getByRole('button', { name: 'Share screen' }).click();
+      await b.page.locator('.call-share').filter({ hasText: 'alice · LIVE' }).getByRole('button', { name: 'Watch stream' }).click();
+      await expect(b.page.getByRole('region', { name: 'Shared screen' })).toBeVisible();
+      // Keep the notice's timer from expiring while we wait for the server to
+      // publish the departure. The WebSocket still delivers frames.
+      await b.page.clock.pauseAt(new Date((await b.page.evaluate(() => Date.now())) + 3_000));
+      await alice.getByRole('button', { name: 'Stop sharing' }).click();
+      const notice = b.page.getByText('alice stopped sharing.', { exact: true });
+      await expect(notice).toBeVisible({ timeout: rosterBound });
+
+      holdFeeds = true;
+      const leftAt = Date.now();
+      await alice.getByRole('button', { name: 'Leave voice' }).click();
+      await expect(alice.getByText('Not in voice', { exact: true })).toBeVisible({ timeout: 10_000 });
+      const roster = alice.getByRole('list', { name: '2 in voice' });
+      await expect(roster.locator('.who')).toHaveText(['bob', 'carol']);
+      await expect(sidebar(a.page).getByRole('img', { name: '2 in voice' })).toBeVisible();
+      await expect(sidebarRoster(a.page).getByRole('button')).toHaveText(['bob', 'carol']);
+
+      // Bob learns of the leave only from the server: LiveKit drops alice's
+      // connection, and the poller's next pass (at most 1.5 s on) pushes the
+      // new presence. The lag is recorded, for the issue (#2681).
+      await expect(bob.getByRole('list', { name: '2 in voice' })).not.toContainText('alice', { timeout: rosterBound });
+      test.info().annotations.push({ type: 'bob-presence-lag-ms', description: String(Date.now() - leftAt) });
+      await expect(sidebar(b.page).getByRole('img', { name: '2 in voice' })).toBeVisible({ timeout: rosterBound });
+      await expect(sidebarRoster(b.page).getByRole('button', { name: 'alice', exact: true })).toHaveCount(0);
+      await expect(notice).toHaveCount(0);
+    } finally {
+      for (const who of people) await closeAll(who.context);
     }
   });
 

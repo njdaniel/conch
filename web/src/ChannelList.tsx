@@ -12,6 +12,7 @@ import { badgeText } from './useReadState';
 import { decisionsText } from './useOpenApprovals';
 import { nobody, type InVoice, type Voices } from './voice/useOccupancy';
 import { LiveBadge, sharingLabel } from './voice/LiveBadge';
+import { useVisibleOccupancy } from './voice/departure';
 import { ChannelNotificationMenu, muteLine } from './ChannelNotificationMenu';
 import { defaultChannelNotifications } from './notificationLevels';
 import type { ChannelNotificationsV1, NotificationLevel, NotificationMute, NotificationPolicy } from './schema/generated';
@@ -743,6 +744,7 @@ export function ChannelList({
 }) {
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const list = useRef<HTMLUListElement>(null);
+  const visibleOccupancy = useVisibleOccupancy(occupancy, viewer);
   // Archived channels (issue #844) are a collapsed group at the bottom. The
   // open one, if it is archived, keeps the group open so it is in sight.
   const live = channels.filter((channel) => !isArchived(channel));
@@ -880,7 +882,7 @@ export function ChannelList({
       stop={stop}
       unread={feedShown && channel.name === selected ? 0 : unread.get(channel.name) ?? 0}
       deciding={decisions.get(channel.id) ?? 0}
-      voiced={occupancy.get(channel.id)}
+      voiced={visibleOccupancy.get(channel.id)}
       voiceNames={voiceNames}
       viewer={viewer}
       mayRename={canRename?.(channel) === true}

@@ -1512,6 +1512,8 @@ label {
 
 .signins-panel p {
   margin: var(--s1) 0;
+  /* "Ended the sign-in …" quotes a label, which may be one long word. */
+  overflow-wrap: anywhere;
 }
 
 .signin-list {
@@ -1533,6 +1535,7 @@ label {
 /* The question a sign-out asks before it revokes anything (issue #493). */
 .signout-confirm p {
   margin: 0 0 var(--s2);
+  overflow-wrap: anywhere;
 }
 
 /* Settings → Password, Add a device, and Joining (issue #714):
@@ -8188,9 +8191,14 @@ button.link {
 .dm-composer .composer-box { align-items: center; }
 .dm-composer textarea::placeholder { color: var(--muted); opacity: 1; }
 .dm-message-action { display: inline-flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+/* The place a member row keeps for Message while the inbox loads or retries
+   (issue #2702): the button's own size, unseen. */
+.dm-message-held { visibility: hidden; }
 
-/* Reserve space beside the row's menu for Message. Both controls stay at
-   the edge when the name, presence or badges wrap. */
+/* A channel member row keeps Message at its top right, out of the flow, in
+   space the row reserves beside its menu: the row is as tall as without it,
+   and its arrival moves nothing (issue #2702). Both controls stay at the
+   edge when the name, presence or badges wrap. */
 .ag-person:has(> .dm-message-action) { padding-right: 2.75rem; }
 .ag-person.has-actions:has(> .dm-message-action) { padding-right: 5.5rem; }
 .ag-person:has(> .dm-message-action) > .message-menu { right: 0; }
@@ -8199,7 +8207,7 @@ button.link {
   position: absolute;
   top: 0;
   right: 0;
-  min-width: 2.25rem;
+  width: 2.25rem;
   padding: 0 var(--s2);
 }
 .ag-person.has-actions > .dm-message-action > button { right: 2.75rem; }
@@ -8223,7 +8231,7 @@ button.link {
   }
   .ag-person:has(> .dm-message-action) > .member-details > * { white-space: nowrap; }
   .ag-person:has(> .dm-message-action) .ag-status::before { content: none; }
-  .ag-person > .dm-message-action > button { min-width: 2.75rem; }
+  .ag-person > .dm-message-action > button { width: 2.75rem; }
 }
 
 /* Personal blocks (issue #1832): a blocked person's message is one quiet row
