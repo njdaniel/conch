@@ -191,6 +191,7 @@ function ShownMessage({
   onOpen,
   onReply,
   onOpenThread,
+  threadOpen = false,
   replies,
   context,
   thread,
@@ -215,6 +216,9 @@ function ShownMessage({
   readonly onOpen?: (id: number) => void;
   readonly onReply?: (id: number, opener: HTMLElement) => void;
   readonly onOpenThread?: (id: number, opener: HTMLElement) => void;
+  // Keep a reply's opener mounted while hidden so closing the thread can
+  // return focus to it.
+  readonly threadOpen?: boolean;
   // How many replies the page holds to this message, when it is a root.
   readonly replies?: number;
   // What a reply answers, drawn above it in the log: the root as held, or
@@ -368,7 +372,7 @@ function ShownMessage({
         onOpen(message.id);
       }}>Open context</button>}
       <ReactionBar enabled={message.removed !== true} logNavigation={reactionNavigation} id={message.id} channel={channel} label={who} people={people} onUnauthorized={onUnauthorized} picker={picker}>
-        {onOpenThread === undefined || message.thread_root_id === undefined ? null : <button type="button" className="message-action" aria-label={`Open thread for ${who}`} onClick={(event) => {
+        {onOpenThread === undefined || message.thread_root_id === undefined ? null : <button type="button" className="message-action" hidden={threadOpen} aria-label={`Open thread for ${who}`} onClick={(event) => {
           onOpenThread(message.thread_root_id as number, event.currentTarget);
         }}>Open thread</button>}
         {replies === undefined || replies === 0 || onOpenThread === undefined ? null : <button type="button" className="message-action reply-count" onClick={(event) => {
@@ -1399,6 +1403,9 @@ export function Conversation({
   // the feed (a window narrowed while one was open): the thread then stays
   // inline.
   const threadPage = phone && threadAnchor !== null && (edit === null || editThread === openThread) && confirming.size === 0;
+  // A full-page thread already hides the feed. Leave its action rows in the
+  // layout so the browser cannot clamp scrollTop before we save it.
+  const inlineThreadOpen = threadAnchor !== null && !threadPage;
   // Recheck after a jump, before a resize observer can follow a stale bottom.
   const settleJump = useCallback(() => {
     const el = log.current;
@@ -1780,6 +1787,7 @@ export function Conversation({
                 onUnauthorized={onUnauthorized}
                 onReply={openFrom}
                 onOpenThread={openFrom}
+                threadOpen={inlineThreadOpen && message.thread_root_id === openThread}
                 actions={onEdited !== undefined && editable(message) ? [{ key: 'edit', label: 'Edit', onSelect: () => { startEdit(message.id); } }] : []}
                 notice={notices.get(message.id) ?? null}
                 editor={editThread === null ? editorFor(message) : undefined}
@@ -1818,6 +1826,7 @@ export function Conversation({
       ) : (
       <Composer
         channel={channel}
+        threadOpen={inlineThreadOpen}
         target={target}
         nets={nets}
         monitored={monitored}

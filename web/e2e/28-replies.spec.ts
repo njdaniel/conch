@@ -2,7 +2,7 @@ import type { Locator, Page } from '@playwright/test';
 import { createCredentialResponseV1, createPrincipalResponse, type CreateCredentialRequestV1, type CreatePrincipalRequest } from '../src/schema/credential';
 import { postMessageResponseV2 } from '../src/schema/message';
 import { listNetsResponseV1 } from '../src/schema/net';
-import { history, post, reply } from './api';
+import { history, makeChannel, memberOf, post, reply } from './api';
 import { channelButton, expect, expectFits, openChannel, phoneSizes, phones, signIn, test } from './fixtures';
 import { call, ok, principalId } from './world';
 
@@ -146,10 +146,70 @@ test('a reply from a phone shows its root and the root counts it on the desktop'
   const log = desktop.page.locator('.log');
   const count = log.locator(`[data-message-id="${String(root.id)}"]`).getByRole('button', { name: '1 reply' });
   await expect(count).toBeVisible();
-  const replyRow = log.locator('.message', { hasText: body });
-  await expect(replyRow.getByText(new RegExp(`^Replying to .+: ${rootBody}$`))).toBeVisible();
+  const context = desktop.page.getByText(new RegExp(`^Replying to .+: ${rootBody}$`));
+  const replyRow = log.locator(':scope > .messages > .message').filter({ has: context });
+  await expect(replyRow).toBeVisible();
+  const opener = replyRow.getByRole('button', { name: /^Open thread for / });
+  await expect(opener).toBeVisible();
   await count.click();
-  await expect(desktop.page.getByRole('region', { name: threadName }).getByText(body, { exact: true })).toBeVisible();
+  const inlineThread = desktop.page.getByRole('region', { name: threadName });
+  await expect(inlineThread.getByText(body, { exact: true })).toBeVisible();
+  await expect(desktop.page.getByRole('textbox', { name: 'Message #general (outside the thread)', exact: true })).toBeVisible();
+  await expect(replyRow.getByText('Open thread', { exact: true })).toBeHidden();
+  await inlineThread.getByRole('button', { name: 'Close thread' }).click();
+  await opener.click();
+  await inlineThread.getByRole('button', { name: 'Close thread' }).click();
+  await expect(opener).toBeFocused();
+});
+
+test('a full-page thread preserves phone feed scroll and an inline thread reclaims action space', async ({ meet, world }) => {
+  const channel = unique('thread-scroll');
+  const token = world.tokens.browser;
+  await makeChannel(world, channel);
+  await memberOf(world, channel, await principalId(world, token), true);
+  const root = await post(world, token, channel, 'Thread with many replies');
+  const replyCount = 18;
+  const replies = [];
+  for (let n = 1; n <= replyCount; n++) replies.push(await reply(world, token, channel, root.id, `Reply ${String(n)}`));
+  const nearEnd = replies.at(-3);
+  if (nearEnd === undefined) throw new Error('missing reply near the end of the feed');
+
+  const { page } = await meet(phones[0][1]);
+  await signIn(page, world, token, 'browser-test');
+  await openChannel(page, channel);
+  const log = page.locator('.log');
+  await expect(log.getByRole('button', { name: /^Open thread for / })).toHaveCount(replyCount);
+  const replyRow = log.locator(`:scope > .messages > [data-message-id="${String(nearEnd.id)}"]`);
+  const opener = replyRow.getByRole('button', { name: /^Open thread for / });
+
+  // Sit near the end, outside the bottom-follow threshold, where removing
+  // the action rows would make the current scroll offset unreachable.
+  await log.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 64; });
+  await expect(opener).toBeInViewport({ ratio: 1 });
+  const { top, height } = await log.evaluate((el) => ({ top: el.scrollTop, height: el.scrollHeight }));
+  expect(top).toBeGreaterThan(0);
+  await opener.tap();
+
+  const thread = page.getByRole('region', { name: threadName });
+  await expect(thread).toBeVisible();
+  await expect(log).toBeHidden();
+  const coveredHeight = await log.evaluate((el) => el.scrollHeight);
+  await thread.getByRole('button', { name: 'Close thread' }).tap();
+
+  await expect(log).toBeVisible();
+  await expect.poll(() => log.evaluate((el) => el.scrollTop)).toBe(top);
+  expect(coveredHeight).toBe(height);
+  await expect(opener).toBeFocused();
+
+  await page.setViewportSize({ width: 900, height: 844 });
+  await expect(page.locator('.lobby:not(.phone)')).toBeVisible();
+  const replyHeight = () => replyRow.evaluate((el) => el.getBoundingClientRect().height);
+  const closedHeight = await replyHeight();
+  await opener.click();
+  await expect(log.getByRole('region', { name: threadName })).toBeVisible();
+  // The thread is attached to the root, so this reply row should shrink
+  // by the space reclaimed from its Open thread action.
+  expect(await replyHeight(), 'the inline reply row gives up its action space').toBeLessThan(closedHeight);
 });
 
 for (const [size, options] of phoneSizes.filter(([size]) => size === '390×844' || size === '320×640')) {

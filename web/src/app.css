@@ -7859,10 +7859,12 @@ button.link {
 }
 
 /* The wrapper contributes no grid row. Thread controls and the reaction bar
-   each get a row only when they have content. */
+   each get a row only when they have visible content. */
 .reaction-controls { display: contents; }
 .message-reaction-actions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; column-gap: .75rem; min-width: 0; }
 .message-reaction-actions > button { min-width: 2.75rem; }
+.message-action[hidden],
+.message-reaction-actions:has(> .message-action[hidden]:only-child) { display: none; }
 /* Reactions stay visible for touch and keyboard; all layout obeys the CSP. */
 .reactions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-block: var(--message-reaction-space); min-width: 0; }
 .reaction-pair { display: inline-flex; gap: .15rem; }

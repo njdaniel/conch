@@ -20,7 +20,7 @@ const threadName = `Thread around ${who}`;
 const menuName = `More actions for ${who}`;
 
 function messageRow(id: number) {
-  const row = screen.getByRole('log', { name: 'Messages' }).querySelector<HTMLElement>(`.messages > [data-message-id="${String(id)}"]`);
+  const row = screen.getByRole('log', { name: 'Messages' }).querySelector<HTMLElement>(`:scope > .messages > [data-message-id="${String(id)}"]`);
   if (row === null) throw new Error(`Missing message ${String(id)}`);
   return within(row);
 }
@@ -112,7 +112,7 @@ describe('one-level replies', () => {
     fireEvent.change(composer, { target: { value: 'answer' } });
     fireEvent.keyDown(composer, { key: 'Enter' });
     expect(onReplySend).toHaveBeenCalledWith('answer', 1, audience);
-    expect(screen.getByRole('textbox', { name: 'Message #general' })).toHaveProperty('value', 'channel draft');
+    expect(screen.getByRole('textbox', { name: 'Message #general (outside the thread)' })).toHaveProperty('value', 'channel draft');
     fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
     expect(document.activeElement).toBe(opener);
   });
@@ -204,6 +204,23 @@ describe('one-level replies', () => {
     fireEvent.keyDown(within(thread).getByRole('heading', { name: 'Thread' }), { key: 'Escape' });
     expect(screen.queryByRole('region', { name: threadName })).toBeNull();
     expect(document.activeElement).toBe(opener);
+  });
+
+  it('offers Open thread only for replies to other threads while one is open', async () => {
+    vi.spyOn(api, 'loadThread').mockResolvedValue({ ok: true, value: { messages: [root(), reply(2), reply(3)] } });
+    view([root(), reply(2), reply(3), { ...root(), id: 4 }, { ...reply(5), thread_root_id: 4 }]);
+    const opener = messageRow(2).getByRole('button', { name: openName });
+    fireEvent.click(opener);
+    const thread = await screen.findByRole('region', { name: threadName });
+
+    expect(messageRow(2).queryByRole('button', { name: openName })).toBeNull();
+    expect(messageRow(3).queryByRole('button', { name: openName })).toBeNull();
+    expect(messageRow(5).getByRole('button', { name: openName })).toBeTruthy();
+    expect(screen.getByRole('textbox', { name: 'Message #general (outside the thread)' })).toBeTruthy();
+
+    fireEvent.click(within(thread).getByRole('button', { name: 'Close thread' }));
+    expect(messageRow(2).getByRole('button', { name: openName })).toBe(document.activeElement);
+    expect(screen.getByRole('textbox', { name: 'Message #general' })).toBeTruthy();
   });
 
   it('keeps loaded pages and does not refetch when an unrelated message arrives', async () => {
