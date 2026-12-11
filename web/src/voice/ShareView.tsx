@@ -139,8 +139,9 @@ export function ShareCaptureWarning({ stalled, client }: {
 
 // ShareView plays one watched publisher's screen and sound with independent
 // controls and an optional focus action (voice-multi-share.md §7.1, #1509).
-// Compact keeps the LIVE badge in the thumbnail row in place of the full
-// title. It leaves the player attached and subscribed. The view carries the
+// Each watched stream has Stop watching in its header (#2694). Compact keeps
+// the LIVE badge in the thumbnail row in place of the full title. It leaves
+// the player attached and subscribed. The view carries the
 // layout toggle only when given one: on a closed stage with no call header
 // (CallView says where; issue #1498). Reconnecting:
 // the stream went with a renewed room and the client waits for it; the view
@@ -227,8 +228,9 @@ export function ShareView({
     timer.current = window.setTimeout(then, ms);
   };
   const pressDown = (e: PointerEvent) => {
-    // The pop-out is not in the row and never fades: its press is its own.
-    const own = e.target instanceof Element && e.target.closest('.share-pip') !== null;
+    // Pop out and Stop watching never fade with the row: their presses
+    // go straight to the button.
+    const own = e.target instanceof Element && e.target.closest('.share-pip, .share-stop') !== null;
     // Only where the row really is faded: the row fades in the single-share
     // overlay alone (CSS says where), so what the page computes for it, not
     // the idle timer, decides; elsewhere the first press is the control's.
@@ -247,10 +249,11 @@ export function ShareView({
     wake();
   };
   // The click of a waking press is swallowed here, before any control, the
-  // focus button or the picture sees it.
+  // focus button or the picture sees it. The header's button is always live.
   const swallowClick = (e: MouseEvent) => {
     if (!swallow.current) return;
     swallow.current = false;
+    if (e.target instanceof Element && e.target.closest('.share-stop') !== null) return;
     e.stopPropagation();
     e.preventDefault();
   };
@@ -348,28 +351,31 @@ export function ShareView({
 
   return (
     <section aria-label="Shared screen" className={`share-view${browserPhone ? ' watched-share' : ''}${faded ? ' idle' : ''}${waking ? ' waking' : ''}`} onPointerMove={wake} onPointerDown={pressDown} onClickCapture={swallowClick}>
-      {compact ? !reconnecting && <LiveBadge /> : browserPhone ? (
-        <p className="share-title">
-          <Glyph name="screen" />
-          <span className="share-words">
-            <span className="share-identity">
-              {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
-              {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
+      <header className="share-head">
+        {compact ? !reconnecting && <LiveBadge /> : browserPhone ? (
+          <p className="share-title">
+            <Glyph name="screen" />
+            <span className="share-words">
+              <span className="share-identity">
+                {reconnecting ? <><span className="share-publisher">{name}</span><span className="share-reconnecting"> · Reconnecting</span></> : <LivePublisher name={name} />}
+                {watching && !reconnecting ? <span className="watching-badge">Watching</span> : null}
+              </span>
+              <span className="share-details">
+                {quality === null || quality === undefined ? null : <span className="share-declared-quality">{quality}</span>}
+                {audio && quality !== null && quality !== undefined ? <span className="share-detail-separator" aria-hidden> · </span> : null}
+                {audio ? <span className="share-sound">with sound</span> : null}
+              </span>
             </span>
-            <span className="share-details">
-              {quality === null || quality === undefined ? null : <span className="share-declared-quality">{quality}</span>}
-              {audio && quality !== null && quality !== undefined ? <span className="share-detail-separator" aria-hidden> · </span> : null}
-              {audio ? <span className="share-sound">with sound</span> : null}
-            </span>
-          </span>
-        </p>
-      ) : (
-        <p className="share-title">
-          <Glyph name="screen" />
-          <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{watching && !reconnecting ? <> <span className="watching-badge">Watching</span></> : null}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
-          <ShareReadout client={client} direction="received" principal={principal} />
-        </p>
-      )}
+          </p>
+        ) : (
+          <p className="share-title">
+            <Glyph name="screen" />
+            <span className="share-words">{reconnecting ? `${name} · Reconnecting` : <LivePublisher name={name} />}{watching && !reconnecting ? <> <span className="watching-badge">Watching</span></> : null}{quality === null || quality === undefined ? null : <> · {quality}</>}{audio ? ' · with sound' : ''}</span>
+            <ShareReadout client={client} direction="received" principal={principal} />
+          </p>
+        )}
+        <button type="button" className="share-stop" onClick={() => { client.watchStream(principal, false); }}>Stop watching</button>
+      </header>
       <div ref={box} className="share-frame">
         <video ref={video} aria-label={`${name}'s screen`} playsInline autoPlay muted />
         {tracks.video ? null : <p className="hint">{reconnecting ? 'Waiting for the stream to come back' : 'Waiting for the picture'}</p>}
@@ -406,10 +412,6 @@ export function ShareView({
           </>
         )}
         {compact ? popOut : null}
-        <button type="button" className="stop" onClick={() => { client.watchStream(principal, false); }}>
-          <Glyph name="close" />
-          <span className="label">Stop watching</span>
-        </button>
         {onToggleLayout === undefined ? null : <button type="button" className="call-layout" aria-pressed={compact} onClick={onToggleLayout}>{compact ? 'Expand' : 'Compact'}</button>}
         {compact && blocked && hasSound ? <button type="button" className="primary" onClick={tapToPlay}>Tap to play sound</button> : null}
       </div>

@@ -305,9 +305,9 @@ export function CallView({ client, state, tiles, viewer = tiles.find((t) => t.me
     if (open && (at === null || at === document.body)) fallback()?.focus();
   }, [shown, open]);
 
-  // Watch and Stop watching each take the button pressed out of the stream's
-  // tile, which stays: its player comes, or goes back to its still card. Focus
-  // that went with the button stays in that tile (voice-multi-share.md §7.1):
+  // Watch opens the player in its tile, and the player's header button,
+  // Stop watching, brings back the still card. Both remove the button pressed.
+  // Focus that went with it stays in that tile (voice-multi-share.md §7.1):
   // in a stream just watched, its stage when it is the focused one (a phone's
   // Watch focuses it, and Escape then takes it back to the grid) or else its
   // Focus button; in one just let go, its Watch. A focused stream let go is
