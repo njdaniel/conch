@@ -1,7 +1,7 @@
 # Conch for Windows
 
-The Conch desktop installer for Windows x64 is an **unsigned preview for
-testers**. Use a Conch server that matches the desktop app's release.
+**Status: technical preview.** The Conch desktop installer for Windows x64
+is unsigned. Use a Conch server that matches the desktop app's release.
 
 ## Install
 
@@ -20,25 +20,28 @@ Download `checksums.txt` from the same release into the folder holding
 `Conch-<version>-unsigned-preview-setup.exe`. The version in the filename is
 the release tag without the leading `v`.
 
-In PowerShell, open that folder and set `$installer` to the actual filename.
-Compare the SHA-256 printed for the installer with its entry in `checksums.txt`.
+In PowerShell, open that folder and enter the exact published tag when
+prompted. Compare the SHA-256 printed for the installer with its entry in `checksums.txt`.
 
 ```powershell
-$installer = 'Conch-0.1.0-alpha.28-unsigned-preview-setup.exe'
+$tag = Read-Host 'Published release tag (including v)'
+$installer = "Conch-$($tag.Substring(1))-unsigned-preview-setup.exe"
 Get-FileHash -Algorithm SHA256 -LiteralPath $installer
 Select-String -LiteralPath .\checksums.txt -SimpleMatch $installer
 ```
 
-With the GitHub CLI signed in, set `$tag` to the release tag and verify the
-installer's build provenance. Continue only if the hashes match and this
+With the GitHub CLI signed in, verify the installer's build provenance in
+the same PowerShell session. Continue only if the hashes match and this
 check succeeds.
 
 ```powershell
-$tag = 'v0.1.0-alpha.28'
 gh attestation verify $installer --repo njdaniel/conch --signer-workflow njdaniel/conch/.github/workflows/release.yml --source-ref "refs/tags/$tag"
 ```
 
-## First voice call and screen share
+## First voice call and watching a share
+
+The preview can watch screen shares. Sending a share from the Windows
+desktop app is unavailable.
 
 Windows Defender Firewall may ask whether to allow network access the first
 time you use voice or watch a screen share.

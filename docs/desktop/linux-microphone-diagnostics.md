@@ -181,8 +181,8 @@ recorded 20-minute physical acceptance run in [#2055](https://github.com/njdanie
 ## Linux share sound and the known echo
 
 On 2026-12-05 Nick restored **Share with sound** as the Linux desktop
-default ([#2554](https://github.com/njdaniel/conch/issues/2554)). No
-environment variable is needed. Uncheck **Share with sound** before sharing
+default ([#2554](https://github.com/njdaniel/conch/issues/2554)). A saved
+preference to share silently still applies. Uncheck **Share with sound** before sharing
 for a silent share, or start the desktop with `CONCH_LINUX_SHARE_AUDIO=0`
 to turn share sound off altogether.
 
@@ -203,7 +203,9 @@ choice.
 
 [#1999](https://github.com/njdaniel/conch/issues/1999) is a known issue,
 not a gate on the default: a participant may hear the call back through a
-share, for example when one person runs several clients in the same room.
+share. Conch excludes direct playback from other Conch desktop helpers.
+A Conch call playing in a browser or audio routed through a relay can still
+be captured.
 [#2010](https://github.com/njdaniel/conch/pull/2010) records the verified
 source design for it. The existing synthetic PipeWire test passed when it
 could exclude the helper's direct playback. A monitor relay presented as an

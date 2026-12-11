@@ -1,5 +1,8 @@
 # Install Conch from Chrome on Android
 
+This installs the browser client in its own window. For the native voice
+preview, see [the signed Android APK guide](mobile/android-install.md).
+
 1. Open the HTTPS address of your Conch server in Chrome and go to `/app/`.
 2. Open Chrome's menu and choose **Install app**, or **Add to home screen**
    followed by **Install** if Chrome offers both. The exact labels vary by

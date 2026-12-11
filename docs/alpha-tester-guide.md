@@ -1,11 +1,13 @@
 # Conch alpha: a guide for testers
 
-Thank you for testing Conch. Conch is a place to chat, talk and share a screen with
-your group, in your web browser. Nothing needs installing.
+This guide covers chatting, talking and sharing your screen with your group
+in the browser. You can also test a matching [Linux](desktop/linux.md) or
+[Windows](desktop/windows.md) desktop preview, or the signed
+[Android voice preview](mobile/android-install.md).
 
 This guide is for the alpha's pre-release builds. Each build's version is shown under
-**Settings** (the gear at the top right of the Conch page; for example
-`Version v0.1.0-alpha.1`). Please quote it whenever you tell us about a problem.
+**Settings** (the gear at the top right of the Conch page). Include that
+version when you report a problem.
 
 ## What you need
 
@@ -55,8 +57,9 @@ example the same name in capitals, or with a zero for an "o"). What you typed st
 in the box, so you can change it and try again. Names that begin with `hidden-` are
 reserved.
 
-You can change your name later: **Change your name**, under **Settings** (the gear at
-the top right of the page). You can change it up to five times a day. Your old messages then show your new name.
+Use **Settings → Change your name** to update your name up to five times a
+day. Your old messages show your new name. Use **Settings → Profile picture**
+to add, change or remove your picture.
 
 ## 3. Stay signed in
 
@@ -73,8 +76,9 @@ Under **Settings** (the gear at the top right of the page) there are two buttons
 - **Sign out everywhere** ends every sign-in you have, on every device.
 
 To return after signing out, use your name and password on the sign-in page.
-If you forget your password, ask the person running the test for a reset link.
-Older accounts without a password need a sign-in link.
+If you forget your password, choose **Forgot password?** on the sign-in page.
+Use a saved recovery code or request an operator-assisted reset. Older accounts
+without a password need a sign-in link. [Account recovery](manual.md#recovering-an-account)
 
 To use Conch on a second device or another browser, sign in with your name and
 password. A new member link would make a second, separate account instead.
@@ -100,6 +104,11 @@ listed; ask a channel manager or operator to add you.
   connection comes back, Conch catches up on the messages you missed, each one once.
 - If a message of yours says **Not confirmed: check the conversation before
   retrying**, look whether it arrived before sending it again.
+
+For a private conversation, choose **Message** on someone’s member row or
+profile. Open **Direct messages** to return to it. Choose **Call** in the
+conversation for a private voice call if the server has LiveKit.
+[Direct messages](manual.md#local-direct-messages)
 
 ## 5. Voice and the microphone
 
@@ -153,8 +162,8 @@ Good to know:
 
 ## 6. Share your screen
 
-You can share your screen with the others in a channel's voice. One person shares at
-a time.
+You can share your screen with others in a channel’s voice room. Up to six
+people in the room can share at once.
 
 1. Join voice (section 5).
 2. Read the note under the buttons: it says what sound your browser can share (see the
@@ -172,8 +181,6 @@ stops it too.
 others see the Conch page too, chat included. Sharing one tab, or another app's
 window, avoids that.
 
-If someone else is already sharing, the page says who. Wait until they stop.
-
 **What sound your browser shares:**
 
 | Your browser | Share a screen | Sound it shares |
@@ -181,7 +188,7 @@ If someone else is already sharing, the page says who. Wait until they stop.
 | Chrome or Edge on Windows | yes | a tab's sound, or the whole computer's sound when you share the whole screen |
 | Chrome or Edge on a Mac or Linux | yes | a tab's sound only |
 | Firefox or Safari | yes | no sound |
-| iPhone or iPad | no | no |
+| iPhone or iPad | iOS 27 Safari needs a Conch device test | no |
 | Chrome on Android | not known yet: please try it | no |
 
 This is what the browsers say they do. Part of the test is finding out whether it is
@@ -189,8 +196,10 @@ true, so please tell us when it is not.
 
 ## 7. Watch a share, also on a phone
 
-- When someone shares, the Voice strip says who is sharing, and shows **Watch**.
-  Choose it to see the share, above the conversation.
+- Look for **LIVE** beside the sharer’s name. Voice can preview up to four
+  streams that provide a preview layer. Previews are silent, appear as stills
+  on phones and are disabled with data saver. Choose **Watch stream** to view
+  the selected share.
 - **Full screen** fills your screen. On a phone, the picture fits the screen.
 - The share's sound has its own volume and **Mute share**, apart from the voices.
   Deafen silences the share too.
@@ -289,7 +298,7 @@ cameras stutters, tell us how many there were and what you used (section 10).
 | Mac, Chrome or Edge | yes | yes | while the tab is in front | yes | a tab | yes | not known yet | not known yet |
 | Linux, Chrome or Edge | yes | yes | while the tab is in front | yes | a tab | yes | not known yet | not known yet |
 | Firefox or Safari, any computer | yes | yes | while the tab is in front | yes | none | yes | not known yet | not known yet |
-| iPhone or iPad | yes | yes | while the page is on screen | no | no | yes | not known yet | not known yet |
+| iPhone or iPad | yes | yes | while the page is on screen | iOS 27 Safari unverified | no | yes | not known yet | not known yet |
 | Android, Chrome | yes | yes | while the page is on screen | not known yet | no | yes | not known yet | not known yet |
 
 The three share columns are about screen sharing. Like the table
@@ -340,7 +349,8 @@ recover them from. Keep anything you need somewhere else.
 - **No guest visits.** You cannot look in as a guest, without an account; that is
   turned off for now. Every invite makes an account.
 - **The talk key works only while the Conch tab is in front.** A key that works while
-  a game or another app is in front needs a desktop app, which comes after the alpha.
+  a game or another app is in front is available to test in the
+  [desktop previews](../README.md#platforms).
 - **On a phone, voice and watching stop when the page leaves the screen** (the phone
   locks, or you switch app). The camera stops then too, and stays off until you choose
   **Camera** again.
@@ -348,7 +358,8 @@ recover them from. Keep anything you need somewhere else.
   camera video.
 - **No camera from the desktop app or the terminal app.** The terminal app
   (`conch`) can say who has a camera on, and an operator can turn one off with it, but
-  it cannot send or show one. A camera is sent, and watched, in the browser only.
+  it cannot send or show one. Use the browser or test channel cameras in
+  the [Android preview](mobile/android-install.md).
 - **The camera is off until the owner turns it on**, and how many cameras a server can
   carry has not been measured. A call with many cameras may stutter.
 - **Not every browser can share, or share sound.** See the tables in sections 6 and 9.
@@ -371,6 +382,10 @@ your browser goes by:
 - An invite to another server opens that server, and makes your account there.
 - One browser holds one sign-in per server. To be signed in to the same server as two
   different people, use a second browser.
+
+**In the desktop app**, add each server to the app’s server list and select it
+when you want to switch. Check the [matching release](../README.md#platforms)
+for each server.
 
 **If you also use the terminal app** (`conch`): it keeps its sign-in in a settings
 folder. For a second server, or a second person, give each its own folder, by setting

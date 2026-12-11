@@ -1,8 +1,11 @@
 # Conch unsigned macOS preview
 
-The preview runs on Apple silicon with macOS 15 or later. The Mac installer
-is available as a CI artifact. Ask your server’s operator which preview is
-compatible with their server.
+**Status: validation.** The unsigned desktop build targets Apple silicon
+with macOS 15 or later.
+The installer is available only as a CI artifact. The Darwin ARM64 assets on
+the releases page are the server and terminal client. Ask your operator
+which desktop build matches their server, and see how
+[development builds select compatible versions](../../desktop/README.md#server-compatibility-issue-946).
 
 ## Install
 
